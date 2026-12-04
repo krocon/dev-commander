@@ -1,4 +1,5 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import { BookmarkEntry, SearchReplaceService } from './search-replace.service';
 
 export type BookmarkFilterTab = 'all' | 'mnemonic' | 'anonymous';
@@ -44,10 +45,14 @@ const MNEMONIC_OPTIONS: readonly string[] = [
 
 @Component({
   selector: 'dc-bookmarks-panel',
+  imports: [DcIconComponent, DcFileIconComponent],
   template: `
     <section class="dc-bookmarks" aria-label="Bookmarks">
       <header class="dc-bookmarks-header">
-        <span class="dc-bookmarks-title">Bookmarks</span>
+        <span class="dc-bookmarks-title">
+          <dc-icon name="bookmark" [size]="14" tone="accent" />
+          <span>Bookmarks</span>
+        </span>
         <div class="dc-bookmarks-actions">
           <button
             type="button"
@@ -55,7 +60,8 @@ const MNEMONIC_OPTIONS: readonly string[] = [
             title="Toggle bookmark at active file and line"
             (click)="toggleActiveBookmark()"
           >
-            + Toggle Current
+            <dc-icon name="plus" [size]="12" />
+            <span>Toggle Current</span>
           </button>
         </div>
       </header>
@@ -125,8 +131,13 @@ const MNEMONIC_OPTIONS: readonly string[] = [
           <div class="dc-bm-row" role="listitem">
             <button type="button" class="dc-bm-jump" (click)="jumpToBookmark(entry)">
               <span class="dc-bm-badge" [class.mnemonic]="!!entry.mnemonic">
-                {{ entry.mnemonic ?? '*' }}
+                @if (entry.mnemonic) {
+                  {{ entry.mnemonic }}
+                } @else {
+                  <dc-icon name="bookmark" [size]="11" tone="accent" />
+                }
               </span>
+              <dc-file-icon [path]="entry.filePath" [size]="14" />
               <span class="dc-bm-copy">
                 <span class="dc-bm-file">{{ shortPath(entry.filePath) }}:{{ entry.line }}</span>
                 @if (entry.description) {
@@ -156,9 +167,10 @@ const MNEMONIC_OPTIONS: readonly string[] = [
                 [attr.aria-label]="
                   'Remove bookmark ' + shortPath(entry.filePath) + ':' + entry.line
                 "
+                title="Remove bookmark"
                 (click)="removeBookmark(entry.id)"
               >
-                x
+                <dc-icon name="close" [size]="12" />
               </button>
             </div>
           </div>

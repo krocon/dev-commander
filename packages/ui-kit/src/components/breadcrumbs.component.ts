@@ -1,19 +1,27 @@
 import { Component, input, output } from '@angular/core';
+import { DcIconComponent } from '../icons/icon.component';
+import { DcFileIconComponent } from '../icons/file-icon.component';
 
 export interface BreadcrumbSegment {
   readonly id: string;
   readonly label: string;
+  readonly isFile?: boolean;
+  readonly isDir?: boolean;
+  readonly path?: string;
 }
 
 @Component({
   selector: 'dc-breadcrumbs',
+  imports: [DcIconComponent, DcFileIconComponent],
   template: `
     <nav class="dc-breadcrumbs" aria-label="Breadcrumb">
       <ol class="dc-breadcrumbs-list">
         @for (segment of segments(); track segment.id; let idx = $index; let last = $last) {
           <li class="dc-breadcrumbs-item">
             @if (idx > 0) {
-              <span class="dc-crumb-sep" aria-hidden="true">&gt;</span>
+              <span class="dc-crumb-sep" aria-hidden="true">
+                <dc-icon name="chevron-right" [size]="11" tone="muted" />
+              </span>
             }
             <button
               type="button"
@@ -21,7 +29,16 @@ export interface BreadcrumbSegment {
               [attr.aria-current]="last ? 'page' : null"
               (click)="segmentSelected.emit(segment)"
             >
-              {{ segment.label }}
+              @if (last || segment.isFile) {
+                <dc-file-icon
+                  [path]="segment.path ?? segment.label"
+                  [isDir]="!!segment.isDir"
+                  [size]="13"
+                />
+              } @else if (segment.isDir) {
+                <dc-icon name="folder" [size]="12" tone="muted" />
+              }
+              <span>{{ segment.label }}</span>
             </button>
           </li>
         }
@@ -50,6 +67,9 @@ export interface BreadcrumbSegment {
     }
 
     .dc-crumb-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       border: none;
       background: transparent;
       color: var(--dc-text-muted);

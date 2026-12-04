@@ -1,5 +1,5 @@
 import { Component, OnInit, computed, effect, inject, input, output } from '@angular/core';
-import { DataGridComponent } from '@dev-commander/ui-kit';
+import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -43,7 +43,7 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
 
 @Component({
   selector: 'dc-problems-panel',
-  imports: [DataGridComponent],
+  imports: [DataGridComponent, DcIconComponent],
   host: {
     class: 'dc-problems-panel-host',
   },
@@ -98,7 +98,8 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
             [disabled]="lsp.loading()"
             (click)="lsp.refresh()"
           >
-            Refresh
+            <dc-icon name="refresh" [size]="13" [spin]="lsp.loading()" />
+            <span>Refresh</span>
           </button>
         </div>
       </header>

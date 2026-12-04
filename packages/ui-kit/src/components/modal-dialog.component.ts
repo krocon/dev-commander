@@ -1,9 +1,11 @@
 import { Component, ElementRef, effect, input, output, viewChild } from '@angular/core';
+import { DcIconComponent } from '../icons/icon.component';
 
 let modalIdSeq = 0;
 
 @Component({
   selector: 'dc-modal-dialog',
+  imports: [DcIconComponent],
   template: `
     <dialog
       #dialogEl
@@ -22,9 +24,10 @@ let modalIdSeq = 0;
             type="button"
             class="dc-modal-close"
             aria-label="Close dialog"
+            title="Close"
             (click)="requestClose()"
           >
-            x
+            <dc-icon name="close" [size]="14" />
           </button>
         </header>
         <div class="dc-modal-body">
@@ -84,6 +87,9 @@ let modalIdSeq = 0;
     }
 
     .dc-modal-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       min-width: 26px;
       height: 26px;
       border-radius: var(--dc-radius-sm);

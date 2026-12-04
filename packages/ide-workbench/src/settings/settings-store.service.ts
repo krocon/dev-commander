@@ -832,6 +832,9 @@ export class SettingsStoreService {
         projectAccentColor: doc.appearance.projectAccentColor,
         useContrastScrollbars: doc.appearance.useContrastScrollbars,
         colorVisionDeficiency: doc.appearance.colorVisionDeficiency,
+        iconThemeId: doc.appearance.iconThemeId,
+        showIconsInMenus: doc.appearance.displayIconsInMenus,
+        toolWindowStripeStyle: doc.appearance.toolWindowStripeStyle,
       });
       this.syncKeymapToDispatcher(doc.keymap);
     }

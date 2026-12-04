@@ -89,6 +89,9 @@
 }
 
 .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--dc-bg-surface-alt);
@@ -97,6 +100,9 @@
 }
 
 .active-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--dc-text-muted);
   font-size: 12px;
   overflow: hidden;
@@ -114,6 +120,10 @@
 }
 
 .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   height: 26px;
   padding: 0 10px;
   border-radius: var(--dc-radius-sm);
@@ -222,15 +232,30 @@
 }
 
 .stripe-btn {
-  width: 34px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 36px;
   padding: 6px 2px;
   border-radius: var(--dc-radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--dc-text-muted);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   cursor: pointer;
+}
+
+:host-context(:root[data-dc-stripe-style='iconsOnly']) .stripe-label {
+  display: none;
+}
+
+.bottom-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .stripe-btn:hover {
@@ -581,4 +606,44 @@
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   border: 0;
+}
+
+.screencast-hud {
+  position: fixed;
+  right: 24px;
+  bottom: 42px;
+  z-index: 900;
+  padding: 8px 14px;
+  border-radius: var(--dc-radius-md);
+  border: 1px solid var(--dc-accent);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  box-shadow: var(--dc-shadow);
+  font-family: var(--dc-font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+:host-context(:root[data-dc-view-mode='zen']) .tool-stripe,
+:host-context(:root[data-dc-view-mode='zen']) .left-panel,
+:host-context(:root[data-dc-view-mode='zen']) .right-panel,
+:host-context(:root[data-dc-view-mode='zen']) .bottom-island,
+:host-context(:root[data-dc-view-mode='zen']) .dock-sash,
+:host-context(:root[data-dc-view-mode='presentation']) .tool-stripe,
+:host-context(:root[data-dc-view-mode='presentation']) .left-panel,
+:host-context(:root[data-dc-view-mode='presentation']) .right-panel,
+:host-context(:root[data-dc-view-mode='presentation']) .bottom-island,
+:host-context(:root[data-dc-view-mode='presentation']) .dock-sash {
+  display: none;
+}
+
+:host-context(:root[data-dc-view-mode='zen']) .workspace-body,
+:host-context(:root[data-dc-view-mode='presentation']) .workspace-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:host-context(:root[data-dc-view-mode='zen']) .center-column,
+:host-context(:root[data-dc-view-mode='presentation']) .center-column {
+  grid-template-rows: minmax(0, 1fr);
 }

@@ -631,6 +631,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-debug"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dc-diff"
 version = "0.1.0"
 dependencies = [
@@ -669,6 +680,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-ext"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dc-git"
 version = "0.1.0"
 dependencies = [
@@ -677,6 +699,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "dc-http"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -710,6 +744,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "dc-test"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "ignore",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -748,13 +795,17 @@ version = "0.1.0"
 dependencies = [
  "dc-ai",
  "dc-core",
+ "dc-debug",
  "dc-diff",
  "dc-docker",
  "dc-editor-core",
+ "dc-ext",
  "dc-git",
+ "dc-http",
  "dc-lsp",
  "dc-shell",
  "dc-sql",
+ "dc-test",
  "serde",
  "tauri",
  "tauri-build",

@@ -1,8 +1,11 @@
 import { Component, inject } from '@angular/core';
+import { DcIconComponent } from '../icons/icon.component';
+import { DcIconName, DcIconTone } from '../icons/icon-registry';
 import { ToastService } from './toast.service';
 
 @Component({
   selector: 'dc-toast-host',
+  imports: [DcIconComponent],
   template: `
     <div class="dc-toast-stack" aria-live="polite" aria-atomic="false">
       @for (toast of toastService.toasts(); track toast.id) {
@@ -14,7 +17,13 @@ import { ToastService } from './toast.service';
           [class.warning]="toast.severity === 'warning'"
           [class.error]="toast.severity === 'error'"
         >
-          <span class="dc-toast-badge" aria-hidden="true">{{ badgeFor(toast.severity) }}</span>
+          <span class="dc-toast-badge" aria-hidden="true">
+            <dc-icon
+              [name]="iconFor(toast.severity)"
+              [tone]="toneFor(toast.severity)"
+              [size]="16"
+            />
+          </span>
           <div class="dc-toast-copy">
             <strong>{{ toast.title }}</strong>
             @if (toast.detail) {
@@ -25,9 +34,10 @@ import { ToastService } from './toast.service';
             type="button"
             class="dc-toast-close"
             aria-label="Dismiss notification"
+            title="Dismiss"
             (click)="toastService.dismiss(toast.id)"
           >
-            x
+            <dc-icon name="close" [size]="13" />
           </button>
         </div>
       }
@@ -101,16 +111,29 @@ import { ToastService } from './toast.service';
 export class ToastHostComponent {
   readonly toastService = inject(ToastService);
 
-  badgeFor(severity: string): string {
+  iconFor(severity: string): DcIconName {
     switch (severity) {
       case 'success':
-        return '[OK]';
+        return 'check-circle';
       case 'warning':
-        return '[!]';
+        return 'warning';
       case 'error':
-        return '[ERR]';
+        return 'error';
       default:
-        return '[i]';
+        return 'info';
+    }
+  }
+
+  toneFor(severity: string): DcIconTone {
+    switch (severity) {
+      case 'success':
+        return 'success';
+      case 'warning':
+        return 'warning';
+      case 'error':
+        return 'danger';
+      default:
+        return 'accent';
     }
   }
 }

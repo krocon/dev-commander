@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -10,7 +11,15 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { BreadcrumbSegment, BreadcrumbsComponent, SplitPaneComponent } from '@dev-commander/ui-kit';
+import {
+  BreadcrumbSegment,
+  BreadcrumbsComponent,
+  ContextMenuItem,
+  ContextMenuService,
+  DcFileIconComponent,
+  DcIconComponent,
+  SplitPaneComponent,
+} from '@dev-commander/ui-kit';
 import {
   BufferSummary,
   CreateBufferOptions,
@@ -28,27 +37,97 @@ import {
   TokenKind,
   ViewportFrame,
 } from './editor-backend.api';
+import { ClipboardHistoryEntry, EditorClipboardService } from './editor-clipboard.service';
+import {
+  ActiveColorPickerRequest,
+  EditorColorPickerComponent,
+} from './editor-color-picker.component';
+import {
+  BracketColorInfo,
+  SelectionRect,
+  charColToVisualCol,
+  compareEditorPos,
+  computeBracketColorMap,
+  computeLineSelectionRects,
+  expandPostfixClient,
+  findMatchingBracketInLines,
+  findWordBoundsAt,
+  isPositionInsideSelection,
+  measureMonospaceCharWidth,
+  pixelOffsetToColumn,
+} from './editor-hit-test';
+import {
+  EDITOR_INTELLIGENCE_PROVIDER,
+  EditorBlameAnnotation,
+  EditorBreakpoint,
+  EditorCodeActionItem,
+  EditorCodeLens,
+  EditorCompletionItem,
+  EditorCoverageLine,
+  EditorGitHunk,
+  EditorHoverCard,
+  EditorInlayHint,
+  EditorInlineDebugValue,
+  EditorPeekLocation,
+  EditorSignatureHelp,
+} from './editor-intelligence.models';
+import { EditorMinimapComponent } from './editor-minimap.component';
+import {
+  EditorClipboardPopupComponent,
+  EditorCompletionPopupComponent,
+  EditorPeekZoneComponent,
+} from './editor-overlays.component';
+import {
+  FoldRange,
+  LineNumberMode,
+  ScrollbarStripe,
+  StickyLine,
+  computeFoldRangesClient,
+  computeStickyLinesClient,
+} from './ide-features';
 
 export interface RenderedSegment {
   readonly key: string;
   readonly text: string;
   readonly tokenClass: string;
   readonly decoClass: string;
+  readonly bracketClass: string;
   readonly tooltip: string | null;
 }
 
 export interface RenderedLine {
   readonly lineNumber: number;
+  readonly displayLineNumber: string;
   readonly isActiveLine: boolean;
+  readonly isDebugLine: boolean;
   readonly hasWholeLineDeco: boolean;
   readonly wholeLineDecoClass: string;
-  readonly gutterIcon: string | null;
   readonly gutterKind: DecorationKind | null;
   readonly runnableScript: string | null;
+  readonly foldRange: FoldRange | null;
+  readonly isFoldedHeader: boolean;
+  readonly foldedLineCount: number;
+  readonly gitHunk: EditorGitHunk | null;
+  readonly breakpoint: EditorBreakpoint | null;
+  readonly coverage: EditorCoverageLine | null;
+  readonly blame: EditorBlameAnnotation | null;
+  readonly inlineDebugValue: EditorInlineDebugValue | null;
+  readonly codeLenses: readonly EditorCodeLens[];
+  readonly inlayHints: readonly EditorInlayHint[];
   readonly colors: readonly FrameColorSwatch[];
   readonly segments: readonly RenderedSegment[];
+  readonly selectionRects: readonly SelectionRect[];
   readonly caretCols: readonly number[];
+  readonly indentLevel: number;
   readonly rawLength: number;
+  readonly rawText: string;
+}
+
+interface ClosedTabRecord {
+  readonly title: string;
+  readonly path: string | null;
+  readonly text: string;
+  readonly language: ViewportFrame['language'];
 }
 
 const TOKEN_CLASS_MAP: Record<TokenKind, string> = {
@@ -88,17 +167,72 @@ const LINE_ENDING_LABELS: Record<LineEnding, string> = {
   cr: 'CR',
 };
 
-function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
+function formatDisplayLineNumber(
+  lineNumber: number,
+  activeLine: number,
+  mode: LineNumberMode,
+): string {
+  if (mode === 'absolute') return String(lineNumber);
+  if (mode === 'relative') return String(Math.abs(lineNumber - activeLine));
+  return lineNumber === activeLine ? String(lineNumber) : String(Math.abs(lineNumber - activeLine));
+}
+
+function tabScopeColorToken(path: string | null): string | null {
+  if (!path) return null;
+  const norm = path.replace(/\\/g, '/').toLowerCase();
+  if (norm.includes('.spec.') || norm.includes('.test.') || norm.includes('/tests/')) {
+    return 'var(--dc-success)';
+  }
+  if (norm.includes('crates/') || norm.endsWith('.rs') || norm.endsWith('cargo.toml')) {
+    return 'var(--dc-warning)';
+  }
+  if (norm.includes('packages/')) {
+    return 'var(--dc-accent)';
+  }
+  if (norm.endsWith('.sql') || norm.endsWith('.http')) {
+    return 'var(--syn-property)';
+  }
+  return null;
+}
+
+interface BuildRenderedOptions {
+  readonly lineNumberMode: LineNumberMode;
+  readonly bracketColorization: boolean;
+  readonly foldRanges: readonly FoldRange[];
+  readonly collapsedStarts: ReadonlySet<number>;
+  readonly gitHunks: readonly EditorGitHunk[];
+  readonly breakpoints: readonly EditorBreakpoint[];
+  readonly coverageLines: readonly EditorCoverageLine[];
+  readonly blameAnnotations: readonly EditorBlameAnnotation[];
+  readonly inlineDebugValues: readonly EditorInlineDebugValue[];
+  readonly activeDebugLine: number | null;
+  readonly codeLenses: readonly EditorCodeLens[];
+  readonly inlayHints: readonly EditorInlayHint[];
+  readonly showInlayHints: boolean;
+  readonly showCodeLens: boolean;
+  readonly showInlineBlame: boolean;
+  readonly showWhitespace: boolean;
+}
+
+function buildRenderedLines(
+  frame: ViewportFrame | null,
+  opts: BuildRenderedOptions,
+): RenderedLine[] {
   if (!frame) {
     return [];
   }
 
+  const activeLine = frame.caret.line;
   const activeLineNumbers = new Set(frame.carets.map((c) => c.head.line));
+  const tabSize = Math.max(1, frame.indentStyle.size);
+
   const caretsByLine = new Map<number, number[]>();
   for (const caret of frame.carets) {
-    const col = Math.max(0, caret.head.column - 1 - frame.firstCol);
+    const lineObj = frame.lines.find((l) => l.lineNumber === caret.head.line);
+    const col0 = Math.max(0, caret.head.column - 1 - frame.firstCol);
+    const visualCol = lineObj ? charColToVisualCol(lineObj.text, col0, tabSize) : col0;
     const list = caretsByLine.get(caret.head.line) ?? [];
-    list.push(col);
+    list.push(visualCol);
     caretsByLine.set(caret.head.line, list);
   }
 
@@ -116,10 +250,55 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     colorsByLine.set(swatch.lineNumber, list);
   }
 
-  return frame.lines.map((line, idx) => {
+  const foldByStart = new Map<number, FoldRange>();
+  const hiddenLines = new Set<number>();
+  for (const fold of opts.foldRanges) {
+    foldByStart.set(fold.startLine, fold);
+    if (opts.collapsedStarts.has(fold.startLine)) {
+      for (let ln = fold.startLine + 1; ln <= fold.endLine; ln += 1) {
+        hiddenLines.add(ln);
+      }
+    }
+  }
+
+  const bracketMap = opts.bracketColorization ? computeBracketColorMap(frame.lines) : null;
+
+  const breakpointByLine = new Map<number, EditorBreakpoint>();
+  for (const bp of opts.breakpoints) {
+    breakpointByLine.set(bp.lineNumber, bp);
+  }
+
+  const coverageByLine = new Map<number, EditorCoverageLine>();
+  for (const cov of opts.coverageLines) {
+    coverageByLine.set(cov.lineNumber, cov);
+  }
+
+  const blameByLine = new Map<number, EditorBlameAnnotation>();
+  if (opts.showInlineBlame) {
+    for (const b of opts.blameAnnotations) {
+      blameByLine.set(b.lineNumber, b);
+    }
+  }
+
+  const debugValByLine = new Map<number, EditorInlineDebugValue>();
+  for (const v of opts.inlineDebugValues) {
+    debugValByLine.set(v.lineNumber, v);
+  }
+
+  const rendered: RenderedLine[] = [];
+
+  for (let idx = 0; idx < frame.lines.length; idx += 1) {
+    const line = frame.lines[idx];
+    if (!line || hiddenLines.has(line.lineNumber)) {
+      continue;
+    }
+
     const lineSpans: readonly HighlightSpan[] = frame.spans[idx] ?? [];
     const lineDecos = decosByLine.get(line.lineNumber) ?? [];
     const lineColors = colorsByLine.get(line.lineNumber) ?? [];
+    const lineBrackets: Map<number, BracketColorInfo> | undefined = bracketMap?.get(
+      line.lineNumber,
+    );
     const text = line.text;
     const len = text.length;
 
@@ -132,6 +311,14 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       if (!deco.wholeLine) {
         boundaries.add(Math.max(0, Math.min(deco.startCol, len)));
         boundaries.add(Math.max(0, Math.min(deco.endCol, len)));
+      }
+    }
+    if (lineBrackets) {
+      for (const col of lineBrackets.keys()) {
+        if (col >= 0 && col < len) {
+          boundaries.add(col);
+          boundaries.add(col + 1);
+        }
       }
     }
 
@@ -148,11 +335,22 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       const decoMatch = lineDecos.find(
         (d) => !d.wholeLine && d.startCol <= start && d.endCol >= end,
       );
+      const brInfo = end - start === 1 ? lineBrackets?.get(start) : undefined;
+      const rawSeg = text.slice(start, end);
+      const displaySeg = opts.showWhitespace
+        ? rawSeg.replace(/ /g, '·').replace(/\t/g, '→ ')
+        : rawSeg;
+
       segments.push({
         key: `${line.lineNumber}:${start}-${end}`,
-        text: text.slice(start, end),
+        text: displaySeg,
         tokenClass: spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain',
         decoClass: decoMatch ? DECO_CLASS_MAP[decoMatch.kind] : '',
+        bracketClass: brInfo
+          ? brInfo.unmatched
+            ? 'se-bracket-unmatched'
+            : `se-bracket-d${brInfo.depth}`
+          : '',
         tooltip: decoMatch?.message ?? null,
       });
     }
@@ -162,45 +360,115 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       lineDecos.find((d) => d.gutter) ??
       lineDecos.find((d) => d.kind === 'error' || d.kind === 'warning');
 
-    return {
+    const foldRange = foldByStart.get(line.lineNumber) ?? null;
+    const isFoldedHeader = Boolean(foldRange && opts.collapsedStarts.has(foldRange.startLine));
+    const foldedLineCount = foldRange ? Math.max(0, foldRange.endLine - foldRange.startLine) : 0;
+
+    const gitHunk =
+      opts.gitHunks.find((h) => line.lineNumber >= h.startLine && line.lineNumber <= h.endLine) ??
+      null;
+
+    const leadingSpaces = /^[\t ]*/.exec(text)?.[0] ?? '';
+    const indentLevel = Math.floor(
+      leadingSpaces.replace(/\t/g, ' '.repeat(tabSize)).length / tabSize,
+    );
+
+    const isActiveLine = activeLineNumbers.has(line.lineNumber);
+
+    rendered.push({
       lineNumber: line.lineNumber,
-      isActiveLine: activeLineNumbers.has(line.lineNumber),
+      displayLineNumber: formatDisplayLineNumber(line.lineNumber, activeLine, opts.lineNumberMode),
+      isActiveLine,
+      isDebugLine: opts.activeDebugLine === line.lineNumber,
       hasWholeLineDeco: Boolean(wholeLineDeco),
       wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
-      gutterIcon:
-        gutterDeco?.gutter ??
-        (gutterDeco?.kind === 'error' ? '!' : gutterDeco?.kind === 'warning' ? '^' : null),
       gutterKind: gutterDeco?.kind ?? null,
       runnableScript: line.runnableScript ?? null,
+      foldRange,
+      isFoldedHeader,
+      foldedLineCount,
+      gitHunk,
+      breakpoint: breakpointByLine.get(line.lineNumber) ?? null,
+      coverage: coverageByLine.get(line.lineNumber) ?? null,
+      blame: isActiveLine ? (blameByLine.get(line.lineNumber) ?? null) : null,
+      inlineDebugValue: debugValByLine.get(line.lineNumber) ?? null,
+      codeLenses: opts.showCodeLens
+        ? opts.codeLenses.filter((cl) => cl.lineNumber === line.lineNumber)
+        : [],
+      inlayHints: opts.showInlayHints
+        ? opts.inlayHints.filter((ih) => ih.lineNumber === line.lineNumber)
+        : [],
       colors: lineColors,
       segments,
+      selectionRects: computeLineSelectionRects(
+        line.lineNumber,
+        text,
+        frame.firstCol,
+        frame.carets,
+        tabSize,
+      ),
       caretCols: caretsByLine.get(line.lineNumber) ?? [],
+      indentLevel,
       rawLength: len,
-    };
-  });
+      rawText: text,
+    });
+  }
+
+  return rendered;
 }
 
 @Component({
   selector: 'dc-super-editor',
-  imports: [BreadcrumbsComponent, SplitPaneComponent],
+  imports: [
+    BreadcrumbsComponent,
+    SplitPaneComponent,
+    DcIconComponent,
+    DcFileIconComponent,
+    EditorMinimapComponent,
+    EditorColorPickerComponent,
+    EditorCompletionPopupComponent,
+    EditorPeekZoneComponent,
+    EditorClipboardPopupComponent,
+  ],
   host: {
     class: 'dc-super-editor-host',
     '[style.--ed-font-size.px]': 'fontSize()',
+    '[class.se-ligatures]': 'fontLigatures()',
+    '[class.se-word-wrap]': 'wordWrap()',
+    '[class.se-unfocused]': '!editorFocused()',
   },
   template: `
     <div class="se-shell">
-      <!-- Multi-Tab Bar & Split View Controls -->
+      <!-- Multi-Tab Bar & Split / View Controls -->
       <div class="se-tabbar">
         <div class="se-tabs" role="tablist" aria-label="Open editor buffers">
-          @for (tab of buffers(); track tab.id) {
-            <div class="se-tab" role="presentation" [class.active]="tab.id === activeBufferId()">
+          @for (tab of orderedBuffers(); track tab.id) {
+            <div
+              class="se-tab"
+              role="presentation"
+              draggable="true"
+              [class.active]="tab.id === activeBufferId()"
+              [class.pinned]="isTabPinned(tab.id)"
+              [class.preview]="previewBufferId() === tab.id"
+              [style.--se-tab-accent]="colorCodedTabs() ? tabAccent(tab.path) : null"
+              (dragstart)="onTabDragStart($event, tab.id)"
+              (dragover)="onTabDragOver($event)"
+              (drop)="onTabDrop($event, tab.id)"
+              (contextmenu)="onTabContextMenu($event, tab)"
+            >
               <button
                 type="button"
                 role="tab"
                 class="se-tab-select"
                 [attr.aria-selected]="tab.id === activeBufferId()"
+                [title]="tab.path ?? tab.title"
                 (click)="selectBuffer(tab.id)"
+                (dblclick)="promotePreviewTab(tab.id)"
               >
+                @if (isTabPinned(tab.id)) {
+                  <dc-icon name="pin" [size]="11" tone="accent" />
+                }
+                <dc-file-icon [path]="tab.path ?? tab.title" [size]="14" />
                 <span class="se-tab-title">{{ tab.title }}</span>
                 @if (tab.dirty) {
                   <span
@@ -214,9 +482,10 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
                 type="button"
                 class="se-tab-close"
                 [attr.aria-label]="'Close ' + tab.title"
+                title="Close tab"
                 (click)="closeTab(tab.id)"
               >
-                x
+                <dc-icon name="close" [size]="11" />
               </button>
             </div>
           }
@@ -227,19 +496,43 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
             title="New buffer"
             (click)="createUntitledBuffer()"
           >
-            +
+            <dc-icon name="plus" [size]="13" />
           </button>
         </div>
 
-        <div class="se-tab-actions">
+        <div class="se-tab-actions" role="toolbar" aria-label="Editor view controls">
           <button
             type="button"
             class="se-action-btn"
             [class.active]="findOpen()"
             aria-label="Toggle Find and Replace"
+            title="Find / Replace (Cmd+F)"
             (click)="openFind(false)"
           >
-            Find
+            <dc-icon name="search" [size]="13" />
+            <span>Find</span>
+          </button>
+          <button
+            type="button"
+            class="se-icon-btn"
+            [class.active]="wordWrap()"
+            [attr.aria-pressed]="wordWrap()"
+            aria-label="Toggle word wrap"
+            title="Toggle Soft Word Wrap (Alt+Z)"
+            (click)="wordWrap.set(!wordWrap())"
+          >
+            <dc-icon name="word-wrap" [size]="13" />
+          </button>
+          <button
+            type="button"
+            class="se-icon-btn"
+            [class.active]="minimapEnabled()"
+            [attr.aria-pressed]="minimapEnabled()"
+            aria-label="Toggle code minimap"
+            title="Toggle Minimap"
+            (click)="minimapEnabled.set(!minimapEnabled())"
+          >
+            <dc-icon name="minimap" [size]="13" />
           </button>
           <button
             type="button"
@@ -247,9 +540,11 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
             [class.active]="splitEnabled()"
             aria-label="Toggle split editor view"
             [attr.aria-pressed]="splitEnabled()"
+            title="Split Editor Right"
             (click)="toggleSplitView()"
           >
-            Split
+            <dc-icon name="split-horizontal" [size]="13" />
+            <span>Split</span>
           </button>
         </div>
       </div>
@@ -260,10 +555,23 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
           [segments]="breadcrumbSegments()"
           (segmentSelected)="breadcrumbSelected.emit($event)"
         />
-        <ng-content select="[dcEditorBreadcrumbs]" />
+        <div class="se-breadcrumb-right">
+          @if (codeActionsOpen() || activeCodeActions().length > 0) {
+            <button
+              type="button"
+              class="se-lightbulb-btn"
+              aria-label="Show Code Actions and Quick Fixes"
+              title="Code Actions / Quick Fix (Cmd+. or Alt+Enter)"
+              (click)="toggleCodeActions()"
+            >
+              <dc-icon name="lightbulb" [size]="13" tone="warning" />
+            </button>
+          }
+          <ng-content select="[dcEditorBreadcrumbs]" />
+        </div>
       </div>
 
-      <!-- Inline Find & Replace Bar -->
+      <!-- Inline Find & Replace Bar (VS Code upgraded: Preserve Case, In Selection, Replace Single) -->
       @if (findOpen()) {
         <div class="se-findbar" role="search" aria-label="Find and replace in file">
           <div class="se-find-row">
@@ -284,63 +592,82 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
               class="se-toggle-btn"
               [class.active]="searchOptions().caseSensitive"
               [attr.aria-pressed]="searchOptions().caseSensitive"
+              aria-label="Match Case"
               title="Match Case"
               (click)="toggleSearchOption('caseSensitive')"
             >
-              Aa
+              <dc-icon name="case-sensitive" [size]="13" />
             </button>
             <button
               type="button"
               class="se-toggle-btn"
               [class.active]="searchOptions().wholeWord"
               [attr.aria-pressed]="searchOptions().wholeWord"
+              aria-label="Whole Word"
               title="Whole Word"
               (click)="toggleSearchOption('wholeWord')"
             >
-              W
+              <dc-icon name="whole-word" [size]="13" />
             </button>
             <button
               type="button"
               class="se-toggle-btn"
               [class.active]="searchOptions().regex"
               [attr.aria-pressed]="searchOptions().regex"
+              aria-label="Regular Expression"
               title="Regular Expression"
               (click)="toggleSearchOption('regex')"
             >
-              .*
+              <dc-icon name="regex" [size]="13" />
+            </button>
+            <button
+              type="button"
+              class="se-toggle-btn"
+              [class.active]="!!searchOptions().inSelection"
+              [attr.aria-pressed]="!!searchOptions().inSelection"
+              aria-label="Find in Selection"
+              title="Find in Selection"
+              (click)="toggleSearchOption('inSelection')"
+            >
+              Sel
             </button>
             <button
               type="button"
               class="se-icon-btn"
               aria-label="Previous match"
+              title="Previous Match (Shift+Enter)"
               (click)="navigateMatch(-1)"
             >
-              Prev
+              <dc-icon name="arrow-up" [size]="13" />
             </button>
             <button
               type="button"
               class="se-icon-btn"
               aria-label="Next match"
+              title="Next Match (Enter)"
               (click)="navigateMatch(1)"
             >
-              Next
+              <dc-icon name="arrow-down" [size]="13" />
             </button>
             <button
               type="button"
               class="se-toggle-btn"
               [class.active]="replaceOpen()"
               [attr.aria-pressed]="replaceOpen()"
+              title="Toggle Replace"
               (click)="replaceOpen.set(!replaceOpen())"
             >
-              Replace
+              <dc-icon name="replace" [size]="13" />
+              <span>Replace</span>
             </button>
             <button
               type="button"
               class="se-icon-btn"
               aria-label="Close find bar"
+              title="Close (Esc)"
               (click)="closeFind()"
             >
-              x
+              <dc-icon name="close" [size]="13" />
             </button>
           </div>
 
@@ -353,8 +680,23 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
                 aria-label="Replacement text"
                 [value]="replaceText()"
                 (input)="onReplaceInput($event)"
+                (keydown.enter)="replaceCurrentMatch()"
                 (keydown.escape)="closeFind()"
               />
+              <button
+                type="button"
+                class="se-toggle-btn"
+                [class.active]="!!searchOptions().preserveCase"
+                [attr.aria-pressed]="!!searchOptions().preserveCase"
+                aria-label="Preserve Case"
+                title="Preserve Case (AB)"
+                (click)="toggleSearchOption('preserveCase')"
+              >
+                AB
+              </button>
+              <button type="button" class="se-action-btn" (click)="replaceCurrentMatch()">
+                Replace
+              </button>
               <button type="button" class="se-action-btn" (click)="replaceAllMatches()">
                 Replace All
               </button>
@@ -363,7 +705,25 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
         </div>
       }
 
-      <!-- Main Editor Area (Single or Side-by-Side Split) -->
+      <!-- Sticky Scroll Scope Header Bar (Prompt 022) -->
+      @if (stickyScrollEnabled() && activeStickyLines().length > 0) {
+        <div class="se-sticky-bar" role="region" aria-label="Sticky scroll scope headers">
+          @for (sticky of activeStickyLines(); track sticky.lineNumber) {
+            <button
+              type="button"
+              class="se-sticky-row"
+              [style.padding-left.px]="sticky.depth * 12 + 76"
+              [title]="'Jump to line ' + sticky.lineNumber"
+              (click)="goToPosition(sticky.lineNumber, 1)"
+            >
+              <span class="se-sticky-ln">{{ sticky.lineNumber }}</span>
+              <span class="se-sticky-txt">{{ sticky.text }}</span>
+            </button>
+          }
+        </div>
+      }
+
+      <!-- Main Editor Area (Single or Split) -->
       <div class="se-workspace">
         @if (splitEnabled()) {
           <dc-split-pane
@@ -372,87 +732,274 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
             (ratioChange)="splitRatio.set($event)"
           >
             <div dcSplitFirst class="se-pane se-pane-primary">
-              <div
-                class="se-viewport"
-                role="region"
-                aria-label="Primary code editor"
-                (wheel)="onViewportWheel($event, 'primary')"
-                (mousedown)="focusImeInput()"
-              >
-                <textarea
-                  #imeInput
-                  class="se-ime-capture"
-                  aria-label="Code editor input"
-                  autocomplete="off"
-                  autocorrect="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  (compositionstart)="isComposing.set(true)"
-                  (compositionend)="onCompositionEnd($event)"
-                  (input)="onImeInput($event)"
-                  (keydown)="onEditorKeydown($event)"
-                ></textarea>
+              <div class="se-pane-body">
+                <div
+                  #primaryViewport
+                  class="se-viewport"
+                  role="textbox"
+                  aria-multiline="true"
+                  aria-label="Primary code editor"
+                  (wheel)="onViewportWheel($event, 'primary')"
+                  (pointerdown)="onViewportPointerDown($event)"
+                  (pointermove)="onViewportPointerMove($event)"
+                  (pointerup)="onViewportPointerUp($event)"
+                  (contextmenu)="onEditorContextMenu($event)"
+                >
+                  <textarea
+                    #imeInput
+                    class="se-ime-capture"
+                    aria-label="Code editor input"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    (focus)="editorFocused.set(true)"
+                    (blur)="editorFocused.set(false)"
+                    (compositionstart)="isComposing.set(true)"
+                    (compositionend)="onCompositionEnd($event)"
+                    (input)="onImeInput($event)"
+                    (keydown)="onEditorKeydown($event)"
+                  ></textarea>
 
-                @for (line of primaryLines(); track line.lineNumber) {
-                  <div
-                    class="se-row"
-                    [class.active-line]="line.isActiveLine"
-                    [class.whole-line-deco]="line.hasWholeLineDeco"
-                  >
-                    <div class="se-gutter">
-                      @if (line.runnableScript; as scriptName) {
-                        <button
-                          type="button"
-                          class="se-run-btn"
-                          [attr.aria-label]="'Run script ' + scriptName"
-                          [title]="'Run ' + scriptName"
-                          (click)="onRunScript($event, scriptName)"
-                        >
-                          &gt;
-                        </button>
-                      }
-                      @if (line.gutterIcon) {
-                        <span
-                          class="se-gutter-badge"
-                          [class.badge-error]="line.gutterKind === 'error'"
-                          [class.badge-warning]="line.gutterKind === 'warning'"
-                        >
-                          {{ line.gutterIcon }}
-                        </span>
-                      }
-                      <span class="se-linenum">{{ line.lineNumber }}</span>
+                  @for (line of primaryLines(); track line.lineNumber) {
+                    @if (line.codeLenses.length > 0) {
+                      <div class="se-codelens-row">
+                        @for (lens of line.codeLenses; track lens.label) {
+                          <button
+                            type="button"
+                            class="se-codelens-btn"
+                            (click)="onCodeLensClick(lens)"
+                          >
+                            {{ lens.label }}
+                          </button>
+                        }
+                      </div>
+                    }
+                    <div
+                      class="se-row"
+                      [attr.data-line]="line.lineNumber"
+                      [class.active-line]="line.isActiveLine"
+                      [class.debug-line]="line.isDebugLine"
+                      [class.whole-line-deco]="line.hasWholeLineDeco"
+                    >
+                      <div class="se-gutter" (pointerdown)="onGutterPointerDown($event, line)">
+                        @if (line.breakpoint; as bp) {
+                          <span
+                            class="se-bp-dot"
+                            [class.logpoint]="bp.kind === 'logpoint'"
+                            [class.disabled]="!bp.enabled"
+                            [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
+                          >
+                            <dc-icon
+                              [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
+                              [size]="10"
+                              [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
+                            />
+                          </span>
+                        }
+                        @if (line.coverage; as cov) {
+                          <span
+                            class="se-cov-bar"
+                            [attr.data-cov]="cov.status"
+                            [title]="'Coverage: ' + cov.status + ' (' + cov.hits + ' hits)'"
+                          ></span>
+                        }
+                        @if (line.gitHunk; as hunk) {
+                          <button
+                            type="button"
+                            class="se-git-bar"
+                            [attr.data-kind]="hunk.kind"
+                            [attr.aria-label]="
+                              'Inspect git ' + hunk.kind + ' hunk at line ' + line.lineNumber
+                            "
+                            title="Click to peek Git diff hunk"
+                            (click)="toggleHunkPeek($event, hunk)"
+                          ></button>
+                        }
+                        @if (line.runnableScript; as scriptName) {
+                          <button
+                            type="button"
+                            class="se-run-btn"
+                            [attr.aria-label]="'Run script ' + scriptName"
+                            [title]="'Run ' + scriptName"
+                            (click)="onRunScript($event, scriptName)"
+                          >
+                            <dc-icon name="play" [size]="11" tone="success" />
+                          </button>
+                        }
+                        @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
+                          <span class="se-gutter-badge" aria-hidden="true">
+                            <dc-icon
+                              [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
+                              [size]="12"
+                              [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
+                            />
+                          </span>
+                        }
+                        <span class="se-linenum">{{ line.displayLineNumber }}</span>
+                        @if (line.foldRange) {
+                          <button
+                            type="button"
+                            class="se-fold-btn"
+                            [attr.aria-label]="
+                              (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
+                            "
+                            (click)="toggleFold($event, line.lineNumber)"
+                          >
+                            <dc-icon
+                              [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
+                              [size]="11"
+                              tone="muted"
+                            />
+                          </button>
+                        }
+                      </div>
+
+                      <div
+                        class="se-code-line"
+                        [attr.data-line]="line.lineNumber"
+                        (pointerdown)="onCodeLinePointerDown($event, line)"
+                        (dblclick)="onCodeLineDoubleClick($event, line)"
+                      >
+                        @for (rect of line.selectionRects; track $index) {
+                          <span
+                            class="se-sel-rect"
+                            [style.left.px]="rect.startCol * charWidthPx() + 12"
+                            [style.width.px]="rect.widthCols * charWidthPx()"
+                            aria-hidden="true"
+                          ></span>
+                        }
+                        @for (swatch of line.colors; track swatch.startCol) {
+                          <button
+                            type="button"
+                            class="se-color-swatch"
+                            [style.background-color]="swatch.hex"
+                            [attr.aria-label]="'Edit color ' + swatch.raw"
+                            [title]="'Click to edit color ' + swatch.raw"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="openColorPicker($event, swatch)"
+                          ></button>
+                        }
+                        @for (seg of line.segments; track seg.key) {
+                          <span
+                            [class]="
+                              seg.tokenClass +
+                              (seg.decoClass ? ' ' + seg.decoClass : '') +
+                              (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                            "
+                            [attr.title]="seg.tooltip"
+                            >{{ seg.text }}</span
+                          >
+                        }
+                        @if (line.segments.length === 0) {
+                          <span class="se-empty-line">&nbsp;</span>
+                        }
+                        @if (line.isFoldedHeader) {
+                          <button
+                            type="button"
+                            class="se-fold-chip"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="toggleFold($event, line.lineNumber)"
+                          >
+                            ... ({{ line.foldedLineCount }} lines)
+                          </button>
+                        }
+                        @for (hint of line.inlayHints; track hint.column + hint.label) {
+                          <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
+                        }
+                        @if (line.isActiveLine && activeGhostText(); as ghost) {
+                          <span class="se-ghost-text" aria-hidden="true">{{ ghost }}</span>
+                        }
+                        @if (line.inlineDebugValue; as dbgVal) {
+                          <span
+                            class="se-debug-inline"
+                            [class.changed]="dbgVal.changed"
+                            aria-hidden="true"
+                          >
+                            {{ dbgVal.label }}
+                          </span>
+                        }
+                        @if (line.blame; as blame) {
+                          <span class="se-blame-inline" aria-hidden="true">
+                            {{ blame.author }}, {{ blame.relativeTime }} - {{ blame.summary }}
+                          </span>
+                        }
+                        @for (col of line.caretCols; track $index) {
+                          <span
+                            class="se-caret"
+                            [class.block]="blockCaret()"
+                            [style.left.px]="col * charWidthPx() + 12"
+                            aria-hidden="true"
+                          ></span>
+                        }
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      class="se-code-line"
-                      [attr.aria-label]="'Line ' + line.lineNumber"
-                      (click)="onLineClick($event, line)"
-                      (dblclick)="onLineDoubleClick($event, line)"
-                    >
-                      @for (swatch of line.colors; track swatch.startCol) {
-                        <span
-                          class="se-color-swatch"
-                          [style.background-color]="swatch.hex"
-                          [title]="swatch.raw"
-                          aria-hidden="true"
-                        ></span>
-                      }
-                      @for (seg of line.segments; track seg.key) {
-                        <span
-                          [class]="seg.tokenClass + (seg.decoClass ? ' ' + seg.decoClass : '')"
-                          [attr.title]="seg.tooltip"
-                          >{{ seg.text }}</span
-                        >
-                      }
-                      @if (line.segments.length === 0) {
-                        <span class="se-empty-line">&nbsp;</span>
-                      }
-                      @for (col of line.caretCols; track $index) {
-                        <span class="se-caret" [style.left.ch]="col" aria-hidden="true"></span>
-                      }
-                    </button>
-                  </div>
+                    @if (
+                      activeHunkPeek()?.startLine === line.lineNumber && activeHunkPeek();
+                      as peekHunk
+                    ) {
+                      <div class="se-hunk-peek" role="region" aria-label="Inline Git diff hunk">
+                        <div class="se-hunk-header">
+                          <span
+                            >Git {{ peekHunk.kind }} hunk (L{{ peekHunk.startLine }}-{{
+                              peekHunk.endLine
+                            }})</span
+                          >
+                          <div class="se-hunk-actions">
+                            <button
+                              type="button"
+                              class="se-action-btn"
+                              (click)="stageGitHunk.emit(peekHunk)"
+                            >
+                              Stage Hunk
+                            </button>
+                            <button
+                              type="button"
+                              class="se-action-btn"
+                              (click)="revertGitHunk.emit(peekHunk)"
+                            >
+                              Revert Hunk
+                            </button>
+                            <button
+                              type="button"
+                              class="se-icon-btn"
+                              aria-label="Close hunk diff"
+                              (click)="activeHunkPeek.set(null)"
+                            >
+                              <dc-icon name="close" [size]="12" />
+                            </button>
+                          </div>
+                        </div>
+                        <pre class="se-hunk-orig">{{
+                          peekHunk.originalLines.join(
+                            '
+'
+                          ) || '(empty original)'
+                        }}</pre>
+                      </div>
+                    }
+                  }
+
+                  @if (peekLocations().length > 0) {
+                    <dc-editor-peek-zone
+                      [title]="peekTitle()"
+                      [locations]="peekLocations()"
+                      (openLocation)="onPeekOpenLocation($event)"
+                      (closed)="peekLocations.set([])"
+                    />
+                  }
+                </div>
+
+                @if (minimapEnabled()) {
+                  <dc-editor-minimap
+                    [lines]="minimapSampleLines()"
+                    [totalLines]="primaryFrame()?.totalLines ?? 1"
+                    [firstLine]="primaryFirstLine()"
+                    [visibleRows]="effectiveVisibleRows()"
+                    [stripes]="overviewStripes()"
+                    (scrollToLine)="scrollPrimaryToLine($event)"
+                  />
                 }
               </div>
             </div>
@@ -470,12 +1017,16 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
                 @for (line of secondaryLines(); track line.lineNumber) {
                   <div class="se-row" [class.active-line]="line.isActiveLine">
                     <div class="se-gutter">
-                      <span class="se-linenum">{{ line.lineNumber }}</span>
+                      <span class="se-linenum">{{ line.displayLineNumber }}</span>
                     </div>
                     <div class="se-code-line se-code-readonly">
                       @for (seg of line.segments; track seg.key) {
                         <span
-                          [class]="seg.tokenClass + (seg.decoClass ? ' ' + seg.decoClass : '')"
+                          [class]="
+                            seg.tokenClass +
+                            (seg.decoClass ? ' ' + seg.decoClass : '') +
+                            (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                          "
                           >{{ seg.text }}</span
                         >
                       }
@@ -490,90 +1041,424 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
           </dc-split-pane>
         } @else {
           <div class="se-pane se-pane-primary">
-            <div
-              class="se-viewport"
-              role="region"
-              aria-label="Code editor"
-              (wheel)="onViewportWheel($event, 'primary')"
-              (mousedown)="focusImeInput()"
-            >
-              <textarea
-                #imeInput
-                class="se-ime-capture"
-                aria-label="Code editor input"
-                autocomplete="off"
-                autocorrect="off"
-                autocapitalize="off"
-                spellcheck="false"
-                (compositionstart)="isComposing.set(true)"
-                (compositionend)="onCompositionEnd($event)"
-                (input)="onImeInput($event)"
-                (keydown)="onEditorKeydown($event)"
-              ></textarea>
+            <div class="se-pane-body">
+              <div
+                #primaryViewport
+                class="se-viewport"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Code editor"
+                (wheel)="onViewportWheel($event, 'primary')"
+                (pointerdown)="onViewportPointerDown($event)"
+                (pointermove)="onViewportPointerMove($event)"
+                (pointerup)="onViewportPointerUp($event)"
+                (contextmenu)="onEditorContextMenu($event)"
+              >
+                <textarea
+                  #imeInput
+                  class="se-ime-capture"
+                  aria-label="Code editor input"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  (focus)="editorFocused.set(true)"
+                  (blur)="editorFocused.set(false)"
+                  (compositionstart)="isComposing.set(true)"
+                  (compositionend)="onCompositionEnd($event)"
+                  (input)="onImeInput($event)"
+                  (keydown)="onEditorKeydown($event)"
+                ></textarea>
 
-              @for (line of primaryLines(); track line.lineNumber) {
-                <div
-                  class="se-row"
-                  [class.active-line]="line.isActiveLine"
-                  [class.whole-line-deco]="line.hasWholeLineDeco"
-                >
-                  <div class="se-gutter">
-                    @if (line.runnableScript; as scriptName) {
-                      <button
-                        type="button"
-                        class="se-run-btn"
-                        [attr.aria-label]="'Run script ' + scriptName"
-                        [title]="'Run ' + scriptName"
-                        (click)="onRunScript($event, scriptName)"
-                      >
-                        &gt;
-                      </button>
-                    }
-                    @if (line.gutterIcon) {
-                      <span
-                        class="se-gutter-badge"
-                        [class.badge-error]="line.gutterKind === 'error'"
-                        [class.badge-warning]="line.gutterKind === 'warning'"
-                      >
-                        {{ line.gutterIcon }}
-                      </span>
-                    }
-                    <span class="se-linenum">{{ line.lineNumber }}</span>
+                @if (showVerticalRuler()) {
+                  <div
+                    class="se-vertical-ruler"
+                    [style.left.px]="verticalRulerColumn() * charWidthPx() + 86"
+                    aria-hidden="true"
+                  ></div>
+                }
+
+                @for (line of primaryLines(); track line.lineNumber) {
+                  @if (line.codeLenses.length > 0) {
+                    <div class="se-codelens-row">
+                      @for (lens of line.codeLenses; track lens.label) {
+                        <button
+                          type="button"
+                          class="se-codelens-btn"
+                          (click)="onCodeLensClick(lens)"
+                        >
+                          {{ lens.label }}
+                        </button>
+                      }
+                    </div>
+                  }
+                  <div
+                    class="se-row"
+                    [attr.data-line]="line.lineNumber"
+                    [class.active-line]="line.isActiveLine"
+                    [class.debug-line]="line.isDebugLine"
+                    [class.whole-line-deco]="line.hasWholeLineDeco"
+                  >
+                    <div class="se-gutter" (pointerdown)="onGutterPointerDown($event, line)">
+                      @if (line.breakpoint; as bp) {
+                        <span
+                          class="se-bp-dot"
+                          [class.logpoint]="bp.kind === 'logpoint'"
+                          [class.disabled]="!bp.enabled"
+                          [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
+                        >
+                          <dc-icon
+                            [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
+                            [size]="10"
+                            [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
+                          />
+                        </span>
+                      }
+                      @if (line.coverage; as cov) {
+                        <span
+                          class="se-cov-bar"
+                          [attr.data-cov]="cov.status"
+                          [title]="'Coverage: ' + cov.status + ' (' + cov.hits + ' hits)'"
+                        ></span>
+                      }
+                      @if (line.gitHunk; as hunk) {
+                        <button
+                          type="button"
+                          class="se-git-bar"
+                          [attr.data-kind]="hunk.kind"
+                          [attr.aria-label]="
+                            'Inspect git ' + hunk.kind + ' hunk at line ' + line.lineNumber
+                          "
+                          title="Click to peek Git diff hunk"
+                          (click)="toggleHunkPeek($event, hunk)"
+                        ></button>
+                      }
+                      @if (line.runnableScript; as scriptName) {
+                        <button
+                          type="button"
+                          class="se-run-btn"
+                          [attr.aria-label]="'Run script ' + scriptName"
+                          [title]="'Run ' + scriptName"
+                          (click)="onRunScript($event, scriptName)"
+                        >
+                          <dc-icon name="play" [size]="11" tone="success" />
+                        </button>
+                      }
+                      @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
+                        <span class="se-gutter-badge" aria-hidden="true">
+                          <dc-icon
+                            [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
+                            [size]="12"
+                            [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
+                          />
+                        </span>
+                      }
+                      <span class="se-linenum">{{ line.displayLineNumber }}</span>
+                      @if (line.foldRange) {
+                        <button
+                          type="button"
+                          class="se-fold-btn"
+                          [attr.aria-label]="
+                            (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
+                          "
+                          (click)="toggleFold($event, line.lineNumber)"
+                        >
+                          <dc-icon
+                            [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
+                            [size]="11"
+                            tone="muted"
+                          />
+                        </button>
+                      }
+                    </div>
+
+                    <div
+                      class="se-code-line"
+                      [attr.data-line]="line.lineNumber"
+                      (pointerdown)="onCodeLinePointerDown($event, line)"
+                      (dblclick)="onCodeLineDoubleClick($event, line)"
+                    >
+                      @for (rect of line.selectionRects; track $index) {
+                        <span
+                          class="se-sel-rect"
+                          [style.left.px]="rect.startCol * charWidthPx() + 12"
+                          [style.width.px]="rect.widthCols * charWidthPx()"
+                          aria-hidden="true"
+                        ></span>
+                      }
+                      @for (swatch of line.colors; track swatch.startCol) {
+                        <button
+                          type="button"
+                          class="se-color-swatch"
+                          [style.background-color]="swatch.hex"
+                          [attr.aria-label]="'Edit color ' + swatch.raw"
+                          [title]="'Click to edit color ' + swatch.raw"
+                          (pointerdown)="$event.stopPropagation()"
+                          (click)="openColorPicker($event, swatch)"
+                        ></button>
+                      }
+                      @for (seg of line.segments; track seg.key) {
+                        <span
+                          [class]="
+                            seg.tokenClass +
+                            (seg.decoClass ? ' ' + seg.decoClass : '') +
+                            (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                          "
+                          [attr.title]="seg.tooltip"
+                          >{{ seg.text }}</span
+                        >
+                      }
+                      @if (line.segments.length === 0) {
+                        <span class="se-empty-line">&nbsp;</span>
+                      }
+                      @if (line.isFoldedHeader) {
+                        <button
+                          type="button"
+                          class="se-fold-chip"
+                          (pointerdown)="$event.stopPropagation()"
+                          (click)="toggleFold($event, line.lineNumber)"
+                        >
+                          ... ({{ line.foldedLineCount }} lines)
+                        </button>
+                      }
+                      @for (hint of line.inlayHints; track hint.column + hint.label) {
+                        <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
+                      }
+                      @if (line.isActiveLine && activeGhostText(); as ghost) {
+                        <span class="se-ghost-text" aria-hidden="true">{{ ghost }}</span>
+                      }
+                      @if (line.inlineDebugValue; as dbgVal) {
+                        <span
+                          class="se-debug-inline"
+                          [class.changed]="dbgVal.changed"
+                          aria-hidden="true"
+                        >
+                          {{ dbgVal.label }}
+                        </span>
+                      }
+                      @if (line.blame; as blame) {
+                        <span class="se-blame-inline" aria-hidden="true">
+                          {{ blame.author }}, {{ blame.relativeTime }} - {{ blame.summary }}
+                        </span>
+                      }
+                      @for (col of line.caretCols; track $index) {
+                        <span
+                          class="se-caret"
+                          [class.block]="blockCaret()"
+                          [style.left.px]="col * charWidthPx() + 12"
+                          aria-hidden="true"
+                        ></span>
+                      }
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    class="se-code-line"
-                    [attr.aria-label]="'Line ' + line.lineNumber"
-                    (click)="onLineClick($event, line)"
-                    (dblclick)="onLineDoubleClick($event, line)"
-                  >
-                    @for (swatch of line.colors; track swatch.startCol) {
-                      <span
-                        class="se-color-swatch"
-                        [style.background-color]="swatch.hex"
-                        [title]="swatch.raw"
-                        aria-hidden="true"
-                      ></span>
-                    }
-                    @for (seg of line.segments; track seg.key) {
-                      <span
-                        [class]="seg.tokenClass + (seg.decoClass ? ' ' + seg.decoClass : '')"
-                        [attr.title]="seg.tooltip"
-                        >{{ seg.text }}</span
-                      >
-                    }
-                    @if (line.segments.length === 0) {
-                      <span class="se-empty-line">&nbsp;</span>
-                    }
-                    @for (col of line.caretCols; track $index) {
-                      <span class="se-caret" [style.left.ch]="col" aria-hidden="true"></span>
-                    }
-                  </button>
-                </div>
+                  @if (
+                    activeHunkPeek()?.startLine === line.lineNumber && activeHunkPeek();
+                    as peekHunk
+                  ) {
+                    <div class="se-hunk-peek" role="region" aria-label="Inline Git diff hunk">
+                      <div class="se-hunk-header">
+                        <span
+                          >Git {{ peekHunk.kind }} hunk (L{{ peekHunk.startLine }}-{{
+                            peekHunk.endLine
+                          }})</span
+                        >
+                        <div class="se-hunk-actions">
+                          <button
+                            type="button"
+                            class="se-action-btn"
+                            (click)="stageGitHunk.emit(peekHunk)"
+                          >
+                            Stage Hunk
+                          </button>
+                          <button
+                            type="button"
+                            class="se-action-btn"
+                            (click)="revertGitHunk.emit(peekHunk)"
+                          >
+                            Revert Hunk
+                          </button>
+                          <button
+                            type="button"
+                            class="se-icon-btn"
+                            aria-label="Close hunk diff"
+                            (click)="activeHunkPeek.set(null)"
+                          >
+                            <dc-icon name="close" [size]="12" />
+                          </button>
+                        </div>
+                      </div>
+                      <pre class="se-hunk-orig">{{
+                        peekHunk.originalLines.join(
+                          '
+'
+                        ) || '(empty original)'
+                      }}</pre>
+                    </div>
+                  }
+                }
+
+                @if (peekLocations().length > 0) {
+                  <dc-editor-peek-zone
+                    [title]="peekTitle()"
+                    [locations]="peekLocations()"
+                    (openLocation)="onPeekOpenLocation($event)"
+                    (closed)="peekLocations.set([])"
+                  />
+                }
+              </div>
+
+              <!-- Virtual Vertical Scrollbar (Prompt 021) -->
+              <div
+                class="se-vscroll"
+                role="scrollbar"
+                aria-label="Vertical editor scrollbar"
+                aria-orientation="vertical"
+                [attr.aria-valuemin]="1"
+                [attr.aria-valuemax]="primaryFrame()?.totalLines ?? 1"
+                [attr.aria-valuenow]="primaryFirstLine()"
+                (pointerdown)="onVScrollPointerDown($event)"
+                (pointermove)="onVScrollPointerMove($event)"
+                (pointerup)="onVScrollPointerUp($event)"
+              >
+                <div
+                  class="se-vscroll-thumb"
+                  [style.top.%]="vScrollTopPct()"
+                  [style.height.%]="vScrollHeightPct()"
+                ></div>
+              </div>
+
+              @if (minimapEnabled()) {
+                <dc-editor-minimap
+                  [lines]="minimapSampleLines()"
+                  [totalLines]="primaryFrame()?.totalLines ?? 1"
+                  [firstLine]="primaryFirstLine()"
+                  [visibleRows]="effectiveVisibleRows()"
+                  [stripes]="overviewStripes()"
+                  (scrollToLine)="scrollPrimaryToLine($event)"
+                />
               }
             </div>
           </div>
+        }
+
+        <!-- Floating Editor Overlays (IntelliSense, Hover, Signature, Code Actions, Rename, Color Picker, Clipboard History) -->
+        @if (completionOpen() && completionItems().length > 0) {
+          <dc-editor-completion-popup
+            [items]="completionItems()"
+            [activeIndex]="completionIndex()"
+            (activeIndexChange)="completionIndex.set($event)"
+            (accepted)="acceptCompletion($event)"
+          />
+        }
+
+        @if (signatureHelp(); as sig) {
+          <div class="se-sig-popup" role="status" aria-label="Parameter hints">
+            <span class="se-sig-text">{{ sig.signatures[sig.activeSignature]?.label }}</span>
+            <button
+              type="button"
+              class="se-icon-btn"
+              aria-label="Close parameter hints"
+              (click)="signatureHelp.set(null)"
+            >
+              <dc-icon name="close" [size]="11" />
+            </button>
+          </div>
+        }
+
+        @if (hoverCard(); as hover) {
+          <div class="se-hover-card" role="dialog" aria-label="Symbol documentation">
+            <div class="se-hover-head">
+              <code>{{ hover.signature }}</code>
+              <button
+                type="button"
+                class="se-icon-btn"
+                aria-label="Close hover card"
+                (click)="hoverCard.set(null)"
+              >
+                <dc-icon name="close" [size]="11" />
+              </button>
+            </div>
+            <p class="se-hover-doc">{{ hover.documentation }}</p>
+            <div class="se-hover-links">
+              <button type="button" class="se-action-btn" (click)="openPeekDefinition()">
+                Peek Definition
+              </button>
+              <button type="button" class="se-action-btn" (click)="openInlineRename()">
+                Rename (F2)
+              </button>
+            </div>
+          </div>
+        }
+
+        @if (codeActionsOpen() && activeCodeActions().length > 0) {
+          <div class="se-code-actions" role="menu" aria-label="Code Actions and Quick Fixes">
+            @for (action of activeCodeActions(); track action.id) {
+              <button
+                type="button"
+                role="menuitem"
+                class="se-ca-item"
+                (click)="applyCodeAction(action)"
+              >
+                <dc-icon
+                  [name]="
+                    action.category === 'ai'
+                      ? 'sparkles'
+                      : action.category === 'quickfix'
+                        ? 'lightbulb'
+                        : 'wand'
+                  "
+                  [size]="13"
+                  tone="accent"
+                />
+                <span>{{ action.title }}</span>
+              </button>
+            }
+          </div>
+        }
+
+        @if (inlineRenameOpen()) {
+          <form
+            class="se-rename-box"
+            role="dialog"
+            aria-label="Rename symbol"
+            (submit)="commitInlineRename($event)"
+          >
+            <dc-icon name="edit" [size]="13" tone="accent" />
+            <input
+              type="text"
+              class="se-rename-input"
+              aria-label="New symbol name"
+              [value]="inlineRenameDraft()"
+              (input)="onInlineRenameInput($event)"
+              (keydown.escape)="inlineRenameOpen.set(false)"
+            />
+            <button type="submit" class="se-action-btn active">Rename</button>
+            <button
+              type="button"
+              class="se-icon-btn"
+              aria-label="Cancel rename"
+              (click)="inlineRenameOpen.set(false)"
+            >
+              <dc-icon name="close" [size]="12" />
+            </button>
+          </form>
+        }
+
+        @if (activeColorPicker(); as colorReq) {
+          <dc-editor-color-picker
+            [request]="colorReq"
+            (applied)="applyColorPicker($event)"
+            (closed)="activeColorPicker.set(null)"
+          />
+        }
+
+        @if (clipboardHistoryOpen()) {
+          <dc-editor-clipboard-popup
+            [entries]="clipboard.history()"
+            (selected)="pasteFromHistory($event)"
+            (closed)="clipboardHistoryOpen.set(false)"
+          />
         }
       </div>
 
@@ -586,6 +1471,15 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
           }
         </div>
         <div class="se-status-right">
+          <button
+            type="button"
+            class="se-status-btn"
+            aria-label="Cycle line number mode"
+            title="Cycle Absolute / Relative / Hybrid line numbers"
+            (click)="cycleLineNumberMode()"
+          >
+            Ln: {{ lineNumberMode() }}
+          </button>
           <span class="se-status-item">{{ languageLabel() }}</span>
           <span class="se-status-item">{{ encodingLabel() }}</span>
           <button
@@ -632,7 +1526,17 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       font-family: var(--dc-font-ui);
     }
 
+    :host(.se-ligatures) .se-viewport {
+      font-variant-ligatures: contextual common-ligatures;
+    }
+
+    :host(.se-word-wrap) .se-code-line {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
     .se-shell {
+      position: relative;
       display: flex;
       flex-direction: column;
       width: 100%;
@@ -668,6 +1572,7 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       display: inline-flex;
       align-items: center;
       border-radius: var(--dc-radius-sm);
+      border-top: 2px solid var(--se-tab-accent, transparent);
       background: transparent;
       color: var(--dc-text-muted);
     }
@@ -678,15 +1583,19 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       box-shadow: inset 0 -2px 0 var(--dc-accent);
     }
 
+    .se-tab.preview .se-tab-title {
+      font-style: italic;
+    }
+
     .se-tab-select {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       border: none;
       background: transparent;
       color: inherit;
       font-size: 12px;
-      padding: 5px 8px;
+      padding: 4px 7px;
       cursor: pointer;
     }
 
@@ -694,11 +1603,15 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     .se-icon-btn,
     .se-action-btn,
     .se-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--dc-text-muted);
       font-size: 11px;
-      padding: 2px 6px;
+      padding: 3px 6px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
     }
@@ -712,7 +1625,8 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     }
 
     .se-action-btn.active,
-    .se-toggle-btn.active {
+    .se-toggle-btn.active,
+    .se-icon-btn.active {
       background: var(--dc-bg-selected);
       border-color: var(--dc-accent);
       color: var(--dc-text);
@@ -729,7 +1643,7 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     .se-tab-actions {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
     }
 
@@ -741,6 +1655,27 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       min-height: 24px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .se-breadcrumb-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .se-lightbulb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: var(--dc-radius-sm);
+    }
+
+    .se-lightbulb-btn:hover {
+      background: var(--dc-bg-hover);
     }
 
     .se-findbar {
@@ -755,7 +1690,7 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     .se-find-row {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex-wrap: wrap;
     }
 
@@ -783,7 +1718,44 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       min-width: 64px;
     }
 
+    .se-sticky-bar {
+      display: flex;
+      flex-direction: column;
+      background: var(--ed-gutter-bg);
+      border-bottom: 1px solid var(--dc-border);
+      box-shadow: var(--dc-shadow);
+      z-index: 5;
+    }
+
+    .se-sticky-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border: none;
+      background: transparent;
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: calc(var(--ed-font-size, 13px) * 0.92);
+      padding: 2px 10px;
+      text-align: left;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .se-sticky-row:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .se-sticky-ln {
+      color: var(--ed-gutter-fg);
+      min-width: 28px;
+      text-align: right;
+    }
+
     .se-workspace {
+      position: relative;
       flex: 1 1 auto;
       display: flex;
       min-width: 0;
@@ -800,6 +1772,15 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       background: var(--ed-bg);
     }
 
+    .se-pane-body {
+      position: relative;
+      flex: 1 1 auto;
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
     .se-split-header {
       padding: 3px 10px;
       font-size: 11px;
@@ -811,13 +1792,48 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     .se-viewport {
       position: relative;
       flex: 1 1 auto;
-      overflow: auto;
+      overflow: hidden;
       font-family: var(--dc-font-mono);
       font-size: var(--ed-font-size, var(--dc-font-size-code));
       line-height: 1.55;
       background: var(--ed-bg);
       color: var(--ed-text);
-      padding: 6px 0;
+      padding: 4px 0;
+      user-select: none;
+      cursor: text;
+    }
+
+    .se-vertical-ruler {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: var(--ed-ruler);
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    .se-vscroll {
+      position: relative;
+      width: 10px;
+      flex: 0 0 10px;
+      background: var(--ed-gutter-bg);
+      border-left: 1px solid var(--dc-border-subtle);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .se-vscroll-thumb {
+      position: absolute;
+      left: 1px;
+      right: 1px;
+      min-height: 20px;
+      border-radius: 999px;
+      background: var(--dc-scrollbar-thumb);
+    }
+
+    .se-vscroll:hover .se-vscroll-thumb {
+      background: var(--dc-scrollbar-thumb-hover);
     }
 
     .se-ime-capture {
@@ -832,6 +1848,30 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       pointer-events: none;
     }
 
+    .se-codelens-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 1px 12px 0 84px;
+      font-family: var(--dc-font-ui);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-codelens-btn {
+      border: none;
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-size: 11px;
+      padding: 0 2px;
+      cursor: pointer;
+    }
+
+    .se-codelens-btn:hover {
+      color: var(--dc-accent);
+      text-decoration: underline;
+    }
+
     .se-row {
       display: flex;
       align-items: stretch;
@@ -842,52 +1882,102 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       background: var(--ed-line-highlight);
     }
 
+    .se-row.debug-line {
+      background: var(--ed-diff-modified);
+    }
+
     .se-gutter {
-      flex: 0 0 64px;
+      position: relative;
+      flex: 0 0 74px;
       display: inline-flex;
       align-items: center;
       justify-content: flex-end;
-      gap: 4px;
-      padding: 0 10px 0 6px;
+      gap: 3px;
+      padding: 0 6px 0 4px;
       background: var(--ed-gutter-bg);
       color: var(--ed-gutter-fg);
       border-right: 1px solid var(--dc-border-subtle);
       user-select: none;
+      cursor: pointer;
     }
 
     .se-linenum {
       font-variant-numeric: tabular-nums;
       font-size: 0.9em;
+      min-width: 24px;
+      text-align: right;
     }
 
-    .se-run-btn {
+    .se-bp-dot {
+      display: inline-flex;
+      align-items: center;
+      margin-right: auto;
+    }
+
+    .se-bp-dot.disabled {
+      opacity: 0.35;
+    }
+
+    .se-cov-bar {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3px;
+    }
+
+    .se-cov-bar[data-cov='covered'] {
+      background: var(--dc-success);
+    }
+
+    .se-cov-bar[data-cov='partial'] {
+      background: var(--dc-warning);
+    }
+
+    .se-cov-bar[data-cov='uncovered'] {
+      background: var(--dc-danger);
+    }
+
+    .se-git-bar {
+      position: absolute;
+      right: 0;
+      top: 1px;
+      bottom: 1px;
+      width: 3px;
+      padding: 0;
+      border: none;
+      cursor: pointer;
+      background: var(--dc-accent);
+    }
+
+    .se-git-bar[data-kind='added'] {
+      background: var(--dc-success);
+    }
+
+    .se-git-bar[data-kind='deleted'] {
+      background: var(--dc-danger);
+    }
+
+    .se-run-btn,
+    .se-fold-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       border: none;
       background: transparent;
-      color: var(--dc-success);
-      font-weight: 700;
-      font-size: 11px;
-      padding: 0 3px;
-      border-radius: var(--dc-radius-sm);
+      padding: 1px;
+      border-radius: 3px;
       cursor: pointer;
     }
 
-    .se-run-btn:hover {
+    .se-run-btn:hover,
+    .se-fold-btn:hover {
       background: var(--dc-bg-hover);
     }
 
     .se-gutter-badge {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 0 3px;
-      border-radius: 3px;
-    }
-
-    .se-gutter-badge.badge-error {
-      color: var(--dc-danger);
-    }
-
-    .se-gutter-badge.badge-warning {
-      color: var(--dc-warning);
+      display: inline-flex;
+      align-items: center;
     }
 
     .se-code-line {
@@ -895,8 +1985,6 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       flex: 1 1 auto;
       display: inline-flex;
       align-items: center;
-      border: none;
-      background: transparent;
       color: inherit;
       font: inherit;
       text-align: left;
@@ -904,21 +1992,83 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       padding: 0 12px;
       margin: 0;
       cursor: text;
+      min-width: 0;
     }
 
-    .se-code-line:focus-visible {
-      outline: none;
-      box-shadow: inset var(--dc-focus-ring);
+    .se-sel-rect {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      background: var(--ed-selection);
+      border-radius: 2px;
+      pointer-events: none;
+    }
+
+    :host(.se-unfocused) .se-sel-rect {
+      background: var(--ed-selection-inactive);
     }
 
     .se-color-swatch {
       display: inline-block;
-      width: 10px;
-      height: 10px;
+      width: 11px;
+      height: 11px;
+      padding: 0;
       border-radius: 2px;
       border: 1px solid var(--dc-border);
       margin-right: 4px;
       flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .se-fold-chip {
+      margin-left: 6px;
+      padding: 0 6px;
+      border: 1px solid var(--dc-border);
+      border-radius: 999px;
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-ui);
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .se-inlay-hint {
+      margin-left: 5px;
+      padding: 0 4px;
+      border-radius: 3px;
+      background: var(--ed-inlay-bg);
+      color: var(--ed-inlay-fg);
+      font-size: 0.85em;
+      pointer-events: none;
+    }
+
+    .se-ghost-text {
+      color: var(--ed-ghost-fg);
+      font-style: italic;
+      pointer-events: none;
+    }
+
+    .se-debug-inline {
+      margin-left: 14px;
+      padding: 0 6px;
+      border-radius: 3px;
+      background: var(--ed-inlay-bg);
+      color: var(--dc-accent);
+      font-size: 0.85em;
+      pointer-events: none;
+    }
+
+    .se-debug-inline.changed {
+      color: var(--dc-warning);
+      font-weight: 600;
+    }
+
+    .se-blame-inline {
+      margin-left: 18px;
+      color: var(--ed-ghost-fg);
+      font-family: var(--dc-font-ui);
+      font-size: 11px;
+      pointer-events: none;
     }
 
     .se-caret {
@@ -926,45 +2076,214 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       top: 1px;
       bottom: 1px;
       width: 2px;
-      margin-left: 12px;
       background: var(--ed-caret);
       pointer-events: none;
+      animation: se-caret-blink 1.05s ease-in-out infinite;
+    }
+
+    .se-caret.block {
+      width: 1ch;
+      opacity: 0.45;
+    }
+
+    @keyframes se-caret-blink {
+      0%,
+      48% {
+        opacity: 1;
+      }
+      55%,
+      95% {
+        opacity: 0.15;
+      }
+      100% {
+        opacity: 1;
+      }
+    }
+
+    .se-bracket-d0 {
+      color: var(--ed-bracket-1);
+      font-weight: 600;
+    }
+    .se-bracket-d1 {
+      color: var(--ed-bracket-2);
+      font-weight: 600;
+    }
+    .se-bracket-d2 {
+      color: var(--ed-bracket-3);
+      font-weight: 600;
+    }
+    .se-bracket-d3 {
+      color: var(--ed-bracket-4);
+      font-weight: 600;
+    }
+    .se-bracket-d4 {
+      color: var(--ed-bracket-5);
+      font-weight: 600;
+    }
+    .se-bracket-d5 {
+      color: var(--ed-bracket-6);
+      font-weight: 600;
+    }
+    .se-bracket-unmatched {
+      color: var(--dc-danger);
+      text-decoration: underline wavy var(--dc-danger);
+    }
+
+    .se-hunk-peek {
+      margin: 3px 14px 4px 74px;
+      border: 1px solid var(--dc-border);
+      border-left: 3px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      overflow: hidden;
+    }
+
+    .se-hunk-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      background: var(--dc-bg-header);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .se-hunk-actions {
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .se-hunk-orig {
+      margin: 0;
+      padding: 6px 10px;
+      background: var(--ed-diff-removed);
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      overflow-x: auto;
+    }
+
+    .se-sig-popup,
+    .se-hover-card,
+    .se-code-actions,
+    .se-rename-box {
+      position: absolute;
+      left: 84px;
+      top: 12px;
+      z-index: 48;
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-md);
+      box-shadow: var(--dc-shadow);
+    }
+
+    .se-sig-popup {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .se-hover-card {
+      max-width: 420px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .se-hover-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .se-hover-doc {
+      margin: 0;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-hover-links {
+      display: flex;
+      gap: 6px;
+    }
+
+    .se-code-actions {
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 240px;
+    }
+
+    .se-ca-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      border: none;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      font-size: 12px;
+      padding: 5px 8px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .se-ca-item:hover {
+      background: var(--dc-bg-selected);
+    }
+
+    .se-rename-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+    }
+
+    .se-rename-input {
+      border: 1px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--ed-bg);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      padding: 3px 6px;
+      width: 180px;
     }
 
     .syn-keyword {
       color: var(--syn-keyword);
       font-weight: 600;
     }
-
     .syn-string {
       color: var(--syn-string);
     }
-
     .syn-number {
       color: var(--syn-number);
     }
-
     .syn-type {
       color: var(--syn-type);
     }
-
     .syn-function {
       color: var(--syn-function);
     }
-
     .syn-property {
       color: var(--syn-property);
     }
-
     .syn-comment {
       color: var(--syn-comment);
       font-style: italic;
     }
-
     .syn-operator {
       color: var(--syn-operator);
     }
-
     .syn-plain {
       color: var(--ed-text);
     }
@@ -972,27 +2291,21 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
     .deco-error {
       text-decoration: underline wavy var(--dc-danger);
     }
-
     .deco-warning {
       text-decoration: underline wavy var(--dc-warning);
     }
-
     .deco-info {
       text-decoration: underline dotted var(--dc-accent);
     }
-
     .deco-hint {
       text-decoration: underline dotted var(--dc-text-muted);
     }
-
     .deco-deprecated {
       text-decoration: line-through;
     }
-
     .deco-unused {
       opacity: 0.65;
     }
-
     .deco-search-hit {
       background: var(--ed-selection);
       border-radius: 2px;
@@ -1041,24 +2354,58 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
 })
 export class SuperEditorComponent {
   private readonly backend = inject(EDITOR_BACKEND_API);
+  private readonly intelligence = inject(EDITOR_INTELLIGENCE_PROVIDER);
+  readonly clipboard = inject(EditorClipboardService);
+  private readonly contextMenu = inject(ContextMenuService);
+  private readonly destroyRef = inject(DestroyRef);
 
-  /** Optional initial buffers loaded when the editor mounts. */
   readonly initialBuffers = input<readonly CreateBufferOptions[]>([]);
-  /** Number of visible rows requested per viewport frame slice. */
   readonly visibleRows = input<number>(40);
-  /** Number of visible columns requested per viewport frame slice. */
   readonly visibleCols = input<number>(160);
-  /** Zoomable monospace font size in pixels (Cmd/Ctrl+Wheel). */
   readonly fontSize = model<number>(13);
+
+  // External IDE data overlays (Git, Debugger, Test Coverage)
+  readonly gitHunks = input<readonly EditorGitHunk[]>([]);
+  readonly blameAnnotations = input<readonly EditorBlameAnnotation[]>([]);
+  readonly breakpoints = input<readonly EditorBreakpoint[]>([]);
+  readonly inlineDebugValues = input<readonly EditorInlineDebugValue[]>([]);
+  readonly activeDebugLine = input<number | null>(null);
+  readonly coverageLines = input<readonly EditorCoverageLine[]>([]);
+
+  // Visual editor toggles
+  readonly minimapEnabled = model<boolean>(true);
+  readonly stickyScrollEnabled = model<boolean>(true);
+  readonly wordWrap = model<boolean>(false);
+  readonly bracketColorization = model<boolean>(true);
+  readonly showInlayHints = model<boolean>(true);
+  readonly showCodeLens = model<boolean>(true);
+  readonly showInlineBlame = model<boolean>(true);
+  readonly showWhitespace = model<boolean>(false);
+  readonly showVerticalRuler = model<boolean>(true);
+  readonly verticalRulerColumn = input<number>(100);
+  readonly fontLigatures = model<boolean>(true);
+  readonly blockCaret = model<boolean>(false);
+  readonly colorCodedTabs = model<boolean>(true);
+  readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();
   readonly activeFrameChange = output<ViewportFrame | null>();
   readonly bufferSaved = output<BufferSummary>();
   readonly runScript = output<string>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
+  readonly breakpointToggled = output<number>();
+  readonly stageGitHunk = output<EditorGitHunk>();
+  readonly revertGitHunk = output<EditorGitHunk>();
+  readonly codeLensActivated = output<EditorCodeLens>();
+  readonly compareWithClipboardRequested = output<{
+    readonly title: string;
+    readonly left: string;
+    readonly right: string;
+  }>();
 
   private readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
   private readonly findInput = viewChild<ElementRef<HTMLInputElement>>('findInput');
+  private readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
 
   readonly buffers = signal<BufferSummary[]>([]);
   readonly activeBufferId = signal<string | null>(null);
@@ -1066,11 +2413,25 @@ export class SuperEditorComponent {
   readonly primaryFrame = signal<ViewportFrame | null>(null);
   readonly secondaryFrame = signal<ViewportFrame | null>(null);
   readonly primaryFirstLine = signal<number>(1);
+  readonly primaryFirstCol = signal<number>(0);
   readonly secondaryFirstLine = signal<number>(1);
   readonly splitEnabled = signal<boolean>(false);
   readonly splitDirection = signal<'horizontal' | 'vertical'>('horizontal');
   readonly splitRatio = signal<number>(0.5);
+  readonly editorFocused = signal<boolean>(true);
+  readonly measuredRows = signal<number | null>(null);
 
+  // Tab management (Pinned, Preview, Reopen Closed, Reorder)
+  readonly pinnedTabIds = signal<readonly string[]>([]);
+  readonly previewBufferId = signal<string | null>(null);
+  private readonly closedTabStack: ClosedTabRecord[] = [];
+  private draggedTabId: string | null = null;
+
+  // Folding & Full-Text Mirror (for AST/Sticky/Minimap/IntelliSense)
+  readonly activeBufferFullText = signal<string>('');
+  readonly collapsedFoldStarts = signal<ReadonlySet<number>>(new Set());
+
+  // Find & Replace
   readonly findOpen = signal<boolean>(false);
   readonly replaceOpen = signal<boolean>(false);
   readonly searchQuery = signal<string>('');
@@ -1079,22 +2440,179 @@ export class SuperEditorComponent {
     caseSensitive: false,
     wholeWord: false,
     regex: false,
+    preserveCase: false,
+    inSelection: false,
   });
   readonly searchMatches = signal<SearchMatch[]>([]);
   readonly activeMatchIndex = signal<number>(0);
   readonly isComposing = signal<boolean>(false);
 
+  // Overlays
+  readonly completionOpen = signal<boolean>(false);
+  readonly completionItems = signal<readonly EditorCompletionItem[]>([]);
+  readonly completionIndex = signal<number>(0);
+  readonly signatureHelp = signal<EditorSignatureHelp | null>(null);
+  readonly hoverCard = signal<EditorHoverCard | null>(null);
+  readonly codeActionsOpen = signal<boolean>(false);
+  readonly activeCodeActions = signal<readonly EditorCodeActionItem[]>([]);
+  readonly peekLocations = signal<readonly EditorPeekLocation[]>([]);
+  readonly peekTitle = signal<string>('Peek Definition');
+  readonly inlineRenameOpen = signal<boolean>(false);
+  readonly inlineRenameDraft = signal<string>('');
+  private inlineRenameOriginal = '';
+  readonly activeColorPicker = signal<ActiveColorPickerRequest | null>(null);
+  readonly clipboardHistoryOpen = signal<boolean>(false);
+  readonly activeHunkPeek = signal<EditorGitHunk | null>(null);
+
+  // Pointer drag selection state
+  private dragMode: 'none' | 'char' | 'word' | 'line' | 'block' | 'moveText' | 'vscroll' = 'none';
+  private dragAnchor: EditorPosition | null = null;
+  private dragCopyOnly = false;
+  private lastClickTimeMs = 0;
+  private lastClickLine = -1;
+  private clickStreak = 0;
+
+  readonly charWidthPx = computed(() =>
+    measureMonospaceCharWidth('JetBrains Mono, Menlo, monospace', this.fontSize()),
+  );
+
+  readonly effectiveVisibleRows = computed(() =>
+    Math.max(8, this.measuredRows() ?? this.visibleRows()),
+  );
+
   readonly activeBuffer = computed(
     () => this.buffers().find((b) => b.id === this.activeBufferId()) ?? null,
   );
+
+  readonly orderedBuffers = computed(() => {
+    const pinned = new Set(this.pinnedTabIds());
+    const all = this.buffers();
+    return [...all.filter((b) => pinned.has(b.id)), ...all.filter((b) => !pinned.has(b.id))];
+  });
 
   readonly secondaryBufferTitle = computed(() => {
     const id = this.secondaryBufferId() ?? this.activeBufferId();
     return this.buffers().find((b) => b.id === id)?.title ?? 'Split View';
   });
 
-  readonly primaryLines = computed(() => buildRenderedLines(this.primaryFrame()));
-  readonly secondaryLines = computed(() => buildRenderedLines(this.secondaryFrame()));
+  readonly foldRanges = computed<readonly FoldRange[]>(() => {
+    const frame = this.primaryFrame();
+    const text = this.activeBufferFullText();
+    if (!frame || !text) return [];
+    return computeFoldRangesClient(text, frame.language);
+  });
+
+  readonly activeStickyLines = computed<readonly StickyLine[]>(() => {
+    const frame = this.primaryFrame();
+    const text = this.activeBufferFullText();
+    if (!frame || !text || this.primaryFirstLine() <= 1) return [];
+    return computeStickyLinesClient(text, frame.language, this.primaryFirstLine(), 4);
+  });
+
+  readonly activeInlayHints = computed<readonly EditorInlayHint[]>(() => {
+    const frame = this.primaryFrame();
+    const text = this.activeBufferFullText();
+    if (!frame || !text || !this.showInlayHints()) return [];
+    return this.intelligence.provideInlayHints(text, frame.language);
+  });
+
+  readonly activeCodeLenses = computed<readonly EditorCodeLens[]>(() => {
+    const frame = this.primaryFrame();
+    const text = this.activeBufferFullText();
+    if (!frame || !text || !this.showCodeLens()) return [];
+    return this.intelligence.provideCodeLenses(text, frame.language);
+  });
+
+  readonly activeGhostText = computed<string | null>(() => {
+    const frame = this.primaryFrame();
+    const text = this.activeBufferFullText();
+    if (!frame || !text || !this.editorFocused()) return null;
+    return this.intelligence.provideGhostCompletion(text, frame.language, frame.caret);
+  });
+
+  readonly primaryLines = computed(() =>
+    buildRenderedLines(this.primaryFrame(), {
+      lineNumberMode: this.lineNumberMode(),
+      bracketColorization: this.bracketColorization(),
+      foldRanges: this.foldRanges(),
+      collapsedStarts: this.collapsedFoldStarts(),
+      gitHunks: this.gitHunks(),
+      breakpoints: this.breakpoints(),
+      coverageLines: this.coverageLines(),
+      blameAnnotations: this.blameAnnotations(),
+      inlineDebugValues: this.inlineDebugValues(),
+      activeDebugLine: this.activeDebugLine(),
+      codeLenses: this.activeCodeLenses(),
+      inlayHints: this.activeInlayHints(),
+      showInlayHints: this.showInlayHints(),
+      showCodeLens: this.showCodeLens(),
+      showInlineBlame: this.showInlineBlame(),
+      showWhitespace: this.showWhitespace(),
+    }),
+  );
+
+  readonly secondaryLines = computed(() =>
+    buildRenderedLines(this.secondaryFrame(), {
+      lineNumberMode: this.lineNumberMode(),
+      bracketColorization: this.bracketColorization(),
+      foldRanges: [],
+      collapsedStarts: new Set(),
+      gitHunks: [],
+      breakpoints: [],
+      coverageLines: [],
+      blameAnnotations: [],
+      inlineDebugValues: [],
+      activeDebugLine: null,
+      codeLenses: [],
+      inlayHints: [],
+      showInlayHints: false,
+      showCodeLens: false,
+      showInlineBlame: false,
+      showWhitespace: this.showWhitespace(),
+    }),
+  );
+
+  readonly minimapSampleLines = computed(() => {
+    const text = this.activeBufferFullText();
+    if (text) return text.split('\n').slice(0, 200);
+    return (this.primaryFrame()?.lines ?? []).map((l) => l.text);
+  });
+
+  readonly overviewStripes = computed<readonly ScrollbarStripe[]>(() => {
+    const frame = this.primaryFrame();
+    if (!frame) return [];
+    const total = Math.max(1, frame.totalLines);
+    const stripes: ScrollbarStripe[] = [];
+    for (const d of frame.decorations) {
+      if (d.kind === 'error' || d.kind === 'warning' || d.kind === 'searchHit') {
+        stripes.push({
+          lineNumber: d.lineNumber,
+          positionRatio: Math.min(1, Math.max(0, (d.lineNumber - 1) / total)),
+          kind: d.kind,
+          tooltip: d.message ?? null,
+        });
+      }
+    }
+    for (const h of this.gitHunks()) {
+      stripes.push({
+        lineNumber: h.startLine,
+        positionRatio: Math.min(1, Math.max(0, (h.startLine - 1) / total)),
+        kind: h.kind === 'added' ? 'vcsAdded' : h.kind === 'deleted' ? 'vcsDeleted' : 'vcsModified',
+        tooltip: `Git ${h.kind} at line ${h.startLine}`,
+      });
+    }
+    return stripes;
+  });
+
+  readonly vScrollTopPct = computed(() => {
+    const total = Math.max(1, this.primaryFrame()?.totalLines ?? 1);
+    return Math.min(92, Math.max(0, ((this.primaryFirstLine() - 1) / total) * 100));
+  });
+
+  readonly vScrollHeightPct = computed(() => {
+    const total = Math.max(1, this.primaryFrame()?.totalLines ?? 1);
+    return Math.min(100, Math.max(8, (this.effectiveVisibleRows() / total) * 100));
+  });
 
   readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() => {
     const active = this.activeBuffer();
@@ -1106,52 +2624,37 @@ export class SuperEditorComponent {
     return parts.map((label, idx) => ({
       id: parts.slice(0, idx + 1).join('/'),
       label,
+      isFile: idx === parts.length - 1,
+      isDir: idx < parts.length - 1,
+      path: parts.slice(0, idx + 1).join('/'),
     }));
   });
 
   readonly caretLabel = computed(() => {
     const frame = this.primaryFrame();
-    if (!frame) {
-      return 'Ln 1, Col 1';
-    }
+    if (!frame) return 'Ln 1, Col 1';
     return `Ln ${frame.caret.line}, Col ${frame.caret.column}`;
   });
 
   readonly selectionLabel = computed<string | null>(() => {
     const frame = this.primaryFrame();
-    if (!frame) {
-      return null;
-    }
-    if (frame.carets.length > 1) {
-      return `${frame.carets.length} carets`;
-    }
+    if (!frame) return null;
+    if (frame.carets.length > 1) return `${frame.carets.length} carets`;
     const first = frame.carets[0];
-    if (!first) {
-      return null;
-    }
+    if (!first) return null;
     if (first.anchor.line === first.head.line && first.anchor.column === first.head.column) {
       return null;
     }
     const lines = Math.abs(first.head.line - first.anchor.line) + 1;
-    if (lines > 1) {
-      return `${lines} lines selected`;
-    }
-    const cols = Math.abs(first.head.column - first.anchor.column);
-    return `${cols} selected`;
+    if (lines > 1) return `${lines} lines selected`;
+    return `${Math.abs(first.head.column - first.anchor.column)} selected`;
   });
 
   readonly languageLabel = computed(() => this.primaryFrame()?.language ?? 'plainText');
-
-  readonly encodingLabel = computed(() => {
-    const enc = this.primaryFrame()?.encoding ?? 'utf8';
-    return ENCODING_LABELS[enc];
-  });
-
-  readonly lineEndingLabel = computed(() => {
-    const eol = this.primaryFrame()?.lineEnding ?? 'lf';
-    return LINE_ENDING_LABELS[eol];
-  });
-
+  readonly encodingLabel = computed(() => ENCODING_LABELS[this.primaryFrame()?.encoding ?? 'utf8']);
+  readonly lineEndingLabel = computed(
+    () => LINE_ENDING_LABELS[this.primaryFrame()?.lineEnding ?? 'lf'],
+  );
   readonly indentLabel = computed(() => {
     const indent = this.primaryFrame()?.indentStyle ?? { useTabs: false, size: 2 };
     return indent.useTabs ? `Tabs: ${indent.size}` : `Spaces: ${indent.size}`;
@@ -1159,17 +2662,14 @@ export class SuperEditorComponent {
 
   readonly matchSummary = computed(() => {
     const query = this.searchQuery();
-    if (!query) {
-      return '';
-    }
+    if (!query) return '';
     const total = this.searchMatches().length;
-    if (total === 0) {
-      return '0 matches';
-    }
+    if (total === 0) return '0 matches';
     return `${this.activeMatchIndex() + 1} / ${total}`;
   });
 
   private initialized = false;
+  private destroyed = false;
 
   constructor() {
     effect(() => {
@@ -1182,6 +2682,79 @@ export class SuperEditorComponent {
     effect(() => {
       this.activeFrameChange.emit(this.primaryFrame());
     });
+    effect((onCleanup) => {
+      const vp = this.primaryViewport()?.nativeElement;
+      if (!vp || typeof ResizeObserver === 'undefined') return;
+      const obs = new ResizeObserver((entries) => {
+        const height = entries[0]?.contentRect.height ?? 0;
+        if (height > 60) {
+          const linePx = Math.max(16, this.fontSize() * 1.55);
+          this.measuredRows.set(Math.max(12, Math.ceil(height / linePx) + 2));
+        }
+      });
+      obs.observe(vp);
+      onCleanup(() => obs.disconnect());
+    });
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.dragMode = 'none';
+    });
+  }
+
+  tabAccent(path: string | null): string | null {
+    return tabScopeColorToken(path);
+  }
+
+  isTabPinned(bufferId: string): boolean {
+    return this.pinnedTabIds().includes(bufferId);
+  }
+
+  pinTab(bufferId: string): void {
+    this.pinnedTabIds.update((prev) =>
+      prev.includes(bufferId) ? prev.filter((id) => id !== bufferId) : [...prev, bufferId],
+    );
+    if (this.previewBufferId() === bufferId) {
+      this.previewBufferId.set(null);
+    }
+  }
+
+  promotePreviewTab(bufferId: string): void {
+    if (this.previewBufferId() === bufferId) {
+      this.previewBufferId.set(null);
+    }
+  }
+
+  async openPreviewFile(path: string, initialText = ''): Promise<BufferSummary> {
+    const prevPreview = this.previewBufferId();
+    const existing = this.buffers().find((b) => b.path === path);
+    if (existing) {
+      await this.selectBuffer(existing.id);
+      return existing;
+    }
+    if (prevPreview && !this.isTabPinned(prevPreview)) {
+      const prevBuf = this.buffers().find((b) => b.id === prevPreview);
+      if (prevBuf && !prevBuf.dirty) {
+        await this.backend.closeBuffer(prevPreview);
+      }
+    }
+    const summary = await this.backend.openBuffer(path, initialText);
+    this.previewBufferId.set(summary.id);
+    await this.refreshBufferList();
+    await this.selectBuffer(summary.id);
+    return summary;
+  }
+
+  async reopenClosedTab(): Promise<void> {
+    const rec = this.closedTabStack.pop();
+    if (!rec) return;
+    const summary = await this.backend.createBuffer({
+      title: rec.title,
+      path: rec.path,
+      text: rec.text,
+      language: rec.language,
+    });
+    await this.refreshBufferList();
+    await this.selectBuffer(summary.id);
   }
 
   async openBuffer(path: string, initialText = ''): Promise<void> {
@@ -1218,22 +2791,21 @@ export class SuperEditorComponent {
 
   async goToPosition(line: number, column = 1): Promise<void> {
     const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     const targetLine = Math.max(1, Math.trunc(line));
     const targetCol = Math.max(1, Math.trunc(column));
-    const firstLine = Math.max(1, targetLine - Math.floor(this.visibleRows() / 3));
+    const firstLine = Math.max(1, targetLine - Math.floor(this.effectiveVisibleRows() / 3));
     this.primaryFirstLine.set(firstLine);
     await this.backend.setCaret(id, { line: targetLine, column: targetCol });
-    const frame = await this.backend.getViewportFrame(
-      id,
-      firstLine,
-      this.visibleRows(),
-      0,
-      this.visibleCols(),
-    );
-    this.primaryFrame.set(frame);
+    await this.refreshPrimaryFrame();
+  }
+
+  async scrollPrimaryToLine(line: number): Promise<void> {
+    const total = this.primaryFrame()?.totalLines ?? 1;
+    const next = Math.max(1, Math.min(total, Math.trunc(line)));
+    if (next === this.primaryFirstLine()) return;
+    this.primaryFirstLine.set(next);
+    await this.refreshPrimaryFrame();
   }
 
   async openSplit(direction: 'horizontal' | 'vertical'): Promise<void> {
@@ -1256,9 +2828,7 @@ export class SuperEditorComponent {
 
   async getActiveBufferText(): Promise<string> {
     const id = this.activeBufferId();
-    if (!id) {
-      return '';
-    }
+    if (!id) return '';
     return this.backend.getBufferText(id);
   }
 
@@ -1276,21 +2846,41 @@ export class SuperEditorComponent {
   async selectBuffer(bufferId: string): Promise<void> {
     this.activeBufferId.set(bufferId);
     this.primaryFirstLine.set(1);
-    const frame = await this.backend.getViewportFrame(
-      bufferId,
-      1,
-      this.visibleRows(),
-      0,
-      this.visibleCols(),
-    );
-    this.primaryFrame.set(frame);
-    this.activeBufferChange.emit(this.activeBuffer());
+    this.primaryFirstCol.set(0);
+    this.collapsedFoldStarts.set(new Set());
+    this.activeHunkPeek.set(null);
+    this.peekLocations.set([]);
+    this.completionOpen.set(false);
+    this.hoverCard.set(null);
+    await this.refreshPrimaryFrame();
+    await this.syncActiveBufferText();
+    if (!this.destroyed) {
+      this.activeBufferChange.emit(this.activeBuffer());
+    }
     if (this.findOpen() && this.searchQuery()) {
       await this.runSearch();
     }
   }
 
   async closeTab(bufferId: string): Promise<void> {
+    const closing = this.buffers().find((b) => b.id === bufferId);
+    if (closing) {
+      try {
+        const text = await this.backend.getBufferText(bufferId);
+        this.closedTabStack.push({
+          title: closing.title,
+          path: closing.path,
+          text,
+          language: closing.language,
+        });
+        if (this.closedTabStack.length > 20) this.closedTabStack.shift();
+      } catch {
+        // Ignore if already removed.
+      }
+    }
+    this.pinnedTabIds.update((prev) => prev.filter((id) => id !== bufferId));
+    if (this.previewBufferId() === bufferId) this.previewBufferId.set(null);
+
     await this.backend.closeBuffer(bufferId);
     const remaining = await this.backend.listBuffers();
     this.buffers.set(remaining);
@@ -1301,6 +2891,7 @@ export class SuperEditorComponent {
         await this.selectBuffer(next.id);
       } else {
         this.primaryFrame.set(null);
+        this.activeBufferFullText.set('');
         this.activeBufferChange.emit(null);
       }
     }
@@ -1323,9 +2914,7 @@ export class SuperEditorComponent {
 
   async saveActiveBuffer(): Promise<void> {
     const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     const saved = await this.backend.saveBuffer(id);
     await this.refreshBufferList();
     await this.refreshPrimaryFrame();
@@ -1334,20 +2923,18 @@ export class SuperEditorComponent {
 
   async executeOperation(op: EditOperation): Promise<void> {
     const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     const frame = await this.backend.runOperation(id, op);
     this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
     await this.refreshBufferList();
+    await this.syncActiveBufferText();
   }
 
   async cycleLineEnding(): Promise<void> {
     const id = this.activeBufferId();
     const cur = this.primaryFrame()?.lineEnding ?? 'lf';
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     const next: LineEnding = cur === 'lf' ? 'crlf' : cur === 'crlf' ? 'cr' : 'lf';
     const frame = await this.backend.setLineEnding(id, next);
     this.primaryFrame.set(frame);
@@ -1357,9 +2944,7 @@ export class SuperEditorComponent {
   async toggleIndentStyle(): Promise<void> {
     const id = this.activeBufferId();
     const cur = this.primaryFrame()?.indentStyle ?? { useTabs: false, size: 2 };
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     const next = cur.useTabs
       ? { useTabs: false, size: cur.size === 2 ? 4 : 2 }
       : { useTabs: true, size: cur.size };
@@ -1368,11 +2953,70 @@ export class SuperEditorComponent {
     await this.refreshBufferList();
   }
 
+  cycleLineNumberMode(): void {
+    const cur = this.lineNumberMode();
+    this.lineNumberMode.set(
+      cur === 'absolute' ? 'relative' : cur === 'relative' ? 'hybrid' : 'absolute',
+    );
+  }
+
+  toggleFold(event: Event, startLine: number): void {
+    event.stopPropagation();
+    this.collapsedFoldStarts.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(startLine)) next.delete(startLine);
+      else next.add(startLine);
+      return next;
+    });
+  }
+
+  foldAll(): void {
+    this.collapsedFoldStarts.set(new Set(this.foldRanges().map((f) => f.startLine)));
+  }
+
+  unfoldAll(): void {
+    this.collapsedFoldStarts.set(new Set());
+  }
+
+  toggleHunkPeek(event: Event, hunk: EditorGitHunk): void {
+    event.stopPropagation();
+    const cur = this.activeHunkPeek();
+    this.activeHunkPeek.set(cur && cur.startLine === hunk.startLine ? null : hunk);
+  }
+
+  openColorPicker(event: Event, swatch: FrameColorSwatch): void {
+    event.stopPropagation();
+    this.activeColorPicker.set({
+      lineNumber: swatch.lineNumber,
+      startCol: swatch.startCol,
+      endCol: swatch.endCol,
+      hex: swatch.hex,
+      raw: swatch.raw,
+    });
+  }
+
+  async applyColorPicker(ev: {
+    readonly request: ActiveColorPickerRequest;
+    readonly value: string;
+  }): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) return;
+    const firstCol = this.primaryFrame()?.firstCol ?? 0;
+    const frame = await this.backend.replaceRange(
+      id,
+      { line: ev.request.lineNumber, column: ev.request.startCol + firstCol + 1 },
+      { line: ev.request.lineNumber, column: ev.request.endCol + firstCol + 1 },
+      ev.value,
+    );
+    this.primaryFrame.set(frame);
+    this.activeColorPicker.set(null);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+  }
+
   openFind(withReplace: boolean): void {
     this.findOpen.set(true);
-    if (withReplace) {
-      this.replaceOpen.set(true);
-    }
+    if (withReplace) this.replaceOpen.set(true);
     queueMicrotask(() => this.findInput()?.nativeElement.focus());
   }
 
@@ -1389,14 +3033,12 @@ export class SuperEditorComponent {
   }
 
   onSearchQueryInput(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.searchQuery.set(target.value);
+    this.searchQuery.set((event.target as HTMLInputElement).value);
     void this.runSearch();
   }
 
   onReplaceInput(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.replaceText.set(target.value);
+    this.replaceText.set((event.target as HTMLInputElement).value);
   }
 
   toggleSearchOption(key: keyof SearchOptions): void {
@@ -1407,82 +3049,727 @@ export class SuperEditorComponent {
   async navigateMatch(delta: number): Promise<void> {
     const matches = this.searchMatches();
     const id = this.activeBufferId();
-    if (!id || matches.length === 0) {
-      return;
-    }
+    if (!id || matches.length === 0) return;
     const nextIdx = (this.activeMatchIndex() + delta + matches.length) % matches.length;
     this.activeMatchIndex.set(nextIdx);
     const target = matches[nextIdx];
-    if (!target) {
-      return;
-    }
+    if (!target) return;
     const frame = await this.backend.setSelection(id, target.start, target.end);
     this.primaryFrame.set(frame);
+  }
+
+  async replaceCurrentMatch(): Promise<void> {
+    const id = this.activeBufferId();
+    const match = this.searchMatches()[this.activeMatchIndex()];
+    if (!id || !match) return;
+    const frame = await this.backend.replaceSingleMatch(
+      id,
+      match,
+      this.replaceText(),
+      this.searchOptions(),
+    );
+    this.primaryFrame.set(frame);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    await this.runSearch();
   }
 
   async replaceAllMatches(): Promise<void> {
     const id = this.activeBufferId();
     const query = this.searchQuery();
-    if (!id || !query) {
-      return;
-    }
+    if (!id || !query) return;
     const res = await this.backend.replaceAll(id, query, this.replaceText(), this.searchOptions());
     this.primaryFrame.set(res.frame);
     await this.refreshBufferList();
+    await this.syncActiveBufferText();
     await this.runSearch();
   }
+
+  // --- IntelliSense, Hover, Peek, Rename, Code Actions (Prompt 023) ---
+
+  async triggerCompletions(): Promise<void> {
+    const frame = this.primaryFrame();
+    if (!frame) return;
+    const text = this.activeBufferFullText();
+    const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
+    const before = curLine.slice(0, frame.caret.column - 1);
+    const prefixMatch = /([A-Za-z0-9_$.]*)$/.exec(before);
+    const prefix = prefixMatch?.[1] ?? '';
+    const items = await this.intelligence.provideCompletions(
+      text,
+      frame.language,
+      frame.caret,
+      prefix,
+    );
+    this.completionItems.set(items);
+    this.completionIndex.set(0);
+    this.completionOpen.set(items.length > 0);
+  }
+
+  async acceptCompletion(item: EditorCompletionItem): Promise<void> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame) return;
+    this.completionOpen.set(false);
+    const curLine = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
+    const before = curLine.slice(0, frame.caret.column - 1);
+    const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
+    const replaceLen = wordMatch?.[1]?.length ?? 0;
+    const startCol = Math.max(1, frame.caret.column - replaceLen);
+    const nextFrame = await this.backend.replaceRange(
+      id,
+      { line: frame.caret.line, column: startCol },
+      frame.caret,
+      item.insertText,
+    );
+    this.primaryFrame.set(nextFrame);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    this.focusImeInput();
+  }
+
+  async triggerHoverAtCaret(): Promise<void> {
+    const frame = this.primaryFrame();
+    if (!frame) return;
+    const card = await this.intelligence.provideHover(
+      this.activeBufferFullText(),
+      frame.language,
+      frame.caret,
+    );
+    this.hoverCard.set(card);
+  }
+
+  async toggleCodeActions(): Promise<void> {
+    if (this.codeActionsOpen()) {
+      this.codeActionsOpen.set(false);
+      return;
+    }
+    const frame = this.primaryFrame();
+    if (!frame) return;
+    const actions = await this.intelligence.provideCodeActions(
+      this.activeBufferFullText(),
+      frame.language,
+      frame.caret,
+    );
+    this.activeCodeActions.set(actions);
+    this.codeActionsOpen.set(actions.length > 0);
+  }
+
+  async applyCodeAction(action: EditorCodeActionItem): Promise<void> {
+    this.codeActionsOpen.set(false);
+    const id = this.activeBufferId();
+    if (!id) return;
+    if (action.replacement) {
+      const frame = await this.backend.replaceRange(
+        id,
+        action.replacement.start,
+        action.replacement.end,
+        action.replacement.text,
+      );
+      this.primaryFrame.set(frame);
+      await this.refreshBufferList();
+      await this.syncActiveBufferText();
+      return;
+    }
+    if (action.id === 'refactor.rename') {
+      this.openInlineRename();
+    } else if (action.id === 'source.format') {
+      await this.executeOperation('trimTrailingWhitespace');
+    }
+  }
+
+  async openPeekDefinition(): Promise<void> {
+    const frame = this.primaryFrame();
+    const buf = this.activeBuffer();
+    if (!frame || !buf) return;
+    const locs = await this.intelligence.providePeekLocations(
+      this.activeBufferFullText(),
+      buf.path ?? buf.title,
+      frame.caret,
+    );
+    this.peekTitle.set(`Peek Definition / References`);
+    this.peekLocations.set(locs);
+  }
+
+  onPeekOpenLocation(loc: EditorPeekLocation): void {
+    this.peekLocations.set([]);
+    void this.goToPosition(loc.line, loc.column);
+  }
+
+  onCodeLensClick(lens: EditorCodeLens): void {
+    if (lens.commandId === 'editor.peekReferences') {
+      void this.goToPosition(lens.lineNumber, 1).then(() => this.openPeekDefinition());
+    } else {
+      this.codeLensActivated.emit(lens);
+    }
+  }
+
+  openInlineRename(): void {
+    const frame = this.primaryFrame();
+    if (!frame) return;
+    const line = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
+    const bounds = findWordBoundsAt(line, frame.caret.column);
+    const word = line.slice(bounds.startCol - 1, bounds.endCol - 1).trim();
+    if (!word) return;
+    this.inlineRenameOriginal = word;
+    this.inlineRenameDraft.set(word);
+    this.inlineRenameOpen.set(true);
+  }
+
+  onInlineRenameInput(event: Event): void {
+    this.inlineRenameDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async commitInlineRename(event: Event): Promise<void> {
+    event.preventDefault();
+    const id = this.activeBufferId();
+    const nextName = this.inlineRenameDraft().trim();
+    this.inlineRenameOpen.set(false);
+    if (!id || !nextName || nextName === this.inlineRenameOriginal) return;
+    const res = await this.backend.replaceAll(id, this.inlineRenameOriginal, nextName, {
+      caseSensitive: true,
+      wholeWord: true,
+      regex: false,
+    });
+    this.primaryFrame.set(res.frame);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    this.focusImeInput();
+  }
+
+  // --- Clipboard & Clipboard History (Prompt 021) ---
+
+  async copySelection(): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) return;
+    const payload = await this.backend.getSelectedText(id);
+    if (payload.text) {
+      await this.clipboard.copyText(payload.text, payload.wholeLine);
+    }
+  }
+
+  async cutSelection(): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) return;
+    const res = await this.backend.cutSelection(id);
+    if (res.text) {
+      await this.clipboard.copyText(res.text, res.wholeLine);
+    }
+    this.primaryFrame.set(res.frame);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+  }
+
+  async pasteFromClipboard(): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) return;
+    const { text, wholeLine } = await this.clipboard.readText();
+    if (!text) return;
+    const frame = await this.backend.pasteText(id, text, wholeLine);
+    this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+  }
+
+  async pasteFromHistory(entry: ClipboardHistoryEntry): Promise<void> {
+    this.clipboardHistoryOpen.set(false);
+    const id = this.activeBufferId();
+    if (!id) return;
+    const frame = await this.backend.pasteText(id, entry.text, entry.wholeLine);
+    this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    this.focusImeInput();
+  }
+
+  // --- Pointer / Mouse Selection & Hit-Testing (Prompt 021) ---
 
   focusImeInput(): void {
     this.imeInput()?.nativeElement.focus();
   }
 
+  onViewportPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    this.focusImeInput();
+  }
+
+  onGutterPointerDown(event: PointerEvent, line: RenderedLine): void {
+    event.stopPropagation();
+    const target = event.target as HTMLElement;
+    if (target.closest('button')) return;
+    if (event.altKey || event.metaKey) {
+      this.breakpointToggled.emit(line.lineNumber);
+      return;
+    }
+    this.focusImeInput();
+    const id = this.activeBufferId();
+    if (!id) return;
+    const lineStart: EditorPosition = { line: line.lineNumber, column: 1 };
+    const lineEnd: EditorPosition = { line: line.lineNumber, column: line.rawLength + 1 };
+    this.dragMode = 'line';
+    this.dragAnchor = lineStart;
+    void this.backend.setSelection(id, lineStart, lineEnd).then((f) => this.primaryFrame.set(f));
+  }
+
+  onCodeLinePointerDown(event: PointerEvent, line: RenderedLine): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    event.stopPropagation();
+    this.focusImeInput();
+    this.completionOpen.set(false);
+    this.codeActionsOpen.set(false);
+
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame) return;
+
+    const pos = this.hitTestCodeLine(event, line);
+
+    // Cmd/Ctrl+Click -> Go to / Peek definition
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      void this.backend.setCaret(id, pos).then((f) => {
+        this.primaryFrame.set(f);
+        return this.openPeekDefinition();
+      });
+      return;
+    }
+
+    // Track multi-click streak (double=word, triple=line, quad=all)
+    const now = Date.now();
+    if (now - this.lastClickTimeMs < 420 && this.lastClickLine === line.lineNumber) {
+      this.clickStreak += 1;
+    } else {
+      this.clickStreak = 1;
+    }
+    this.lastClickTimeMs = now;
+    this.lastClickLine = line.lineNumber;
+
+    if (this.clickStreak >= 4) {
+      this.dragMode = 'none';
+      void this.executeOperation('selectAll');
+      return;
+    }
+    if (this.clickStreak === 3) {
+      this.dragMode = 'line';
+      this.dragAnchor = { line: line.lineNumber, column: 1 };
+      void this.backend
+        .setSelection(
+          id,
+          { line: line.lineNumber, column: 1 },
+          { line: line.lineNumber, column: line.rawLength + 1 },
+        )
+        .then((f) => this.primaryFrame.set(f));
+      return;
+    }
+    if (this.clickStreak === 2) {
+      const bounds = findWordBoundsAt(line.rawText, pos.column - frame.firstCol);
+      const anchor: EditorPosition = {
+        line: line.lineNumber,
+        column: bounds.startCol + frame.firstCol,
+      };
+      const head: EditorPosition = {
+        line: line.lineNumber,
+        column: bounds.endCol + frame.firstCol,
+      };
+      this.dragMode = 'word';
+      this.dragAnchor = anchor;
+      void this.backend.setSelection(id, anchor, head).then((f) => this.primaryFrame.set(f));
+      return;
+    }
+
+    // Capture pointer on viewport for smooth cross-line dragging
+    const vp = this.primaryViewport()?.nativeElement;
+    if (vp && typeof vp.setPointerCapture === 'function') {
+      try {
+        vp.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore in synthetic jsdom tests without active pointer id.
+      }
+    }
+
+    // Alt+Shift+Drag or Middle-Button Drag -> Column / Block Selection
+    if ((event.altKey && event.shiftKey) || event.button === 1) {
+      this.dragMode = 'block';
+      this.dragAnchor = pos;
+      void this.backend.setBlockSelection(id, pos, pos).then((f) => this.primaryFrame.set(f));
+      return;
+    }
+
+    // Alt+Click -> Add / Toggle Multi-Caret at exact clicked column
+    if (event.altKey) {
+      this.dragMode = 'none';
+      void this.backend.toggleCaret(id, pos).then((f) => this.primaryFrame.set(f));
+      return;
+    }
+
+    // Shift+Click -> Extend selection from existing anchor
+    if (event.shiftKey) {
+      const anchor = frame.carets[0]?.anchor ?? frame.caret;
+      this.dragMode = 'char';
+      this.dragAnchor = anchor;
+      void this.backend.setSelection(id, anchor, pos).then((f) => this.primaryFrame.set(f));
+      return;
+    }
+
+    // Clicking inside an existing selection starts Drag-and-Drop of selected text
+    if (isPositionInsideSelection(pos, frame.carets)) {
+      this.dragMode = 'moveText';
+      this.dragAnchor = pos;
+      this.dragCopyOnly = event.altKey || event.ctrlKey;
+      return;
+    }
+
+    // Standard single click + potential drag selection
+    this.dragMode = 'char';
+    this.dragAnchor = pos;
+    void this.backend.setCaret(id, pos).then((f) => this.primaryFrame.set(f));
+  }
+
+  onViewportPointerMove(event: PointerEvent): void {
+    if (this.dragMode === 'none' || !this.dragAnchor) return;
+    if (event.buttons === 0) {
+      this.dragMode = 'none';
+      return;
+    }
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame) return;
+
+    const pos = this.hitTestViewport(event);
+    if (!pos) return;
+
+    if (this.dragMode === 'char') {
+      void this.backend
+        .setSelection(id, this.dragAnchor, pos)
+        .then((f) => this.primaryFrame.set(f));
+    } else if (this.dragMode === 'block') {
+      void this.backend
+        .setBlockSelection(id, this.dragAnchor, pos)
+        .then((f) => this.primaryFrame.set(f));
+    } else if (this.dragMode === 'line') {
+      const lineObj = this.primaryLines().find((l) => l.lineNumber === pos.line);
+      const endCol = (lineObj?.rawLength ?? 0) + frame.firstCol + 1;
+      const head: EditorPosition =
+        pos.line >= this.dragAnchor.line
+          ? { line: pos.line, column: endCol }
+          : { line: pos.line, column: 1 };
+      void this.backend
+        .setSelection(id, this.dragAnchor, head)
+        .then((f) => this.primaryFrame.set(f));
+    } else if (this.dragMode === 'word') {
+      const lineObj = this.primaryLines().find((l) => l.lineNumber === pos.line);
+      const bounds = findWordBoundsAt(lineObj?.rawText ?? '', pos.column - frame.firstCol);
+      const headCol =
+        compareEditorPos(pos, this.dragAnchor) >= 0
+          ? bounds.endCol + frame.firstCol
+          : bounds.startCol + frame.firstCol;
+      void this.backend
+        .setSelection(id, this.dragAnchor, { line: pos.line, column: headCol })
+        .then((f) => this.primaryFrame.set(f));
+    }
+  }
+
+  onViewportPointerUp(event: PointerEvent): void {
+    const prevMode = this.dragMode;
+    const prevAnchor = this.dragAnchor;
+    this.dragMode = 'none';
+    this.dragAnchor = null;
+
+    const vp = this.primaryViewport()?.nativeElement;
+    if (vp && typeof vp.releasePointerCapture === 'function') {
+      try {
+        vp.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore if not captured.
+      }
+    }
+
+    if (prevMode === 'moveText' && prevAnchor) {
+      const id = this.activeBufferId();
+      const target = this.hitTestViewport(event);
+      if (id && target) {
+        if (target.line === prevAnchor.line && target.column === prevAnchor.column) {
+          void this.backend.setCaret(id, target).then((f) => this.primaryFrame.set(f));
+        } else {
+          void this.backend
+            .moveSelectedText(id, target, this.dragCopyOnly || event.altKey)
+            .then((f) => {
+              this.primaryFrame.set(f);
+              return this.syncActiveBufferText();
+            });
+        }
+      }
+    }
+  }
+
+  onCodeLineDoubleClick(event: MouseEvent, line: RenderedLine): void {
+    event.stopPropagation();
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame) return;
+    const pos = this.hitTestCodeLine(event, line);
+    const bounds = findWordBoundsAt(line.rawText, pos.column - frame.firstCol);
+    void this.backend
+      .setSelection(
+        id,
+        { line: line.lineNumber, column: bounds.startCol + frame.firstCol },
+        { line: line.lineNumber, column: bounds.endCol + frame.firstCol },
+      )
+      .then((f) => this.primaryFrame.set(f));
+  }
+
+  onVScrollPointerDown(event: PointerEvent): void {
+    const el = event.currentTarget as HTMLElement;
+    if (typeof el.setPointerCapture === 'function') {
+      try {
+        el.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore in tests.
+      }
+    }
+    this.dragMode = 'vscroll';
+    this.scrollFromVBar(event);
+  }
+
+  onVScrollPointerMove(event: PointerEvent): void {
+    if (this.dragMode !== 'vscroll') return;
+    this.scrollFromVBar(event);
+  }
+
+  onVScrollPointerUp(event: PointerEvent): void {
+    if (this.dragMode !== 'vscroll') return;
+    this.dragMode = 'none';
+    const el = event.currentTarget as HTMLElement;
+    if (typeof el.releasePointerCapture === 'function') {
+      try {
+        el.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  private scrollFromVBar(event: PointerEvent): void {
+    const el = event.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    const total = this.primaryFrame()?.totalLines ?? 1;
+    const maxFirst = Math.max(1, total - this.effectiveVisibleRows() + 1);
+    const target = Math.max(1, Math.min(maxFirst, Math.round(ratio * maxFirst) + 1));
+    void this.scrollPrimaryToLine(target);
+  }
+
+  // --- Tab Drag-and-Drop & Context Menus (Prompt 023 & 024) ---
+
+  onTabDragStart(event: DragEvent, bufferId: string): void {
+    this.draggedTabId = bufferId;
+    event.dataTransfer?.setData('text/plain', bufferId);
+  }
+
+  onTabDragOver(event: DragEvent): void {
+    if (this.draggedTabId) event.preventDefault();
+  }
+
+  onTabDrop(event: DragEvent, targetId: string): void {
+    event.preventDefault();
+    const sourceId = this.draggedTabId;
+    this.draggedTabId = null;
+    if (!sourceId || sourceId === targetId) return;
+    this.buffers.update((prev) => {
+      const from = prev.findIndex((b) => b.id === sourceId);
+      const to = prev.findIndex((b) => b.id === targetId);
+      if (from < 0 || to < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(from, 1);
+      if (moved) copy.splice(to, 0, moved);
+      return copy;
+    });
+  }
+
+  onTabContextMenu(event: MouseEvent, tab: BufferSummary): void {
+    event.preventDefault();
+    const items: ContextMenuItem[] = [
+      {
+        id: 'tab.pin',
+        label: this.isTabPinned(tab.id) ? 'Unpin Tab' : 'Pin Tab',
+        icon: 'pin',
+        action: () => this.pinTab(tab.id),
+      },
+      {
+        id: 'tab.splitRight',
+        label: 'Split Right',
+        icon: 'split-horizontal',
+        action: () => void this.openSplit('horizontal'),
+      },
+      {
+        id: 'tab.splitDown',
+        label: 'Split Down',
+        icon: 'split-vertical',
+        action: () => void this.openSplit('vertical'),
+      },
+      {
+        id: 'tab.close',
+        label: 'Close',
+        icon: 'close',
+        separatorBefore: true,
+        action: () => void this.closeTab(tab.id),
+      },
+      {
+        id: 'tab.closeOthers',
+        label: 'Close Others',
+        action: () => {
+          for (const other of this.buffers()) {
+            if (other.id !== tab.id && !this.isTabPinned(other.id)) {
+              void this.closeTab(other.id);
+            }
+          }
+        },
+      },
+      {
+        id: 'tab.reopen',
+        label: 'Reopen Closed Tab',
+        shortcut: 'Cmd+Shift+T',
+        icon: 'undo',
+        disabled: this.closedTabStack.length === 0,
+        action: () => void this.reopenClosedTab(),
+      },
+    ];
+    this.contextMenu.openAt(event.clientX, event.clientY, items, `Tab ${tab.title}`);
+  }
+
+  onEditorContextMenu(event: MouseEvent): void {
+    event.preventDefault();
+    const items: ContextMenuItem[] = [
+      {
+        id: 'ed.peek',
+        label: 'Peek Definition / References',
+        shortcut: 'Alt+F12',
+        icon: 'eye',
+        action: () => void this.openPeekDefinition(),
+      },
+      {
+        id: 'ed.rename',
+        label: 'Rename Symbol...',
+        shortcut: 'F2',
+        icon: 'edit',
+        action: () => this.openInlineRename(),
+      },
+      {
+        id: 'ed.actions',
+        label: 'Quick Fix / Code Actions...',
+        shortcut: 'Cmd+.',
+        icon: 'lightbulb',
+        action: () => void this.toggleCodeActions(),
+      },
+      {
+        id: 'ed.cut',
+        label: 'Cut',
+        shortcut: 'Cmd+X',
+        icon: 'cut',
+        separatorBefore: true,
+        action: () => void this.cutSelection(),
+      },
+      {
+        id: 'ed.copy',
+        label: 'Copy',
+        shortcut: 'Cmd+C',
+        icon: 'copy',
+        action: () => void this.copySelection(),
+      },
+      {
+        id: 'ed.paste',
+        label: 'Paste',
+        shortcut: 'Cmd+V',
+        icon: 'paste',
+        action: () => void this.pasteFromClipboard(),
+      },
+      {
+        id: 'ed.pasteHistory',
+        label: 'Paste from History...',
+        shortcut: 'Cmd+Shift+V',
+        icon: 'history',
+        action: () => this.clipboardHistoryOpen.set(true),
+      },
+      {
+        id: 'ed.compareClip',
+        label: 'Compare Active File with Clipboard',
+        icon: 'git-diff',
+        separatorBefore: true,
+        action: () => {
+          void this.clipboard.readText().then(({ text }) => {
+            this.compareWithClipboardRequested.emit({
+              title: this.activeBuffer()?.title ?? 'Active File',
+              left: this.activeBufferFullText(),
+              right: text,
+            });
+          });
+        },
+      },
+      {
+        id: 'ed.foldAll',
+        label: 'Fold All',
+        icon: 'collapse-all',
+        separatorBefore: true,
+        action: () => this.foldAll(),
+      },
+      {
+        id: 'ed.unfoldAll',
+        label: 'Unfold All',
+        icon: 'expand-all',
+        action: () => this.unfoldAll(),
+      },
+    ];
+    this.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
+  }
+
+  // --- IME, Wheel & Full VS Code Keyboard Handling (Prompts 021, 022, 023) ---
+
   onCompositionEnd(event: CompositionEvent): void {
     this.isComposing.set(false);
     const text = event.data ?? '';
     const el = this.imeInput()?.nativeElement;
-    if (el) {
-      el.value = '';
-    }
-    if (text) {
-      void this.commitTextInput(text);
-    }
+    if (el) el.value = '';
+    if (text) void this.commitTextInput(text);
   }
 
   onImeInput(event: Event): void {
-    if (this.isComposing()) {
-      return;
-    }
+    if (this.isComposing()) return;
     const el = event.target as HTMLTextAreaElement;
     const value = el.value;
     el.value = '';
-    if (value) {
-      void this.commitTextInput(value);
-    }
+    if (value) void this.commitTextInput(value);
   }
 
   onViewportWheel(event: WheelEvent, pane: 'primary' | 'secondary'): void {
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
       const delta = event.deltaY < 0 ? 1 : -1;
-      const nextSize = Math.max(9, Math.min(28, this.fontSize() + delta));
-      this.fontSize.set(nextSize);
+      this.fontSize.set(Math.max(9, Math.min(28, this.fontSize() + delta)));
+      return;
+    }
+
+    if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      const colDelta = (event.deltaX || event.deltaY) > 0 ? 4 : -4;
+      if (pane === 'primary') {
+        const nextCol = Math.max(0, this.primaryFirstCol() + colDelta);
+        if (nextCol !== this.primaryFirstCol()) {
+          this.primaryFirstCol.set(nextCol);
+          void this.refreshPrimaryFrame();
+        }
+      }
       return;
     }
 
     const lineStep = event.deltaY > 0 ? 3 : event.deltaY < 0 ? -3 : 0;
-    if (lineStep === 0) {
-      return;
-    }
+    if (lineStep === 0) return;
     const frame = pane === 'primary' ? this.primaryFrame() : this.secondaryFrame();
-    if (!frame) {
-      return;
-    }
-    const maxFirst = Math.max(1, frame.totalLines - this.visibleRows() + 1);
+    if (!frame) return;
+    const maxFirst = Math.max(1, frame.totalLines - this.effectiveVisibleRows() + 1);
     const cur = pane === 'primary' ? this.primaryFirstLine() : this.secondaryFirstLine();
     const nextFirst = Math.max(1, Math.min(maxFirst, cur + lineStep));
-    if (nextFirst === cur) {
-      return;
-    }
+    if (nextFirst === cur) return;
     if (pane === 'primary') {
       this.primaryFirstLine.set(nextFirst);
       void this.refreshPrimaryFrame();
@@ -1490,34 +3777,6 @@ export class SuperEditorComponent {
       this.secondaryFirstLine.set(nextFirst);
       void this.refreshSecondaryFrame();
     }
-  }
-
-  onLineClick(event: MouseEvent, line: RenderedLine): void {
-    event.stopPropagation();
-    this.focusImeInput();
-    const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
-    const pos: EditorPosition = { line: line.lineNumber, column: line.rawLength + 1 };
-    const call = event.altKey ? this.backend.addCaret(id, pos) : this.backend.setCaret(id, pos);
-    void call.then((frame) => this.primaryFrame.set(frame));
-  }
-
-  onLineDoubleClick(event: MouseEvent, line: RenderedLine): void {
-    event.stopPropagation();
-    const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
-    const pos: EditorPosition = {
-      line: line.lineNumber,
-      column: Math.max(1, Math.floor(line.rawLength / 2)),
-    };
-    void this.backend
-      .setCaret(id, pos)
-      .then(() => this.backend.runOperation(id, 'expandWordSelection'))
-      .then((frame) => this.primaryFrame.set(frame));
   }
 
   onRunScript(event: MouseEvent, scriptName: string): void {
@@ -1528,48 +3787,192 @@ export class SuperEditorComponent {
   onEditorKeydown(event: KeyboardEvent): void {
     const id = this.activeBufferId();
     const frame = this.primaryFrame();
-    if (!id || !frame || this.isComposing()) {
-      return;
-    }
+    if (!id || !frame || this.isComposing()) return;
 
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key;
+    const lower = key.toLowerCase();
 
-    if (mod && key.toLowerCase() === 'f') {
+    // Completion popup keyboard navigation
+    if (this.completionOpen() && this.completionItems().length > 0) {
+      if (key === 'ArrowDown') {
+        event.preventDefault();
+        this.completionIndex.update((i) => (i + 1) % this.completionItems().length);
+        return;
+      }
+      if (key === 'ArrowUp') {
+        event.preventDefault();
+        const len = this.completionItems().length;
+        this.completionIndex.update((i) => (i - 1 + len) % len);
+        return;
+      }
+      if (key === 'Enter' || key === 'Tab') {
+        event.preventDefault();
+        const chosen = this.completionItems()[this.completionIndex()];
+        if (chosen) void this.acceptCompletion(chosen);
+        return;
+      }
+      if (key === 'Escape') {
+        event.preventDefault();
+        this.completionOpen.set(false);
+        return;
+      }
+    }
+
+    // IntelliSense, Quick Fix, Peek, Rename
+    if (event.ctrlKey && key === ' ') {
+      event.preventDefault();
+      void this.triggerCompletions();
+      return;
+    }
+    if ((mod && key === '.') || (event.altKey && key === 'Enter')) {
+      event.preventDefault();
+      void this.toggleCodeActions();
+      return;
+    }
+    if (event.altKey && key === 'F12') {
+      event.preventDefault();
+      void this.openPeekDefinition();
+      return;
+    }
+    if (key === 'F2') {
+      event.preventDefault();
+      this.openInlineRename();
+      return;
+    }
+    if (mod && event.shiftKey && lower === 't') {
+      event.preventDefault();
+      void this.reopenClosedTab();
+      return;
+    }
+
+    // Clipboard & Clipboard History
+    if (mod && lower === 'c' && !event.shiftKey) {
+      event.preventDefault();
+      void this.copySelection();
+      return;
+    }
+    if (mod && lower === 'x') {
+      event.preventDefault();
+      void this.cutSelection();
+      return;
+    }
+    if (mod && event.shiftKey && lower === 'v') {
+      event.preventDefault();
+      this.clipboardHistoryOpen.set(!this.clipboardHistoryOpen());
+      return;
+    }
+    if (mod && lower === 'v') {
+      event.preventDefault();
+      void this.pasteFromClipboard();
+      return;
+    }
+    if (mod && lower === 'a') {
+      event.preventDefault();
+      void this.executeOperation('selectAll');
+      return;
+    }
+
+    // Find & Replace & Save & Undo/Redo
+    if (mod && lower === 'f') {
       event.preventDefault();
       this.openFind(false);
       return;
     }
-    if (mod && (key.toLowerCase() === 'r' || key.toLowerCase() === 'h')) {
+    if (mod && (lower === 'r' || lower === 'h')) {
       event.preventDefault();
       this.openFind(true);
       return;
     }
-    if (mod && key.toLowerCase() === 's') {
+    if (mod && lower === 's') {
       event.preventDefault();
       void this.saveActiveBuffer();
       return;
     }
-    if (mod && key.toLowerCase() === 'z') {
+    if (mod && lower === 'z') {
       event.preventDefault();
       const op = event.shiftKey ? this.backend.redo(id) : this.backend.undo(id);
       void op.then((f) => {
         this.primaryFrame.set(f);
+        void this.syncActiveBufferText();
         return this.refreshBufferList();
       });
       return;
     }
-    if (mod && key.toLowerCase() === 'y') {
+    if (mod && lower === 'y') {
       event.preventDefault();
       void this.backend.redo(id).then((f) => {
         this.primaryFrame.set(f);
+        void this.syncActiveBufferText();
         return this.refreshBufferList();
       });
       return;
     }
-    if (mod && key.toLowerCase() === 'd') {
+
+    // VS Code Multi-Cursor & Line Power Commands (Prompt 022)
+    if (mod && event.shiftKey && lower === 'l') {
       event.preventDefault();
-      void this.executeOperation('duplicateLine');
+      void this.executeOperation('selectAllOccurrences');
+      return;
+    }
+    if (mod && event.shiftKey && lower === 'k') {
+      event.preventDefault();
+      void this.executeOperation('deleteLines');
+      return;
+    }
+    if (mod && lower === 'u') {
+      event.preventDefault();
+      void this.backend.undoCursor(id).then((f) => this.primaryFrame.set(f));
+      return;
+    }
+    if (mod && lower === 'd') {
+      event.preventDefault();
+      void this.executeOperation(event.shiftKey ? 'duplicateLine' : 'addNextOccurrence');
+      return;
+    }
+    if (event.shiftKey && event.altKey && lower === 'i') {
+      event.preventDefault();
+      void this.executeOperation('addCursorsToLineEnds');
+      return;
+    }
+    if (mod && event.altKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      event.preventDefault();
+      void this.executeOperation(key === 'ArrowUp' ? 'addCursorAbove' : 'addCursorBelow');
+      return;
+    }
+    if (event.altKey && event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      event.preventDefault();
+      void this.executeOperation(key === 'ArrowUp' ? 'copyLinesUp' : 'copyLinesDown');
+      return;
+    }
+    if (event.altKey && !mod && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      event.preventDefault();
+      void this.executeOperation(key === 'ArrowUp' ? 'moveLinesUp' : 'moveLinesDown');
+      return;
+    }
+    if (event.altKey && lower === 'z') {
+      event.preventDefault();
+      this.wordWrap.set(!this.wordWrap());
+      return;
+    }
+    if (mod && key === 'Enter') {
+      event.preventDefault();
+      void this.executeOperation(event.shiftKey ? 'insertLineAbove' : 'insertLineBelow');
+      return;
+    }
+    if (mod && event.shiftKey && key === '\\') {
+      event.preventDefault();
+      const match = findMatchingBracketInLines(
+        this.activeBufferFullText().split('\n'),
+        frame.caret,
+      );
+      if (match) {
+        const atOpen =
+          match.open.line === frame.caret.line &&
+          Math.abs(match.open.column - frame.caret.column) <= 1;
+        const target = atOpen ? match.close : match.open;
+        void this.backend.setCaret(id, target).then((f) => this.primaryFrame.set(f));
+      }
       return;
     }
     if (mod && key === '/') {
@@ -1577,20 +3980,43 @@ export class SuperEditorComponent {
       void this.executeOperation('toggleLineComment');
       return;
     }
+    if (event.altKey && key === 'Backspace') {
+      event.preventDefault();
+      void this.executeOperation('deleteWordLeft');
+      return;
+    }
+    if (event.altKey && key === 'Delete') {
+      event.preventDefault();
+      void this.executeOperation('deleteWordRight');
+      return;
+    }
 
     if (key === 'Escape') {
       event.preventDefault();
-      if (this.findOpen()) {
+      if (this.clipboardHistoryOpen()) {
+        this.clipboardHistoryOpen.set(false);
+      } else if (this.inlineRenameOpen()) {
+        this.inlineRenameOpen.set(false);
+      } else if (this.codeActionsOpen()) {
+        this.codeActionsOpen.set(false);
+      } else if (this.hoverCard()) {
+        this.hoverCard.set(null);
+      } else if (this.peekLocations().length > 0) {
+        this.peekLocations.set([]);
+      } else if (this.findOpen()) {
         void this.closeFind();
       } else {
         void this.backend.clearSecondaryCarets(id).then((f) => this.primaryFrame.set(f));
       }
       return;
     }
+
     if (key === 'Enter') {
       event.preventDefault();
       void this.backend.insertNewline(id).then((f) => {
         this.primaryFrame.set(f);
+        this.promotePreviewTab(id);
+        void this.syncActiveBufferText();
         return this.refreshBufferList();
       });
       return;
@@ -1599,6 +4025,8 @@ export class SuperEditorComponent {
       event.preventDefault();
       void this.backend.deleteBackward(id).then((f) => {
         this.primaryFrame.set(f);
+        this.promotePreviewTab(id);
+        void this.syncActiveBufferText();
         return this.refreshBufferList();
       });
       return;
@@ -1607,47 +4035,168 @@ export class SuperEditorComponent {
       event.preventDefault();
       void this.backend.deleteForward(id).then((f) => {
         this.primaryFrame.set(f);
+        this.promotePreviewTab(id);
+        void this.syncActiveBufferText();
         return this.refreshBufferList();
       });
       return;
     }
     if (key === 'Tab') {
       event.preventDefault();
+      // 1. Accept Ghost Text if present
+      const ghost = this.activeGhostText();
+      if (!event.shiftKey && ghost) {
+        void this.commitTextInput(ghost);
+        return;
+      }
+      // 2. Try Postfix Completion (e.g. `foo.log` + Tab -> `console.log(foo);`)
+      if (!event.shiftKey) {
+        const curLine = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
+        const prefix = curLine.slice(0, frame.caret.column - 1);
+        if (expandPostfixClient(prefix, frame.language)) {
+          void this.executeOperation('expandPostfix');
+          return;
+        }
+      }
       void this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines');
       return;
     }
 
+    // Cursor Navigation & Shift-Selection
     if (
       key === 'ArrowUp' ||
       key === 'ArrowDown' ||
       key === 'ArrowLeft' ||
       key === 'ArrowRight' ||
       key === 'Home' ||
-      key === 'End'
+      key === 'End' ||
+      key === 'PageUp' ||
+      key === 'PageDown'
     ) {
       event.preventDefault();
       const head = frame.caret;
+      const curRow = frame.lines.find((l) => l.lineNumber === head.line);
       let nextPos: EditorPosition = { ...head };
+      const pageStep = Math.max(5, this.effectiveVisibleRows() - 2);
+
       if (key === 'ArrowUp') {
-        nextPos = { line: Math.max(1, head.line - 1), column: head.column };
+        nextPos = mod
+          ? { line: 1, column: 1 }
+          : { line: Math.max(1, head.line - 1), column: head.column };
       } else if (key === 'ArrowDown') {
-        nextPos = { line: Math.min(frame.totalLines, head.line + 1), column: head.column };
+        nextPos = mod
+          ? { line: frame.totalLines, column: 1 }
+          : { line: Math.min(frame.totalLines, head.line + 1), column: head.column };
+      } else if (key === 'PageUp') {
+        nextPos = { line: Math.max(1, head.line - pageStep), column: head.column };
+      } else if (key === 'PageDown') {
+        nextPos = { line: Math.min(frame.totalLines, head.line + pageStep), column: head.column };
       } else if (key === 'ArrowLeft') {
-        nextPos = { line: head.line, column: Math.max(1, head.column - 1) };
+        if (mod) {
+          nextPos = { line: head.line, column: 1 };
+        } else if (event.altKey && curRow) {
+          const textBefore = curRow.text.slice(0, Math.max(0, head.column - 1 - frame.firstCol));
+          const m = /([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)$/.exec(textBefore);
+          nextPos = { line: head.line, column: Math.max(1, head.column - (m?.[1]?.length ?? 1)) };
+        } else {
+          nextPos = { line: head.line, column: Math.max(1, head.column - 1) };
+        }
       } else if (key === 'ArrowRight') {
-        nextPos = { line: head.line, column: head.column + 1 };
+        if (mod) {
+          nextPos = { line: head.line, column: (curRow?.text.length ?? 0) + frame.firstCol + 1 };
+        } else if (event.altKey && curRow) {
+          const textAfter = curRow.text.slice(Math.max(0, head.column - 1 - frame.firstCol));
+          const m = /^([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)/.exec(textAfter);
+          nextPos = { line: head.line, column: head.column + (m?.[1]?.length ?? 1) };
+        } else {
+          nextPos = { line: head.line, column: head.column + 1 };
+        }
       } else if (key === 'Home') {
         nextPos = { line: head.line, column: 1 };
       } else if (key === 'End') {
-        const curRow = frame.lines.find((l) => l.lineNumber === head.line);
         nextPos = { line: head.line, column: (curRow?.text.length ?? 0) + frame.firstCol + 1 };
       }
+
       const primaryCaret = frame.carets[0];
       const navOp =
         event.shiftKey && primaryCaret
           ? this.backend.setSelection(id, primaryCaret.anchor, nextPos)
           : this.backend.setCaret(id, nextPos);
-      void navOp.then((f) => this.primaryFrame.set(f));
+      void navOp.then((f) => {
+        this.primaryFrame.set(f);
+        this.ensureCaretVisible(f.caret.line);
+      });
+    }
+  }
+
+  private hitTestCodeLine(event: MouseEvent, line: RenderedLine): EditorPosition {
+    const frame = this.primaryFrame();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const paddingLeft = 12;
+    const offsetX = rect ? Math.max(0, event.clientX - rect.left - paddingLeft) : 0;
+    const col = pixelOffsetToColumn(
+      offsetX,
+      line.rawText,
+      frame?.firstCol ?? 0,
+      this.charWidthPx(),
+      frame?.indentStyle.size ?? 2,
+    );
+    return { line: line.lineNumber, column: col };
+  }
+
+  private hitTestViewport(event: PointerEvent): EditorPosition | null {
+    const vp = this.primaryViewport()?.nativeElement;
+    const frame = this.primaryFrame();
+    const lines = this.primaryLines();
+    if (!vp || !frame || lines.length === 0) return null;
+
+    const codeEls = vp.querySelectorAll<HTMLElement>('.se-code-line[data-line]');
+    let bestLine = lines[0];
+    let bestRect: DOMRect | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+
+    codeEls.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const ln = Number(el.dataset['line']);
+      const matched = lines.find((l) => l.lineNumber === ln);
+      if (!matched) return;
+      if (event.clientY >= r.top && event.clientY <= r.bottom) {
+        bestLine = matched;
+        bestRect = r;
+        bestDist = 0;
+      } else {
+        const dist = Math.min(Math.abs(event.clientY - r.top), Math.abs(event.clientY - r.bottom));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestLine = matched;
+          bestRect = r;
+        }
+      }
+    });
+
+    if (!bestLine) return null;
+    const rect = bestRect as DOMRect | null;
+    const offsetX = rect ? Math.max(0, event.clientX - rect.left - 12) : 0;
+    const col = pixelOffsetToColumn(
+      offsetX,
+      bestLine.rawText,
+      frame.firstCol,
+      this.charWidthPx(),
+      frame.indentStyle.size,
+    );
+    return { line: bestLine.lineNumber, column: col };
+  }
+
+  private ensureCaretVisible(lineNumber: number): void {
+    const first = this.primaryFirstLine();
+    const visible = this.effectiveVisibleRows();
+    if (lineNumber < first) {
+      this.primaryFirstLine.set(lineNumber);
+      void this.refreshPrimaryFrame();
+    } else if (lineNumber >= first + visible) {
+      this.primaryFirstLine.set(Math.max(1, lineNumber - visible + 2));
+      void this.refreshPrimaryFrame();
     }
   }
 
@@ -1668,27 +4217,36 @@ export class SuperEditorComponent {
     const list = await this.backend.listBuffers();
     this.buffers.set(list);
     const first = list[0];
-    if (first) {
-      await this.selectBuffer(first.id);
-    }
+    if (first) await this.selectBuffer(first.id);
   }
 
   private async commitTextInput(text: string): Promise<void> {
     const id = this.activeBufferId();
-    if (!id) {
-      return;
-    }
-    const frame = await this.backend.insertText(id, text);
+    if (!id) return;
+    const frame =
+      text.length === 1
+        ? await this.backend.insertWithAutoClose(id, text)
+        : await this.backend.insertText(id, text);
     this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
     await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    if (text === '.' || text === ':') {
+      void this.triggerCompletions();
+    } else if (text === '(' || text === ',') {
+      const sig = await this.intelligence.provideSignatureHelp(
+        this.activeBufferFullText(),
+        frame.language,
+        frame.caret,
+      );
+      this.signatureHelp.set(sig);
+    }
   }
 
   private async runSearch(): Promise<void> {
     const id = this.activeBufferId();
     const query = this.searchQuery();
-    if (!id) {
-      return;
-    }
+    if (!id) return;
     if (!query) {
       this.searchMatches.set([]);
       const frame = await this.backend.setDecorations(id, 'search', []);
@@ -1721,16 +4279,23 @@ export class SuperEditorComponent {
     this.buffers.set(await this.backend.listBuffers());
   }
 
-  private async refreshPrimaryFrame(): Promise<void> {
+  private async syncActiveBufferText(): Promise<void> {
     const id = this.activeBufferId();
     if (!id) {
+      this.activeBufferFullText.set('');
       return;
     }
+    this.activeBufferFullText.set(await this.backend.getBufferText(id));
+  }
+
+  private async refreshPrimaryFrame(): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) return;
     const frame = await this.backend.getViewportFrame(
       id,
       this.primaryFirstLine(),
-      this.visibleRows(),
-      0,
+      this.effectiveVisibleRows(),
+      this.primaryFirstCol(),
       this.visibleCols(),
     );
     this.primaryFrame.set(frame);
@@ -1738,13 +4303,11 @@ export class SuperEditorComponent {
 
   private async refreshSecondaryFrame(): Promise<void> {
     const id = this.secondaryBufferId() ?? this.activeBufferId();
-    if (!id || !this.splitEnabled()) {
-      return;
-    }
+    if (!id || !this.splitEnabled()) return;
     const frame = await this.backend.getViewportFrame(
       id,
       this.secondaryFirstLine(),
-      this.visibleRows(),
+      this.effectiveVisibleRows(),
       0,
       this.visibleCols(),
     );

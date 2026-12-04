@@ -1,0 +1,18 @@
+[package]
+name = "dc-ext"
+description = "Declarative extension and plugin registry plus VS Code and WebStorm importer for Dev Commander"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+dc-core.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

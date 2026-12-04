@@ -10,7 +10,12 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { ContextMenuItem, ContextMenuService } from '@dev-commander/ui-kit';
+import {
+  ContextMenuItem,
+  ContextMenuService,
+  DcFileIconComponent,
+  DcIconComponent,
+} from '@dev-commander/ui-kit';
 import {
   DirectoryMark,
   FlatTreeRow,
@@ -39,6 +44,7 @@ interface InlinePromptState {
 
 @Component({
   selector: 'dc-project-explorer',
+  imports: [DcIconComponent, DcFileIconComponent],
   host: {
     class: 'dc-project-explorer-host',
   },
@@ -61,7 +67,7 @@ interface InlinePromptState {
             aria-label="Open Project Folder"
             (click)="openFolderRequested.emit()"
           >
-            Open
+            <dc-icon name="folder-open" [size]="14" />
           </button>
           <button
             type="button"
@@ -70,7 +76,7 @@ interface InlinePromptState {
             aria-label="New File"
             (click)="startCreateInSelection('newFile')"
           >
-            +F
+            <dc-icon name="file-plus" [size]="14" />
           </button>
           <button
             type="button"
@@ -79,7 +85,7 @@ interface InlinePromptState {
             aria-label="New Folder"
             (click)="startCreateInSelection('newFolder')"
           >
-            +D
+            <dc-icon name="folder-plus" [size]="14" />
           </button>
           <button
             type="button"
@@ -88,7 +94,7 @@ interface InlinePromptState {
             aria-label="Collapse All"
             (click)="explorer.collapseAll()"
           >
-            -
+            <dc-icon name="collapse-all" [size]="14" />
           </button>
           <button
             type="button"
@@ -97,7 +103,7 @@ interface InlinePromptState {
             aria-label="Reload from Disk"
             (click)="explorer.reloadAll()"
           >
-            R
+            <dc-icon name="refresh" [size]="14" />
           </button>
         </div>
       </header>
@@ -119,7 +125,7 @@ interface InlinePromptState {
             aria-label="Clear filter"
             (click)="explorer.clearFilter()"
           >
-            x
+            <dc-icon name="close" [size]="12" />
           </button>
         }
         <span class="dc-filter-count" aria-live="polite">{{ totalRowCount() }}</span>
@@ -206,22 +212,22 @@ interface InlinePromptState {
                   <span class="dc-tree-chevron" aria-hidden="true">
                     @if (row.node.isDir) {
                       @if (row.loading) {
-                        ...
+                        <dc-icon name="spinner" [size]="12" [spin]="true" tone="muted" />
                       } @else if (row.expanded) {
-                        v
+                        <dc-icon name="chevron-down" [size]="12" tone="muted" />
                       } @else {
-                        &gt;
+                        <dc-icon name="chevron-right" [size]="12" tone="muted" />
                       }
                     }
                   </span>
 
-                  <span
-                    class="dc-file-badge"
-                    [attr.data-variant]="row.badge.variant"
-                    aria-hidden="true"
-                  >
-                    {{ row.badge.label }}
-                  </span>
+                  <dc-file-icon
+                    [path]="row.node.path"
+                    [isDir]="row.node.isDir"
+                    [expanded]="row.expanded"
+                    [directoryMark]="row.node.directoryMark"
+                    [size]="15"
+                  />
 
                   <span class="dc-tree-name" [title]="row.node.path">{{ row.node.name }}</span>
 
@@ -256,9 +262,10 @@ interface InlinePromptState {
               type="button"
               class="dc-icon-btn"
               aria-label="Close Local History"
+              title="Close"
               (click)="explorer.closeLocalHistory()"
             >
-              x
+              <dc-icon name="close" [size]="13" />
             </button>
           </header>
 

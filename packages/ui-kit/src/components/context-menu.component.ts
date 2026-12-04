@@ -1,10 +1,12 @@
 import { Component, Injectable, computed, inject, signal } from '@angular/core';
+import { DcIconComponent } from '../icons/icon.component';
+import { DcIconName, isValidIconName } from '../icons/icon-registry';
 
 export interface ContextMenuItem {
   readonly id: string;
   readonly label: string;
   readonly shortcut?: string;
-  readonly icon?: string;
+  readonly icon?: DcIconName | string;
   readonly disabled?: boolean;
   readonly danger?: boolean;
   readonly separatorBefore?: boolean;
@@ -50,6 +52,7 @@ export class ContextMenuService {
 
 @Component({
   selector: 'dc-context-menu',
+  imports: [DcIconComponent],
   host: {
     '(window:keydown)': 'onWindowKeydown($event)',
     '(window:pointerdown)': 'onWindowPointerDown()',
@@ -79,8 +82,14 @@ export class ContextMenuService {
             (click)="selectItem(item)"
           >
             <span class="dc-menu-label">
-              @if (item.icon) {
-                <span class="dc-menu-icon" aria-hidden="true">{{ item.icon }}</span>
+              @if (resolveIcon(item.icon); as iconName) {
+                <span class="dc-menu-icon" aria-hidden="true">
+                  <dc-icon
+                    [name]="iconName"
+                    [size]="14"
+                    [tone]="item.danger ? 'danger' : 'muted'"
+                  />
+                </span>
               }
               <span>{{ item.label }}</span>
             </span>
@@ -167,6 +176,13 @@ export class ContextMenuComponent {
   private readonly service = inject(ContextMenuService);
   readonly menu = this.service.menu;
   readonly activeIndex = signal<number>(0);
+
+  resolveIcon(icon: string | undefined): DcIconName | null {
+    if (!icon) {
+      return null;
+    }
+    return isValidIconName(icon) ? icon : null;
+  }
 
   selectItem(item: ContextMenuItem): void {
     if (item.disabled) {

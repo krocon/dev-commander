@@ -17,7 +17,7 @@ Durch das duale **pnpm Workspace + Cargo Workspace Monorepo** entstehen vier Ker
 | **File-Compare** | `crates/dc-diff` | `packages/file-compare` | `apps/file-compare-app` | 2-Wege/3-Wege Datei- & Ordner-Vergleich + Merge |
 | **Git-Browser** | `crates/dc-git` | `packages/git-browser` | `apps/git-browser-app` | Branch-Baum, Commit-Graph, Log, Staging, Commit, Blame, Worktrees |
 | **Shell (Console)** | `crates/dc-shell` | `packages/shell-console` | `apps/shell-app` | Integriertes Multi-Tab PTY-Terminal (Bash/Zsh/Pwsh) + AI-Agent-Starter |
-| **Dev Commander IDE** | `apps/ide/src-tauri` + `dc-core`, `dc-lsp`, `dc-docker`, `dc-ai` | `packages/ui-kit`, `packages/ide-workbench` | `apps/ide` | Komplette IDE (JS/TS, SQL, Rust, npm/pnpm, NestJS/Angular/Vue/React, Git, Docker, KI) |
+| **Dev Commander IDE** | `apps/ide/src-tauri` + `dc-core`, `dc-lsp`, `dc-docker`, `dc-ai`, `dc-sql`, `dc-debug`, `dc-test`, `dc-http`, `dc-ext` | `packages/ui-kit`, `packages/ide-workbench` | `apps/ide` | Komplette IDE (JS/TS, SQL, Rust, npm/pnpm, Frameworks, Git, Docker, KI, DAP-Debugger, Test-Runner, HTTP/GraphQL, Extensions) |
 
 ---
 
@@ -43,8 +43,13 @@ Durch das duale **pnpm Workspace + Cargo Workspace Monorepo** entstehen vier Ker
 |   |-- crates/dc-git          (Git Status, Log/Graph, Branches, Worktrees, Stash, Diff) |
 |   |-- crates/dc-shell        (portable-pty Sessions, VT100/ANSI, CWD-Tracking)         |
 |   |-- crates/dc-lsp          (LSP-Client: TS/JS, rust-analyzer, SQL, HTML/CSS/JSON)    |
+|   |-- crates/dc-sql          (SQLite/SQL Engine, Introspection, Formatter, Export)     |
 |   |-- crates/dc-docker       (Docker Engine & Registry Explorer, Logs, Compose)        |
-|   +-- crates/dc-ai           (Claude Code, Gemini CLI, ChatGPT/Codex, API & MCP)       |
+|   |-- crates/dc-ai           (Claude Code, Gemini CLI, ChatGPT/Codex, API & MCP)       |
+|   |-- crates/dc-debug        (DAP 1.60+ Client, Breakpoint Groups, launch.json)        |
+|   |-- crates/dc-test         (Test Discovery, Parsers, Live Unit Testing, Coverage)    |
+|   |-- crates/dc-http         (Native HTTP/REST/GraphQL Client, .http Parser, Chaining) |
+|   +-- crates/dc-ext          (Declarative Extension Registry, VS Code/WebStorm Import) |
 +----------------------------------------------------------------------------------------+
 ```
 
@@ -65,18 +70,32 @@ dev-commander/
 ├── .prompts/                      # Schrittweise Umsetzungs-Prompts (000-init.md ... 020-*.md)
 ├── docs/                          # architecture.md, editlicious-analysis.md, ui-spec.md
 ├── crates/
-│   ├── dc-core/                   # Gemeinsame Typen, Fehler, Themes, Settings, FS-Helfer
-│   ├── dc-editor-core/            # Super-Editor Engine (Startpunkt: editlicious ed-core)
-│   ├── dc-diff/                   # File-Compare Engine
-│   ├── dc-git/                    # Git-Browser Engine
-│   └── dc-shell/                  # PTY-Shell Engine
-│   # spaeter per Prompt: dc-lsp, dc-docker, dc-ai
+│   ├── dc-core/                   # Gemeinsame Typen, Fehler, Themes, Settings, FS, EditorConfig, Refactor, Scratches, TODOs, Profiles, Tasks, CLI
+│   ├── dc-editor-core/            # Super-Editor Engine (Rope, Frames, Tree-sitter, VS Code Ops, Brackets, Postfix, SSR)
+│   ├── dc-diff/                   # File-Compare Engine (2-/3-Wege-Diff/Merge, Dir-Diff)
+│   ├── dc-git/                    # Git-Browser Engine (Graph, Hunk-Staging, Changelists, Interactive Rebase, PRs)
+│   ├── dc-shell/                  # PTY-Shell Engine
+│   ├── dc-lsp/                    # Language Server Protocol Client
+│   ├── dc-sql/                    # SQL Studio Engine
+│   ├── dc-docker/                 # Docker & Registry Explorer Engine
+│   ├── dc-ai/                     # AI Providers, CLI Agents & MCP
+│   ├── dc-debug/                  # DAP Debugger Engine (Node/TS/Rust/Mock)
+│   ├── dc-test/                   # Test Runner, Live Unit Testing & Coverage Engine
+│   ├── dc-http/                   # HTTP / REST / GraphQL Client Engine
+│   └── dc-ext/                    # Declarative Extensions & VS Code / WebStorm Importer
 ├── packages/
-│   └── ui-kit/                    # @dev-commander/ui-kit: 20+ Themes, Tokens, Docking, Actions
-│   # spaeter per Prompt: super-editor, file-compare, git-browser, shell-console, ide-workbench
+│   ├── ui-kit/                    # @dev-commander/ui-kit: 24 Themes, 124 SVG Icons (4 Icon-Themes), Docking, Actions
+│   ├── super-editor/              # @dev-commander/super-editor: VS-Code-Paritaet, Maus-Selektion, Minimap, Peek, Inline Git
+│   ├── file-compare/              # @dev-commander/file-compare: Diff, Folder Compare, 3-Wege-Merge mit Checkboxen
+│   ├── git-browser/               # @dev-commander/git-browser: Graph, Staging, Changelists/Shelf, Rebase, PRs
+│   ├── shell-console/             # @dev-commander/shell-console: Multi-Tab PTY Terminal & AI Agents
+│   └── ide-workbench/             # @dev-commander/ide-workbench: Explorer, Debug, Tests, HTTP, Extensions, Power Tools, Services
 └── apps/
-    └── ide/                       # Dev Commander IDE (Angular 22 + src-tauri/ Tauri 2)
-    # spaeter per Prompt: super-editor-app, file-compare-app, git-browser-app, shell-app
+    ├── ide/                       # Dev Commander IDE (Angular 22 + src-tauri/ Tauri 2)
+    ├── super-editor-app/          # Standalone Super-Editor
+    ├── file-compare-app/          # Standalone File-Compare
+    ├── git-browser-app/           # Standalone Git-Browser
+    └── shell-app/                 # Standalone Shell Console
 ```
 
 ---
@@ -131,18 +150,27 @@ dev-commander/
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |
 | `detect_shell_profiles` | - | `ShellProfile[]` | `dc-shell` |
+| `debug_detect_adapters` / `debug_load_launch_configs` / `debug_save_launch_configs` | `workspaceRoot`, `LaunchConfigFile` | `DetectedDebugAdapter[]` / `WorkspaceLaunchConfigs` | `dc-debug` |
+| `test_discover_workspace` / `test_parse_coverage` / `test_plan_live_affected` | `workspaceRoot`, `changedFiles`, `content` | `TestDiscoveryResult` / `CoverageReport` / `LiveTestingPlan` | `dc-test` |
+| `http_parse_document` / `http_execute_request` / `http_import_curl` / `http_generate_snippet` / `http_load_history` | `HttpRequestBlock`, `HttpExecutionOptions`, `source` | `HttpDocument` / `HttpResponseData` / `HttpHistoryEntry[]` | `dc-http` |
+| `editor_structural_search` / `editor_expand_postfix` / `editor_compute_brackets` | `text`, `pattern`, `linePrefix`, `LanguageId` | `SsrMatch[]` / `PostfixExpansion?` / `BracketColorSpan[]` | `dc-editor-core` |
+| `core_resolve_editorconfig` / `core_preview_safe_move` / `core_check_safe_delete` | `filePath` / `workspaceRoot`, `oldPath`, `newPath` | `EditorConfigProps` / `SafeMovePreview` / `SafeDeleteReport` | `dc-core` |
+| `core_list_scratches` / `core_create_scratch` / `core_scan_todos` | `configDir?`, `workspaceRoot`, `tags?` | `ScratchFileEntry[]` / `TodoEntry[]` | `dc-core` |
+| `core_load_profiles` / `core_save_profiles` / `core_load_tasks` / `core_detect_listening_ports` / `core_parse_cli_args` | `configDir?`, `workspaceRoot`, `args` | `ProfileStoreState` / `WorkspaceTask[]` / `ListeningPortInfo[]` / `CliLaunchAction` | `dc-core` |
+| `git_stage_hunk_patch` / `git_suggest_conventional_scopes` / `git_list_pull_requests` / `git_validate_rebase_plan` | `repoPath`, `patch`, `changedPaths`, `RebasePlanItem[]` | `()` / `string[]` / `PullRequestSummary[]` | `dc-git` |
+| `ext_discover_extensions` / `ext_set_enabled` / `ext_import_vscode_theme` / `ext_import_vscode_snippets` / `ext_import_webstorm_templates` / `ext_preview_migration` | `workspaceRoot?`, `profileId`, `json/xml`, `sourceDir` | `InstalledExtension[]` / `ImportedThemeTokens` / `ImportedSnippet[]` / `ImportPreviewItem[]` | `dc-ext` |
 
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
 
 ---
 
-## 6. Performance-Benchmarks (Prompt 019, Release-Build auf Apple Silicon)
+## 6. Performance-Benchmarks (Wave 2 / Prompt 033, Release-Build auf Apple Silicon)
 
 Ausgefuehrt via `pnpm bench:rust` (`cargo test --release -- --ignored measure_ --nocapture`):
 
 | Benchmark | Zielwert | Gemessen | Status |
 |---|---|---|---|
-| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.069 ms` (`68.9 us`) | Bestanden |
-| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.047 ms` (`47.1 us`) | Bestanden |
-| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `17.51 ms` | Bestanden |
-| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `11.63 ms` | Bestanden |
+| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.089 ms` (`88.75 us`) | Bestanden |
+| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.015 ms` (`15.0 us`) | Bestanden |
+| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `22.97 ms` | Bestanden |
+| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `16.68 ms` | Bestanden |

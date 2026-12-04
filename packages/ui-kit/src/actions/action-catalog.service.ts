@@ -472,6 +472,50 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'global',
     shortcuts: {},
   },
+  {
+    id: 'view.zenMode',
+    title: 'Toggle Zen Mode',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+K Z', 'webstorm-win-linux': 'Ctrl+K Z', vscode: 'Cmd+K Z' },
+    separatorBefore: true,
+  },
+  {
+    id: 'view.presentationMode',
+    title: 'Toggle Presentation Mode',
+    category: 'View',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'view.screencastMode',
+    title: 'Toggle Screencast Mode',
+    category: 'View',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'view.toggleDebug',
+    title: 'Toggle Debug Tool Window',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+5', 'webstorm-win-linux': 'Alt+5', vscode: 'Shift+Cmd+D' },
+    separatorBefore: true,
+  },
+  {
+    id: 'view.toggleTests',
+    title: 'Toggle Test Explorer',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+4', 'webstorm-win-linux': 'Alt+4', vscode: '' },
+  },
+  {
+    id: 'view.toggleServices',
+    title: 'Toggle Services, Tasks & Ports',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+8', 'webstorm-win-linux': 'Alt+8', vscode: '' },
+  },
 
   // --- Navigate ---
   {
@@ -509,6 +553,28 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     category: 'Navigate',
     when: 'global',
     shortcuts: { 'webstorm-macos': 'Cmd+E', 'webstorm-win-linux': 'Ctrl+E', vscode: '' },
+  },
+  {
+    id: 'navigate.recentLocations',
+    title: 'Recent Locations',
+    category: 'Navigate',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Cmd+E',
+      'webstorm-win-linux': 'Ctrl+Shift+E',
+      vscode: '',
+    },
+  },
+  {
+    id: 'navigate.switcher',
+    title: 'IDE Switcher (Tabs & Tool Windows)',
+    category: 'Navigate',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+Tab',
+      'webstorm-win-linux': 'Ctrl+Tab',
+      vscode: 'Ctrl+Tab',
+    },
   },
 
   // --- Code (img_main_menu_code.png) ---
@@ -735,6 +801,21 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'global',
     shortcuts: { 'webstorm-macos': 'Ctrl+D', 'webstorm-win-linux': 'Shift+F9', vscode: '' },
   },
+  {
+    id: 'test.runAll',
+    title: 'Run All Tests',
+    category: 'Run',
+    when: 'global',
+    shortcuts: {},
+    separatorBefore: true,
+  },
+  {
+    id: 'test.toggleLiveTesting',
+    title: 'Toggle Live Unit Testing',
+    category: 'Run',
+    when: 'global',
+    shortcuts: {},
+  },
 
   // --- Tools ---
   {
@@ -761,6 +842,39 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   {
     id: 'tools.compareFiles',
     title: 'Compare Files...',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.httpClient',
+    title: 'HTTP / REST / GraphQL Client',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+    separatorBefore: true,
+  },
+  {
+    id: 'tools.extensions',
+    title: 'Extensions & VS Code Importer',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Cmd+X',
+      'webstorm-win-linux': 'Ctrl+Shift+X',
+      vscode: 'Shift+Cmd+X',
+    },
+  },
+  {
+    id: 'tools.powerTools',
+    title: 'Power Tools (Scratches, SSR, TODOs, Timeline)',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.notifications',
+    title: 'Notifications & Activity Log',
     category: 'Tools',
     when: 'global',
     shortcuts: {},

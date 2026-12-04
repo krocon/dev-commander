@@ -3,7 +3,11 @@ import {
   ACTION_CATEGORIES,
   ActionCatalogService,
   ActionCategory,
+  BUILTIN_ICON_THEMES,
   DataGridComponent,
+  DcIconComponent,
+  DcIconThemeId,
+  DcToolWindowStripeStyle,
   KeymapProfileId,
   KeyboardDispatcherService,
   ModalDialogComponent,
@@ -92,7 +96,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
 
 @Component({
   selector: 'dc-settings-dialog',
-  imports: [ModalDialogComponent, DataGridComponent],
+  imports: [ModalDialogComponent, DataGridComponent, DcIconComponent],
   template: `
     <dc-modal-dialog
       [open]="open()"
@@ -147,7 +151,10 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                       [attr.aria-expanded]="isExpanded(node.id)"
                       (click)="toggleNodeExpanded(node.id)"
                     >
-                      {{ isExpanded(node.id) ? 'v' : '>' }}
+                      <dc-icon
+                        [name]="isExpanded(node.id) ? 'chevron-down' : 'chevron-right'"
+                        [size]="12"
+                      />
                     </button>
                   } @else {
                     <span class="dc-tree-spacer" aria-hidden="true"></span>
@@ -200,7 +207,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                   [disabled]="!canGoBack()"
                   (click)="goBack()"
                 >
-                  &larr;
+                  <dc-icon name="arrow-left" [size]="13" />
                 </button>
                 <button
                   type="button"
@@ -209,14 +216,16 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                   [disabled]="!canGoForward()"
                   (click)="goForward()"
                 >
-                  &rarr;
+                  <dc-icon name="arrow-right" [size]="13" />
                 </button>
               </div>
               <nav class="dc-breadcrumb" aria-label="Settings breadcrumb">
                 @for (part of activeBreadcrumb(); track part; let isLast = $last) {
                   <span class="dc-crumb" [class.current]="isLast">{{ part }}</span>
                   @if (!isLast) {
-                    <span class="dc-crumb-sep" aria-hidden="true">&gt;</span>
+                    <span class="dc-crumb-sep" aria-hidden="true">
+                      <dc-icon name="chevron-right" [size]="11" tone="muted" />
+                    </span>
                   }
                 }
               </nav>
@@ -355,6 +364,34 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                         />
                         <span>Match IDE theme</span>
                       </label>
+                    </div>
+
+                    <div
+                      class="dc-row-inline"
+                      [class.dc-search-hit]="matchesSearch('icon theme icons stripe svg')"
+                    >
+                      <label class="dc-label" for="dc-set-icon-theme">Icon theme:</label>
+                      <select
+                        id="dc-set-icon-theme"
+                        class="dc-select"
+                        [value]="draft().appearance.iconThemeId"
+                        (change)="onIconThemeChange($event)"
+                      >
+                        @for (iconTheme of iconThemes; track iconTheme.id) {
+                          <option [value]="iconTheme.id">{{ iconTheme.name }}</option>
+                        }
+                      </select>
+
+                      <label class="dc-label-inline" for="dc-set-stripe-style">Tool stripe:</label>
+                      <select
+                        id="dc-set-stripe-style"
+                        class="dc-select dc-select-sm"
+                        [value]="draft().appearance.toolWindowStripeStyle"
+                        (change)="onStripeStyleChange($event)"
+                      >
+                        <option value="iconsAndLabels">Icons + Labels</option>
+                        <option value="iconsOnly">Icons only</option>
+                      </select>
                     </div>
 
                     <div
@@ -3641,6 +3678,19 @@ export class SettingsDialogComponent {
   onCustomUiFontChange(event: Event): void {
     const font = (event.target as HTMLSelectElement).value;
     this.store.patchAppearance({ customUiFont: font });
+  }
+
+  readonly iconThemes = BUILTIN_ICON_THEMES;
+
+  onIconThemeChange(event: Event): void {
+    const iconThemeId = (event.target as HTMLSelectElement).value as DcIconThemeId;
+    this.store.patchAppearance({ iconThemeId });
+  }
+
+  onStripeStyleChange(event: Event): void {
+    const toolWindowStripeStyle = (event.target as HTMLSelectElement)
+      .value as DcToolWindowStripeStyle;
+    this.store.patchAppearance({ toolWindowStripeStyle });
   }
 
   onProjectAccentChange(event: Event): void {

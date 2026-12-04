@@ -1,6 +1,13 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
-import { DataGridComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
+import {
+  DataGridComponent,
+  DcFileIconComponent,
+  DcIconComponent,
+  DcIconName,
+  DcIconTone,
+  ModalDialogComponent,
+} from '@dev-commander/ui-kit';
 import {
   AreaIdent,
   AreaModelIf,
@@ -34,8 +41,10 @@ import {
   WorktreeInfo,
   buildBranchTree,
 } from './git-backend.api';
+import { GitAdvancedPanelsComponent } from './git-advanced-panels.component';
 
-export type GitBrowserTab = 'log' | 'commit' | 'worktrees' | 'stash';
+export type GitBrowserTab =
+  'log' | 'commit' | 'worktrees' | 'stash' | 'changelists' | 'rebase' | 'prs';
 
 interface FlatBranchTreeItem {
   readonly node: BranchTreeNode;
@@ -54,6 +63,7 @@ interface CommitGridRow {
 
 interface VcsOperationItem {
   readonly id: string;
+  readonly icon: DcIconName;
   readonly label: string;
   readonly shortcut: string;
   readonly description: string;
@@ -297,7 +307,14 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
 @Component({
   selector: 'dc-git-browser',
-  imports: [DataGridComponent, FileCompareComponent, ModalDialogComponent],
+  imports: [
+    DataGridComponent,
+    DcFileIconComponent,
+    DcIconComponent,
+    FileCompareComponent,
+    GitAdvancedPanelsComponent,
+    ModalDialogComponent,
+  ],
   host: {
     '(keydown)': 'onHostKeydown($event)',
   },
@@ -314,7 +331,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             [attr.aria-selected]="activeTab() === 'log'"
             (click)="setTab('log')"
           >
-            Log
+            <dc-icon name="history" [size]="14" />
+            <span>Log</span>
           </button>
           <button
             type="button"
@@ -324,7 +342,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             [attr.aria-selected]="activeTab() === 'commit'"
             (click)="setTab('commit')"
           >
-            Commit / Changes
+            <dc-icon name="git-commit" [size]="14" />
+            <span>Commit / Changes</span>
             @if (dirtyCount() > 0) {
               <span class="dc-gb-badge">{{ dirtyCount() }}</span>
             }
@@ -337,7 +356,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             [attr.aria-selected]="activeTab() === 'worktrees'"
             (click)="setTab('worktrees')"
           >
-            Worktrees
+            <dc-icon name="layers" [size]="14" />
+            <span>Worktrees</span>
             <span class="dc-gb-badge muted">{{ worktrees().length }}</span>
           </button>
           <button
@@ -348,32 +368,75 @@ function statusBadgeLetter(status: FileStatusKind): string {
             [attr.aria-selected]="activeTab() === 'stash'"
             (click)="setTab('stash')"
           >
-            Stash
+            <dc-icon name="stash" [size]="14" />
+            <span>Stash</span>
             @if (stashes().length > 0) {
               <span class="dc-gb-badge muted">{{ stashes().length }}</span>
             }
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'changelists'"
+            [attr.aria-selected]="activeTab() === 'changelists'"
+            (click)="setTab('changelists')"
+          >
+            <dc-icon name="layers" [size]="14" />
+            <span>Changelists &amp; Shelf</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'rebase'"
+            [attr.aria-selected]="activeTab() === 'rebase'"
+            (click)="setTab('rebase')"
+          >
+            <dc-icon name="git-merge" [size]="14" />
+            <span>Interactive Rebase</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'prs'"
+            [attr.aria-selected]="activeTab() === 'prs'"
+            (click)="setTab('prs')"
+          >
+            <dc-icon name="git-pull-request" [size]="14" />
+            <span>Pull Requests</span>
           </button>
         </div>
 
         <div class="dc-gb-top-actions">
           <span class="dc-gb-head-pill" title="Current checked-out branch">
-            HEAD: {{ status().branch ?? 'detached' }}
+            <dc-icon name="git-branch" [size]="13" tone="accent" />
+            <span>HEAD: {{ status().branch ?? 'detached' }}</span>
           </span>
           @if (status().ahead > 0 || status().behind > 0) {
             <span class="dc-gb-sync-pill" title="Commits ahead / behind upstream">
-              +{{ status().ahead }} / -{{ status().behind }}
+              <dc-icon name="arrow-up" [size]="11" />
+              <span>{{ status().ahead }}</span>
+              <dc-icon name="arrow-down" [size]="11" />
+              <span>{{ status().behind }}</span>
             </span>
           }
           @if (status().hasConflicts) {
-            <span class="dc-gb-conflict-pill">Conflicts</span>
+            <span class="dc-gb-conflict-pill">
+              <dc-icon name="warning" [size]="13" tone="danger" />
+              <span>Conflicts</span>
+            </span>
           }
           <button
             type="button"
             class="dc-gb-btn"
             (click)="refreshAll()"
             aria-label="Refresh Git repository"
+            title="Refresh Git repository"
           >
-            Refresh
+            <dc-icon name="refresh" [size]="13" />
+            <span>Refresh</span>
           </button>
           <button
             type="button"
@@ -381,21 +444,30 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (click)="openVcsPopup()"
             title="Open VCS Operations Popup (Ctrl+V)"
           >
-            VCS Ops (Ctrl+V)
+            <dc-icon name="command" [size]="13" />
+            <span>VCS Ops (Ctrl+V)</span>
           </button>
         </div>
       </header>
 
       @if (feedbackMessage()) {
         <div class="dc-gb-banner" [class.error]="feedbackError()" role="status" aria-live="polite">
-          <span>{{ feedbackMessage() }}</span>
+          <span class="dc-gb-banner-text">
+            <dc-icon
+              [name]="feedbackError() ? 'error' : 'info'"
+              [size]="14"
+              [tone]="feedbackError() ? 'danger' : 'accent'"
+            />
+            <span>{{ feedbackMessage() }}</span>
+          </span>
           <button
             type="button"
             class="dc-gb-icon-btn"
             aria-label="Dismiss notification"
+            title="Dismiss notification"
             (click)="clearFeedback()"
           >
-            x
+            <dc-icon name="close" [size]="13" />
           </button>
         </div>
       }
@@ -410,21 +482,25 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <!-- Column 1: Searchable Branch / Tag Tree -->
           <aside class="dc-gb-branch-pane" aria-label="Branches and Tags">
             <div class="dc-gb-pane-header">
-              <input
-                type="search"
-                class="dc-gb-input"
-                aria-label="Filter branches and tags"
-                placeholder="Search branches..."
-                [value]="branchSearch()"
-                (input)="onBranchSearchInput($event)"
-              />
+              <div class="dc-gb-search-box">
+                <dc-icon name="search" [size]="13" tone="muted" />
+                <input
+                  type="search"
+                  class="dc-gb-input"
+                  aria-label="Filter branches and tags"
+                  placeholder="Search branches..."
+                  [value]="branchSearch()"
+                  (input)="onBranchSearchInput($event)"
+                />
+              </div>
               <button
                 type="button"
-                class="dc-gb-btn compact"
+                class="dc-gb-btn compact icon-only"
+                aria-label="Create new branch"
                 title="Create new branch"
                 (click)="toggleNewBranchForm()"
               >
-                +
+                <dc-icon name="plus" [size]="13" />
               </button>
             </div>
 
@@ -445,10 +521,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     class="dc-gb-btn primary compact"
                     (click)="createNewBranch()"
                   >
-                    Create
+                    <dc-icon name="check" [size]="12" />
+                    <span>Create</span>
                   </button>
                   <button type="button" class="dc-gb-btn compact" (click)="toggleNewBranchForm()">
-                    Cancel
+                    <dc-icon name="close" [size]="12" />
+                    <span>Cancel</span>
                   </button>
                 </div>
               </div>
@@ -461,6 +539,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
                 [class.selected]="selectedBranchFilter() === ''"
                 (click)="selectBranchFilter('')"
               >
+                <dc-icon name="git-branch" [size]="13" tone="muted" />
                 <span class="dc-gb-tree-label">All Branches</span>
                 <span class="dc-gb-tree-meta">{{ branches().length }}</span>
               </button>
@@ -481,7 +560,16 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       class="dc-gb-tree-row folder"
                       (click)="toggleBranchFolder(item.node.id)"
                     >
-                      <span class="dc-gb-caret">{{ item.expanded ? 'v' : '>' }}</span>
+                      <dc-icon
+                        [name]="item.expanded ? 'chevron-down' : 'chevron-right'"
+                        [size]="12"
+                        tone="muted"
+                      />
+                      <dc-icon
+                        [name]="branchNodeIcon(item.node, item.expanded)"
+                        [size]="13"
+                        [tone]="branchNodeTone(item.node)"
+                      />
                       <span class="dc-gb-tree-label">{{ item.node.label }}</span>
                       <span class="dc-gb-tree-meta">{{ item.node.children.length }}</span>
                     </button>
@@ -493,7 +581,11 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       [class.head]="item.node.isHead"
                       (click)="selectBranchFilter(item.node.fullName ?? '')"
                     >
-                      <span class="dc-gb-branch-dot" [class.head]="item.node.isHead"></span>
+                      <dc-icon
+                        [name]="branchNodeIcon(item.node, false)"
+                        [size]="13"
+                        [tone]="branchNodeTone(item.node)"
+                      />
                       <span class="dc-gb-tree-label">{{ item.node.label }}</span>
                     </button>
                     @if (item.node.kind === 'local' && !item.node.isHead && item.node.fullName) {
@@ -529,33 +621,38 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <!-- Column 2: Filter Bar + Virtualized GuiExpert Table Commit Graph -->
           <div class="dc-gb-center-pane">
             <div class="dc-gb-filter-bar" role="search" aria-label="Filter commits">
-              <input
-                type="search"
-                class="dc-gb-input filter-text"
-                aria-label="Filter commits by text or hash"
-                placeholder="Text or hash"
-                [value]="filterText()"
-                (input)="onFilterTextInput($event)"
-              />
+              <div class="dc-gb-search-box filter-text">
+                <dc-icon name="search" [size]="13" tone="muted" />
+                <input
+                  type="search"
+                  class="dc-gb-input"
+                  aria-label="Filter commits by text or hash"
+                  placeholder="Text or hash"
+                  [value]="filterText()"
+                  (input)="onFilterTextInput($event)"
+                />
+              </div>
               <button
                 type="button"
                 class="dc-gb-toggle-btn"
                 [class.active]="filterRegex()"
                 [attr.aria-pressed]="filterRegex()"
+                aria-label="Use regular expression"
                 title="Use regular expression"
                 (click)="toggleFilterRegex()"
               >
-                .*
+                <dc-icon name="regex" [size]="13" />
               </button>
               <button
                 type="button"
                 class="dc-gb-toggle-btn"
                 [class.active]="filterCaseSensitive()"
                 [attr.aria-pressed]="filterCaseSensitive()"
+                aria-label="Match case"
                 title="Match case"
                 (click)="toggleFilterCase()"
               >
-                Cc
+                <dc-icon name="case-sensitive" [size]="13" />
               </button>
 
               <select
@@ -583,8 +680,14 @@ function statusBadgeLetter(status: FileStatusKind): string {
               </select>
 
               @if (hasActiveFilters()) {
-                <button type="button" class="dc-gb-btn compact" (click)="clearFilters()">
-                  Clear
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  title="Clear commit filters"
+                  (click)="clearFilters()"
+                >
+                  <dc-icon name="close" [size]="12" />
+                  <span>Clear</span>
                 </button>
               }
 
@@ -630,16 +733,23 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     <button
                       type="button"
                       class="dc-gb-btn compact"
+                      title="Copy full commit hash"
                       (click)="copyHash(detail.commit.hash)"
                     >
-                      {{ copiedHash() === detail.commit.hash ? 'Copied' : 'Copy' }}
+                      <dc-icon
+                        [name]="copiedHash() === detail.commit.hash ? 'check' : 'copy'"
+                        [size]="12"
+                      />
+                      <span>{{ copiedHash() === detail.commit.hash ? 'Copied' : 'Copy' }}</span>
                     </button>
                     <button
                       type="button"
                       class="dc-gb-btn compact"
+                      title="Generate patch from commit"
                       (click)="createPatchForCommit(detail.commit.hash)"
                     >
-                      Patch
+                      <dc-icon name="git-diff" [size]="12" />
+                      <span>Patch</span>
                     </button>
                   </div>
                   <div class="dc-gb-meta-row">
@@ -654,7 +764,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     <div class="dc-gb-ref-pills">
                       @for (refName of detail.commit.refs; track refName) {
                         <span class="dc-gb-ref-pill" [class.head]="refName === 'HEAD'">
-                          {{ refName }}
+                          <dc-icon [name]="refIcon(refName)" [size]="11" />
+                          <span>{{ refName }}</span>
                         </span>
                       }
                     </div>
@@ -664,7 +775,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
               <div class="dc-gb-files-section">
                 <div class="dc-gb-section-title">
-                  Changed Files ({{ detail.changedFiles.length }})
+                  <dc-icon name="git-diff" [size]="12" tone="muted" />
+                  <span>Changed Files ({{ detail.changedFiles.length }})</span>
                 </div>
                 <div class="dc-gb-file-list" role="list">
                   @for (file of detail.changedFiles; track file.path) {
@@ -677,6 +789,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <span class="dc-gb-status-chip" [attr.data-status]="file.status">
                         {{ statusLetter(file.status) }}
                       </span>
+                      <dc-file-icon [path]="file.path" [size]="14" />
                       <span class="dc-gb-file-path" [title]="file.path">{{ file.path }}</span>
                       <span class="dc-gb-diffstat">
                         <span class="add">+{{ file.additions }}</span>
@@ -690,9 +803,19 @@ function statusBadgeLetter(status: FileStatusKind): string {
               @if (activeLogDiff(); as diffPair) {
                 <div class="dc-gb-inline-diff">
                   <div class="dc-gb-inline-diff-bar">
-                    <span class="dc-gb-section-title">Diff: {{ diffPair.path }}</span>
-                    <button type="button" class="dc-gb-btn compact" (click)="closeCommitFileDiff()">
-                      Close Diff
+                    <span class="dc-gb-section-title">
+                      <dc-icon name="git-diff" [size]="12" tone="accent" />
+                      <span>Diff: {{ diffPair.path }}</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      aria-label="Close file diff"
+                      title="Close Diff"
+                      (click)="closeCommitFileDiff()"
+                    >
+                      <dc-icon name="close" [size]="12" />
+                      <span>Close Diff</span>
                     </button>
                   </div>
                   <div class="dc-gb-compare-wrap">
@@ -721,14 +844,27 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <div class="dc-gb-staging-pane">
             <div class="dc-gb-section-bar">
               <span class="dc-gb-section-title">
-                Changes ({{ status().files.length }} total, {{ stagedCount() }} staged)
+                <dc-icon name="git-diff" [size]="12" tone="muted" />
+                <span>Changes ({{ status().files.length }} total, {{ stagedCount() }} staged)</span>
               </span>
               <div class="dc-gb-inline-actions">
-                <button type="button" class="dc-gb-btn compact" (click)="stageAll()">
-                  Stage All
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  title="Stage all modified files"
+                  (click)="stageAll()"
+                >
+                  <dc-icon name="plus" [size]="12" />
+                  <span>Stage All</span>
                 </button>
-                <button type="button" class="dc-gb-btn compact" (click)="unstageAll()">
-                  Unstage All
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  title="Unstage all staged files"
+                  (click)="unstageAll()"
+                >
+                  <dc-icon name="minus" [size]="12" />
+                  <span>Unstage All</span>
                 </button>
               </div>
             </div>
@@ -756,10 +892,24 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <span class="dc-gb-status-chip" [attr.data-status]="file.status">
                         {{ statusLetter(file.status) }}
                       </span>
+                      <dc-file-icon [path]="file.path" [size]="14" />
                       <span class="dc-gb-file-path">{{ file.path }}</span>
                       <span class="dc-gb-stage-tag">
                         {{ file.staged ? 'Staged' : 'Unstaged' }}
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-gb-icon-btn"
+                      [attr.aria-label]="(file.staged ? 'Unstage ' : 'Stage ') + file.path"
+                      [title]="file.staged ? 'Unstage file' : 'Stage file'"
+                      (click)="toggleFileStage(file)"
+                    >
+                      <dc-icon
+                        [name]="file.staged ? 'minus' : 'plus'"
+                        [size]="12"
+                        [tone]="file.staged ? 'warning' : 'success'"
+                      />
                     </button>
                   </div>
                 }
@@ -779,7 +929,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                   </button>
                 }
                 <button type="button" class="dc-gb-chip-btn ai" (click)="generateAiCommitMessage()">
-                  AI Commit Message
+                  <dc-icon name="sparkles" [size]="12" tone="accent" />
+                  <span>AI Commit Message</span>
                 </button>
               </div>
 
@@ -809,7 +960,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [disabled]="!canCommit()"
                     (click)="submitCommit(false)"
                   >
-                    Commit
+                    <dc-icon name="git-commit" [size]="13" />
+                    <span>Commit</span>
                   </button>
                   <button
                     type="button"
@@ -817,7 +969,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [disabled]="!canCommit()"
                     (click)="submitCommit(true)"
                   >
-                    Commit and Push
+                    <dc-icon name="upload" [size]="13" />
+                    <span>Commit and Push</span>
                   </button>
                 </div>
               </div>
@@ -842,15 +995,19 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <div class="dc-gb-working-preview">
             <div class="dc-gb-section-bar">
               <span class="dc-gb-section-title">
-                {{
-                  activeWorkingDiff()
-                    ? (showBlame() ? 'Blame: ' : 'Diff: ') + activeWorkingDiff()?.path
-                    : 'Select a modified file to preview diff or blame'
-                }}
+                <dc-icon [name]="showBlame() ? 'history' : 'git-diff'" [size]="12" tone="accent" />
+                <span>
+                  {{
+                    activeWorkingDiff()
+                      ? (showBlame() ? 'Blame: ' : 'Diff: ') + activeWorkingDiff()?.path
+                      : 'Select a modified file to preview diff or blame'
+                  }}
+                </span>
               </span>
               @if (activeWorkingDiff()) {
                 <button type="button" class="dc-gb-btn compact" (click)="toggleBlameView()">
-                  {{ showBlame() ? 'Show Diff' : 'Annotate / Blame' }}
+                  <dc-icon [name]="showBlame() ? 'git-diff' : 'history'" [size]="12" />
+                  <span>{{ showBlame() ? 'Show Diff' : 'Annotate / Blame' }}</span>
                 </button>
               }
             </div>
@@ -892,7 +1049,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
       @if (activeTab() === 'worktrees') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
-            <h2 class="dc-gb-card-title">Add Linked Worktree</h2>
+            <h2 class="dc-gb-card-title">
+              <dc-icon name="layers" [size]="14" tone="accent" />
+              <span>Add Linked Worktree</span>
+            </h2>
             <div class="dc-gb-form-grid">
               <label class="dc-gb-field">
                 <span>Worktree Directory Path</span>
@@ -924,21 +1084,26 @@ function statusBadgeLetter(status: FileStatusKind): string {
               </label>
               <div class="dc-gb-inline-actions align-end">
                 <button type="button" class="dc-gb-btn primary" (click)="addWorktree()">
-                  Add Worktree
+                  <dc-icon name="plus" [size]="13" />
+                  <span>Add Worktree</span>
                 </button>
               </div>
             </div>
           </div>
 
           <div class="dc-gb-card">
-            <h2 class="dc-gb-card-title">Active Worktrees ({{ worktrees().length }})</h2>
+            <h2 class="dc-gb-card-title">
+              <dc-icon name="layers" [size]="14" tone="muted" />
+              <span>Active Worktrees ({{ worktrees().length }})</span>
+            </h2>
             <div class="dc-gb-list">
               @for (wt of worktrees(); track wt.path) {
                 <div class="dc-gb-list-row">
                   <div class="dc-gb-list-main">
                     <div class="dc-gb-list-title">
                       <span class="dc-gb-ref-pill" [class.head]="wt.isMain">
-                        {{ wt.isMain ? 'Main' : 'Linked' }}
+                        <dc-icon name="git-branch" [size]="11" />
+                        <span>{{ wt.isMain ? 'Main' : 'Linked' }}</span>
                       </span>
                       <strong>{{ wt.branch ?? '(detached)' }}</strong>
                       <code class="dc-gb-hash">{{ wt.headHash.slice(0, 7) }}</code>
@@ -951,7 +1116,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [disabled]="wt.isMain"
                     (click)="removeWorktree(wt.path)"
                   >
-                    Remove
+                    <dc-icon name="trash" [size]="12" />
+                    <span>Remove</span>
                   </button>
                 </div>
               }
@@ -964,7 +1130,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
       @if (activeTab() === 'stash') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
-            <h2 class="dc-gb-card-title">Stash Working Tree Changes</h2>
+            <h2 class="dc-gb-card-title">
+              <dc-icon name="stash" [size]="14" tone="accent" />
+              <span>Stash Working Tree Changes</span>
+            </h2>
             <div class="dc-gb-form-grid">
               <label class="dc-gb-field grow">
                 <span>Stash Message (optional)</span>
@@ -986,17 +1155,22 @@ function statusBadgeLetter(status: FileStatusKind): string {
               </label>
               <div class="dc-gb-inline-actions align-end">
                 <button type="button" class="dc-gb-btn primary" (click)="pushStash()">
-                  Stash Changes
+                  <dc-icon name="stash" [size]="13" />
+                  <span>Stash Changes</span>
                 </button>
                 <button type="button" class="dc-gb-btn" (click)="createWorkingTreePatch()">
-                  Create Patch
+                  <dc-icon name="git-diff" [size]="13" />
+                  <span>Create Patch</span>
                 </button>
               </div>
             </div>
           </div>
 
           <div class="dc-gb-card">
-            <h2 class="dc-gb-card-title">Stash Stack ({{ stashes().length }})</h2>
+            <h2 class="dc-gb-card-title">
+              <dc-icon name="stash" [size]="14" tone="muted" />
+              <span>Stash Stack ({{ stashes().length }})</span>
+            </h2>
             @if (stashes().length === 0) {
               <div class="dc-gb-empty">No stashes saved.</div>
             } @else {
@@ -1006,13 +1180,17 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     <div class="dc-gb-list-main">
                       <div class="dc-gb-list-title">
                         <code class="dc-gb-hash">{{ entry.reference }}</code>
-                        <span class="dc-gb-ref-pill">{{ entry.branch }}</span>
+                        <span class="dc-gb-ref-pill">
+                          <dc-icon name="git-branch" [size]="11" />
+                          <span>{{ entry.branch }}</span>
+                        </span>
                         <span>{{ entry.message }}</span>
                       </div>
                       <div class="dc-gb-list-sub">{{ formatTimestamp(entry.timestamp) }}</div>
                     </div>
                     <button type="button" class="dc-gb-btn compact" (click)="popStash(entry.index)">
-                      Pop
+                      <dc-icon name="undo" [size]="12" />
+                      <span>Pop</span>
                     </button>
                   </div>
                 }
@@ -1023,15 +1201,39 @@ function statusBadgeLetter(status: FileStatusKind): string {
           @if (generatedPatch()) {
             <div class="dc-gb-card">
               <div class="dc-gb-section-bar">
-                <h2 class="dc-gb-card-title">Generated Patch</h2>
-                <button type="button" class="dc-gb-btn compact" (click)="clearPatch()">
-                  Clear
+                <h2 class="dc-gb-card-title">
+                  <dc-icon name="git-diff" [size]="14" tone="accent" />
+                  <span>Generated Patch</span>
+                </h2>
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  title="Clear generated patch"
+                  (click)="clearPatch()"
+                >
+                  <dc-icon name="close" [size]="12" />
+                  <span>Clear</span>
                 </button>
               </div>
               <pre class="dc-gb-patch-pre">{{ generatedPatch() }}</pre>
             </div>
           }
         </div>
+      }
+
+      <!-- TAB 5-7: CHANGELISTS/SHELF, INTERACTIVE REBASE & PULL REQUESTS (Prompt 031) -->
+      @if (activeTab() === 'changelists' || activeTab() === 'rebase' || activeTab() === 'prs') {
+        <dc-git-advanced-panels
+          [panel]="
+            activeTab() === 'changelists'
+              ? 'changelists'
+              : activeTab() === 'rebase'
+                ? 'rebase'
+                : 'prs'
+          "
+          (checkoutPrBranch)="checkoutBranch($event)"
+          (openFileRequested)="openFileRequested.emit($event)"
+        />
       }
 
       <!-- VCS OPERATIONS POPUP (Ctrl+V) -->
@@ -1042,14 +1244,17 @@ function statusBadgeLetter(status: FileStatusKind): string {
         (closed)="closeVcsPopup()"
       >
         <div class="dc-gb-vcs-popup">
-          <input
-            type="search"
-            class="dc-gb-input"
-            aria-label="Filter VCS operations"
-            placeholder="Search Git operation..."
-            [value]="vcsQuery()"
-            (input)="onVcsQueryInput($event)"
-          />
+          <div class="dc-gb-search-box">
+            <dc-icon name="search" [size]="13" tone="muted" />
+            <input
+              type="search"
+              class="dc-gb-input"
+              aria-label="Filter VCS operations"
+              placeholder="Search Git operation..."
+              [value]="vcsQuery()"
+              (input)="onVcsQueryInput($event)"
+            />
+          </div>
 
           <div class="dc-gb-vcs-list" role="menu" aria-label="Git VCS operations">
             @for (op of filteredVcsOperations(); track op.id) {
@@ -1059,9 +1264,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
                 class="dc-gb-vcs-item"
                 (click)="executeVcsOperation(op)"
               >
-                <div class="dc-gb-vcs-item-main">
-                  <span class="dc-gb-vcs-label">{{ op.label }}</span>
-                  <span class="dc-gb-vcs-desc">{{ op.description }}</span>
+                <div class="dc-gb-vcs-item-lead">
+                  <dc-icon [name]="op.icon" [size]="15" tone="accent" />
+                  <div class="dc-gb-vcs-item-main">
+                    <span class="dc-gb-vcs-label">{{ op.label }}</span>
+                    <span class="dc-gb-vcs-desc">{{ op.description }}</span>
+                  </div>
                 </div>
                 @if (op.shortcut) {
                   <kbd class="dc-gb-kbd">{{ op.shortcut }}</kbd>
@@ -1140,6 +1348,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     .dc-gb-tab:focus-visible,
     .dc-gb-btn:focus-visible,
+    .dc-gb-icon-btn:focus-visible,
     .dc-gb-toggle-btn:focus-visible,
     .dc-gb-chip-btn:focus-visible,
     .dc-gb-tree-row:focus-visible,
@@ -1176,6 +1385,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-head-pill,
     .dc-gb-sync-pill,
     .dc-gb-conflict-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       padding: 3px 8px;
       border-radius: var(--dc-radius-sm);
       font-size: 12px;
@@ -1201,6 +1413,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
       padding: 5px 10px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
@@ -1241,13 +1457,36 @@ function statusBadgeLetter(status: FileStatusKind): string {
       font-size: 11px;
     }
 
+    .dc-gb-btn.compact.icon-only {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
     .dc-gb-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       border: 0;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: inherit;
       cursor: pointer;
-      padding: 2px 6px;
+      padding: 4px;
       font: inherit;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-icon-btn:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-banner-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
     }
 
     .dc-gb-banner {
@@ -1349,25 +1588,54 @@ function statusBadgeLetter(status: FileStatusKind): string {
       padding: 4px 8px;
     }
 
+    .dc-gb-search-box {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      padding: 0 7px;
+    }
+
+    .dc-gb-search-box:focus-within {
+      box-shadow: var(--dc-focus-ring);
+    }
+
+    .dc-gb-search-box.filter-text {
+      min-width: 150px;
+    }
+
+    .dc-gb-search-box .dc-gb-input {
+      border: 0;
+      background: transparent;
+      padding: 4px 0;
+    }
+
+    .dc-gb-search-box .dc-gb-input:focus-visible {
+      box-shadow: none;
+    }
+
     .dc-gb-input {
       min-width: 0;
       flex: 1 1 auto;
     }
 
-    .dc-gb-input.filter-text {
-      min-width: 150px;
-    }
-
     .dc-gb-toggle-btn {
-      padding: 4px 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       color: var(--dc-text-muted);
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      font-weight: 600;
       cursor: pointer;
+      flex-shrink: 0;
     }
 
     .dc-gb-toggle-btn.active {
@@ -1440,25 +1708,6 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-tree-row.folder {
       font-weight: 600;
       color: var(--dc-text-muted);
-    }
-
-    .dc-gb-caret {
-      font-family: var(--dc-font-mono);
-      font-size: 10px;
-      width: 10px;
-      text-align: center;
-    }
-
-    .dc-gb-branch-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--dc-text-muted);
-      flex-shrink: 0;
-    }
-
-    .dc-gb-branch-dot.head {
-      background: var(--dc-accent);
     }
 
     .dc-gb-tree-label {
@@ -1552,6 +1801,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-ref-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       padding: 1px 6px;
       border-radius: 4px;
       font-size: 11px;
@@ -1576,6 +1828,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-section-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       font-size: 11px;
       font-weight: 600;
       text-transform: uppercase;
@@ -1786,6 +2041,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-chip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       padding: 2px 7px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
@@ -1904,6 +2162,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-card-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       margin: 0;
       font-size: 13px;
       font-weight: 600;
@@ -2028,6 +2289,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-vcs-item:hover {
       background: var(--dc-bg-selected);
       border-color: var(--dc-accent);
+    }
+
+    .dc-gb-vcs-item-lead {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
     }
 
     .dc-gb-vcs-item-main {
@@ -2288,6 +2556,7 @@ export class GitBrowserComponent {
   readonly vcsOperations = computed<readonly VcsOperationItem[]>(() => [
     {
       id: 'commit',
+      icon: 'git-commit',
       label: 'Commit Changes...',
       shortcut: 'Cmd+K',
       description: 'Open Commit & Staging panel to review changes and commit',
@@ -2295,6 +2564,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'new-branch',
+      icon: 'git-branch',
       label: 'New Branch...',
       shortcut: 'Opt+Cmd+N',
       description: 'Create and checkout a new branch from HEAD',
@@ -2305,6 +2575,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'merge-selected',
+      icon: 'git-merge',
       label: 'Merge Filtered Branch into HEAD',
       shortcut: '',
       description: this.selectedBranchFilter()
@@ -2321,6 +2592,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'stash',
+      icon: 'stash',
       label: 'Stash Changes...',
       shortcut: '',
       description: 'Switch to Stash panel to save or pop working tree changes',
@@ -2328,6 +2600,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'worktrees',
+      icon: 'layers',
       label: 'Manage Worktrees...',
       shortcut: '',
       description: 'List, add, or remove linked Git worktrees',
@@ -2335,6 +2608,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'patch',
+      icon: 'git-diff',
       label: 'Create Working Tree Patch',
       shortcut: '',
       description: 'Generate a unified diff patch from uncommitted changes',
@@ -2345,6 +2619,7 @@ export class GitBrowserComponent {
     },
     {
       id: 'refresh',
+      icon: 'refresh',
       label: 'Refresh Repository',
       shortcut: '',
       description: 'Reload status, branches, commit graph, worktrees, and stashes',
@@ -2430,6 +2705,51 @@ export class GitBrowserComponent {
 
   statusLetter(status: FileStatusKind): string {
     return statusBadgeLetter(status);
+  }
+
+  branchNodeIcon(node: BranchTreeNode, expanded: boolean): DcIconName {
+    if (node.isFolder) {
+      if (node.id === 'section:local') {
+        return 'git-branch';
+      }
+      if (node.id === 'section:remote') {
+        return 'globe';
+      }
+      if (node.id === 'section:tags') {
+        return 'tag';
+      }
+      return expanded ? 'folder-open' : 'folder';
+    }
+    if (node.kind === 'tag') {
+      return 'tag';
+    }
+    if (node.kind === 'remote') {
+      return 'globe';
+    }
+    return 'git-branch';
+  }
+
+  branchNodeTone(node: BranchTreeNode): DcIconTone {
+    if (node.isHead || node.id === 'section:local') {
+      return 'accent';
+    }
+    if (node.kind === 'tag' || node.id === 'section:tags') {
+      return 'success';
+    }
+    if (node.id === 'section:remote') {
+      return 'property';
+    }
+    return 'muted';
+  }
+
+  refIcon(refName: string): DcIconName {
+    if (refName.startsWith('origin/')) {
+      return 'globe';
+    }
+    if (/^v\d/.test(refName)) {
+      return 'tag';
+    }
+    return 'git-branch';
   }
 
   clearFeedback(): void {

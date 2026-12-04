@@ -1,4 +1,5 @@
 import { Component, computed, input, model, signal } from '@angular/core';
+import { DcIconComponent } from '../icons/icon.component';
 
 export interface DropdownOption {
   readonly value: string;
@@ -10,6 +11,7 @@ let dropdownSeq = 0;
 
 @Component({
   selector: 'dc-dropdown',
+  imports: [DcIconComponent],
   host: {
     '(document:pointerdown)': 'onDocumentClick()',
   },
@@ -27,7 +29,9 @@ let dropdownSeq = 0;
         (keydown)="onTriggerKeydown($event)"
       >
         <span class="dc-dropdown-value">{{ selectedLabel() }}</span>
-        <span class="dc-dropdown-caret" aria-hidden="true">v</span>
+        <span class="dc-dropdown-caret" aria-hidden="true">
+          <dc-icon [name]="open() ? 'chevron-up' : 'chevron-down'" [size]="12" tone="muted" />
+        </span>
       </button>
 
       @if (open()) {

@@ -1,5 +1,7 @@
 pub mod app_info;
 pub mod bookmarks;
+pub mod cli;
+pub mod editorconfig;
 pub mod error;
 pub mod fs;
 pub mod fs_ops;
@@ -7,13 +9,22 @@ pub mod keymap;
 pub mod layout;
 pub mod local_history;
 pub mod packages;
+pub mod profiles;
+pub mod refactor;
+pub mod scratches;
 pub mod search;
 pub mod settings;
+pub mod tasks;
 pub mod theme;
+pub mod todos;
 pub mod workspace;
 
 pub use app_info::{AppInfo, current_app_info};
 pub use bookmarks::{BOOKMARKS_FILE_NAME, BookmarkEntry, BookmarkStore};
+pub use cli::{CliLaunchAction, parse_cli_args, parse_file_location};
+pub use editorconfig::{
+    EDITORCONFIG_FILE_NAME, EditorConfigProps, matches_editorconfig_glob, resolve_editorconfig,
+};
 pub use error::{DcError, DcErrorCode, DcResult};
 pub use fs::{
     DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
@@ -40,16 +51,38 @@ pub use packages::{
     find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
     scan_workspace_packages, write_generated_files,
 };
+pub use profiles::{
+    IdeProfile, NamedLayoutPreset, PROFILES_FILE_NAME, ProfileStoreState, SETTINGS_ARCHIVE_VERSION,
+    SettingsArchive, SettingsImportPreview, assign_project_profile, builtin_ide_profiles,
+    builtin_layout_presets, delete_ide_profile, delete_layout_preset, export_settings_archive,
+    export_settings_archive_json, import_settings_archive_json, load_profile_store,
+    preview_import_settings_archive, restore_default_settings, save_named_layout_preset,
+    save_profile_store, switch_ide_profile, switch_layout_preset, upsert_ide_profile,
+};
+pub use refactor::{
+    ImportUpdateEdit, SafeDeleteReport, SafeDeleteUsage, SafeMovePreview, apply_safe_move_file,
+    check_safe_delete, preview_safe_move_file,
+};
+pub use scratches::{
+    SCRATCHES_DIR_NAME, ScratchFileEntry, create_scratch_file, delete_scratch_file, list_scratches,
+    read_scratch_file, save_scratch_file, scratches_dir,
+};
 pub use search::{
     ReplacePreviewItem, ReplaceSummary, SearchScope, WorkspaceFileEntry, WorkspaceSearchHit,
     WorkspaceSearchOptions, WorkspaceSearchStats, list_workspace_files, preview_replace_in_files,
     replace_in_files, search_workspace,
 };
 pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
+pub use tasks::{
+    ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,
+    mock_listening_ports, parse_lsof_listening_ports, parse_netstat_listening_ports,
+    parse_ss_listening_ports, parse_tasks_jsonc, strip_jsonc,
+};
 pub use theme::{
     ThemeDescriptor, ThemeMode, builtin_themes, contrast_ratio, find_theme, parse_hex_color,
     relative_luminance,
 };
+pub use todos::{DEFAULT_TODO_TAGS, TodoEntry, scan_workspace_todos};
 pub use workspace::{
     DirectoryMark, MAX_RECENT_PROJECTS, ProjectMetadata, WORKSPACE_FILE_NAME, WorkspaceState,
     attach_project, close_all_projects, close_other_projects, close_project, derive_accent_color,

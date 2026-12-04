@@ -10,6 +10,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   AnsiSpan,
   CustomProfileSpec,
@@ -77,6 +78,7 @@ let nextSegmentSeq = 1;
 
 @Component({
   selector: 'dc-shell-console',
+  imports: [DcIconComponent],
   host: {
     '(document:pointerdown)': 'onDocumentPointerDown()',
     '(keydown)': 'onHostKeydown($event)',
@@ -90,7 +92,10 @@ let nextSegmentSeq = 1;
     >
       <header class="shell-header">
         <div class="shell-header-left">
-          <span class="shell-title">Terminal</span>
+          <span class="shell-title">
+            <dc-icon name="terminal" [size]="14" tone="accent" />
+            <span>Terminal</span>
+          </span>
 
           <div class="shell-tabs" role="tablist" aria-label="Terminal sessions">
             @for (tab of tabs(); track tab.id) {
@@ -116,9 +121,11 @@ let nextSegmentSeq = 1;
                     (click)="selectTab(tab.id)"
                     (dblclick)="startRename(tab)"
                   >
-                    @if (tab.kind === 'aiAgent') {
-                      <span class="shell-ai-badge" aria-hidden="true">AI</span>
-                    }
+                    <dc-icon
+                      [name]="tab.kind === 'aiAgent' ? 'sparkles' : 'terminal'"
+                      [size]="13"
+                      [tone]="tab.kind === 'aiAgent' ? 'accent' : 'muted'"
+                    />
                     <span class="shell-tab-label">{{ tab.title }}</span>
                   </button>
                 }
@@ -127,9 +134,10 @@ let nextSegmentSeq = 1;
                   type="button"
                   class="shell-tab-close"
                   [attr.aria-label]="'Close terminal tab ' + tab.title"
+                  title="Close Tab"
                   (click)="closeTab(tab.id)"
                 >
-                  ×
+                  <dc-icon name="close" [size]="12" />
                 </button>
               </div>
             }
@@ -142,7 +150,7 @@ let nextSegmentSeq = 1;
             title="New Terminal"
             (click)="openDefaultTab()"
           >
-            +
+            <dc-icon name="plus" [size]="14" />
           </button>
 
           <div class="shell-menu-anchor" (pointerdown)="$event.stopPropagation()">
@@ -155,7 +163,7 @@ let nextSegmentSeq = 1;
               title="New Terminal with Profile"
               (click)="toggleProfileMenu()"
             >
-              ▾
+              <dc-icon name="chevron-down" [size]="13" />
             </button>
 
             @if (profileMenuOpen()) {
@@ -169,7 +177,10 @@ let nextSegmentSeq = 1;
                     [disabled]="!profile.available"
                     (click)="launchProfile(profile)"
                   >
-                    <span class="shell-dropdown-label">{{ profile.label }}</span>
+                    <span class="shell-dropdown-main">
+                      <dc-icon name="terminal" [size]="13" tone="muted" />
+                      <span class="shell-dropdown-label">{{ profile.label }}</span>
+                    </span>
                     <span class="shell-dropdown-meta">{{ profile.command }}</span>
                   </button>
                 }
@@ -180,7 +191,10 @@ let nextSegmentSeq = 1;
                   class="shell-dropdown-item"
                   (click)="openCustomProfileForm('shell')"
                 >
-                  <span class="shell-dropdown-label">+ Add Custom CLI Profile...</span>
+                  <span class="shell-dropdown-main">
+                    <dc-icon name="plus" [size]="13" tone="accent" />
+                    <span class="shell-dropdown-label">Add Custom CLI Profile...</span>
+                  </span>
                 </button>
               </div>
             }
@@ -191,60 +205,60 @@ let nextSegmentSeq = 1;
           @if (activeTab(); as currentTab) {
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               aria-label="Rename active tab"
               title="Rename Tab"
               (click)="startRename(currentTab)"
             >
-              Rename
+              <dc-icon name="edit" [size]="13" />
             </button>
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               [class.active]="currentTab.splitMode === 'right'"
               aria-label="Split terminal right"
               title="Split Right"
               (click)="splitActiveTab('right')"
             >
-              Split Right
+              <dc-icon name="split-horizontal" [size]="14" />
             </button>
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               [class.active]="currentTab.splitMode === 'down'"
               aria-label="Split terminal down"
               title="Split Down"
               (click)="splitActiveTab('down')"
             >
-              Split Down
+              <dc-icon name="split-vertical" [size]="14" />
             </button>
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               [class.active]="searchOpen()"
               aria-label="Search in terminal scrollback"
               title="Search Scrollback (Cmd/Ctrl+F)"
               (click)="toggleSearch()"
             >
-              Search
+              <dc-icon name="search" [size]="14" />
             </button>
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               aria-label="Clear terminal buffer"
               title="Clear Buffer (Ctrl+L)"
               (click)="clearFocusedPane()"
             >
-              Clear
+              <dc-icon name="trash" [size]="14" />
             </button>
             <button
               type="button"
-              class="shell-action-btn"
+              class="shell-icon-btn"
               aria-label="Send interrupt signal"
               title="Interrupt (Ctrl+C)"
               (click)="interruptFocusedPane()"
             >
-              ^C
+              <dc-icon name="stop" [size]="13" tone="danger" />
             </button>
           }
 
@@ -255,10 +269,12 @@ let nextSegmentSeq = 1;
               aria-haspopup="menu"
               [attr.aria-expanded]="aiMenuOpen()"
               aria-label="Launch AI CLI agent"
+              title="Launch AI CLI Agent"
               (click)="toggleAiMenu()"
             >
+              <dc-icon name="sparkles" [size]="13" tone="accent" />
               <span>AI Agents</span>
-              <span aria-hidden="true">▾</span>
+              <dc-icon name="chevron-down" [size]="12" tone="muted" />
             </button>
 
             @if (aiMenuOpen()) {
@@ -276,7 +292,14 @@ let nextSegmentSeq = 1;
                     [disabled]="!agent.available"
                     (click)="launchProfile(agent)"
                   >
-                    <span class="shell-dropdown-label">{{ agent.label }}</span>
+                    <span class="shell-dropdown-main">
+                      <dc-icon
+                        name="sparkles"
+                        [size]="13"
+                        [tone]="agent.available ? 'accent' : 'muted'"
+                      />
+                      <span class="shell-dropdown-label">{{ agent.label }}</span>
+                    </span>
                     <span
                       class="shell-status-pill"
                       [class.ready]="agent.available"
@@ -293,7 +316,10 @@ let nextSegmentSeq = 1;
                   class="shell-dropdown-item"
                   (click)="openCustomProfileForm('aiAgent')"
                 >
-                  <span class="shell-dropdown-label">+ Configure Custom AI CLI...</span>
+                  <span class="shell-dropdown-main">
+                    <dc-icon name="plus" [size]="13" tone="accent" />
+                    <span class="shell-dropdown-label">Configure Custom AI CLI...</span>
+                  </span>
                 </button>
               </div>
             }
@@ -304,7 +330,12 @@ let nextSegmentSeq = 1;
       @if (customFormOpen()) {
         <div class="shell-subbar" role="region" aria-label="Custom CLI profile form">
           <span class="shell-subbar-title">
-            New {{ customKind() === 'aiAgent' ? 'AI CLI Agent' : 'Shell' }} Profile
+            <dc-icon
+              [name]="customKind() === 'aiAgent' ? 'sparkles' : 'terminal'"
+              [size]="13"
+              tone="accent"
+            />
+            <span>New {{ customKind() === 'aiAgent' ? 'AI CLI Agent' : 'Shell' }} Profile</span>
           </span>
           <input
             type="text"
@@ -331,26 +362,31 @@ let nextSegmentSeq = 1;
             (input)="customArgs.set(inputValue($event))"
           />
           <button type="button" class="shell-action-btn active" (click)="saveCustomProfile()">
-            Add &amp; Launch
+            <dc-icon name="plus" [size]="13" />
+            <span>Add &amp; Launch</span>
           </button>
           <button type="button" class="shell-action-btn" (click)="customFormOpen.set(false)">
-            Cancel
+            <dc-icon name="close" [size]="13" />
+            <span>Cancel</span>
           </button>
         </div>
       }
 
       @if (searchOpen()) {
         <div class="shell-subbar" role="search" aria-label="Search terminal scrollback">
-          <input
-            type="search"
-            class="shell-subbar-input shell-search-input"
-            placeholder="Search scrollback..."
-            aria-label="Search scrollback query"
-            [value]="searchQuery()"
-            (input)="onSearchQueryInput($event)"
-            (keydown.enter)="nextSearchMatch()"
-            (keydown.escape)="searchOpen.set(false)"
-          />
+          <div class="shell-search-box">
+            <dc-icon name="search" [size]="13" tone="muted" />
+            <input
+              type="search"
+              class="shell-subbar-input shell-search-input"
+              placeholder="Search scrollback..."
+              aria-label="Search scrollback query"
+              [value]="searchQuery()"
+              (input)="onSearchQueryInput($event)"
+              (keydown.enter)="nextSearchMatch()"
+              (keydown.escape)="searchOpen.set(false)"
+            />
+          </div>
           <span class="shell-search-count" aria-live="polite">
             @if (searchMatches().length > 0) {
               {{ activeMatchIndex() + 1 }} / {{ searchMatches().length }}
@@ -362,29 +398,32 @@ let nextSegmentSeq = 1;
           </span>
           <button
             type="button"
-            class="shell-action-btn"
+            class="shell-icon-btn"
             aria-label="Previous search match"
+            title="Previous Match"
             [disabled]="searchMatches().length === 0"
             (click)="prevSearchMatch()"
           >
-            Prev
+            <dc-icon name="chevron-up" [size]="13" />
           </button>
           <button
             type="button"
-            class="shell-action-btn"
+            class="shell-icon-btn"
             aria-label="Next search match"
+            title="Next Match"
             [disabled]="searchMatches().length === 0"
             (click)="nextSearchMatch()"
           >
-            Next
+            <dc-icon name="chevron-down" [size]="13" />
           </button>
           <button
             type="button"
-            class="shell-action-btn"
+            class="shell-icon-btn"
             aria-label="Close scrollback search"
+            title="Close Search"
             (click)="searchOpen.set(false)"
           >
-            ×
+            <dc-icon name="close" [size]="13" />
           </button>
         </div>
       }
@@ -401,7 +440,8 @@ let nextSegmentSeq = 1;
             @if (currentTab.secondary) {
               <div class="shell-pane-header">
                 <button type="button" class="shell-pane-focus-btn" (click)="focusPane('primary')">
-                  Pane 1 · {{ currentTab.primary.cwd }}
+                  <dc-icon name="terminal" [size]="11" tone="muted" />
+                  <span>Pane 1 - {{ currentTab.primary.cwd }}</span>
                 </button>
               </div>
             }
@@ -495,15 +535,17 @@ let nextSegmentSeq = 1;
             <div class="shell-pane" [class.focused]="currentTab.focusedPane === 'secondary'">
               <div class="shell-pane-header">
                 <button type="button" class="shell-pane-focus-btn" (click)="focusPane('secondary')">
-                  Pane 2 · {{ secondPane.cwd }}
+                  <dc-icon name="terminal" [size]="11" tone="muted" />
+                  <span>Pane 2 - {{ secondPane.cwd }}</span>
                 </button>
                 <button
                   type="button"
                   class="shell-tab-close"
                   aria-label="Close split terminal pane"
+                  title="Close Split Pane"
                   (click)="closeSplitPane()"
                 >
-                  ×
+                  <dc-icon name="close" [size]="12" />
                 </button>
               </div>
 
@@ -595,9 +637,11 @@ let nextSegmentSeq = 1;
         </div>
       } @else {
         <div class="shell-empty">
+          <dc-icon name="terminal" [size]="24" tone="muted" />
           <span>No active terminal session.</span>
           <button type="button" class="shell-action-btn active" (click)="openDefaultTab()">
-            Start Terminal
+            <dc-icon name="plus" [size]="13" />
+            <span>Start Terminal</span>
           </button>
         </div>
       }
@@ -654,6 +698,9 @@ let nextSegmentSeq = 1;
     }
 
     .shell-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-weight: 600;
       font-size: var(--dc-font-size-ui);
       margin-right: 4px;
@@ -712,15 +759,6 @@ let nextSegmentSeq = 1;
       font-size: var(--dc-font-size-ui);
     }
 
-    .shell-ai-badge {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 0 4px;
-      border-radius: var(--dc-radius-sm);
-      background: var(--dc-accent);
-      color: var(--dc-accent-fg);
-    }
-
     .shell-tab-close,
     .shell-icon-btn,
     .shell-action-btn,
@@ -728,7 +766,7 @@ let nextSegmentSeq = 1;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 5px;
       border: 1px solid transparent;
       border-radius: var(--dc-radius-sm);
       background: transparent;
@@ -740,6 +778,11 @@ let nextSegmentSeq = 1;
       white-space: nowrap;
     }
 
+    .shell-icon-btn {
+      width: 24px;
+      padding: 0;
+    }
+
     .shell-tab-close {
       width: 18px;
       height: 18px;
@@ -747,13 +790,29 @@ let nextSegmentSeq = 1;
       color: var(--dc-text-muted);
     }
 
-    .shell-icon-btn:hover,
-    .shell-action-btn:hover,
-    .shell-tab-close:hover,
-    .shell-ai-trigger:hover {
+    .shell-icon-btn:hover:not(:disabled),
+    .shell-action-btn:hover:not(:disabled),
+    .shell-tab-close:hover:not(:disabled),
+    .shell-ai-trigger:hover:not(:disabled) {
       background: var(--dc-bg-hover);
     }
 
+    .shell-icon-btn:disabled,
+    .shell-action-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .shell-icon-btn:focus-visible,
+    .shell-action-btn:focus-visible,
+    .shell-tab-close:focus-visible,
+    .shell-ai-trigger:focus-visible,
+    .shell-tab-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
+    }
+
+    .shell-icon-btn.active,
     .shell-action-btn.active {
       background: var(--dc-bg-selected);
       border-color: var(--dc-accent);
@@ -823,6 +882,13 @@ let nextSegmentSeq = 1;
       cursor: not-allowed;
     }
 
+    .shell-dropdown-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
     .shell-dropdown-meta {
       font-family: var(--dc-font-mono);
       font-size: 11px;
@@ -866,8 +932,26 @@ let nextSegmentSeq = 1;
 
     .shell-subbar-title,
     .shell-search-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-size: 12px;
       color: var(--dc-text-muted);
+    }
+
+    .shell-search-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 7px;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+    }
+
+    .shell-search-box:focus-within {
+      box-shadow: var(--dc-focus-ring);
     }
 
     .shell-subbar-input {
@@ -881,7 +965,16 @@ let nextSegmentSeq = 1;
     }
 
     .shell-search-input {
-      min-width: 200px;
+      min-width: 190px;
+      height: 22px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+    }
+
+    .shell-search-input:focus-visible {
+      outline: none;
+      box-shadow: none;
     }
 
     .shell-panes {
@@ -932,6 +1025,9 @@ let nextSegmentSeq = 1;
     }
 
     .shell-pane-focus-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       border: none;
       background: transparent;
       color: var(--dc-text-muted);

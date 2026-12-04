@@ -27,6 +27,7 @@ pub enum LanguageId {
     Dockerfile,
     Toml,
     Yaml,
+    Http,
 }
 
 impl LanguageId {
@@ -61,6 +62,7 @@ impl LanguageId {
             "dockerfile" | "containerfile" => Self::Dockerfile,
             "toml" => Self::Toml,
             "yml" | "yaml" => Self::Yaml,
+            "http" | "rest" => Self::Http,
             _ => Self::PlainText,
         }
     }
@@ -279,6 +281,7 @@ pub fn tokenize_line(
         LanguageId::Yaml => (tokenize_yaml(line), LexState::Normal),
         LanguageId::Toml => (tokenize_toml(line), LexState::Normal),
         LanguageId::Dockerfile => (tokenize_dockerfile(line), LexState::Normal),
+        LanguageId::Http => (tokenize_http(line), LexState::Normal),
         LanguageId::Css => tokenize_css(line, state),
         LanguageId::Sql => tokenize_sql(line, state),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust => {
@@ -1317,6 +1320,299 @@ fn tokenize_yaml(line: &str) -> Vec<HighlightSpan> {
     spans
 }
 
+fn tokenize_http(line: &str) -> Vec<HighlightSpan> {
+    let chars: Vec<char> = line.chars().collect();
+    let len = chars.len();
+    let mut spans = Vec::new();
+    let mut i = 0;
+
+    while i < len && chars[i].is_whitespace() {
+        i += 1;
+    }
+    if i >= len {
+        return spans;
+    }
+
+    // Request separator `###` with optional title
+    if i + 2 < len && chars[i] == '#' && chars[i + 1] == '#' && chars[i + 2] == '#' {
+        let sep_start = i;
+        while i < len && chars[i] == '#' {
+            i += 1;
+        }
+        push_span(&mut spans, sep_start, i, TokenKind::Operator);
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < len {
+            push_span(&mut spans, i, len, TokenKind::Comment);
+        }
+        return spans;
+    }
+
+    // Line comments `# ...` or `// ...`
+    if chars[i] == '#' || (chars[i] == '/' && i + 1 < len && chars[i + 1] == '/') {
+        push_span(&mut spans, i, len, TokenKind::Comment);
+        return spans;
+    }
+
+    // File variable declaration `@name = value`
+    if chars[i] == '@' {
+        let var_start = i;
+        i += 1;
+        while i < len && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-' | '.')) {
+            i += 1;
+        }
+        push_span(&mut spans, var_start, i, TokenKind::Property);
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < len && chars[i] == '=' {
+            push_span(&mut spans, i, i + 1, TokenKind::Operator);
+            i += 1;
+        }
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < len {
+            push_http_text_with_vars(&mut spans, &chars, i, len, TokenKind::String);
+        }
+        return spans;
+    }
+
+    // External body or response redirect (`< ./body.json`, `>> ./resp.json`, `<> ./file`)
+    if (chars[i] == '<' && (i + 1 < len && (chars[i + 1].is_whitespace() || chars[i + 1] == '>')))
+        || (chars[i] == '>' && i + 1 < len && chars[i + 1] == '>')
+    {
+        let op_start = i;
+        while i < len && matches!(chars[i], '<' | '>' | '!') {
+            i += 1;
+        }
+        push_span(&mut spans, op_start, i, TokenKind::Operator);
+        while i < len && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < len {
+            push_http_text_with_vars(&mut spans, &chars, i, len, TokenKind::String);
+        }
+        return spans;
+    }
+
+    // Request line: `METHOD url [HTTP/1.1]`
+    if chars[i].is_ascii_alphabetic() {
+        let word_start = i;
+        let mut word_end = i;
+        while word_end < len && chars[word_end].is_ascii_alphabetic() {
+            word_end += 1;
+        }
+        let word: String = chars[word_start..word_end].iter().collect();
+        let is_method = matches!(
+            word.as_str(),
+            "GET"
+                | "POST"
+                | "PUT"
+                | "PATCH"
+                | "DELETE"
+                | "HEAD"
+                | "OPTIONS"
+                | "TRACE"
+                | "CONNECT"
+                | "GRAPHQL"
+        ) && (word_end == len || chars[word_end].is_whitespace());
+
+        if is_method {
+            push_span(&mut spans, word_start, word_end, TokenKind::Keyword);
+            let mut pos = word_end;
+            while pos < len && chars[pos].is_whitespace() {
+                pos += 1;
+            }
+            if pos < len {
+                let mut url_end = len;
+                while url_end > pos && chars[url_end - 1].is_whitespace() {
+                    url_end -= 1;
+                }
+                // Check for optional trailing `HTTP/1.1` / `HTTP/2` version token.
+                let mut version_start: Option<usize> = None;
+                let mut scan = url_end;
+                while scan > pos && !chars[scan - 1].is_whitespace() {
+                    scan -= 1;
+                }
+                if scan > pos {
+                    let tail: String = chars[scan..url_end].iter().collect();
+                    if tail.starts_with("HTTP/") && tail.len() > 5 {
+                        version_start = Some(scan);
+                        let mut trimmed_url_end = scan;
+                        while trimmed_url_end > pos && chars[trimmed_url_end - 1].is_whitespace() {
+                            trimmed_url_end -= 1;
+                        }
+                        url_end = trimmed_url_end;
+                    }
+                }
+
+                if pos < url_end {
+                    push_http_text_with_vars(&mut spans, &chars, pos, url_end, TokenKind::String);
+                }
+                if let Some(ver_start) = version_start {
+                    let mut ver_end = len;
+                    while ver_end > ver_start && chars[ver_end - 1].is_whitespace() {
+                        ver_end -= 1;
+                    }
+                    push_span(&mut spans, ver_start, ver_start + 4, TokenKind::Keyword);
+                    push_span(
+                        &mut spans,
+                        ver_start + 4,
+                        ver_start + 5,
+                        TokenKind::Operator,
+                    );
+                    push_span(&mut spans, ver_start + 5, ver_end, TokenKind::Number);
+                }
+            }
+            return spans;
+        }
+
+        // HTTP Header line: `Header-Name: value`
+        let mut hdr_end = word_start;
+        while hdr_end < len
+            && (chars[hdr_end].is_ascii_alphanumeric() || matches!(chars[hdr_end], '-' | '_'))
+        {
+            hdr_end += 1;
+        }
+        if hdr_end < len && chars[hdr_end] == ':' && hdr_end > word_start {
+            push_span(&mut spans, word_start, hdr_end, TokenKind::Property);
+            push_span(&mut spans, hdr_end, hdr_end + 1, TokenKind::Operator);
+            let mut val_start = hdr_end + 1;
+            while val_start < len && chars[val_start].is_whitespace() {
+                val_start += 1;
+            }
+            if val_start < len {
+                let mut val_end = len;
+                while val_end > val_start && chars[val_end - 1].is_whitespace() {
+                    val_end -= 1;
+                }
+                push_http_text_with_vars(&mut spans, &chars, val_start, val_end, TokenKind::String);
+            }
+            return spans;
+        }
+    }
+
+    // Body lines (JSON, GraphQL, or raw text with `{{vars}}`)
+    while i < len {
+        let ch = chars[i];
+        if ch == '{'
+            && i + 1 < len
+            && chars[i + 1] == '{'
+            && let Some(close_end) = find_http_var_end(&chars, i, len)
+        {
+            push_span(&mut spans, i, close_end, TokenKind::Type);
+            i = close_end;
+            continue;
+        }
+        if ch == '"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let mut look = i;
+            while look < len && chars[look].is_whitespace() {
+                look += 1;
+            }
+            if look < len && chars[look] == ':' {
+                push_span(&mut spans, start, i, TokenKind::Property);
+            } else {
+                push_http_text_with_vars(&mut spans, &chars, start, i, TokenKind::String);
+            }
+            continue;
+        }
+        if ch.is_ascii_digit() || (ch == '-' && i + 1 < len && chars[i + 1].is_ascii_digit()) {
+            let start = i;
+            i += 1;
+            while i < len
+                && (chars[i].is_ascii_digit() || matches!(chars[i], '.' | 'e' | 'E' | '+' | '-'))
+            {
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Number);
+            continue;
+        }
+        if ch.is_ascii_alphabetic() {
+            let start = i;
+            while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if matches!(
+                word.as_str(),
+                "true"
+                    | "false"
+                    | "null"
+                    | "query"
+                    | "mutation"
+                    | "subscription"
+                    | "fragment"
+                    | "on"
+            ) {
+                push_span(&mut spans, start, i, TokenKind::Keyword);
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    spans
+}
+
+fn find_http_var_end(chars: &[char], start: usize, limit: usize) -> Option<usize> {
+    if start + 3 >= limit || chars[start] != '{' || chars[start + 1] != '{' {
+        return None;
+    }
+    let mut j = start + 2;
+    while j + 1 < limit {
+        if chars[j] == '}' && chars[j + 1] == '}' {
+            return Some(j + 2);
+        }
+        j += 1;
+    }
+    None
+}
+
+fn push_http_text_with_vars(
+    spans: &mut Vec<HighlightSpan>,
+    chars: &[char],
+    start: usize,
+    end: usize,
+    base_kind: TokenKind,
+) {
+    let mut seg_start = start;
+    let mut i = start;
+    while i < end {
+        if chars[i] == '{'
+            && i + 1 < end
+            && chars[i + 1] == '{'
+            && let Some(var_end) = find_http_var_end(chars, i, end)
+        {
+            if seg_start < i {
+                push_span(spans, seg_start, i, base_kind);
+            }
+            push_span(spans, i, var_end, TokenKind::Type);
+            i = var_end;
+            seg_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if seg_start < end {
+        push_span(spans, seg_start, end, base_kind);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,10 +1677,115 @@ mod tests {
             (LanguageId::Dockerfile, "FROM rust:1.88"),
             (LanguageId::Toml, "version = \"0.1.0\""),
             (LanguageId::Yaml, "enabled: true"),
+            (
+                LanguageId::Http,
+                "GET https://api.example.com/{{version}}/users HTTP/1.1",
+            ),
         ];
         for (lang, line) in samples {
             let (spans, _) = tokenize_line(lang, line, LexState::Normal);
             assert!(!spans.is_empty(), "expected spans for {lang:?}");
         }
+    }
+
+    #[test]
+    fn highlights_http_methods_urls_vars_headers_separators_and_comments() {
+        assert_eq!(LanguageId::from_extension("http"), LanguageId::Http);
+        assert_eq!(LanguageId::from_extension(".rest"), LanguageId::Http);
+        assert_eq!(
+            LanguageId::from_path(Path::new("requests/api.http")),
+            LanguageId::Http
+        );
+
+        let (req_spans, _) = tokenize_line(
+            LanguageId::Http,
+            "POST https://{{host}}/v1/orders HTTP/1.1",
+            LexState::Normal,
+        );
+        assert!(
+            req_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Keyword && s.start_col == 0 && s.end_col == 4)
+        );
+        assert!(req_spans.iter().any(|s| s.token_kind == TokenKind::String));
+        assert!(req_spans.iter().any(|s| s.token_kind == TokenKind::Type));
+        assert!(req_spans.iter().any(|s| s.token_kind == TokenKind::Number));
+
+        let (gql_spans, _) = tokenize_line(
+            LanguageId::Http,
+            "GRAPHQL https://api.example.com/graphql",
+            LexState::Normal,
+        );
+        assert!(
+            gql_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Keyword && s.end_col == 7)
+        );
+
+        let (sep_spans, _) = tokenize_line(LanguageId::Http, "### Create user", LexState::Normal);
+        assert!(
+            sep_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Operator && s.end_col == 3)
+        );
+        assert!(sep_spans.iter().any(|s| s.token_kind == TokenKind::Comment));
+
+        let (hdr_spans, _) = tokenize_line(
+            LanguageId::Http,
+            "Authorization: Bearer {{token}}",
+            LexState::Normal,
+        );
+        assert!(
+            hdr_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Property && s.end_col == 13)
+        );
+        assert!(
+            hdr_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Operator)
+        );
+        assert!(hdr_spans.iter().any(|s| s.token_kind == TokenKind::String));
+        assert!(hdr_spans.iter().any(|s| s.token_kind == TokenKind::Type));
+
+        let (cmt_spans, _) = tokenize_line(LanguageId::Http, "# @name login", LexState::Normal);
+        assert_eq!(cmt_spans.len(), 1);
+        assert_eq!(cmt_spans[0].token_kind, TokenKind::Comment);
+
+        let (var_spans, _) = tokenize_line(
+            LanguageId::Http,
+            "@baseUrl = http://localhost:3000",
+            LexState::Normal,
+        );
+        assert!(
+            var_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Property)
+        );
+        assert!(var_spans.iter().any(|s| s.token_kind == TokenKind::String));
+
+        let (slash_cmt, _) = tokenize_line(LanguageId::Http, "// request note", LexState::Normal);
+        assert_eq!(slash_cmt.len(), 1);
+        assert_eq!(slash_cmt[0].token_kind, TokenKind::Comment);
+
+        for method in ["GET", "PUT", "PATCH", "DELETE"] {
+            let line = format!("{method} https://api.example.com/items/1");
+            let (m_spans, _) = tokenize_line(LanguageId::Http, &line, LexState::Normal);
+            assert_eq!(m_spans[0].token_kind, TokenKind::Keyword);
+            assert_eq!(m_spans[0].end_col, method.len());
+        }
+
+        let (body_spans, _) = tokenize_line(
+            LanguageId::Http,
+            "  \"userId\": \"{{uid}}\", \"limit\": 25",
+            LexState::Normal,
+        );
+        assert!(
+            body_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Property)
+        );
+        assert!(body_spans.iter().any(|s| s.token_kind == TokenKind::Type));
+        assert!(body_spans.iter().any(|s| s.token_kind == TokenKind::Number));
     }
 }

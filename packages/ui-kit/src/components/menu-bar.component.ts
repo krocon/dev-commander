@@ -6,9 +6,45 @@ import {
   ActionDefinition,
 } from '../actions/action-catalog.service';
 import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.service';
+import { DcIconComponent } from '../icons/icon.component';
+import { DcIconName, isValidIconName } from '../icons/icon-registry';
+
+function resolveActionIcon(action: ActionDefinition): DcIconName | null {
+  if (action.icon && isValidIconName(action.icon)) {
+    return action.icon;
+  }
+  const id = action.id;
+  if (id.includes('save')) return 'save';
+  if (id.includes('open') || id.includes('folder')) return 'folder-open';
+  if (id.includes('new')) return 'file-plus';
+  if (id.includes('reload') || id.includes('refresh')) return 'refresh';
+  if (id.includes('undo')) return 'undo';
+  if (id.includes('redo')) return 'redo';
+  if (id.includes('cut')) return 'cut';
+  if (id.includes('copy')) return 'copy';
+  if (id.includes('paste')) return 'paste';
+  if (id.includes('find') || id.includes('search')) return 'search';
+  if (id.includes('replace')) return 'replace';
+  if (id.includes('bookmark')) return 'bookmark';
+  if (id.includes('comment') || id.includes('reformat') || id.includes('code')) return 'code';
+  if (id.includes('ai') || id.includes('generate')) return 'sparkles';
+  if (id.includes('git.commit')) return 'git-commit';
+  if (id.includes('git.branch') || id.includes('worktree')) return 'git-branch';
+  if (id.includes('git.merge') || id.includes('rebase')) return 'git-merge';
+  if (id.includes('git.stash')) return 'stash';
+  if (id.includes('git')) return 'git-branch';
+  if (id.includes('run')) return 'play';
+  if (id.includes('debug')) return 'debug';
+  if (id.includes('terminal')) return 'terminal';
+  if (id.includes('settings')) return 'settings';
+  if (id.includes('split')) return 'split-horizontal';
+  if (id.includes('history')) return 'history';
+  return null;
+}
 
 @Component({
   selector: 'dc-menu-bar',
+  imports: [DcIconComponent],
   host: {
     '(document:pointerdown)': 'closeMenu()',
     '(window:keydown.escape)': 'closeMenu()',
@@ -42,7 +78,14 @@ import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.servic
                   [disabled]="!catalog.isEnabled(action.id)"
                   (click)="triggerAction(action)"
                 >
-                  <span>{{ action.title }}</span>
+                  <span class="dc-menubar-item-label">
+                    @if (iconFor(action); as iconName) {
+                      <span class="dc-menu-icon" aria-hidden="true">
+                        <dc-icon [name]="iconName" [size]="13" tone="muted" />
+                      </span>
+                    }
+                    <span>{{ action.title }}</span>
+                  </span>
                   @if (dispatcher.getShortcutForAction(action.id); as shortcut) {
                     <kbd class="dc-menubar-shortcut">{{ shortcut }}</kbd>
                   }
@@ -134,6 +177,19 @@ import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.servic
       cursor: not-allowed;
     }
 
+    .dc-menubar-item-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dc-menu-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+    }
+
     .dc-menubar-shortcut {
       font-family: var(--dc-font-mono);
       font-size: 11px;
@@ -146,6 +202,10 @@ export class MenuBarComponent {
   readonly dispatcher = inject(KeyboardDispatcherService);
   readonly categories = ACTION_CATEGORIES;
   readonly openCategory = signal<ActionCategory | null>(null);
+
+  iconFor(action: ActionDefinition): DcIconName | null {
+    return resolveActionIcon(action);
+  }
 
   toggleCategory(category: ActionCategory): void {
     this.openCategory.update((prev) => (prev === category ? null : category));

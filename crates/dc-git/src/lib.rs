@@ -1,15 +1,32 @@
 //! Git-Browser engine (`crates/dc-git`): Tauri-free cross-platform Git CLI operations and
 //! deterministic $O(N)$ Metro branch-graph layout.
 
+pub mod advanced;
 pub mod graph;
 pub mod models;
+pub mod pr;
 pub mod repo;
 
+pub use advanced::{
+    CHANGELISTS_FILE_NAME, Changelist, ChangelistState, HunkPatchRequest, InteractiveRebaseResult,
+    RebasePlanItem, RebaseTodoAction, ShelvedPatch, abort_rebase, assign_files_to_changelist,
+    build_hunk_patch, continue_rebase, create_changelist, delete_changelist,
+    execute_interactive_rebase, format_rebase_todo, load_changelist_state,
+    parse_unified_diff_hunks, read_shelved_patch, revert_hunk_patch, save_changelist_state,
+    shelve_changes, stage_hunk_patch, suggest_conventional_scopes, unshelve_patch,
+    unstage_hunk_patch, validate_rebase_plan,
+};
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GraphEdge, GutterDiffHunk,
     GutterDiffHunkKind, MergeBranchResult, RemoteInfo, StashEntry, WorkingTreeFile, WorktreeInfo,
+};
+pub use pr::{
+    CiCheckStatus, PullRequestComment, PullRequestDetail, PullRequestProvider, PullRequestState,
+    PullRequestSummary, detect_pr_provider, get_pull_request_detail, list_pull_requests,
+    mock_pull_request_details, mock_pull_requests, parse_gh_pr_detail_json, parse_gh_pr_list_json,
+    parse_glab_mr_list_json,
 };
 pub use repo::{GitRepo, group_branches_tree};
 

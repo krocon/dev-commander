@@ -17,26 +17,50 @@ import {
   BookmarksPanelComponent,
   CliAgentLaunchRequest,
   DatabaseStudioComponent,
+  DebugLocationEvent,
+  DebugPanelComponent,
+  DebugService,
   DockerComposeOpenFileEvent,
   DockerExecShellRequest,
   DockerExplorerComponent,
+  ExtensionsPanelComponent,
   FindInFilesComponent,
   FrameworkGeneratorComponent,
   GeneratedFile,
+  HttpClientPanelComponent,
+  HttpCompareResponsesEvent,
   InlineAiAcceptEvent,
   InlineAiPromptComponent,
   LspDiagnostic,
   LspService,
   ManifestOpenRequest,
   NpmScriptsPanelComponent,
+  PowerToolsPanelComponent,
   ProblemsPanelComponent,
+  ProductivityNavigationTarget,
+  ProductivityService,
   ProjectExplorerActionEvent,
   ProjectExplorerComponent,
   ProjectExplorerService,
   ProjectTreeNode,
+  RecentLocationEntry,
+  RecentLocationsComponent,
+  ScratchFileEntry,
   ScriptRunRequest,
+  ServicesPanelComponent,
+  ServicesPanelTab,
   SettingsDialogComponent,
   StructurePanelComponent,
+  SwitcherModalComponent,
+  SwitcherOpenTabItem,
+  SwitcherToolWindowItem,
+  TestDiffRequestEvent,
+  TestExplorerComponent,
+  TestLocationEvent,
+  TestNode,
+  TestRunnerService,
+  TimelineDiffRequest,
+  WorkbenchServicesStore,
   WorkspacePackagesService,
   WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench';
@@ -44,6 +68,9 @@ import { ShellConsoleComponent, ShellFileLinkEvent } from '@dev-commander/shell-
 import {
   BufferSummary,
   CreateBufferOptions,
+  EditorBreakpoint,
+  EditorCoverageLine,
+  EditorInlineDebugValue,
   StructureSymbol,
   SuperEditorComponent,
   ViewportFrame,
@@ -58,6 +85,9 @@ import {
   ContextMenuComponent,
   ContextMenuItem,
   ContextMenuService,
+  DcFileIconComponent,
+  DcIconComponent,
+  IconThemeService,
   KeyboardDispatcherService,
   LayoutService,
   MenuBarComponent,
@@ -195,22 +225,32 @@ function resolvePath(base: string, target: string): string {
     CommandPaletteComponent,
     ContextMenuComponent,
     DatabaseStudioComponent,
+    DcFileIconComponent,
+    DcIconComponent,
+    DebugPanelComponent,
     DockerExplorerComponent,
+    ExtensionsPanelComponent,
     FileCompareComponent,
     FindInFilesComponent,
     FrameworkGeneratorComponent,
     GitBrowserComponent,
+    HttpClientPanelComponent,
     InlineAiPromptComponent,
     MenuBarComponent,
     ModalDialogComponent,
     NpmScriptsPanelComponent,
+    PowerToolsPanelComponent,
     ProblemsPanelComponent,
     ProjectExplorerComponent,
+    RecentLocationsComponent,
+    ServicesPanelComponent,
     SettingsDialogComponent,
     ShellConsoleComponent,
     SplitPaneComponent,
     StructurePanelComponent,
     SuperEditorComponent,
+    SwitcherModalComponent,
+    TestExplorerComponent,
     ToastHostComponent,
     TooltipDirective,
   ],
@@ -218,16 +258,22 @@ function resolvePath(base: string, target: string): string {
   styleUrl: './app.css',
   host: {
     '(window:keydown.f6)': 'cycleWorkbenchFocus($event)',
+    '(window:keydown)': 'onWorkbenchKeydown($event)',
   },
 })
 export class App implements OnInit {
   readonly themeService = inject(ThemeService);
+  readonly iconThemeService = inject(IconThemeService);
   readonly layoutService = inject(LayoutService);
   readonly actionCatalog = inject(ActionCatalogService);
   readonly keyboardDispatcher = inject(KeyboardDispatcherService);
   readonly lspService = inject(LspService);
   readonly explorerService = inject(ProjectExplorerService);
   readonly packagesService = inject(WorkspacePackagesService);
+  readonly debugService = inject(DebugService);
+  readonly testRunnerService = inject(TestRunnerService);
+  readonly productivityService = inject(ProductivityService);
+  readonly servicesStore = inject(WorkbenchServicesStore);
   private readonly gitBackend = inject(GIT_BACKEND_API);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly toastService = inject(ToastService);
@@ -248,6 +294,9 @@ export class App implements OnInit {
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);
+  readonly switcherOpen = signal<boolean>(false);
+  readonly recentLocationsOpen = signal<boolean>(false);
+  readonly servicesInitialTab = signal<ServicesPanelTab>('tasks');
 
   // Browser fallback modal for opening a folder path when running without Tauri desktop dialog
   readonly folderModalOpen = signal<boolean>(false);
@@ -392,6 +441,57 @@ export class App implements OnInit {
     return extractOutlineClient(text, lang);
   });
 
+  readonly activeEditorBreakpoints = computed<readonly EditorBreakpoint[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.debugService.breakpointsForFile(path).map((bp) => ({
+      lineNumber: bp.line,
+      kind: bp.logMessage ? 'logpoint' : bp.condition ? 'conditional' : 'line',
+      condition: bp.condition ?? undefined,
+      hitCondition: bp.hitCondition ?? undefined,
+      logMessage: bp.logMessage ?? undefined,
+      enabled: bp.enabled && !this.debugService.breakpointsMuted(),
+    }));
+  });
+
+  readonly activeEditorInlineDebugValues = computed<readonly EditorInlineDebugValue[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.debugService.inlineValuesForFile(path).map((item) => ({
+      lineNumber: item.line,
+      label: `${item.name} = ${item.value}`,
+      changed: item.changed,
+    }));
+  });
+
+  readonly activeEditorDebugLine = computed<number | null>(() => {
+    const activeDebugFile = this.debugService.activeFile();
+    if (!activeDebugFile) {
+      return null;
+    }
+    const current = this.activeFileDisplayPath();
+    if (activeDebugFile === current || basenameOf(activeDebugFile) === basenameOf(current)) {
+      return this.debugService.activeLine();
+    }
+    return null;
+  });
+
+  readonly activeEditorCoverageLines = computed<readonly EditorCoverageLine[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.testRunnerService.gutterCoverageForFile(path).map((item) => ({
+      lineNumber: item.line,
+      status: item.status,
+      hits: item.hits,
+    }));
+  });
+
+  readonly switcherOpenTabs = computed<readonly SwitcherOpenTabItem[]>(() =>
+    this.files().map((file) => ({
+      id: file.id,
+      title: file.name,
+      filePath: file.path,
+      relPath: file.path,
+    })),
+  );
+
   constructor() {
     effect(() => {
       const root = this.activeProjectRoot();
@@ -517,6 +617,60 @@ export class App implements OnInit {
         severity: 'info',
       }),
     );
+    this.actionCatalog.registerHandler('view.zenMode', () => {
+      this.productivityService.toggleViewMode('zenMode');
+      this.toastService.show(
+        this.productivityService.viewModes().zenMode ? 'Zen Mode enabled' : 'Zen Mode exited',
+        { severity: 'info' },
+      );
+    });
+    this.actionCatalog.registerHandler('view.presentationMode', () => {
+      this.productivityService.toggleViewMode('presentationMode');
+    });
+    this.actionCatalog.registerHandler('view.screencastMode', () => {
+      this.productivityService.toggleViewMode('screencastMode');
+    });
+    this.actionCatalog.registerHandler('view.toggleDebug', () => this.selectBottomTool('debug'));
+    this.actionCatalog.registerHandler('view.toggleTests', () => this.selectLeftTool('tests'));
+    this.actionCatalog.registerHandler('view.toggleServices', () => {
+      this.servicesInitialTab.set('tasks');
+      this.selectBottomTool('services');
+    });
+    this.actionCatalog.registerHandler('navigate.recentLocations', () =>
+      this.recentLocationsOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('navigate.switcher', () => this.switcherOpen.set(true));
+    this.actionCatalog.registerHandler('run.debugSelected', () => {
+      this.ensureBottomTool('debug');
+      void this.debugService.start();
+    });
+    this.actionCatalog.registerHandler('test.runAll', () => {
+      if (
+        !this.layoutService.leftDock().open ||
+        this.layoutService.leftDock().primaryToolId !== 'tests'
+      ) {
+        this.selectLeftTool('tests');
+      }
+      void this.testRunnerService.runAll();
+    });
+    this.actionCatalog.registerHandler('test.toggleLiveTesting', () => {
+      this.testRunnerService.toggleLiveTesting();
+      this.toastService.show(
+        this.testRunnerService.liveTestingEnabled()
+          ? 'Live Unit Testing enabled'
+          : 'Live Unit Testing paused',
+        { severity: 'info' },
+      );
+    });
+    this.actionCatalog.registerHandler('tools.httpClient', () => this.selectRightTool('http'));
+    this.actionCatalog.registerHandler('tools.extensions', () => this.selectLeftTool('extensions'));
+    this.actionCatalog.registerHandler('tools.powerTools', () =>
+      this.selectLeftTool('power-tools'),
+    );
+    this.actionCatalog.registerHandler('tools.notifications', () => {
+      this.servicesInitialTab.set('notifications');
+      this.ensureBottomTool('services');
+    });
   }
 
   async openProjectFolder(attach = false): Promise<void> {
@@ -672,7 +826,166 @@ export class App implements OnInit {
       detail: buffer.path ?? undefined,
       severity: 'success',
     });
+    if (buffer.path && this.testRunnerService.liveTestingEnabled()) {
+      void this.testRunnerService.notifyFilesChanged([buffer.path]);
+    }
     void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onEditorBreakpointToggled(line: number): void {
+    const filePath = this.activeFileDisplayPath();
+    void this.debugService.toggleBreakpoint(filePath, line);
+    this.toastService.show(`Toggled breakpoint at ${basenameOf(filePath)}:${line}`, {
+      severity: 'info',
+      durationMs: 1800,
+    });
+  }
+
+  onCompareWithClipboard(req: {
+    readonly title: string;
+    readonly left: string;
+    readonly right: string;
+  }): void {
+    this.compareLeftLabel.set(`${req.title} (Editor)`);
+    this.compareRightLabel.set('Clipboard');
+    this.compareLeftContent.set(req.left);
+    this.compareRightContent.set(req.right);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onDebugOpenLocation(loc: DebugLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onTestOpenLocation(loc: TestLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onTestOpenDiff(req: TestDiffRequestEvent): void {
+    this.compareLeftLabel.set(`${req.testName} (Expected)`);
+    this.compareRightLabel.set(`${req.testName} (Actual)`);
+    this.compareLeftContent.set(req.expected);
+    this.compareRightContent.set(req.actual);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onDebugTestNode(node: TestNode): void {
+    this.ensureBottomTool('debug');
+    void this.debugService.start();
+    this.lastRunMessage.set(`Debugging test: ${node.label}`);
+  }
+
+  onHttpCompareResponses(ev: HttpCompareResponsesEvent): void {
+    this.compareLeftLabel.set(ev.leftLabel);
+    this.compareRightLabel.set(ev.rightLabel);
+    this.compareLeftContent.set(ev.left.responseBody);
+    this.compareRightContent.set(ev.right.responseBody);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onPowerToolsNavigate(target: ProductivityNavigationTarget): void {
+    void this.openFileInEditor(target.filePath, target.line, target.column ?? 1);
+  }
+
+  onTimelineDiffRequested(req: TimelineDiffRequest): void {
+    this.compareLeftLabel.set(req.leftLabel);
+    this.compareRightLabel.set(req.rightLabel);
+    this.compareLeftContent.set(req.leftContent);
+    this.compareRightContent.set(req.rightContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onScratchOpened(scratch: ScratchFileEntry): void {
+    void this.editorRef()?.openFileAt(scratch.path, 1, 1, scratch.content);
+    this.lastRunMessage.set(`Opened scratch: ${scratch.name}`);
+  }
+
+  onSwitcherToolSelected(item: SwitcherToolWindowItem): void {
+    this.switcherOpen.set(false);
+    switch (item.id) {
+      case 'project':
+      case 'structure':
+      case 'npm':
+      case 'docker':
+      case 'bookmarks':
+      case 'tests':
+      case 'power-tools':
+      case 'extensions':
+        this.selectLeftTool(item.id);
+        break;
+      case 'git':
+      case 'terminal':
+      case 'find':
+      case 'compare':
+      case 'problems':
+      case 'debug':
+      case 'services':
+        this.ensureBottomTool(item.id);
+        break;
+      case 'search':
+        this.ensureBottomTool('find');
+        break;
+      case 'database':
+        this.selectRightTool('sql');
+        break;
+      case 'ai':
+      case 'http':
+        this.selectRightTool(item.id);
+        break;
+      default:
+        break;
+    }
+  }
+
+  onSwitcherTabSelected(tab: SwitcherOpenTabItem): void {
+    this.switcherOpen.set(false);
+    void this.openFileInEditor(tab.filePath, 1, 1);
+  }
+
+  onRecentLocationSelected(loc: RecentLocationEntry): void {
+    this.recentLocationsOpen.set(false);
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column);
+  }
+
+  openNotificationsCenter(): void {
+    this.servicesInitialTab.set('notifications');
+    this.ensureBottomTool('services');
+  }
+
+  startDebugSelected(): void {
+    this.ensureBottomTool('debug');
+    void this.debugService.start();
+  }
+
+  onWorkbenchKeydown(event: KeyboardEvent): void {
+    if (this.productivityService.viewModes().screencastMode) {
+      const parts: string[] = [];
+      if (event.metaKey) parts.push('Cmd');
+      if (event.ctrlKey) parts.push('Ctrl');
+      if (event.altKey) parts.push('Alt');
+      if (event.shiftKey) parts.push('Shift');
+      if (!['Meta', 'Control', 'Alt', 'Shift'].includes(event.key)) {
+        parts.push(event.key.length === 1 ? event.key.toUpperCase() : event.key);
+      }
+      if (parts.length > 0) {
+        this.productivityService.pushKeystroke(parts.join('+'));
+      }
+    }
+    if (event.ctrlKey && event.key === 'Tab') {
+      event.preventDefault();
+      this.switcherOpen.set(true);
+    } else if (
+      (event.metaKey || event.ctrlKey) &&
+      event.shiftKey &&
+      event.key.toLowerCase() === 'e'
+    ) {
+      event.preventDefault();
+      this.recentLocationsOpen.set(true);
+    }
   }
 
   openCommandPalette(): void {

@@ -37,10 +37,12 @@ pub fn comment_style_for(language: LanguageId) -> CommentStyle {
             line: None,
             block: Some(("<!--", "-->")),
         },
-        LanguageId::Dockerfile | LanguageId::Toml | LanguageId::Yaml => CommentStyle {
-            line: Some("#"),
-            block: None,
-        },
+        LanguageId::Dockerfile | LanguageId::Toml | LanguageId::Yaml | LanguageId::Http => {
+            CommentStyle {
+                line: Some("#"),
+                block: None,
+            }
+        }
         LanguageId::PlainText => CommentStyle {
             line: Some("#"),
             block: None,

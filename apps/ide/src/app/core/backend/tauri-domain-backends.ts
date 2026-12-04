@@ -35,12 +35,17 @@ import {
   BookmarkEntry,
   BrowserAiBackendFake,
   BrowserDatabaseBackendFake,
+  BrowserDebugBackendFake,
   BrowserDockerBackendFake,
+  BrowserExtensionsFake,
+  BrowserHttpClientFake,
   BrowserLspBackendFake,
+  BrowserTestBackendFake,
   BrowserWorkspaceBackendFake,
   BrowserWorkspacePackagesApiFake,
   BrowserWorkspaceSearchFake,
   CliAgentProfile,
+  CodeSnippetLanguage,
   ComposeAction,
   ComposeProject,
   ConnectionConfig,
@@ -52,22 +57,33 @@ import {
   DaemonStatus,
   DatabaseBackendApi,
   DatabaseSchema,
+  DebugBackendApi,
   DeleteResult,
+  DetectedDebugAdapter,
   DirectoryMark,
   DockerBackendApi,
   ExportFormat,
+  ExtensionsBackendApi,
   FileContextSnippet,
   FrameworkGeneratorKind,
   GeneratedFile,
   HistorySnapshot,
+  HttpClientBackendApi,
+  HttpDocument,
+  HttpExecutionOptions,
+  HttpHistoryEntry,
+  HttpRequestDraft,
+  HttpResponseData,
   ImageInfo,
   InlineCodeProposal,
   InlineCodeRequest,
+  InstalledExtension,
   LspBackendApi,
   LspServerKind,
   LspServerStatus,
   McpIdeToolDescriptor,
   McpServerConfig,
+  MigrationPreviewItem,
   NetworkInfo,
   ProjectMetadata,
   ProjectTreeNode,
@@ -78,9 +94,12 @@ import {
   ReplaceSummary,
   RunConfiguration,
   RustRunnableTarget,
+  TestBackendApi,
+  TestDiscoveryResult,
   VolumeInfo,
   WorkspaceBackendApi,
   WorkspaceFileEntry,
+  WorkspaceLaunchConfigs,
   WorkspacePackagesApi,
   WorkspacePackagesReport,
   WorkspaceSearchApi,
@@ -1056,4 +1075,161 @@ export function createDatabaseBackend(): DatabaseBackendApi {
 
 export function createAiBackend(): AiBackendApi {
   return isDesktopRuntime() ? new TauriAiBackend() : new BrowserAiBackendFake();
+}
+
+class TauriDebugBackend extends BrowserDebugBackendFake implements DebugBackendApi {
+  override async detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]> {
+    try {
+      return await invokeCommand<DetectedDebugAdapter[]>('debug_detect_adapters', {
+        workspaceRoot: workspaceRoot ?? null,
+      });
+    } catch {
+      return super.detectAdapters();
+    }
+  }
+
+  override async loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs> {
+    if (!workspaceRoot) {
+      return super.loadLaunchConfigs(workspaceRoot);
+    }
+    try {
+      return await invokeCommand<WorkspaceLaunchConfigs>('debug_load_launch_configs', {
+        workspaceRoot,
+      });
+    } catch {
+      return super.loadLaunchConfigs(workspaceRoot);
+    }
+  }
+}
+
+class TauriTestBackend extends BrowserTestBackendFake implements TestBackendApi {
+  override async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
+    if (!workspaceRoot) {
+      return super.discoverTests(workspaceRoot);
+    }
+    try {
+      const discovered = await invokeCommand<TestDiscoveryResult>('test_discover_workspace', {
+        workspaceRoot,
+      });
+      if (discovered.totalTests > 0) {
+        return discovered;
+      }
+      return super.discoverTests(workspaceRoot);
+    } catch {
+      return super.discoverTests(workspaceRoot);
+    }
+  }
+}
+
+class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClientBackendApi {
+  override async parseDocument(content: string): Promise<HttpDocument> {
+    try {
+      return await invokeCommand<HttpDocument>('http_parse_document', { source: content });
+    } catch {
+      return super.parseDocument(content);
+    }
+  }
+
+  override async executeRequest(
+    draft: HttpRequestDraft,
+    options?: Partial<HttpExecutionOptions>,
+  ): Promise<HttpResponseData> {
+    const trimmedUrl = draft.url.trim();
+    if (!/^https?:\/\//i.test(trimmedUrl)) {
+      return super.executeRequest(draft, options);
+    }
+    try {
+      return await invokeCommand<HttpResponseData>('http_execute_request', {
+        request: {
+          name: draft.name || null,
+          title: draft.title || null,
+          method: draft.method,
+          url: trimmedUrl,
+          httpVersion: null,
+          headers: draft.headers
+            .filter((h) => h.enabled && h.name.trim())
+            .map((h) => ({ name: h.name.trim(), value: h.value })),
+          queryParams: draft.queryParams
+            .filter((p) => p.enabled && p.key.trim())
+            .map((p) => ({ key: p.key.trim(), value: p.value })),
+          body: draft.body || null,
+          bodyFilePath: null,
+          interpolateBodyFile: false,
+          graphqlVariables: draft.graphqlVariables || null,
+          outputFilePath: null,
+          forceOverwriteOutput: false,
+          noRedirect: false,
+          timeoutMs: options?.timeoutMs ?? null,
+          assertions: [...draft.assertions],
+          startLine: 1,
+          endLine: 1,
+        },
+        options: options ?? null,
+      });
+    } catch {
+      return super.executeRequest(draft, options);
+    }
+  }
+
+  override async generateSnippet(
+    draft: HttpRequestDraft,
+    language: CodeSnippetLanguage,
+    environment?: string | null,
+  ): Promise<string> {
+    return super.generateSnippet(draft, language, environment);
+  }
+
+  override async listHistory(): Promise<readonly HttpHistoryEntry[]> {
+    try {
+      const native = await invokeCommand<HttpHistoryEntry[]>('http_load_history', {
+        configDir: null,
+      });
+      return native.length > 0 ? native : super.listHistory();
+    } catch {
+      return super.listHistory();
+    }
+  }
+}
+
+class TauriExtensionsBackend extends BrowserExtensionsFake implements ExtensionsBackendApi {
+  override async listExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
+    try {
+      const native = await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
+        workspaceRoot: null,
+        profileId: profileId ?? 'default',
+        configDir: null,
+      });
+      return native.length > 0 ? native : super.listExtensions(profileId);
+    } catch {
+      return super.listExtensions(profileId);
+    }
+  }
+
+  override async previewMigrationFromFolder(
+    sourceDir: string,
+  ): Promise<readonly MigrationPreviewItem[]> {
+    try {
+      return await invokeCommand<MigrationPreviewItem[]>('ext_preview_migration', {
+        sourceDir,
+      });
+    } catch {
+      return super.previewMigrationFromFolder(sourceDir);
+    }
+  }
+}
+
+export function createDebugBackend(): DebugBackendApi {
+  return isDesktopRuntime() ? new TauriDebugBackend() : new BrowserDebugBackendFake();
+}
+
+export function createTestBackend(): TestBackendApi {
+  return isDesktopRuntime() ? new TauriTestBackend() : new BrowserTestBackendFake();
+}
+
+export function createHttpClientBackend(): HttpClientBackendApi {
+  return isDesktopRuntime() ? new TauriHttpClientBackend() : new BrowserHttpClientFake();
+}
+
+export function createExtensionsBackend(): ExtensionsBackendApi {
+  return isDesktopRuntime() ? new TauriExtensionsBackend() : new BrowserExtensionsFake();
 }

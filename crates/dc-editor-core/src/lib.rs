@@ -6,6 +6,7 @@
 //! across IPC.
 
 pub mod ast;
+pub mod brackets;
 pub mod deco;
 pub mod document;
 pub mod extras;
@@ -13,16 +14,23 @@ pub mod folding;
 pub mod gutter;
 pub mod highlight;
 pub mod ops;
+pub mod postfix;
 pub mod search;
 pub mod session;
+pub mod ssr;
 pub mod sticky;
 pub mod structured;
+pub mod vscode_ops;
 
 pub use ast::{
     AstNode, AstNodeKind, OccurrenceSpan, SelectionRange, SurroundKind, SymbolKind, SymbolNode,
     SyntaxTree, TagDepthSpan, auto_indent_lines, extend_selection, extract_structure_from_tree,
     extract_structure_outline, extract_tag_tree_spans, highlight_occurrences, move_statement_down,
     move_statement_up, parse_syntax_tree, reparse_after_edit, shrink_selection, surround_with,
+};
+pub use brackets::{
+    BracketColorSpan, MatchingBracketPair, compute_bracket_color_spans, compute_linked_tag_edit,
+    find_matching_bracket,
 };
 pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
@@ -46,6 +54,9 @@ pub use ops::{
     convert_indents, duplicate_line_or_selection, expand_word_selection, indent_lines, join_lines,
     reverse_lines, sort_lines, toggle_case, transpose_lines, unindent_lines,
 };
+pub use postfix::{
+    InjectedLanguageSpan, PostfixExpansion, detect_injected_languages, expand_postfix,
+};
 pub use search::{
     SearchMatch, SearchOptions, replace_all, replace_match, search_document, search_in_selection,
 };
@@ -53,7 +64,17 @@ pub use session::{
     Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
     grapheme_display_width, next_grapheme_col, prev_grapheme_col, slice_visible_columns,
 };
+pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use sticky::{StickyLine, compute_sticky_lines};
+pub use vscode_ops::{
+    CaseTransformKind, MoveDirection, MoveGranularity, add_cursor_above, add_cursor_below,
+    add_cursors_to_line_ends, add_selection_to_next_find_match, copy_lines_down, copy_lines_up,
+    copy_selection_or_lines, cut_selection_or_lines, delete_lines, delete_word_left,
+    delete_word_right, get_selected_texts, insert_line_above, insert_line_below,
+    insert_with_auto_close, move_carets, move_lines_down, move_lines_up, paste_lines,
+    remove_duplicate_lines, select_all_occurrences, skip_last_selection_to_next_find_match,
+    toggle_caret_at, transform_case, trim_trailing_whitespace,
+};
 
 #[cfg(test)]
 mod tests {

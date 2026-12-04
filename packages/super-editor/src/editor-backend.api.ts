@@ -1,4 +1,5 @@
 import { InjectionToken } from '@angular/core';
+import { autoClosePartnerFor, expandPostfixClient, transformTextCase } from './editor-hit-test';
 
 export type LineEnding = 'lf' | 'crlf' | 'cr';
 
@@ -17,7 +18,8 @@ export type LanguageId =
   | 'markdown'
   | 'dockerfile'
   | 'toml'
-  | 'yaml';
+  | 'yaml'
+  | 'http';
 
 export type TokenKind =
   | 'keyword'
@@ -104,6 +106,8 @@ export interface SearchOptions {
   caseSensitive: boolean;
   wholeWord: boolean;
   regex: boolean;
+  preserveCase?: boolean;
+  inSelection?: boolean;
 }
 
 export interface SearchMatch {
@@ -160,7 +164,40 @@ export type EditOperation =
   | 'convertIndentsToTabs'
   | 'toggleLineComment'
   | 'toggleBlockComment'
-  | 'expandWordSelection';
+  | 'expandWordSelection'
+  | 'moveLinesUp'
+  | 'moveLinesDown'
+  | 'copyLinesUp'
+  | 'copyLinesDown'
+  | 'deleteLines'
+  | 'insertLineBelow'
+  | 'insertLineAbove'
+  | 'deleteWordLeft'
+  | 'deleteWordRight'
+  | 'trimTrailingWhitespace'
+  | 'removeDuplicateLines'
+  | 'addCursorAbove'
+  | 'addCursorBelow'
+  | 'addCursorsToLineEnds'
+  | 'addNextOccurrence'
+  | 'skipNextOccurrence'
+  | 'selectAllOccurrences'
+  | 'selectAll'
+  | 'transformUpper'
+  | 'transformLower'
+  | 'transformTitle'
+  | 'transformCamel'
+  | 'transformPascal'
+  | 'transformSnake'
+  | 'transformKebab'
+  | 'transformScreamingSnake'
+  | 'expandPostfix';
+
+export interface SelectionCopyPayload {
+  readonly text: string;
+  readonly wholeLine: boolean;
+  readonly segments: readonly string[];
+}
 
 export interface EditorBackendApi {
   listBuffers(): Promise<BufferSummary[]>;
@@ -177,17 +214,45 @@ export interface EditorBackendApi {
     visibleCols?: number,
   ): Promise<ViewportFrame>;
   insertText(bufferId: string, text: string): Promise<ViewportFrame>;
+  insertWithAutoClose(bufferId: string, ch: string): Promise<ViewportFrame>;
   insertNewline(bufferId: string): Promise<ViewportFrame>;
   deleteBackward(bufferId: string): Promise<ViewportFrame>;
   deleteForward(bufferId: string): Promise<ViewportFrame>;
   setCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
   addCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
+  toggleCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
   setSelection(
     bufferId: string,
     anchor: EditorPosition,
     head: EditorPosition,
   ): Promise<ViewportFrame>;
+  setBlockSelection(
+    bufferId: string,
+    anchor: EditorPosition,
+    head: EditorPosition,
+  ): Promise<ViewportFrame>;
   clearSecondaryCarets(bufferId: string): Promise<ViewportFrame>;
+  undoCursor(bufferId: string): Promise<ViewportFrame>;
+  getSelectedText(bufferId: string): Promise<SelectionCopyPayload>;
+  cutSelection(bufferId: string): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }>;
+  pasteText(bufferId: string, text: string, wholeLine?: boolean): Promise<ViewportFrame>;
+  moveSelectedText(
+    bufferId: string,
+    targetPos: EditorPosition,
+    copyOnly?: boolean,
+  ): Promise<ViewportFrame>;
+  replaceRange(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+  ): Promise<ViewportFrame>;
+  replaceSingleMatch(
+    bufferId: string,
+    match: SearchMatch,
+    replacement: string,
+    options: SearchOptions,
+  ): Promise<ViewportFrame>;
   undo(bufferId: string): Promise<ViewportFrame>;
   redo(bufferId: string): Promise<ViewportFrame>;
   runOperation(bufferId: string, operation: EditOperation): Promise<ViewportFrame>;
@@ -224,6 +289,7 @@ interface MemoryBuffer {
   language: LanguageId;
   indentStyle: IndentStyle;
   carets: Caret[];
+  cursorHistory: Caret[][];
   undoStack: BufferSnapshot[];
   redoStack: BufferSnapshot[];
   decorations: DecorationItem[];
@@ -280,6 +346,9 @@ export function detectLanguageFromPath(path: string | null | undefined): Languag
     case 'yml':
     case 'yaml':
       return 'yaml';
+    case 'http':
+    case 'rest':
+      return 'http';
     default:
       return 'plainText';
   }
@@ -464,7 +533,28 @@ function highlightLineInMemory(
     raw.push({ startCol, endCol, tokenKind });
   };
 
-  if (language === 'markdown') {
+  if (language === 'http') {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith('###')) {
+      push(0, line.length, 'type');
+    } else if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
+      push(0, line.length, 'comment');
+    } else if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|GRAPHQL)\b/.test(trimmed)) {
+      const idx = line.indexOf(trimmed);
+      const sp = line.indexOf(' ', idx);
+      push(idx, sp > idx ? sp : line.length, 'keyword');
+      if (sp > idx) {
+        push(sp + 1, line.length, 'string');
+      }
+    } else if (trimmed.startsWith('@')) {
+      const eq = line.indexOf('=');
+      push(0, eq > 0 ? eq : line.length, 'property');
+    } else if (line.includes(':')) {
+      const colon = line.indexOf(':');
+      push(0, colon, 'property');
+      push(colon + 1, line.length, 'string');
+    }
+  } else if (language === 'markdown') {
     const trimmed = line.trimStart();
     if (trimmed.startsWith('#')) {
       push(0, line.length, 'keyword');
@@ -599,6 +689,23 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function preserveReplacementCase(original: string, replacement: string): string {
+  if (!original || !replacement) return replacement;
+  if (original === original.toUpperCase() && /[A-Z]/.test(original)) {
+    return replacement.toUpperCase();
+  }
+  if (original === original.toLowerCase()) {
+    return replacement.toLowerCase();
+  }
+  if (
+    original[0] === original[0]?.toUpperCase() &&
+    original.slice(1) === original.slice(1).toLowerCase()
+  ) {
+    return replacement[0].toUpperCase() + replacement.slice(1).toLowerCase();
+  }
+  return replacement;
+}
+
 function buildSearchRegex(query: string, options: SearchOptions): RegExp {
   const core = options.regex ? query : escapeRegExp(query);
   const pattern = options.wholeWord ? `\\b(?:${core})\\b` : core;
@@ -636,6 +743,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       language,
       indentStyle: { useTabs: false, size: 2 },
       carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
+      cursorHistory: [],
       undoStack: [],
       redoStack: [],
       decorations: [],
@@ -806,6 +914,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async setCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
     const clamped = this.clampPosition(buf.text, position);
     buf.carets = [{ anchor: clamped, head: clamped }];
     return this.frameFromLastViewport(buf);
@@ -813,11 +922,29 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async addCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
     const clamped = this.clampPosition(buf.text, position);
     const exists = buf.carets.some(
       (c) => c.head.line === clamped.line && c.head.column === clamped.column,
     );
     if (!exists) {
+      buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
+        comparePos(a.head, b.head),
+      );
+    }
+    return this.frameFromLastViewport(buf);
+  }
+
+  async toggleCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
+    const clamped = this.clampPosition(buf.text, position);
+    const existingIdx = buf.carets.findIndex(
+      (c) => c.head.line === clamped.line && c.head.column === clamped.column,
+    );
+    if (existingIdx >= 0 && buf.carets.length > 1) {
+      buf.carets = buf.carets.filter((_, idx) => idx !== existingIdx);
+    } else if (existingIdx < 0) {
       buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
         comparePos(a.head, b.head),
       );
@@ -831,6 +958,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     head: EditorPosition,
   ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
     buf.carets = [
       {
         anchor: this.clampPosition(buf.text, anchor),
@@ -840,14 +968,283 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.frameFromLastViewport(buf);
   }
 
+  async setBlockSelection(
+    bufferId: string,
+    anchor: EditorPosition,
+    head: EditorPosition,
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
+    const lines = splitLines(buf.text);
+    const minLine = Math.max(1, Math.min(anchor.line, head.line));
+    const maxLine = Math.min(lines.length, Math.max(anchor.line, head.line));
+    const minCol = Math.max(1, Math.min(anchor.column, head.column));
+    const maxCol = Math.max(1, Math.max(anchor.column, head.column));
+    const nextCarets: Caret[] = [];
+    for (let line = minLine; line <= maxLine; line += 1) {
+      const maxAllowed = (lines[line - 1]?.length ?? 0) + 1;
+      nextCarets.push({
+        anchor: { line, column: Math.min(minCol, maxAllowed) },
+        head: { line, column: Math.min(maxCol, maxAllowed) },
+      });
+    }
+    if (nextCarets.length > 0) {
+      buf.carets = nextCarets;
+    }
+    return this.frameFromLastViewport(buf);
+  }
+
   async clearSecondaryCarets(bufferId: string): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    this.pushCursorHistory(buf);
     const primary = buf.carets[0] ?? {
       anchor: { line: 1, column: 1 },
       head: { line: 1, column: 1 },
     };
     buf.carets = [primary];
     return this.frameFromLastViewport(buf);
+  }
+
+  async undoCursor(bufferId: string): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const prev = buf.cursorHistory.pop();
+    if (prev && prev.length > 0) {
+      buf.carets = prev;
+    }
+    return this.frameFromLastViewport(buf);
+  }
+
+  async insertWithAutoClose(bufferId: string, ch: string): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const closingChars = new Set([')', ']', '}', '"', "'", '`']);
+    const hasSelection = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
+    const partner = autoClosePartnerFor(ch, buf.language, '');
+
+    if (hasSelection && partner) {
+      this.pushSnapshot(buf);
+      const ranges = buf.carets
+        .map((c) => {
+          const [s, e] = orderedCaret(c);
+          return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
+        })
+        .sort((a, b) => a.start - b.start);
+      let nextText = buf.text;
+      for (let i = ranges.length - 1; i >= 0; i -= 1) {
+        const r = ranges[i];
+        if (!r) continue;
+        const inner = nextText.slice(r.start, r.end);
+        nextText = nextText.slice(0, r.start) + ch + inner + partner + nextText.slice(r.end);
+      }
+      let shift = 0;
+      buf.text = nextText;
+      buf.carets = ranges.map((r) => {
+        const startPos = offsetToPos(buf.text, r.start + shift + 1);
+        const endPos = offsetToPos(buf.text, r.end + shift + 1);
+        shift += 2;
+        return { anchor: startPos, head: endPos };
+      });
+      return this.frameFromLastViewport(buf);
+    }
+
+    if (!hasSelection && buf.carets.length === 1) {
+      const primary = buf.carets[0];
+      if (primary) {
+        const offset = posToOffset(buf.text, primary.head);
+        const nextChar = buf.text[offset] ?? '';
+        // Overtype existing closing delimiter
+        if (closingChars.has(ch) && nextChar === ch) {
+          const nextPos = offsetToPos(buf.text, offset + 1);
+          buf.carets = [{ anchor: nextPos, head: nextPos }];
+          return this.frameFromLastViewport(buf);
+        }
+        const pairClose = autoClosePartnerFor(ch, buf.language, nextChar);
+        if (pairClose) {
+          this.pushSnapshot(buf);
+          buf.text = buf.text.slice(0, offset) + ch + pairClose + buf.text.slice(offset);
+          const insidePos = offsetToPos(buf.text, offset + 1);
+          buf.carets = [{ anchor: insidePos, head: insidePos }];
+          return this.frameFromLastViewport(buf);
+        }
+        // Auto-close HTML/XML/JSX opening tag on '>'
+        if (
+          ch === '>' &&
+          (buf.language === 'html' ||
+            buf.language === 'xml' ||
+            buf.language === 'typeScript' ||
+            buf.language === 'javaScript')
+        ) {
+          const before = buf.text.slice(Math.max(0, offset - 64), offset);
+          const tagMatch = /<([A-Za-z][A-Za-z0-9_-]*)(?:\s[^<>]*)?$/.exec(before);
+          const tagName = tagMatch?.[1];
+          const voids = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'area', 'col', 'wbr']);
+          if (tagName && !before.endsWith('/') && !voids.has(tagName.toLowerCase())) {
+            this.pushSnapshot(buf);
+            const insertion = `></${tagName}>`;
+            buf.text = buf.text.slice(0, offset) + insertion + buf.text.slice(offset);
+            const insidePos = offsetToPos(buf.text, offset + 1);
+            buf.carets = [{ anchor: insidePos, head: insidePos }];
+            return this.frameFromLastViewport(buf);
+          }
+        }
+      }
+    }
+
+    return this.insertText(bufferId, ch);
+  }
+
+  async getSelectedText(bufferId: string): Promise<SelectionCopyPayload> {
+    const buf = this.requireBuffer(bufferId);
+    const hasNonEmpty = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
+    if (hasNonEmpty) {
+      const segments = buf.carets.map((c) => {
+        const [s, e] = orderedCaret(c);
+        return buf.text.slice(posToOffset(buf.text, s), posToOffset(buf.text, e));
+      });
+      return { text: segments.join('\n'), wholeLine: false, segments };
+    }
+    const lines = splitLines(buf.text);
+    const indices = this.selectedLineIndices(buf);
+    const segments = indices.map((idx) => lines[idx] ?? '');
+    return { text: `${segments.join('\n')}\n`, wholeLine: true, segments };
+  }
+
+  async cutSelection(
+    bufferId: string,
+  ): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }> {
+    const payload = await this.getSelectedText(bufferId);
+    const buf = this.requireBuffer(bufferId);
+    if (payload.wholeLine) {
+      const frame = await this.runOperation(bufferId, 'deleteLines');
+      return { ...payload, frame };
+    }
+    const frame = await this.deleteBackward(bufferId);
+    return { ...payload, frame };
+  }
+
+  async pasteText(bufferId: string, text: string, wholeLine = false): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const normalized = normalizeNewlines(text);
+    if (!normalized) {
+      return this.frameFromLastViewport(buf);
+    }
+    const pasteLines = normalized.split('\n');
+    // 1:1 multi-cursor paste when clipboard line count matches caret count
+    if (buf.carets.length > 1 && pasteLines.length === buf.carets.length) {
+      this.pushSnapshot(buf);
+      const ranges = buf.carets
+        .map((c, idx) => {
+          const [s, e] = orderedCaret(c);
+          return {
+            start: posToOffset(buf.text, s),
+            end: posToOffset(buf.text, e),
+            value: pasteLines[idx] ?? '',
+          };
+        })
+        .sort((a, b) => a.start - b.start);
+      let nextText = buf.text;
+      for (let i = ranges.length - 1; i >= 0; i -= 1) {
+        const r = ranges[i];
+        if (!r) continue;
+        nextText = nextText.slice(0, r.start) + r.value + nextText.slice(r.end);
+      }
+      let shift = 0;
+      buf.text = nextText;
+      buf.carets = ranges.map((r) => {
+        const endOffset = r.start + shift + r.value.length;
+        shift += r.value.length - (r.end - r.start);
+        const pos = offsetToPos(buf.text, endOffset);
+        return { anchor: pos, head: pos };
+      });
+      return this.frameFromLastViewport(buf);
+    }
+
+    // Whole-line paste inserts above current line when selection is empty
+    const primary = buf.carets[0];
+    if (
+      wholeLine &&
+      buf.carets.length === 1 &&
+      primary &&
+      comparePos(primary.anchor, primary.head) === 0
+    ) {
+      this.pushSnapshot(buf);
+      const lineStartOffset = posToOffset(buf.text, { line: primary.head.line, column: 1 });
+      const withNewline = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+      buf.text = buf.text.slice(0, lineStartOffset) + withNewline + buf.text.slice(lineStartOffset);
+      const nextPos = { line: primary.head.line + 1, column: primary.head.column };
+      const clamped = this.clampPosition(buf.text, nextPos);
+      buf.carets = [{ anchor: clamped, head: clamped }];
+      return this.frameFromLastViewport(buf);
+    }
+
+    return this.insertText(bufferId, normalized);
+  }
+
+  async moveSelectedText(
+    bufferId: string,
+    targetPos: EditorPosition,
+    copyOnly = false,
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const primary = buf.carets[0];
+    if (!primary || comparePos(primary.anchor, primary.head) === 0) {
+      return this.frameFromLastViewport(buf);
+    }
+    const [s, e] = orderedCaret(primary);
+    const startOffset = posToOffset(buf.text, s);
+    const endOffset = posToOffset(buf.text, e);
+    const targetOffset = posToOffset(buf.text, this.clampPosition(buf.text, targetPos));
+    if (!copyOnly && targetOffset >= startOffset && targetOffset <= endOffset) {
+      return this.frameFromLastViewport(buf);
+    }
+    const fragment = buf.text.slice(startOffset, endOffset);
+    this.pushSnapshot(buf);
+    if (copyOnly) {
+      buf.text = buf.text.slice(0, targetOffset) + fragment + buf.text.slice(targetOffset);
+      const newStart = offsetToPos(buf.text, targetOffset);
+      const newEnd = offsetToPos(buf.text, targetOffset + fragment.length);
+      buf.carets = [{ anchor: newStart, head: newEnd }];
+    } else {
+      const removed = buf.text.slice(0, startOffset) + buf.text.slice(endOffset);
+      const adjustedTarget =
+        targetOffset > endOffset ? targetOffset - (endOffset - startOffset) : targetOffset;
+      buf.text = removed.slice(0, adjustedTarget) + fragment + removed.slice(adjustedTarget);
+      const newStart = offsetToPos(buf.text, adjustedTarget);
+      const newEnd = offsetToPos(buf.text, adjustedTarget + fragment.length);
+      buf.carets = [{ anchor: newStart, head: newEnd }];
+    }
+    return this.frameFromLastViewport(buf);
+  }
+
+  async replaceRange(
+    bufferId: string,
+    start: EditorPosition,
+    end: EditorPosition,
+    text: string,
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const s = posToOffset(buf.text, this.clampPosition(buf.text, start));
+    const e = posToOffset(buf.text, this.clampPosition(buf.text, end));
+    const lo = Math.min(s, e);
+    const hi = Math.max(s, e);
+    const normalized = normalizeNewlines(text);
+    this.pushSnapshot(buf);
+    buf.text = buf.text.slice(0, lo) + normalized + buf.text.slice(hi);
+    const endPos = offsetToPos(buf.text, lo + normalized.length);
+    buf.carets = [{ anchor: endPos, head: endPos }];
+    return this.frameFromLastViewport(buf);
+  }
+
+  async replaceSingleMatch(
+    bufferId: string,
+    match: SearchMatch,
+    replacement: string,
+    options: SearchOptions,
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const actualReplacement = options.preserveCase
+      ? preserveReplacementCase(match.matchedText, replacement)
+      : replacement;
+    return this.replaceRange(bufferId, match.start, match.end, actualReplacement);
   }
 
   async undo(bufferId: string): Promise<ViewportFrame> {
@@ -880,6 +1277,102 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       anchor: { line: 1, column: 1 },
       head: { line: 1, column: 1 },
     };
+
+    if (operation === 'selectAll') {
+      this.pushCursorHistory(buf);
+      const lastLine = lines.length;
+      const lastCol = (lines[lastLine - 1]?.length ?? 0) + 1;
+      buf.carets = [{ anchor: { line: 1, column: 1 }, head: { line: lastLine, column: lastCol } }];
+      return this.frameFromLastViewport(buf);
+    }
+
+    if (operation === 'addCursorAbove' || operation === 'addCursorBelow') {
+      this.pushCursorHistory(buf);
+      const delta = operation === 'addCursorAbove' ? -1 : 1;
+      const refCaret =
+        delta < 0 ? buf.carets[0] : (buf.carets[buf.carets.length - 1] ?? buf.carets[0]);
+      if (refCaret) {
+        const nextLine = Math.max(1, Math.min(lines.length, refCaret.head.line + delta));
+        if (nextLine !== refCaret.head.line) {
+          const nextPos = this.clampPosition(buf.text, {
+            line: nextLine,
+            column: refCaret.head.column,
+          });
+          buf.carets = [...buf.carets, { anchor: nextPos, head: nextPos }].sort((a, b) =>
+            comparePos(a.head, b.head),
+          );
+        }
+      }
+      return this.frameFromLastViewport(buf);
+    }
+
+    if (operation === 'addCursorsToLineEnds') {
+      this.pushCursorHistory(buf);
+      buf.carets = selectedLineIndexes.map((idx) => {
+        const col = (lines[idx]?.length ?? 0) + 1;
+        return { anchor: { line: idx + 1, column: col }, head: { line: idx + 1, column: col } };
+      });
+      return this.frameFromLastViewport(buf);
+    }
+
+    if (
+      operation === 'addNextOccurrence' ||
+      operation === 'skipNextOccurrence' ||
+      operation === 'selectAllOccurrences'
+    ) {
+      this.pushCursorHistory(buf);
+      const lastCaret = buf.carets[buf.carets.length - 1] ?? primary;
+      const [sPos, ePos] = orderedCaret(lastCaret);
+      let sOff = posToOffset(buf.text, sPos);
+      let eOff = posToOffset(buf.text, ePos);
+      if (sOff === eOff) {
+        const frame = await this.runOperation(bufferId, 'expandWordSelection');
+        if (operation !== 'selectAllOccurrences') {
+          return frame;
+        }
+        const updatedPrimary = buf.carets[0] ?? primary;
+        const [ns, ne] = orderedCaret(updatedPrimary);
+        sOff = posToOffset(buf.text, ns);
+        eOff = posToOffset(buf.text, ne);
+      }
+      const needle = buf.text.slice(sOff, eOff);
+      if (!needle) {
+        return this.frameFromLastViewport(buf);
+      }
+      const allOffsets: number[] = [];
+      let searchFrom = 0;
+      while (searchFrom <= buf.text.length) {
+        const found = buf.text.indexOf(needle, searchFrom);
+        if (found < 0) break;
+        allOffsets.push(found);
+        searchFrom = found + Math.max(1, needle.length);
+      }
+      if (operation === 'selectAllOccurrences') {
+        buf.carets = allOffsets.map((off) => ({
+          anchor: offsetToPos(buf.text, off),
+          head: offsetToPos(buf.text, off + needle.length),
+        }));
+      } else {
+        const existingStarts = new Set(
+          buf.carets.map((c) => posToOffset(buf.text, orderedCaret(c)[0])),
+        );
+        const nextOff =
+          allOffsets.find((off) => off > sOff && !existingStarts.has(off)) ??
+          allOffsets.find((off) => !existingStarts.has(off));
+        if (nextOff !== undefined) {
+          const nextCaret: Caret = {
+            anchor: offsetToPos(buf.text, nextOff),
+            head: offsetToPos(buf.text, nextOff + needle.length),
+          };
+          if (operation === 'skipNextOccurrence' && buf.carets.length > 0) {
+            buf.carets = [...buf.carets.slice(0, -1), nextCaret];
+          } else {
+            buf.carets = [...buf.carets, nextCaret];
+          }
+        }
+      }
+      return this.frameFromLastViewport(buf);
+    }
 
     if (operation === 'expandWordSelection') {
       const lineIdx = Math.max(0, Math.min(primary.head.line - 1, lines.length - 1));
@@ -1100,6 +1593,176 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         }
         break;
       }
+      case 'moveLinesUp': {
+        const first = selectedLineIndexes[0] ?? 0;
+        const last = selectedLineIndexes[selectedLineIndexes.length - 1] ?? first;
+        if (first > 0) {
+          const above = lines[first - 1] ?? '';
+          lines.splice(first - 1, 1);
+          lines.splice(last, 0, above);
+          buf.text = lines.join('\n');
+          buf.carets = buf.carets.map((c) => ({
+            anchor: { line: Math.max(1, c.anchor.line - 1), column: c.anchor.column },
+            head: { line: Math.max(1, c.head.line - 1), column: c.head.column },
+          }));
+        }
+        break;
+      }
+      case 'moveLinesDown': {
+        const first = selectedLineIndexes[0] ?? 0;
+        const last = selectedLineIndexes[selectedLineIndexes.length - 1] ?? first;
+        if (last + 1 < lines.length) {
+          const below = lines[last + 1] ?? '';
+          lines.splice(last + 1, 1);
+          lines.splice(first, 0, below);
+          buf.text = lines.join('\n');
+          buf.carets = buf.carets.map((c) => ({
+            anchor: { line: Math.min(lines.length, c.anchor.line + 1), column: c.anchor.column },
+            head: { line: Math.min(lines.length, c.head.line + 1), column: c.head.column },
+          }));
+        }
+        break;
+      }
+      case 'copyLinesUp':
+      case 'copyLinesDown': {
+        const first = selectedLineIndexes[0] ?? 0;
+        const last = selectedLineIndexes[selectedLineIndexes.length - 1] ?? first;
+        const block = lines.slice(first, last + 1);
+        const insertAt = operation === 'copyLinesUp' ? first : last + 1;
+        lines.splice(insertAt, 0, ...block);
+        buf.text = lines.join('\n');
+        if (operation === 'copyLinesDown') {
+          const delta = block.length;
+          buf.carets = buf.carets.map((c) => ({
+            anchor: { line: c.anchor.line + delta, column: c.anchor.column },
+            head: { line: c.head.line + delta, column: c.head.column },
+          }));
+        }
+        break;
+      }
+      case 'deleteLines': {
+        for (let i = selectedLineIndexes.length - 1; i >= 0; i -= 1) {
+          const idx = selectedLineIndexes[i];
+          if (idx !== undefined && lines.length > 1) {
+            lines.splice(idx, 1);
+          } else if (idx !== undefined) {
+            lines[0] = '';
+          }
+        }
+        buf.text = lines.join('\n');
+        const nextLine = Math.min(lines.length, Math.max(1, (selectedLineIndexes[0] ?? 0) + 1));
+        buf.carets = [
+          { anchor: { line: nextLine, column: 1 }, head: { line: nextLine, column: 1 } },
+        ];
+        break;
+      }
+      case 'insertLineBelow': {
+        const lineIdx = Math.max(0, Math.min(primary.head.line - 1, lines.length - 1));
+        const indent = /^[\t ]*/.exec(lines[lineIdx] ?? '')?.[0] ?? '';
+        lines.splice(lineIdx + 1, 0, indent);
+        buf.text = lines.join('\n');
+        const pos = { line: lineIdx + 2, column: indent.length + 1 };
+        buf.carets = [{ anchor: pos, head: pos }];
+        break;
+      }
+      case 'insertLineAbove': {
+        const lineIdx = Math.max(0, Math.min(primary.head.line - 1, lines.length - 1));
+        const indent = /^[\t ]*/.exec(lines[lineIdx] ?? '')?.[0] ?? '';
+        lines.splice(lineIdx, 0, indent);
+        buf.text = lines.join('\n');
+        const pos = { line: lineIdx + 1, column: indent.length + 1 };
+        buf.carets = [{ anchor: pos, head: pos }];
+        break;
+      }
+      case 'deleteWordLeft': {
+        const offset = posToOffset(buf.text, primary.head);
+        let start = offset;
+        while (start > 0 && /\s/.test(buf.text[start - 1] ?? '')) start -= 1;
+        while (start > 0 && /[A-Za-z0-9_$]/.test(buf.text[start - 1] ?? '')) start -= 1;
+        if (start === offset && start > 0) start -= 1;
+        buf.text = buf.text.slice(0, start) + buf.text.slice(offset);
+        const pos = offsetToPos(buf.text, start);
+        buf.carets = [{ anchor: pos, head: pos }];
+        break;
+      }
+      case 'deleteWordRight': {
+        const offset = posToOffset(buf.text, primary.head);
+        let end = offset;
+        while (end < buf.text.length && /\s/.test(buf.text[end] ?? '')) end += 1;
+        while (end < buf.text.length && /[A-Za-z0-9_$]/.test(buf.text[end] ?? '')) end += 1;
+        if (end === offset && end < buf.text.length) end += 1;
+        buf.text = buf.text.slice(0, offset) + buf.text.slice(end);
+        const pos = offsetToPos(buf.text, offset);
+        buf.carets = [{ anchor: pos, head: pos }];
+        break;
+      }
+      case 'trimTrailingWhitespace': {
+        buf.text = lines.map((l) => l.replace(/[ \t]+$/g, '')).join('\n');
+        break;
+      }
+      case 'removeDuplicateLines': {
+        const seen = new Set<string>();
+        const deduped = lines.filter((l) => {
+          if (seen.has(l)) return false;
+          seen.add(l);
+          return true;
+        });
+        buf.text = deduped.join('\n');
+        break;
+      }
+      case 'transformUpper':
+      case 'transformLower':
+      case 'transformTitle':
+      case 'transformCamel':
+      case 'transformPascal':
+      case 'transformSnake':
+      case 'transformKebab':
+      case 'transformScreamingSnake': {
+        const modeMap = {
+          transformUpper: 'upper',
+          transformLower: 'lower',
+          transformTitle: 'title',
+          transformCamel: 'camel',
+          transformPascal: 'pascal',
+          transformSnake: 'snake',
+          transformKebab: 'kebab',
+          transformScreamingSnake: 'screamingSnake',
+        } as const;
+        const mode = modeMap[operation];
+        const ranges = buf.carets
+          .map((c) => {
+            const [s, e] = orderedCaret(c);
+            return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
+          })
+          .sort((a, b) => a.start - b.start);
+        let nextText = buf.text;
+        for (let i = ranges.length - 1; i >= 0; i -= 1) {
+          const r = ranges[i];
+          if (!r || r.start >= r.end) continue;
+          const replaced = transformTextCase(nextText.slice(r.start, r.end), mode);
+          nextText = nextText.slice(0, r.start) + replaced + nextText.slice(r.end);
+        }
+        buf.text = nextText;
+        break;
+      }
+      case 'expandPostfix': {
+        const lineIdx = Math.max(0, Math.min(primary.head.line - 1, lines.length - 1));
+        const currentLine = lines[lineIdx] ?? '';
+        const prefix = currentLine.slice(0, primary.head.column - 1);
+        const expanded = expandPostfixClient(prefix, buf.language);
+        if (expanded) {
+          const rest = currentLine.slice(primary.head.column - 1);
+          const before = currentLine.slice(0, expanded.replaceStartCol - 1);
+          lines[lineIdx] = before + expanded.replacement + rest;
+          buf.text = lines.join('\n');
+          const endOffset =
+            posToOffset(buf.text, { line: lineIdx + 1, column: expanded.replaceStartCol }) +
+            expanded.replacement.length;
+          const pos = offsetToPos(buf.text, endOffset);
+          buf.carets = [{ anchor: pos, head: pos }];
+        }
+        break;
+      }
     }
 
     return this.frameFromLastViewport(buf);
@@ -1110,6 +1773,16 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     if (!query) {
       return [];
     }
+    let minOffset = 0;
+    let maxOffset = buf.text.length;
+    if (options.inSelection) {
+      const primary = buf.carets[0];
+      if (primary && comparePos(primary.anchor, primary.head) !== 0) {
+        const [s, e] = orderedCaret(primary);
+        minOffset = posToOffset(buf.text, s);
+        maxOffset = posToOffset(buf.text, e);
+      }
+    }
     const regex = buildSearchRegex(query, options);
     const matches: SearchMatch[] = [];
     let m = regex.exec(buf.text);
@@ -1119,13 +1792,15 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       } else {
         const startChar = m.index;
         const endChar = startChar + m[0].length;
-        matches.push({
-          startChar,
-          endChar,
-          start: offsetToPos(buf.text, startChar),
-          end: offsetToPos(buf.text, endChar),
-          matchedText: m[0],
-        });
+        if (startChar >= minOffset && endChar <= maxOffset) {
+          matches.push({
+            startChar,
+            endChar,
+            start: offsetToPos(buf.text, startChar),
+            end: offsetToPos(buf.text, endChar),
+            matchedText: m[0],
+          });
+        }
       }
       m = regex.exec(buf.text);
     }
@@ -1147,10 +1822,21 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       return { replaced: 0, frame: this.frameFromLastViewport(buf) };
     }
     this.pushSnapshot(buf);
-    const regex = buildSearchRegex(query, options);
-    buf.text = options.regex
-      ? buf.text.replace(regex, replacement)
-      : buf.text.replace(regex, () => replacement);
+    let nextText = buf.text;
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const m = matches[i];
+      if (!m) continue;
+      let rep = replacement;
+      if (options.regex) {
+        const singleRe = buildSearchRegex(query, options);
+        rep = m.matchedText.replace(singleRe, replacement);
+      }
+      if (options.preserveCase) {
+        rep = preserveReplacementCase(m.matchedText, rep);
+      }
+      nextText = nextText.slice(0, m.startChar) + rep + nextText.slice(m.endChar);
+    }
+    buf.text = nextText;
     return {
       replaced: matches.length,
       frame: this.frameFromLastViewport(buf),
@@ -1227,6 +1913,13 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       buf.undoStack.shift();
     }
     buf.redoStack = [];
+  }
+
+  private pushCursorHistory(buf: MemoryBuffer): void {
+    buf.cursorHistory.push(this.cloneCarets(buf.carets));
+    if (buf.cursorHistory.length > 64) {
+      buf.cursorHistory.shift();
+    }
   }
 
   private cloneCarets(carets: readonly Caret[]): Caret[] {

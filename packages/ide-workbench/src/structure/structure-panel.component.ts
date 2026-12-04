@@ -1,5 +1,6 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 import { StructureSymbol, SymbolKind, findActiveSymbolPath } from '@dev-commander/super-editor';
+import { DcIconComponent, DcSymbolIconComponent } from '@dev-commander/ui-kit';
 
 export type StructureSortMode = 'source' | 'alpha' | 'kind';
 
@@ -144,6 +145,7 @@ function collectExpandableKeys(
 
 @Component({
   selector: 'dc-structure-panel',
+  imports: [DcIconComponent, DcSymbolIconComponent],
   host: {
     class: 'dc-structure-panel-host',
   },
@@ -197,7 +199,7 @@ function collectExpandableKeys(
             aria-label="Expand all nodes"
             (click)="expandAll()"
           >
-            +
+            <dc-icon name="expand-all" [size]="13" />
           </button>
           <button
             type="button"
@@ -206,7 +208,7 @@ function collectExpandableKeys(
             aria-label="Collapse all nodes"
             (click)="collapseAll()"
           >
-            -
+            <dc-icon name="collapse-all" [size]="13" />
           </button>
         </div>
       </header>
@@ -228,7 +230,7 @@ function collectExpandableKeys(
             aria-label="Clear symbol filter"
             (click)="clearFilter()"
           >
-            x
+            <dc-icon name="close" [size]="12" />
           </button>
         }
         <span class="dc-filter-count" aria-live="polite">{{ rows().length }}</span>
@@ -262,7 +264,7 @@ function collectExpandableKeys(
                   [attr.aria-label]="(row.isExpanded ? 'Collapse ' : 'Expand ') + row.symbol.name"
                   (click)="toggleNode(row.key)"
                 >
-                  {{ row.isExpanded ? 'v' : '>' }}
+                  <dc-icon [name]="row.isExpanded ? 'chevron-down' : 'chevron-right'" [size]="12" />
                 </button>
               } @else {
                 <span class="dc-chevron-spacer" aria-hidden="true"></span>
@@ -274,17 +276,7 @@ function collectExpandableKeys(
                 [title]="row.symbol.name + ' (line ' + row.symbol.startLine + ')'"
                 (click)="selectSymbol(row.symbol)"
               >
-                <span
-                  class="dc-kind-badge"
-                  [class.kind-type]="row.kindGroup === 'type'"
-                  [class.kind-callable]="row.kindGroup === 'callable'"
-                  [class.kind-heading]="row.kindGroup === 'heading'"
-                  [class.kind-markup]="row.kindGroup === 'markup'"
-                  [class.kind-member]="row.kindGroup === 'member'"
-                  aria-hidden="true"
-                >
-                  {{ row.badge }}
-                </span>
+                <dc-symbol-icon [kind]="row.symbol.kind" [size]="14" />
                 <span class="dc-symbol-name">{{ row.symbol.name }}</span>
                 @if (row.symbol.signature) {
                   <span class="dc-symbol-sig">{{ row.symbol.signature }}</span>

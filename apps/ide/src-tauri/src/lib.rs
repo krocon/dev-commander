@@ -1,5 +1,6 @@
 mod commands;
 mod menu;
+mod wave2_commands;
 
 pub fn run() {
     tauri::Builder::default()
@@ -131,6 +132,41 @@ pub fn run() {
             commands::shell_close_session,
             commands::read_directory,
             commands::read_text_preview,
+            wave2_commands::debug_detect_adapters,
+            wave2_commands::debug_load_launch_configs,
+            wave2_commands::debug_save_launch_configs,
+            wave2_commands::test_discover_workspace,
+            wave2_commands::test_parse_coverage,
+            wave2_commands::test_plan_live_affected,
+            wave2_commands::http_parse_document,
+            wave2_commands::http_execute_request,
+            wave2_commands::http_import_curl,
+            wave2_commands::http_generate_snippet,
+            wave2_commands::http_load_history,
+            wave2_commands::editor_structural_search,
+            wave2_commands::editor_expand_postfix,
+            wave2_commands::editor_compute_brackets,
+            wave2_commands::core_resolve_editorconfig,
+            wave2_commands::core_preview_safe_move,
+            wave2_commands::core_check_safe_delete,
+            wave2_commands::core_list_scratches,
+            wave2_commands::core_create_scratch,
+            wave2_commands::core_scan_todos,
+            wave2_commands::core_load_profiles,
+            wave2_commands::core_save_profiles,
+            wave2_commands::core_load_tasks,
+            wave2_commands::core_detect_listening_ports,
+            wave2_commands::core_parse_cli_args,
+            wave2_commands::git_stage_hunk_patch,
+            wave2_commands::git_suggest_conventional_scopes,
+            wave2_commands::git_list_pull_requests,
+            wave2_commands::git_validate_rebase_plan,
+            wave2_commands::ext_discover_extensions,
+            wave2_commands::ext_set_enabled,
+            wave2_commands::ext_import_vscode_theme,
+            wave2_commands::ext_import_vscode_snippets,
+            wave2_commands::ext_import_webstorm_templates,
+            wave2_commands::ext_preview_migration,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Dev Commander: {err}"));

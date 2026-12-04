@@ -1,4 +1,5 @@
 import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   AiCodeApplyRequest,
   AiMarkdownSegment,
@@ -28,6 +29,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 
 @Component({
   selector: 'dc-ai-assistant-panel',
+  imports: [DcIconComponent],
   host: {
     class: 'dc-ai-assistant-host',
   },
@@ -36,7 +38,10 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       <!-- Header: Title + Provider & Model Switcher -->
       <header class="dc-ai-header">
         <div class="dc-ai-title-row">
-          <span class="dc-ai-title">AI Assistant</span>
+          <span class="dc-ai-title">
+            <dc-icon name="sparkles" [size]="14" />
+            AI Assistant
+          </span>
           @if (ai.activeProvider(); as provider) {
             <span
               class="dc-ai-key-badge"
@@ -109,7 +114,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
               [attr.aria-label]="'Close ' + session.title"
               (click)="ai.closeSession(session.id)"
             >
-              x
+              <dc-icon name="close" [size]="11" />
             </button>
           </div>
         }
@@ -185,7 +190,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                 [attr.aria-label]="'Inspect ' + item.label"
                 (click)="inspectContext(item)"
               >
-                ?
+                <dc-icon name="info" [size]="11" />
               </button>
               <button
                 type="button"
@@ -193,7 +198,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                 [attr.aria-label]="'Remove ' + item.label"
                 (click)="removeContext(item.id)"
               >
-                x
+                <dc-icon name="close" [size]="11" />
               </button>
             </div>
           }
@@ -512,6 +517,9 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
     }
 
     .dc-ai-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-weight: 600;
       white-space: nowrap;
     }

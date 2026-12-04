@@ -10,10 +10,22 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DataGridComponent } from '@dev-commander/ui-kit';
 import {
+  DataGridComponent,
+  DcFileIconComponent,
+  DcIconComponent,
+  DcIconTone,
+  ICON_REGISTRY,
+  SvgPrimitive,
+  resolveFileIcon,
+} from '@dev-commander/ui-kit';
+import {
+  AreaIdent,
+  AreaModelIf,
+  CellRendererIf,
   ColumnDef,
   GeMouseEvent,
+  RendererCleanupFnType,
   TableApi,
   TableFactory,
   TableModelIf,
@@ -64,6 +76,176 @@ interface FolderGridRow {
 
 const ROW_HEIGHT_PX = 22;
 const GUTTER_WIDTH_PX = 56;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function iconToneToCssVar(tone: DcIconTone): string {
+  switch (tone) {
+    case 'muted':
+      return 'var(--dc-text-muted)';
+    case 'accent':
+      return 'var(--dc-accent)';
+    case 'success':
+      return 'var(--dc-success)';
+    case 'warning':
+      return 'var(--dc-warning)';
+    case 'danger':
+      return 'var(--dc-danger)';
+    case 'type':
+      return 'var(--syn-type)';
+    case 'property':
+      return 'var(--syn-property)';
+    case 'function':
+      return 'var(--syn-function)';
+    case 'keyword':
+      return 'var(--syn-keyword)';
+    case 'default':
+      return 'currentColor';
+  }
+}
+
+function createRegistrySvg(
+  primitives: readonly SvgPrimitive[],
+  color: string,
+  size = 14,
+): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.style.display = 'block';
+  svg.style.flexShrink = '0';
+  svg.style.color = color;
+  svg.style.strokeWidth = 'var(--dc-icon-stroke-width, 1.45)';
+
+  for (const prim of primitives) {
+    if (prim.kind === 'path') {
+      const el = document.createElementNS(SVG_NS, 'path');
+      el.setAttribute('d', prim.d);
+      el.setAttribute('fill', prim.fill ?? 'none');
+      el.setAttribute('stroke', prim.stroke ?? 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      if (prim.opacity !== undefined) {
+        el.setAttribute('opacity', String(prim.opacity));
+      }
+      svg.appendChild(el);
+    } else if (prim.kind === 'circle') {
+      const el = document.createElementNS(SVG_NS, 'circle');
+      el.setAttribute('cx', String(prim.cx));
+      el.setAttribute('cy', String(prim.cy));
+      el.setAttribute('r', String(prim.r));
+      el.setAttribute('fill', prim.fill ?? 'none');
+      el.setAttribute('stroke', prim.stroke ?? 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      svg.appendChild(el);
+    } else if (prim.kind === 'rect') {
+      const el = document.createElementNS(SVG_NS, 'rect');
+      el.setAttribute('x', String(prim.x));
+      el.setAttribute('y', String(prim.y));
+      el.setAttribute('width', String(prim.width));
+      el.setAttribute('height', String(prim.height));
+      if (prim.rx !== undefined) {
+        el.setAttribute('rx', String(prim.rx));
+      }
+      el.setAttribute('fill', prim.fill ?? 'none');
+      el.setAttribute('stroke', prim.stroke ?? 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      svg.appendChild(el);
+    } else if (prim.kind === 'line') {
+      const el = document.createElementNS(SVG_NS, 'line');
+      el.setAttribute('x1', String(prim.x1));
+      el.setAttribute('y1', String(prim.y1));
+      el.setAttribute('x2', String(prim.x2));
+      el.setAttribute('y2', String(prim.y2));
+      el.setAttribute('stroke', 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      svg.appendChild(el);
+    } else if (prim.kind === 'polyline') {
+      const el = document.createElementNS(SVG_NS, 'polyline');
+      el.setAttribute('points', prim.points);
+      el.setAttribute('fill', 'none');
+      el.setAttribute('stroke', 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      svg.appendChild(el);
+    } else if (prim.kind === 'polygon') {
+      const el = document.createElementNS(SVG_NS, 'polygon');
+      el.setAttribute('points', prim.points);
+      el.setAttribute('fill', prim.fill ?? 'none');
+      el.setAttribute('stroke', prim.stroke ?? 'currentColor');
+      if (prim.strokeWidth !== undefined) {
+        el.setAttribute('stroke-width', String(prim.strokeWidth));
+      }
+      svg.appendChild(el);
+    }
+  }
+  return svg;
+}
+
+function isFolderGridRow(value: unknown): value is FolderGridRow {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'entry' in value &&
+    typeof (value as { entry?: unknown }).entry === 'object'
+  );
+}
+
+/**
+ * GuiExpert Table body cell renderer pairing crisp registry file/folder SVG icons with entry paths.
+ */
+class FolderPathCellRenderer implements CellRendererIf {
+  render(
+    cellDiv: HTMLDivElement,
+    rowIndex: number,
+    _columnIndex: number,
+    _areaIdent: AreaIdent,
+    areaModel: AreaModelIf,
+    cellValue: unknown,
+  ): RendererCleanupFnType | undefined {
+    const rawRow: unknown = areaModel.getRowByIndex(rowIndex);
+    const wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.gap = '6px';
+    wrap.style.height = '100%';
+    wrap.style.overflow = 'hidden';
+    wrap.style.whiteSpace = 'nowrap';
+
+    const path = isFolderGridRow(rawRow)
+      ? rawRow.entry.relPath
+      : typeof cellValue === 'string'
+        ? cellValue
+        : String(cellValue ?? '');
+    const isDir = isFolderGridRow(rawRow) ? rawRow.entry.isDir : false;
+    const resolved = resolveFileIcon(path, isDir);
+    const def = ICON_REGISTRY[resolved.icon] ?? ICON_REGISTRY.file;
+    wrap.appendChild(createRegistrySvg(def.primitives, iconToneToCssVar(resolved.tone), 14));
+
+    const label = document.createElement('span');
+    label.textContent = path;
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+    label.style.color = 'var(--dc-text)';
+    wrap.appendChild(label);
+
+    cellDiv.appendChild(wrap);
+    return undefined;
+  }
+}
 
 const DEFAULT_LEFT_SAMPLE = [
   'export interface DiffConfig {',
@@ -153,7 +335,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
 @Component({
   selector: 'dc-file-compare',
-  imports: [DataGridComponent],
+  imports: [DataGridComponent, DcFileIconComponent, DcIconComponent],
   host: {
     '(keydown)': 'onHostKeydown($event)',
   },
@@ -170,7 +352,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             [attr.aria-selected]="mode() === 'sideBySide'"
             (click)="setMode('sideBySide')"
           >
-            Side-by-Side
+            <dc-icon name="split-horizontal" [size]="14" />
+            <span>Side-by-Side</span>
           </button>
           <button
             type="button"
@@ -180,7 +363,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             [attr.aria-selected]="mode() === 'unified'"
             (click)="setMode('unified')"
           >
-            Unified
+            <dc-icon name="list-tree" [size]="14" />
+            <span>Unified</span>
           </button>
           <button
             type="button"
@@ -190,7 +374,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             [attr.aria-selected]="mode() === 'merge'"
             (click)="setMode('merge')"
           >
-            3-Way Merge
+            <dc-icon name="git-merge" [size]="14" />
+            <span>3-Way Merge</span>
           </button>
           <button
             type="button"
@@ -200,7 +385,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             [attr.aria-selected]="mode() === 'folder'"
             (click)="setMode('folder')"
           >
-            Folder Compare
+            <dc-icon name="folder" [size]="14" />
+            <span>Folder Compare</span>
           </button>
         </div>
 
@@ -215,7 +401,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 aria-label="Previous Difference"
                 (click)="prevDifference()"
               >
-                Prev (Shift+F7)
+                <dc-icon name="arrow-up" [size]="13" />
+                <span>Prev (Shift+F7)</span>
               </button>
               <span class="dc-fc-counter" aria-live="polite">
                 {{ hunkCount() === 0 ? '0 / 0' : activeHunkIndex() + 1 + ' / ' + hunkCount() }}
@@ -228,7 +415,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 aria-label="Next Difference"
                 (click)="nextDifference()"
               >
-                Next (F7)
+                <dc-icon name="arrow-down" [size]="13" />
+                <span>Next (F7)</span>
               </button>
             </div>
 
@@ -283,11 +471,34 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 [class.active]="rawEditMode()"
                 (click)="toggleRawEditMode()"
               >
-                {{ rawEditMode() ? 'Diff View' : 'Edit Raw' }}
+                <dc-icon [name]="rawEditMode() ? 'git-diff' : 'edit'" [size]="13" />
+                <span>{{ rawEditMode() ? 'Diff View' : 'Edit Raw' }}</span>
               </button>
             }
 
-            <button type="button" class="dc-fc-btn" (click)="swapSides()">Swap</button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              aria-label="Swap left and right sides"
+              title="Swap left and right sides"
+              (click)="swapSides()"
+            >
+              <dc-icon name="arrow-swap" [size]="13" />
+              <span>Swap</span>
+            </button>
+
+            @if (openedPairLabels()) {
+              <button
+                type="button"
+                class="dc-fc-btn"
+                aria-label="Close opened file comparison and return to Folder Compare"
+                title="Close and return to Folder Compare"
+                (click)="closeOpenedFolderPair()"
+              >
+                <dc-icon name="close" [size]="13" />
+                <span>Folder</span>
+              </button>
+            }
           </div>
         }
       </header>
@@ -310,7 +521,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
         @if (rawEditMode()) {
           <div class="dc-fc-raw-split">
             <div class="dc-fc-raw-pane">
-              <div class="dc-fc-pane-header">{{ activeLeftLabel() }}</div>
+              <div class="dc-fc-pane-header">
+                <dc-file-icon [path]="activeLeftLabel()" [size]="14" />
+                <span class="dc-fc-pane-title">{{ activeLeftLabel() }}</span>
+              </div>
               <textarea
                 class="dc-fc-textarea"
                 aria-label="Left file content"
@@ -319,7 +533,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               ></textarea>
             </div>
             <div class="dc-fc-raw-pane">
-              <div class="dc-fc-pane-header">{{ activeRightLabel() }}</div>
+              <div class="dc-fc-pane-header">
+                <dc-file-icon [path]="activeRightLabel()" [size]="14" />
+                <span class="dc-fc-pane-title">{{ activeRightLabel() }}</span>
+              </div>
               <textarea
                 class="dc-fc-textarea"
                 aria-label="Right file content"
@@ -330,9 +547,15 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
           </div>
         } @else {
           <div class="dc-fc-sbs-headers">
-            <div class="dc-fc-pane-header">{{ activeLeftLabel() }}</div>
+            <div class="dc-fc-pane-header">
+              <dc-file-icon [path]="activeLeftLabel()" [size]="14" />
+              <span class="dc-fc-pane-title">{{ activeLeftLabel() }}</span>
+            </div>
             <div class="dc-fc-gutter-header" aria-hidden="true">Hunks</div>
-            <div class="dc-fc-pane-header">{{ activeRightLabel() }}</div>
+            <div class="dc-fc-pane-header">
+              <dc-file-icon [path]="activeRightLabel()" [size]="14" />
+              <span class="dc-fc-pane-title">{{ activeRightLabel() }}</span>
+            </div>
           </div>
 
           <div class="dc-fc-sbs-body">
@@ -422,7 +645,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                       [attr.aria-label]="'Apply left hunk ' + (conn.hunk.id + 1) + ' to right'"
                       (click)="applyHunkToRight(conn.hunk)"
                     >
-                      &gt;&gt;
+                      <dc-icon name="arrow-right" [size]="11" />
                     </button>
                     <button
                       type="button"
@@ -431,7 +654,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                       [attr.aria-label]="'Apply right hunk ' + (conn.hunk.id + 1) + ' to left'"
                       (click)="applyHunkToLeft(conn.hunk)"
                     >
-                      &lt;&lt;
+                      <dc-icon name="arrow-left" [size]="11" />
                     </button>
                   </div>
                 }
@@ -527,24 +750,47 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               [class.removed]="mergeResult().hasConflicts"
               [class.added]="!mergeResult().hasConflicts"
             >
-              {{ mergeResult().conflictCount }} unresolved conflict(s)
+              <dc-icon
+                [name]="mergeResult().hasConflicts ? 'warning' : 'check-circle'"
+                [size]="12"
+                [tone]="mergeResult().hasConflicts ? 'danger' : 'success'"
+              />
+              <span>{{ mergeResult().conflictCount }} unresolved conflict(s)</span>
             </span>
             <span class="dc-fc-badge modified">
               {{ mergeResult().autoMergedCount }} auto-merged
             </span>
           </div>
           <div class="dc-fc-merge-actions">
-            <button type="button" class="dc-fc-btn" (click)="applyAllNonConflicting()">
-              Apply Non-Conflicting
+            <button type="button" class="dc-fc-btn" (click)="resolveAllConflicts('acceptLeft')">
+              <dc-icon name="arrow-right" [size]="12" />
+              <span>Accept All Left</span>
             </button>
-            <button type="button" class="dc-fc-btn" (click)="recomputeMerge()">Recompute</button>
+            <button type="button" class="dc-fc-btn" (click)="resolveAllConflicts('acceptRight')">
+              <dc-icon name="arrow-left" [size]="12" />
+              <span>Accept All Right</span>
+            </button>
+            <button type="button" class="dc-fc-btn" (click)="applyAllNonConflicting()">
+              <dc-icon name="check" [size]="13" />
+              <span>Apply Non-Conflicting</span>
+            </button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              title="Recompute 3-way merge"
+              (click)="recomputeMerge()"
+            >
+              <dc-icon name="refresh" [size]="13" />
+              <span>Recompute</span>
+            </button>
             <button
               type="button"
               class="dc-fc-btn primary"
               [disabled]="mergeResult().hasConflicts"
               (click)="emitMergedOutput()"
             >
-              Finish Merge
+              <dc-icon name="git-merge" [size]="13" />
+              <span>Mark Resolved &amp; Finish</span>
             </button>
           </div>
         </div>
@@ -552,7 +798,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
         <div class="dc-fc-merge-grid">
           <!-- Left Input -->
           <div class="dc-fc-merge-col">
-            <div class="dc-fc-pane-header">Left (Local)</div>
+            <div class="dc-fc-pane-header">
+              <dc-icon name="arrow-right" [size]="12" tone="muted" />
+              <span class="dc-fc-pane-title">Left (Local)</span>
+            </div>
             <div class="dc-fc-merge-chunks">
               @for (chunk of mergeResult().chunks; track chunk.id) {
                 <div
@@ -573,7 +822,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
           <!-- Center Result + Conflict Resolver -->
           <div class="dc-fc-merge-col center">
-            <div class="dc-fc-pane-header">Result ({{ baseLabel() }})</div>
+            <div class="dc-fc-pane-header">
+              <dc-file-icon [path]="baseLabel()" [size]="14" />
+              <span class="dc-fc-pane-title">Result ({{ baseLabel() }})</span>
+            </div>
             <div class="dc-fc-merge-chunks">
               @for (chunk of mergeResult().chunks; track chunk.id) {
                 <div
@@ -591,33 +843,53 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                         }}
                       </span>
                       <div class="dc-fc-conflict-btns">
+                        <label class="dc-fc-check-chip">
+                          <input
+                            type="checkbox"
+                            [checked]="isConflictSideChecked(chunk.id, 'left')"
+                            (change)="toggleConflictSide(chunk.id, 'left')"
+                          />
+                          <span>Current</span>
+                        </label>
+                        <label class="dc-fc-check-chip">
+                          <input
+                            type="checkbox"
+                            [checked]="isConflictSideChecked(chunk.id, 'right')"
+                            (change)="toggleConflictSide(chunk.id, 'right')"
+                          />
+                          <span>Incoming</span>
+                        </label>
                         <button
                           type="button"
                           class="dc-fc-mini-btn"
                           (click)="resolveMergeChunk(chunk.id, { kind: 'acceptLeft' })"
                         >
-                          Accept Left
+                          <dc-icon name="arrow-right" [size]="11" />
+                          <span>Accept Left</span>
                         </button>
                         <button
                           type="button"
                           class="dc-fc-mini-btn"
                           (click)="resolveMergeChunk(chunk.id, { kind: 'acceptRight' })"
                         >
-                          Accept Right
+                          <dc-icon name="arrow-left" [size]="11" />
+                          <span>Accept Right</span>
                         </button>
                         <button
                           type="button"
                           class="dc-fc-mini-btn"
                           (click)="resolveMergeChunk(chunk.id, { kind: 'acceptBoth' })"
                         >
-                          Accept Both
+                          <dc-icon name="git-merge" [size]="11" />
+                          <span>Accept Both</span>
                         </button>
                         <button
                           type="button"
                           class="dc-fc-mini-btn"
                           (click)="resolveMergeChunk(chunk.id, { kind: 'acceptBase' })"
                         >
-                          Accept Base
+                          <dc-icon name="undo" [size]="11" />
+                          <span>Accept Base</span>
                         </button>
                       </div>
                     </div>
@@ -660,7 +932,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
           <!-- Right Input -->
           <div class="dc-fc-merge-col">
-            <div class="dc-fc-pane-header">Right (Incoming)</div>
+            <div class="dc-fc-pane-header">
+              <dc-icon name="arrow-left" [size]="12" tone="muted" />
+              <span class="dc-fc-pane-title">Right (Incoming)</span>
+            </div>
             <div class="dc-fc-merge-chunks">
               @for (chunk of mergeResult().chunks; track chunk.id) {
                 <div
@@ -685,6 +960,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       @if (mode() === 'folder') {
         <div class="dc-fc-folder-bar">
           <label class="dc-fc-dir-input">
+            <dc-icon name="folder" [size]="13" tone="muted" />
             <span>Left Dir</span>
             <input
               type="text"
@@ -694,6 +970,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             />
           </label>
           <label class="dc-fc-dir-input">
+            <dc-icon name="folder" [size]="13" tone="muted" />
             <span>Right Dir</span>
             <input
               type="text"
@@ -706,8 +983,14 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             <input type="checkbox" [checked]="folderUseSha256()" (change)="toggleFolderSha256()" />
             <span>SHA-256</span>
           </label>
-          <button type="button" class="dc-fc-btn primary" (click)="refreshFolderCompare()">
-            Compare
+          <button
+            type="button"
+            class="dc-fc-btn primary"
+            title="Refresh directory comparison"
+            (click)="refreshFolderCompare()"
+          >
+            <dc-icon name="refresh" [size]="13" />
+            <span>Compare</span>
           </button>
         </div>
 
@@ -726,29 +1009,42 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
           </div>
 
           <div class="dc-fc-folder-actions">
+            @if (selectedFolderEntry(); as entry) {
+              <span class="dc-fc-selected-entry" [title]="entry.relPath">
+                <dc-file-icon [path]="entry.relPath" [isDir]="entry.isDir" [size]="14" />
+                <span class="dc-fc-selected-entry-path">{{ entry.relPath }}</span>
+              </span>
+            }
             <button
               type="button"
               class="dc-fc-btn"
               [disabled]="!selectedFolderEntry() || selectedFolderEntry()?.isDir"
               (click)="openSelectedFolderEntry()"
             >
-              Open Side-by-Side
+              <dc-icon name="split-horizontal" [size]="13" />
+              <span>Open Side-by-Side</span>
             </button>
             <button
               type="button"
               class="dc-fc-btn"
+              aria-label="Sync selected entry left to right"
+              title="Sync left to right"
               [disabled]="!selectedFolderEntry()"
               (click)="syncSelectedEntry('leftToRight')"
             >
-              Sync &gt;&gt;
+              <span>Sync</span>
+              <dc-icon name="arrow-right" [size]="12" />
             </button>
             <button
               type="button"
               class="dc-fc-btn"
+              aria-label="Sync selected entry right to left"
+              title="Sync right to left"
               [disabled]="!selectedFolderEntry()"
               (click)="syncSelectedEntry('rightToLeft')"
             >
-              Sync &lt;&lt;
+              <dc-icon name="arrow-left" [size]="12" />
+              <span>Sync</span>
             </button>
           </div>
         </div>
@@ -803,6 +1099,9 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
     }
 
     .dc-fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--dc-text-muted);
@@ -848,6 +1147,10 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
     .dc-fc-btn,
     .dc-fc-mini-btn,
     .dc-fc-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       color: var(--dc-text);
@@ -856,6 +1159,15 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       cursor: pointer;
       font: inherit;
       font-size: 12px;
+    }
+
+    .dc-fc-tab:focus-visible,
+    .dc-fc-btn:focus-visible,
+    .dc-fc-mini-btn:focus-visible,
+    .dc-fc-chip:focus-visible,
+    .dc-fc-hunk-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
     }
 
     .dc-fc-btn:hover:not(:disabled),
@@ -915,6 +1227,9 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
     }
 
     .dc-fc-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       padding: 1px 6px;
       border-radius: var(--dc-radius-sm);
       font-family: var(--dc-font-mono);
@@ -957,16 +1272,26 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-pane-header,
     .dc-fc-gutter-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       padding: 4px 8px;
       font-size: 12px;
       font-weight: 600;
       color: var(--dc-text-muted);
       overflow: hidden;
+      min-width: 0;
+    }
+
+    .dc-fc-pane-title {
+      overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
     }
 
     .dc-fc-gutter-header {
+      justify-content: center;
       text-align: center;
       border-left: 1px solid var(--dc-border-subtle);
       border-right: 1px solid var(--dc-border-subtle);
@@ -1130,13 +1455,15 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
     }
 
     .dc-fc-hunk-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 18px;
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       color: var(--dc-text);
-      font-family: var(--dc-font-mono);
-      font-size: 9px;
-      line-height: 14px;
-      padding: 0 3px;
+      padding: 0;
       border-radius: 3px;
       cursor: pointer;
     }
@@ -1227,6 +1554,26 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
+    }
+
+    .dc-fc-selected-entry {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 240px;
+      padding: 2px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .dc-fc-selected-entry-path {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .dc-fc-merge-grid {
@@ -1402,6 +1749,7 @@ export class FileCompareComponent {
 
   private syncingScroll = false;
   private diffRequestSeq = 0;
+  private readonly folderPathRenderer = new FolderPathCellRenderer();
 
   readonly activeLeftLabel = computed(() => this.openedPairLabels()?.left ?? this.leftLabel());
   readonly activeRightLabel = computed(() => this.openedPairLabels()?.right ?? this.rightLabel());
@@ -1502,7 +1850,12 @@ export class FileCompareComponent {
     TableFactory.createTableModel({
       rows: [...this.folderRows()],
       columnDefs: [
-        ColumnDef.create({ property: 'relPath', headerLabel: 'Relative Path', width: px160 }),
+        ColumnDef.create({
+          property: 'relPath',
+          headerLabel: 'Relative Path',
+          width: px160,
+          bodyRenderer: this.folderPathRenderer,
+        }),
         ColumnDef.create({ property: 'statusLabel', headerLabel: 'Status', width: px120 }),
         ColumnDef.create({ property: 'leftSizeLabel', headerLabel: 'Left Size', width: px80 }),
         ColumnDef.create({ property: 'rightSizeLabel', headerLabel: 'Right Size', width: px80 }),
@@ -1624,6 +1977,11 @@ export class FileCompareComponent {
     }
   }
 
+  closeOpenedFolderPair(): void {
+    this.openedPairLabels.set(null);
+    this.mode.set('folder');
+  }
+
   onRawContentChange(side: 'left' | 'right', event: Event): void {
     const value = (event.target as HTMLTextAreaElement).value;
     if (side === 'left') {
@@ -1730,6 +2088,42 @@ export class FileCompareComponent {
   async applyAllNonConflicting(): Promise<void> {
     const rendered = await this.backend.applyNonConflicting(this.mergeResult());
     this.mergeOutputText.set(rendered);
+  }
+
+  private readonly conflictSideState = signal<
+    Readonly<Record<number, { readonly left: boolean; readonly right: boolean }>>
+  >({});
+
+  isConflictSideChecked(chunkId: number, side: 'left' | 'right'): boolean {
+    const state = this.conflictSideState()[chunkId];
+    return side === 'left' ? !!state?.left : !!state?.right;
+  }
+
+  toggleConflictSide(chunkId: number, side: 'left' | 'right'): void {
+    const prev = this.conflictSideState()[chunkId] ?? { left: false, right: false };
+    const next = {
+      left: side === 'left' ? !prev.left : prev.left,
+      right: side === 'right' ? !prev.right : prev.right,
+    };
+    this.conflictSideState.update((all) => ({ ...all, [chunkId]: next }));
+    if (next.left && next.right) {
+      void this.resolveMergeChunk(chunkId, { kind: 'acceptBoth' });
+    } else if (next.left) {
+      void this.resolveMergeChunk(chunkId, { kind: 'acceptLeft' });
+    } else if (next.right) {
+      void this.resolveMergeChunk(chunkId, { kind: 'acceptRight' });
+    } else {
+      void this.resolveMergeChunk(chunkId, { kind: 'acceptBase' });
+    }
+  }
+
+  async resolveAllConflicts(kind: 'acceptLeft' | 'acceptRight'): Promise<void> {
+    const current = this.mergeResult();
+    for (const chunk of current.chunks) {
+      if (chunk.kind === 'conflict' && chunk.resolvedLines === null) {
+        await this.resolveMergeChunk(chunk.id, { kind });
+      }
+    }
   }
 
   recomputeMerge(): void {

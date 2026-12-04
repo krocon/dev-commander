@@ -1,6 +1,8 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { ActionCatalogService } from '../actions/action-catalog.service';
 import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.service';
+import { DcIconComponent } from '../icons/icon.component';
+import { DcIconName } from '../icons/icon-registry';
 import { ThemeService } from '../theme.service';
 import { ModalDialogComponent } from './modal-dialog.component';
 
@@ -51,7 +53,7 @@ export function fuzzyScore(query: string, target: string): number {
 
 @Component({
   selector: 'dc-command-palette',
-  imports: [ModalDialogComponent],
+  imports: [ModalDialogComponent, DcIconComponent],
   template: `
     <dc-modal-dialog
       [open]="open()"
@@ -98,6 +100,7 @@ export function fuzzyScore(query: string, target: string): number {
               (click)="executeRow(item)"
             >
               <div class="dc-palette-copy">
+                <dc-icon [name]="kindIcon(item.kind)" [size]="14" tone="accent" />
                 <span class="dc-palette-kind">{{ item.kind }}</span>
                 <span class="dc-palette-title">{{ item.title }}</span>
                 <span class="dc-palette-detail">{{ item.detail }}</span>
@@ -333,6 +336,19 @@ export class CommandPaletteComponent {
   setScope(scope: 'all' | PaletteItemKind): void {
     this.scope.set(scope);
     this.selectedIndex.set(0);
+  }
+
+  kindIcon(kind: PaletteItemKind): DcIconName {
+    switch (kind) {
+      case 'file':
+        return 'file-code';
+      case 'theme':
+        return 'palette';
+      case 'setting':
+        return 'settings';
+      default:
+        return 'command';
+    }
   }
 
   onKeydown(event: KeyboardEvent): void {

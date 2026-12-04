@@ -1,0 +1,561 @@
+import { InjectionToken } from '@angular/core';
+import { EditorPosition, LanguageId } from './editor-backend.api';
+
+export interface EditorCompletionItem {
+  readonly label: string;
+  readonly kind: string;
+  readonly detail?: string;
+  readonly documentation?: string;
+  readonly insertText: string;
+  readonly isSnippet?: boolean;
+  readonly autoImport?: string;
+}
+
+export interface EditorSignatureInfo {
+  readonly label: string;
+  readonly parameters: readonly string[];
+  readonly documentation?: string;
+}
+
+export interface EditorSignatureHelp {
+  readonly signatures: readonly EditorSignatureInfo[];
+  readonly activeSignature: number;
+  readonly activeParameter: number;
+}
+
+export interface EditorHoverCard {
+  readonly symbol: string;
+  readonly signature: string;
+  readonly documentation: string;
+  readonly diagnostic?: string | null;
+  readonly lineNumber: number;
+  readonly column: number;
+}
+
+export interface EditorCodeActionItem {
+  readonly id: string;
+  readonly title: string;
+  readonly category: 'quickfix' | 'refactor' | 'source' | 'ai';
+  readonly replacement?: {
+    readonly start: EditorPosition;
+    readonly end: EditorPosition;
+    readonly text: string;
+  };
+}
+
+export interface EditorPeekLocation {
+  readonly filePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly symbolName: string;
+  readonly snippetLines: readonly { readonly lineNumber: number; readonly text: string }[];
+}
+
+export interface EditorInlayHint {
+  readonly lineNumber: number;
+  readonly column: number;
+  readonly label: string;
+  readonly kind: 'parameter' | 'type';
+}
+
+export interface EditorCodeLens {
+  readonly lineNumber: number;
+  readonly label: string;
+  readonly commandId: string;
+  readonly payload?: string;
+}
+
+export interface EditorGitHunk {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly kind: 'added' | 'modified' | 'deleted';
+  readonly originalLines: readonly string[];
+}
+
+export interface EditorBlameAnnotation {
+  readonly lineNumber: number;
+  readonly author: string;
+  readonly relativeTime: string;
+  readonly summary: string;
+  readonly commitHash: string;
+}
+
+export interface EditorBreakpoint {
+  readonly lineNumber: number;
+  readonly kind: 'line' | 'conditional' | 'logpoint';
+  readonly condition?: string;
+  readonly hitCondition?: string;
+  readonly logMessage?: string;
+  readonly enabled: boolean;
+}
+
+export interface EditorInlineDebugValue {
+  readonly lineNumber: number;
+  readonly label: string;
+  readonly changed?: boolean;
+}
+
+export interface EditorCoverageLine {
+  readonly lineNumber: number;
+  readonly status: 'covered' | 'partial' | 'uncovered';
+  readonly hits: number;
+}
+
+export interface EditorLiveTemplate {
+  readonly trigger: string;
+  readonly description: string;
+  readonly languages: readonly LanguageId[];
+  readonly body: string;
+}
+
+export const BUILTIN_LIVE_TEMPLATES: readonly EditorLiveTemplate[] = [
+  {
+    trigger: 'clg',
+    description: 'Console log statement',
+    languages: ['typeScript', 'javaScript'],
+    body: "console.log('$1', $2);",
+  },
+  {
+    trigger: 'afn',
+    description: 'Async arrow function',
+    languages: ['typeScript', 'javaScript'],
+    body: 'const $1 = async ($2) => {\n  $0\n};',
+  },
+  {
+    trigger: 'ngcomp',
+    description: 'Angular 22 zoneless component',
+    languages: ['typeScript'],
+    body: "@Component({\n  selector: 'dc-$1',\n  template: `<div>$0</div>`,\n})\nexport class $2Component {}",
+  },
+  {
+    trigger: 'desc',
+    description: 'Vitest describe/it test block',
+    languages: ['typeScript', 'javaScript'],
+    body: "describe('$1', () => {\n  it('$2', () => {\n    $0\n  });\n});",
+  },
+  {
+    trigger: 'rtest',
+    description: 'Rust #[test] unit test function',
+    languages: ['rust'],
+    body: '#[test]\nfn $1() {\n    $0\n}',
+  },
+  {
+    trigger: 'rmatch',
+    description: 'Rust match expression',
+    languages: ['rust'],
+    body: 'match $1 {\n    $2 => $0,\n    _ => todo!(),\n}',
+  },
+  {
+    trigger: 'selsql',
+    description: 'SQL SELECT query',
+    languages: ['sql'],
+    body: 'SELECT $1\nFROM $2\nWHERE $0;',
+  },
+];
+
+export interface EditorIntelligenceProvider {
+  provideCompletions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    prefix: string,
+  ): Promise<readonly EditorCompletionItem[]>;
+  provideHover(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<EditorHoverCard | null>;
+  provideSignatureHelp(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<EditorSignatureHelp | null>;
+  provideCodeActions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<readonly EditorCodeActionItem[]>;
+  providePeekLocations(
+    text: string,
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<readonly EditorPeekLocation[]>;
+  provideInlayHints(text: string, language: LanguageId): readonly EditorInlayHint[];
+  provideCodeLenses(text: string, language: LanguageId): readonly EditorCodeLens[];
+  provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null;
+}
+
+/**
+ * CamelCase & fuzzy matcher: `cra` matches `createApplication`.
+ */
+export function camelFuzzyMatch(query: string, candidate: string): number {
+  const q = query.trim();
+  if (!q) return 1;
+  const qLow = q.toLowerCase();
+  const cLow = candidate.toLowerCase();
+  if (cLow === qLow) return 1000;
+  if (cLow.startsWith(qLow)) return 700 - candidate.length;
+
+  // CamelCase uppercase initials match (e.g. "cra" -> "createApp")
+  let qi = 0;
+  let score = 0;
+  for (let ci = 0; ci < candidate.length && qi < qLow.length; ci += 1) {
+    const ch = candidate[ci] ?? '';
+    const isBoundary =
+      ci === 0 ||
+      (ch >= 'A' && ch <= 'Z') ||
+      candidate[ci - 1] === '_' ||
+      candidate[ci - 1] === '-';
+    if (ch.toLowerCase() === qLow[qi]) {
+      score += isBoundary ? 40 : 12;
+      qi += 1;
+    }
+  }
+  return qi === qLow.length ? score : 0;
+}
+
+export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProvider {
+  async provideCompletions(
+    text: string,
+    language: LanguageId,
+    _pos: EditorPosition,
+    prefix: string,
+  ): Promise<readonly EditorCompletionItem[]> {
+    const items: EditorCompletionItem[] = [];
+    const seen = new Set<string>();
+
+    // Built-in Live Templates
+    for (const tpl of BUILTIN_LIVE_TEMPLATES) {
+      if (tpl.languages.includes(language)) {
+        const cleanBody = tpl.body.replace(/\$\d+/g, '');
+        items.push({
+          label: tpl.trigger,
+          kind: 'snippet',
+          detail: `Live Template - ${tpl.description}`,
+          documentation: `Expands to:\n\`\`\`\n${tpl.body}\n\`\`\``,
+          insertText: cleanBody,
+          isSnippet: true,
+        });
+        seen.add(tpl.trigger);
+      }
+    }
+
+    // Postfix completions when prefix contains a dot
+    if (prefix.includes('.')) {
+      const postfixList =
+        language === 'rust'
+          ? [
+              { label: '.dbg', detail: 'dbg!(expr)', doc: 'Wrap expression in dbg!()' },
+              {
+                label: '.println',
+                detail: 'println!("{:?}", expr)',
+                doc: 'Print debug representation',
+              },
+              { label: '.some', detail: 'Some(expr)', doc: 'Wrap expression in Option::Some' },
+              { label: '.ok', detail: 'Ok(expr)', doc: 'Wrap expression in Result::Ok' },
+              { label: '.if', detail: 'if expr { ... }', doc: 'Wrap expression in if block' },
+              { label: '.match', detail: 'match expr { ... }', doc: 'Expand match block' },
+            ]
+          : [
+              { label: '.log', detail: 'console.log(expr)', doc: 'Log expression to console' },
+              { label: '.if', detail: 'if (expr) { ... }', doc: 'Wrap expression in if block' },
+              { label: '.for', detail: 'for (const item of expr)', doc: 'Iterate over collection' },
+              { label: '.await', detail: 'await expr', doc: 'Await promise expression' },
+              { label: '.return', detail: 'return expr;', doc: 'Return expression' },
+              { label: '.const', detail: 'const value = expr;', doc: 'Extract const variable' },
+            ];
+      for (const pf of postfixList) {
+        items.push({
+          label: pf.label,
+          kind: 'snippet',
+          detail: `Postfix: ${pf.detail}`,
+          documentation: pf.doc,
+          insertText: pf.label,
+          isSnippet: true,
+        });
+      }
+    }
+
+    // Document identifiers
+    const regex = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+    let m = regex.exec(text);
+    while (m) {
+      const word = m[0];
+      if (word.length >= 2 && !seen.has(word)) {
+        seen.add(word);
+        const kind = /^[A-Z]/.test(word) ? 'class' : 'variable';
+        items.push({
+          label: word,
+          kind,
+          detail: kind === 'class' ? 'Symbol / Type' : 'Identifier',
+          documentation: `Local ${kind} \`${word}\` in active document.`,
+          insertText: word,
+        });
+      }
+      m = regex.exec(text);
+    }
+
+    const q = prefix.includes('.') ? prefix.slice(prefix.lastIndexOf('.')) : prefix;
+    return items
+      .map((item) => ({ item, score: camelFuzzyMatch(q, item.label) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label))
+      .slice(0, 24)
+      .map((entry) => entry.item);
+  }
+
+  async provideHover(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<EditorHoverCard | null> {
+    const lines = text.split('\n');
+    const line = lines[pos.line - 1] ?? '';
+    const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, line.length - 1)));
+    let start = idx;
+    let end = idx;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(line[start - 1] ?? '')) start -= 1;
+    while (end < line.length && /[A-Za-z0-9_$]/.test(line[end] ?? '')) end += 1;
+    const symbol = line.slice(start, end);
+    if (!symbol) {
+      return null;
+    }
+    const declLine = lines.find((l) =>
+      new RegExp(
+        `\\b(?:function|class|interface|const|let|fn|struct|enum|trait)\\s+${symbol}\\b`,
+      ).test(l),
+    );
+    return {
+      symbol,
+      signature: declLine?.trim() || `${language}: ${symbol}`,
+      documentation: declLine
+        ? `Declared in active document. Press F12 to jump or Alt+F12 to peek definition.`
+        : `Symbol \`${symbol}\` (${language}).`,
+      lineNumber: pos.line,
+      column: start + 1,
+    };
+  }
+
+  async provideSignatureHelp(
+    text: string,
+    _language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<EditorSignatureHelp | null> {
+    const lines = text.split('\n');
+    const line = lines[pos.line - 1] ?? '';
+    const before = line.slice(0, pos.column - 1);
+    const callMatch = /([A-Za-z_$][A-Za-z0-9_$]*)\(([^()]*)$/.exec(before);
+    if (!callMatch) {
+      return null;
+    }
+    const fnName = callMatch[1] ?? '';
+    const argText = callMatch[2] ?? '';
+    const activeParameter = argText.split(',').length - 1;
+    const declRegex = new RegExp(`(?:function|fn)?\\s*${fnName}\\s*\\(([^)]*)\\)`);
+    const declMatch = declRegex.exec(text);
+    const rawParams = declMatch?.[1]?.trim() ?? 'arg0: unknown, arg1?: unknown';
+    const params = rawParams
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      signatures: [
+        {
+          label: `${fnName}(${params.join(', ')})`,
+          parameters: params,
+          documentation: `Signature help for \`${fnName}\`.`,
+        },
+      ],
+      activeSignature: 0,
+      activeParameter: Math.max(0, Math.min(activeParameter, Math.max(0, params.length - 1))),
+    };
+  }
+
+  async provideCodeActions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<readonly EditorCodeActionItem[]> {
+    const lines = text.split('\n');
+    const line = lines[pos.line - 1] ?? '';
+    const actions: EditorCodeActionItem[] = [];
+    if (line.includes('var ')) {
+      actions.push({
+        id: 'quickfix.var-to-const',
+        title: "Convert 'var' to 'const'",
+        category: 'quickfix',
+        replacement: {
+          start: { line: pos.line, column: 1 },
+          end: { line: pos.line, column: line.length + 1 },
+          text: line.replace(/\bvar\b/, 'const'),
+        },
+      });
+    }
+    if (language === 'rust' && line.includes('.unwrap()')) {
+      actions.push({
+        id: 'quickfix.unwrap-to-expect',
+        title: "Replace '.unwrap()' with '.expect(...)'",
+        category: 'quickfix',
+        replacement: {
+          start: { line: pos.line, column: 1 },
+          end: { line: pos.line, column: line.length + 1 },
+          text: line.replace('.unwrap()', '.expect("expected value")'),
+        },
+      });
+    }
+    actions.push(
+      {
+        id: 'refactor.extract-const',
+        title: 'Extract to constant / variable',
+        category: 'refactor',
+      },
+      { id: 'refactor.rename', title: 'Rename symbol (F2)', category: 'refactor' },
+      { id: 'source.organize-imports', title: 'Optimize Imports', category: 'source' },
+      { id: 'source.format', title: 'Reformat Document', category: 'source' },
+      { id: 'ai.explain-or-fix', title: 'Ask AI to explain or refactor selection', category: 'ai' },
+    );
+    return actions;
+  }
+
+  async providePeekLocations(
+    text: string,
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<readonly EditorPeekLocation[]> {
+    const lines = text.split('\n');
+    const line = lines[pos.line - 1] ?? '';
+    const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, line.length - 1)));
+    let start = idx;
+    let end = idx;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(line[start - 1] ?? '')) start -= 1;
+    while (end < line.length && /[A-Za-z0-9_$]/.test(line[end] ?? '')) end += 1;
+    const symbol = line.slice(start, end);
+    if (!symbol) {
+      return [];
+    }
+    const locations: EditorPeekLocation[] = [];
+    const wordRe = new RegExp(`\\b${symbol}\\b`);
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = wordRe.exec(lines[i] ?? '');
+      if (m) {
+        const from = Math.max(0, i - 2);
+        const to = Math.min(lines.length, i + 4);
+        const snippetLines = [];
+        for (let k = from; k < to; k += 1) {
+          snippetLines.push({ lineNumber: k + 1, text: lines[k] ?? '' });
+        }
+        locations.push({
+          filePath,
+          line: i + 1,
+          column: m.index + 1,
+          symbolName: symbol,
+          snippetLines,
+        });
+      }
+    }
+    return locations;
+  }
+
+  provideInlayHints(text: string, language: LanguageId): readonly EditorInlayHint[] {
+    if (language !== 'typeScript' && language !== 'javaScript' && language !== 'rust') {
+      return [];
+    }
+    const lines = text.split('\n');
+    const hints: EditorInlayHint[] = [];
+    for (let i = 0; i < Math.min(lines.length, 400); i += 1) {
+      const line = lines[i] ?? '';
+      const constMatch = /^\s*(?:export\s+)?(?:const|let)\s+([a-zA-Z_$][\w$]*)\s*=\s*(.+)$/.exec(
+        line,
+      );
+      if (constMatch && !line.includes(':')) {
+        const rhs = (constMatch[2] ?? '').trim();
+        const inferred =
+          rhs.startsWith('"') || rhs.startsWith("'") || rhs.startsWith('`')
+            ? ': string'
+            : /^(?:true|false)\b/.test(rhs)
+              ? ': boolean'
+              : /^\d/.test(rhs)
+                ? ': number'
+                : rhs.startsWith('[')
+                  ? ': readonly []'
+                  : null;
+        if (inferred) {
+          const nameIdx = line.indexOf(constMatch[1] ?? '');
+          hints.push({
+            lineNumber: i + 1,
+            column: nameIdx + (constMatch[1]?.length ?? 0) + 1,
+            label: inferred,
+            kind: 'type',
+          });
+        }
+      }
+    }
+    return hints;
+  }
+
+  provideCodeLenses(text: string, language: LanguageId): readonly EditorCodeLens[] {
+    if (language !== 'typeScript' && language !== 'javaScript' && language !== 'rust') {
+      return [];
+    }
+    const lines = text.split('\n');
+    const lenses: EditorCodeLens[] = [];
+    for (let i = 0; i < Math.min(lines.length, 400); i += 1) {
+      const trimmed = (lines[i] ?? '').trim();
+      const symMatch =
+        /^(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:class|interface|function|fn|struct|trait)\s+([A-Za-z_]\w*)/.exec(
+          trimmed,
+        );
+      if (symMatch?.[1]) {
+        const name = symMatch[1];
+        const refs = Math.max(0, (text.match(new RegExp(`\\b${name}\\b`, 'g'))?.length ?? 1) - 1);
+        lenses.push({
+          lineNumber: i + 1,
+          label: `${refs} ${refs === 1 ? 'reference' : 'references'}`,
+          commandId: 'editor.peekReferences',
+          payload: name,
+        });
+      }
+      if (
+        trimmed.startsWith('#[test]') ||
+        trimmed.startsWith('#[tokio::test]') ||
+        /^(?:it|test)\(/.test(trimmed)
+      ) {
+        lenses.push({
+          lineNumber: i + 1,
+          label: 'Run Test | Debug',
+          commandId: 'test.runAtLine',
+          payload: String(i + 1),
+        });
+      }
+    }
+    return lenses;
+  }
+
+  provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null {
+    const lines = text.split('\n');
+    const line = lines[pos.line - 1] ?? '';
+    const before = line.slice(0, pos.column - 1);
+    const trimmed = before.trim();
+    if (!trimmed || pos.column <= line.length) {
+      return null;
+    }
+    if (trimmed === 'export function' || trimmed === 'function') {
+      return ' handleAction(): void {\n  \n}';
+    }
+    if (trimmed === 'if (' && (language === 'typeScript' || language === 'javaScript')) {
+      return 'condition) {\n  \n}';
+    }
+    if (trimmed === 'pub fn' && language === 'rust') {
+      return ' run() -> DcResult<()> {\n    Ok(())\n}';
+    }
+    return null;
+  }
+}
+
+export const EDITOR_INTELLIGENCE_PROVIDER = new InjectionToken<EditorIntelligenceProvider>(
+  'DC_EDITOR_INTELLIGENCE_PROVIDER',
+  {
+    providedIn: 'root',
+    factory: () => new DefaultEditorIntelligenceProvider(),
+  },
+);

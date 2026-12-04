@@ -52,6 +52,22 @@
   --ed-caret: #1f2328;
   --ed-line-highlight: #f2f6ff;
   --ed-selection: #cde0ff;
+  --ed-selection-inactive: rgba(148, 163, 184, 0.25);
+  --ed-bracket-1: #2563eb;
+  --ed-bracket-2: #9333ea;
+  --ed-bracket-3: #0891b2;
+  --ed-bracket-4: #d97706;
+  --ed-bracket-5: #16a34a;
+  --ed-bracket-6: #db2777;
+  --ed-indent-guide: rgba(100, 116, 139, 0.2);
+  --ed-indent-guide-active: var(--dc-accent);
+  --ed-whitespace: rgba(100, 116, 139, 0.42);
+  --ed-ruler: rgba(100, 116, 139, 0.22);
+  --ed-inlay-bg: rgba(100, 116, 139, 0.14);
+  --ed-inlay-fg: var(--dc-text-muted);
+  --ed-ghost-fg: rgba(100, 116, 139, 0.65);
+  --ed-minimap-slider: rgba(100, 116, 139, 0.22);
+  --dc-icon-stroke-width: 1.45;
   --ed-diff-added: rgba(32, 138, 60, 0.14);
   --ed-diff-removed: rgba(217, 48, 37, 0.14);
   --ed-diff-modified: rgba(37, 99, 235, 0.14);
@@ -828,10 +844,59 @@
   --ge-table-font-size: var(--dc-font-size-ui);
 }
 
-/* ---------- Scrollbars ---------- */
+/* ---------- Icon Themes ---------- */
+:root[data-dc-icon-theme='islands'] {
+  --dc-icon-stroke-width: 1.45;
+}
+
+:root[data-dc-icon-theme='codicons'] {
+  --dc-icon-stroke-width: 1.25;
+}
+
+:root[data-dc-icon-theme='material'] {
+  --dc-icon-stroke-width: 1.6;
+}
+
+:root[data-dc-icon-theme='monochrome-hc'] {
+  --dc-icon-stroke-width: 1.8;
+}
+
+:root[data-dc-icon-theme='monochrome-hc'] .dc-icon-host[data-tone] {
+  color: currentColor;
+}
+
+:root[data-dc-menu-icons='false'] .dc-menu-icon {
+  display: none;
+}
+
+/* ---------- Scrollbars (Modern Web Guidance: standard + WebKit fallback) ---------- */
 * {
   scrollbar-color: var(--dc-scrollbar-thumb) transparent;
   scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--dc-scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--dc-scrollbar-thumb-hover);
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 /* ---------- Modal Dialog Scroll Containment (Modern Web Guidance) ---------- */

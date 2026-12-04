@@ -10,6 +10,9 @@ pub const MAX_UI_ZOOM: u16 = 150;
 pub const MIN_FONT_SIZE: u16 = 10;
 pub const MAX_FONT_SIZE: u16 = 24;
 
+pub const VALID_ICON_THEMES: &[&str] = &["islands", "codicons", "material", "monochrome-hc"];
+pub const VALID_STRIPE_STYLES: &[&str] = &["iconsAndLabels", "iconsOnly"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
@@ -26,6 +29,9 @@ pub struct AppearanceSettings {
     pub project_accent_color: Option<String>,
     pub use_contrast_scrollbars: bool,
     pub color_vision_deficiency: bool,
+    pub icon_theme_id: String,
+    pub show_icons_in_menus: bool,
+    pub tool_window_stripe_style: String,
 }
 
 impl Default for AppearanceSettings {
@@ -44,6 +50,9 @@ impl Default for AppearanceSettings {
             project_accent_color: None,
             use_contrast_scrollbars: false,
             color_vision_deficiency: false,
+            icon_theme_id: "islands".to_string(),
+            show_icons_in_menus: true,
+            tool_window_stripe_style: "iconsAndLabels".to_string(),
         }
     }
 }
@@ -56,6 +65,12 @@ impl AppearanceSettings {
         }
         if self.link_editor_to_ide_theme || find_theme(&self.editor_scheme_id).is_none() {
             self.editor_scheme_id = self.ide_theme_id.clone();
+        }
+        if !VALID_ICON_THEMES.contains(&self.icon_theme_id.as_str()) {
+            self.icon_theme_id = "islands".to_string();
+        }
+        if !VALID_STRIPE_STYLES.contains(&self.tool_window_stripe_style.as_str()) {
+            self.tool_window_stripe_style = "iconsAndLabels".to_string();
         }
         self.ui_zoom = self.ui_zoom.clamp(MIN_UI_ZOOM, MAX_UI_ZOOM);
         self.custom_ui_font_size = self.custom_ui_font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
@@ -118,6 +133,9 @@ mod tests {
             project_accent_color: Some("#3b82f6".to_string()),
             use_contrast_scrollbars: true,
             color_vision_deficiency: true,
+            icon_theme_id: "material".to_string(),
+            show_icons_in_menus: false,
+            tool_window_stripe_style: "iconsOnly".to_string(),
         };
 
         let saved = save_appearance_settings(dir.path(), input).expect("save settings");
@@ -125,8 +143,23 @@ mod tests {
         assert_eq!(saved.custom_ui_font_size, MIN_FONT_SIZE);
         assert_eq!(saved.custom_ui_font.as_deref(), Some("IBM Plex Sans"));
         assert_eq!(saved.editor_scheme_id, "dracula");
+        assert_eq!(saved.icon_theme_id, "material");
+        assert!(!saved.show_icons_in_menus);
+        assert_eq!(saved.tool_window_stripe_style, "iconsOnly");
 
         let reloaded = load_appearance_settings(dir.path()).expect("reload settings");
         assert_eq!(reloaded, saved);
+    }
+
+    #[test]
+    fn sanitizes_unknown_icon_theme_and_stripe_style_to_defaults() {
+        let dirty = AppearanceSettings {
+            icon_theme_id: "unknown-pack".to_string(),
+            tool_window_stripe_style: "invalid".to_string(),
+            ..AppearanceSettings::default()
+        };
+        let clean = dirty.sanitized();
+        assert_eq!(clean.icon_theme_id, "islands");
+        assert_eq!(clean.tool_window_stripe_style, "iconsAndLabels");
     }
 }

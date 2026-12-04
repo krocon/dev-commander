@@ -1,4 +1,5 @@
 import { Component, computed, effect, inject, input, output } from '@angular/core';
+import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   FrameworkKind,
   ManifestOpenRequest,
@@ -14,6 +15,7 @@ import {
 
 @Component({
   selector: 'dc-npm-scripts-panel',
+  imports: [DcIconComponent],
   template: `
     <section class="dc-npm-panel" aria-label="npm and pnpm scripts">
       <header class="dc-npm-header">
@@ -31,7 +33,7 @@ import {
             aria-label="Expand all packages"
             (click)="packagesService.expandAll()"
           >
-            +
+            <dc-icon name="expand-all" [size]="13" />
           </button>
           <button
             type="button"
@@ -40,7 +42,7 @@ import {
             aria-label="Collapse all packages"
             (click)="packagesService.collapseAll()"
           >
-            -
+            <dc-icon name="collapse-all" [size]="13" />
           </button>
           <button
             type="button"
@@ -50,7 +52,7 @@ import {
             [disabled]="packagesService.loading()"
             (click)="onRefresh()"
           >
-            R
+            <dc-icon name="refresh" [size]="13" [spin]="packagesService.loading()" />
           </button>
           <button
             type="button"
@@ -101,7 +103,9 @@ import {
                     [title]="'Run ' + packagesService.buildRunCommand(fav.script.name)"
                     (click)="runFavorite(fav, false)"
                   >
-                    <span class="dc-npm-play-glyph" aria-hidden="true">&#9654;</span>
+                    <span class="dc-npm-play-glyph" aria-hidden="true"
+                      ><dc-icon name="play" [size]="11" tone="success"
+                    /></span>
                     <span class="dc-npm-script-copy">
                       <span class="dc-npm-script-name">{{ fav.script.name }}</span>
                       <span class="dc-npm-script-meta">{{ fav.packageName }}</span>
@@ -124,7 +128,7 @@ import {
                       title="Unpin from favorites"
                       (click)="packagesService.toggleFavorite(fav.manifestPath, fav.script.name)"
                     >
-                      *
+                      <dc-icon name="pin" [size]="11" tone="accent" />
                     </button>
                   </div>
                 </div>
@@ -144,7 +148,15 @@ import {
                   (click)="packagesService.togglePackageCollapsed(pkg.manifestPath)"
                 >
                   <span class="dc-npm-chevron" aria-hidden="true">
-                    {{ packagesService.isPackageCollapsed(pkg.manifestPath) ? '>' : 'v' }}
+                    <dc-icon
+                      [name]="
+                        packagesService.isPackageCollapsed(pkg.manifestPath)
+                          ? 'chevron-right'
+                          : 'chevron-down'
+                      "
+                      [size]="12"
+                      tone="muted"
+                    />
                   </span>
                   <span class="dc-npm-manifest-label" [title]="pkg.manifestPath">
                     {{ manifestDisplayLabel(pkg) }}
@@ -177,7 +189,9 @@ import {
                         [title]="script.command"
                         (click)="runScript(pkg, script, false)"
                       >
-                        <span class="dc-npm-play-glyph" aria-hidden="true">&#9654;</span>
+                        <span class="dc-npm-play-glyph" aria-hidden="true"
+                          ><dc-icon name="play" [size]="11" tone="success"
+                        /></span>
                         <span class="dc-npm-script-copy">
                           <span class="dc-npm-script-name">{{ script.name }}</span>
                           <span class="dc-npm-script-cmd">{{ script.command }}</span>
@@ -224,9 +238,14 @@ import {
                           "
                           (click)="packagesService.toggleFavorite(pkg.manifestPath, script.name)"
                         >
-                          {{
-                            packagesService.isFavorite(pkg.manifestPath, script.name) ? '*' : '+'
-                          }}
+                          <dc-icon
+                            [name]="
+                              packagesService.isFavorite(pkg.manifestPath, script.name)
+                                ? 'pin'
+                                : 'plus'
+                            "
+                            [size]="11"
+                          />
                         </button>
                       </div>
                     </div>

@@ -1,0 +1,696 @@
+//! Serializable domain DTOs shared across `dc-debug`, Tauri IPC commands, and Angular UI panels.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Supported Debug Adapter Protocol backend kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DebugAdapterKind {
+    Node,
+    Browser,
+    CodeLldb,
+    LldbDap,
+    Gdb,
+    Mock,
+}
+
+impl DebugAdapterKind {
+    /// Canonical DAP `adapterID` string sent during `initialize`.
+    pub fn adapter_id(self) -> &'static str {
+        match self {
+            Self::Node => "pwa-node",
+            Self::Browser => "pwa-chrome",
+            Self::CodeLldb => "lldb",
+            Self::LldbDap => "lldb-dap",
+            Self::Gdb => "gdb",
+            Self::Mock => "mock",
+        }
+    }
+
+    /// Human-readable adapter label for UI dropdowns and status badges.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Node => "Node.js / JS / TS",
+            Self::Browser => "Browser (Chrome / Edge)",
+            Self::CodeLldb => "CodeLLDB (Rust / Native)",
+            Self::LldbDap => "LLDB-DAP (Rust / Native)",
+            Self::Gdb => "GDB DAP (Rust / Native)",
+            Self::Mock => "Mock DAP Adapter (Simulated)",
+        }
+    }
+
+    /// Resolves a VS Code or Dev Commander `launch.json` `"type"` field to a [`DebugAdapterKind`].
+    pub fn from_launch_type(launch_type: &str) -> Option<Self> {
+        match launch_type.trim().to_ascii_lowercase().as_str() {
+            "node" | "pwa-node" | "node-terminal" | "vitest" | "ts-node" => Some(Self::Node),
+            "chrome" | "pwa-chrome" | "msedge" | "pwa-msedge" | "browser" => Some(Self::Browser),
+            "lldb" | "codelldb" => Some(Self::CodeLldb),
+            "lldb-dap" | "lldb-vscode" => Some(Self::LldbDap),
+            "gdb" | "cppdbg" => Some(Self::Gdb),
+            "mock" | "dc-mock" => Some(Self::Mock),
+            _ => None,
+        }
+    }
+}
+
+/// Where a debug adapter executable was discovered on the host machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AdapterDiscoverySource {
+    WorkspaceNodeModules,
+    SystemPath,
+    VsCodeExtension,
+    Builtin,
+}
+
+/// A discovered debug adapter binary and launch command metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedDebugAdapter {
+    pub kind: DebugAdapterKind,
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub source: AdapterDiscoverySource,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Launch mode for a debug configuration (`launch` starts a new target, `attach` connects to one).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchRequestKind {
+    #[default]
+    Launch,
+    Attach,
+}
+
+/// Optional Cargo build configuration used by Rust `codelldb` / `lldb-dap` launch entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoLaunchSpec {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+}
+
+/// A single debug launch or attach configuration compatible with `.dev-commander/launch.json`
+/// and `.vscode/launch.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchConfiguration {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    #[serde(default)]
+    pub request: LaunchRequestKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_executable: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_maps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_on_entry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_launch_task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<CargoLaunchSpec>,
+    /// Preserves adapter-specific VS Code attributes (`skipFiles`, `outFiles`, `url`, `webRoot`, etc.).
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl LaunchConfiguration {
+    /// Resolves the [`DebugAdapterKind`] implied by this configuration's `"type"` field.
+    pub fn adapter_kind(&self) -> DebugAdapterKind {
+        DebugAdapterKind::from_launch_type(&self.r#type).unwrap_or(DebugAdapterKind::Mock)
+    }
+
+    /// Converts this launch configuration into a DAP `launch` or `attach` arguments JSON object.
+    pub fn to_dap_arguments(&self) -> Value {
+        serde_json::to_value(self).unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
+    }
+}
+
+/// Optional VS Code compound launch entry that starts multiple configurations together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompoundLaunchConfiguration {
+    pub name: String,
+    #[serde(default)]
+    pub configurations: Vec<String>,
+    #[serde(default)]
+    pub stop_all: bool,
+}
+
+fn default_launch_version() -> String {
+    "0.2.0".to_owned()
+}
+
+/// Root schema for `.dev-commander/launch.json` and `.vscode/launch.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchConfigFile {
+    #[serde(default = "default_launch_version")]
+    pub version: String,
+    #[serde(default)]
+    pub configurations: Vec<LaunchConfiguration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compounds: Vec<CompoundLaunchConfiguration>,
+}
+
+impl Default for LaunchConfigFile {
+    fn default() -> Self {
+        Self {
+            version: default_launch_version(),
+            configurations: Vec::new(),
+            compounds: Vec::new(),
+        }
+    }
+}
+
+/// Origin of a loaded launch configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchConfigSource {
+    DevCommander,
+    VsCode,
+    Preset,
+}
+
+/// A launch configuration annotated with where it was loaded from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedLaunchConfig {
+    pub config: LaunchConfiguration,
+    pub source: LaunchConfigSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<PathBuf>,
+}
+
+/// Combined launch configurations discovered across `.dev-commander/launch.json` and `.vscode/launch.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLaunchConfigs {
+    pub entries: Vec<LoadedLaunchConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compounds: Vec<CompoundLaunchConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_commander_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vscode_path: Option<PathBuf>,
+}
+
+impl WorkspaceLaunchConfigs {
+    /// Converts the merged workspace entries into a [`LaunchConfigFile`].
+    pub fn to_launch_config_file(&self) -> LaunchConfigFile {
+        LaunchConfigFile {
+            version: default_launch_version(),
+            configurations: self.entries.iter().map(|e| e.config.clone()).collect(),
+            compounds: self.compounds.clone(),
+        }
+    }
+}
+
+/// Derived visual classification of a breakpoint for editor gutter rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakpointKind {
+    Line,
+    Conditional,
+    HitCount,
+    Logpoint,
+}
+
+/// Full specification of a source breakpoint, including conditional, hit-count, logpoint, and group fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakpointSpec {
+    pub id: String,
+    pub file_path: String,
+    /// 1-based line number.
+    pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_message: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_id: Option<u64>,
+    #[serde(default)]
+    pub hit_count: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl BreakpointSpec {
+    /// Creates a new enabled line breakpoint with the given identifier, file path, and 1-based line.
+    pub fn new(id: impl Into<String>, file_path: impl Into<String>, line: u32) -> Self {
+        Self {
+            id: id.into(),
+            file_path: file_path.into(),
+            line,
+            column: None,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+            enabled: true,
+            group: None,
+            verified: false,
+            message: None,
+            adapter_id: None,
+            hit_count: 0,
+        }
+    }
+
+    /// Returns the effective [`BreakpointKind`] based on configured logpoint/condition/hit-count fields.
+    pub fn kind(&self) -> BreakpointKind {
+        if self
+            .log_message
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            BreakpointKind::Logpoint
+        } else if self
+            .condition
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            BreakpointKind::Conditional
+        } else if self
+            .hit_condition
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            BreakpointKind::HitCount
+        } else {
+            BreakpointKind::Line
+        }
+    }
+}
+
+/// An exception breakpoint filter advertised by the debug adapter (e.g. `uncaught`, `all`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExceptionBreakpointFilter {
+    pub filter: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, alias = "default")]
+    pub default_enabled: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub supports_condition: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+/// Execution state of a debuggee thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadState {
+    #[default]
+    Running,
+    Stopped,
+    Exited,
+}
+
+/// A thread reported by the debug adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugThread {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub state: ThreadState,
+}
+
+/// A single stack frame in a thread's call stack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugStackFrame {
+    pub id: u64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    /// 1-based line number.
+    pub line: u32,
+    /// 1-based column number.
+    pub column: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<u32>,
+    /// True when the adapter marks this frame as internal/subtle/library code ("Just My Code").
+    #[serde(default)]
+    pub is_library: bool,
+    /// True when this frame represents an async stack boundary label.
+    #[serde(default)]
+    pub is_async_boundary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_hint: Option<String>,
+}
+
+/// A lexical scope (`Locals`, `Closure`, `Globals`) for a stack frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugScope {
+    pub name: String,
+    pub variables_reference: u64,
+    #[serde(default)]
+    pub expensive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_variables: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed_variables: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_hint: Option<String>,
+}
+
+/// A variable in a scope or structured object/array expansion (Variables tree & Hover DataTips).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugVariable {
+    pub name: String,
+    pub value: String,
+    #[serde(default, alias = "type", skip_serializing_if = "Option::is_none")]
+    pub var_type: Option<String>,
+    /// Non-zero when this variable has expandable child properties.
+    #[serde(default)]
+    pub variables_reference: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluate_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_variables: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexed_variables: Option<u32>,
+    /// True when the variable's value changed since the previous pause/step.
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// Compact inline variable annotation displayed at the end of a code line while paused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineDebugValue {
+    pub file_path: String,
+    /// 1-based line number.
+    pub line: u32,
+    pub name: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var_type: Option<String>,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// Context hint for DAP `evaluate` requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DebugEvaluateContext {
+    Watch,
+    #[default]
+    Repl,
+    Hover,
+    Variables,
+    Clipboard,
+}
+
+impl DebugEvaluateContext {
+    /// Returns the DAP protocol wire string for the `context` argument.
+    pub fn as_dap_str(self) -> &'static str {
+        match self {
+            Self::Watch => "watch",
+            Self::Repl => "repl",
+            Self::Hover => "hover",
+            Self::Variables => "variables",
+            Self::Clipboard => "clipboard",
+        }
+    }
+}
+
+/// Result of evaluating a Watch, Debug Console (REPL), or Hover DataTip expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchEvaluationResult {
+    pub expression: String,
+    pub result: String,
+    #[serde(default, alias = "type", skip_serializing_if = "Option::is_none")]
+    pub var_type: Option<String>,
+    #[serde(default)]
+    pub variables_reference: u64,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+/// Lifecycle state of an active debug session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DebugSessionState {
+    #[default]
+    Idle,
+    Initializing,
+    Running,
+    Paused,
+    Terminated,
+    Error,
+}
+
+/// Point-in-time snapshot of a debug session for initial UI hydration and reconnects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugSessionSnapshot {
+    pub session_id: String,
+    pub name: String,
+    pub adapter_kind: DebugAdapterKind,
+    pub state: DebugSessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_thread_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_frame_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_line: Option<u32>,
+    #[serde(default)]
+    pub threads: Vec<DebugThread>,
+    #[serde(default)]
+    pub stack_frames: Vec<DebugStackFrame>,
+    #[serde(default)]
+    pub scopes: Vec<DebugScope>,
+    #[serde(default)]
+    pub breakpoints: Vec<BreakpointSpec>,
+    #[serde(default)]
+    pub breakpoints_muted: bool,
+    #[serde(default)]
+    pub exception_filters: Vec<ExceptionBreakpointFilter>,
+    #[serde(default)]
+    pub inline_values: Vec<InlineDebugValue>,
+}
+
+/// Category of a DAP `output` event for Debug Console filtering and styling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputCategory {
+    #[default]
+    Console,
+    Stdout,
+    Stderr,
+    Telemetry,
+    Logpoint,
+}
+
+impl OutputCategory {
+    /// Parses a DAP `output` event category string.
+    pub fn from_dap_str(category: Option<&str>) -> Self {
+        match category
+            .unwrap_or("console")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "stdout" => Self::Stdout,
+            "stderr" => Self::Stderr,
+            "telemetry" => Self::Telemetry,
+            "logpoint" => Self::Logpoint,
+            _ => Self::Console,
+        }
+    }
+}
+
+/// Live events emitted by [`crate::client::DapClient`] for streaming to Tauri IPC channels and UI panels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DebugEvent {
+    Initialized {
+        session_id: String,
+    },
+    Stopped {
+        session_id: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<u64>,
+        #[serde(default)]
+        all_threads_stopped: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hit_breakpoint_ids: Vec<u64>,
+    },
+    Continued {
+        session_id: String,
+        thread_id: u64,
+        #[serde(default)]
+        all_threads_continued: bool,
+    },
+    Output {
+        session_id: String,
+        category: OutputCategory,
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+    },
+    Breakpoint {
+        session_id: String,
+        reason: String,
+        breakpoint: BreakpointSpec,
+    },
+    Thread {
+        session_id: String,
+        reason: String,
+        thread_id: u64,
+    },
+    Exited {
+        session_id: String,
+        exit_code: i64,
+    },
+    Terminated {
+        session_id: String,
+        #[serde(default)]
+        restart: bool,
+    },
+    StateChanged {
+        session_id: String,
+        state: DebugSessionState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_adapter_kinds_from_vscode_launch_types() {
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("pwa-node"),
+            Some(DebugAdapterKind::Node)
+        );
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("chrome"),
+            Some(DebugAdapterKind::Browser)
+        );
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("lldb"),
+            Some(DebugAdapterKind::CodeLldb)
+        );
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("lldb-dap"),
+            Some(DebugAdapterKind::LldbDap)
+        );
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("gdb"),
+            Some(DebugAdapterKind::Gdb)
+        );
+        assert_eq!(
+            DebugAdapterKind::from_launch_type("mock"),
+            Some(DebugAdapterKind::Mock)
+        );
+        assert_eq!(DebugAdapterKind::from_launch_type("unknown"), None);
+    }
+
+    #[test]
+    fn breakpoint_kind_prioritizes_logpoint_then_condition_then_hit_count() {
+        let mut bp = BreakpointSpec::new("bp-1", "/src/app.ts", 12);
+        assert_eq!(bp.kind(), BreakpointKind::Line);
+
+        bp.hit_condition = Some(">= 3".to_owned());
+        assert_eq!(bp.kind(), BreakpointKind::HitCount);
+
+        bp.condition = Some("user.id === 42".to_owned());
+        assert_eq!(bp.kind(), BreakpointKind::Conditional);
+
+        bp.log_message = Some("Hit user {user.name}".to_owned());
+        assert_eq!(bp.kind(), BreakpointKind::Logpoint);
+    }
+
+    #[test]
+    fn serializes_debug_event_with_camel_case_tag() {
+        let event = DebugEvent::Stopped {
+            session_id: "sess-1".to_owned(),
+            reason: "breakpoint".to_owned(),
+            description: Some("Paused on breakpoint".to_owned()),
+            thread_id: Some(1),
+            all_threads_stopped: true,
+            hit_breakpoint_ids: vec![7],
+        };
+        let json = serde_json::to_string(&event).expect("serialize DebugEvent");
+        assert!(json.contains("\"type\":\"stopped\""));
+        assert!(json.contains("\"sessionId\":\"sess-1\""));
+        assert!(json.contains("\"hitBreakpointIds\":[7]"));
+    }
+}

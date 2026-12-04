@@ -1,5 +1,5 @@
 import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
-import { DataGridComponent } from '@dev-commander/ui-kit';
+import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -77,7 +77,7 @@ function formatBytes(sizeBytes: number | null): string {
 
 @Component({
   selector: 'dc-docker-explorer',
-  imports: [DataGridComponent],
+  imports: [DataGridComponent, DcIconComponent],
   host: {
     class: 'dc-docker-explorer-host',
   },
@@ -85,7 +85,10 @@ function formatBytes(sizeBytes: number | null): string {
     <section class="dc-docker-panel" aria-label="Docker and Registry Explorer">
       <header class="dc-docker-header">
         <div class="dc-docker-title-group">
-          <span class="dc-docker-title">Docker</span>
+          <span class="dc-docker-title">
+            <dc-icon name="docker" [size]="15" tone="accent" />
+            <span>Docker</span>
+          </span>
           <span
             class="dc-runtime-badge"
             [attr.data-state]="daemonStatus().available ? 'online' : 'offline'"
@@ -117,7 +120,7 @@ function formatBytes(sizeBytes: number | null): string {
             [disabled]="docker.loading()"
             (click)="refresh()"
           >
-            Refresh
+            <dc-icon name="refresh" [size]="13" [spin]="docker.loading()" />
           </button>
         </div>
       </header>

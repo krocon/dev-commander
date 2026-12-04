@@ -14,6 +14,7 @@ import {
   IdeThemeDefinition,
   findThemeById,
 } from './themes';
+import { DcIconThemeId, DcToolWindowStripeStyle } from './icons/icon-registry';
 
 const STORAGE_KEY = 'dev-commander.appearance.v2';
 
@@ -31,6 +32,9 @@ export interface AppearancePreferences {
   projectAccentColor: string | null;
   useContrastScrollbars: boolean;
   colorVisionDeficiency: boolean;
+  iconThemeId: DcIconThemeId;
+  showIconsInMenus: boolean;
+  toolWindowStripeStyle: DcToolWindowStripeStyle;
 }
 
 export interface AppearancePersistenceAdapter {
@@ -56,6 +60,9 @@ export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
   projectAccentColor: null,
   useContrastScrollbars: false,
   colorVisionDeficiency: false,
+  iconThemeId: 'islands',
+  showIconsInMenus: true,
+  toolWindowStripeStyle: 'iconsAndLabels',
 };
 
 @Injectable({ providedIn: 'root' })
@@ -100,6 +107,11 @@ export class ThemeService {
   readonly projectAccentColor = computed(() => this.prefs().projectAccentColor);
   readonly useContrastScrollbars = computed(() => this.prefs().useContrastScrollbars);
   readonly colorVisionDeficiency = computed(() => this.prefs().colorVisionDeficiency);
+  readonly iconThemeId = computed<DcIconThemeId>(() => this.prefs().iconThemeId);
+  readonly showIconsInMenus = computed<boolean>(() => this.prefs().showIconsInMenus);
+  readonly toolWindowStripeStyle = computed<DcToolWindowStripeStyle>(
+    () => this.prefs().toolWindowStripeStyle,
+  );
 
   constructor() {
     this.listenToOsColorScheme();
@@ -118,6 +130,9 @@ export class ThemeService {
       root.setAttribute('data-dc-alt-toolwindow', String(current.differentToolWindowBackground));
       root.setAttribute('data-dc-contrast-scrollbars', String(current.useContrastScrollbars));
       root.setAttribute('data-dc-project-toolbar', String(current.useProjectColorsInMainToolbar));
+      root.setAttribute('data-dc-icon-theme', current.iconThemeId);
+      root.setAttribute('data-dc-menu-icons', String(current.showIconsInMenus));
+      root.setAttribute('data-dc-stripe-style', current.toolWindowStripeStyle);
       root.style.colorScheme = ideTheme.mode;
       root.style.setProperty('--dc-ui-zoom', String(current.uiZoom / 100));
       root.style.setProperty('--dc-font-size-ui', `${current.customUiFontSize}px`);
@@ -208,6 +223,18 @@ export class ThemeService {
 
   setColorVisionDeficiency(enabled: boolean): void {
     this.prefs.update((prev) => ({ ...prev, colorVisionDeficiency: enabled }));
+  }
+
+  setIconTheme(iconThemeId: DcIconThemeId): void {
+    this.prefs.update((prev) => ({ ...prev, iconThemeId }));
+  }
+
+  setShowIconsInMenus(showIconsInMenus: boolean): void {
+    this.prefs.update((prev) => ({ ...prev, showIconsInMenus }));
+  }
+
+  setToolWindowStripeStyle(toolWindowStripeStyle: DcToolWindowStripeStyle): void {
+    this.prefs.update((prev) => ({ ...prev, toolWindowStripeStyle }));
   }
 
   applySnapshot(snapshot: Partial<AppearancePreferences>): void {
