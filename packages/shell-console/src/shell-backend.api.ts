@@ -1,0 +1,628 @@
+import { InjectionToken } from '@angular/core';
+
+export type ShellKind = 'shell' | 'aiAgent';
+
+export interface ShellProfile {
+  readonly id: string;
+  readonly label: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly kind: ShellKind;
+  readonly available: boolean;
+  readonly custom?: boolean;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface CustomProfileSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly kind: ShellKind;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export type AnsiColor =
+  | { readonly kind: 'palette'; readonly index: number }
+  | { readonly kind: 'indexed'; readonly index: number }
+  | { readonly kind: 'rgb'; readonly r: number; readonly g: number; readonly b: number };
+
+export interface AnsiSpan {
+  readonly text: string;
+  readonly fg?: AnsiColor;
+  readonly bg?: AnsiColor;
+  readonly bold?: boolean;
+  readonly dim?: boolean;
+  readonly italic?: boolean;
+  readonly underline?: boolean;
+  readonly inverse?: boolean;
+  readonly strikethrough?: boolean;
+}
+
+export type DetectedLinkKind = 'file' | 'url';
+
+export interface DetectedLink {
+  readonly kind: DetectedLinkKind;
+  readonly text: string;
+  readonly target: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+export type ShellSignal = 'interrupt' | 'terminate';
+
+export interface SpawnShellRequest {
+  readonly profileId?: string;
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface ShellSessionInfo {
+  readonly sessionId: string;
+  readonly profileId: string;
+  readonly command: string;
+  readonly cwd: string;
+  readonly cols: number;
+  readonly rows: number;
+  readonly pid?: number;
+}
+
+export interface ShellOutputChunk {
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly raw: string;
+  readonly spans: readonly AnsiSpan[];
+  readonly detectedCwd?: string;
+  readonly detectedTitle?: string;
+  readonly links: readonly DetectedLink[];
+  readonly exited: boolean;
+  readonly exitCode?: number;
+}
+
+export interface ShellFileLinkEvent {
+  readonly target: string;
+  readonly line?: number;
+  readonly column?: number;
+  readonly cwd: string;
+}
+
+export interface ShellBackendApi {
+  detectProfiles(customProfiles?: readonly CustomProfileSpec[]): Promise<ShellProfile[]>;
+  spawnSession(
+    request: SpawnShellRequest,
+    onChunk: (chunk: ShellOutputChunk) => void,
+  ): Promise<ShellSessionInfo>;
+  writeInput(sessionId: string, data: string): Promise<void>;
+  resizeSession(sessionId: string, cols: number, rows: number): Promise<void>;
+  sendSignal(sessionId: string, signal: ShellSignal): Promise<void>;
+  closeSession(sessionId: string): Promise<number | null>;
+}
+
+export const SHELL_BACKEND_API = new InjectionToken<ShellBackendApi>('DC_SHELL_BACKEND_API', {
+  providedIn: 'root',
+  factory: () => new InMemoryShellBackend(),
+});
+
+/**
+ * Resolves an `AnsiColor` DTO into a CSS color value synchronized with `--term-ansi-0..15`.
+ */
+export function ansiColorToCss(color: AnsiColor | undefined): string | null {
+  if (!color) {
+    return null;
+  }
+  if (color.kind === 'palette') {
+    const clamped = Math.max(0, Math.min(15, Math.trunc(color.index)));
+    return `var(--term-ansi-${clamped})`;
+  }
+  if (color.kind === 'rgb') {
+    return `rgb(${clampByte(color.r)}, ${clampByte(color.g)}, ${clampByte(color.b)})`;
+  }
+  // Indexed 256-color palette
+  const idx = clampByte(color.index);
+  if (idx < 16) {
+    return `var(--term-ansi-${idx})`;
+  }
+  if (idx < 232) {
+    const offset = idx - 16;
+    const rLevel = Math.floor(offset / 36);
+    const gLevel = Math.floor((offset % 36) / 6);
+    const bLevel = offset % 6;
+    const scale = (level: number): number => (level === 0 ? 0 : 55 + level * 40);
+    return `rgb(${scale(rLevel)}, ${scale(gLevel)}, ${scale(bLevel)})`;
+  }
+  const gray = 8 + (idx - 232) * 10;
+  return `rgb(${gray}, ${gray}, ${gray})`;
+}
+
+function clampByte(value: number): number {
+  return Math.max(0, Math.min(255, Math.trunc(value)));
+}
+
+const URL_PATTERN = /https?:\/\/[^\s"'<>`]+/g;
+const FILE_LOCATION_PATTERN =
+  /(?:[A-Za-z]:\\|\/|\.{1,2}\/)?[A-Za-z0-9_.\-/\\]+\.(?:rs|tsx?|jsx?|mjs|cjs|html|css|scss|json|toml|md|ya?ml|sql|py|go|sh|xml)(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))/g;
+
+/**
+ * Detects clickable URLs and `path:line:col` / `path(line,col)` file links in plain terminal text.
+ */
+export function detectTerminalLinks(text: string): DetectedLink[] {
+  const links: DetectedLink[] = [];
+  const urlRanges: { start: number; end: number }[] = [];
+
+  for (const match of text.matchAll(URL_PATTERN)) {
+    if (match.index === undefined) {
+      continue;
+    }
+    const cleaned = match[0].replace(/[.,;:)\]}!]+$/, '');
+    if (cleaned.length <= 'http://'.length) {
+      continue;
+    }
+    const start = match.index;
+    const end = start + cleaned.length;
+    urlRanges.push({ start, end });
+    links.push({
+      kind: 'url',
+      text: cleaned,
+      target: cleaned,
+      start,
+      end,
+    });
+  }
+
+  for (const match of text.matchAll(FILE_LOCATION_PATTERN)) {
+    if (match.index === undefined) {
+      continue;
+    }
+    const full = match[0];
+    const start = match.index;
+    const end = start + full.length;
+    if (urlRanges.some((range) => start < range.end && end > range.start)) {
+      continue;
+    }
+    const colonLine = match[1];
+    const colonCol = match[2];
+    const parenLine = match[3];
+    const parenCol = match[4];
+
+    const line = Number.parseInt(colonLine ?? parenLine ?? '', 10);
+    if (!Number.isFinite(line) || line <= 0) {
+      continue;
+    }
+    const parsedCol = Number.parseInt(colonCol ?? parenCol ?? '', 10);
+    const column = Number.isFinite(parsedCol) && parsedCol > 0 ? parsedCol : undefined;
+    const target = full.replace(/(?::\d+(?::\d+)?|\(\d+,\d+\))$/, '');
+
+    links.push({
+      kind: 'file',
+      text: full,
+      target,
+      line,
+      column,
+      start,
+      end,
+    });
+  }
+
+  links.sort((a, b) => a.start - b.start);
+  return links;
+}
+
+const DEFAULT_BROWSER_PROFILES: readonly ShellProfile[] = [
+  {
+    id: 'zsh',
+    label: 'Zsh (Local)',
+    command: '/bin/zsh',
+    args: ['-l'],
+    kind: 'shell',
+    available: true,
+  },
+  {
+    id: 'bash',
+    label: 'Bash',
+    command: '/bin/bash',
+    args: ['-l'],
+    kind: 'shell',
+    available: true,
+  },
+  {
+    id: 'fish',
+    label: 'Fish',
+    command: 'fish',
+    args: ['-l'],
+    kind: 'shell',
+    available: false,
+  },
+  {
+    id: 'sh',
+    label: 'POSIX sh',
+    command: '/bin/sh',
+    args: [],
+    kind: 'shell',
+    available: true,
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    command: 'claude',
+    args: [],
+    kind: 'aiAgent',
+    available: true,
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini CLI',
+    command: 'gemini',
+    args: [],
+    kind: 'aiAgent',
+    available: true,
+  },
+  {
+    id: 'codex-cli',
+    label: 'ChatGPT / Codex CLI',
+    command: 'codex',
+    args: [],
+    kind: 'aiAgent',
+    available: true,
+  },
+  {
+    id: 'gh-copilot',
+    label: 'GitHub Copilot CLI',
+    command: 'gh',
+    args: ['copilot'],
+    kind: 'aiAgent',
+    available: true,
+  },
+];
+
+interface SimulatedSession {
+  readonly id: string;
+  readonly profileId: string;
+  readonly command: string;
+  readonly isAiAgent: boolean;
+  cwd: string;
+  cols: number;
+  rows: number;
+  seq: number;
+  closed: boolean;
+  pendingLine: string;
+  readonly onChunk: (chunk: ShellOutputChunk) => void;
+}
+
+/**
+ * Interactive browser & unit-test fallback implementing `ShellBackendApi` without Tauri.
+ */
+export class InMemoryShellBackend implements ShellBackendApi {
+  private readonly sessions = new Map<string, SimulatedSession>();
+  private nextId = 1;
+
+  async detectProfiles(customProfiles: readonly CustomProfileSpec[] = []): Promise<ShellProfile[]> {
+    const merged: ShellProfile[] = DEFAULT_BROWSER_PROFILES.map((p) => ({ ...p }));
+    for (const spec of customProfiles) {
+      const id = spec.id.trim();
+      const command = spec.command.trim();
+      if (!id || !command) {
+        continue;
+      }
+      const profile: ShellProfile = {
+        id,
+        label: spec.label.trim() || id,
+        command,
+        args: [...spec.args],
+        kind: spec.kind,
+        available: true,
+        custom: true,
+        env: spec.env,
+      };
+      const existingIdx = merged.findIndex((p) => p.id === id);
+      if (existingIdx >= 0) {
+        merged[existingIdx] = profile;
+      } else {
+        merged.push(profile);
+      }
+    }
+    return merged;
+  }
+
+  async spawnSession(
+    request: SpawnShellRequest,
+    onChunk: (chunk: ShellOutputChunk) => void,
+  ): Promise<ShellSessionInfo> {
+    const profileId = request.profileId?.trim() || 'zsh';
+    const profile = DEFAULT_BROWSER_PROFILES.find((p) => p.id === profileId);
+    const command = request.command?.trim() || profile?.command || '/bin/zsh';
+    const cwd = request.cwd?.trim() || '/workspace/dev-commander';
+    const cols = request.cols && request.cols > 0 ? request.cols : 120;
+    const rows = request.rows && request.rows > 0 ? request.rows : 32;
+    const isAiAgent =
+      profile?.kind === 'aiAgent' ||
+      ['claude', 'gemini', 'codex', 'gh'].includes(command.toLowerCase());
+
+    const sessionId = `sim-pty-${this.nextId++}`;
+    const session: SimulatedSession = {
+      id: sessionId,
+      profileId,
+      command,
+      isAiAgent,
+      cwd,
+      cols,
+      rows,
+      seq: 0,
+      closed: false,
+      pendingLine: '',
+      onChunk,
+    };
+    this.sessions.set(sessionId, session);
+
+    if (isAiAgent) {
+      const label = profile?.label ?? command;
+      this.emitSpans(
+        session,
+        [
+          {
+            text: `[${label}]`,
+            fg: { kind: 'palette', index: 13 },
+            bold: true,
+          },
+          {
+            text: ` connected in ${cwd}\n`,
+            fg: { kind: 'palette', index: 2 },
+          },
+          {
+            text: `Ask a question or run a task. Docs: https://github.com/krocon/dev-commander\n`,
+            dim: true,
+          },
+        ],
+        { detectedCwd: cwd, detectedTitle: label },
+      );
+    } else {
+      this.emitSpans(
+        session,
+        [
+          {
+            text: `Dev Commander Shell`,
+            fg: { kind: 'palette', index: 4 },
+            bold: true,
+          },
+          {
+            text: ` (${profile?.label ?? command}) - ${cwd}\n`,
+            dim: true,
+          },
+          {
+            text: `Type 'help', 'pwd', 'ls', 'echo <text>', 'cargo test', 'tsc', or 'clear'.\n`,
+            fg: { kind: 'palette', index: 8 },
+          },
+        ],
+        { detectedCwd: cwd, detectedTitle: profile?.label ?? 'Local' },
+      );
+    }
+
+    return {
+      sessionId,
+      profileId,
+      command,
+      cwd,
+      cols,
+      rows,
+      pid: 4000 + this.nextId,
+    };
+  }
+
+  async writeInput(sessionId: string, data: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.closed) {
+      return;
+    }
+
+    const normalized = data.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const parts = (session.pendingLine + normalized).split('\n');
+    session.pendingLine = parts.pop() ?? '';
+
+    for (const line of parts) {
+      this.executeLine(session, line.trim());
+    }
+  }
+
+  async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.closed) {
+      return;
+    }
+    session.cols = Math.max(1, Math.trunc(cols));
+    session.rows = Math.max(1, Math.trunc(rows));
+  }
+
+  async sendSignal(sessionId: string, signal: ShellSignal): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.closed) {
+      return;
+    }
+    if (signal === 'interrupt') {
+      session.pendingLine = '';
+      this.emitSpans(session, [{ text: '^C\n', fg: { kind: 'palette', index: 1 }, bold: true }]);
+      return;
+    }
+    session.closed = true;
+    this.emitExit(session, 143);
+  }
+
+  async closeSession(sessionId: string): Promise<number | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return null;
+    }
+    session.closed = true;
+    this.sessions.delete(sessionId);
+    return 0;
+  }
+
+  private executeLine(session: SimulatedSession, line: string): void {
+    if (!line) {
+      return;
+    }
+
+    this.emitSpans(session, [
+      { text: `${shortDirName(session.cwd)} % `, fg: { kind: 'palette', index: 6 }, bold: true },
+      { text: `${line}\n` },
+    ]);
+
+    if (session.isAiAgent && line !== 'exit' && line !== 'clear') {
+      this.emitSpans(session, [
+        { text: 'agent> ', fg: { kind: 'palette', index: 13 }, bold: true },
+        {
+          text: `Analyzed "${line}" in ${session.cwd}. See crates/dc-shell/src/pty.rs:148:5\n`,
+        },
+      ]);
+      return;
+    }
+
+    if (line === 'help') {
+      this.emitSpans(session, [
+        { text: 'Built-in browser shell commands:\n', bold: true },
+        { text: '  help        ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Show this help\n' },
+        { text: '  pwd         ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Print active working directory\n' },
+        { text: '  cd <dir>    ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Change working directory (emits OSC-7 update)\n' },
+        { text: '  ls          ', fg: { kind: 'palette', index: 2 } },
+        { text: 'List workspace entries\n' },
+        { text: '  echo <msg>  ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Print text\n' },
+        { text: '  cargo test  ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Run sample Cargo/TS diagnostic output with clickable file links\n' },
+        { text: '  clear       ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Clear terminal scrollback\n' },
+        { text: '  exit        ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Exit current session\n' },
+      ]);
+      return;
+    }
+
+    if (line === 'pwd') {
+      this.emitSpans(session, [{ text: `${session.cwd}\n` }], { detectedCwd: session.cwd });
+      return;
+    }
+
+    if (line.startsWith('cd ')) {
+      const target = line.slice(3).trim();
+      if (target === '..') {
+        const idx = session.cwd.lastIndexOf('/');
+        session.cwd = idx > 0 ? session.cwd.slice(0, idx) : '/';
+      } else if (target.startsWith('/')) {
+        session.cwd = target;
+      } else if (target) {
+        session.cwd = `${session.cwd.replace(/\/$/, '')}/${target}`;
+      }
+      this.emitSpans(
+        session,
+        [{ text: `cwd -> ${session.cwd}\n`, fg: { kind: 'palette', index: 6 } }],
+        { detectedCwd: session.cwd },
+      );
+      return;
+    }
+
+    if (line === 'ls' || line.startsWith('ls ')) {
+      this.emitSpans(session, [
+        {
+          text: 'apps/  crates/  docs/  packages/  ',
+          fg: { kind: 'palette', index: 4 },
+          bold: true,
+        },
+        { text: 'AGENTS.md  Cargo.toml  package.json\n' },
+      ]);
+      return;
+    }
+
+    if (line === 'clear') {
+      session.seq += 1;
+      session.onChunk({
+        sessionId: session.id,
+        seq: session.seq,
+        raw: '\x1b[2J\x1b[H',
+        spans: [],
+        links: [],
+        exited: false,
+      });
+      return;
+    }
+
+    if (line.startsWith('echo ')) {
+      this.emitSpans(session, [{ text: `${line.slice(5)}\n` }]);
+      return;
+    }
+
+    if (line === 'cargo test' || line === 'tsc' || line === 'vitest' || line === 'demo-links') {
+      this.emitSpans(session, [
+        { text: '   Compiling ', fg: { kind: 'palette', index: 2 }, bold: true },
+        { text: 'dc-shell v0.1.0\n' },
+        { text: 'warning: ', fg: { kind: 'palette', index: 3 }, bold: true },
+        { text: 'sample diagnostic\n' },
+        { text: '  --> crates/dc-shell/src/pty.rs:42:13\n', fg: { kind: 'palette', index: 6 } },
+        {
+          text: 'TS2322 at packages/shell-console/src/shell-console.component.ts:24:5\n',
+          fg: { kind: 'palette', index: 1 },
+        },
+        { text: 'Docs: https://docs.rs/portable-pty/0.9.0/portable_pty/\n', dim: true },
+        { text: 'test result: ok. ', fg: { kind: 'palette', index: 10 }, bold: true },
+        { text: '14 passed; 0 failed\n' },
+      ]);
+      return;
+    }
+
+    if (line === 'exit') {
+      session.closed = true;
+      this.emitSpans(session, [{ text: 'Process exited with code 0\n', dim: true }]);
+      this.emitExit(session, 0);
+      return;
+    }
+
+    this.emitSpans(session, [
+      { text: `${line}: `, fg: { kind: 'palette', index: 3 } },
+      { text: `executed in browser simulation (type 'help' for built-ins)\n`, dim: true },
+    ]);
+  }
+
+  private emitSpans(
+    session: SimulatedSession,
+    spans: readonly AnsiSpan[],
+    extra?: { detectedCwd?: string; detectedTitle?: string },
+  ): void {
+    const plain = spans.map((s) => s.text).join('');
+    session.seq += 1;
+    session.onChunk({
+      sessionId: session.id,
+      seq: session.seq,
+      raw: plain,
+      spans,
+      detectedCwd: extra?.detectedCwd,
+      detectedTitle: extra?.detectedTitle,
+      links: detectTerminalLinks(plain),
+      exited: false,
+    });
+  }
+
+  private emitExit(session: SimulatedSession, exitCode: number): void {
+    session.seq += 1;
+    session.onChunk({
+      sessionId: session.id,
+      seq: session.seq,
+      raw: '',
+      spans: [],
+      links: [],
+      exited: true,
+      exitCode,
+    });
+  }
+}
+
+function shortDirName(path: string): string {
+  const clean = path.replace(/\/+$/, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) || '/' : clean;
+}

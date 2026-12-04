@@ -166,37 +166,11 @@
         } @else {
           @switch (layoutService.leftDock().primaryToolId) {
             @case ('project') {
-              <div class="island-header">
-                <span>Project</span>
-                <span class="muted">monorepo</span>
-              </div>
-              <ul class="tree-list" role="tree" aria-label="Workspace Files">
-                @for (file of files(); track file.id) {
-                  <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
-                    <button
-                      type="button"
-                      class="tree-item"
-                      [class.selected]="activeFile().id === file.id"
-                      (click)="selectFile(file.id)"
-                      (contextmenu)="onFileContextMenu($event, file)"
-                    >
-                      <span class="file-name">{{ file.name }}</span>
-                      <span class="file-lang">{{ file.language }}</span>
-                    </button>
-                  </li>
-                }
-              </ul>
-
-              <div class="section-divider">Standalone Products</div>
-              <ul class="product-list">
-                @for (product of monorepoProducts; track product.name) {
-                  <li class="product-card">
-                    <strong>{{ product.name }}</strong>
-                    <span class="muted">{{ product.crate }}</span>
-                    <small>{{ product.scope }}</small>
-                  </li>
-                }
-              </ul>
+              <dc-project-explorer
+                [viewportHeightPx]="440"
+                (fileOpened)="onExplorerFileOpened($event)"
+                (actionRequested)="onExplorerAction($event)"
+              />
             }
             @case ('structure') {
               <div class="island-header">
@@ -244,42 +218,12 @@
       [style.--dc-bottom-h.px]="layoutService.bottomDock().heightPx"
     >
       <section class="island editor-island" aria-label="Super-Editor">
-        <div class="editor-tabs" role="tablist" aria-label="Open Files">
-          @for (file of files(); track file.id) {
-            <button
-              type="button"
-              role="tab"
-              class="editor-tab"
-              [class.active]="activeFile().id === file.id"
-              [attr.aria-selected]="activeFile().id === file.id"
-              (click)="selectFile(file.id)"
-              (contextmenu)="onFileContextMenu($event, file)"
-            >
-              {{ file.name }}
-            </button>
-          }
-        </div>
-
-        <div class="editor-surface" role="region" aria-label="Active Source Code">
-          @for (line of activeFile().lines; track $index) {
-            <div class="code-line">
-              <span class="gutter-num">{{ $index + 1 }}</span>
-              <span class="gutter-action">
-                @if (line.runnableScript; as script) {
-                  <button
-                    type="button"
-                    class="gutter-play"
-                    [attr.aria-label]="'Run script ' + script"
-                    (click)="runScript(script)"
-                  >
-                    ▶
-                  </button>
-                }
-              </span>
-              <code class="code-text">{{ line.text || ' ' }}</code>
-            </div>
-          }
-        </div>
+        <dc-super-editor
+          [initialBuffers]="initialEditorBuffers"
+          (activeBufferChange)="onActiveEditorBufferChange($event)"
+          (runScript)="runScript($event)"
+          (breadcrumbSelected)="onBreadcrumbSelect($event)"
+        />
       </section>
 
       <!-- Bottom Tool Window Island -->
@@ -331,20 +275,10 @@
                 />
               }
               @case ('terminal') {
-                <div class="terminal-pane">
-                  <div class="terminal-bar">
-                    <span class="pill">Local (zsh / bash)</span>
-                    <div class="ai-launchers">
-                      <span class="muted">AI Agents:</span>
-                      @for (agent of aiAgents(); track agent.id) {
-                        <button type="button" class="mini-btn" (click)="launchAiAgent(agent)">
-                          {{ agent.label }}
-                        </button>
-                      }
-                    </div>
-                  </div>
-                  <pre class="terminal-output">dev-commander % {{ lastRunMessage() }}</pre>
-                </div>
+                <dc-shell-console
+                  [autoStart]="true"
+                  (fileLinkClicked)="onTerminalFileLink($event)"
+                />
               }
               @case ('problems') {
                 <p class="panel-hint">No diagnostics reported.</p>

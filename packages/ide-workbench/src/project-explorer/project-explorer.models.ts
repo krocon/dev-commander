@@ -1,0 +1,144 @@
+import { InjectionToken } from '@angular/core';
+
+export type DirectoryMark =
+  'sourcesRoot' | 'testSourcesRoot' | 'resources' | 'excluded' | 'libraryRoot';
+
+export type FileKind =
+  | 'directory'
+  | 'typeScript'
+  | 'javaScript'
+  | 'angular'
+  | 'rust'
+  | 'cargo'
+  | 'sql'
+  | 'json'
+  | 'xml'
+  | 'html'
+  | 'css'
+  | 'markdown'
+  | 'docker'
+  | 'git'
+  | 'yaml'
+  | 'shell'
+  | 'binary'
+  | 'text';
+
+export type GitFileStatus =
+  'clean' | 'modified' | 'added' | 'untracked' | 'ignored' | 'conflict' | 'deleted' | 'renamed';
+
+export type HistoryAction = 'save' | 'rename' | 'delete' | 'batchReplace';
+
+export type FsChangeKind = 'created' | 'modified' | 'removed' | 'renamed';
+
+export interface ProjectMetadata {
+  readonly id: string;
+  readonly name: string;
+  readonly rootPath: string;
+  readonly monogram: string;
+  readonly accentColor: string;
+  readonly marks: Readonly<Record<string, DirectoryMark>>;
+}
+
+export interface WorkspaceState {
+  readonly openProjects: readonly ProjectMetadata[];
+  readonly activeProjectId: string | null;
+  readonly recentProjects: readonly ProjectMetadata[];
+}
+
+export interface ProjectTreeNode {
+  readonly name: string;
+  readonly path: string;
+  readonly relativePath: string;
+  readonly isDir: boolean;
+  readonly isSymlink: boolean;
+  readonly size: number;
+  readonly fileKind: FileKind;
+  readonly extension: string | null;
+  readonly isHidden: boolean;
+  readonly isIgnored: boolean;
+  readonly isExcluded: boolean;
+  readonly directoryMark: DirectoryMark | null;
+  readonly hasChildren: boolean;
+}
+
+export interface DeleteResult {
+  readonly deletedPath: string;
+  readonly permanent: boolean;
+  readonly trashPath?: string;
+}
+
+export interface FsChangeEvent {
+  readonly path: string;
+  readonly kind: FsChangeKind;
+}
+
+export interface HistorySnapshot {
+  readonly id: string;
+  readonly filePath: string;
+  readonly timestampMs: number;
+  readonly action: HistoryAction;
+  readonly label?: string;
+  readonly sha256: string;
+  readonly byteLen: number;
+}
+
+export interface FileBadgeDescriptor {
+  readonly label: string;
+  readonly variant: string;
+}
+
+export interface FlatTreeRow {
+  readonly id: string;
+  readonly projectId: string;
+  readonly projectRoot: string;
+  readonly node: ProjectTreeNode;
+  readonly depth: number;
+  readonly expanded: boolean;
+  readonly loading: boolean;
+  readonly gitStatus: GitFileStatus;
+  readonly badge: FileBadgeDescriptor;
+}
+
+export type ProjectExplorerActionKind =
+  'findInFiles' | 'compareWith' | 'copyPath' | 'openInFinder' | 'runFile' | 'gitHistory';
+
+export interface ProjectExplorerActionEvent {
+  readonly kind: ProjectExplorerActionKind;
+  readonly projectId: string;
+  readonly node: ProjectTreeNode;
+  readonly payload?: string;
+}
+
+export interface WorkspaceBackendApi {
+  loadWorkspaceState(): Promise<WorkspaceState>;
+  openProject(rootPath: string): Promise<ProjectMetadata>;
+  attachProject(rootPath: string): Promise<ProjectMetadata>;
+  closeProject(projectId: string): Promise<boolean>;
+  closeOtherProjects(keepProjectId: string): Promise<number>;
+  closeAllProjects(): Promise<number>;
+  renameProject(projectId: string, newName: string): Promise<ProjectMetadata>;
+  markDirectory(
+    projectId: string,
+    relativeDir: string,
+    mark: DirectoryMark | null,
+  ): Promise<ProjectMetadata>;
+  readDirectoryTreeNode(
+    projectRoot: string,
+    dirPath: string,
+    marks: Readonly<Record<string, DirectoryMark>>,
+  ): Promise<readonly ProjectTreeNode[]>;
+  createFile(path: string, content?: string): Promise<void>;
+  createDirectory(path: string): Promise<void>;
+  renameEntry(from: string, to: string): Promise<void>;
+  copyEntry(from: string, to: string): Promise<void>;
+  moveEntry(from: string, to: string): Promise<void>;
+  deleteEntry(path: string, permanent: boolean): Promise<DeleteResult>;
+  copyPathReference(projectRoot: string, targetPath: string, line?: number): Promise<string>;
+  listHistorySnapshots(filePath: string): Promise<readonly HistorySnapshot[]>;
+  readHistorySnapshotContent(snapshotId: string): Promise<string>;
+  restoreHistorySnapshot(snapshotId: string, targetPath: string): Promise<HistorySnapshot>;
+}
+
+export const WORKSPACE_BACKEND_API = new InjectionToken<WorkspaceBackendApi>(
+  'DC_WORKSPACE_BACKEND_API',
+);

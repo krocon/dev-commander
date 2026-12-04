@@ -9,4 +9,15 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+chardetng.workspace = true
+dc-core.workspace = true
+encoding_rs.workspace = true
+regex.workspace = true
+ropey.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

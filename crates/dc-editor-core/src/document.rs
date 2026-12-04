@@ -1,0 +1,842 @@
+//! Core text buffer, encoding/BOM detection, streaming open, atomic save, and undo/redo history.
+//!
+//! Derived from `krocon/editlicious` (MIT) (`ed-core/src/document/`).
+
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes};
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use ropey::Rope;
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_UNDO_ENTRIES: usize = 512;
+
+/// Line ending convention preserved on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineEnding {
+    #[default]
+    Lf,
+    Crlf,
+    Cr,
+}
+
+impl LineEnding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+            Self::Cr => "\r",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lf => "LF",
+            Self::Crlf => "CRLF",
+            Self::Cr => "CR",
+        }
+    }
+}
+
+/// Text encoding detected on open and used on save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EncodingKind {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Windows1252,
+    Latin1,
+}
+
+impl EncodingKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Windows1252 => "Windows-1252",
+            Self::Latin1 => "ISO-8859-1",
+        }
+    }
+
+    fn encoding_rs(self) -> &'static Encoding {
+        match self {
+            Self::Utf8 | Self::Utf8Bom => UTF_8,
+            Self::Utf16Le => UTF_16LE,
+            Self::Utf16Be => UTF_16BE,
+            Self::Windows1252 | Self::Latin1 => WINDOWS_1252,
+        }
+    }
+}
+
+/// 1-based cursor/document position (Unicode scalar column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorPosition {
+    /// 1-based line number.
+    pub line: usize,
+    /// 1-based column (Unicode scalar count).
+    pub column: usize,
+}
+
+impl EditorPosition {
+    pub const fn new(line: usize, column: usize) -> Self {
+        Self { line, column }
+    }
+}
+
+/// Detects the dominant line ending in `text`.
+pub fn detect_line_ending(text: &str) -> LineEnding {
+    if text.contains("\r\n") {
+        LineEnding::Crlf
+    } else if text.contains('\r') {
+        LineEnding::Cr
+    } else {
+        LineEnding::Lf
+    }
+}
+
+/// Detects BOM or character encoding from raw file bytes and decodes into a Rust `String`.
+pub fn decode_bytes(raw: &[u8]) -> (String, EncodingKind) {
+    if let Some(rest) = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let (decoded, _) = UTF_8.decode_without_bom_handling(rest);
+        return (decoded.into_owned(), EncodingKind::Utf8Bom);
+    }
+    if let Some(rest) = raw.strip_prefix(&[0xFF, 0xFE]) {
+        let (decoded, _) = UTF_16LE.decode_without_bom_handling(rest);
+        return (decoded.into_owned(), EncodingKind::Utf16Le);
+    }
+    if let Some(rest) = raw.strip_prefix(&[0xFE, 0xFF]) {
+        let (decoded, _) = UTF_16BE.decode_without_bom_handling(rest);
+        return (decoded.into_owned(), EncodingKind::Utf16Be);
+    }
+
+    if let Ok(utf8_text) = std::str::from_utf8(raw) {
+        return (utf8_text.to_owned(), EncodingKind::Utf8);
+    }
+
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
+    let sample_len = raw.len().min(64 * 1024);
+    detector.feed(&raw[..sample_len], sample_len == raw.len());
+    let detected = detector.guess(None, Utf8Detection::Allow);
+
+    if detected == UTF_8 {
+        let (decoded, _) = UTF_8.decode_without_bom_handling(raw);
+        return (decoded.into_owned(), EncodingKind::Utf8);
+    }
+    if detected == WINDOWS_1252 {
+        let (decoded, _) = WINDOWS_1252.decode_without_bom_handling(raw);
+        return (decoded.into_owned(), EncodingKind::Windows1252);
+    }
+    let (decoded, _, _) = detected.decode(raw);
+    (decoded.into_owned(), EncodingKind::Latin1)
+}
+
+/// Encodes `text` (with `\n` line endings) into raw bytes with the requested `EncodingKind` and `LineEnding`.
+pub fn encode_text(text: &str, encoding: EncodingKind, line_ending: LineEnding) -> Vec<u8> {
+    let serialized = match line_ending {
+        LineEnding::Lf => std::borrow::Cow::Borrowed(text),
+        LineEnding::Crlf => std::borrow::Cow::Owned(text.replace('\n', "\r\n")),
+        LineEnding::Cr => std::borrow::Cow::Owned(text.replace('\n', "\r")),
+    };
+
+    match encoding {
+        EncodingKind::Utf8 => serialized.as_bytes().to_vec(),
+        EncodingKind::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + serialized.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(serialized.as_bytes());
+            out
+        }
+        EncodingKind::Utf16Le => {
+            let mut out = Vec::with_capacity(2 + serialized.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in serialized.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        EncodingKind::Utf16Be => {
+            let mut out = Vec::with_capacity(2 + serialized.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in serialized.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        EncodingKind::Windows1252 | EncodingKind::Latin1 => {
+            let (encoded, _, _) = encoding.encoding_rs().encode(&serialized);
+            encoded.into_owned()
+        }
+    }
+}
+
+/// A single char-range replacement inside an atomic edit transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditChange {
+    pub start_char: usize,
+    pub end_char: usize,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// Coalescing category for adjacent single-step typing edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoalesceKind {
+    None,
+    Insert,
+    DeleteBackward,
+    DeleteForward,
+}
+
+/// Atomic group of changes undone or redone together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditTransaction {
+    pub changes: Vec<EditChange>,
+    pub coalesce: CoalesceKind,
+}
+
+/// `(from_char, to_char, inserted_char_len)` edit delta used for range tracking.
+pub type EditDelta = (usize, usize, usize);
+
+/// Bounded undo/redo stack with typing transaction coalescing.
+#[derive(Debug, Clone, Default)]
+pub struct UndoStack {
+    undo: Vec<EditTransaction>,
+    redo: Vec<EditTransaction>,
+    group_broken: bool,
+}
+
+impl UndoStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn break_group(&mut self) {
+        self.group_broken = true;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.group_broken = false;
+    }
+
+    pub fn push(&mut self, tx: EditTransaction) {
+        if tx.changes.is_empty() {
+            return;
+        }
+        self.redo.clear();
+
+        if !self.group_broken
+            && tx.coalesce != CoalesceKind::None
+            && tx.changes.len() == 1
+            && let Some(prev) = self.undo.last_mut()
+            && prev.coalesce == tx.coalesce
+            && prev.changes.len() == 1
+            && let (Some(prev_change), Some(next_change)) =
+                (prev.changes.first_mut(), tx.changes.first())
+            && Self::try_coalesce(prev_change, next_change, tx.coalesce)
+        {
+            return;
+        }
+
+        self.group_broken = false;
+        self.undo.push(tx);
+        if self.undo.len() > MAX_UNDO_ENTRIES {
+            let overflow = self.undo.len() - MAX_UNDO_ENTRIES;
+            self.undo.drain(0..overflow);
+        }
+    }
+
+    fn try_coalesce(prev: &mut EditChange, next: &EditChange, kind: CoalesceKind) -> bool {
+        match kind {
+            CoalesceKind::Insert => {
+                if prev.old_text.is_empty()
+                    && next.old_text.is_empty()
+                    && !next.new_text.contains('\n')
+                    && prev.start_char + prev.new_text.chars().count() == next.start_char
+                {
+                    prev.new_text.push_str(&next.new_text);
+                    return true;
+                }
+                false
+            }
+            CoalesceKind::DeleteBackward => {
+                if prev.new_text.is_empty()
+                    && next.new_text.is_empty()
+                    && !next.old_text.contains('\n')
+                    && next.end_char == prev.start_char
+                {
+                    let mut combined = next.old_text.clone();
+                    combined.push_str(&prev.old_text);
+                    prev.start_char = next.start_char;
+                    prev.old_text = combined;
+                    return true;
+                }
+                false
+            }
+            CoalesceKind::DeleteForward => {
+                if prev.new_text.is_empty()
+                    && next.new_text.is_empty()
+                    && !next.old_text.contains('\n')
+                    && next.start_char == prev.start_char
+                {
+                    prev.end_char += next.old_text.chars().count();
+                    prev.old_text.push_str(&next.old_text);
+                    return true;
+                }
+                false
+            }
+            CoalesceKind::None => false,
+        }
+    }
+
+    pub fn pop_undo(&mut self) -> Option<EditTransaction> {
+        self.group_broken = true;
+        let tx = self.undo.pop()?;
+        self.redo.push(tx.clone());
+        Some(tx)
+    }
+
+    pub fn pop_redo(&mut self) -> Option<EditTransaction> {
+        self.group_broken = true;
+        let tx = self.redo.pop()?;
+        self.undo.push(tx.clone());
+        Some(tx)
+    }
+}
+
+/// Rope-backed text document with encoding, line ending, dirty tracking, and undo/redo history.
+#[derive(Debug, Clone)]
+pub struct Document {
+    rope: Rope,
+    encoding: EncodingKind,
+    line_ending: LineEnding,
+    path: Option<PathBuf>,
+    revision: u64,
+    saved_revision: u64,
+    undo: UndoStack,
+}
+
+impl Document {
+    pub fn from_text(text: &str) -> Self {
+        let line_ending = detect_line_ending(text);
+        let normalized = normalize_line_endings(text);
+        Self {
+            rope: Rope::from_str(&normalized),
+            encoding: EncodingKind::Utf8,
+            line_ending,
+            path: None,
+            revision: 0,
+            saved_revision: 0,
+            undo: UndoStack::new(),
+        }
+    }
+
+    pub fn with_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    /// Streams a file in chunks, honouring an optional `AtomicBool` cancellation token.
+    pub fn open_file(path: &Path, cancel: Option<&AtomicBool>) -> DcResult<Self> {
+        if is_cancelled(cancel) {
+            return Err(DcError::with_path(
+                DcErrorCode::Cancelled,
+                "File open cancelled before start",
+                path,
+            ));
+        }
+
+        let meta = std::fs::metadata(path).map_err(|err| DcError::from_io(err, path))?;
+        if !meta.is_file() {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "Path is not a regular file",
+                path,
+            ));
+        }
+
+        let mut file = File::open(path).map_err(|err| DcError::from_io(err, path))?;
+        let capacity = usize::try_from(meta.len())
+            .unwrap_or(0)
+            .min(16 * 1024 * 1024);
+        let mut raw = Vec::with_capacity(capacity);
+        let mut chunk = [0_u8; STREAM_CHUNK_BYTES];
+
+        loop {
+            if is_cancelled(cancel) {
+                return Err(DcError::with_path(
+                    DcErrorCode::Cancelled,
+                    "File open cancelled during read",
+                    path,
+                ));
+            }
+            let read_len = file
+                .read(&mut chunk)
+                .map_err(|err| DcError::from_io(err, path))?;
+            if read_len == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..read_len]);
+        }
+
+        if is_cancelled(cancel) {
+            return Err(DcError::with_path(
+                DcErrorCode::Cancelled,
+                "File open cancelled before decode",
+                path,
+            ));
+        }
+
+        let (decoded, encoding) = decode_bytes(&raw);
+        let line_ending = detect_line_ending(&decoded);
+        let normalized = normalize_line_endings(&decoded);
+
+        Ok(Self {
+            rope: Rope::from_str(&normalized),
+            encoding,
+            line_ending,
+            path: Some(path.to_path_buf()),
+            revision: 0,
+            saved_revision: 0,
+            undo: UndoStack::new(),
+        })
+    }
+
+    /// Saves the document atomically using `dc_core::atomic_write_bytes`.
+    pub fn atomic_save(&mut self, target: Option<&Path>) -> DcResult<()> {
+        let save_path = match target {
+            Some(path) => path.to_path_buf(),
+            None => self.path.clone().ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidPath,
+                    "Document has no associated file path; provide a target path",
+                )
+            })?,
+        };
+
+        let full_text = self.text();
+        let bytes = encode_text(&full_text, self.encoding, self.line_ending);
+        atomic_write_bytes(&save_path, &bytes)?;
+
+        self.path = Some(save_path);
+        self.saved_revision = self.revision;
+        Ok(())
+    }
+
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn encoding(&self) -> EncodingKind {
+        self.encoding
+    }
+
+    pub fn set_encoding(&mut self, encoding: EncodingKind) {
+        if self.encoding != encoding {
+            self.encoding = encoding;
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        if self.line_ending != line_ending {
+            self.line_ending = line_ending;
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rope.len_chars() == 0
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines().max(1)
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    /// Returns the 0-based line content without trailing `\n` or `\r`.
+    pub fn line_text(&self, line_idx: usize) -> String {
+        if line_idx >= self.rope.len_lines() {
+            return String::new();
+        }
+        let slice = self.rope.line(line_idx);
+        let mut owned = slice.to_string();
+        while owned.ends_with('\n') || owned.ends_with('\r') {
+            owned.pop();
+        }
+        owned
+    }
+
+    /// Number of Unicode scalar characters on 0-based `line_idx` excluding line breaks.
+    pub fn line_len_chars(&self, line_idx: usize) -> usize {
+        if line_idx >= self.rope.len_lines() {
+            return 0;
+        }
+        let slice = self.rope.line(line_idx);
+        let mut len = slice.len_chars();
+        while len > 0 {
+            let ch = slice.char(len - 1);
+            if ch == '\n' || ch == '\r' {
+                len -= 1;
+            } else {
+                break;
+            }
+        }
+        len
+    }
+
+    /// Returns `(start_char, content_end_char)` for 0-based `line_idx` (excluding trailing `\n`).
+    pub fn line_char_range(&self, line_idx: usize) -> (usize, usize) {
+        let clamped = line_idx.min(self.line_count().saturating_sub(1));
+        let start = self.rope.line_to_char(clamped);
+        let len = self.line_len_chars(clamped);
+        (start, start + len)
+    }
+
+    /// Returns `(start_char, full_end_char)` including trailing `\n` if present.
+    pub fn line_full_char_range(&self, line_idx: usize) -> (usize, usize) {
+        let clamped = line_idx.min(self.line_count().saturating_sub(1));
+        let start = self.rope.line_to_char(clamped);
+        let end = if clamped + 1 < self.rope.len_lines() {
+            self.rope.line_to_char(clamped + 1)
+        } else {
+            self.rope.len_chars()
+        };
+        (start, end)
+    }
+
+    /// Converts a 1-based `EditorPosition` into a clamped char offset.
+    pub fn pos_to_char(&self, pos: EditorPosition) -> usize {
+        let line_idx = pos
+            .line
+            .saturating_sub(1)
+            .min(self.line_count().saturating_sub(1));
+        let (line_start, line_end) = self.line_char_range(line_idx);
+        let col_offset = pos.column.saturating_sub(1);
+        (line_start + col_offset).min(line_end)
+    }
+
+    /// Converts a char offset into a 1-based `EditorPosition`.
+    pub fn char_to_pos(&self, char_idx: usize) -> EditorPosition {
+        let clamped = char_idx.min(self.rope.len_chars());
+        let line_idx = self.rope.char_to_line(clamped);
+        let line_start = self.rope.line_to_char(line_idx);
+        EditorPosition {
+            line: line_idx + 1,
+            column: clamped.saturating_sub(line_start) + 1,
+        }
+    }
+
+    pub fn slice_chars(&self, start: usize, end: usize) -> String {
+        let len = self.rope.len_chars();
+        let a = start.min(len);
+        let b = end.min(len);
+        if a >= b {
+            return String::new();
+        }
+        self.rope.slice(a..b).to_string()
+    }
+
+    pub fn break_undo_group(&mut self) {
+        self.undo.break_group();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    pub fn undo_stack(&self) -> &UndoStack {
+        &self.undo
+    }
+
+    /// Applies a single replacement `[start_char, end_char) -> replacement` and pushes to undo history.
+    pub fn replace_range(
+        &mut self,
+        start_char: usize,
+        end_char: usize,
+        replacement: &str,
+        coalesce: CoalesceKind,
+    ) -> Vec<EditDelta> {
+        self.apply_edits(
+            vec![(start_char, end_char, replacement.to_owned())],
+            coalesce,
+        )
+    }
+
+    /// Applies a batch of non-overlapping edits `(start_char, end_char, replacement)` expressed in
+    /// pre-edit coordinates, recording them as one atomic undo transaction.
+    ///
+    /// Returns sorted pre-edit deltas `(from_char, to_char, inserted_char_len)`.
+    pub fn apply_edits(
+        &mut self,
+        mut edits: Vec<(usize, usize, String)>,
+        coalesce: CoalesceKind,
+    ) -> Vec<EditDelta> {
+        if edits.is_empty() {
+            return Vec::new();
+        }
+
+        let doc_len = self.rope.len_chars();
+        for (start, end, text) in &mut edits {
+            *start = (*start).min(doc_len);
+            *end = (*end).clamp(*start, doc_len);
+            if text.contains('\r') {
+                *text = normalize_line_endings(text);
+            }
+        }
+        edits.sort_by_key(|(start, end, _)| (*start, *end));
+
+        let mut deltas = Vec::with_capacity(edits.len());
+        let mut recorded = Vec::with_capacity(edits.len());
+
+        // Apply back-to-front so earlier char indices remain valid during batch application.
+        for (start, end, new_text) in edits.into_iter().rev() {
+            let old_text = self.rope.slice(start..end).to_string();
+            let inserted_chars = new_text.chars().count();
+            if start < end {
+                self.rope.remove(start..end);
+            }
+            if !new_text.is_empty() {
+                self.rope.insert(start, &new_text);
+            }
+            deltas.push((start, end, inserted_chars));
+            recorded.push(EditChange {
+                start_char: start,
+                end_char: end,
+                old_text,
+                new_text,
+            });
+        }
+
+        deltas.reverse();
+        recorded.reverse();
+
+        self.undo.push(EditTransaction {
+            changes: recorded,
+            coalesce,
+        });
+        self.revision = self.revision.saturating_add(1);
+        deltas
+    }
+
+    /// Undoes the latest transaction and returns sorted edit deltas applied during undo.
+    pub fn undo(&mut self) -> Option<Vec<EditDelta>> {
+        let tx = self.undo.pop_undo()?;
+        let mut deltas = Vec::with_capacity(tx.changes.len());
+
+        // Forward order of original edits maps cleanly when computing post-edit positions.
+        let mut shift: isize = 0;
+        let mut reverse_ops = Vec::with_capacity(tx.changes.len());
+        for change in &tx.changes {
+            let cur_start = (change.start_char as isize + shift).max(0) as usize;
+            let new_len = change.new_text.chars().count();
+            let old_len = change.old_text.chars().count();
+            let cur_end = (cur_start + new_len).min(self.rope.len_chars());
+            reverse_ops.push((cur_start, cur_end, change.old_text.clone(), old_len));
+            shift += new_len as isize - old_len as isize;
+        }
+
+        for (start, end, restore_text, restore_len) in reverse_ops.into_iter().rev() {
+            if start < end {
+                self.rope.remove(start..end);
+            }
+            if !restore_text.is_empty() {
+                self.rope.insert(start, &restore_text);
+            }
+            deltas.push((start, end, restore_len));
+        }
+
+        deltas.reverse();
+        self.revision = self.revision.saturating_add(1);
+        Some(deltas)
+    }
+
+    /// Redoes the latest undone transaction and returns sorted edit deltas applied during redo.
+    pub fn redo(&mut self) -> Option<Vec<EditDelta>> {
+        let tx = self.undo.pop_redo()?;
+        let mut deltas = Vec::with_capacity(tx.changes.len());
+
+        for change in tx.changes.iter().rev() {
+            let start = change.start_char.min(self.rope.len_chars());
+            let end = change.end_char.clamp(start, self.rope.len_chars());
+            let new_len = change.new_text.chars().count();
+            if start < end {
+                self.rope.remove(start..end);
+            }
+            if !change.new_text.is_empty() {
+                self.rope.insert(start, &change.new_text);
+            }
+            deltas.push((start, end, new_len));
+        }
+
+        deltas.reverse();
+        self.revision = self.revision.saturating_add(1);
+        Some(deltas)
+    }
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+pub(crate) fn normalize_line_endings(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn detects_bom_and_roundtrips_encodings_and_line_endings() {
+        let dir = TempDir::new().expect("temp dir");
+
+        // UTF-8 BOM + CRLF
+        let utf8_bom_path = dir.path().join("bom.txt");
+        let bom_bytes = encode_text("hello\nworld", EncodingKind::Utf8Bom, LineEnding::Crlf);
+        fs::write(&utf8_bom_path, &bom_bytes).expect("write bom");
+
+        let mut doc = Document::open_file(&utf8_bom_path, None).expect("open utf8 bom");
+        assert_eq!(doc.encoding(), EncodingKind::Utf8Bom);
+        assert_eq!(doc.line_ending(), LineEnding::Crlf);
+        assert_eq!(doc.text(), "hello\nworld");
+        assert!(!doc.is_dirty());
+
+        // Edit and atomic save preserves BOM + CRLF
+        doc.replace_range(5, 5, "!", CoalesceKind::Insert);
+        assert!(doc.is_dirty());
+        doc.atomic_save(None).expect("atomic save");
+        assert!(!doc.is_dirty());
+        let saved = fs::read(&utf8_bom_path).expect("read saved");
+        assert!(saved.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert!(saved.windows(2).any(|w| w == b"\r\n"));
+
+        // UTF-16 LE BOM
+        let utf16_path = dir.path().join("utf16le.txt");
+        let u16_bytes = encode_text("cafe\u{00E9}\nrust", EncodingKind::Utf16Le, LineEnding::Lf);
+        fs::write(&utf16_path, &u16_bytes).expect("write utf16le");
+        let u16_doc = Document::open_file(&utf16_path, None).expect("open utf16le");
+        assert_eq!(u16_doc.encoding(), EncodingKind::Utf16Le);
+        assert_eq!(u16_doc.text(), "cafe\u{00E9}\nrust");
+
+        // UTF-16 BE BOM
+        let utf16be_path = dir.path().join("utf16be.txt");
+        let u16be_bytes = encode_text("alpha\nbeta", EncodingKind::Utf16Be, LineEnding::Cr);
+        fs::write(&utf16be_path, &u16be_bytes).expect("write utf16be");
+        let u16be_doc = Document::open_file(&utf16be_path, None).expect("open utf16be");
+        assert_eq!(u16be_doc.encoding(), EncodingKind::Utf16Be);
+        assert_eq!(u16be_doc.line_ending(), LineEnding::Cr);
+        assert_eq!(u16be_doc.text(), "alpha\nbeta");
+    }
+
+    #[test]
+    fn open_file_honours_cancellation_token() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("cancel.txt");
+        fs::write(&path, "content").expect("write");
+
+        let cancel = AtomicBool::new(true);
+        let err = Document::open_file(&path, Some(&cancel)).expect_err("should cancel");
+        assert_eq!(err.code, DcErrorCode::Cancelled);
+    }
+
+    #[test]
+    fn undo_redo_coalesces_sequential_typing_and_supports_group_break() {
+        let mut doc = Document::from_text("");
+        doc.replace_range(0, 0, "a", CoalesceKind::Insert);
+        doc.replace_range(1, 1, "b", CoalesceKind::Insert);
+        doc.replace_range(2, 2, "c", CoalesceKind::Insert);
+        assert_eq!(doc.text(), "abc");
+        assert_eq!(doc.undo_stack().undo_len(), 1);
+
+        doc.break_undo_group();
+        doc.replace_range(3, 3, "d", CoalesceKind::Insert);
+        assert_eq!(doc.text(), "abcd");
+        assert_eq!(doc.undo_stack().undo_len(), 2);
+
+        doc.undo();
+        assert_eq!(doc.text(), "abc");
+        doc.undo();
+        assert_eq!(doc.text(), "");
+        doc.redo();
+        assert_eq!(doc.text(), "abc");
+        doc.redo();
+        assert_eq!(doc.text(), "abcd");
+    }
+}

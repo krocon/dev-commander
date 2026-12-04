@@ -113,6 +113,11 @@ dev-commander/
 | `load_keymap_config` | `configDir?: string` | `KeymapConfig` | `dc-core` |
 | `save_keymap_config` | `config: KeymapConfig, configDir?: string` | `KeymapConfig` | `dc-core` |
 | `detect_keymap_conflicts` | `bindings: KeyBindingEntry[]` | `KeymapConflict[]` | `dc-core` |
+| `load_workspace_state` / `open_project` / `mark_directory` | `rootPath`, `attach`, `mark` | `WorkspaceState` | `dc-core` |
+| `read_directory_tree` / `create_fs_entry` / `rename_fs_entry` / `delete_fs_entry` | `path`, `projectRoot` | `ProjectTreeNode[]` / `DeleteResult` | `dc-core` |
+| `list_local_history` / `restore_local_history` | `filePath` / `snapshotId` | `HistorySnapshot[]` | `dc-core` |
+| `editor_open_file` / `editor_create_buffer` / `editor_get_frame` / `editor_search` | `bufferId`, `firstLine`, `visibleRows` | `ViewportFrame` / `SearchMatch[]` | `dc-editor-core` |
+| `shell_spawn_session` / `shell_write_input` / `shell_resize` / `shell_signal` / `shell_close_session` | `SpawnShellRequest`, `Channel<ShellOutputChunk>` | `ShellSessionInfo` + Stream | `dc-shell` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |
 | `detect_shell_profiles` | - | `ShellProfile[]` | `dc-shell` |

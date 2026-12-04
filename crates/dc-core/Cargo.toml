@@ -1,6 +1,6 @@
 [package]
 name = "dc-core"
-description = "Core domain models, errors, theme registry, and filesystem helpers for Dev Commander"
+description = "Core domain models, errors, theme registry, workspace, local history, and filesystem helpers for Dev Commander"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +9,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+ignore.workspace = true
+notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,5 +1,16 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import {
+  ProjectExplorerActionEvent,
+  ProjectExplorerComponent,
+  ProjectTreeNode,
+} from '@dev-commander/ide-workbench';
+import { ShellConsoleComponent, ShellFileLinkEvent } from '@dev-commander/shell-console';
+import {
+  BufferSummary,
+  CreateBufferOptions,
+  SuperEditorComponent,
+} from '@dev-commander/super-editor';
+import {
   ActionCatalogService,
   BreadcrumbSegment,
   BreadcrumbsComponent,
@@ -141,7 +152,10 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
     DataGridComponent,
     MenuBarComponent,
     ModalDialogComponent,
+    ProjectExplorerComponent,
+    ShellConsoleComponent,
     SplitPaneComponent,
+    SuperEditorComponent,
     ToastHostComponent,
     TooltipDirective,
   ],
@@ -292,6 +306,37 @@ export class App implements OnInit {
 
   closeCommandPalette(): void {
     this.commandPaletteOpen.set(false);
+  }
+
+  readonly initialEditorBuffers: readonly CreateBufferOptions[] = INITIAL_FILES.map((file) => ({
+    title: file.name,
+    path: file.path,
+    text: file.lines.map((l) => l.text).join('\n'),
+  }));
+
+  readonly activeEditorBuffer = signal<BufferSummary | null>(null);
+
+  onExplorerFileOpened(node: ProjectTreeNode): void {
+    const match = this.files().find((f) => f.name === node.name || node.path.endsWith(f.name));
+    if (match) {
+      this.selectFile(match.id);
+    }
+    this.toastService.show(`Opened ${node.name}`, { detail: node.path, severity: 'info' });
+  }
+
+  onExplorerAction(event: ProjectExplorerActionEvent): void {
+    this.toastService.show(`Explorer action: ${event.kind}`, {
+      detail: event.node.path,
+      severity: 'info',
+    });
+  }
+
+  onActiveEditorBufferChange(buffer: BufferSummary | null): void {
+    this.activeEditorBuffer.set(buffer);
+  }
+
+  onTerminalFileLink(link: ShellFileLinkEvent): void {
+    this.toastService.show(`Jump to ${link.target}:${link.line ?? 1}`, { severity: 'info' });
   }
 
   selectFile(fileId: string): void {

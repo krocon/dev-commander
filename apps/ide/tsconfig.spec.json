@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["vitest/globals"]
   },
-  "include": ["src/**/*.d.ts", "src/**/*.spec.ts", "../../packages/ui-kit/src/**/*.ts"]
+  "include": ["src/**/*.d.ts", "src/**/*.spec.ts", "../../packages/*/src/**/*.ts"]
 }

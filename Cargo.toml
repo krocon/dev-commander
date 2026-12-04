@@ -19,10 +19,21 @@ repository = "https://github.com/krocon/dev-commander"
 
 [workspace.dependencies]
 dc-core = { path = "crates/dc-core" }
+dc-editor-core = { path = "crates/dc-editor-core" }
 dc-shell = { path = "crates/dc-shell" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2.13.0", features = [] }
 tauri-build = { version = "2.7.3", features = [] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util"] }
 tempfile = "3"
+ropey = { version = "1.6.1", default-features = false, features = ["simd", "cr_lines"] }
+encoding_rs = "0.8.35"
+chardetng = "1.0.0"
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
+regex = "1.11"
+ignore = "0.4"
+notify = "8"
+sha2 = "0.10"
+portable-pty = "0.9"

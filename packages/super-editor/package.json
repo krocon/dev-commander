@@ -1,0 +1,19 @@
+{
+  "name": "@dev-commander/super-editor",
+  "version": "0.1.0",
+  "description": "Standalone Angular 22 Super-Editor package backed by dc-editor-core",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@dev-commander/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "@angular/common": "^22.0.0",
+    "@angular/core": "^22.0.0",
+    "tslib": "^2.3.0"
+  }
+}

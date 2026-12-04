@@ -3,6 +3,7 @@ mod menu;
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(commands::BackendState::default())
         .setup(|app| {
             let native_menu = menu::build_native_menu(app.handle())?;
             app.set_menu(native_menu)?;
@@ -21,9 +22,28 @@ pub fn run() {
             commands::load_keymap_config,
             commands::save_keymap_config,
             commands::detect_keymap_conflicts,
+            commands::load_workspace_state,
+            commands::open_project,
+            commands::mark_directory,
+            commands::read_directory_tree,
+            commands::create_fs_entry,
+            commands::rename_fs_entry,
+            commands::delete_fs_entry,
+            commands::list_local_history,
+            commands::restore_local_history,
+            commands::editor_open_file,
+            commands::editor_create_buffer,
+            commands::editor_get_frame,
+            commands::editor_search,
+            commands::editor_close_buffer,
+            commands::detect_shell_profiles,
+            commands::shell_spawn_session,
+            commands::shell_write_input,
+            commands::shell_resize,
+            commands::shell_signal,
+            commands::shell_close_session,
             commands::read_directory,
             commands::read_text_preview,
-            commands::detect_shell_profiles,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Dev Commander: {err}"));

@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "paths": {
-      "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"]
+      "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"],
+      "@dev-commander/super-editor": ["../../packages/super-editor/src/index.ts"],
+      "@dev-commander/shell-console": ["../../packages/shell-console/src/index.ts"],
+      "@dev-commander/ide-workbench": ["../../packages/ide-workbench/src/index.ts"]
     }
   },
   "files": [],

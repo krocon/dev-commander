@@ -1,0 +1,1251 @@
+import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { ContextMenuItem, ContextMenuService } from '@dev-commander/ui-kit';
+import {
+  DirectoryMark,
+  FlatTreeRow,
+  HistorySnapshot,
+  ProjectExplorerActionEvent,
+  ProjectTreeNode,
+} from './project-explorer.models';
+import {
+  ProjectExplorerService,
+  getDirectoryMarkLabel,
+  getGitStatusClass,
+} from './project-explorer.service';
+
+const ROW_HEIGHT_PX = 24;
+const VIRTUAL_OVERSCAN = 8;
+
+type PromptMode = 'newFile' | 'newFolder' | 'rename' | 'renameProject';
+
+interface InlinePromptState {
+  readonly mode: PromptMode;
+  readonly targetPath: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly value: string;
+}
+
+@Component({
+  selector: 'dc-project-explorer',
+  host: {
+    class: 'dc-project-explorer-host',
+  },
+  template: `
+    <section class="dc-explorer" aria-label="Project Explorer">
+      <header class="dc-explorer-header">
+        <div class="dc-explorer-title-group">
+          @if (activeProject(); as project) {
+            <span class="dc-project-badge" aria-hidden="true">{{ project.monogram }}</span>
+            <span class="dc-explorer-title" [title]="project.rootPath">{{ project.name }}</span>
+          } @else {
+            <span class="dc-explorer-title">Project</span>
+          }
+        </div>
+        <div class="dc-explorer-actions" role="toolbar" aria-label="Explorer actions">
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="New File"
+            aria-label="New File"
+            (click)="startCreateInSelection('newFile')"
+          >
+            +F
+          </button>
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="New Folder"
+            aria-label="New Folder"
+            (click)="startCreateInSelection('newFolder')"
+          >
+            +D
+          </button>
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Collapse All"
+            aria-label="Collapse All"
+            (click)="explorer.collapseAll()"
+          >
+            -
+          </button>
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Reload from Disk"
+            aria-label="Reload from Disk"
+            (click)="explorer.reloadAll()"
+          >
+            R
+          </button>
+        </div>
+      </header>
+
+      <div class="dc-filter-bar">
+        <input
+          type="search"
+          class="dc-filter-input"
+          placeholder="Type to filter files..."
+          aria-label="Filter project files"
+          [value]="filterQuery()"
+          (input)="onFilterInput($event)"
+          (keydown.escape)="explorer.clearFilter()"
+        />
+        @if (filterQuery()) {
+          <button
+            type="button"
+            class="dc-filter-clear"
+            aria-label="Clear filter"
+            (click)="explorer.clearFilter()"
+          >
+            x
+          </button>
+        }
+        <span class="dc-filter-count" aria-live="polite">{{ totalRowCount() }}</span>
+      </div>
+
+      @if (inlinePrompt(); as prompt) {
+        <form
+          class="dc-inline-prompt"
+          (submit)="submitInlinePrompt($event)"
+          aria-label="Explorer input prompt"
+        >
+          <label class="dc-prompt-label" for="dc-explorer-prompt-input">{{ prompt.title }}</label>
+          <div class="dc-prompt-row">
+            <input
+              id="dc-explorer-prompt-input"
+              type="text"
+              class="dc-prompt-input"
+              [value]="prompt.value"
+              (input)="updatePromptValue($event)"
+              (keydown.escape)="cancelInlinePrompt()"
+            />
+            <button type="submit" class="dc-prompt-btn dc-prompt-confirm">OK</button>
+            <button type="button" class="dc-prompt-btn" (click)="cancelInlinePrompt()">
+              Cancel
+            </button>
+          </div>
+        </form>
+      }
+
+      @if (errorMessage(); as err) {
+        <div class="dc-explorer-banner dc-banner-error" role="alert">{{ err }}</div>
+      }
+
+      <div
+        class="dc-tree-viewport"
+        role="tree"
+        aria-label="Project files"
+        (scroll)="onViewportScroll($event)"
+      >
+        @if (totalRowCount() === 0) {
+          <div class="dc-tree-empty">
+            @if (filterQuery()) {
+              No files matching "{{ filterQuery() }}"
+            } @else {
+              No open project.
+            }
+          </div>
+        } @else {
+          <div class="dc-tree-spacer" [style.height.px]="totalHeightPx()">
+            <div class="dc-tree-window" [style.transform]="windowTransform()">
+              @for (row of virtualRows(); track row.id) {
+                <div
+                  role="treeitem"
+                  class="dc-tree-row"
+                  [class.selected]="selectedPath() === row.node.path"
+                  [class.excluded]="row.node.isExcluded"
+                  [class.ignored]="row.node.isIgnored"
+                  [class.dc-git-modified]="row.gitStatus === 'modified'"
+                  [class.dc-git-added]="row.gitStatus === 'added'"
+                  [class.dc-git-untracked]="row.gitStatus === 'untracked'"
+                  [class.dc-git-ignored]="row.gitStatus === 'ignored'"
+                  [class.dc-git-conflict]="row.gitStatus === 'conflict'"
+                  [class.dc-git-deleted]="row.gitStatus === 'deleted'"
+                  [class.dc-git-renamed]="row.gitStatus === 'renamed'"
+                  [attr.aria-level]="row.depth + 1"
+                  [attr.aria-selected]="selectedPath() === row.node.path"
+                  [attr.aria-expanded]="row.node.isDir ? row.expanded : null"
+                  [attr.tabindex]="isRowFocusable(row) ? 0 : -1"
+                  [style.height.px]="rowHeightPx"
+                  [style.padding-left.px]="row.depth * 14 + 8"
+                  (click)="onRowClick(row)"
+                  (dblclick)="onRowDoubleClick(row)"
+                  (contextmenu)="onRowContextMenu($event, row)"
+                  (keydown)="onRowKeydown($event, row)"
+                >
+                  <span class="dc-tree-chevron" aria-hidden="true">
+                    @if (row.node.isDir) {
+                      @if (row.loading) {
+                        ...
+                      } @else if (row.expanded) {
+                        v
+                      } @else {
+                        &gt;
+                      }
+                    }
+                  </span>
+
+                  <span
+                    class="dc-file-badge"
+                    [attr.data-variant]="row.badge.variant"
+                    aria-hidden="true"
+                  >
+                    {{ row.badge.label }}
+                  </span>
+
+                  <span class="dc-tree-name" [title]="row.node.path">{{ row.node.name }}</span>
+
+                  @if (directoryMarkLabel(row.node.directoryMark); as markLabel) {
+                    <span class="dc-mark-pill" [attr.data-mark]="row.node.directoryMark">
+                      {{ markLabel }}
+                    </span>
+                  }
+
+                  @if (row.gitStatus !== 'clean' && row.gitStatus !== 'ignored') {
+                    <span class="dc-git-pill" [attr.aria-label]="'Git status: ' + row.gitStatus">
+                      {{ gitStatusCode(row.gitStatus) }}
+                    </span>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        }
+      </div>
+
+      @if (historyOpen()) {
+        <aside class="dc-history-drawer" aria-label="Local History">
+          <header class="dc-history-header">
+            <div class="dc-history-title-wrap">
+              <span class="dc-history-title">Local History</span>
+              <span class="dc-history-path" [title]="historyTargetPath() ?? ''">
+                {{ historyTargetName() }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="dc-icon-btn"
+              aria-label="Close Local History"
+              (click)="explorer.closeLocalHistory()"
+            >
+              x
+            </button>
+          </header>
+
+          @if (historySnapshots().length === 0) {
+            <div class="dc-history-empty">No local history snapshots recorded for this file.</div>
+          } @else {
+            <div class="dc-history-list" role="listbox" aria-label="History snapshots">
+              @for (snap of historySnapshots(); track snap.id) {
+                <button
+                  type="button"
+                  role="option"
+                  class="dc-history-item"
+                  [class.selected]="selectedSnapshotId() === snap.id"
+                  [attr.aria-selected]="selectedSnapshotId() === snap.id"
+                  (click)="explorer.selectHistorySnapshot(snap.id)"
+                >
+                  <span class="dc-history-item-top">
+                    <span class="dc-history-action">{{ snap.action }}</span>
+                    <span class="dc-history-time">{{ formatTimestamp(snap.timestampMs) }}</span>
+                  </span>
+                  <span class="dc-history-item-meta">
+                    <span>{{ snap.label ?? snap.sha256.slice(0, 8) }}</span>
+                    <span>{{ snap.byteLen }} B</span>
+                  </span>
+                </button>
+              }
+            </div>
+
+            @if (historyPreviewContent() !== null) {
+              <pre class="dc-history-preview">{{ historyPreviewContent() }}</pre>
+            }
+
+            <footer class="dc-history-footer">
+              <button
+                type="button"
+                class="dc-prompt-btn dc-prompt-confirm"
+                [disabled]="!selectedSnapshotId()"
+                (click)="restoreSelectedSnapshot()"
+              >
+                Restore Selected Snapshot
+              </button>
+            </footer>
+          }
+        </aside>
+      }
+
+      @if (statusMessage(); as status) {
+        <footer class="dc-explorer-status" aria-live="polite">{{ status }}</footer>
+      }
+    </section>
+  `,
+  styles: `
+    :host {
+      display: block;
+      height: 100%;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .dc-explorer {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      background: var(--dc-bg-toolwindow);
+      color: var(--dc-text);
+      font-family: var(--dc-font-ui);
+      font-size: var(--dc-font-size-ui);
+      overflow: hidden;
+    }
+
+    .dc-explorer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-explorer-title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .dc-project-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-project-accent);
+      color: var(--dc-accent-fg);
+      font-size: 10px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .dc-explorer-title {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dc-explorer-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .dc-icon-btn {
+      min-width: 24px;
+      height: 22px;
+      padding: 0 5px;
+      border: 1px solid transparent;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .dc-icon-btn:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+      border-color: var(--dc-border-subtle);
+    }
+
+    .dc-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      flex-shrink: 0;
+    }
+
+    .dc-filter-input {
+      flex: 1;
+      min-width: 0;
+      height: 24px;
+      padding: 2px 6px;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 12px;
+    }
+
+    .dc-filter-clear {
+      border: none;
+      background: transparent;
+      color: var(--dc-text-muted);
+      cursor: pointer;
+      padding: 0 4px;
+      font-family: var(--dc-font-mono);
+    }
+
+    .dc-filter-count {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-inline-prompt {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 8px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border);
+      flex-shrink: 0;
+    }
+
+    .dc-prompt-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-prompt-row {
+      display: flex;
+      gap: 4px;
+    }
+
+    .dc-prompt-input {
+      flex: 1;
+      min-width: 0;
+      height: 24px;
+      padding: 2px 6px;
+      border: 1px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 12px;
+    }
+
+    .dc-prompt-btn {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .dc-prompt-confirm {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-prompt-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .dc-explorer-banner {
+      padding: 4px 8px;
+      font-size: 12px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-banner-error {
+      color: var(--dc-danger);
+      background: var(--ed-diff-removed);
+    }
+
+    .dc-tree-viewport {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      position: relative;
+    }
+
+    .dc-tree-empty {
+      padding: 16px 12px;
+      color: var(--dc-text-muted);
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .dc-tree-spacer {
+      position: relative;
+      width: 100%;
+    }
+
+    .dc-tree-window {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      will-change: transform;
+    }
+
+    .dc-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-right: 8px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .dc-tree-row:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-tree-row.selected {
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-tree-row:focus-visible {
+      outline: none;
+      box-shadow: inset var(--dc-focus-ring);
+    }
+
+    .dc-tree-row.excluded,
+    .dc-tree-row.ignored {
+      opacity: 0.65;
+    }
+
+    .dc-tree-chevron {
+      width: 12px;
+      text-align: center;
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-file-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 28px;
+      height: 16px;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-family: var(--dc-font-mono);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-file-badge[data-variant='project'] {
+      background: var(--dc-project-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-project-accent);
+    }
+
+    .dc-file-badge[data-variant='ts'],
+    .dc-file-badge[data-variant='dir-sources'] {
+      color: var(--dc-accent);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-file-badge[data-variant='ng'],
+    .dc-file-badge[data-variant='html'] {
+      color: var(--dc-danger);
+      border-color: var(--dc-danger);
+    }
+
+    .dc-file-badge[data-variant='rs'],
+    .dc-file-badge[data-variant='js'],
+    .dc-file-badge[data-variant='json'],
+    .dc-file-badge[data-variant='dir-excluded'] {
+      color: var(--dc-warning);
+      border-color: var(--dc-warning);
+    }
+
+    .dc-file-badge[data-variant='sql'],
+    .dc-file-badge[data-variant='css'],
+    .dc-file-badge[data-variant='xml'] {
+      color: var(--syn-property);
+      border-color: var(--syn-property);
+    }
+
+    .dc-file-badge[data-variant='md'],
+    .dc-file-badge[data-variant='docker'],
+    .dc-file-badge[data-variant='dir-tests'] {
+      color: var(--dc-success);
+      border-color: var(--dc-success);
+    }
+
+    .dc-file-badge[data-variant='git'],
+    .dc-file-badge[data-variant='dir-library'],
+    .dc-file-badge[data-variant='dir-resources'] {
+      color: var(--syn-type);
+      border-color: var(--syn-type);
+    }
+
+    .dc-tree-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dc-git-modified .dc-tree-name {
+      color: var(--dc-accent);
+    }
+
+    .dc-git-added .dc-tree-name {
+      color: var(--dc-success);
+    }
+
+    .dc-git-untracked .dc-tree-name {
+      color: var(--dc-warning);
+    }
+
+    .dc-git-conflict .dc-tree-name,
+    .dc-git-deleted .dc-tree-name {
+      color: var(--dc-danger);
+    }
+
+    .dc-git-ignored .dc-tree-name {
+      color: var(--dc-text-muted);
+    }
+
+    .dc-git-renamed .dc-tree-name {
+      color: var(--syn-property);
+    }
+
+    .dc-mark-pill {
+      padding: 0 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-git-pill {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-history-drawer {
+      display: flex;
+      flex-direction: column;
+      max-height: 45%;
+      border-top: 2px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      flex-shrink: 0;
+    }
+
+    .dc-history-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-history-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .dc-history-title {
+      font-weight: 600;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .dc-history-path {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-history-empty {
+      padding: 12px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-history-list {
+      display: flex;
+      flex-direction: column;
+      max-height: 120px;
+      overflow: auto;
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-history-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 5px 8px;
+      border: none;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: transparent;
+      color: var(--dc-text);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-history-item:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-history-item.selected {
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-history-item-top,
+    .dc-history-item-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .dc-history-action {
+      font-weight: 600;
+      text-transform: uppercase;
+      color: var(--dc-accent);
+    }
+
+    .dc-history-time,
+    .dc-history-item-meta {
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+    }
+
+    .dc-history-preview {
+      margin: 0;
+      padding: 6px 8px;
+      max-height: 96px;
+      overflow: auto;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-history-footer {
+      display: flex;
+      justify-content: flex-end;
+      padding: 6px 8px;
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-explorer-status {
+      padding: 3px 8px;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      border-top: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+  `,
+})
+export class ProjectExplorerComponent implements OnInit {
+  readonly explorer = inject(ProjectExplorerService);
+  private readonly contextMenu = inject(ContextMenuService);
+
+  readonly autoInitialize = input<boolean>(true);
+  readonly viewportHeightPx = input<number>(480);
+
+  readonly fileOpened = output<ProjectTreeNode>();
+  readonly actionRequested = output<ProjectExplorerActionEvent>();
+  readonly historyRestored = output<{
+    readonly snapshot: HistorySnapshot;
+    readonly targetPath: string;
+  }>();
+
+  readonly rowHeightPx = ROW_HEIGHT_PX;
+
+  private readonly scrollTopPx = signal<number>(0);
+  private readonly measuredViewportHeight = signal<number>(0);
+  readonly inlinePrompt = signal<InlinePromptState | null>(null);
+
+  readonly activeProject = this.explorer.activeProject;
+  readonly visibleRows = this.explorer.visibleRows;
+  readonly selectedPath = this.explorer.selectedPath;
+  readonly filterQuery = this.explorer.filterQuery;
+  readonly historyOpen = this.explorer.historyOpen;
+  readonly historyTargetPath = this.explorer.historyTargetPath;
+  readonly historySnapshots = this.explorer.historySnapshots;
+  readonly selectedSnapshotId = this.explorer.selectedSnapshotId;
+  readonly historyPreviewContent = this.explorer.historyPreviewContent;
+  readonly statusMessage = this.explorer.statusMessage;
+  readonly errorMessage = this.explorer.errorMessage;
+
+  readonly totalRowCount = computed(() => this.visibleRows().length);
+  readonly totalHeightPx = computed(() => this.totalRowCount() * ROW_HEIGHT_PX);
+
+  readonly effectiveViewportHeight = computed(() =>
+    Math.max(this.measuredViewportHeight(), this.viewportHeightPx(), ROW_HEIGHT_PX * 4),
+  );
+
+  readonly virtualRange = computed(() => {
+    const total = this.totalRowCount();
+    const scrollTop = this.scrollTopPx();
+    const viewHeight = this.effectiveViewportHeight();
+    const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN);
+    const visibleCount = Math.ceil(viewHeight / ROW_HEIGHT_PX) + VIRTUAL_OVERSCAN * 2;
+    const end = Math.min(total, start + visibleCount);
+    return { start, end };
+  });
+
+  readonly virtualRows = computed(() => {
+    const rows = this.visibleRows();
+    const { start, end } = this.virtualRange();
+    return rows.slice(start, end);
+  });
+
+  readonly windowTransform = computed(
+    () => `translateY(${this.virtualRange().start * ROW_HEIGHT_PX}px)`,
+  );
+
+  readonly historyTargetName = computed(() => {
+    const path = this.historyTargetPath();
+    if (!path) {
+      return '';
+    }
+    const idx = path.lastIndexOf('/');
+    return idx >= 0 ? path.slice(idx + 1) : path;
+  });
+
+  ngOnInit(): void {
+    if (this.autoInitialize() && this.explorer.openProjects().length === 0) {
+      void this.explorer.initialize();
+    }
+  }
+
+  onViewportScroll(event: Event): void {
+    const el = event.target as HTMLElement | null;
+    if (!el) {
+      return;
+    }
+    this.scrollTopPx.set(el.scrollTop);
+    if (el.clientHeight > 0) {
+      this.measuredViewportHeight.set(el.clientHeight);
+    }
+  }
+
+  onFilterInput(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    this.explorer.setFilterQuery(target?.value ?? '');
+    this.scrollTopPx.set(0);
+  }
+
+  rowGitClass(row: FlatTreeRow): string {
+    return getGitStatusClass(row.gitStatus);
+  }
+
+  directoryMarkLabel(mark: DirectoryMark | null): string | null {
+    return getDirectoryMarkLabel(mark);
+  }
+
+  gitStatusCode(status: FlatTreeRow['gitStatus']): string {
+    switch (status) {
+      case 'modified':
+        return 'M';
+      case 'added':
+        return 'A';
+      case 'untracked':
+        return 'U';
+      case 'conflict':
+        return '!';
+      case 'deleted':
+        return 'D';
+      case 'renamed':
+        return 'R';
+      default:
+        return '';
+    }
+  }
+
+  isRowFocusable(row: FlatTreeRow): boolean {
+    const selected = this.selectedPath();
+    if (selected) {
+      return selected === row.node.path;
+    }
+    return this.virtualRows()[0]?.id === row.id;
+  }
+
+  onRowClick(row: FlatTreeRow): void {
+    this.explorer.selectPath(row.node.path);
+    if (row.node.isDir) {
+      void this.explorer.toggleDirectory(row.projectId, row.node.path);
+    }
+  }
+
+  onRowDoubleClick(row: FlatTreeRow): void {
+    this.explorer.selectPath(row.node.path);
+    if (!row.node.isDir) {
+      this.fileOpened.emit(row.node);
+    }
+  }
+
+  onRowKeydown(event: KeyboardEvent, row: FlatTreeRow): void {
+    const rows = this.visibleRows();
+    const index = rows.findIndex((r) => r.id === row.id);
+    if (index < 0) {
+      return;
+    }
+
+    switch (event.key) {
+      case 'ArrowDown': {
+        event.preventDefault();
+        const next = rows[Math.min(rows.length - 1, index + 1)];
+        if (next) {
+          this.explorer.selectPath(next.node.path);
+        }
+        break;
+      }
+      case 'ArrowUp': {
+        event.preventDefault();
+        const prev = rows[Math.max(0, index - 1)];
+        if (prev) {
+          this.explorer.selectPath(prev.node.path);
+        }
+        break;
+      }
+      case 'ArrowRight': {
+        event.preventDefault();
+        if (row.node.isDir && !row.expanded) {
+          void this.explorer.expandDirectory(row.projectId, row.node.path);
+        }
+        break;
+      }
+      case 'ArrowLeft': {
+        event.preventDefault();
+        if (row.node.isDir && row.expanded) {
+          this.explorer.collapseDirectory(row.node.path);
+        }
+        break;
+      }
+      case 'Enter': {
+        event.preventDefault();
+        if (row.node.isDir) {
+          void this.explorer.toggleDirectory(row.projectId, row.node.path);
+        } else {
+          this.fileOpened.emit(row.node);
+        }
+        break;
+      }
+      case 'F2': {
+        event.preventDefault();
+        this.openRenamePrompt(row);
+        break;
+      }
+      case 'F6': {
+        if (event.shiftKey) {
+          event.preventDefault();
+          this.openRenamePrompt(row);
+        }
+        break;
+      }
+      case 'Delete': {
+        event.preventDefault();
+        if (row.depth > 0) {
+          void this.explorer.deleteEntry(row.node.path, false);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  onRowContextMenu(event: MouseEvent, row: FlatTreeRow): void {
+    event.preventDefault();
+    this.explorer.selectPath(row.node.path);
+    const items = this.buildContextMenuItems(row);
+    this.contextMenu.openAt(event.clientX, event.clientY, items, `Actions for ${row.node.name}`);
+  }
+
+  buildContextMenuItems(row: FlatTreeRow): ContextMenuItem[] {
+    const parentDir = row.node.isDir ? row.node.path : this.parentDirectory(row.node.path);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'explorer.newFile',
+        label: 'New File...',
+        icon: '+',
+        action: () =>
+          this.inlinePrompt.set({
+            mode: 'newFile',
+            targetPath: parentDir,
+            projectId: row.projectId,
+            title: `New file in ${row.node.isDir ? row.node.name : 'folder'}`,
+            value: '',
+          }),
+      },
+      {
+        id: 'explorer.newFolder',
+        label: 'New Folder...',
+        icon: '+',
+        action: () =>
+          this.inlinePrompt.set({
+            mode: 'newFolder',
+            targetPath: parentDir,
+            projectId: row.projectId,
+            title: `New folder in ${row.node.isDir ? row.node.name : 'folder'}`,
+            value: '',
+          }),
+      },
+      {
+        id: 'explorer.rename',
+        label: row.depth === 0 ? 'Rename Project...' : 'Rename...',
+        shortcut: 'Shift+F6',
+        separatorBefore: true,
+        action: () => this.openRenamePrompt(row),
+      },
+      {
+        id: 'explorer.deleteTrash',
+        label: 'Delete (Move to Trash)',
+        shortcut: 'Del',
+        danger: true,
+        disabled: row.depth === 0,
+        action: () => void this.explorer.deleteEntry(row.node.path, false),
+      },
+      {
+        id: 'explorer.deletePermanent',
+        label: 'Delete Permanently',
+        danger: true,
+        disabled: row.depth === 0,
+        action: () => void this.explorer.deleteEntry(row.node.path, true),
+      },
+      {
+        id: 'explorer.copyPath',
+        label: 'Copy Path / Reference',
+        shortcut: 'Cmd+Shift+C',
+        separatorBefore: true,
+        action: () => {
+          void this.explorer.copyPathReference(row.projectRoot, row.node.path).then((ref) => {
+            if (ref) {
+              this.actionRequested.emit({
+                kind: 'copyPath',
+                projectId: row.projectId,
+                node: row.node,
+                payload: ref,
+              });
+            }
+          });
+        },
+      },
+      {
+        id: 'explorer.findInFiles',
+        label: 'Find in Files...',
+        shortcut: 'Cmd+Shift+F',
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'findInFiles',
+            projectId: row.projectId,
+            node: row.node,
+          }),
+      },
+      {
+        id: 'explorer.compareWith',
+        label: 'Compare With...',
+        disabled: row.node.isDir,
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'compareWith',
+            projectId: row.projectId,
+            node: row.node,
+          }),
+      },
+      {
+        id: 'explorer.localHistory',
+        label: 'Local History...',
+        separatorBefore: true,
+        disabled: row.node.isDir,
+        action: () => void this.explorer.openLocalHistory(row.node.path),
+      },
+      {
+        id: 'explorer.reload',
+        label: 'Reload from Disk',
+        action: () => void this.explorer.reloadDirectory(row.projectId, parentDir),
+      },
+    ];
+
+    if (row.node.isDir && row.depth > 0) {
+      items.push(
+        {
+          id: 'explorer.mark.sources',
+          label: 'Mark Directory As: Sources Root',
+          separatorBefore: true,
+          action: () =>
+            void this.explorer.markDirectory(row.projectId, row.node.relativePath, 'sourcesRoot'),
+        },
+        {
+          id: 'explorer.mark.tests',
+          label: 'Mark Directory As: Test Sources Root',
+          action: () =>
+            void this.explorer.markDirectory(
+              row.projectId,
+              row.node.relativePath,
+              'testSourcesRoot',
+            ),
+        },
+        {
+          id: 'explorer.mark.resources',
+          label: 'Mark Directory As: Resources',
+          action: () =>
+            void this.explorer.markDirectory(row.projectId, row.node.relativePath, 'resources'),
+        },
+        {
+          id: 'explorer.mark.excluded',
+          label: 'Mark Directory As: Excluded',
+          action: () =>
+            void this.explorer.markDirectory(row.projectId, row.node.relativePath, 'excluded'),
+        },
+        {
+          id: 'explorer.mark.library',
+          label: 'Mark Directory As: Library Root',
+          action: () =>
+            void this.explorer.markDirectory(row.projectId, row.node.relativePath, 'libraryRoot'),
+        },
+        {
+          id: 'explorer.mark.clear',
+          label: 'Unmark Directory',
+          disabled: row.node.directoryMark === null,
+          action: () =>
+            void this.explorer.markDirectory(row.projectId, row.node.relativePath, null),
+        },
+      );
+    }
+
+    return items;
+  }
+
+  startCreateInSelection(mode: 'newFile' | 'newFolder'): void {
+    const project = this.activeProject();
+    if (!project) {
+      return;
+    }
+    const selected = this.selectedPath();
+    const row = selected ? this.visibleRows().find((r) => r.node.path === selected) : undefined;
+    const targetDir = row
+      ? row.node.isDir
+        ? row.node.path
+        : this.parentDirectory(row.node.path)
+      : project.rootPath;
+
+    this.inlinePrompt.set({
+      mode,
+      targetPath: targetDir,
+      projectId: row?.projectId ?? project.id,
+      title: mode === 'newFile' ? 'New file name' : 'New folder name',
+      value: '',
+    });
+  }
+
+  openRenamePrompt(row: FlatTreeRow): void {
+    this.inlinePrompt.set({
+      mode: row.depth === 0 ? 'renameProject' : 'rename',
+      targetPath: row.node.path,
+      projectId: row.projectId,
+      title: row.depth === 0 ? 'Rename project' : `Rename ${row.node.name}`,
+      value: row.node.name,
+    });
+  }
+
+  updatePromptValue(event: Event): void {
+    const target = event.target as HTMLInputElement | null;
+    const value = target?.value ?? '';
+    this.inlinePrompt.update((prev) => (prev ? { ...prev, value } : null));
+  }
+
+  cancelInlinePrompt(): void {
+    this.inlinePrompt.set(null);
+  }
+
+  async submitInlinePrompt(event: Event): Promise<void> {
+    event.preventDefault();
+    const prompt = this.inlinePrompt();
+    if (!prompt) {
+      return;
+    }
+    const value = prompt.value.trim();
+    if (!value) {
+      return;
+    }
+
+    this.inlinePrompt.set(null);
+    switch (prompt.mode) {
+      case 'newFile':
+        await this.explorer.createFile(prompt.targetPath, value);
+        break;
+      case 'newFolder':
+        await this.explorer.createDirectory(prompt.targetPath, value);
+        break;
+      case 'rename':
+        await this.explorer.renameEntry(prompt.targetPath, value);
+        break;
+      case 'renameProject':
+        await this.explorer.renameProject(prompt.projectId, value);
+        break;
+    }
+  }
+
+  async restoreSelectedSnapshot(): Promise<void> {
+    const snapshotId = this.selectedSnapshotId();
+    const targetPath = this.historyTargetPath();
+    if (!snapshotId || !targetPath) {
+      return;
+    }
+    const restored = await this.explorer.restoreHistorySnapshot(snapshotId, targetPath);
+    if (restored) {
+      this.historyRestored.emit({ snapshot: restored, targetPath });
+    }
+  }
+
+  formatTimestamp(timestampMs: number): string {
+    const date = new Date(timestampMs);
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    const ss = String(date.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  private parentDirectory(path: string): string {
+    const clean = path.replace(/\\/g, '/').replace(/\/+$/, '');
+    const idx = clean.lastIndexOf('/');
+    return idx > 0 ? clean.slice(0, idx) : '/';
+  }
+}

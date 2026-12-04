@@ -94,7 +94,7 @@
             "lintFilePatterns": [
               "src/**/*.ts",
               "src/**/*.html",
-              "../../packages/ui-kit/src/**/*.ts"
+              "../../packages/*/src/**/*.ts"
             ]
           }
         }

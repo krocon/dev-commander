@@ -53,6 +53,15 @@ importers:
       '@angular/platform-browser':
         specifier: ^22.3.0
         version: 22.3.2(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))
+      '@dev-commander/ide-workbench':
+        specifier: workspace:*
+        version: link:../../packages/ide-workbench
+      '@dev-commander/shell-console':
+        specifier: workspace:*
+        version: link:../../packages/shell-console
+      '@dev-commander/super-editor':
+        specifier: workspace:*
+        version: link:../../packages/super-editor
       '@dev-commander/ui-kit':
         specifier: workspace:*
         version: link:../../packages/ui-kit
@@ -81,6 +90,63 @@ importers:
       '@angular/compiler-cli':
         specifier: ^22.3.0
         version: 22.3.2(@angular/compiler@22.3.2)(typescript@6.0.3)
+
+  packages/ide-workbench:
+    dependencies:
+      '@angular/common':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@dev-commander/shell-console':
+        specifier: workspace:*
+        version: link:../shell-console
+      '@dev-commander/super-editor':
+        specifier: workspace:*
+        version: link:../super-editor
+      '@dev-commander/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      '@guiexpert/angular-table':
+        specifier: 22.1.121
+        version: 22.1.121(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@guiexpert/table@1.1.121)
+      '@guiexpert/table':
+        specifier: 1.1.121
+        version: 1.1.121
+      tslib:
+        specifier: ^2.3.0
+        version: 2.9.1
+
+  packages/shell-console:
+    dependencies:
+      '@angular/common':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@dev-commander/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      tslib:
+        specifier: ^2.3.0
+        version: 2.9.1
+
+  packages/super-editor:
+    dependencies:
+      '@angular/common':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@dev-commander/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      tslib:
+        specifier: ^2.3.0
+        version: 2.9.1
 
   packages/ui-kit:
     devDependencies:

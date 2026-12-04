@@ -1,10 +1,46 @@
 use dc_core::{
-    AppInfo, AppearanceSettings, DcError, DcErrorCode, DcResult, DirEntry, FilePreview,
-    KeyBindingEntry, KeymapConfig, KeymapConflict, ThemeDescriptor, WorkspaceLayout,
-    builtin_themes, current_app_info, default_config_dir,
+    AppInfo, AppearanceSettings, DcError, DcErrorCode, DcResult, DeleteResult, DirEntry,
+    DirectoryMark, FilePreview, HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig,
+    KeymapConflict, LocalHistoryStore, ProjectTreeNode, ThemeDescriptor, WorkspaceLayout,
+    WorkspaceState, builtin_themes, current_app_info, default_config_dir,
 };
-use dc_shell::{ShellProfile, detect_profiles};
+use dc_editor_core::{
+    EditorSession, LanguageId, SearchMatch, SearchOptions, ViewportFrame, search_document,
+};
+use dc_shell::{
+    PtyManager, ShellOutputChunk, ShellProfile, ShellSessionInfo, ShellSignal, SpawnShellRequest,
+    detect_profiles,
+};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::State;
+use tauri::ipc::Channel;
+
+/// Shared native backend state owned by Tauri and accessed with short-lived locks.
+pub struct BackendState {
+    pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
+    pub pty: Arc<PtyManager>,
+    next_editor_id: AtomicU64,
+}
+
+impl Default for BackendState {
+    fn default() -> Self {
+        Self {
+            editors: Arc::new(Mutex::new(HashMap::new())),
+            pty: Arc::new(PtyManager::new()),
+            next_editor_id: AtomicU64::new(1),
+        }
+    }
+}
+
+impl BackendState {
+    pub fn next_buffer_id(&self) -> String {
+        let id = self.next_editor_id.fetch_add(1, Ordering::Relaxed);
+        format!("buf-{id}")
+    }
+}
 
 fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
     config_dir
@@ -87,6 +123,323 @@ pub async fn detect_keymap_conflicts(
     Ok(dc_core::detect_keymap_conflicts(&bindings))
 }
 
+// --- Prompt 004: Workspace, Project Explorer & Local History ---
+
+#[tauri::command]
+pub async fn load_workspace_state(config_dir: Option<String>) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || dc_core::load_workspace_state(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn open_project(
+    root_path: String,
+    attach: Option<bool>,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    let path = PathBuf::from(root_path);
+    let attach_mode = attach.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        if attach_mode {
+            dc_core::attach_project(&mut state, &path)?;
+        } else {
+            dc_core::open_project(&mut state, &path)?;
+        }
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn mark_directory(
+    project_id: String,
+    rel_path: String,
+    mark: Option<DirectoryMark>,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        dc_core::mark_directory(&mut state, &project_id, &rel_path, mark)?;
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn read_directory_tree(
+    project_root: String,
+    dir_path: String,
+) -> DcResult<Vec<ProjectTreeNode>> {
+    let root = PathBuf::from(project_root);
+    let target = PathBuf::from(dir_path);
+    tokio::task::spawn_blocking(move || {
+        let marks = BTreeMap::new();
+        dc_core::read_directory_tree_node(&root, &target, &marks)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
+    let target = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        if is_dir {
+            dc_core::create_directory(&target)
+        } else {
+            dc_core::create_file(&target, Some(b""))
+        }
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn rename_fs_entry(from: String, to: String) -> DcResult<()> {
+    let src = PathBuf::from(from);
+    let dst = PathBuf::from(to);
+    tokio::task::spawn_blocking(move || dc_core::rename_entry(&src, &dst))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn delete_fs_entry(
+    path: String,
+    workspace_root: String,
+    permanent: bool,
+) -> DcResult<DeleteResult> {
+    let target = PathBuf::from(path);
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || dc_core::delete_entry(&target, permanent, Some(&root)))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn list_local_history(
+    file_path: String,
+    config_dir: Option<String>,
+) -> DcResult<Vec<HistorySnapshot>> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    let path = PathBuf::from(file_path);
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        store.list_snapshots(&path)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn restore_local_history(
+    snapshot_id: String,
+    target_path: String,
+    config_dir: Option<String>,
+) -> DcResult<HistorySnapshot> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    let target = PathBuf::from(target_path);
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        let bytes = store.read_snapshot_content(&snapshot_id)?;
+        let snap = store.record_snapshot(
+            &target,
+            &bytes,
+            HistoryAction::Save,
+            Some("Restored from Local History".to_string()),
+        )?;
+        store.restore_snapshot(&snapshot_id, &target)?;
+        Ok(snap)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 005: Super-Editor Core ---
+
+#[tauri::command]
+pub async fn editor_open_file(
+    path: String,
+    state: State<'_, BackendState>,
+) -> DcResult<(String, ViewportFrame)> {
+    let editors = Arc::clone(&state.editors);
+    let buffer_id = state.next_buffer_id();
+    let file_path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        let session = EditorSession::open_file(&file_path, Some(&cancel))?;
+        let frame = session.viewport_frame(1, 60, 0, 160);
+        let mut guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+        guard.insert(buffer_id.clone(), session);
+        Ok((buffer_id, frame))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn editor_create_buffer(
+    text: String,
+    language: Option<LanguageId>,
+    state: State<'_, BackendState>,
+) -> DcResult<(String, ViewportFrame)> {
+    let editors = Arc::clone(&state.editors);
+    let buffer_id = state.next_buffer_id();
+    tokio::task::spawn_blocking(move || {
+        let mut session = EditorSession::from_text(&text);
+        if let Some(lang) = language {
+            session.set_language(lang);
+        }
+        let frame = session.viewport_frame(1, 60, 0, 160);
+        let mut guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+        guard.insert(buffer_id.clone(), session);
+        Ok((buffer_id, frame))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn editor_get_frame(
+    buffer_id: String,
+    first_line: usize,
+    visible_rows: usize,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(session.viewport_frame(first_line, visible_rows, 0, 160))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn editor_search(
+    buffer_id: String,
+    query: String,
+    options: SearchOptions,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<SearchMatch>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        search_document(session.document(), &query, options)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn editor_close_buffer(
+    buffer_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let mut guard = state
+        .editors
+        .lock()
+        .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
+    guard.remove(&buffer_id);
+    Ok(())
+}
+
+// --- Prompt 009: Shell Console PTY ---
+
+#[tauri::command]
+pub async fn detect_shell_profiles() -> DcResult<Vec<ShellProfile>> {
+    tokio::task::spawn_blocking(detect_profiles)
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn shell_spawn_session(
+    request: SpawnShellRequest,
+    on_chunk: Channel<ShellOutputChunk>,
+    state: State<'_, BackendState>,
+) -> DcResult<ShellSessionInfo> {
+    let pty = Arc::clone(&state.pty);
+    tokio::task::spawn_blocking(move || {
+        pty.spawn_session(request, move |chunk| {
+            let _ = on_chunk.send(chunk);
+        })
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn shell_write_input(
+    session_id: String,
+    data: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let pty = Arc::clone(&state.pty);
+    tokio::task::spawn_blocking(move || pty.write_input(&session_id, data.as_bytes()))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn shell_resize(
+    session_id: String,
+    cols: u16,
+    rows: u16,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let pty = Arc::clone(&state.pty);
+    tokio::task::spawn_blocking(move || pty.resize(&session_id, cols, rows))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn shell_signal(
+    session_id: String,
+    signal: ShellSignal,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let pty = Arc::clone(&state.pty);
+    tokio::task::spawn_blocking(move || pty.send_signal(&session_id, signal))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn shell_close_session(
+    session_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Option<i32>> {
+    let pty = Arc::clone(&state.pty);
+    tokio::task::spawn_blocking(move || pty.close_session(&session_id))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
 #[tauri::command]
 pub async fn read_directory(path: String) -> DcResult<Vec<DirEntry>> {
     let dir_path = PathBuf::from(path);
@@ -101,13 +454,6 @@ pub async fn read_text_preview(path: String, max_bytes: Option<usize>) -> DcResu
     tokio::task::spawn_blocking(move || dc_core::read_text_preview(&file_path, max_bytes))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn detect_shell_profiles() -> DcResult<Vec<ShellProfile>> {
-    tokio::task::spawn_blocking(detect_profiles)
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
 }
 
 #[cfg(test)]

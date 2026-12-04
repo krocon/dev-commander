@@ -1,0 +1,23 @@
+{
+  "name": "@dev-commander/ide-workbench",
+  "version": "0.1.0",
+  "description": "IDE Workbench panels (Project Explorer, Structure, Search, npm/pnpm, Docker, SQL, AI, Settings)",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@dev-commander/shell-console": "workspace:*",
+    "@dev-commander/super-editor": "workspace:*",
+    "@dev-commander/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "@angular/common": "^22.0.0",
+    "@angular/core": "^22.0.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
+    "tslib": "^2.3.0"
+  }
+}
