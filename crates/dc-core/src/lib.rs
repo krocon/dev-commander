@@ -6,6 +6,7 @@ pub mod fs_ops;
 pub mod keymap;
 pub mod layout;
 pub mod local_history;
+pub mod packages;
 pub mod search;
 pub mod settings;
 pub mod theme;
@@ -32,6 +33,13 @@ pub use layout::{
     load_workspace_layout, save_workspace_layout, split_pane,
 };
 pub use local_history::{HistoryAction, HistorySnapshot, LocalHistoryStore};
+pub use packages::{
+    FrameworkGeneratorKind, FrameworkKind, GeneratedFile, PackageManagerKind, PackageScript,
+    RUN_CONFIGS_FILE_NAME, RunConfigKind, RunConfiguration, WorkspacePackageInfo,
+    WorkspacePackagesReport, detect_package_manager, extract_script_line_numbers,
+    find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
+    scan_workspace_packages, write_generated_files,
+};
 pub use search::{
     ReplacePreviewItem, ReplaceSummary, SearchScope, WorkspaceFileEntry, WorkspaceSearchHit,
     WorkspaceSearchOptions, WorkspaceSearchStats, list_workspace_files, preview_replace_in_files,

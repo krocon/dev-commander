@@ -1,6 +1,6 @@
 [package]
 name = "dc-git"
-description = "Git-Browser engine (branches, commit graph, status, worktrees) for Dev Commander"
+description = "Git-Browser engine (branches, commit graph, status, staging, worktrees, stash, blame, patch) for Dev Commander"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,4 +9,10 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+dc-core.workspace = true
+regex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,15 +1,25 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
+import { GitBrowserComponent } from '@dev-commander/git-browser';
 import {
   BookmarkEntry,
   BookmarksPanelComponent,
+  DatabaseStudioComponent,
   DockerComposeOpenFileEvent,
   DockerExecShellRequest,
   DockerExplorerComponent,
   FindInFilesComponent,
+  FrameworkGeneratorComponent,
+  GeneratedFile,
+  LspDiagnostic,
+  LspService,
+  NpmScriptsPanelComponent,
+  ProblemsPanelComponent,
   ProjectExplorerActionEvent,
   ProjectExplorerComponent,
   ProjectTreeNode,
+  ScriptRunRequest,
+  SettingsDialogComponent,
   StructurePanelComponent,
   WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench';
@@ -29,11 +39,9 @@ import {
   CommandPaletteComponent,
   ContextMenuComponent,
   ContextMenuService,
-  DataGridComponent,
   KeyboardDispatcherService,
   LayoutService,
   MenuBarComponent,
-  ModalDialogComponent,
   PaletteExtraItem,
   SplitPaneComponent,
   ThemeService,
@@ -41,7 +49,6 @@ import {
   ToastService,
   TooltipDirective,
 } from '@dev-commander/ui-kit';
-import { ColumnDef, TableApi, TableFactory, px120, px160, px80 } from '@guiexpert/table';
 import { AppInfo, IdeBackendApi, ShellProfile } from './core/backend/ide-backend.api';
 
 interface EditorFileTab {
@@ -50,14 +57,6 @@ interface EditorFileTab {
   readonly path: string;
   readonly language: string;
   readonly lines: readonly { readonly text: string; readonly runnableScript?: string }[];
-}
-
-interface GitCommitRow {
-  readonly hash: string;
-  readonly branch: string;
-  readonly subject: string;
-  readonly author: string;
-  readonly date: string;
 }
 
 const INITIAL_FILES: readonly EditorFileTab[] = [
@@ -138,23 +137,6 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
   },
 ];
 
-const SAMPLE_COMMITS: GitCommitRow[] = [
-  {
-    hash: '000init',
-    branch: 'HEAD -> main',
-    subject: 'feat(init): scaffold pnpm + Cargo monorepo, AI rules, prompts & 24 themes',
-    author: 'Marc Kronberg',
-    date: '2026-12-04 19:40',
-  },
-  {
-    hash: 'eeea90d',
-    branch: 'origin/main',
-    subject: 'init',
-    author: 'guiexpert',
-    date: '2026-12-04 19:27',
-  },
-];
-
 @Component({
   selector: 'dc-root',
   imports: [
@@ -162,13 +144,17 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
     BreadcrumbsComponent,
     CommandPaletteComponent,
     ContextMenuComponent,
-    DataGridComponent,
+    DatabaseStudioComponent,
     DockerExplorerComponent,
     FileCompareComponent,
     FindInFilesComponent,
+    FrameworkGeneratorComponent,
+    GitBrowserComponent,
     MenuBarComponent,
-    ModalDialogComponent,
+    NpmScriptsPanelComponent,
+    ProblemsPanelComponent,
     ProjectExplorerComponent,
+    SettingsDialogComponent,
     ShellConsoleComponent,
     SplitPaneComponent,
     StructurePanelComponent,
@@ -184,6 +170,7 @@ export class App implements OnInit {
   readonly layoutService = inject(LayoutService);
   readonly actionCatalog = inject(ActionCatalogService);
   readonly keyboardDispatcher = inject(KeyboardDispatcherService);
+  readonly lspService = inject(LspService);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly toastService = inject(ToastService);
   private readonly backend = inject(IdeBackendApi);
@@ -197,6 +184,7 @@ export class App implements OnInit {
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
   readonly commandPaletteOpen = signal<boolean>(false);
+  readonly generatorOpen = signal<boolean>(false);
 
   readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
     ...this.files().map((file) => ({
@@ -228,18 +216,6 @@ export class App implements OnInit {
   readonly aiAgents = computed(() =>
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
-
-  readonly gitTableApi = signal<TableApi | undefined>(undefined);
-  readonly gitTableModel = TableFactory.createTableModel({
-    rows: SAMPLE_COMMITS,
-    columnDefs: [
-      ColumnDef.create({ property: 'hash', headerLabel: 'Hash', width: px80 }),
-      ColumnDef.create({ property: 'branch', headerLabel: 'Ref', width: px120 }),
-      ColumnDef.create({ property: 'subject', headerLabel: 'Commit Message', width: px160 }),
-      ColumnDef.create({ property: 'author', headerLabel: 'Author', width: px120 }),
-      ColumnDef.create({ property: 'date', headerLabel: 'Date', width: px120 }),
-    ],
-  });
 
   readonly npmScripts = [
     'start',
@@ -373,6 +349,22 @@ export class App implements OnInit {
     this.toastService.show(`Compose service ${ev.serviceName} (${ev.filePath}:${ev.lineNumber})`, {
       severity: 'info',
     });
+  }
+
+  onPackageScriptRun(req: ScriptRunRequest): void {
+    this.runScript(req.scriptName);
+  }
+
+  onDiagnosticSelected(diag: LspDiagnostic): void {
+    this.toastService.show(`${diag.severity.toUpperCase()}: ${diag.message}`, {
+      detail: `${diag.uri}:${diag.range.start.line + 1}`,
+      severity: diag.severity === 'error' ? 'error' : 'warning',
+    });
+  }
+
+  onFilesGenerated(files: readonly GeneratedFile[]): void {
+    this.generatorOpen.set(false);
+    this.toastService.show(`Generated ${files.length} framework file(s)`, { severity: 'success' });
   }
 
   onExplorerFileOpened(node: ProjectTreeNode): void {

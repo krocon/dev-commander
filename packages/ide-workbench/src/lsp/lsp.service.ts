@@ -1,0 +1,575 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+import {
+  DiagnosticSeverity,
+  InspectionHealth,
+  LSP_BACKEND_API,
+  LspBackendApi,
+  LspCodeAction,
+  LspCompletionItem,
+  LspDiagnostic,
+  LspHover,
+  LspRange,
+  LspServerKind,
+  LspServerState,
+  LspServerStatus,
+  ProblemsScope,
+  ProblemsSeverityFilter,
+  RustRunnableTarget,
+} from './lsp.models';
+
+export function diagnosticKey(diag: LspDiagnostic): string {
+  return `${diag.uri}:${diag.range.start.line}:${diag.range.start.character}:${diag.code ?? ''}:${diag.message}`;
+}
+
+export function formatDiagnosticFileName(uri: string): string {
+  const clean = uri.replace(/^file:\/\//, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+export function formatDiagnosticRelativePath(uri: string): string {
+  return uri.replace(/^file:\/\/\/workspace\/dev-commander\//, '').replace(/^file:\/\//, '');
+}
+
+export function formatSeverityLabel(severity: DiagnosticSeverity): string {
+  switch (severity) {
+    case 'error':
+      return 'Error';
+    case 'warning':
+      return 'Warning';
+    case 'information':
+      return 'Info';
+    case 'hint':
+      return 'Hint';
+  }
+}
+
+export function formatServerStateLabel(state: LspServerState): string {
+  switch (state) {
+    case 'ready':
+      return 'Ready';
+    case 'indexing':
+      return 'Indexing';
+    case 'starting':
+      return 'Starting';
+    case 'stopped':
+      return 'Stopped';
+    case 'error':
+      return 'Error';
+  }
+}
+
+/**
+ * Deterministic browser fallback backend so `pnpm start` and Vitest run without a Tauri runtime.
+ */
+export class BrowserLspBackendFake implements LspBackendApi {
+  private servers: LspServerStatus[] = [
+    {
+      kind: 'typeScript',
+      name: 'vtsls (TypeScript / JS)',
+      state: 'ready',
+      binaryPath: '/workspace/dev-commander/node_modules/.bin/vtsls',
+      workspaceRoot: '/workspace/dev-commander',
+      progress: null,
+      message: 'Ready',
+      restartCount: 0,
+    },
+    {
+      kind: 'angular',
+      name: 'Angular Language Server',
+      state: 'ready',
+      binaryPath: '/workspace/dev-commander/node_modules/.bin/ngserver',
+      workspaceRoot: '/workspace/dev-commander',
+      progress: null,
+      message: 'Ready',
+      restartCount: 0,
+    },
+    {
+      kind: 'rustAnalyzer',
+      name: 'rust-analyzer',
+      state: 'indexing',
+      binaryPath: '~/.cargo/bin/rust-analyzer',
+      workspaceRoot: '/workspace/dev-commander',
+      progress: {
+        token: 'cargo-check',
+        title: 'Indexing crates',
+        message: 'crates/dc-lsp',
+        percentage: 84,
+        done: false,
+      },
+      message: 'Indexing crates (84%)',
+      restartCount: 0,
+    },
+  ];
+
+  private diagnostics: LspDiagnostic[] = [
+    {
+      uri: 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
+      range: {
+        start: { line: 41, character: 14 },
+        end: { line: 41, character: 29 },
+      },
+      severity: 'error',
+      code: 'TS2322',
+      source: 'ts',
+      message: "Type 'string | undefined' is not assignable to type 'string'.",
+      tags: [],
+    },
+    {
+      uri: 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
+      range: {
+        start: { line: 12, character: 9 },
+        end: { line: 12, character: 23 },
+      },
+      severity: 'warning',
+      code: 'TS6133',
+      source: 'ts',
+      message: "'legacyLayoutId' is declared but its value is never read.",
+      tags: ['unnecessary'],
+    },
+    {
+      uri: 'file:///workspace/dev-commander/crates/dc-lsp/src/client.rs',
+      range: {
+        start: { line: 118, character: 8 },
+        end: { line: 118, character: 24 },
+      },
+      severity: 'error',
+      code: 'E0382',
+      source: 'rustc',
+      message: 'borrow of moved value: `workspace_root`',
+      tags: [],
+    },
+    {
+      uri: 'file:///workspace/dev-commander/crates/dc-lsp/src/discovery.rs',
+      range: {
+        start: { line: 64, character: 4 },
+        end: { line: 64, character: 21 },
+      },
+      severity: 'warning',
+      code: 'clippy::needless_borrow',
+      source: 'clippy',
+      message:
+        'this expression creates a reference which is immediately dereferenced by the compiler',
+      tags: [],
+    },
+    {
+      uri: 'file:///workspace/dev-commander/packages/super-editor/src/editor.component.ts',
+      range: {
+        start: { line: 87, character: 2 },
+        end: { line: 87, character: 18 },
+      },
+      severity: 'information',
+      code: 'NG8107',
+      source: 'angular',
+      message: 'The left side of this optional chain operation does not include null or undefined.',
+      tags: [],
+    },
+    {
+      uri: 'file:///workspace/dev-commander/crates/dc-editor-core/src/frame.rs',
+      range: {
+        start: { line: 29, character: 12 },
+        end: { line: 29, character: 28 },
+      },
+      severity: 'hint',
+      code: 'rust-analyzer',
+      source: 'rust-analyzer',
+      message: 'Consider adding an explicit inline type annotation for clarity.',
+      tags: [],
+    },
+  ];
+
+  async listServerStatuses(): Promise<readonly LspServerStatus[]> {
+    return [...this.servers];
+  }
+
+  async restartServer(kind: LspServerKind): Promise<LspServerStatus> {
+    const existing = this.servers.find((s) => s.kind === kind);
+    const updated: LspServerStatus = existing
+      ? {
+          ...existing,
+          state: 'ready',
+          progress: null,
+          message: 'Restarted and ready',
+          restartCount: existing.restartCount + 1,
+        }
+      : {
+          kind,
+          name: kind,
+          state: 'ready',
+          binaryPath: null,
+          workspaceRoot: '/workspace/dev-commander',
+          progress: null,
+          message: 'Started',
+          restartCount: 1,
+        };
+
+    this.servers = existing
+      ? this.servers.map((s) => (s.kind === kind ? updated : s))
+      : [...this.servers, updated];
+    return updated;
+  }
+
+  async getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]> {
+    if (!uri) {
+      return [...this.diagnostics];
+    }
+    return this.diagnostics.filter((d) => d.uri === uri);
+  }
+
+  async requestCompletion(): Promise<readonly LspCompletionItem[]> {
+    return [
+      {
+        label: 'detect_language_servers',
+        kind: 'function',
+        detail: 'fn(workspace_root: &Path) -> Vec<DetectedServer>',
+        documentation: 'Detects JS/TS and Rust language servers in workspace and PATH.',
+        insertText: 'detect_language_servers($1)',
+        insertTextFormat: 2,
+        additionalTextEdits: [],
+      },
+      {
+        label: 'LspOrchestrator',
+        kind: 'struct',
+        detail: 'struct dc_lsp::LspOrchestrator',
+        documentation: 'Coordinates multiple active language servers per workspace.',
+        insertText: 'LspOrchestrator',
+        insertTextFormat: 1,
+        additionalTextEdits: [],
+      },
+    ];
+  }
+
+  async requestHover(): Promise<LspHover | null> {
+    return {
+      contents: '```ts\nfunction resolveWorkspaceRoot(path: string): string\n```',
+      range: null,
+    };
+  }
+
+  async requestCodeActions(
+    uri: string,
+    range: LspRange,
+    diagnostics: readonly LspDiagnostic[],
+  ): Promise<readonly LspCodeAction[]> {
+    const first = diagnostics[0];
+    if (!first) {
+      return [];
+    }
+
+    if (first.code === 'TS2322') {
+      return [
+        {
+          title: "Fallback to empty string (`?? ''`)",
+          kind: 'quickfix',
+          isPreferred: true,
+          edit: {
+            changes: {
+              [uri]: [{ range, newText: "value ?? ''" }],
+            },
+          },
+        },
+        {
+          title: 'Add non-null assertion (`!`)',
+          kind: 'quickfix',
+          isPreferred: false,
+          edit: {
+            changes: {
+              [uri]: [{ range, newText: 'value!' }],
+            },
+          },
+        },
+      ];
+    }
+
+    if (first.code === 'TS6133') {
+      return [
+        {
+          title: 'Remove unused declaration',
+          kind: 'quickfix',
+          isPreferred: true,
+          edit: {
+            changes: {
+              [uri]: [{ range, newText: '' }],
+            },
+          },
+        },
+      ];
+    }
+
+    if (first.code === 'E0382') {
+      return [
+        {
+          title: 'Borrow `&workspace_root` instead of moving',
+          kind: 'quickfix',
+          isPreferred: true,
+          edit: {
+            changes: {
+              [uri]: [{ range, newText: '&workspace_root' }],
+            },
+          },
+        },
+      ];
+    }
+
+    return [
+      {
+        title: `Suppress diagnostic ${first.code ?? ''}`.trim(),
+        kind: 'quickfix',
+        isPreferred: false,
+        edit: null,
+      },
+    ];
+  }
+
+  async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
+    const targets: RustRunnableTarget[] = [];
+    const lines = text.split(/\r?\n/);
+    let pendingKind: 'test' | 'asyncTest' | null = null;
+    lines.forEach((line, index) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('#[tokio::test')) {
+        pendingKind = 'asyncTest';
+      } else if (trimmed === '#[test]') {
+        pendingKind = 'test';
+      } else {
+        const match = /^(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/.exec(trimmed);
+        if (match) {
+          const name = match[1];
+          if (pendingKind) {
+            targets.push({
+              kind: pendingKind,
+              name,
+              line: index + 1,
+              command: `cargo test ${name}`,
+              args: ['test', name],
+            });
+            pendingKind = null;
+          } else if (name === 'main') {
+            targets.push({
+              kind: 'main',
+              name,
+              line: index + 1,
+              command: 'cargo run',
+              args: ['run'],
+            });
+          }
+        }
+      }
+    });
+    return targets;
+  }
+
+  removeDiagnostic(target: LspDiagnostic): void {
+    const key = diagnosticKey(target);
+    this.diagnostics = this.diagnostics.filter((d) => diagnosticKey(d) !== key);
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class LspService {
+  private readonly injectedBackend = inject(LSP_BACKEND_API, { optional: true });
+  private readonly fallbackBackend = new BrowserLspBackendFake();
+
+  private get backend(): LspBackendApi {
+    return this.injectedBackend ?? this.fallbackBackend;
+  }
+
+  private readonly serversSignal = signal<readonly LspServerStatus[]>([]);
+  private readonly diagnosticsSignal = signal<readonly LspDiagnostic[]>([]);
+  private readonly activeFileUriSignal = signal<string | null>(
+    'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
+  );
+  private readonly scopeSignal = signal<ProblemsScope>('project');
+  private readonly severityFilterSignal = signal<ProblemsSeverityFilter>('all');
+  private readonly searchQuerySignal = signal<string>('');
+  private readonly selectedDiagnosticKeySignal = signal<string | null>(null);
+  private readonly quickFixesSignal = signal<readonly LspCodeAction[]>([]);
+  private readonly loadingSignal = signal<boolean>(false);
+  private readonly statusMessageSignal = signal<string | null>(null);
+  private readonly errorMessageSignal = signal<string | null>(null);
+
+  readonly servers = this.serversSignal.asReadonly();
+  readonly diagnostics = this.diagnosticsSignal.asReadonly();
+  readonly activeFileUri = this.activeFileUriSignal.asReadonly();
+  readonly scope = this.scopeSignal.asReadonly();
+  readonly severityFilter = this.severityFilterSignal.asReadonly();
+  readonly searchQuery = this.searchQuerySignal.asReadonly();
+  readonly selectedDiagnosticKey = this.selectedDiagnosticKeySignal.asReadonly();
+  readonly quickFixes = this.quickFixesSignal.asReadonly();
+  readonly loading = this.loadingSignal.asReadonly();
+  readonly statusMessage = this.statusMessageSignal.asReadonly();
+  readonly errorMessage = this.errorMessageSignal.asReadonly();
+
+  readonly scopedDiagnostics = computed<readonly LspDiagnostic[]>(() => {
+    const all = this.diagnosticsSignal();
+    if (this.scopeSignal() === 'project') {
+      return all;
+    }
+    const activeUri = this.activeFileUriSignal();
+    if (!activeUri) {
+      return [];
+    }
+    return all.filter((d) => d.uri === activeUri);
+  });
+
+  readonly errorCount = computed(
+    () => this.scopedDiagnostics().filter((d) => d.severity === 'error').length,
+  );
+
+  readonly warningCount = computed(
+    () => this.scopedDiagnostics().filter((d) => d.severity === 'warning').length,
+  );
+
+  readonly infoCount = computed(
+    () =>
+      this.scopedDiagnostics().filter((d) => d.severity === 'information' || d.severity === 'hint')
+        .length,
+  );
+
+  readonly totalScopedCount = computed(() => this.scopedDiagnostics().length);
+
+  readonly inspectionHealth = computed<InspectionHealth>(() => {
+    if (this.errorCount() > 0) {
+      return 'errors';
+    }
+    if (this.warningCount() > 0) {
+      return 'warnings';
+    }
+    if (this.infoCount() > 0) {
+      return 'info';
+    }
+    return 'clean';
+  });
+
+  readonly filteredDiagnostics = computed<readonly LspDiagnostic[]>(() => {
+    const severity = this.severityFilterSignal();
+    const query = this.searchQuerySignal().trim().toLowerCase();
+
+    return this.scopedDiagnostics().filter((diag) => {
+      if (severity === 'error' && diag.severity !== 'error') {
+        return false;
+      }
+      if (severity === 'warning' && diag.severity !== 'warning') {
+        return false;
+      }
+      if (severity === 'info' && diag.severity !== 'information' && diag.severity !== 'hint') {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      return (
+        diag.message.toLowerCase().includes(query) ||
+        diag.uri.toLowerCase().includes(query) ||
+        (diag.code?.toLowerCase().includes(query) ?? false) ||
+        (diag.source?.toLowerCase().includes(query) ?? false)
+      );
+    });
+  });
+
+  readonly selectedDiagnostic = computed<LspDiagnostic | null>(() => {
+    const key = this.selectedDiagnosticKeySignal();
+    const items = this.filteredDiagnostics();
+    if (!key) {
+      return items[0] ?? null;
+    }
+    return items.find((d) => diagnosticKey(d) === key) ?? items[0] ?? null;
+  });
+
+  async initialize(): Promise<void> {
+    await this.refresh();
+  }
+
+  async refresh(): Promise<void> {
+    this.loadingSignal.set(true);
+    this.errorMessageSignal.set(null);
+    try {
+      const [servers, diagnostics] = await Promise.all([
+        this.backend.listServerStatuses(),
+        this.backend.getDiagnostics(),
+      ]);
+      this.serversSignal.set(servers);
+      this.diagnosticsSignal.set(diagnostics);
+      const first = this.selectedDiagnostic();
+      if (first) {
+        await this.loadQuickFixes(first);
+      } else {
+        this.quickFixesSignal.set([]);
+      }
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.loadingSignal.set(false);
+    }
+  }
+
+  setScope(scope: ProblemsScope): void {
+    this.scopeSignal.set(scope);
+  }
+
+  setSeverityFilter(filter: ProblemsSeverityFilter): void {
+    this.severityFilterSignal.set(filter);
+  }
+
+  setActiveFileUri(uri: string | null): void {
+    this.activeFileUriSignal.set(uri);
+  }
+
+  setSearchQuery(query: string): void {
+    this.searchQuerySignal.set(query);
+  }
+
+  clearSearchQuery(): void {
+    this.searchQuerySignal.set('');
+  }
+
+  async selectDiagnostic(diagnostic: LspDiagnostic | null): Promise<void> {
+    this.selectedDiagnosticKeySignal.set(diagnostic ? diagnosticKey(diagnostic) : null);
+    if (diagnostic) {
+      await this.loadQuickFixes(diagnostic);
+    } else {
+      this.quickFixesSignal.set([]);
+    }
+  }
+
+  async loadQuickFixes(diagnostic: LspDiagnostic): Promise<void> {
+    try {
+      const actions = await this.backend.requestCodeActions(diagnostic.uri, diagnostic.range, [
+        diagnostic,
+      ]);
+      this.quickFixesSignal.set(actions);
+    } catch {
+      this.quickFixesSignal.set([]);
+    }
+  }
+
+  async applyQuickFix(action: LspCodeAction): Promise<void> {
+    const target = this.selectedDiagnostic();
+    if (target && this.injectedBackend === null) {
+      this.fallbackBackend.removeDiagnostic(target);
+      const remaining = await this.backend.getDiagnostics();
+      this.diagnosticsSignal.set(remaining);
+    }
+    this.quickFixesSignal.set([]);
+    this.statusMessageSignal.set(`Applied quick fix: ${action.title}`);
+  }
+
+  async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
+    this.loadingSignal.set(true);
+    this.errorMessageSignal.set(null);
+    try {
+      const updated = await this.backend.restartServer(kind, workspaceRoot);
+      this.serversSignal.update((list) => {
+        const exists = list.some((s) => s.kind === updated.kind);
+        return exists
+          ? list.map((s) => (s.kind === updated.kind ? updated : s))
+          : [...list, updated];
+      });
+      this.statusMessageSignal.set(`Restarted ${updated.name}`);
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.loadingSignal.set(false);
+    }
+  }
+}

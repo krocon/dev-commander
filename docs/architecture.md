@@ -121,6 +121,11 @@ dev-commander/
 | `workspace_search` / `workspace_replace_in_files` / `list_workspace_files` / `list_bookmarks` / `toggle_bookmark` | `root`, `WorkspaceSearchOptions`, `Channel<WorkspaceSearchHit>` | `ReplaceSummary` / `BookmarkEntry[]` | `dc-core` |
 | `diff_compute` / `diff_merge_three_way` / `diff_compare_directories` | `left`, `right`, `base?`, `DiffOptions` | `FullDiffResult` / `MergeResult` / `DirDiffEntry[]` | `dc-diff` |
 | `docker_daemon_status` / `docker_discover_compose` / `docker_load_registries` / `docker_save_registries` | `workspaceRoot` / `RegistryConfig[]` | `DaemonStatus` / `ComposeProject[]` / `RegistryConfig[]` | `dc-docker` |
+| `structured_format_json` / `structured_render_markdown` / `structured_expand_emmet` | `text`, `JsonFormatMode` / `abbreviation` | `string` / `MarkdownRenderResult` | `dc-editor-core` |
+| `git_status` / `git_log_graph` / `git_branches` / `git_commit_detail` / `git_worktrees` | `repoPath`, `CommitFilter?` | `GitStatusSummary` / `CommitGraphRow[]` / `WorktreeInfo[]` | `dc-git` |
+| `workspace_scan_packages` / `framework_generate_preview` | `workspaceRoot` / `FrameworkGeneratorKind` | `WorkspacePackagesReport` / `GeneratedFile[]` | `dc-core` |
+| `lsp_detect_servers` / `lsp_extract_rust_runnables` | `workspaceRoot` / `source` | `DetectedServer[]` / `RustRunnableTarget[]` | `dc-lsp` |
+| `sql_test_connection` / `sql_introspect_schema` / `sql_execute_query` / `sql_export_result` | `ConnectionConfig`, `sql`, `ExportFormat` | `DatabaseSchema` / `QueryResult` / `string` | `dc-sql` |
 | `shell_spawn_session` / `shell_write_input` / `shell_resize` / `shell_signal` / `shell_close_session` | `SpawnShellRequest`, `Channel<ShellOutputChunk>` | `ShellSessionInfo` + Stream | `dc-shell` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |

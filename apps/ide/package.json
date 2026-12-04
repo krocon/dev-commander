@@ -22,6 +22,7 @@
     "@angular/core": "^22.3.0",
     "@angular/platform-browser": "^22.3.0",
     "@dev-commander/file-compare": "workspace:*",
+    "@dev-commander/git-browser": "workspace:*",
     "@dev-commander/ide-workbench": "workspace:*",
     "@dev-commander/shell-console": "workspace:*",
     "@dev-commander/super-editor": "workspace:*",

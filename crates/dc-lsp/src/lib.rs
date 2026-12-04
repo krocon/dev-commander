@@ -1,0 +1,593 @@
+//! Language Server Protocol orchestrator (`crates/dc-lsp`) for JS/TS & Rust.
+//!
+//! Pure, Tauri-free Rust crate providing:
+//! - JSON-RPC 2.0 `Content-Length` stdio framing codec and typed LSP 3.17 DTOs (`protocol`)
+//! - Cross-platform JS/TS & Rust language server discovery + Cargo gutter runnable extraction (`discovery`)
+//! - Async multi-server [`LspClient`] & [`LspOrchestrator`] with diagnostics/progress streaming (`client`)
+
+pub mod client;
+pub mod discovery;
+pub mod protocol;
+
+pub use client::{
+    LspClient, LspEvent, LspOrchestrator, path_to_file_uri, server_kind_for_language_id,
+    server_kind_for_path,
+};
+pub use discovery::{
+    DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
+    detect_cargo_workspace_root, detect_language_servers, detect_language_servers_with_env,
+    extract_rust_runnable_targets,
+};
+pub use protocol::{
+    CompletionItemKind, DiagnosticSeverity, LspCodeAction, LspCompletionItem, LspDiagnostic,
+    LspHover, LspInlayHint, LspLocation, LspPosition, LspProgressStatus, LspRange, LspServerKind,
+    LspServerState, LspServerStatus, LspTextEdit, LspWorkspaceEdit, MAX_RPC_MESSAGE_BYTES,
+    TextDocumentContentChange, diagnostic_to_lsp_wire, encode_rpc_bytes, encode_rpc_message,
+    parse_code_actions, parse_completion_response, parse_hover_response, parse_inlay_hints,
+    parse_location_response, parse_progress_params, parse_publish_diagnostics, parse_text_edits,
+    parse_workspace_edit, read_rpc_message, read_rpc_message_sync,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+    async fn write_framed<W: AsyncWrite + Unpin>(writer: &mut W, payload: &Value) {
+        let bytes = encode_rpc_message(payload).expect("encode mock rpc message");
+        writer.write_all(&bytes).await.expect("write mock message");
+        writer.flush().await.expect("flush mock message");
+    }
+
+    /// Deterministic in-memory JSON-RPC 2.0 Mock LSP Server running over `tokio::io::duplex`.
+    async fn run_mock_lsp_server<R, W>(reader: R, mut writer: W)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut buf_reader = BufReader::new(reader);
+        let mut documents: HashMap<String, String> = HashMap::new();
+
+        while let Ok(Some(msg)) = read_rpc_message(&mut buf_reader).await {
+            let id = msg.get("id").cloned();
+            let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                continue;
+            };
+            let params = msg.get("params").unwrap_or(&Value::Null);
+
+            match method {
+                "initialize" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "serverInfo": { "name": "dc-mock-lsp", "version": "1.0.0" },
+                                "capabilities": {
+                                    "textDocumentSync": 2,
+                                    "completionProvider": { "triggerCharacters": ["."] },
+                                    "hoverProvider": true,
+                                    "definitionProvider": true,
+                                    "referencesProvider": true,
+                                    "renameProvider": true,
+                                    "codeActionProvider": true,
+                                    "inlayHintProvider": true,
+                                    "documentFormattingProvider": true
+                                }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "initialized" => {
+                    // Emit a $/progress sequence to verify progress tracking.
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "$/progress",
+                            "params": {
+                                "token": "idx-1",
+                                "value": { "kind": "begin", "title": "Indexing workspace", "percentage": 50 }
+                            }
+                        }),
+                    )
+                    .await;
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "$/progress",
+                            "params": {
+                                "token": "idx-1",
+                                "value": { "kind": "end", "title": "Indexing workspace", "message": "Done" }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/didOpen" => {
+                    let uri = params["textDocument"]["uri"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let text = params["textDocument"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    documents.insert(uri.clone(), text.clone());
+                    publish_mock_diagnostics(&mut writer, &uri, &text).await;
+                }
+                "textDocument/didChange" => {
+                    let uri = params["textDocument"]["uri"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    if let Some(changes) = params["contentChanges"].as_array() {
+                        let doc = documents.entry(uri.clone()).or_default();
+                        for change in changes {
+                            if let Some(text) = change.get("text").and_then(Value::as_str) {
+                                if change.get("range").is_some() {
+                                    doc.push('\n');
+                                    doc.push_str(text);
+                                } else {
+                                    *doc = text.to_owned();
+                                }
+                            }
+                        }
+                        let current = doc.clone();
+                        publish_mock_diagnostics(&mut writer, &uri, &current).await;
+                    }
+                }
+                "textDocument/completion" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "isIncomplete": false,
+                                "items": [
+                                    {
+                                        "label": "computeSum",
+                                        "kind": 3,
+                                        "detail": "(a: number, b: number) => number",
+                                        "documentation": { "kind": "markdown", "value": "Adds two numbers." },
+                                        "insertText": "computeSum($1, $2)",
+                                        "insertTextFormat": 2,
+                                        "additionalTextEdits": [
+                                            {
+                                                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                                                "newText": "import { computeSum } from './math';\n"
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "label": "configPath",
+                                        "kind": 6,
+                                        "detail": "string"
+                                    }
+                                ]
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/hover" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "contents": {
+                                    "kind": "markdown",
+                                    "value": "```ts\nfunction computeSum(a: number, b: number): number\n```"
+                                },
+                                "range": {
+                                    "start": { "line": 1, "character": 6 },
+                                    "end": { "line": 1, "character": 16 }
+                                }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/definition" => {
+                    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "uri": uri,
+                                    "range": {
+                                        "start": { "line": 0, "character": 9 },
+                                        "end": { "line": 0, "character": 19 }
+                                    }
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/references" => {
+                    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "uri": uri,
+                                    "range": { "start": { "line": 0, "character": 9 }, "end": { "line": 0, "character": 19 } }
+                                },
+                                {
+                                    "uri": uri,
+                                    "range": { "start": { "line": 3, "character": 12 }, "end": { "line": 3, "character": 22 } }
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/rename" => {
+                    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                    let new_name = params["newName"].as_str().unwrap_or("renamed");
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "changes": {
+                                    uri: [
+                                        {
+                                            "range": { "start": { "line": 0, "character": 9 }, "end": { "line": 0, "character": 19 } },
+                                            "newText": new_name
+                                        },
+                                        {
+                                            "range": { "start": { "line": 3, "character": 12 }, "end": { "line": 3, "character": 22 } },
+                                            "newText": new_name
+                                        }
+                                    ]
+                                }
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/codeAction" => {
+                    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "title": "Replace `BROKEN_SYMBOL` with `computeSum`",
+                                    "kind": "quickfix",
+                                    "isPreferred": true,
+                                    "edit": {
+                                        "changes": {
+                                            uri: [
+                                                {
+                                                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 13 } },
+                                                    "newText": "computeSum"
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/inlayHint" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "position": { "line": 1, "character": 11 },
+                                    "label": ": number",
+                                    "kind": 1,
+                                    "paddingLeft": false,
+                                    "paddingRight": false
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/formatting" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                                    "newText": "// formatted\n"
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "shutdown" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": null
+                        }),
+                    )
+                    .await;
+                }
+                "exit" => {
+                    break;
+                }
+                _ => {
+                    if let Some(req_id) = id {
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": null
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn publish_mock_diagnostics<W: AsyncWrite + Unpin>(
+        writer: &mut W,
+        uri: &str,
+        text: &str,
+    ) {
+        let mut diagnostics = Vec::new();
+        if text.contains("BROKEN_SYMBOL") {
+            diagnostics.push(json!({
+                "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 13 } },
+                "severity": 1,
+                "code": "TS2304",
+                "source": "ts",
+                "message": "Cannot find name 'BROKEN_SYMBOL'."
+            }));
+        }
+        if text.contains("unusedVar") {
+            diagnostics.push(json!({
+                "range": { "start": { "line": 1, "character": 6 }, "end": { "line": 1, "character": 15 } },
+                "severity": 2,
+                "code": "TS6133",
+                "source": "ts",
+                "message": "'unusedVar' is declared but its value is never read.",
+                "tags": [1]
+            }));
+        }
+
+        write_framed(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": uri,
+                    "diagnostics": diagnostics
+                }
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mock_lsp_server_end_to_end_lifecycle() {
+        let (client_to_server_tx, client_to_server_rx) = tokio::io::duplex(64 * 1024);
+        let (server_to_client_tx, server_to_client_rx) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(run_mock_lsp_server(
+            client_to_server_rx,
+            server_to_client_tx,
+        ));
+
+        let client = Arc::new(LspClient::from_io(
+            LspServerKind::TypeScript,
+            "vtsls (mock)",
+            server_to_client_rx,
+            client_to_server_tx,
+            Some("/workspace/demo".to_owned()),
+            Some("/usr/local/bin/vtsls".to_owned()),
+            0,
+        ));
+
+        let orchestrator = LspOrchestrator::new();
+        orchestrator.register_client(LspServerKind::TypeScript, Arc::clone(&client));
+
+        let mut events = client.subscribe();
+
+        // 1. Initialize handshake.
+        let init = client
+            .initialize(Path::new("/workspace/demo"))
+            .await
+            .expect("initialize succeeds");
+        assert_eq!(init["serverInfo"]["name"], "dc-mock-lsp");
+        assert_eq!(client.status().state, LspServerState::Ready);
+
+        // 2. didOpen with an unused warning.
+        let doc_uri = "file:///workspace/demo/src/app.ts";
+        client
+            .did_open(
+                doc_uri,
+                "typescript",
+                1,
+                "function computeSum(a: number, b: number) { return a + b; }\nconst unusedVar = 1;",
+            )
+            .expect("did_open succeeds");
+
+        // Wait for the diagnostics event from didOpen.
+        let first_diags = loop {
+            if let Ok(LspEvent::Diagnostics {
+                uri, diagnostics, ..
+            }) = events.recv().await
+                && uri == doc_uri
+            {
+                break diagnostics;
+            }
+        };
+        assert_eq!(first_diags.len(), 1);
+        assert_eq!(first_diags[0].severity, DiagnosticSeverity::Warning);
+        assert_eq!(first_diags[0].code.as_deref(), Some("TS6133"));
+
+        // 3. Incremental didChange introducing an error diagnostic.
+        client
+            .did_change(
+                doc_uri,
+                2,
+                vec![TextDocumentContentChange::incremental(
+                    LspRange::new(LspPosition::new(2, 0), LspPosition::new(2, 0)),
+                    "BROKEN_SYMBOL();",
+                )],
+            )
+            .expect("did_change succeeds");
+
+        let second_diags = loop {
+            if let Ok(LspEvent::Diagnostics {
+                uri, diagnostics, ..
+            }) = events.recv().await
+                && uri == doc_uri
+                && diagnostics.len() == 2
+            {
+                break diagnostics;
+            }
+        };
+        assert!(second_diags.iter().any(
+            |d| d.severity == DiagnosticSeverity::Error && d.code.as_deref() == Some("TS2304")
+        ));
+        assert_eq!(orchestrator.all_diagnostics().len(), 2);
+
+        // 4. Completion with auto-import edits.
+        let completions = client
+            .request_completion(doc_uri, LspPosition::new(2, 4))
+            .await
+            .expect("completion succeeds");
+        assert_eq!(completions.len(), 2);
+        assert_eq!(completions[0].label, "computeSum");
+        assert_eq!(completions[0].kind, CompletionItemKind::Function);
+        assert_eq!(completions[0].additional_text_edits.len(), 1);
+
+        // 5. Hover documentation.
+        let hover = client
+            .request_hover(doc_uri, LspPosition::new(1, 10))
+            .await
+            .expect("hover succeeds")
+            .expect("hover present");
+        assert!(hover.contents.contains("computeSum"));
+
+        // 6. Go to Definition & Find References.
+        let defs = client
+            .request_definition(doc_uri, LspPosition::new(2, 5))
+            .await
+            .expect("definition succeeds");
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].uri, doc_uri);
+        assert_eq!(defs[0].range.start, LspPosition::new(0, 9));
+
+        let refs = client
+            .request_references(doc_uri, LspPosition::new(0, 10), true)
+            .await
+            .expect("references succeeds");
+        assert_eq!(refs.len(), 2);
+
+        // 7. Rename symbol across document occurrences.
+        let rename_edit = client
+            .request_rename(doc_uri, LspPosition::new(0, 10), "addNumbers")
+            .await
+            .expect("rename succeeds")
+            .expect("workspace edit present");
+        let file_edits = rename_edit.changes.get(doc_uri).expect("edits for uri");
+        assert_eq!(file_edits.len(), 2);
+        assert!(file_edits.iter().all(|e| e.new_text == "addNumbers"));
+
+        // 8. Code Actions / Quick Fixes, Inlay Hints, and Formatting.
+        let actions = client
+            .request_code_actions(
+                doc_uri,
+                LspRange::new(LspPosition::new(2, 0), LspPosition::new(2, 13)),
+                &second_diags,
+            )
+            .await
+            .expect("code actions succeed");
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].is_preferred);
+        assert!(actions[0].edit.is_some());
+
+        let hints = client
+            .request_inlay_hints(
+                doc_uri,
+                LspRange::new(LspPosition::new(0, 0), LspPosition::new(3, 0)),
+            )
+            .await
+            .expect("inlay hints succeed");
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].label, ": number");
+
+        let format_edits = client
+            .request_formatting(doc_uri, 2, true)
+            .await
+            .expect("formatting succeeds");
+        assert_eq!(format_edits.len(), 1);
+        assert_eq!(format_edits[0].new_text, "// formatted\n");
+
+        // 9. Clean shutdown + exit.
+        orchestrator.shutdown_all().await.expect("shutdown_all");
+        assert_eq!(client.status().state, LspServerState::Stopped);
+        server_task.await.expect("mock server exited cleanly");
+    }
+
+    #[test]
+    fn maps_languages_and_paths_to_stage_1_servers() {
+        assert_eq!(
+            server_kind_for_language_id("typescript"),
+            Some(LspServerKind::TypeScript)
+        );
+        assert_eq!(
+            server_kind_for_language_id("rust"),
+            Some(LspServerKind::RustAnalyzer)
+        );
+        assert_eq!(
+            server_kind_for_language_id("angular-html"),
+            Some(LspServerKind::Angular)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("crates/dc-lsp/src/lib.rs")),
+            Some(LspServerKind::RustAnalyzer)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("packages/ide-workbench/src/lsp/lsp.service.ts")),
+            Some(LspServerKind::TypeScript)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("src/App.vue")),
+            Some(LspServerKind::Vue)
+        );
+    }
+}

@@ -14,6 +14,8 @@
   "peerDependencies": {
     "@angular/common": "^22.0.0",
     "@angular/core": "^22.0.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
   }
 }

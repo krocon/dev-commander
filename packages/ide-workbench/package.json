@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@dev-commander/file-compare": "workspace:*",
+    "@dev-commander/git-browser": "workspace:*",
     "@dev-commander/shell-console": "workspace:*",
     "@dev-commander/super-editor": "workspace:*",
     "@dev-commander/ui-kit": "workspace:*"

@@ -16,6 +16,7 @@ pub mod ops;
 pub mod search;
 pub mod session;
 pub mod sticky;
+pub mod structured;
 
 pub use ast::{
     AstNode, AstNodeKind, OccurrenceSpan, SelectionRange, SurroundKind, SymbolKind, SymbolNode,

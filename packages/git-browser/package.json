@@ -1,0 +1,22 @@
+{
+  "name": "@dev-commander/git-browser",
+  "version": "0.1.0",
+  "description": "Standalone Angular 22 Git-Browser (3-column Log, Metro Commit Graph via GuiExpert Table, Staging, Worktrees, Blame)",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@dev-commander/file-compare": "workspace:*",
+    "@dev-commander/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "@angular/common": "^22.0.0",
+    "@angular/core": "^22.0.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
+    "tslib": "^2.3.0"
+  }
+}

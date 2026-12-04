@@ -1,9 +1,11 @@
 use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
-    DeleteResult, DirEntry, DirectoryMark, FilePreview, HistoryAction, HistorySnapshot,
-    KeyBindingEntry, KeymapConfig, KeymapConflict, LocalHistoryStore, ProjectTreeNode,
-    ReplaceSummary, ThemeDescriptor, WorkspaceFileEntry, WorkspaceLayout, WorkspaceSearchHit,
-    WorkspaceSearchOptions, WorkspaceState, builtin_themes, current_app_info, default_config_dir,
+    DeleteResult, DirEntry, DirectoryMark, FilePreview, FrameworkGeneratorKind, GeneratedFile,
+    HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict,
+    LocalHistoryStore, ProjectTreeNode, ReplaceSummary, ThemeDescriptor, WorkspaceFileEntry,
+    WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
+    WorkspaceState, builtin_themes, current_app_info, default_config_dir, generate_framework_files,
+    scan_workspace_packages,
 };
 use dc_diff::{
     DiffOptions, DirDiffEntry, DirDiffFilter, FullDiffResult, MergeResult, compare_directories,
@@ -13,14 +15,27 @@ use dc_docker::{
     ComposeProject, DaemonStatus, DockerClient, RegistryConfig, detect_daemon_status,
     discover_compose_projects, load_registries, save_registries,
 };
+use dc_editor_core::structured::{
+    JsonFormatMode, MarkdownRenderResult, expand_emmet, format_json, render_markdown_to_html,
+};
 use dc_editor_core::{
     EditorSession, FoldRange, LanguageId, SearchMatch, SearchOptions, StickyLine, SymbolNode,
     ViewportFrame, compute_fold_ranges, compute_sticky_lines, extract_structure_outline,
     parse_syntax_tree, search_document,
 };
+use dc_git::{
+    BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary, WorktreeInfo,
+};
+use dc_lsp::{
+    DetectedServer, RustRunnableTarget, detect_language_servers, extract_rust_runnable_targets,
+};
 use dc_shell::{
     PtyManager, ShellOutputChunk, ShellProfile, ShellSessionInfo, ShellSignal, SpawnShellRequest,
     detect_profiles,
+};
+use dc_sql::{
+    ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExportFormat, QueryResult,
+    SqliteEngine, export_query_result,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -572,6 +587,154 @@ pub async fn docker_save_registries(
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 007: Structured Editor Modes ---
+
+#[tauri::command]
+pub async fn structured_format_json(text: String, mode: JsonFormatMode) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        format_json(&text, mode, 2, true)
+            .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.message))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn structured_render_markdown(text: String) -> DcResult<MarkdownRenderResult> {
+    tokio::task::spawn_blocking(move || render_markdown_to_html(&text))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn structured_expand_emmet(abbreviation: String) -> DcResult<String> {
+    expand_emmet(&abbreviation).map_err(|err| DcError::new(DcErrorCode::InvalidInput, err))
+}
+
+// --- Prompt 011: Git-Browser ---
+
+#[tauri::command]
+pub async fn git_status(repo_path: String) -> DcResult<GitStatusSummary> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).status())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_log_graph(
+    repo_path: String,
+    filter: Option<CommitFilter>,
+) -> DcResult<Vec<CommitGraphRow>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).log_commits(&filter.unwrap_or_default()))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_branches(repo_path: String) -> DcResult<Vec<BranchRef>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_branches_and_tags())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_commit_detail(repo_path: String, hash: String) -> DcResult<CommitDetail> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).commit_detail(&hash))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_worktrees(repo_path: String) -> DcResult<Vec<WorktreeInfo>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_worktrees())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 012: npm/pnpm & Frameworks ---
+
+#[tauri::command]
+pub async fn workspace_scan_packages(workspace_root: String) -> DcResult<WorkspacePackagesReport> {
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || scan_workspace_packages(&root))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn framework_generate_preview(
+    kind: FrameworkGeneratorKind,
+    name: String,
+    target_dir: String,
+) -> DcResult<Vec<GeneratedFile>> {
+    tokio::task::spawn_blocking(move || generate_framework_files(kind, &name, &target_dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 013: LSP JS/TS & Rust ---
+
+#[tauri::command]
+pub async fn lsp_detect_servers(workspace_root: String) -> DcResult<Vec<DetectedServer>> {
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || detect_language_servers(&root))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn lsp_extract_rust_runnables(source: String) -> DcResult<Vec<RustRunnableTarget>> {
+    Ok(extract_rust_runnable_targets(&source))
+}
+
+// --- Prompt 014: SQL & Database Studio ---
+
+#[tauri::command]
+pub async fn sql_test_connection(config: ConnectionConfig) -> DcResult<ConnectionTestResult> {
+    tokio::task::spawn_blocking(move || SqliteEngine::test_config(&config))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_introspect_schema(config: ConnectionConfig) -> DcResult<DatabaseSchema> {
+    tokio::task::spawn_blocking(move || {
+        let engine = SqliteEngine::open_config(&config)?;
+        engine.introspect_schema(&config.id)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_execute_query(
+    config: ConnectionConfig,
+    sql: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> DcResult<QueryResult> {
+    tokio::task::spawn_blocking(move || {
+        let engine = SqliteEngine::open_config(&config)?;
+        engine.execute_query(&sql, limit, offset)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_export_result(
+    result: QueryResult,
+    table_name: String,
+    format: ExportFormat,
+) -> DcResult<String> {
+    Ok(export_query_result(&result, &table_name, format))
 }
 
 // --- Prompt 009: Shell Console PTY ---

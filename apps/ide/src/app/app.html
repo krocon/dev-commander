@@ -191,20 +191,10 @@
               />
             }
             @case ('npm') {
-              <div class="island-header">
-                <span>npm / pnpm Scripts</span>
-                <span class="muted">package.json</span>
-              </div>
-              <ul class="tree-list">
-                @for (script of npmScripts; track script) {
-                  <li>
-                    <button type="button" class="tree-item" (click)="runScript(script)">
-                      <span>▶ {{ script }}</span>
-                      <span class="muted">pnpm</span>
-                    </button>
-                  </li>
-                }
-              </ul>
+              <dc-npm-scripts-panel
+                (scriptRunRequested)="onPackageScriptRun($event)"
+                (generatorRequested)="generatorOpen.set(true)"
+              />
             }
             @case ('docker') {
               <dc-docker-explorer
@@ -293,7 +283,7 @@
                 [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'problems'"
                 (click)="selectBottomTool('problems')"
               >
-                Problems (0)
+                Problems ({{ lspService.errorCount() + lspService.warningCount() }})
               </button>
             </div>
             <span class="status-note">{{ lastRunMessage() }}</span>
@@ -302,11 +292,7 @@
           <div class="bottom-content">
             @switch (layoutService.bottomDock().activeToolId) {
               @case ('git') {
-                <dc-data-grid
-                  [tableModel]="gitTableModel"
-                  [(tableApi)]="gitTableApi"
-                  ariaLabel="Git commit history"
-                />
+                <dc-git-browser />
               }
               @case ('terminal') {
                 <dc-shell-console
@@ -321,7 +307,7 @@
                 <dc-file-compare />
               }
               @case ('problems') {
-                <p class="panel-hint">No diagnostics reported.</p>
+                <dc-problems-panel (diagnosticSelected)="onDiagnosticSelected($event)" />
               }
             }
           </div>
@@ -332,20 +318,24 @@
     <!-- Optional Right Tool Window Island -->
     @if (layoutService.rightDock().open) {
       <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
-        <div class="island-header">
-          <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
-          <button
-            type="button"
-            class="mini-btn"
-            aria-label="Hide right tool window"
-            (click)="selectRightTool(layoutService.rightDock().primaryToolId)"
-          >
-            x
-          </button>
-        </div>
-        <p class="panel-hint">
-          Docked tool window ({{ layoutService.rightDock().primaryToolId }}).
-        </p>
+        @if (layoutService.rightDock().primaryToolId === 'sql') {
+          <dc-database-studio />
+        } @else {
+          <div class="island-header">
+            <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
+            <button
+              type="button"
+              class="mini-btn"
+              aria-label="Hide right tool window"
+              (click)="selectRightTool(layoutService.rightDock().primaryToolId)"
+            >
+              x
+            </button>
+          </div>
+          <p class="panel-hint">
+            Docked tool window ({{ layoutService.rightDock().primaryToolId }}).
+          </p>
+        }
       </aside>
     }
 
@@ -395,140 +385,15 @@
     </div>
   </footer>
 
-  <!-- Appearance Settings Modal (native <dialog> via ui-kit) -->
-  <dc-modal-dialog
-    [open]="settingsOpen()"
-    title="Appearance &amp; Color Schemes"
-    width="560px"
-    (closed)="closeSettings()"
-  >
-    <div class="settings-form">
-      <div class="setting-row">
-        <label for="settings-ide-theme"
-          >IDE Theme ({{ themeService.themes().length }} built-in)</label
-        >
-        <select
-          id="settings-ide-theme"
-          class="toolbar-select"
-          [value]="themeService.ideThemeId()"
-          (change)="onIdeThemeChange($event)"
-        >
-          @for (theme of themeService.themes(); track theme.id) {
-            <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
-          }
-        </select>
-      </div>
+  <!-- Complete Searchable Settings Dialog (Prompt 017) -->
+  <dc-settings-dialog [open]="settingsOpen()" (closed)="closeSettings()" />
 
-      <div class="setting-row">
-        <label for="settings-editor-scheme">Editor Color Scheme</label>
-        <select
-          id="settings-editor-scheme"
-          class="toolbar-select"
-          [value]="themeService.editorSchemeId()"
-          (change)="onEditorSchemeChange($event)"
-        >
-          @for (theme of themeService.themes(); track theme.id) {
-            <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
-          }
-        </select>
-      </div>
-
-      <div class="setting-row">
-        <label for="settings-ui-zoom">UI Zoom ({{ themeService.uiZoom() }}%)</label>
-        <input
-          id="settings-ui-zoom"
-          type="range"
-          min="80"
-          max="150"
-          step="5"
-          [value]="themeService.uiZoom()"
-          (input)="onZoomChange($event)"
-        />
-      </div>
-
-      <div class="setting-row">
-        <label for="settings-font-size"
-          >UI Font Size ({{ themeService.customUiFontSize() }}px)</label
-        >
-        <input
-          id="settings-font-size"
-          type="range"
-          min="11"
-          max="20"
-          step="1"
-          [value]="themeService.customUiFontSize()"
-          (input)="onFontSizeChange($event)"
-        />
-      </div>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.linkEditorToIdeTheme()"
-          (change)="onLinkThemeToggle($event)"
-        />
-        <span>Link Editor Color Scheme to IDE Theme</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.syncWithOs()"
-          (change)="onSyncOsToggle($event)"
-        />
-        <span>Sync IDE Theme with OS</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.compactMode()"
-          (change)="onCompactToggle($event)"
-        />
-        <span>Compact mode (denser Islands spacing)</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.differentToolWindowBackground()"
-          (change)="onAltToolWindowToggle($event)"
-        />
-        <span>Different tool window background</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.useProjectColorsInMainToolbar()"
-          (change)="onProjectToolbarToggle($event)"
-        />
-        <span>Use project colors in main toolbar</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.useContrastScrollbars()"
-          (change)="onContrastScrollbarsToggle($event)"
-        />
-        <span>Use contrast scrollbars</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input
-          type="checkbox"
-          [checked]="themeService.colorVisionDeficiency()"
-          (change)="onCvdToggle($event)"
-        />
-        <span>Adjust status &amp; diff colors for red-green vision deficiency</span>
-      </label>
-    </div>
-
-    <button dcModalFooter type="button" class="icon-btn run-btn" (click)="closeSettings()">
-      Done
-    </button>
-  </dc-modal-dialog>
+  <!-- Framework Generator Dialog (Prompt 012) -->
+  <dc-framework-generator
+    [open]="generatorOpen()"
+    (closed)="generatorOpen.set(false)"
+    (filesGenerated)="onFilesGenerated($event)"
+  />
 
   <dc-command-palette
     [open]="commandPaletteOpen()"

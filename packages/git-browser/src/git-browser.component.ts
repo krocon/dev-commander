@@ -1,0 +1,2718 @@
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { FileCompareComponent } from '@dev-commander/file-compare';
+import { DataGridComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
+import {
+  AreaIdent,
+  AreaModelIf,
+  CellRendererIf,
+  ColumnDef,
+  GeMouseEvent,
+  RendererCleanupFnType,
+  TableApi,
+  TableFactory,
+  TableModelIf,
+  px100,
+  px130,
+  px140,
+  px300,
+  px80,
+} from '@guiexpert/table';
+import {
+  BlameLine,
+  BranchRef,
+  BranchTreeNode,
+  ChangedFileEntry,
+  CommitDetail,
+  CommitFilter,
+  CommitGraphRow,
+  FileStatusKind,
+  GIT_BACKEND_API,
+  GitFileDiffPair,
+  GitStatusSummary,
+  StashEntry,
+  WorkingTreeFile,
+  WorktreeInfo,
+  buildBranchTree,
+} from './git-backend.api';
+
+export type GitBrowserTab = 'log' | 'commit' | 'worktrees' | 'stash';
+
+interface FlatBranchTreeItem {
+  readonly node: BranchTreeNode;
+  readonly depth: number;
+  readonly expanded: boolean;
+}
+
+interface CommitGridRow {
+  readonly graph: string;
+  readonly subject: string;
+  readonly author: string;
+  readonly date: string;
+  readonly shortHash: string;
+  readonly graphRow: CommitGraphRow;
+}
+
+interface VcsOperationItem {
+  readonly id: string;
+  readonly label: string;
+  readonly shortcut: string;
+  readonly description: string;
+  readonly run: () => void;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const LANE_COLORS: readonly string[] = [
+  'var(--dc-accent)',
+  'var(--dc-success)',
+  'var(--term-ansi-5)',
+  'var(--dc-warning)',
+  'var(--term-ansi-6)',
+  'var(--dc-danger)',
+  'var(--term-ansi-4)',
+  'var(--term-ansi-2)',
+];
+
+const CONVENTIONAL_TEMPLATES: readonly { readonly prefix: string; readonly label: string }[] = [
+  { prefix: 'feat: ', label: 'feat:' },
+  { prefix: 'fix: ', label: 'fix:' },
+  { prefix: 'refactor: ', label: 'refactor:' },
+  { prefix: 'docs: ', label: 'docs:' },
+  { prefix: 'test: ', label: 'test:' },
+];
+
+function laneColor(index: number): string {
+  return LANE_COLORS[index % LANE_COLORS.length] ?? 'var(--dc-accent)';
+}
+
+function isCommitGridRow(value: unknown): value is CommitGridRow {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'graphRow' in value &&
+    typeof (value as { graphRow?: unknown }).graphRow === 'object'
+  );
+}
+
+/**
+ * GuiExpert Table body cell renderer drawing the deterministic Metro branch graph using SVG
+ * paths and theme CSS custom properties.
+ */
+class MetroGraphCellRenderer implements CellRendererIf {
+  render(
+    cellDiv: HTMLDivElement,
+    rowIndex: number,
+    _columnIndex: number,
+    _areaIdent: AreaIdent,
+    areaModel: AreaModelIf,
+  ): RendererCleanupFnType | undefined {
+    const rawRow: unknown = areaModel.getRowByIndex(rowIndex);
+    if (!isCommitGridRow(rawRow)) {
+      return undefined;
+    }
+
+    const row = rawRow.graphRow;
+    const laneStep = 14;
+    const padX = 12;
+    const rowH = 26;
+    const midY = rowH / 2;
+
+    let maxLane = row.lane;
+    for (const active of row.activeLanes) {
+      if (active > maxLane) {
+        maxLane = active;
+      }
+    }
+    for (const edge of row.edges) {
+      if (edge.fromLane > maxLane) {
+        maxLane = edge.fromLane;
+      }
+      if (edge.toLane > maxLane) {
+        maxLane = edge.toLane;
+      }
+    }
+
+    const width = Math.max(96, padX * 2 + (maxLane + 1) * laneStep);
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(rowH));
+    svg.setAttribute('viewBox', `0 0 ${width} ${rowH}`);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.display = 'block';
+    svg.style.overflow = 'visible';
+
+    // Top half incoming rails for active lanes (excluding newly started heads without upper rail).
+    for (const activeLane of row.activeLanes) {
+      if (activeLane === row.lane && rowIndex === 0) {
+        continue;
+      }
+      const x = padX + activeLane * laneStep;
+      const matchingEdge = row.edges.find(
+        (e) => e.fromLane === activeLane && e.toLane === activeLane,
+      );
+      const color =
+        activeLane === row.lane
+          ? laneColor(row.colorIndex)
+          : laneColor(matchingEdge?.colorIndex ?? activeLane);
+
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('x1', String(x));
+      line.setAttribute('y1', '0');
+      line.setAttribute('x2', String(x));
+      line.setAttribute('y2', String(midY));
+      line.setAttribute('stroke', color);
+      line.setAttribute('stroke-width', '2');
+      svg.appendChild(line);
+    }
+
+    // Outgoing downward rails & Bezier merge/fork connections.
+    for (const edge of row.edges) {
+      const x1 = padX + edge.fromLane * laneStep;
+      const x2 = padX + edge.toLane * laneStep;
+      const color = laneColor(edge.colorIndex);
+
+      if (edge.fromLane === edge.toLane) {
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', String(x1));
+        line.setAttribute('y1', String(midY));
+        line.setAttribute('x2', String(x2));
+        line.setAttribute('y2', String(rowH));
+        line.setAttribute('stroke', color);
+        line.setAttribute('stroke-width', '2');
+        svg.appendChild(line);
+      } else {
+        const path = document.createElementNS(SVG_NS, 'path');
+        const d = `M ${x1} ${midY} C ${x1} ${rowH}, ${x2} ${midY}, ${x2} ${rowH}`;
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', color);
+        path.setAttribute('stroke-width', '2');
+        svg.appendChild(path);
+      }
+    }
+
+    // Commit node dot.
+    const cx = padX + row.lane * laneStep;
+    const isMerge = row.commit.parents.length > 1;
+    const circle = document.createElementNS(SVG_NS, 'circle');
+    circle.setAttribute('cx', String(cx));
+    circle.setAttribute('cy', String(midY));
+    circle.setAttribute('r', isMerge ? '4.5' : '3.8');
+    circle.setAttribute('fill', isMerge ? 'var(--dc-bg-surface)' : laneColor(row.colorIndex));
+    circle.setAttribute('stroke', laneColor(row.colorIndex));
+    circle.setAttribute('stroke-width', isMerge ? '2.2' : '1.5');
+    svg.appendChild(circle);
+
+    cellDiv.appendChild(svg);
+    return undefined;
+  }
+}
+
+/**
+ * GuiExpert Table body cell renderer showing Branch/Tag pills inline alongside the commit subject.
+ */
+class CommitSubjectCellRenderer implements CellRendererIf {
+  render(
+    cellDiv: HTMLDivElement,
+    rowIndex: number,
+    _columnIndex: number,
+    _areaIdent: AreaIdent,
+    areaModel: AreaModelIf,
+    cellValue: unknown,
+  ): RendererCleanupFnType | undefined {
+    const rawRow: unknown = areaModel.getRowByIndex(rowIndex);
+    const wrap = document.createElement('div');
+    wrap.style.display = 'flex';
+    wrap.style.alignItems = 'center';
+    wrap.style.gap = '6px';
+    wrap.style.height = '100%';
+    wrap.style.overflow = 'hidden';
+    wrap.style.whiteSpace = 'nowrap';
+
+    if (isCommitGridRow(rawRow) && rawRow.graphRow.commit.refs.length > 0) {
+      for (const refName of rawRow.graphRow.commit.refs) {
+        const pill = document.createElement('span');
+        pill.textContent = refName;
+        pill.style.fontSize = '11px';
+        pill.style.lineHeight = '16px';
+        pill.style.padding = '0 6px';
+        pill.style.borderRadius = '4px';
+        pill.style.fontWeight = '600';
+        pill.style.flexShrink = '0';
+        pill.style.border = '1px solid var(--dc-border)';
+
+        if (refName === 'HEAD') {
+          pill.style.background = 'var(--dc-accent)';
+          pill.style.color = 'var(--dc-accent-fg)';
+          pill.style.borderColor = 'var(--dc-accent)';
+        } else if (refName.startsWith('origin/')) {
+          pill.style.background = 'var(--ed-diff-modified)';
+          pill.style.color = 'var(--dc-text)';
+        } else if (refName.startsWith('v')) {
+          pill.style.background = 'var(--ed-diff-added)';
+          pill.style.color = 'var(--dc-success)';
+        } else {
+          pill.style.background = 'var(--dc-bg-selected)';
+          pill.style.color = 'var(--dc-text)';
+        }
+        wrap.appendChild(pill);
+      }
+    }
+
+    const subject = document.createElement('span');
+    subject.textContent = typeof cellValue === 'string' ? cellValue : String(cellValue ?? '');
+    subject.style.overflow = 'hidden';
+    subject.style.textOverflow = 'ellipsis';
+    subject.style.color = 'var(--dc-text)';
+    wrap.appendChild(subject);
+
+    cellDiv.appendChild(wrap);
+    return undefined;
+  }
+}
+
+function formatCompactTimestamp(iso: string): string {
+  if (!iso) {
+    return '';
+  }
+  return iso.replace('T', ' ').replace('Z', '').slice(0, 16);
+}
+
+function statusBadgeLetter(status: FileStatusKind): string {
+  switch (status) {
+    case 'added':
+      return 'A';
+    case 'deleted':
+      return 'D';
+    case 'renamed':
+      return 'R';
+    case 'untracked':
+      return 'U';
+    case 'conflicted':
+      return 'C';
+    case 'modified':
+      return 'M';
+  }
+}
+
+@Component({
+  selector: 'dc-git-browser',
+  imports: [DataGridComponent, FileCompareComponent, ModalDialogComponent],
+  host: {
+    '(keydown)': 'onHostKeydown($event)',
+  },
+  template: `
+    <section class="dc-gb-shell" aria-label="Git Browser">
+      <!-- Top Bar: Mode Tabs + Active Branch + VCS Actions -->
+      <header class="dc-gb-topbar">
+        <div class="dc-gb-tabs" role="tablist" aria-label="Git Browser views">
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'log'"
+            [attr.aria-selected]="activeTab() === 'log'"
+            (click)="setTab('log')"
+          >
+            Log
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'commit'"
+            [attr.aria-selected]="activeTab() === 'commit'"
+            (click)="setTab('commit')"
+          >
+            Commit / Changes
+            @if (dirtyCount() > 0) {
+              <span class="dc-gb-badge">{{ dirtyCount() }}</span>
+            }
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'worktrees'"
+            [attr.aria-selected]="activeTab() === 'worktrees'"
+            (click)="setTab('worktrees')"
+          >
+            Worktrees
+            <span class="dc-gb-badge muted">{{ worktrees().length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-gb-tab"
+            [class.active]="activeTab() === 'stash'"
+            [attr.aria-selected]="activeTab() === 'stash'"
+            (click)="setTab('stash')"
+          >
+            Stash
+            @if (stashes().length > 0) {
+              <span class="dc-gb-badge muted">{{ stashes().length }}</span>
+            }
+          </button>
+        </div>
+
+        <div class="dc-gb-top-actions">
+          <span class="dc-gb-head-pill" title="Current checked-out branch">
+            HEAD: {{ status().branch ?? 'detached' }}
+          </span>
+          @if (status().ahead > 0 || status().behind > 0) {
+            <span class="dc-gb-sync-pill" title="Commits ahead / behind upstream">
+              +{{ status().ahead }} / -{{ status().behind }}
+            </span>
+          }
+          @if (status().hasConflicts) {
+            <span class="dc-gb-conflict-pill">Conflicts</span>
+          }
+          <button
+            type="button"
+            class="dc-gb-btn"
+            (click)="refreshAll()"
+            aria-label="Refresh Git repository"
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            class="dc-gb-btn primary"
+            (click)="openVcsPopup()"
+            title="Open VCS Operations Popup (Ctrl+V)"
+          >
+            VCS Ops (Ctrl+V)
+          </button>
+        </div>
+      </header>
+
+      @if (feedbackMessage()) {
+        <div class="dc-gb-banner" [class.error]="feedbackError()" role="status" aria-live="polite">
+          <span>{{ feedbackMessage() }}</span>
+          <button
+            type="button"
+            class="dc-gb-icon-btn"
+            aria-label="Dismiss notification"
+            (click)="clearFeedback()"
+          >
+            x
+          </button>
+        </div>
+      }
+
+      <!-- TAB 1: 3-COLUMN GIT LOG (img_git.png) -->
+      @if (activeTab() === 'log') {
+        <div class="dc-gb-log-layout">
+          <!-- Column 1: Searchable Branch / Tag Tree -->
+          <aside class="dc-gb-branch-pane" aria-label="Branches and Tags">
+            <div class="dc-gb-pane-header">
+              <input
+                type="search"
+                class="dc-gb-input"
+                aria-label="Filter branches and tags"
+                placeholder="Search branches..."
+                [value]="branchSearch()"
+                (input)="onBranchSearchInput($event)"
+              />
+              <button
+                type="button"
+                class="dc-gb-btn compact"
+                title="Create new branch"
+                (click)="toggleNewBranchForm()"
+              >
+                +
+              </button>
+            </div>
+
+            @if (showNewBranchForm()) {
+              <div class="dc-gb-inline-form">
+                <input
+                  type="text"
+                  class="dc-gb-input"
+                  aria-label="New branch name"
+                  placeholder="feat/my-branch"
+                  [value]="newBranchName()"
+                  (input)="onNewBranchInput($event)"
+                  (keydown.enter)="createNewBranch()"
+                />
+                <div class="dc-gb-inline-actions">
+                  <button
+                    type="button"
+                    class="dc-gb-btn primary compact"
+                    (click)="createNewBranch()"
+                  >
+                    Create
+                  </button>
+                  <button type="button" class="dc-gb-btn compact" (click)="toggleNewBranchForm()">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            }
+
+            <div class="dc-gb-branch-tree" role="tree" aria-label="Branch hierarchy">
+              <button
+                type="button"
+                class="dc-gb-tree-row"
+                [class.selected]="selectedBranchFilter() === ''"
+                (click)="selectBranchFilter('')"
+              >
+                <span class="dc-gb-tree-label">All Branches</span>
+                <span class="dc-gb-tree-meta">{{ branches().length }}</span>
+              </button>
+
+              @for (item of visibleBranchTree(); track item.node.id) {
+                <div
+                  class="dc-gb-tree-item"
+                  role="treeitem"
+                  [attr.aria-selected]="
+                    !item.node.isFolder && selectedBranchFilter() === (item.node.fullName ?? '')
+                  "
+                  [attr.aria-expanded]="item.node.isFolder ? item.expanded : null"
+                  [style.padding-left.px]="8 + item.depth * 14"
+                >
+                  @if (item.node.isFolder) {
+                    <button
+                      type="button"
+                      class="dc-gb-tree-row folder"
+                      (click)="toggleBranchFolder(item.node.id)"
+                    >
+                      <span class="dc-gb-caret">{{ item.expanded ? 'v' : '>' }}</span>
+                      <span class="dc-gb-tree-label">{{ item.node.label }}</span>
+                      <span class="dc-gb-tree-meta">{{ item.node.children.length }}</span>
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      class="dc-gb-tree-row leaf"
+                      [class.selected]="selectedBranchFilter() === (item.node.fullName ?? '')"
+                      [class.head]="item.node.isHead"
+                      (click)="selectBranchFilter(item.node.fullName ?? '')"
+                    >
+                      <span class="dc-gb-branch-dot" [class.head]="item.node.isHead"></span>
+                      <span class="dc-gb-tree-label">{{ item.node.label }}</span>
+                    </button>
+                    @if (item.node.kind === 'local' && !item.node.isHead && item.node.fullName) {
+                      <button
+                        type="button"
+                        class="dc-gb-tree-action"
+                        title="Checkout {{ item.node.fullName }}"
+                        (click)="checkoutBranch(item.node.fullName)"
+                      >
+                        Checkout
+                      </button>
+                    }
+                  }
+                </div>
+              }
+            </div>
+          </aside>
+
+          <!-- Column 2: Filter Bar + Virtualized GuiExpert Table Commit Graph -->
+          <div class="dc-gb-center-pane">
+            <div class="dc-gb-filter-bar" role="search" aria-label="Filter commits">
+              <input
+                type="search"
+                class="dc-gb-input filter-text"
+                aria-label="Filter commits by text or hash"
+                placeholder="Text or hash"
+                [value]="filterText()"
+                (input)="onFilterTextInput($event)"
+              />
+              <button
+                type="button"
+                class="dc-gb-toggle-btn"
+                [class.active]="filterRegex()"
+                [attr.aria-pressed]="filterRegex()"
+                title="Use regular expression"
+                (click)="toggleFilterRegex()"
+              >
+                .*
+              </button>
+              <button
+                type="button"
+                class="dc-gb-toggle-btn"
+                [class.active]="filterCaseSensitive()"
+                [attr.aria-pressed]="filterCaseSensitive()"
+                title="Match case"
+                (click)="toggleFilterCase()"
+              >
+                Cc
+              </button>
+
+              <select
+                class="dc-gb-select"
+                aria-label="Filter by branch"
+                [value]="selectedBranchFilter()"
+                (change)="onBranchSelectChange($event)"
+              >
+                <option value="">Branch: All</option>
+                @for (br of branches(); track br.kind + ':' + br.name) {
+                  <option [value]="br.name">{{ br.name }}</option>
+                }
+              </select>
+
+              <select
+                class="dc-gb-select"
+                aria-label="Filter by author"
+                [value]="filterAuthor()"
+                (change)="onAuthorSelectChange($event)"
+              >
+                <option value="">User: All</option>
+                @for (author of uniqueAuthors(); track author) {
+                  <option [value]="author">{{ author }}</option>
+                }
+              </select>
+
+              @if (hasActiveFilters()) {
+                <button type="button" class="dc-gb-btn compact" (click)="clearFilters()">
+                  Clear
+                </button>
+              }
+
+              <span class="dc-gb-count">{{ commitRows().length }} commits</span>
+            </div>
+
+            <div class="dc-gb-grid-host">
+              <dc-data-grid
+                [tableModel]="commitTableModel()"
+                [tableOptions]="commitTableOptions"
+                ariaLabel="Git commit log with Metro branch graph"
+                [(tableApi)]="commitTableApi"
+              />
+            </div>
+          </div>
+
+          <!-- Column 3: Commit Details + Changed Files + Inline File Compare -->
+          <aside class="dc-gb-detail-pane" aria-label="Commit details">
+            @if (selectedDetail(); as detail) {
+              <div class="dc-gb-detail-header">
+                <div class="dc-gb-detail-subject">{{ detail.commit.subject }}</div>
+                @if (detail.body && detail.body !== detail.commit.subject) {
+                  <p class="dc-gb-detail-body">{{ detail.body }}</p>
+                }
+                <div class="dc-gb-detail-meta">
+                  <div class="dc-gb-meta-row">
+                    <span class="dc-gb-meta-key">Hash</span>
+                    <code class="dc-gb-hash">{{ detail.commit.shortHash }}</code>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      (click)="copyHash(detail.commit.hash)"
+                    >
+                      {{ copiedHash() === detail.commit.hash ? 'Copied' : 'Copy' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      (click)="createPatchForCommit(detail.commit.hash)"
+                    >
+                      Patch
+                    </button>
+                  </div>
+                  <div class="dc-gb-meta-row">
+                    <span class="dc-gb-meta-key">Author</span>
+                    <span>{{ detail.commit.author }} &lt;{{ detail.authorEmail }}&gt;</span>
+                  </div>
+                  <div class="dc-gb-meta-row">
+                    <span class="dc-gb-meta-key">Date</span>
+                    <span>{{ formatTimestamp(detail.commit.timestamp) }}</span>
+                  </div>
+                  @if (detail.commit.refs.length > 0) {
+                    <div class="dc-gb-ref-pills">
+                      @for (refName of detail.commit.refs; track refName) {
+                        <span class="dc-gb-ref-pill" [class.head]="refName === 'HEAD'">
+                          {{ refName }}
+                        </span>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+
+              <div class="dc-gb-files-section">
+                <div class="dc-gb-section-title">
+                  Changed Files ({{ detail.changedFiles.length }})
+                </div>
+                <div class="dc-gb-file-list" role="list">
+                  @for (file of detail.changedFiles; track file.path) {
+                    <button
+                      type="button"
+                      class="dc-gb-file-row"
+                      [class.selected]="activeLogDiff()?.path === file.path"
+                      (click)="openCommitFileDiff(detail.commit.hash, file)"
+                    >
+                      <span class="dc-gb-status-chip" [attr.data-status]="file.status">
+                        {{ statusLetter(file.status) }}
+                      </span>
+                      <span class="dc-gb-file-path" [title]="file.path">{{ file.path }}</span>
+                      <span class="dc-gb-diffstat">
+                        <span class="add">+{{ file.additions }}</span>
+                        <span class="del">-{{ file.deletions }}</span>
+                      </span>
+                    </button>
+                  }
+                </div>
+              </div>
+
+              @if (activeLogDiff(); as diffPair) {
+                <div class="dc-gb-inline-diff">
+                  <div class="dc-gb-inline-diff-bar">
+                    <span class="dc-gb-section-title">Diff: {{ diffPair.path }}</span>
+                    <button type="button" class="dc-gb-btn compact" (click)="closeCommitFileDiff()">
+                      Close Diff
+                    </button>
+                  </div>
+                  <div class="dc-gb-compare-wrap">
+                    <dc-file-compare
+                      [mode]="'unified'"
+                      [leftLabel]="diffPair.leftLabel"
+                      [rightLabel]="diffPair.rightLabel"
+                      [leftContent]="diffPair.leftContent"
+                      [rightContent]="diffPair.rightContent"
+                    />
+                  </div>
+                </div>
+              }
+            } @else {
+              <div class="dc-gb-empty">
+                Select a commit in the log to inspect details and diffs.
+              </div>
+            }
+          </aside>
+        </div>
+      }
+
+      <!-- TAB 2: COMMIT / UNCOMMITTED CHANGES PANEL -->
+      @if (activeTab() === 'commit') {
+        <div class="dc-gb-commit-layout">
+          <div class="dc-gb-staging-pane">
+            <div class="dc-gb-section-bar">
+              <span class="dc-gb-section-title">
+                Changes ({{ status().files.length }} total, {{ stagedCount() }} staged)
+              </span>
+              <div class="dc-gb-inline-actions">
+                <button type="button" class="dc-gb-btn compact" (click)="stageAll()">
+                  Stage All
+                </button>
+                <button type="button" class="dc-gb-btn compact" (click)="unstageAll()">
+                  Unstage All
+                </button>
+              </div>
+            </div>
+
+            <div class="dc-gb-staging-list">
+              @if (status().files.length === 0) {
+                <div class="dc-gb-empty">Working tree is clean.</div>
+              } @else {
+                @for (file of status().files; track file.path) {
+                  <div
+                    class="dc-gb-stage-row"
+                    [class.selected]="activeWorkingDiff()?.path === file.path"
+                  >
+                    <input
+                      type="checkbox"
+                      [checked]="file.staged"
+                      [attr.aria-label]="'Stage ' + file.path"
+                      (change)="toggleFileStage(file)"
+                    />
+                    <button
+                      type="button"
+                      class="dc-gb-stage-file-btn"
+                      (click)="inspectWorkingFile(file.path)"
+                    >
+                      <span class="dc-gb-status-chip" [attr.data-status]="file.status">
+                        {{ statusLetter(file.status) }}
+                      </span>
+                      <span class="dc-gb-file-path">{{ file.path }}</span>
+                      <span class="dc-gb-stage-tag">
+                        {{ file.staged ? 'Staged' : 'Unstaged' }}
+                      </span>
+                    </button>
+                  </div>
+                }
+              }
+            </div>
+
+            <!-- Conventional Commit Templates & Message Composer -->
+            <div class="dc-gb-composer">
+              <div class="dc-gb-templates" role="group" aria-label="Conventional commit templates">
+                @for (tpl of conventionalTemplates; track tpl.prefix) {
+                  <button
+                    type="button"
+                    class="dc-gb-chip-btn"
+                    (click)="applyConventionalTemplate(tpl.prefix)"
+                  >
+                    {{ tpl.label }}
+                  </button>
+                }
+                <button type="button" class="dc-gb-chip-btn ai" (click)="generateAiCommitMessage()">
+                  AI Commit Message
+                </button>
+              </div>
+
+              <textarea
+                class="dc-gb-textarea"
+                rows="4"
+                aria-label="Commit message"
+                placeholder="Write a commit message (e.g. feat(git): add Metro graph)..."
+                [value]="commitMessage()"
+                (input)="onCommitMessageInput($event)"
+              ></textarea>
+
+              <div class="dc-gb-composer-footer">
+                <label class="dc-gb-checkbox-label">
+                  <input
+                    type="checkbox"
+                    [checked]="amendCommit()"
+                    (change)="onAmendChange($event)"
+                  />
+                  Amend
+                </label>
+
+                <div class="dc-gb-inline-actions">
+                  <button
+                    type="button"
+                    class="dc-gb-btn primary"
+                    [disabled]="!canCommit()"
+                    (click)="submitCommit(false)"
+                  >
+                    Commit
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-gb-btn"
+                    [disabled]="!canCommit()"
+                    (click)="submitCommit(true)"
+                  >
+                    Commit and Push
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Preview: Working Tree Diff or Blame -->
+          <div class="dc-gb-working-preview">
+            <div class="dc-gb-section-bar">
+              <span class="dc-gb-section-title">
+                {{
+                  activeWorkingDiff()
+                    ? (showBlame() ? 'Blame: ' : 'Diff: ') + activeWorkingDiff()?.path
+                    : 'Select a modified file to preview diff or blame'
+                }}
+              </span>
+              @if (activeWorkingDiff()) {
+                <button type="button" class="dc-gb-btn compact" (click)="toggleBlameView()">
+                  {{ showBlame() ? 'Show Diff' : 'Annotate / Blame' }}
+                </button>
+              }
+            </div>
+
+            @if (activeWorkingDiff(); as pair) {
+              @if (showBlame()) {
+                <div class="dc-gb-blame-table" role="region" aria-label="Git blame annotations">
+                  @for (line of blameLines(); track line.lineNumber) {
+                    <div class="dc-gb-blame-row">
+                      <span class="dc-gb-blame-hash">{{ line.shortHash }}</span>
+                      <span class="dc-gb-blame-author">{{ line.author }}</span>
+                      <span class="dc-gb-blame-date">{{ line.timestamp }}</span>
+                      <span class="dc-gb-blame-ln">{{ line.lineNumber }}</span>
+                      <code class="dc-gb-blame-code">{{ line.content }}</code>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <div class="dc-gb-compare-wrap full">
+                  <dc-file-compare
+                    [mode]="'sideBySide'"
+                    [leftLabel]="pair.leftLabel"
+                    [rightLabel]="pair.rightLabel"
+                    [leftContent]="pair.leftContent"
+                    [rightContent]="pair.rightContent"
+                  />
+                </div>
+              }
+            } @else {
+              <div class="dc-gb-empty">
+                Click any changed file on the left to inspect its inline diff or blame annotations.
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- TAB 3: WORKTREES PANEL -->
+      @if (activeTab() === 'worktrees') {
+        <div class="dc-gb-panel-scroll">
+          <div class="dc-gb-card">
+            <h2 class="dc-gb-card-title">Add Linked Worktree</h2>
+            <div class="dc-gb-form-grid">
+              <label class="dc-gb-field">
+                <span>Worktree Directory Path</span>
+                <input
+                  type="text"
+                  class="dc-gb-input"
+                  placeholder="../dev-commander-wt-feature"
+                  [value]="newWorktreePath()"
+                  (input)="onWorktreePathInput($event)"
+                />
+              </label>
+              <label class="dc-gb-field">
+                <span>Branch Name</span>
+                <input
+                  type="text"
+                  class="dc-gb-input"
+                  placeholder="feat/new-worktree"
+                  [value]="newWorktreeBranch()"
+                  (input)="onWorktreeBranchInput($event)"
+                />
+              </label>
+              <label class="dc-gb-checkbox-label align-end">
+                <input
+                  type="checkbox"
+                  [checked]="newWorktreeCreateBranch()"
+                  (change)="onWorktreeCreateBranchChange($event)"
+                />
+                Create new branch
+              </label>
+              <div class="dc-gb-inline-actions align-end">
+                <button type="button" class="dc-gb-btn primary" (click)="addWorktree()">
+                  Add Worktree
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dc-gb-card">
+            <h2 class="dc-gb-card-title">Active Worktrees ({{ worktrees().length }})</h2>
+            <div class="dc-gb-list">
+              @for (wt of worktrees(); track wt.path) {
+                <div class="dc-gb-list-row">
+                  <div class="dc-gb-list-main">
+                    <div class="dc-gb-list-title">
+                      <span class="dc-gb-ref-pill" [class.head]="wt.isMain">
+                        {{ wt.isMain ? 'Main' : 'Linked' }}
+                      </span>
+                      <strong>{{ wt.branch ?? '(detached)' }}</strong>
+                      <code class="dc-gb-hash">{{ wt.headHash.slice(0, 7) }}</code>
+                    </div>
+                    <div class="dc-gb-list-sub">{{ wt.path }}</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="dc-gb-btn danger compact"
+                    [disabled]="wt.isMain"
+                    (click)="removeWorktree(wt.path)"
+                  >
+                    Remove
+                  </button>
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- TAB 4: STASH & PATCH PANEL -->
+      @if (activeTab() === 'stash') {
+        <div class="dc-gb-panel-scroll">
+          <div class="dc-gb-card">
+            <h2 class="dc-gb-card-title">Stash Working Tree Changes</h2>
+            <div class="dc-gb-form-grid">
+              <label class="dc-gb-field grow">
+                <span>Stash Message (optional)</span>
+                <input
+                  type="text"
+                  class="dc-gb-input"
+                  placeholder="WIP: description of stashed work"
+                  [value]="stashMessage()"
+                  (input)="onStashMessageInput($event)"
+                />
+              </label>
+              <label class="dc-gb-checkbox-label align-end">
+                <input
+                  type="checkbox"
+                  [checked]="stashIncludeUntracked()"
+                  (change)="onStashUntrackedChange($event)"
+                />
+                Include untracked
+              </label>
+              <div class="dc-gb-inline-actions align-end">
+                <button type="button" class="dc-gb-btn primary" (click)="pushStash()">
+                  Stash Changes
+                </button>
+                <button type="button" class="dc-gb-btn" (click)="createWorkingTreePatch()">
+                  Create Patch
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="dc-gb-card">
+            <h2 class="dc-gb-card-title">Stash Stack ({{ stashes().length }})</h2>
+            @if (stashes().length === 0) {
+              <div class="dc-gb-empty">No stashes saved.</div>
+            } @else {
+              <div class="dc-gb-list">
+                @for (entry of stashes(); track entry.reference) {
+                  <div class="dc-gb-list-row">
+                    <div class="dc-gb-list-main">
+                      <div class="dc-gb-list-title">
+                        <code class="dc-gb-hash">{{ entry.reference }}</code>
+                        <span class="dc-gb-ref-pill">{{ entry.branch }}</span>
+                        <span>{{ entry.message }}</span>
+                      </div>
+                      <div class="dc-gb-list-sub">{{ formatTimestamp(entry.timestamp) }}</div>
+                    </div>
+                    <button type="button" class="dc-gb-btn compact" (click)="popStash(entry.index)">
+                      Pop
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+          </div>
+
+          @if (generatedPatch()) {
+            <div class="dc-gb-card">
+              <div class="dc-gb-section-bar">
+                <h2 class="dc-gb-card-title">Generated Patch</h2>
+                <button type="button" class="dc-gb-btn compact" (click)="clearPatch()">
+                  Clear
+                </button>
+              </div>
+              <pre class="dc-gb-patch-pre">{{ generatedPatch() }}</pre>
+            </div>
+          }
+        </div>
+      }
+
+      <!-- VCS OPERATIONS POPUP (Ctrl+V) -->
+      <dc-modal-dialog
+        [open]="vcsPopupOpen()"
+        title="VCS Operations Popup"
+        width="480px"
+        (closed)="closeVcsPopup()"
+      >
+        <div class="dc-gb-vcs-popup">
+          <input
+            type="search"
+            class="dc-gb-input"
+            aria-label="Filter VCS operations"
+            placeholder="Search Git operation..."
+            [value]="vcsQuery()"
+            (input)="onVcsQueryInput($event)"
+          />
+
+          <div class="dc-gb-vcs-list" role="menu" aria-label="Git VCS operations">
+            @for (op of filteredVcsOperations(); track op.id) {
+              <button
+                type="button"
+                role="menuitem"
+                class="dc-gb-vcs-item"
+                (click)="executeVcsOperation(op)"
+              >
+                <div class="dc-gb-vcs-item-main">
+                  <span class="dc-gb-vcs-label">{{ op.label }}</span>
+                  <span class="dc-gb-vcs-desc">{{ op.description }}</span>
+                </div>
+                @if (op.shortcut) {
+                  <kbd class="dc-gb-kbd">{{ op.shortcut }}</kbd>
+                }
+              </button>
+            }
+          </div>
+        </div>
+      </dc-modal-dialog>
+    </section>
+  `,
+  styles: `
+    :host {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+      color: var(--dc-text);
+      background: var(--dc-bg-toolwindow);
+      font-family: var(--dc-font-ui);
+      font-size: var(--dc-font-size-ui);
+    }
+
+    .dc-gb-shell {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-gb-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dc-gb-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border: 1px solid transparent;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text-muted);
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .dc-gb-tab:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-gb-tab.active {
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      border-color: var(--dc-border);
+      font-weight: 600;
+    }
+
+    .dc-gb-tab:focus-visible,
+    .dc-gb-btn:focus-visible,
+    .dc-gb-toggle-btn:focus-visible,
+    .dc-gb-chip-btn:focus-visible,
+    .dc-gb-tree-row:focus-visible,
+    .dc-gb-file-row:focus-visible,
+    .dc-gb-vcs-item:focus-visible,
+    .dc-gb-input:focus-visible,
+    .dc-gb-select:focus-visible,
+    .dc-gb-textarea:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
+    }
+
+    .dc-gb-badge {
+      padding: 0 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+    }
+
+    .dc-gb-badge.muted {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-head-pill,
+    .dc-gb-sync-pill,
+    .dc-gb-conflict-pill {
+      padding: 3px 8px;
+      border-radius: var(--dc-radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--dc-border);
+    }
+
+    .dc-gb-head-pill {
+      background: var(--dc-bg-selected);
+      color: var(--dc-text);
+    }
+
+    .dc-gb-sync-pill {
+      background: var(--dc-bg-surface);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+    }
+
+    .dc-gb-conflict-pill {
+      background: var(--ed-diff-removed);
+      color: var(--dc-danger);
+      border-color: var(--dc-danger);
+    }
+
+    .dc-gb-btn {
+      padding: 5px 10px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .dc-gb-btn:hover:not(:disabled) {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .dc-gb-btn.primary {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-gb-btn.primary:hover:not(:disabled) {
+      opacity: 0.92;
+    }
+
+    .dc-gb-btn.danger {
+      color: var(--dc-danger);
+      border-color: var(--dc-danger);
+    }
+
+    .dc-gb-btn.compact {
+      padding: 3px 7px;
+      font-size: 11px;
+    }
+
+    .dc-gb-icon-btn {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 2px 6px;
+      font: inherit;
+    }
+
+    .dc-gb-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px;
+      background: var(--ed-diff-added);
+      color: var(--dc-text);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-banner.error {
+      background: var(--ed-diff-removed);
+      color: var(--dc-danger);
+    }
+
+    /* 3-Column Git Log Layout */
+    .dc-gb-log-layout {
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr) 360px;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-gb-branch-pane,
+    .dc-gb-detail-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--dc-bg-surface-alt);
+      overflow: hidden;
+    }
+
+    .dc-gb-branch-pane {
+      border-right: 1px solid var(--dc-border);
+    }
+
+    .dc-gb-detail-pane {
+      border-left: 1px solid var(--dc-border);
+    }
+
+    .dc-gb-center-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-gb-pane-header,
+    .dc-gb-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-header);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-filter-bar {
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-input,
+    .dc-gb-select,
+    .dc-gb-textarea {
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font: inherit;
+      font-size: 12px;
+      padding: 4px 8px;
+    }
+
+    .dc-gb-input {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .dc-gb-input.filter-text {
+      min-width: 150px;
+    }
+
+    .dc-gb-toggle-btn {
+      padding: 4px 7px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .dc-gb-toggle-btn.active {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-gb-count {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      white-space: nowrap;
+    }
+
+    .dc-gb-inline-form {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-gb-inline-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dc-gb-branch-tree {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 4px 0;
+    }
+
+    .dc-gb-tree-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding-right: 6px;
+    }
+
+    .dc-gb-tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 4px 8px;
+      border: 0;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      font: inherit;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-gb-tree-row:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-tree-row.selected {
+      background: var(--dc-bg-selected);
+      font-weight: 600;
+    }
+
+    .dc-gb-tree-row.folder {
+      font-weight: 600;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-caret {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      width: 10px;
+      text-align: center;
+    }
+
+    .dc-gb-branch-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-branch-dot.head {
+      background: var(--dc-accent);
+    }
+
+    .dc-gb-tree-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1 1 auto;
+    }
+
+    .dc-gb-tree-meta {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-tree-action {
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text-muted);
+      font-size: 10px;
+      padding: 2px 5px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-tree-action:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-gb-grid-host {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Commit Details Pane */
+    .dc-gb-detail-header {
+      padding: 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-detail-subject {
+      font-weight: 600;
+      font-size: 13px;
+      margin-bottom: 4px;
+    }
+
+    .dc-gb-detail-body {
+      margin: 4px 0 8px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+      white-space: pre-wrap;
+    }
+
+    .dc-gb-detail-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+    }
+
+    .dc-gb-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-meta-key {
+      color: var(--dc-text-muted);
+      min-width: 48px;
+    }
+
+    .dc-gb-hash {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-gb-ref-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px;
+    }
+
+    .dc-gb-ref-pill {
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--dc-bg-selected);
+      color: var(--dc-text);
+      border: 1px solid var(--dc-border);
+    }
+
+    .dc-gb-ref-pill.head {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-gb-files-section {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 0 1 42%;
+      overflow: hidden;
+    }
+
+    .dc-gb-section-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--dc-text-muted);
+      padding: 6px 10px;
+    }
+
+    .dc-gb-section-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-file-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 4px;
+    }
+
+    .dc-gb-file-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 5px 6px;
+      border: 0;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      font: inherit;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-gb-file-row:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-file-row.selected {
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-gb-status-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+      background: var(--ed-diff-modified);
+      color: var(--dc-accent);
+    }
+
+    .dc-gb-status-chip[data-status='added'],
+    .dc-gb-status-chip[data-status='untracked'] {
+      background: var(--ed-diff-added);
+      color: var(--dc-success);
+    }
+
+    .dc-gb-status-chip[data-status='deleted'],
+    .dc-gb-status-chip[data-status='conflicted'] {
+      background: var(--ed-diff-removed);
+      color: var(--dc-danger);
+    }
+
+    .dc-gb-file-path {
+      flex: 1 1 auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .dc-gb-diffstat {
+      display: inline-flex;
+      gap: 4px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-diffstat .add {
+      color: var(--dc-success);
+    }
+
+    .dc-gb-diffstat .del {
+      color: var(--dc-danger);
+    }
+
+    .dc-gb-inline-diff {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 58%;
+      min-height: 180px;
+      border-top: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      overflow: hidden;
+    }
+
+    .dc-gb-inline-diff-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-compare-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-gb-compare-wrap.full {
+      min-height: 260px;
+    }
+
+    /* Commit / Changes Panel */
+    .dc-gb-commit-layout {
+      display: grid;
+      grid-template-columns: 380px minmax(0, 1fr);
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-gb-staging-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-gb-staging-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 6px;
+    }
+
+    .dc-gb-stage-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: var(--dc-radius-sm);
+    }
+
+    .dc-gb-stage-row:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-stage-row.selected {
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-gb-stage-file-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--dc-text);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      padding: 2px 0;
+    }
+
+    .dc-gb-stage-tag {
+      font-size: 10px;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-composer {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      border-top: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-templates {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .dc-gb-chip-btn {
+      padding: 2px 7px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .dc-gb-chip-btn:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-gb-chip-btn.ai {
+      font-family: var(--dc-font-ui);
+      font-weight: 600;
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-gb-textarea {
+      resize: vertical;
+      min-height: 74px;
+      font-family: var(--dc-font-mono);
+    }
+
+    .dc-gb-composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--dc-text);
+      cursor: pointer;
+    }
+
+    .dc-gb-working-preview {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      background: var(--dc-bg-surface);
+      overflow: hidden;
+    }
+
+    .dc-gb-blame-table {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+    }
+
+    .dc-gb-blame-row {
+      display: grid;
+      grid-template-columns: 70px 130px 90px 44px minmax(0, 1fr);
+      gap: 8px;
+      padding: 2px 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      align-items: center;
+    }
+
+    .dc-gb-blame-hash {
+      color: var(--dc-accent);
+    }
+
+    .dc-gb-blame-author,
+    .dc-gb-blame-date,
+    .dc-gb-blame-ln {
+      color: var(--ed-gutter-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-gb-blame-ln {
+      text-align: right;
+    }
+
+    .dc-gb-blame-code {
+      white-space: pre;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Worktrees & Stash Panels */
+    .dc-gb-panel-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .dc-gb-card {
+      background: var(--dc-bg-surface);
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-md);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dc-gb-card-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .dc-gb-form-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: flex-end;
+    }
+
+    .dc-gb-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+      min-width: 200px;
+    }
+
+    .dc-gb-field.grow {
+      flex: 1 1 280px;
+    }
+
+    .align-end {
+      align-self: flex-end;
+      padding-bottom: 3px;
+    }
+
+    .dc-gb-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-gb-list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-gb-list-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .dc-gb-list-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+
+    .dc-gb-list-sub {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dc-gb-patch-pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      border: 1px solid var(--dc-border-subtle);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      overflow: auto;
+      max-height: 260px;
+    }
+
+    .dc-gb-empty {
+      padding: 20px;
+      text-align: center;
+      color: var(--dc-text-muted);
+      font-size: 12px;
+    }
+
+    /* VCS Operations Popup */
+    .dc-gb-vcs-popup {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dc-gb-vcs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 360px;
+      overflow: auto;
+    }
+
+    .dc-gb-vcs-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-gb-vcs-item:hover {
+      background: var(--dc-bg-selected);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-gb-vcs-item-main {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dc-gb-vcs-label {
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .dc-gb-vcs-desc {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-kbd {
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+  `,
+})
+export class GitBrowserComponent {
+  private readonly backend = inject(GIT_BACKEND_API);
+
+  readonly repoPath = input<string>('/workspace/dev-commander');
+
+  readonly commitSelected = output<CommitDetail>();
+  readonly branchChanged = output<string>();
+  readonly openFileRequested = output<string>();
+
+  readonly activeTab = signal<GitBrowserTab>('log');
+  readonly status = signal<GitStatusSummary>({
+    branch: 'main',
+    detached: false,
+    ahead: 0,
+    behind: 0,
+    files: [],
+    hasConflicts: false,
+  });
+  readonly branches = signal<readonly BranchRef[]>([]);
+  readonly commitRows = signal<readonly CommitGraphRow[]>([]);
+  readonly selectedDetail = signal<CommitDetail | null>(null);
+  readonly activeLogDiff = signal<GitFileDiffPair | null>(null);
+
+  readonly branchSearch = signal<string>('');
+  readonly collapsedFolders = signal<ReadonlySet<string>>(new Set());
+  readonly showNewBranchForm = signal<boolean>(false);
+  readonly newBranchName = signal<string>('');
+
+  readonly filterText = signal<string>('');
+  readonly filterRegex = signal<boolean>(false);
+  readonly filterCaseSensitive = signal<boolean>(false);
+  readonly selectedBranchFilter = signal<string>('');
+  readonly filterAuthor = signal<string>('');
+
+  readonly commitTableApi = signal<TableApi | undefined>(undefined);
+  readonly copiedHash = signal<string | null>(null);
+
+  // Commit / Changes panel state
+  readonly commitMessage = signal<string>('');
+  readonly amendCommit = signal<boolean>(false);
+  readonly activeWorkingDiff = signal<GitFileDiffPair | null>(null);
+  readonly showBlame = signal<boolean>(false);
+  readonly blameLines = signal<readonly BlameLine[]>([]);
+
+  // Worktrees & Stash state
+  readonly worktrees = signal<readonly WorktreeInfo[]>([]);
+  readonly newWorktreePath = signal<string>('');
+  readonly newWorktreeBranch = signal<string>('');
+  readonly newWorktreeCreateBranch = signal<boolean>(true);
+
+  readonly stashes = signal<readonly StashEntry[]>([]);
+  readonly stashMessage = signal<string>('');
+  readonly stashIncludeUntracked = signal<boolean>(false);
+  readonly generatedPatch = signal<string>('');
+
+  // VCS Operations Popup (Ctrl+V)
+  readonly vcsPopupOpen = signal<boolean>(false);
+  readonly vcsQuery = signal<string>('');
+
+  readonly feedbackMessage = signal<string>('');
+  readonly feedbackError = signal<boolean>(false);
+
+  readonly conventionalTemplates = CONVENTIONAL_TEMPLATES;
+
+  readonly commitTableOptions = {
+    defaultRowHeights: {
+      header: 26,
+      body: 26,
+      footer: 0,
+    },
+  };
+
+  private readonly metroGraphRenderer = new MetroGraphCellRenderer();
+  private readonly subjectRenderer = new CommitSubjectCellRenderer();
+
+  readonly dirtyCount = computed(() => this.status().files.length);
+  readonly stagedCount = computed(() => this.status().files.filter((f) => f.staged).length);
+  readonly canCommit = computed(
+    () => this.commitMessage().trim().length > 0 && (this.stagedCount() > 0 || this.amendCommit()),
+  );
+
+  readonly hasActiveFilters = computed(
+    () =>
+      this.filterText().trim().length > 0 ||
+      this.selectedBranchFilter().length > 0 ||
+      this.filterAuthor().length > 0,
+  );
+
+  readonly uniqueAuthors = computed<readonly string[]>(() => {
+    const names = new Set<string>();
+    for (const row of this.commitRows()) {
+      names.add(row.commit.author);
+    }
+    return [...names].sort((a, b) => a.localeCompare(b));
+  });
+
+  readonly visibleBranchTree = computed<readonly FlatBranchTreeItem[]>(() => {
+    const query = this.branchSearch().trim().toLowerCase();
+    const filteredRefs = query
+      ? this.branches().filter((b) => b.name.toLowerCase().includes(query))
+      : this.branches();
+    const tree = buildBranchTree(filteredRefs);
+    const collapsed = this.collapsedFolders();
+    const items: FlatBranchTreeItem[] = [];
+
+    const visit = (nodes: readonly BranchTreeNode[], depth: number): void => {
+      for (const node of nodes) {
+        const expanded = query.length > 0 || !collapsed.has(node.id);
+        items.push({ node, depth, expanded });
+        if (node.isFolder && expanded && node.children.length > 0) {
+          visit(node.children, depth + 1);
+        }
+      }
+    };
+
+    visit(tree, 0);
+    return items;
+  });
+
+  readonly commitGridRows = computed<readonly CommitGridRow[]>(() =>
+    this.commitRows().map((graphRow) => ({
+      graph: '',
+      subject: graphRow.commit.subject,
+      author: graphRow.commit.author,
+      date: formatCompactTimestamp(graphRow.commit.timestamp),
+      shortHash: graphRow.commit.shortHash,
+      graphRow,
+    })),
+  );
+
+  readonly commitTableModel = computed<TableModelIf>(() =>
+    TableFactory.createTableModel({
+      rows: [...this.commitGridRows()],
+      columnDefs: [
+        ColumnDef.create({
+          property: 'graph',
+          headerLabel: 'Graph',
+          width: px100,
+          bodyRenderer: this.metroGraphRenderer,
+        }),
+        ColumnDef.create({
+          property: 'subject',
+          headerLabel: 'Commit Message',
+          width: px300,
+          bodyRenderer: this.subjectRenderer,
+        }),
+        ColumnDef.create({
+          property: 'author',
+          headerLabel: 'Author',
+          width: px130,
+        }),
+        ColumnDef.create({
+          property: 'date',
+          headerLabel: 'Date',
+          width: px140,
+        }),
+        ColumnDef.create({
+          property: 'shortHash',
+          headerLabel: 'Hash',
+          width: px80,
+        }),
+      ],
+    }),
+  );
+
+  readonly vcsOperations = computed<readonly VcsOperationItem[]>(() => [
+    {
+      id: 'commit',
+      label: 'Commit Changes...',
+      shortcut: 'Cmd+K',
+      description: 'Open Commit & Staging panel to review changes and commit',
+      run: () => this.setTab('commit'),
+    },
+    {
+      id: 'new-branch',
+      label: 'New Branch...',
+      shortcut: 'Opt+Cmd+N',
+      description: 'Create and checkout a new branch from HEAD',
+      run: () => {
+        this.setTab('log');
+        this.showNewBranchForm.set(true);
+      },
+    },
+    {
+      id: 'merge-selected',
+      label: 'Merge Filtered Branch into HEAD',
+      shortcut: '',
+      description: this.selectedBranchFilter()
+        ? `Merge ${this.selectedBranchFilter()} into ${this.status().branch ?? 'HEAD'}`
+        : 'Select a branch in the tree first to merge it into HEAD',
+      run: () => {
+        const target = this.selectedBranchFilter();
+        if (target) {
+          void this.mergeSelectedBranch(target);
+        } else {
+          this.notify('Select a target branch in the branch tree to merge.', true);
+        }
+      },
+    },
+    {
+      id: 'stash',
+      label: 'Stash Changes...',
+      shortcut: '',
+      description: 'Switch to Stash panel to save or pop working tree changes',
+      run: () => this.setTab('stash'),
+    },
+    {
+      id: 'worktrees',
+      label: 'Manage Worktrees...',
+      shortcut: '',
+      description: 'List, add, or remove linked Git worktrees',
+      run: () => this.setTab('worktrees'),
+    },
+    {
+      id: 'patch',
+      label: 'Create Working Tree Patch',
+      shortcut: '',
+      description: 'Generate a unified diff patch from uncommitted changes',
+      run: () => {
+        this.setTab('stash');
+        void this.createWorkingTreePatch();
+      },
+    },
+    {
+      id: 'refresh',
+      label: 'Refresh Repository',
+      shortcut: '',
+      description: 'Reload status, branches, commit graph, worktrees, and stashes',
+      run: () => {
+        void this.refreshAll();
+      },
+    },
+  ]);
+
+  readonly filteredVcsOperations = computed<readonly VcsOperationItem[]>(() => {
+    const query = this.vcsQuery().trim().toLowerCase();
+    if (!query) {
+      return this.vcsOperations();
+    }
+    return this.vcsOperations().filter(
+      (op) =>
+        op.label.toLowerCase().includes(query) || op.description.toLowerCase().includes(query),
+    );
+  });
+
+  constructor() {
+    effect(() => {
+      const repo = this.repoPath();
+      void this.loadRepositoryState(repo);
+    });
+
+    effect(() => {
+      const repo = this.repoPath();
+      const filter: CommitFilter = {
+        text: this.filterText().trim() || undefined,
+        regex: this.filterRegex(),
+        caseSensitive: this.filterCaseSensitive(),
+        branch: this.selectedBranchFilter() || undefined,
+        author: this.filterAuthor() || undefined,
+        limit: 500,
+      };
+      void this.loadCommitLog(repo, filter);
+    });
+
+    effect((onCleanup) => {
+      const api = this.commitTableApi();
+      if (!api) {
+        return;
+      }
+      const unsubscribe = api.subscribe({
+        onMouseClicked: (evt: GeMouseEvent) => {
+          if (evt.areaIdent !== 'body' || evt.rowIndex < 0) {
+            return;
+          }
+          const rows = this.commitGridRows();
+          const row = rows[evt.rowIndex];
+          if (!row) {
+            return;
+          }
+          void this.selectCommit(row.graphRow.commit.hash);
+        },
+      });
+      onCleanup(() => unsubscribe());
+    });
+  }
+
+  onHostKeydown(event: KeyboardEvent): void {
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'v') {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable === true;
+      if (!isEditable) {
+        event.preventDefault();
+        this.openVcsPopup();
+      }
+    }
+  }
+
+  setTab(tab: GitBrowserTab): void {
+    this.activeTab.set(tab);
+  }
+
+  formatTimestamp(iso: string): string {
+    return formatCompactTimestamp(iso);
+  }
+
+  statusLetter(status: FileStatusKind): string {
+    return statusBadgeLetter(status);
+  }
+
+  clearFeedback(): void {
+    this.feedbackMessage.set('');
+    this.feedbackError.set(false);
+  }
+
+  async refreshAll(): Promise<void> {
+    await this.loadRepositoryState(this.repoPath());
+    await this.loadCommitLog(this.repoPath(), {
+      text: this.filterText().trim() || undefined,
+      regex: this.filterRegex(),
+      caseSensitive: this.filterCaseSensitive(),
+      branch: this.selectedBranchFilter() || undefined,
+      author: this.filterAuthor() || undefined,
+      limit: 500,
+    });
+    this.notify('Repository refreshed.', false);
+  }
+
+  // Branch tree handlers
+  onBranchSearchInput(event: Event): void {
+    this.branchSearch.set((event.target as HTMLInputElement).value);
+  }
+
+  toggleBranchFolder(folderId: string): void {
+    this.collapsedFolders.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) {
+        next.delete(folderId);
+      } else {
+        next.add(folderId);
+      }
+      return next;
+    });
+  }
+
+  selectBranchFilter(branchName: string): void {
+    this.selectedBranchFilter.set(branchName);
+  }
+
+  toggleNewBranchForm(): void {
+    this.showNewBranchForm.update((open) => !open);
+    this.newBranchName.set('');
+  }
+
+  onNewBranchInput(event: Event): void {
+    this.newBranchName.set((event.target as HTMLInputElement).value);
+  }
+
+  async createNewBranch(): Promise<void> {
+    const name = this.newBranchName().trim();
+    if (!name) {
+      return;
+    }
+    try {
+      await this.backend.createBranch(this.repoPath(), name, undefined, true);
+      this.showNewBranchForm.set(false);
+      this.newBranchName.set('');
+      await this.loadRepositoryState(this.repoPath());
+      this.branchChanged.emit(name);
+      this.notify(`Created and checked out branch '${name}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to create branch', true);
+    }
+  }
+
+  async checkoutBranch(name: string): Promise<void> {
+    try {
+      await this.backend.checkoutBranch(this.repoPath(), name);
+      await this.loadRepositoryState(this.repoPath());
+      this.branchChanged.emit(name);
+      this.notify(`Checked out '${name}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Checkout failed', true);
+    }
+  }
+
+  async mergeSelectedBranch(branch: string): Promise<void> {
+    try {
+      const res = await this.backend.mergeBranch(this.repoPath(), branch);
+      await this.refreshAll();
+      if (res.hasConflicts) {
+        this.notify(
+          `Merge conflicts in: ${res.conflictingFiles.join(', ')}. Open File-Compare to resolve.`,
+          true,
+        );
+      } else {
+        this.notify(res.output || `Merged '${branch}'.`, false);
+      }
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Merge failed', true);
+    }
+  }
+
+  // Filter bar handlers
+  onFilterTextInput(event: Event): void {
+    this.filterText.set((event.target as HTMLInputElement).value);
+  }
+
+  toggleFilterRegex(): void {
+    this.filterRegex.update((v) => !v);
+  }
+
+  toggleFilterCase(): void {
+    this.filterCaseSensitive.update((v) => !v);
+  }
+
+  onBranchSelectChange(event: Event): void {
+    this.selectedBranchFilter.set((event.target as HTMLSelectElement).value);
+  }
+
+  onAuthorSelectChange(event: Event): void {
+    this.filterAuthor.set((event.target as HTMLSelectElement).value);
+  }
+
+  clearFilters(): void {
+    this.filterText.set('');
+    this.filterRegex.set(false);
+    this.filterCaseSensitive.set(false);
+    this.selectedBranchFilter.set('');
+    this.filterAuthor.set('');
+  }
+
+  // Commit detail & diff handlers
+  async selectCommit(hash: string): Promise<void> {
+    try {
+      const detail = await this.backend.getCommitDetail(this.repoPath(), hash);
+      this.selectedDetail.set(detail);
+      this.activeLogDiff.set(null);
+      this.commitSelected.emit(detail);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to load commit details', true);
+    }
+  }
+
+  async openCommitFileDiff(hash: string, file: ChangedFileEntry): Promise<void> {
+    try {
+      const pair = await this.backend.getCommitFileDiff(this.repoPath(), hash, file.path);
+      this.activeLogDiff.set(pair);
+      this.openFileRequested.emit(file.path);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to load file diff', true);
+    }
+  }
+
+  closeCommitFileDiff(): void {
+    this.activeLogDiff.set(null);
+  }
+
+  copyHash(hash: string): void {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(hash);
+    }
+    this.copiedHash.set(hash);
+    this.notify(`Copied commit hash ${hash.slice(0, 7)}.`, false);
+  }
+
+  async createPatchForCommit(hash: string): Promise<void> {
+    try {
+      const patch = await this.backend.createPatch(this.repoPath(), hash);
+      this.generatedPatch.set(patch);
+      this.setTab('stash');
+      this.notify(`Generated patch for ${hash.slice(0, 7)}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to create patch', true);
+    }
+  }
+
+  // Staging & Commit handlers
+  async toggleFileStage(file: WorkingTreeFile): Promise<void> {
+    try {
+      if (file.staged) {
+        await this.backend.unstageFile(this.repoPath(), file.path);
+      } else {
+        await this.backend.stageFile(this.repoPath(), file.path);
+      }
+      await this.reloadStatus();
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Stage update failed', true);
+    }
+  }
+
+  async stageAll(): Promise<void> {
+    for (const file of this.status().files) {
+      if (!file.staged) {
+        await this.backend.stageFile(this.repoPath(), file.path);
+      }
+    }
+    await this.reloadStatus();
+  }
+
+  async unstageAll(): Promise<void> {
+    for (const file of this.status().files) {
+      if (file.staged) {
+        await this.backend.unstageFile(this.repoPath(), file.path);
+      }
+    }
+    await this.reloadStatus();
+  }
+
+  async inspectWorkingFile(filePath: string): Promise<void> {
+    try {
+      const pair = await this.backend.getWorkingTreeFileDiff(this.repoPath(), filePath);
+      this.activeWorkingDiff.set(pair);
+      if (this.showBlame()) {
+        const blame = await this.backend.blameFile(this.repoPath(), filePath);
+        this.blameLines.set(blame);
+      }
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to load diff', true);
+    }
+  }
+
+  async toggleBlameView(): Promise<void> {
+    const next = !this.showBlame();
+    this.showBlame.set(next);
+    const current = this.activeWorkingDiff();
+    if (next && current) {
+      const blame = await this.backend.blameFile(this.repoPath(), current.path);
+      this.blameLines.set(blame);
+    }
+  }
+
+  applyConventionalTemplate(prefix: string): void {
+    const current = this.commitMessage().trim();
+    const stripped = current.replace(/^(feat|fix|refactor|docs|test|chore)(\([^)]*\))?:\s*/i, '');
+    this.commitMessage.set(`${prefix}${stripped}`);
+  }
+
+  async generateAiCommitMessage(): Promise<void> {
+    const staged = this.status().files.filter((f) => f.staged);
+    const suggestion = await this.backend.suggestCommitMessage(this.repoPath(), staged);
+    this.commitMessage.set(suggestion);
+    this.notify('Generated commit message suggestion from staged changes.', false);
+  }
+
+  onCommitMessageInput(event: Event): void {
+    this.commitMessage.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  onAmendChange(event: Event): void {
+    this.amendCommit.set((event.target as HTMLInputElement).checked);
+  }
+
+  async submitCommit(andPush: boolean): Promise<void> {
+    const msg = this.commitMessage().trim();
+    if (!msg) {
+      return;
+    }
+    try {
+      const hash = await this.backend.commit(this.repoPath(), msg, this.amendCommit());
+      this.commitMessage.set('');
+      this.amendCommit.set(false);
+      this.activeWorkingDiff.set(null);
+
+      let extra = '';
+      if (andPush) {
+        const pushResult = await this.backend.push(this.repoPath());
+        extra = ` ${pushResult}`;
+      }
+      await this.loadRepositoryState(this.repoPath());
+      await this.loadCommitLog(this.repoPath(), { limit: 500 });
+      this.notify(`Committed ${hash.slice(0, 7)}.${extra}`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Commit failed', true);
+    }
+  }
+
+  // Worktrees handlers
+  onWorktreePathInput(event: Event): void {
+    this.newWorktreePath.set((event.target as HTMLInputElement).value);
+  }
+
+  onWorktreeBranchInput(event: Event): void {
+    this.newWorktreeBranch.set((event.target as HTMLInputElement).value);
+  }
+
+  onWorktreeCreateBranchChange(event: Event): void {
+    this.newWorktreeCreateBranch.set((event.target as HTMLInputElement).checked);
+  }
+
+  async addWorktree(): Promise<void> {
+    const path = this.newWorktreePath().trim();
+    const branch = this.newWorktreeBranch().trim();
+    if (!path || !branch) {
+      this.notify('Enter both worktree path and branch name.', true);
+      return;
+    }
+    try {
+      await this.backend.addWorktree(this.repoPath(), path, branch, this.newWorktreeCreateBranch());
+      this.newWorktreePath.set('');
+      this.newWorktreeBranch.set('');
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(`Added worktree at '${path}' on '${branch}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to add worktree', true);
+    }
+  }
+
+  async removeWorktree(worktreePath: string): Promise<void> {
+    try {
+      await this.backend.removeWorktree(this.repoPath(), worktreePath, false);
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(`Removed worktree '${worktreePath}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to remove worktree', true);
+    }
+  }
+
+  // Stash & Patch handlers
+  onStashMessageInput(event: Event): void {
+    this.stashMessage.set((event.target as HTMLInputElement).value);
+  }
+
+  onStashUntrackedChange(event: Event): void {
+    this.stashIncludeUntracked.set((event.target as HTMLInputElement).checked);
+  }
+
+  async pushStash(): Promise<void> {
+    try {
+      await this.backend.stashPush(
+        this.repoPath(),
+        this.stashMessage().trim() || undefined,
+        this.stashIncludeUntracked(),
+      );
+      this.stashMessage.set('');
+      await this.loadRepositoryState(this.repoPath());
+      this.notify('Working tree changes stashed.', false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to push stash', true);
+    }
+  }
+
+  async popStash(index: number): Promise<void> {
+    try {
+      await this.backend.stashPop(this.repoPath(), index);
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(`Popped stash@{${index}}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to pop stash', true);
+    }
+  }
+
+  async createWorkingTreePatch(): Promise<void> {
+    try {
+      const patch = await this.backend.createPatch(this.repoPath());
+      this.generatedPatch.set(patch);
+      this.notify('Generated patch from working tree.', false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to generate patch', true);
+    }
+  }
+
+  clearPatch(): void {
+    this.generatedPatch.set('');
+  }
+
+  // VCS Operations Popup handlers
+  openVcsPopup(): void {
+    this.vcsQuery.set('');
+    this.vcsPopupOpen.set(true);
+  }
+
+  closeVcsPopup(): void {
+    this.vcsPopupOpen.set(false);
+  }
+
+  onVcsQueryInput(event: Event): void {
+    this.vcsQuery.set((event.target as HTMLInputElement).value);
+  }
+
+  executeVcsOperation(op: VcsOperationItem): void {
+    this.closeVcsPopup();
+    op.run();
+  }
+
+  private async loadRepositoryState(repo: string): Promise<void> {
+    const [status, branches, worktrees, stashes] = await Promise.all([
+      this.backend.getStatus(repo),
+      this.backend.listBranchesAndTags(repo),
+      this.backend.listWorktrees(repo),
+      this.backend.stashList(repo),
+    ]);
+    this.status.set(status);
+    this.branches.set(branches);
+    this.worktrees.set(worktrees);
+    this.stashes.set(stashes);
+  }
+
+  private async reloadStatus(): Promise<void> {
+    const next = await this.backend.getStatus(this.repoPath());
+    this.status.set(next);
+  }
+
+  private async loadCommitLog(repo: string, filter: CommitFilter): Promise<void> {
+    const rows = await this.backend.logCommits(repo, filter);
+    this.commitRows.set(rows);
+    if (rows.length > 0) {
+      const current = this.selectedDetail();
+      const stillPresent = current && rows.some((r) => r.commit.hash === current.commit.hash);
+      if (!stillPresent) {
+        await this.selectCommit(rows[0].commit.hash);
+      }
+    } else {
+      this.selectedDetail.set(null);
+      this.activeLogDiff.set(null);
+    }
+  }
+
+  private notify(message: string, isError: boolean): void {
+    this.feedbackMessage.set(message);
+    this.feedbackError.set(isError);
+  }
+}
