@@ -1,0 +1,50 @@
+{
+  "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Git-Browser",
+  "version": "0.1.0",
+  "identifier": "io.github.krocon.devcommander.gitbrowser",
+  "build": {
+    "frontendDist": "../dist/git-browser-app/browser",
+    "devUrl": "http://localhost:1463",
+    "beforeDevCommand": "pnpm start",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Git-Browser - Dev Commander",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 840,
+        "minHeight": 560,
+        "resizable": true,
+        "fullscreen": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
+      "devCsp": null,
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "license": "MIT",
+    "licenseFile": "../../../LICENSE",
+    "targets": ["app", "dmg", "nsis", "msi", "deb", "rpm", "appimage"],
+    "publisher": "Marc Kronberg",
+    "copyright": "Copyright (c) 2026 Marc Kronberg",
+    "homepage": "https://github.com/krocon/dev-commander",
+    "category": "DeveloperTool",
+    "shortDescription": "Visual Git client with Metro commit graph, branch tree, staging, worktrees, and blame",
+    "icon": [
+      "../../ide/src-tauri/icons/32x32.png",
+      "../../ide/src-tauri/icons/128x128.png",
+      "../../ide/src-tauri/icons/128x128@2x.png",
+      "../../ide/src-tauri/icons/icon.icns",
+      "../../ide/src-tauri/icons/icon.ico"
+    ]
+  }
+}

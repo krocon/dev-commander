@@ -126,6 +126,7 @@ dev-commander/
 | `workspace_scan_packages` / `framework_generate_preview` | `workspaceRoot` / `FrameworkGeneratorKind` | `WorkspacePackagesReport` / `GeneratedFile[]` | `dc-core` |
 | `lsp_detect_servers` / `lsp_extract_rust_runnables` | `workspaceRoot` / `source` | `DetectedServer[]` / `RustRunnableTarget[]` | `dc-lsp` |
 | `sql_test_connection` / `sql_introspect_schema` / `sql_execute_query` / `sql_export_result` | `ConnectionConfig`, `sql`, `ExportFormat` | `DatabaseSchema` / `QueryResult` / `string` | `dc-sql` |
+| `ai_detect_cli_agents` / `ai_collect_project_rules` / `ai_load_mcp_servers` / `ai_save_mcp_servers` / `ai_list_exposed_mcp_tools` | `workspaceRoot`, `optIn` | `CliAgentProfile[]` / `ContextBundle` / `McpServerConfig[]` | `dc-ai` |
 | `shell_spawn_session` / `shell_write_input` / `shell_resize` / `shell_signal` / `shell_close_session` | `SpawnShellRequest`, `Channel<ShellOutputChunk>` | `ShellSessionInfo` + Stream | `dc-shell` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |

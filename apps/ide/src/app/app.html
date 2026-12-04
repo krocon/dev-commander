@@ -222,6 +222,16 @@
       [style.--dc-bottom-h.px]="layoutService.bottomDock().heightPx"
     >
       <section class="island editor-island" aria-label="Super-Editor">
+        @if (inlineAiOpen()) {
+          <dc-inline-ai-prompt
+            [filePath]="activeFile().path"
+            [language]="activeFile().language"
+            [visible]="inlineAiOpen()"
+            (visibleChange)="inlineAiOpen.set($event)"
+            (accepted)="onInlineAiAccepted($event)"
+            (rejected)="inlineAiOpen.set(false)"
+          />
+        }
         <dc-super-editor
           [initialBuffers]="initialEditorBuffers"
           (activeBufferChange)="onActiveEditorBufferChange($event)"
@@ -320,6 +330,12 @@
       <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
         @if (layoutService.rightDock().primaryToolId === 'sql') {
           <dc-database-studio />
+        } @else if (layoutService.rightDock().primaryToolId === 'ai') {
+          <dc-ai-assistant-panel
+            [activeFilePath]="activeFile().path"
+            (launchCliAgent)="onAiLaunchCli($event)"
+            (applyCodeViaDiff)="onAiApplyDiff($event)"
+          />
         } @else {
           <div class="island-header">
             <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>

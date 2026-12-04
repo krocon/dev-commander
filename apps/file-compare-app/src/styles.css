@@ -1,0 +1,46 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-family: var(--dc-font-ui);
+  font-size: var(--dc-font-size-ui);
+  background: var(--dc-bg-canvas);
+  color: var(--dc-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+select,
+input {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: none;
+  box-shadow: var(--dc-focus-ring);
+}
+
+.dc-grid-host {
+  height: 100%;
+  width: 100%;
+  --ge-table-bg: var(--dc-bg-surface);
+  --ge-table-header-bg: var(--dc-bg-surface-alt);
+  --ge-table-header-text: var(--dc-text-muted);
+  --ge-table-body-text: var(--dc-text);
+  --ge-table-border: var(--dc-border-subtle);
+  --ge-table-hover-bg: var(--dc-bg-hover);
+  --ge-table-selected-bg: var(--dc-bg-selected);
+}

@@ -1,0 +1,33 @@
+{
+  "name": "@dev-commander/shell-app",
+  "version": "0.1.0",
+  "description": "Standalone Shell-Console desktop & web app (Angular 22 zoneless, Tauri 2, dc-shell)",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "watch": "ng build --watch --configuration development",
+    "lint": "ng lint",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build:mac": "tauri build --bundles app,dmg"
+  },
+  "dependencies": {
+    "@angular/common": "^22.3.0",
+    "@angular/compiler": "^22.3.0",
+    "@angular/core": "^22.3.0",
+    "@angular/platform-browser": "^22.3.0",
+    "@dev-commander/shell-console": "workspace:*",
+    "@dev-commander/ui-kit": "workspace:*",
+    "@tauri-apps/api": "^2.13.0",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0"
+  },
+  "devDependencies": {
+    "@angular/build": "^22.3.0",
+    "@angular/cli": "^22.3.0",
+    "@angular/compiler-cli": "^22.3.0"
+  }
+}

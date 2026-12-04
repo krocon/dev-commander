@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": [
+    "src/**/*.ts",
+    "../../packages/ui-kit/src/**/*.ts",
+    "../../packages/super-editor/src/**/*.ts",
+    "../../packages/file-compare/src/**/*.ts",
+    "../../packages/git-browser/src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.spec.ts",
+    "../../packages/ui-kit/src/**/*.spec.ts",
+    "../../packages/super-editor/src/**/*.spec.ts",
+    "../../packages/file-compare/src/**/*.spec.ts",
+    "../../packages/git-browser/src/**/*.spec.ts"
+  ]
+}

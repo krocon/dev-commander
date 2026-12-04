@@ -2,8 +2,11 @@ import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
 import {
+  AiAssistantPanelComponent,
+  AiCodeApplyRequest,
   BookmarkEntry,
   BookmarksPanelComponent,
+  CliAgentLaunchRequest,
   DatabaseStudioComponent,
   DockerComposeOpenFileEvent,
   DockerExecShellRequest,
@@ -11,6 +14,8 @@ import {
   FindInFilesComponent,
   FrameworkGeneratorComponent,
   GeneratedFile,
+  InlineAiAcceptEvent,
+  InlineAiPromptComponent,
   LspDiagnostic,
   LspService,
   NpmScriptsPanelComponent,
@@ -140,6 +145,7 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
 @Component({
   selector: 'dc-root',
   imports: [
+    AiAssistantPanelComponent,
     BookmarksPanelComponent,
     BreadcrumbsComponent,
     CommandPaletteComponent,
@@ -150,6 +156,7 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
     FindInFilesComponent,
     FrameworkGeneratorComponent,
     GitBrowserComponent,
+    InlineAiPromptComponent,
     MenuBarComponent,
     NpmScriptsPanelComponent,
     ProblemsPanelComponent,
@@ -185,6 +192,7 @@ export class App implements OnInit {
   readonly settingsOpen = signal<boolean>(false);
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
+  readonly inlineAiOpen = signal<boolean>(false);
 
   readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
     ...this.files().map((file) => ({
@@ -274,6 +282,7 @@ export class App implements OnInit {
       this.layoutService.splitPane(this.layoutService.activePaneId(), 'vertical');
       this.toastService.show('Split editor pane down', { severity: 'info' });
     });
+    this.actionCatalog.registerHandler('code.generateWithAi', () => this.inlineAiOpen.set(true));
     this.actionCatalog.registerHandler('run.runSelected', () =>
       this.runScript(this.activeRunConfig()),
     );
@@ -365,6 +374,31 @@ export class App implements OnInit {
   onFilesGenerated(files: readonly GeneratedFile[]): void {
     this.generatorOpen.set(false);
     this.toastService.show(`Generated ${files.length} framework file(s)`, { severity: 'success' });
+  }
+
+  onAiLaunchCli(req: CliAgentLaunchRequest): void {
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== 'terminal'
+    ) {
+      this.layoutService.toggleBottomDock('terminal');
+    }
+    this.lastRunMessage.set(`AI CLI launched: ${req.profile.label} (${req.program})`);
+  }
+
+  onAiApplyDiff(req: AiCodeApplyRequest): void {
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== 'compare'
+    ) {
+      this.layoutService.toggleBottomDock('compare');
+    }
+    this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
+  }
+
+  onInlineAiAccepted(ev: InlineAiAcceptEvent): void {
+    this.inlineAiOpen.set(false);
+    this.toastService.show(`Applied AI change to ${ev.filePath}`, { severity: 'success' });
   }
 
   onExplorerFileOpened(node: ProjectTreeNode): void {

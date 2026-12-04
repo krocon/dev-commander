@@ -608,6 +608,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-ai"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dc-core"
 version = "0.1.0"
 dependencies = [
@@ -736,6 +746,7 @@ dependencies = [
 name = "dev-commander-ide"
 version = "0.1.0"
 dependencies = [
+ "dc-ai",
  "dc-core",
  "dc-diff",
  "dc-docker",

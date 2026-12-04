@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": [
+    "src/**/*.ts",
+    "../../packages/ui-kit/src/**/*.ts",
+    "../../packages/shell-console/src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.spec.ts",
+    "../../packages/ui-kit/src/**/*.spec.ts",
+    "../../packages/shell-console/src/**/*.spec.ts"
+  ]
+}

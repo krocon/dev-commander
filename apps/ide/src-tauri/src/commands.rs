@@ -1,3 +1,8 @@
+use dc_ai::{
+    CliAgentProfile, ContextBundle, McpIdeToolDescriptor, McpServerConfig,
+    collect_project_rule_files, detect_cli_agents, list_exposed_ide_tools, load_mcp_servers,
+    save_mcp_servers,
+};
 use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
     DeleteResult, DirEntry, DirectoryMark, FilePreview, FrameworkGeneratorKind, GeneratedFile,
@@ -735,6 +740,47 @@ pub async fn sql_export_result(
     format: ExportFormat,
 ) -> DcResult<String> {
     Ok(export_query_result(&result, &table_name, format))
+}
+
+// --- Prompt 016: AI Assistants, CLI Agents & MCP ---
+
+#[tauri::command]
+pub async fn ai_detect_cli_agents() -> DcResult<Vec<CliAgentProfile>> {
+    tokio::task::spawn_blocking(detect_cli_agents)
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn ai_collect_project_rules(workspace_root: String) -> DcResult<ContextBundle> {
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || collect_project_rule_files(&root))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_load_mcp_servers(config_dir: Option<String>) -> DcResult<Vec<McpServerConfig>> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || load_mcp_servers(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_save_mcp_servers(
+    servers: Vec<McpServerConfig>,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || save_mcp_servers(&dir, &servers))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_list_exposed_mcp_tools(opt_in: bool) -> DcResult<Vec<McpIdeToolDescriptor>> {
+    Ok(list_exposed_ide_tools(opt_in))
 }
 
 // --- Prompt 009: Shell Console PTY ---

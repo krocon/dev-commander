@@ -22,3 +22,8 @@ export * from './settings/settings.models';
 export type { PackageManagerKind } from './frameworks/workspace-packages.service';
 export * from './settings/settings-store.service';
 export * from './settings/settings-dialog.component';
+export * from './ai/ai.models';
+export type { AiProviderKind } from './ai/ai.models';
+export * from './ai/ai.service';
+export * from './ai/ai-assistant-panel.component';
+export * from './ai/inline-ai-prompt.component';

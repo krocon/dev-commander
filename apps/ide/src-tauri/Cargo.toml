@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build.workspace = true
 
 [dependencies]
+dc-ai.workspace = true
 dc-core.workspace = true
 dc-diff.workspace = true
 dc-docker.workspace = true

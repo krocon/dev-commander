@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"],
+      "@dev-commander/super-editor": ["../../packages/super-editor/src/index.ts"],
+      "@dev-commander/file-compare": ["../../packages/file-compare/src/index.ts"],
+      "@dev-commander/git-browser": ["../../packages/git-browser/src/index.ts"]
+    }
+  },
+  "files": [],
+  "references": [
+    {
+      "path": "./tsconfig.app.json"
+    }
+  ]
+}

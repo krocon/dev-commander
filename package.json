@@ -16,6 +16,8 @@
     "tauri:dev": "pnpm --filter @dev-commander/ide tauri:dev",
     "tauri:build:mac": "pnpm --filter @dev-commander/ide tauri:build:mac",
     "build": "pnpm --filter @dev-commander/ide build",
+    "build:all": "pnpm --filter @dev-commander/ide build && pnpm --filter @dev-commander/super-editor-app build && pnpm --filter @dev-commander/file-compare-app build && pnpm --filter @dev-commander/git-browser-app build && pnpm --filter @dev-commander/shell-app build",
+    "boundaries:check": "node scripts/check-boundaries.mjs",
     "test": "pnpm --filter @dev-commander/ide test",
     "test:watch": "pnpm --filter @dev-commander/ide test:watch",
     "lint": "pnpm --filter @dev-commander/ide lint",
@@ -24,7 +26,7 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace",
-    "check": "pnpm format:check && pnpm lint && pnpm test && pnpm build && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
+    "check": "pnpm boundaries:check && pnpm format:check && pnpm lint && pnpm test && pnpm build && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
   },
   "devDependencies": {
     "@angular-eslint/builder": "^22.6.0",

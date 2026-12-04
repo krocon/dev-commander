@@ -1,0 +1,27 @@
+[package]
+name = "dev-commander-git-browser"
+description = "Standalone Git-Browser desktop app (Tauri 2 + Angular 22 + GuiExpert Table + dc-git)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "git-browser"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+dc-core.workspace = true
+dc-diff.workspace = true
+dc-git.workspace = true
+serde.workspace = true
+tauri.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

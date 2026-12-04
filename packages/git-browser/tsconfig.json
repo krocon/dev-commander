@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@dev-commander/ui-kit": ["../ui-kit/src/index.ts"],
+      "@dev-commander/super-editor": ["../super-editor/src/index.ts"],
+      "@dev-commander/file-compare": ["../file-compare/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.spec.ts"]
+}

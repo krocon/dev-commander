@@ -1,0 +1,413 @@
+//! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
+
+pub mod mcp;
+pub mod models;
+pub mod providers;
+
+pub use mcp::{
+    MCP_SERVERS_FILE_NAME, list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers,
+    save_mcp_servers, validate_mcp_server,
+};
+pub use models::{
+    AiProviderKind, AiStreamChunk, ApiProviderConfig, ChatMessage, ChatRole, CliAgentKind,
+    CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, McpIdeToolDescriptor,
+    McpServerConfig, QuickAiActionKind, looks_like_raw_secret, redact_secret,
+    redact_secrets_in_text,
+};
+pub use providers::{
+    AiChatRequest, AiHttpRequest, AiProvider, AnthropicProvider, CliAgentCommand, CliAgentMode,
+    GeminiProvider, LocalOpenAiProvider, OpenAiProvider, PROJECT_RULE_FILES, SseStreamAssembler,
+    build_cli_agent_command, build_quick_action_prompt, collect_project_rule_files,
+    default_api_providers, default_cli_agent_profiles, detect_cli_agents,
+    detect_cli_agents_in_path, provider_for_kind,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn sample_chat_request() -> AiChatRequest {
+        let mut context = ContextBundle::default();
+        context.add_item(ContextItem::new(
+            "ctx-1",
+            ContextItemKind::Selection,
+            "@selection",
+            Some("src/main.rs".to_string()),
+            "fn add(a: i32, b: i32) -> i32 { a + b }",
+            true,
+        ));
+        context.add_item(ContextItem::new(
+            "ctx-excluded",
+            ContextItemKind::OpenFile,
+            "@ignored.rs",
+            Some("src/ignored.rs".to_string()),
+            "should not be sent",
+            false,
+        ));
+
+        AiChatRequest {
+            model: String::new(),
+            system_prompt: Some("You are Dev Commander AI.".to_string()),
+            messages: vec![ChatMessage {
+                id: "m1".to_string(),
+                role: ChatRole::User,
+                content: "Explain this function.".to_string(),
+                timestamp: "2026-12-04T20:00:00Z".to_string(),
+            }],
+            context,
+            max_tokens: Some(1024),
+            temperature: Some(0.2),
+            stream: true,
+        }
+    }
+
+    #[test]
+    fn assembles_anthropic_mock_sse_stream_across_split_chunks() {
+        let sse_fixture = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"usage\":{\"input_tokens\":42}}}\n\n",
+            ": keep-alive ping\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from Claude!\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":17}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+
+        let mut assembler = SseStreamAssembler::new(AiProviderKind::Anthropic);
+        let mut chunks = Vec::new();
+        for slice in sse_fixture.as_bytes().chunks(29) {
+            chunks.extend(assembler.push_bytes(slice).expect("parse anthropic chunk"));
+        }
+        chunks.extend(assembler.finish().expect("finish anthropic stream"));
+
+        assert_eq!(assembler.assembled_text(), "Hello from Claude!");
+        assert!(assembler.is_done());
+        assert_eq!(assembler.finish_reason(), Some("end_turn"));
+        assert_eq!(assembler.usage_tokens(), Some(17));
+        assert!(chunks.iter().any(|c| c.done));
+    }
+
+    #[test]
+    fn assembles_openai_mock_sse_stream_with_done_sentinel() {
+        let sse_fixture = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\r\n\r\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fn \"},\"finish_reason\":null}]}\r\n\r\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"main() {}\"},\"finish_reason\":null}]}\r\n\r\n",
+            "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":64}}\r\n\r\n",
+            "data: [DONE]\r\n\r\n"
+        );
+
+        let mut assembler = SseStreamAssembler::new(AiProviderKind::OpenAi);
+        for slice in sse_fixture.as_bytes().chunks(23) {
+            assembler.push_bytes(slice).expect("parse openai sse chunk");
+        }
+        assembler.finish().expect("finish openai stream");
+
+        assert_eq!(assembler.assembled_text(), "fn main() {}");
+        assert!(assembler.is_done());
+        assert_eq!(assembler.finish_reason(), Some("stop"));
+        assert_eq!(assembler.usage_tokens(), Some(64));
+    }
+
+    #[test]
+    fn assembles_gemini_mock_sse_stream() {
+        let sse_fixture = concat!(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Gemini \"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"2.5 Pro\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" ready.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"totalTokenCount\":128}}\n\n"
+        );
+
+        let mut assembler = SseStreamAssembler::new(AiProviderKind::Gemini);
+        for slice in sse_fixture.as_bytes().chunks(31) {
+            assembler.push_bytes(slice).expect("parse gemini sse chunk");
+        }
+        assembler.finish().expect("finish gemini stream");
+
+        assert_eq!(assembler.assembled_text(), "Gemini 2.5 Pro ready.");
+        assert!(assembler.is_done());
+        assert_eq!(assembler.finish_reason(), Some("STOP"));
+        assert_eq!(assembler.usage_tokens(), Some(128));
+    }
+
+    #[test]
+    fn assembles_local_ollama_openai_and_native_streams() {
+        // 1. OpenAI-compatible SSE stream from Ollama / LM Studio
+        let openai_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"local \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"qwen2.5\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut assembler = SseStreamAssembler::new(AiProviderKind::LocalOpenAi);
+        assembler
+            .push_str(openai_sse)
+            .expect("parse local openai sse");
+        assert_eq!(assembler.assembled_text(), "local qwen2.5");
+        assert!(assembler.is_done());
+
+        // 2. Native Ollama JSON frames
+        let ollama_native = concat!(
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"hello \"},\"done\":false}\n\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"ollama\"},\"done\":true,\"done_reason\":\"stop\",\"eval_count\":19}\n\n"
+        );
+        let mut native_assembler = SseStreamAssembler::new(AiProviderKind::LocalOpenAi);
+        native_assembler
+            .push_str(ollama_native)
+            .expect("parse native ollama");
+        assert_eq!(native_assembler.assembled_text(), "hello ollama");
+        assert!(native_assembler.is_done());
+        assert_eq!(native_assembler.usage_tokens(), Some(19));
+    }
+
+    #[test]
+    fn request_builders_and_debug_never_leak_api_keys() {
+        let providers = default_api_providers();
+        let req = sample_chat_request();
+        let fake_secret = "sk-ant-api03-supersecretvalue999999";
+
+        for cfg in &providers {
+            let serialized = serde_json::to_string(cfg).expect("serialize provider config");
+            assert!(!serialized.contains(fake_secret));
+            assert!(!serialized.contains("sk-"));
+            cfg.validate().expect("default provider config valid");
+
+            let provider = provider_for_kind(cfg.kind);
+            let key = match cfg.kind {
+                AiProviderKind::LocalOpenAi => None,
+                _ => Some(fake_secret),
+            };
+            let http = provider
+                .build_request(cfg, &req, key)
+                .expect("build http request");
+
+            let debug_output = format!("{http:?}");
+            assert!(
+                !debug_output.contains(fake_secret),
+                "Debug output leaked secret for {:?}",
+                cfg.kind
+            );
+
+            // Included context is present; excluded context is absent.
+            let body_json = http.body.to_string();
+            assert!(body_json.contains("fn add(a: i32, b: i32)"));
+            assert!(!body_json.contains("should not be sent"));
+        }
+    }
+
+    #[test]
+    fn secret_redaction_and_config_validation_reject_raw_keys() {
+        assert_eq!(redact_secret(""), "");
+        assert_eq!(redact_secret("sk-proj-secret123"), "[REDACTED]");
+
+        let scrubbed = redact_secrets_in_text(
+            "Authorization: Bearer sk-proj-abc12345 failed for key=AIzaSyTestKey12345",
+        );
+        assert!(!scrubbed.contains("sk-proj-abc12345"));
+        assert!(!scrubbed.contains("AIzaSyTestKey12345"));
+        assert!(scrubbed.contains("[REDACTED]"));
+
+        let bad_cfg = ApiProviderConfig {
+            id: "bad".to_string(),
+            kind: AiProviderKind::Anthropic,
+            label: "Bad".to_string(),
+            model: "claude-sonnet-4-5".to_string(),
+            base_url: "https://api.anthropic.com".to_string(),
+            api_key_env_var: Some("sk-ant-api03-raw-key".to_string()),
+            enabled: true,
+        };
+        assert!(bad_cfg.validate().is_err());
+        let debug_str = format!("{bad_cfg:?}");
+        assert!(!debug_str.contains("sk-ant-api03-raw-key"));
+    }
+
+    #[test]
+    fn collects_project_rule_files_into_transparent_context_bundle() {
+        let dir = TempDir::new().expect("create temp workspace");
+        fs::write(dir.path().join("AGENTS.md"), "# Agents rules\nUse Rust.").expect("write AGENTS");
+        fs::write(dir.path().join("CLAUDE.md"), "# Claude rules\nNo unwrap.")
+            .expect("write CLAUDE");
+        fs::write(dir.path().join("GEMINI.md"), "# Gemini rules\nUse signals.")
+            .expect("write GEMINI");
+
+        let mut bundle = collect_project_rule_files(dir.path()).expect("collect rules");
+        assert_eq!(bundle.items.len(), 3);
+        assert!(
+            bundle
+                .items
+                .iter()
+                .all(|i| i.kind == ContextItemKind::ProjectRules)
+        );
+        assert!(bundle.items.iter().all(|i| i.included));
+        let full_bytes = bundle.total_bytes;
+        assert!(full_bytes > 0);
+
+        // User toggles off CLAUDE.md and byte count updates transparently.
+        assert!(bundle.set_included("rule-claude-md", false));
+        assert!(bundle.total_bytes < full_bytes);
+        let rendered = bundle.render_prompt_section();
+        assert!(rendered.contains("AGENTS.md"));
+        assert!(!rendered.contains("No unwrap."));
+        assert!(rendered.contains("GEMINI.md"));
+    }
+
+    #[test]
+    fn detects_cli_agents_in_path_and_builds_commands() {
+        let bin_dir = TempDir::new().expect("create temp bin dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let claude_path = bin_dir.path().join("claude");
+            fs::write(&claude_path, "#!/bin/sh\necho ok\n").expect("write mock claude");
+            let mut perms = fs::metadata(&claude_path).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&claude_path, perms).expect("chmod");
+        }
+        #[cfg(windows)]
+        {
+            fs::write(bin_dir.path().join("claude.cmd"), "@echo ok\r\n")
+                .expect("write mock claude");
+        }
+
+        let path_val = std::env::join_paths([bin_dir.path()]).expect("join path");
+        let profiles = detect_cli_agents_in_path(Some(path_val.as_os_str()));
+        let claude = profiles
+            .iter()
+            .find(|p| p.kind == CliAgentKind::ClaudeCode)
+            .expect("claude profile");
+        let gemini = profiles
+            .iter()
+            .find(|p| p.kind == CliAgentKind::GeminiCli)
+            .expect("gemini profile");
+        let codex = profiles
+            .iter()
+            .find(|p| p.kind == CliAgentKind::CodexCli)
+            .expect("codex profile");
+
+        assert!(claude.available);
+        assert!(!gemini.available);
+        assert!(!codex.available);
+
+        let interactive = build_cli_agent_command(claude, CliAgentMode::Interactive, None, None)
+            .expect("interactive cmd");
+        assert_eq!(interactive.program, "claude");
+        assert!(interactive.args.is_empty());
+
+        let headless_claude = build_cli_agent_command(
+            claude,
+            CliAgentMode::HeadlessJson,
+            Some("Fix tests"),
+            Some(bin_dir.path()),
+        )
+        .expect("headless claude");
+        assert!(headless_claude.args.contains(&"stream-json".to_string()));
+        assert!(headless_claude.cwd.is_some());
+
+        let headless_codex =
+            build_cli_agent_command(codex, CliAgentMode::HeadlessJson, Some("Audit diff"), None)
+                .expect("headless codex");
+        assert_eq!(headless_codex.args[0], "exec");
+        assert_eq!(headless_codex.args[1], "--json");
+    }
+
+    #[test]
+    fn builds_prompts_for_all_quick_ai_actions() {
+        let explain = build_quick_action_prompt(
+            QuickAiActionKind::ExplainCode,
+            "const x = 1;",
+            Some("ts"),
+            None,
+        );
+        assert!(explain.contains("Explain"));
+
+        let fix = build_quick_action_prompt(
+            QuickAiActionKind::FixDiagnostic,
+            "let x: number = 'a';",
+            Some("ts"),
+            Some("TS2322: Type 'string' is not assignable to type 'number'"),
+        );
+        assert!(fix.contains("TS2322"));
+
+        let tests = build_quick_action_prompt(
+            QuickAiActionKind::GenerateUnitTests,
+            "pub fn sum(a: i32, b: i32) -> i32 { a + b }",
+            Some("rust"),
+            None,
+        );
+        assert!(tests.contains("unit tests"));
+
+        let commit = build_quick_action_prompt(
+            QuickAiActionKind::GenerateCommitMessage,
+            "+fn new_feature() {}",
+            None,
+            None,
+        );
+        assert!(commit.contains("Conventional Commit"));
+
+        let inline = build_quick_action_prompt(
+            QuickAiActionKind::GenerateInlineCode,
+            "function greet() {}",
+            Some("ts"),
+            Some("Accept a name parameter"),
+        );
+        assert!(inline.contains("Accept a name parameter"));
+    }
+
+    #[test]
+    fn mcp_config_roundtrip_and_explicit_opt_in_guard() {
+        let dir = TempDir::new().expect("create temp config dir");
+        assert!(load_mcp_servers(dir.path()).expect("load empty").is_empty());
+
+        // Default-deny opt-in guard
+        assert!(list_exposed_ide_tools(false).is_empty());
+        let tools = list_exposed_ide_tools(true);
+        assert!(tools.len() >= 4);
+        assert!(tools.iter().all(|t| t.read_only && t.requires_opt_in));
+
+        let servers = vec![
+            McpServerConfig {
+                id: "mcp-fs".to_string(),
+                name: "Workspace Context".to_string(),
+                command: "npx".to_string(),
+                args: vec![
+                    "-y".to_string(),
+                    "@modelcontextprotocol/server-filesystem".to_string(),
+                ],
+                enabled: true,
+                expose_ide_context_opt_in: false,
+            },
+            McpServerConfig {
+                id: "mcp-ide".to_string(),
+                name: "Dev Commander IDE Bridge".to_string(),
+                command: "dc-mcp-bridge".to_string(),
+                args: vec!["--stdio".to_string()],
+                enabled: true,
+                expose_ide_context_opt_in: true,
+            },
+        ];
+
+        assert!(list_exposed_tools_for_server(&servers[0]).is_empty());
+        assert!(!list_exposed_tools_for_server(&servers[1]).is_empty());
+
+        save_mcp_servers(dir.path(), &servers).expect("save mcp servers");
+        let loaded = load_mcp_servers(dir.path()).expect("load mcp servers");
+        assert_eq!(loaded, servers);
+
+        // Reject raw secret in MCP server arguments
+        let leaky = vec![McpServerConfig {
+            id: "mcp-bad".to_string(),
+            name: "Leaky".to_string(),
+            command: "node".to_string(),
+            args: vec!["--token".to_string(), "sk-ant-api03-leak".to_string()],
+            enabled: true,
+            expose_ide_context_opt_in: false,
+        }];
+        assert!(save_mcp_servers(dir.path(), &leaky).is_err());
+    }
+}
