@@ -1,0 +1,12 @@
+[package]
+name = "dc-git"
+description = "Git-Browser engine (branches, commit graph, status, worktrees) for Dev Commander"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true

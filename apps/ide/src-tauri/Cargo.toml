@@ -1,0 +1,22 @@
+[package]
+name = "dev-commander-ide"
+description = "Dev Commander - Cross-platform IDE (Tauri 2 + Angular 22 zoneless + GuiExpert Table + Super-Editor)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dev_commander_ide_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+dc-core.workspace = true
+dc-shell.workspace = true
+tauri.workspace = true
+tokio.workspace = true

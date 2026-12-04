@@ -1,3 +1,21 @@
 /.idea/
 /.vorlagen/
 /.prompts/
+/skills/
+
+# Dependencies & build output
+node_modules/
+dist/
+.angular/
+target/
+apps/*/src-tauri/target/
+apps/*/src-tauri/gen/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+coverage/
+playwright-report/
+test-results/

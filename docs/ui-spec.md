@@ -1,0 +1,75 @@
+# UI- & Funktions-Spezifikation (aus `.vorlagen/ui/`)
+
+> Systematische Auswertung aller 17 Vorlagen-Screenshots in `.vorlagen/ui/` (WebStorm / IntelliJ Islands UI) als verbindliche Referenz fuer Layout, Menues, Tool-Windows und Einstellungen von **Dev Commander**.
+
+---
+
+## 1. Hauptfenster-Layout (Workbench)
+
+Vorlagen: `img_git.png`, `img_docker.png`, `img_shell.png`, `img_structure.png`, `img_npm_scripte.png`, `img_package_json_start_scripte.png`
+
+1. **Haupt-Toolbar (oben, kompakt, projektfarbig akzentuierbar):**
+   - Links: Projekt-Badge (2-Buchstaben-Monogramm + Projektname, Dropdown fuer Recent/Attach Projects), Git-Branch-Widget (aktueller Branch + Quick-Branch-Popup), aktive Datei/Breadcrumb.
+   - Mitte/Rechts: Terminal-Quick-Button, Run-Konfiguration-Dropdown (`tauri:dev`, `npm:start`, `cargo:run` ...), Run-Button (Gruen), Debug-Button, KI-Agenten-Buttons (Claude Code, Gemini, ChatGPT), Search Everywhere (`Cmd+K` / Doppel-Shift), Settings-Zahnrad.
+2. **Linke Tool-Window-Leiste (Stripe):**
+   - Oben: **Project** (Dateibaum), **Commit / Changes**, **Git**, **Structure** (Outline), **Docker / Registry Explorer**, **npm / pnpm Scripts**, **Bookmarks**.
+   - Unten: **Problems**, **Run**, **Terminal / Shell**, **Services**, **File-Compare**.
+3. **Rechte Tool-Window-Leiste (Stripe):**
+   - **Notifications**, **AI Assistant** (Claude / ChatGPT / Gemini), **Database / SQL** (Schema-Baum + Data Editor), **HTTP / REST Client**, **Framework Tools** (Angular / NestJS / Vue / React / Nx Generators).
+4. **Zentraler Editor-Bereich (Islands-Karten mit sanften Abstaenden & runden Ecken):**
+   - Mehrreihige oder scrollbare **Editor-Tabs** mit Dateityp-Icons, Dirty-Indikator, Schliessen-Button, Pinning, Split Right/Down.
+   - Editor-Header-Controls: Split-Ansicht (Code / Split / Preview fuer Markdown, HTML, JSON/XML), Inspektions-Ampel (`Warnings / Errors / Checkmark`) oben rechts.
+   - **Gutter**: Zeilennummern (Absolut/Relativ/Hybrid), Git-Diff-Marker, Farbfelder, Folding-Pfeile, **Run-Play-Icons** (z. B. neben jedem Skript in `package.json`, `img_package_json_start_scripte.png`, oder neben Rust `fn main`/`#[test]`).
+   - **Editor-Untertabs** fuer strukturierte Modi (z. B. `Source | Tree | Preview` bei JSON/XML/HTML/Markdown).
+5. **Untere Statusleiste:**
+   - Links: Klickbare **Breadcrumbs** (`projekt > ordner > datei.ts > Klasse > Methode`).
+   - Rechts: Caret-Position (`Line:Col`), Git/Read-Only-Status, Zeilenende (`LF` / `CRLF`), Encoding (`UTF-8`), Einrueckung (`2 spaces` / `4 spaces` / `Tab`), aktive Sprache/LSP-Status, Quick-Theme-Wechsler.
+
+---
+
+## 2. Tool-Windows im Detail
+
+| Tool-Window | Vorlage | Kernfunktionen |
+|---|---|---|
+| **Project Explorer** | `img_git.png`, `img_popup_menu.png` | Dateibaum mit Dateityp-Icons, Git-Status-Farben, Library-Root-Markierung (`node_modules`, `target`), Ausgeklammerte Ordner (`dist`), Kontextmenue (New, Cut/Copy/Copy Path, Find in Files, Rename, Refactor, Reformat, Optimize Imports, Run/Debug, Framework Generate, Local History, Git, **Compare With...**, Mark Directory As). |
+| **Structure (Outline)** | `img_structure.png` | Hierarchische Struktur der aktiven Datei (TS/JS Klassen/Funktionen/Signals, Rust Structs/Impls/Traits/Fns, SQL Statements/Tabellen, JSON-Keys, HTML/XML-DOM, Markdown-Headings) mit Filter & Sprung-Synchronisation. |
+| **npm / pnpm Scripts** | `img_npm_scripte.png`, `img_package_json_start_scripte.png` | Erkennung aller `package.json` im Workspace (inkl. pnpm-Monorepo-Packages), Skript-Liste mit Klick/Doppelklick zum Ausfuehren/Debuggen + Inline-Play-Icons direkt im Editor-Gutter von `package.json`. |
+| **Git (Git-Browser)** | `img_git.png`, `img_main_menu_git.png` | 3-Spalten-Log: (1) Branch-/Tag-Baum (`HEAD`, `Local`, `Remote`, gruppiert nach Praefix `feat/`, `fix/`), (2) virtualisierte Commit-Tabelle via **GuiExpert Table** mit farbiger Branch-Graph-Spalte, Such-/Regex-/Case-Filter und CI-Status-Icons, (3) Commit-Details (Nachricht, Hash, Autor, Datum, Branch-Pills, geaenderte Dateien mit Diff). Plus Tabs fuer Commit/Staging, Worktrees, Stash. |
+| **Terminal (Shell-Console)** | `img_shell.png` | Multi-Tab native PTY-Shell (`Local`, `+`, Profilwahl Bash/Zsh/Pwsh), Split-Terminal, Suche, klickbare Dateipfade/Stacktraces, und **`AI Agents`-Dropdown** direkt in der Terminal-Leiste zum sofortigen Start von Claude Code, Gemini CLI, Codex/ChatGPT CLI im Projektverzeichnis. |
+| **Docker & Registry Explorer** | `img_docker.png` | Verwaltung von Containern (Start/Stop/Restart/Logs/Exec-Shell), Images, Volumes, Networks, Docker Compose Stacks sowie **Registry Explorer** (`+`, `-`, Edit, Refresh fuer Docker Hub, GHCR, private Registries). |
+| **SQL / Database** | `img_git.png` (rechter Stripe), `img_setup_color_scheme.png` | Datenquellen (SQLite, PostgreSQL, MySQL), Schema-Browser, SQL-Konsole im Super-Editor mit Autocomplete & Ausfuehren, Ergebnis-Grid in **GuiExpert Table** mit Sort/Filter/Export. |
+
+---
+
+## 3. Hauptmenues
+
+| Menue | Vorlage | Wesentliche Aktionen |
+|---|---|---|
+| **File** | `img_main_menu_file.png` | New, Open, Save As, Attach Project, Recent Projects, Close/Close All/Close Other Projects, Rename Project, Remote Development, Plugins, File Properties (Encoding/LF/ReadOnly), Local History, Save All (`Cmd+S`), Reload All from Disk (`Opt+Cmd+Y`), Repair IDE / Invalidate Caches, Manage IDE Settings (Import/Export), Export, Power Save Mode. |
+| **Edit** | `img_main_menu_edit.png` | Undo/Redo (mit Aktionsname), Cut/Copy/Copy Plain/Copy Path-Reference/Paste/Delete, Search in Selection, Find/Replace (Datei & Dateien), Find Usages, Select All, Multi-Caret (`Add Carets to Ends of Selected Lines`), Extend/Shrink Selection (`Opt+Up`/`Opt+Down`), Toggle Case, Join Lines, Duplicate Line/Selection (`Cmd+D`), Fill Paragraph, Sort/Reverse/Transpose Lines, Indent/Unindent/Convert Indents, Macros, Bookmarks, Encode XML/HTML Special Characters. |
+| **Code** | `img_main_menu_code.png` | Override/Implement Methods, Generate (`Cmd+N`), **Generate Code with AI...** (`Cmd+#`), Code Completion, Inspect Code, Code Cleanup, Analyze Code / Stack Trace, Insert/Save Live Template (`Cmd+J`), Surround With (`Opt+Cmd+T`), Folding, Line/Block Comment, Reformat Code/File (`Opt+Cmd+L`), Auto-Indent, Optimize Imports (`Ctrl+Opt+O`), Rearrange Code, Move Statement/Element/Line Up/Down/Left/Right. |
+| **Git** | `img_main_menu_git.png` | Commit (`Cmd+K`), Push (`Shift+Cmd+K`), Update Project (`Cmd+T`), Pull, Fetch, Merge, Rebase, Branches, New Branch (`Opt+Cmd+N`), New Tag, Reset HEAD, **New Worktree / Worktrees**, Show Git Log, Patch (Create/Apply), Uncommitted Changes (Stash/Rollback), Current File (History/Blame/Compare), GitHub/GitLab, Manage Remotes, Clone, VCS Operations Popup (`Ctrl+V`). |
+
+---
+
+## 4. Einstellungen (Settings-Dialog)
+
+Vorlagen: `img_setup_01.png`, `img_setup_color_scheme.png`, `img_setup_color_scheme_general.png`, `img_setup_editor_appearance.png`, `img_setup_editor_general.png`, `img_setup_keymaps.png`
+
+Zweigeteilter Dialog mit Suchfeld links (Baum-Navigation), Breadcrumb-Header rechts, `Cancel / Apply / OK`:
+
+1. **Appearance & Behavior > Appearance (`img_setup_01.png`):**
+   - **Theme** (20+ auswaehlbare IDE-Themes, z. B. Islands Light/Dark, IntelliJ Light, Darcula, One Dark, Gruvbox Light/Dark, Nord, Dracula, Catppuccin Latte/Mocha, Solarized Light/Dark, Tokyo Night, Monokai Pro, GitHub Light/Dark, High Contrast) + `Sync with OS`.
+   - **Editor color scheme** (unabhaengig vom IDE-Theme waehlbar!).
+   - `Different tool window background`, Accessibility (Zoom, Custom UI Font & Size, Screen Reader, Contrast Scrollbars, Rot-Gruen-Sehschwaeche-Anpassung), UI Options (`Compact mode`, Full path in header, Project colors in toolbar, Smooth scrolling, Icons in menus, Background image), Tree Views (Indent guides, smaller indents), Tool Windows (Show bars/names + Layout-Vorschau).
+2. **Keymap (`img_setup_keymaps.png`):**
+   - Keymap-Profile (`macOS`, `WebStorm`, `VS Code`, `Windows/Linux`, eigene Kopien), Suche nach Name oder Tastenkombination, Kategorienbaum, Konfliktwarnung am unteren Rand.
+3. **Editor > General (`img_setup_editor_general.png`):**
+   - Mouse Control (`Cmd+Wheel` Font-Zoom aktiv/alle Editoren, Drag-and-Drop von Code-Fragmenten), Soft Wraps (Glob-Muster, Einrueckung, Indikatoren), Virtual Space, Scroll Offset (vertikal/horizontal), Caret Movement (Wort-/Zeilengrenzen), Smooth Scrolling.
+4. **Editor > General > Appearance (`img_setup_editor_appearance.png`):**
+   - Caret (Blink-ms, Smooth blink, Block caret, Full line height, Smooth movement), Code Structure (Hard wrap guides, Zeilennummern Absolut/Relativ/Hybrid, Method Separators, Indent Guides), Presentation (Highlight occurrences, Show whitespaces Leading/Inner/Trailing/Selection, Render doc comments, Inlay hints font, **HTML/XML tag tree highlighting** mit Ebenen & Opazitaet, **CSS color preview**), Code Assistance (Intention bulb).
+5. **Editor > Color Scheme & General (`img_setup_color_scheme.png`, `img_setup_color_scheme_general.png`):**
+   - Schema-Auswahl, Duplizieren/Import/Export, Kategorien fuer General, Language Defaults, Console, Diff & Merge, VCS sowie alle Sprachen (JS/TS, Angular Template, Rust, SQL, HTML, CSS, JSON, XML, Markdown, Dockerfile).
+   - **Interaktive Live-Vorschau** mit Beispielcode fuer TODOs, Links, Suche, Folding, Live-Templates, Injected Languages und Code-Inspections (Error, Warning, Weak Warning, Deprecated, Unused, Unknown) inkl. Scrollbar-Markierungen.
+6. **Weitere Bereiche im Einstellungsbaum:**
+   - Version Control (Git, Diff & Merge), Directories (Mark Sources/Excluded), Build/Execution/Deployment (Docker, Run), Languages & Frameworks (JavaScript/TypeScript, Node/npm/pnpm, Angular, NestJS, React, Vue, Rust/Cargo, SQL), Tools (Terminal, AI Assistants: Claude Code, ChatGPT, Gemini).

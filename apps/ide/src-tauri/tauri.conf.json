@@ -1,0 +1,56 @@
+{
+  "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Dev Commander",
+  "version": "0.1.0",
+  "identifier": "io.github.krocon.devcommander",
+  "build": {
+    "frontendDist": "../dist/ide/browser",
+    "devUrl": "http://localhost:1460",
+    "beforeDevCommand": "pnpm start",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Dev Commander",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
+      "devCsp": null,
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "license": "MIT",
+    "licenseFile": "../../../LICENSE",
+    "targets": ["app", "dmg", "nsis", "msi", "deb", "rpm", "appimage"],
+    "publisher": "Marc Kronberg",
+    "copyright": "Copyright (c) 2026 Marc Kronberg",
+    "homepage": "https://github.com/krocon/dev-commander",
+    "category": "DeveloperTool",
+    "shortDescription": "Fast cross-platform IDE for JS, TypeScript, SQL, and Rust",
+    "longDescription": "Dev Commander is a fast cross-platform IDE built with Tauri 2, Rust, Angular 22 (zoneless), GuiExpert Table, and a modular Super-Editor supporting JavaScript, TypeScript, SQL, Rust, npm/pnpm, Git, Docker, and AI coding agents.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "hardenedRuntime": true,
+      "signingIdentity": null
+    }
+  }
+}

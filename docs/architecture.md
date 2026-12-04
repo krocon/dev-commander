@@ -1,0 +1,112 @@
+# Architektur - Dev Commander
+
+> Zentrale Architektur-Referenz fuer **Dev Commander** (`https://github.com/krocon/dev-commander`).
+> Stack: **Tauri 2** + **Rust (Edition 2024)** + **Angular 22 (zoneless, Signals)** + **GuiExpert Table (`@guiexpert/angular-table@22`)** + **Super-Editor (`dc-editor-core`)**.
+
+---
+
+## 1. Leitbild & Produktstrategie (Monorepo)
+
+Dev Commander ist eine moderne, schnelle Cross-Platform-IDE (macOS, Linux, Windows) im Stil von **WebStorm / IntelliJ IDEA** (Islands UI, siehe `.vorlagen/ui/`).
+
+Durch das duale **pnpm Workspace + Cargo Workspace Monorepo** entstehen vier Kernmodule zugleich als **wiederverwendbare Bibliotheken** (`packages/*` + `crates/*`) und als **eigenstaendige Produkte** (`apps/*`):
+
+| Produkt | Rust-Crate | Angular-Package | Standalone-App (spaeter) | Rolle in der IDE |
+|---|---|---|---|---|
+| **Super-Editor** | `crates/dc-editor-core` | `packages/super-editor` | `apps/super-editor-app` | Code-, JSON-, XML-, HTML-, Markdown-Editor mit Gutter, Folding, LSP |
+| **File-Compare** | `crates/dc-diff` | `packages/file-compare` | `apps/file-compare-app` | 2-Wege/3-Wege Datei- & Ordner-Vergleich + Merge |
+| **Git-Browser** | `crates/dc-git` | `packages/git-browser` | `apps/git-browser-app` | Branch-Baum, Commit-Graph, Log, Staging, Commit, Blame, Worktrees |
+| **Shell (Console)** | `crates/dc-shell` | `packages/shell-console` | `apps/shell-app` | Integriertes Multi-Tab PTY-Terminal (Bash/Zsh/Pwsh) + AI-Agent-Starter |
+| **Dev Commander IDE** | `apps/ide/src-tauri` + `dc-core`, `dc-lsp`, `dc-docker`, `dc-ai` | `packages/ui-kit`, `packages/ide-workbench` | `apps/ide` | Komplette IDE (JS/TS, SQL, Rust, npm/pnpm, NestJS/Angular/Vue/React, Git, Docker, KI) |
+
+---
+
+## 2. Systemueberblick
+
+```text
++----------------------- WebView / Browser (Angular 22, zoneless) -----------------------+
+|  apps/ide  -->  packages/ide-workbench                                                 |
+|                 |-- packages/super-editor   (Frame-Renderer, JSON/XML/HTML/MD Split)   |
+|                 |-- packages/file-compare   (Diff/Merge + Ordnervergleich via GE-Table)|
+|                 |-- packages/git-browser    (Branches, Commit-Graph via GE-Table)      |
+|                 |-- packages/shell-console  (Multi-Tab PTY-Terminal + AI-Agents)       |
+|                 +-- packages/ui-kit         (20+ Themes, Docking, Menues, Keymaps)     |
+|                                                                                        |
+|  Einzige IPC-Grenze: typisierte *Api-Fassaden (Tauri invoke/Channel + Browser-Fake)    |
++-----------------------------------------|----------------------------------------------+
+                                          | Tauri 2 IPC (async commands + Channels)
++----------------------- Native Backend (Rust Workspace, Tauri 2) -----------------------+
+|  apps/ide/src-tauri  (duenne async Command-Schicht, Window/Menu/Dialog-Integration)    |
+|   |-- crates/dc-core         (DcError, Settings, Themes, Keymaps, Atomic FS, Project)  |
+|   |-- crates/dc-editor-core  (Rope, Frames, Undo, Search, Highlight, Tree-sitter, LSP) |
+|   |-- crates/dc-diff         (Myers/Patience/Histogram Diff, 3-Wege-Merge, Dir-Diff)   |
+|   |-- crates/dc-git          (Git Status, Log/Graph, Branches, Worktrees, Stash, Diff) |
+|   |-- crates/dc-shell        (portable-pty Sessions, VT100/ANSI, CWD-Tracking)         |
+|   |-- crates/dc-lsp          (LSP-Client: TS/JS, rust-analyzer, SQL, HTML/CSS/JSON)    |
+|   |-- crates/dc-docker       (Docker Engine & Registry Explorer, Logs, Compose)        |
+|   +-- crates/dc-ai           (Claude Code, Gemini CLI, ChatGPT/Codex, API & MCP)       |
++----------------------------------------------------------------------------------------+
+```
+
+---
+
+## 3. Verzeichnisstruktur
+
+```text
+dev-commander/
+├── Cargo.toml                     # Root Cargo Workspace
+├── pnpm-workspace.yaml            # Root pnpm Workspace (packages/*, apps/*)
+├── package.json                   # Root-Skripte (dev, build, test, lint, format, rust:*, check)
+├── tsconfig.base.json             # Gemeinsame strikte TS-6- & Angular-22-Optionen
+├── eslint.config.js               # ESLint 10 + angular-eslint 22 Flat Config
+├── AGENTS.md / GEMINI.md / CLAUDE.md
+├── .agents/rules/                 # Modulare Regeln (Angular 22, Rust/rustic-prompt, Tauri/Monorepo)
+├── .github/instructions/          # Cross-IDE Regeln (VS Code / Copilot / JetBrains)
+├── .prompts/                      # Schrittweise Umsetzungs-Prompts (000-init.md ... 020-*.md)
+├── docs/                          # architecture.md, editlicious-analysis.md, ui-spec.md
+├── crates/
+│   ├── dc-core/                   # Gemeinsame Typen, Fehler, Themes, Settings, FS-Helfer
+│   ├── dc-editor-core/            # Super-Editor Engine (Startpunkt: editlicious ed-core)
+│   ├── dc-diff/                   # File-Compare Engine
+│   ├── dc-git/                    # Git-Browser Engine
+│   └── dc-shell/                  # PTY-Shell Engine
+│   # spaeter per Prompt: dc-lsp, dc-docker, dc-ai
+├── packages/
+│   └── ui-kit/                    # @dev-commander/ui-kit: 20+ Themes, Tokens, Docking, Actions
+│   # spaeter per Prompt: super-editor, file-compare, git-browser, shell-console, ide-workbench
+└── apps/
+    └── ide/                       # Dev Commander IDE (Angular 22 + src-tauri/ Tauri 2)
+    # spaeter per Prompt: super-editor-app, file-compare-app, git-browser-app, shell-app
+```
+
+---
+
+## 4. Architekturentscheidungen (ADR)
+
+| Nr. | Entscheidung | Begruendung |
+|---|---|---|
+| A1 | **Tauri 2 + Rust (Edition 2024) + Angular 22 (zoneless, Signals)** | Native Desktop-Performance, kleiner Footprint, volle Wiederverwendung von Wissen aus `editlicious`, `color-commander`, `comic-commander-tauri`. |
+| A2 | **Duales Monorepo (pnpm Workspaces + Cargo Workspace)** | Saubere Trennung zwischen IDE-Shell und eigenstaendigen Produkten (**Super-Editor**, **File-Compare**, **Git-Browser**, **Shell-Console**). |
+| A3 | **Neuer Super-Editor auf Basis von `editlicious` `ed-core`** (statt 1:1-Kopie oder WASM-Web-Component) | Siehe `docs/editlicious-analysis.md`: Zero-Copy-Puffer zwischen Editor, LSP, Tree-sitter, Git und Diff; volle Large-File-Staerke ohne Video-/Demo-Ballast. |
+| A4 | **GuiExpert Table (`@guiexpert/angular-table@22` + `<guiexpert-table-signal>`)** fuer alle Listen/Grids | Virtuelles horizontales & vertikales Scrollen fuer Millionen Zeilen (Git Log + Graph, SQL-Ergebnisse, Search-in-Files, Docker-Tabellen, Ordner-Diff, Keymaps) nativ zoneless mit Angular-22-Signals. |
+| A5 | **Pure Rust Crates (`crates/*`) ohne Tauri-Abhaengigkeit** | Alle Fachlogik ist schnell per `cargo test` ohne GUI testbar und in CLI-/Standalone-Apps wiederverwendbar. |
+| A6 | **Getrennte IDE-Themes & Editor-Farbschemata (20+ Themes)** | Wie in WebStorm (`.vorlagen/ui/img_setup_01.png`): vollstaendige CSS-Token-Architektur (`--dc-*`, `--ed-*`, `--syn-*`), OS-Sync, Compact Mode, Projekt-Farbakzent in der Toolbar, High-Contrast & Farbsehschwaeche-Option. |
+| A7 | **Dev-Server-Port `1460`** | Parallel startbar zu Schwesterprojekten (`1420` files-and-folders, `1430` comic-commander, `1440` editlicious, `1450` color-commander). |
+| A8 | **Sprachen Stufe 1: JS, TypeScript, SQL, Rust + npm/pnpm & Frameworks (NestJS, Angular, Vue, React)** | Einheitliche LSP-Orchestrierung (`dc-lsp`), automatische Framework- & `package.json`/`Cargo.toml`-Erkennung, Run-Konfigurationen & Gutter-Play-Buttons. |
+| A9 | **KI-Integration (Claude Code, ChatGPT/Codex, Gemini)** | Zweigleisig: (1) Native CLI-Agenten direkt als Tabs im integrierten Terminal (`AI Agents`-Menue, `img_shell.png`), (2) Inline-Code-Generierung (`Generate Code with AI...`, `img_main_menu_code.png`) & Chat-/Kontext-Panel ueber Provider-Abstraktion (`dc-ai`). |
+| A10 | **Cross-Platform von Tag 1** | Strikte `#[cfg]`-Kapselung (gemaess `rustic-prompt`), `PathBuf` statt String-Pfade, Plattform-Keymaps (`macOS`, `Windows/Linux`, `WebStorm`, `VS Code`). |
+| A11 | **Angular 22 Best Practices (`angular.dev/ai/develop-with-ai`)** | Kein `standalone: true`, kein manuelles `ChangeDetectionStrategy.OnPush`, Signals/Computed/LinkedSignal, Signal Forms, `input()`/`output()`/`model()`, `inject()`, kein `CommonModule`/`ngClass`/`ngStyle`. |
+| A12 | **Zentrale Aktions- & Keymap-Architektur** | Ein einziger `KeyboardDispatcher`, alle Menuepunkte, Toolbar-Buttons, Kontextmenues und Shortcuts laufen ueber dieselbe Action-ID mit Konflikterkennung (`img_setup_keymaps.png`). |
+
+---
+
+## 5. Tauri IPC & Streaming-Vertrag (Startstand 000)
+
+| Command | Input | Output | Crate |
+|---|---|---|---|
+| `get_app_info` | - | `AppInfo { name, version, os, arch, tauriVersion }` | `dc-core` |
+| `list_themes` | - | `ThemeDescriptor[]` | `dc-core` |
+| `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
+| `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |
+
+Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.

@@ -1,0 +1,406 @@
+<div class="workbench">
+  <!-- Top Islands Toolbar -->
+  <header class="toolbar" role="banner">
+    <div class="toolbar-group">
+      <div class="project-badge" title="Active Workspace">
+        <span class="monogram" aria-hidden="true">DC</span>
+        <span class="project-name">dev-commander</span>
+      </div>
+      <span class="pill branch-pill" title="Current Git Branch">git: main</span>
+      <span class="active-file-chip">{{ activeFile().path }}</span>
+    </div>
+
+    <div class="toolbar-group">
+      <label class="sr-only" for="run-config-select">Run configuration</label>
+      <select
+        id="run-config-select"
+        class="toolbar-select"
+        [value]="activeRunConfig()"
+        (change)="onRunConfigChange($event)"
+      >
+        @for (script of npmScripts; track script) {
+          <option [value]="script">pnpm: {{ script }}</option>
+        }
+      </select>
+      <button
+        type="button"
+        class="icon-btn run-btn"
+        aria-label="Run selected script"
+        (click)="runScript(activeRunConfig())"
+      >
+        ▶ Run
+      </button>
+
+      <label class="sr-only" for="quick-theme-select">IDE Theme</label>
+      <select
+        id="quick-theme-select"
+        class="toolbar-select"
+        [value]="themeService.ideThemeId()"
+        (change)="onIdeThemeChange($event)"
+      >
+        @for (theme of themeService.themes(); track theme.id) {
+          <option [value]="theme.id">{{ theme.name }}</option>
+        }
+      </select>
+
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label="Open Appearance Settings"
+        (click)="openSettings()"
+      >
+        Settings
+      </button>
+    </div>
+  </header>
+
+  <!-- Main 3-Column Islands Area -->
+  <div class="workspace-body">
+    <!-- Left Tool Window Stripe -->
+    <nav class="tool-stripe" aria-label="Left Tool Windows">
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="activeLeftTool() === 'project'"
+        (click)="selectLeftTool('project')"
+      >
+        Project
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="activeLeftTool() === 'structure'"
+        (click)="selectLeftTool('structure')"
+      >
+        Outline
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="activeLeftTool() === 'npm'"
+        (click)="selectLeftTool('npm')"
+      >
+        pnpm
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="activeLeftTool() === 'docker'"
+        (click)="selectLeftTool('docker')"
+      >
+        Docker
+      </button>
+    </nav>
+
+    <!-- Left Tool Window Island -->
+    <aside class="island left-panel" aria-label="Explorer Sidebar">
+      @switch (activeLeftTool()) {
+        @case ('project') {
+          <div class="island-header">
+            <span>Project</span>
+            <span class="muted">monorepo</span>
+          </div>
+          <ul class="tree-list" role="tree" aria-label="Workspace Files">
+            @for (file of files(); track file.id) {
+              <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
+                <button
+                  type="button"
+                  class="tree-item"
+                  [class.selected]="activeFile().id === file.id"
+                  (click)="selectFile(file.id)"
+                >
+                  <span class="file-name">{{ file.name }}</span>
+                  <span class="file-lang">{{ file.language }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+
+          <div class="section-divider">Standalone Products</div>
+          <ul class="product-list">
+            @for (product of monorepoProducts; track product.name) {
+              <li class="product-card">
+                <strong>{{ product.name }}</strong>
+                <span class="muted">{{ product.crate }}</span>
+                <small>{{ product.scope }}</small>
+              </li>
+            }
+          </ul>
+        }
+        @case ('structure') {
+          <div class="island-header">
+            <span>Structure</span>
+            <span class="muted">{{ activeFile().name }}</span>
+          </div>
+          <p class="panel-hint">
+            Tree-sitter AST outline for JS, TS, Rust, SQL, JSON, XML, HTML &amp; Markdown (Prompt
+            006).
+          </p>
+        }
+        @case ('npm') {
+          <div class="island-header">
+            <span>npm / pnpm Scripts</span>
+            <span class="muted">package.json</span>
+          </div>
+          <ul class="tree-list">
+            @for (script of npmScripts; track script) {
+              <li>
+                <button type="button" class="tree-item" (click)="runScript(script)">
+                  <span>▶ {{ script }}</span>
+                  <span class="muted">pnpm</span>
+                </button>
+              </li>
+            }
+          </ul>
+        }
+        @case ('docker') {
+          <div class="island-header">
+            <span>Docker &amp; Registry</span>
+            <span class="muted">dc-docker</span>
+          </div>
+          <p class="panel-hint">
+            Manage Containers, Images, Compose Stacks &amp; Container Registries (Prompt 015).
+          </p>
+        }
+      }
+    </aside>
+
+    <!-- Center Column: Editor Island + Bottom Tool Window Island -->
+    <main class="center-column">
+      <section class="island editor-island" aria-label="Super-Editor">
+        <div class="editor-tabs" role="tablist" aria-label="Open Files">
+          @for (file of files(); track file.id) {
+            <button
+              type="button"
+              role="tab"
+              class="editor-tab"
+              [class.active]="activeFile().id === file.id"
+              [attr.aria-selected]="activeFile().id === file.id"
+              (click)="selectFile(file.id)"
+            >
+              {{ file.name }}
+            </button>
+          }
+        </div>
+
+        <div class="editor-surface" role="region" aria-label="Active Source Code">
+          @for (line of activeFile().lines; track $index) {
+            <div class="code-line">
+              <span class="gutter-num">{{ $index + 1 }}</span>
+              <span class="gutter-action">
+                @if (line.runnableScript; as script) {
+                  <button
+                    type="button"
+                    class="gutter-play"
+                    [attr.aria-label]="'Run script ' + script"
+                    (click)="runScript(script)"
+                  >
+                    ▶
+                  </button>
+                }
+              </span>
+              <code class="code-text">{{ line.text || ' ' }}</code>
+            </div>
+          }
+        </div>
+      </section>
+
+      <!-- Bottom Tool Window Island -->
+      <section class="island bottom-island" aria-label="Bottom Tool Window">
+        <div class="bottom-header">
+          <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
+            <button
+              type="button"
+              role="tab"
+              class="bottom-tab"
+              [class.active]="activeBottomTool() === 'git'"
+              [attr.aria-selected]="activeBottomTool() === 'git'"
+              (click)="selectBottomTool('git')"
+            >
+              Git Log (GuiExpert Table)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="bottom-tab"
+              [class.active]="activeBottomTool() === 'terminal'"
+              [attr.aria-selected]="activeBottomTool() === 'terminal'"
+              (click)="selectBottomTool('terminal')"
+            >
+              Terminal &amp; AI Agents
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="bottom-tab"
+              [class.active]="activeBottomTool() === 'problems'"
+              [attr.aria-selected]="activeBottomTool() === 'problems'"
+              (click)="selectBottomTool('problems')"
+            >
+              Problems (0)
+            </button>
+          </div>
+          <span class="status-note">{{ lastRunMessage() }}</span>
+        </div>
+
+        <div class="bottom-content">
+          @switch (activeBottomTool()) {
+            @case ('git') {
+              <div class="dc-grid-host">
+                <guiexpert-table-signal
+                  [tableModel]="gitTableModel"
+                  [tableOptions]="gitTableOptions"
+                  [(tableApi)]="gitTableApi"
+                />
+              </div>
+            }
+            @case ('terminal') {
+              <div class="terminal-pane">
+                <div class="terminal-bar">
+                  <span class="pill">Local (zsh / bash)</span>
+                  <div class="ai-launchers">
+                    <span class="muted">AI Agents:</span>
+                    @for (agent of aiAgents(); track agent.id) {
+                      <button type="button" class="mini-btn" (click)="launchAiAgent(agent)">
+                        {{ agent.label }}
+                      </button>
+                    }
+                  </div>
+                </div>
+                <pre class="terminal-output">dev-commander % {{ lastRunMessage() }}</pre>
+              </div>
+            }
+            @case ('problems') {
+              <p class="panel-hint">
+                No diagnostics reported. LSP providers for JS/TS, Rust &amp; SQL connect in Prompts
+                013 &amp; 014.
+              </p>
+            }
+          }
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Tool Window Stripe -->
+    <aside class="tool-stripe right-stripe" aria-label="Right Tool Windows">
+      <button type="button" class="stripe-btn" (click)="selectBottomTool('terminal')">AI</button>
+      <button type="button" class="stripe-btn" (click)="selectFile('query.sql')">SQL</button>
+      <button type="button" class="stripe-btn" (click)="openSettings()">Themes</button>
+    </aside>
+  </div>
+
+  <!-- Bottom Status Bar -->
+  <footer class="status-bar" role="contentinfo">
+    <div class="breadcrumbs">
+      @for (segment of breadcrumbs(); track $index) {
+        @if ($index > 0) {
+          <span class="crumb-sep" aria-hidden="true">›</span>
+        }
+        <span>{{ segment }}</span>
+      }
+    </div>
+    <div class="status-right">
+      <span>Ln 1, Col 1</span>
+      <span>LF</span>
+      <span>UTF-8</span>
+      <span>2 spaces</span>
+      <span>{{ activeFile().language }}</span>
+      <span>UI: {{ themeService.activeIdeTheme().name }}</span>
+      <span>Editor: {{ themeService.activeEditorScheme().name }}</span>
+      @if (appInfo(); as info) {
+        <span>{{ info.os }} / {{ info.tauriVersion }}</span>
+      }
+    </div>
+  </footer>
+
+  <!-- Appearance Settings Dialog -->
+  @if (settingsOpen()) {
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="settings-title">Appearance &amp; Color Schemes</h2>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Close Settings"
+            (click)="closeSettings()"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <div class="setting-row">
+            <label for="settings-ide-theme"
+              >IDE Theme ({{ themeService.themes().length }} built-in)</label
+            >
+            <select
+              id="settings-ide-theme"
+              class="toolbar-select"
+              [value]="themeService.ideThemeId()"
+              (change)="onIdeThemeChange($event)"
+            >
+              @for (theme of themeService.themes(); track theme.id) {
+                <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
+              }
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <label for="settings-editor-scheme">Editor Color Scheme</label>
+            <select
+              id="settings-editor-scheme"
+              class="toolbar-select"
+              [value]="themeService.editorSchemeId()"
+              (change)="onEditorSchemeChange($event)"
+            >
+              @for (theme of themeService.themes(); track theme.id) {
+                <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
+              }
+            </select>
+          </div>
+
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              [checked]="themeService.linkEditorToIdeTheme()"
+              (change)="onLinkThemeToggle($event)"
+            />
+            <span>Link Editor Color Scheme to IDE Theme</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              [checked]="themeService.syncWithOs()"
+              (change)="onSyncOsToggle($event)"
+            />
+            <span>Sync IDE Theme with OS</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              [checked]="themeService.compactMode()"
+              (change)="onCompactToggle($event)"
+            />
+            <span>Compact mode (denser Islands spacing)</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input
+              type="checkbox"
+              [checked]="themeService.colorVisionDeficiency()"
+              (change)="onCvdToggle($event)"
+            />
+            <span>Adjust status &amp; diff colors for red-green vision deficiency</span>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="icon-btn run-btn" (click)="closeSettings()">Done</button>
+        </div>
+      </div>
+    </div>
+  }
+</div>
