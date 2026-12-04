@@ -171,6 +171,9 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
   ],
   templateUrl: './app.html',
   styleUrl: './app.css',
+  host: {
+    '(window:keydown.f6)': 'cycleWorkbenchFocus($event)',
+  },
 })
 export class App implements OnInit {
   readonly themeService = inject(ThemeService);
@@ -548,6 +551,27 @@ export class App implements OnInit {
 
   onCvdToggle(event: Event): void {
     this.themeService.setColorVisionDeficiency((event.target as HTMLInputElement).checked);
+  }
+
+  readonly activeFocusRegionIndex = signal<number>(0);
+
+  cycleWorkbenchFocus(event: Event): void {
+    event.preventDefault();
+    const regions = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'header[role="banner"], aside[aria-label="Explorer Sidebar"], main, aside[aria-label="Right Tool Window"], footer[role="contentinfo"]',
+      ),
+    );
+    if (regions.length === 0) {
+      return;
+    }
+    const nextIdx = (this.activeFocusRegionIndex() + 1) % regions.length;
+    this.activeFocusRegionIndex.set(nextIdx);
+    const target = regions[nextIdx];
+    const focusable = target.querySelector<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+    );
+    (focusable ?? target).focus();
   }
 
   openSettings(): void {

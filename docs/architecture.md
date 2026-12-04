@@ -133,3 +133,16 @@ dev-commander/
 | `detect_shell_profiles` | - | `ShellProfile[]` | `dc-shell` |
 
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
+
+---
+
+## 6. Performance-Benchmarks (Prompt 019, Release-Build auf Apple Silicon)
+
+Ausgefuehrt via `pnpm bench:rust` (`cargo test --release -- --ignored measure_ --nocapture`):
+
+| Benchmark | Zielwert | Gemessen | Status |
+|---|---|---|---|
+| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.069 ms` (`68.9 us`) | Bestanden |
+| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.047 ms` (`47.1 us`) | Bestanden |
+| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `17.51 ms` | Bestanden |
+| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `11.63 ms` | Bestanden |

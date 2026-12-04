@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+
+const rootDir = path.resolve(import.meta.dirname, '..');
+const noticesPath = path.join(rootDir, 'THIRD_PARTY_NOTICES.md');
+
+if (!fs.existsSync(noticesPath)) {
+  console.error('Notices check FAILED: THIRD_PARTY_NOTICES.md is missing.');
+  process.exit(1);
+}
+
+const content = fs.readFileSync(noticesPath, 'utf8');
+const requiredAttributions = [
+  'krocon/editlicious',
+  'Angular',
+  'Tauri',
+  'GuiExpert',
+  'ropey',
+  'portable-pty',
+  'similar',
+  'rusqlite',
+];
+
+const missing = requiredAttributions.filter(
+  (name) => !content.toLowerCase().includes(name.toLowerCase()),
+);
+
+if (missing.length > 0) {
+  console.error('Notices check FAILED: missing required attributions in THIRD_PARTY_NOTICES.md:', missing);
+  process.exit(1);
+}
+
+console.log(
+  `Notices check PASSED: THIRD_PARTY_NOTICES.md verified (${requiredAttributions.length} core attributions present).`,
+);

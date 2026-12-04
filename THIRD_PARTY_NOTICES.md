@@ -1,0 +1,18 @@
+# Third-Party Notices - Dev Commander
+
+Dev Commander is licensed under the MIT License and builds upon the following open-source projects:
+
+| Project / Crate / Package | License | Attribution / Role |
+|---|---|---|
+| `krocon/editlicious` (`ed-core`) | MIT | Starting architecture for `crates/dc-editor-core` (Rope, viewport frames, undo, encodings, decorations) |
+| Angular (`@angular/*`) | MIT | Zoneless frontend framework (Angular 22) |
+| Tauri (`tauri`, `@tauri-apps/*`) | MIT / Apache-2.0 | Native cross-platform desktop runtime & IPC |
+| GuiExpert Table (`@guiexpert/table`, `@guiexpert/angular-table`) | MIT | Virtualized high-volume tables & tree-tables |
+| `ropey` | MIT | High-performance UTF-8 text rope |
+| `encoding_rs` & `chardetng` | MIT / Apache-2.0 / MPL-2.0 | Legacy encoding decode/encode & charset detection |
+| `portable-pty` | MIT | Cross-platform pseudo-terminal (PTY) engine |
+| `similar` | Apache-2.0 | Myers / Patience / LCS diff engine |
+| `ignore` & `regex` | MIT / Apache-2.0 | Parallel `.gitignore`-aware workspace search |
+| `notify` | CC0-1.0 / Artistic-2.0 | Cross-platform filesystem watcher |
+| `rusqlite` (bundled SQLite) | MIT / Public Domain | Native embedded SQLite engine |
+| `tokio`, `serde`, `serde_json`, `sha2` | MIT / Apache-2.0 | Async runtime, serialization, content hashing |

@@ -197,11 +197,15 @@
               />
             }
             @case ('docker') {
-              <dc-docker-explorer
-                [autoInitialize]="true"
-                (execShellRequested)="onDockerExecShell($event)"
-                (composeFileOpened)="onDockerComposeFileOpen($event)"
-              />
+              @defer (on immediate) {
+                <dc-docker-explorer
+                  [autoInitialize]="true"
+                  (execShellRequested)="onDockerExecShell($event)"
+                  (composeFileOpened)="onDockerComposeFileOpen($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Docker Explorer...</p>
+              }
             }
             @case ('bookmarks') {
               <dc-bookmarks-panel
@@ -302,7 +306,11 @@
           <div class="bottom-content">
             @switch (layoutService.bottomDock().activeToolId) {
               @case ('git') {
-                <dc-git-browser />
+                @defer (on immediate) {
+                  <dc-git-browser />
+                } @placeholder {
+                  <p class="panel-hint">Loading Git Browser...</p>
+                }
               }
               @case ('terminal') {
                 <dc-shell-console
@@ -311,13 +319,25 @@
                 />
               }
               @case ('find') {
-                <dc-find-in-files (hitOpened)="onSearchHitOpened($event)" />
+                @defer (on immediate) {
+                  <dc-find-in-files (hitOpened)="onSearchHitOpened($event)" />
+                } @placeholder {
+                  <p class="panel-hint">Loading Find in Files...</p>
+                }
               }
               @case ('compare') {
-                <dc-file-compare />
+                @defer (on immediate) {
+                  <dc-file-compare />
+                } @placeholder {
+                  <p class="panel-hint">Loading File Compare...</p>
+                }
               }
               @case ('problems') {
-                <dc-problems-panel (diagnosticSelected)="onDiagnosticSelected($event)" />
+                @defer (on immediate) {
+                  <dc-problems-panel (diagnosticSelected)="onDiagnosticSelected($event)" />
+                } @placeholder {
+                  <p class="panel-hint">Loading Problems...</p>
+                }
               }
             }
           </div>
@@ -329,13 +349,21 @@
     @if (layoutService.rightDock().open) {
       <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
         @if (layoutService.rightDock().primaryToolId === 'sql') {
-          <dc-database-studio />
+          @defer (on immediate) {
+            <dc-database-studio />
+          } @placeholder {
+            <p class="panel-hint">Loading Database Studio...</p>
+          }
         } @else if (layoutService.rightDock().primaryToolId === 'ai') {
-          <dc-ai-assistant-panel
-            [activeFilePath]="activeFile().path"
-            (launchCliAgent)="onAiLaunchCli($event)"
-            (applyCodeViaDiff)="onAiApplyDiff($event)"
-          />
+          @defer (on immediate) {
+            <dc-ai-assistant-panel
+              [activeFilePath]="activeFile().path"
+              (launchCliAgent)="onAiLaunchCli($event)"
+              (applyCodeViaDiff)="onAiApplyDiff($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading AI Assistant...</p>
+          }
         } @else {
           <div class="island-header">
             <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
@@ -402,7 +430,11 @@
   </footer>
 
   <!-- Complete Searchable Settings Dialog (Prompt 017) -->
-  <dc-settings-dialog [open]="settingsOpen()" (closed)="closeSettings()" />
+  @if (settingsOpen()) {
+    @defer (on immediate) {
+      <dc-settings-dialog [open]="settingsOpen()" (closed)="closeSettings()" />
+    }
+  }
 
   <!-- Framework Generator Dialog (Prompt 012) -->
   <dc-framework-generator
