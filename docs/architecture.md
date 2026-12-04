@@ -117,6 +117,10 @@ dev-commander/
 | `read_directory_tree` / `create_fs_entry` / `rename_fs_entry` / `delete_fs_entry` | `path`, `projectRoot` | `ProjectTreeNode[]` / `DeleteResult` | `dc-core` |
 | `list_local_history` / `restore_local_history` | `filePath` / `snapshotId` | `HistorySnapshot[]` | `dc-core` |
 | `editor_open_file` / `editor_create_buffer` / `editor_get_frame` / `editor_search` | `bufferId`, `firstLine`, `visibleRows` | `ViewportFrame` / `SearchMatch[]` | `dc-editor-core` |
+| `editor_get_outline` / `editor_get_folds` / `editor_get_sticky_lines` | `text`, `language` | `SymbolNode[]` / `FoldRange[]` / `StickyLine[]` | `dc-editor-core` |
+| `workspace_search` / `workspace_replace_in_files` / `list_workspace_files` / `list_bookmarks` / `toggle_bookmark` | `root`, `WorkspaceSearchOptions`, `Channel<WorkspaceSearchHit>` | `ReplaceSummary` / `BookmarkEntry[]` | `dc-core` |
+| `diff_compute` / `diff_merge_three_way` / `diff_compare_directories` | `left`, `right`, `base?`, `DiffOptions` | `FullDiffResult` / `MergeResult` / `DirDiffEntry[]` | `dc-diff` |
+| `docker_daemon_status` / `docker_discover_compose` / `docker_load_registries` / `docker_save_registries` | `workspaceRoot` / `RegistryConfig[]` | `DaemonStatus` / `ComposeProject[]` / `RegistryConfig[]` | `dc-docker` |
 | `shell_spawn_session` / `shell_write_input` / `shell_resize` / `shell_signal` / `shell_close_session` | `SpawnShellRequest`, `Channel<ShellOutputChunk>` | `ShellSessionInfo` + Stream | `dc-shell` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |

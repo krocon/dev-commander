@@ -17,6 +17,8 @@ tauri-build.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+dc-diff.workspace = true
+dc-docker.workspace = true
 dc-editor-core.workspace = true
 dc-shell.workspace = true
 tauri.workspace = true

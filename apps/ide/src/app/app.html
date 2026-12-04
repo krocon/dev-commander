@@ -120,6 +120,16 @@
       <button
         type="button"
         class="stripe-btn"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'bookmarks'
+        "
+        (click)="selectLeftTool('bookmarks')"
+      >
+        Marks
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
         dcTooltip="Toggle secondary bottom split in left dock"
         [class.active]="layoutService.leftDock().secondaryToolId === 'structure'"
         (click)="toggleLeftSecondary('structure')"
@@ -173,13 +183,12 @@
               />
             }
             @case ('structure') {
-              <div class="island-header">
-                <span>Structure</span>
-                <span class="muted">{{ activeFile().name }}</span>
-              </div>
-              <p class="panel-hint">
-                Tree-sitter AST outline for JS, TS, Rust, SQL, JSON, XML, HTML &amp; Markdown.
-              </p>
+              <dc-structure-panel
+                [symbols]="activeOutlineSymbols()"
+                [activeLine]="1"
+                [fileName]="activeFile().name"
+                (symbolSelected)="onSymbolSelected($event)"
+              />
             }
             @case ('npm') {
               <div class="island-header">
@@ -198,13 +207,18 @@
               </ul>
             }
             @case ('docker') {
-              <div class="island-header">
-                <span>Docker &amp; Registry</span>
-                <span class="muted">dc-docker</span>
-              </div>
-              <p class="panel-hint">
-                Manage Containers, Images, Compose Stacks &amp; Container Registries.
-              </p>
+              <dc-docker-explorer
+                [autoInitialize]="true"
+                (execShellRequested)="onDockerExecShell($event)"
+                (composeFileOpened)="onDockerComposeFileOpen($event)"
+              />
+            }
+            @case ('bookmarks') {
+              <dc-bookmarks-panel
+                [activeFilePath]="activeFile().path"
+                [activeLine]="1"
+                (bookmarkSelected)="onBookmarkSelected($event)"
+              />
             }
           }
         }
@@ -255,6 +269,26 @@
                 type="button"
                 role="tab"
                 class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'find'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'find'"
+                (click)="selectBottomTool('find')"
+              >
+                Find in Files
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'compare'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'compare'"
+                (click)="selectBottomTool('compare')"
+              >
+                File Compare
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
                 [class.active]="layoutService.bottomDock().activeToolId === 'problems'"
                 [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'problems'"
                 (click)="selectBottomTool('problems')"
@@ -279,6 +313,12 @@
                   [autoStart]="true"
                   (fileLinkClicked)="onTerminalFileLink($event)"
                 />
+              }
+              @case ('find') {
+                <dc-find-in-files (hitOpened)="onSearchHitOpened($event)" />
+              }
+              @case ('compare') {
+                <dc-file-compare />
               }
               @case ('problems') {
                 <p class="panel-hint">No diagnostics reported.</p>

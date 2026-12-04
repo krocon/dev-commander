@@ -1,11 +1,22 @@
 use dc_core::{
-    AppInfo, AppearanceSettings, DcError, DcErrorCode, DcResult, DeleteResult, DirEntry,
-    DirectoryMark, FilePreview, HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig,
-    KeymapConflict, LocalHistoryStore, ProjectTreeNode, ThemeDescriptor, WorkspaceLayout,
-    WorkspaceState, builtin_themes, current_app_info, default_config_dir,
+    AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
+    DeleteResult, DirEntry, DirectoryMark, FilePreview, HistoryAction, HistorySnapshot,
+    KeyBindingEntry, KeymapConfig, KeymapConflict, LocalHistoryStore, ProjectTreeNode,
+    ReplaceSummary, ThemeDescriptor, WorkspaceFileEntry, WorkspaceLayout, WorkspaceSearchHit,
+    WorkspaceSearchOptions, WorkspaceState, builtin_themes, current_app_info, default_config_dir,
+};
+use dc_diff::{
+    DiffOptions, DirDiffEntry, DirDiffFilter, FullDiffResult, MergeResult, compare_directories,
+    compute_diff, merge_three_way,
+};
+use dc_docker::{
+    ComposeProject, DaemonStatus, DockerClient, RegistryConfig, detect_daemon_status,
+    discover_compose_projects, load_registries, save_registries,
 };
 use dc_editor_core::{
-    EditorSession, LanguageId, SearchMatch, SearchOptions, ViewportFrame, search_document,
+    EditorSession, FoldRange, LanguageId, SearchMatch, SearchOptions, StickyLine, SymbolNode,
+    ViewportFrame, compute_fold_ranges, compute_sticky_lines, extract_structure_outline,
+    parse_syntax_tree, search_document,
 };
 use dc_shell::{
     PtyManager, ShellOutputChunk, ShellProfile, ShellSessionInfo, ShellSignal, SpawnShellRequest,
@@ -365,6 +376,202 @@ pub async fn editor_close_buffer(
         .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
     guard.remove(&buffer_id);
     Ok(())
+}
+
+// --- Prompt 006: Super-Editor IDE Features ---
+
+#[tauri::command]
+pub async fn editor_get_outline(text: String, language: LanguageId) -> DcResult<Vec<SymbolNode>> {
+    tokio::task::spawn_blocking(move || extract_structure_outline(&text, language))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn editor_get_folds(text: String, language: LanguageId) -> DcResult<Vec<FoldRange>> {
+    tokio::task::spawn_blocking(move || compute_fold_ranges(&text, language))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn editor_get_sticky_lines(
+    text: String,
+    language: LanguageId,
+    top_line: usize,
+    max_sticky: Option<usize>,
+) -> DcResult<Vec<StickyLine>> {
+    tokio::task::spawn_blocking(move || {
+        let tree = parse_syntax_tree(&text, language);
+        compute_sticky_lines(&tree, top_line, max_sticky.unwrap_or(5))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+// --- Prompt 008: Workspace Search, Replace & Bookmarks ---
+
+#[tauri::command]
+pub async fn workspace_search(
+    root: String,
+    options: WorkspaceSearchOptions,
+    on_hit: Channel<WorkspaceSearchHit>,
+) -> DcResult<usize> {
+    let root_path = PathBuf::from(root);
+    tokio::task::spawn_blocking(move || {
+        let stats = dc_core::search_workspace(&root_path, &options, None, |hit| {
+            let _ = on_hit.send(hit);
+        })?;
+        Ok(stats.total_hits)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_replace_in_files(
+    root: String,
+    options: WorkspaceSearchOptions,
+    replacement: String,
+    selected_files: Option<Vec<String>>,
+    config_dir: Option<String>,
+) -> DcResult<ReplaceSummary> {
+    let root_path = PathBuf::from(root);
+    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    tokio::task::spawn_blocking(move || {
+        let history = LocalHistoryStore::new(&history_dir);
+        dc_core::replace_in_files(
+            &root_path,
+            &options,
+            &replacement,
+            selected_files.as_deref(),
+            Some(&history),
+            None,
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn list_workspace_files(
+    root: String,
+    query: String,
+    limit: Option<usize>,
+) -> DcResult<Vec<WorkspaceFileEntry>> {
+    let root_path = PathBuf::from(root);
+    tokio::task::spawn_blocking(move || {
+        dc_core::list_workspace_files(&root_path, &query, limit.unwrap_or(100))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn list_bookmarks(config_dir: Option<String>) -> DcResult<Vec<BookmarkEntry>> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).list_bookmarks())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn toggle_bookmark(
+    file_path: String,
+    line: usize,
+    description: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<Option<BookmarkEntry>> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        BookmarkStore::new(&dir).toggle_bookmark(&file_path, line, description)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 010: File-Compare & 3-Way Merge ---
+
+#[tauri::command]
+pub async fn diff_compute(
+    left: String,
+    right: String,
+    options: Option<DiffOptions>,
+) -> DcResult<FullDiffResult> {
+    tokio::task::spawn_blocking(move || compute_diff(&left, &right, &options.unwrap_or_default()))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn diff_merge_three_way(
+    base: String,
+    left: String,
+    right: String,
+) -> DcResult<MergeResult> {
+    tokio::task::spawn_blocking(move || merge_three_way(&base, &left, &right))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn diff_compare_directories(
+    left_dir: String,
+    right_dir: String,
+    use_sha256: bool,
+    filter: Option<DirDiffFilter>,
+) -> DcResult<Vec<DirDiffEntry>> {
+    let left = PathBuf::from(left_dir);
+    let right = PathBuf::from(right_dir);
+    tokio::task::spawn_blocking(move || {
+        compare_directories(
+            &left,
+            &right,
+            use_sha256,
+            filter.unwrap_or(DirDiffFilter::All),
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Prompt 015: Docker & Registry Explorer ---
+
+#[tauri::command]
+pub async fn docker_daemon_status() -> DcResult<DaemonStatus> {
+    tokio::task::spawn_blocking(detect_daemon_status)
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn docker_discover_compose(workspace_root: String) -> DcResult<Vec<ComposeProject>> {
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || discover_compose_projects(&root))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_load_registries(config_dir: Option<String>) -> DcResult<Vec<RegistryConfig>> {
+    let path = resolve_config_dir(config_dir).join("registries.json");
+    tokio::task::spawn_blocking(move || load_registries(&path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_save_registries(
+    registries: Vec<RegistryConfig>,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    let path = resolve_config_dir(config_dir).join("registries.json");
+    tokio::task::spawn_blocking(move || {
+        let _client = DockerClient::new();
+        save_registries(&path, &registries)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 // --- Prompt 009: Shell Console PTY ---

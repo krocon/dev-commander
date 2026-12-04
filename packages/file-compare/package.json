@@ -1,0 +1,22 @@
+{
+  "name": "@dev-commander/file-compare",
+  "version": "0.1.0",
+  "description": "Standalone Angular 22 File-Compare (2-way/3-way diff & merge, directory diff via GuiExpert Table)",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@dev-commander/super-editor": "workspace:*",
+    "@dev-commander/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "@angular/common": "^22.0.0",
+    "@angular/core": "^22.0.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
+    "tslib": "^2.3.0"
+  }
+}

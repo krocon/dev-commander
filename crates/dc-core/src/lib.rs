@@ -1,15 +1,18 @@
 pub mod app_info;
+pub mod bookmarks;
 pub mod error;
 pub mod fs;
 pub mod fs_ops;
 pub mod keymap;
 pub mod layout;
 pub mod local_history;
+pub mod search;
 pub mod settings;
 pub mod theme;
 pub mod workspace;
 
 pub use app_info::{AppInfo, current_app_info};
+pub use bookmarks::{BOOKMARKS_FILE_NAME, BookmarkEntry, BookmarkStore};
 pub use error::{DcError, DcErrorCode, DcResult};
 pub use fs::{
     DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
@@ -29,6 +32,11 @@ pub use layout::{
     load_workspace_layout, save_workspace_layout, split_pane,
 };
 pub use local_history::{HistoryAction, HistorySnapshot, LocalHistoryStore};
+pub use search::{
+    ReplacePreviewItem, ReplaceSummary, SearchScope, WorkspaceFileEntry, WorkspaceSearchHit,
+    WorkspaceSearchOptions, WorkspaceSearchStats, list_workspace_files, preview_replace_in_files,
+    replace_in_files, search_workspace,
+};
 pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
 pub use theme::{
     ThemeDescriptor, ThemeMode, builtin_themes, contrast_ratio, find_theme, parse_hex_color,

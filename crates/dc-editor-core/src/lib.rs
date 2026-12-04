@@ -5,14 +5,24 @@
 //! search/replace, and edit-tracking decorations in Rust, sending only bounded `O(viewport)` frames
 //! across IPC.
 
+pub mod ast;
 pub mod deco;
 pub mod document;
 pub mod extras;
+pub mod folding;
+pub mod gutter;
 pub mod highlight;
 pub mod ops;
 pub mod search;
 pub mod session;
+pub mod sticky;
 
+pub use ast::{
+    AstNode, AstNodeKind, OccurrenceSpan, SelectionRange, SurroundKind, SymbolKind, SymbolNode,
+    SyntaxTree, TagDepthSpan, auto_indent_lines, extend_selection, extract_structure_from_tree,
+    extract_structure_outline, extract_tag_tree_spans, highlight_occurrences, move_statement_down,
+    move_statement_up, parse_syntax_tree, reparse_after_edit, shrink_selection, surround_with,
+};
 pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
 };
@@ -24,6 +34,11 @@ pub use extras::{
     ColorSwatch, CommentStyle, CompletionItem, FrameColorSwatch, SnippetExpansion, TabStop,
     comment_style_for, complete_words, detect_runnable_script, expand_snippet, extract_css_colors,
     toggle_block_comment, toggle_line_comment,
+};
+pub use folding::{FoldKind, FoldRange, FoldingState, compute_fold_ranges};
+pub use gutter::{
+    GutterIconKind, GutterMarker, LineNumberMode, OverviewStripeKind, ScrollbarStripe,
+    compute_gutter_display_number, compute_overview_stripes, extract_gutter_markers,
 };
 pub use highlight::{HighlightSpan, Highlighter, LanguageId, LexState, TokenKind, tokenize_line};
 pub use ops::{
@@ -37,6 +52,7 @@ pub use session::{
     Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
     grapheme_display_width, next_grapheme_col, prev_grapheme_col, slice_visible_columns,
 };
+pub use sticky::{StickyLine, compute_sticky_lines};
 
 #[cfg(test)]
 mod tests {

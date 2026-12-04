@@ -1,14 +1,26 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { FileCompareComponent } from '@dev-commander/file-compare';
 import {
+  BookmarkEntry,
+  BookmarksPanelComponent,
+  DockerComposeOpenFileEvent,
+  DockerExecShellRequest,
+  DockerExplorerComponent,
+  FindInFilesComponent,
   ProjectExplorerActionEvent,
   ProjectExplorerComponent,
   ProjectTreeNode,
+  StructurePanelComponent,
+  WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench';
 import { ShellConsoleComponent, ShellFileLinkEvent } from '@dev-commander/shell-console';
 import {
   BufferSummary,
   CreateBufferOptions,
+  StructureSymbol,
   SuperEditorComponent,
+  detectLanguageFromPath,
+  extractOutlineClient,
 } from '@dev-commander/super-editor';
 import {
   ActionCatalogService,
@@ -146,15 +158,20 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
 @Component({
   selector: 'dc-root',
   imports: [
+    BookmarksPanelComponent,
     BreadcrumbsComponent,
     CommandPaletteComponent,
     ContextMenuComponent,
     DataGridComponent,
+    DockerExplorerComponent,
+    FileCompareComponent,
+    FindInFilesComponent,
     MenuBarComponent,
     ModalDialogComponent,
     ProjectExplorerComponent,
     ShellConsoleComponent,
     SplitPaneComponent,
+    StructurePanelComponent,
     SuperEditorComponent,
     ToastHostComponent,
     TooltipDirective,
@@ -315,6 +332,48 @@ export class App implements OnInit {
   }));
 
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
+
+  readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
+    const file = this.activeFile();
+    const text = file.lines.map((l) => l.text).join('\n');
+    const lang = detectLanguageFromPath(file.path);
+    return extractOutlineClient(text, lang);
+  });
+
+  onSymbolSelected(symbol: StructureSymbol): void {
+    this.toastService.show(`Jump to ${symbol.name} (line ${symbol.startLine})`, {
+      severity: 'info',
+    });
+  }
+
+  onSearchHitOpened(hit: WorkspaceSearchHit): void {
+    this.toastService.show(`Opened search match ${hit.relPath}:${hit.lineNumber}`, {
+      severity: 'info',
+    });
+  }
+
+  onBookmarkSelected(bookmark: BookmarkEntry): void {
+    this.toastService.show(`Jump to bookmark ${bookmark.filePath}:${bookmark.line}`, {
+      severity: 'info',
+    });
+  }
+
+  onDockerExecShell(req: DockerExecShellRequest): void {
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== 'terminal'
+    ) {
+      this.layoutService.toggleBottomDock('terminal');
+    }
+    this.lastRunMessage.set(`docker exec -it ${req.containerName} ${req.shell}`);
+    this.toastService.show(`Container shell requested: ${req.containerName}`, { severity: 'info' });
+  }
+
+  onDockerComposeFileOpen(ev: DockerComposeOpenFileEvent): void {
+    this.toastService.show(`Compose service ${ev.serviceName} (${ev.filePath}:${ev.lineNumber})`, {
+      severity: 'info',
+    });
+  }
 
   onExplorerFileOpened(node: ProjectTreeNode): void {
     const match = this.files().find((f) => f.name === node.name || node.path.endsWith(f.name));

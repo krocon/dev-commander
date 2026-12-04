@@ -1,0 +1,1870 @@
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { DataGridComponent } from '@dev-commander/ui-kit';
+import {
+  ColumnDef,
+  GeMouseEvent,
+  TableApi,
+  TableFactory,
+  TableModelIf,
+  px120,
+  px160,
+  px80,
+} from '@guiexpert/table';
+import {
+  ConflictResolution,
+  DEFAULT_DIFF_OPTIONS,
+  DIFF_BACKEND_API,
+  DiffAlgorithm,
+  DiffHunk,
+  DiffLineKind,
+  DiffOptions,
+  DirDiffEntry,
+  DirDiffFilter,
+  FileComparePair,
+  FullDiffResult,
+  MergeResult,
+  WhitespaceMode,
+} from './diff-backend.api';
+
+export type CompareViewMode = 'sideBySide' | 'unified' | 'merge' | 'folder';
+
+interface InlineEditState {
+  readonly side: 'left' | 'right';
+  readonly lineNumber: number;
+  readonly draft: string;
+}
+
+interface HunkConnectorGeometry {
+  readonly hunk: DiffHunk;
+  readonly pathData: string;
+  readonly buttonTopPx: number;
+  readonly startRowIndex: number;
+  readonly kind: DiffLineKind;
+}
+
+interface FolderGridRow {
+  readonly relPath: string;
+  readonly statusLabel: string;
+  readonly leftSizeLabel: string;
+  readonly rightSizeLabel: string;
+  readonly hashStatus: string;
+  readonly entry: DirDiffEntry;
+}
+
+const ROW_HEIGHT_PX = 22;
+const GUTTER_WIDTH_PX = 56;
+
+const DEFAULT_LEFT_SAMPLE = [
+  'export interface DiffConfig {',
+  '  algorithm: "myers" | "patience";',
+  '  ignoreWhitespace: boolean;',
+  '  contextLines: number;',
+  '}',
+  '',
+  'export function createDefaultConfig(): DiffConfig {',
+  '  return {',
+  '    algorithm: "myers",',
+  '    ignoreWhitespace: false,',
+  '    contextLines: 3,',
+  '  };',
+  '}',
+  '',
+].join('\n');
+
+const DEFAULT_RIGHT_SAMPLE = [
+  'export interface DiffConfig {',
+  '  algorithm: "myers" | "patience" | "histogram";',
+  '  ignoreWhitespace: boolean;',
+  '  ignoreCase: boolean;',
+  '  contextLines: number;',
+  '}',
+  '',
+  'export function createDefaultConfig(): DiffConfig {',
+  '  return {',
+  '    algorithm: "histogram",',
+  '    ignoreWhitespace: true,',
+  '    ignoreCase: false,',
+  '    contextLines: 4,',
+  '  };',
+  '}',
+  '',
+].join('\n');
+
+const DEFAULT_BASE_SAMPLE = [
+  'export const APP_NAME = "Dev Commander";',
+  'export const DIFF_ENGINE = "myers";',
+  'export const MAX_LINES = 50000;',
+  'export const ENABLE_MERGE = false;',
+  '',
+].join('\n');
+
+const DEFAULT_MERGE_LEFT_SAMPLE = [
+  'export const APP_NAME = "Dev Commander";',
+  'export const DIFF_ENGINE = "patience";',
+  'export const MAX_LINES = 100000;',
+  'export const ENABLE_MERGE = false;',
+  '',
+].join('\n');
+
+const DEFAULT_MERGE_RIGHT_SAMPLE = [
+  'export const APP_NAME = "Dev Commander";',
+  'export const DIFF_ENGINE = "histogram";',
+  'export const MAX_LINES = 50000;',
+  'export const ENABLE_MERGE = true;',
+  '',
+].join('\n');
+
+function formatSize(size: number | null, isDir: boolean): string {
+  if (isDir) {
+    return '<DIR>';
+  }
+  if (size === null) {
+    return '-';
+  }
+  if (size < 1024) {
+    return `${size} B`;
+  }
+  return `${(size / 1024).toFixed(1)} KiB`;
+}
+
+function formatStatusLabel(status: DirDiffEntry['status']): string {
+  switch (status) {
+    case 'identical':
+      return 'Identical';
+    case 'modified':
+      return 'Modified';
+    case 'leftOnly':
+      return 'Left Only';
+    case 'rightOnly':
+      return 'Right Only';
+  }
+}
+
+@Component({
+  selector: 'dc-file-compare',
+  imports: [DataGridComponent],
+  host: {
+    '(keydown)': 'onHostKeydown($event)',
+  },
+  template: `
+    <section class="dc-fc-root" aria-label="File Compare and Merge">
+      <!-- Primary Toolbar -->
+      <header class="dc-fc-toolbar">
+        <div class="dc-fc-tabs" role="tablist" aria-label="Compare mode">
+          <button
+            type="button"
+            role="tab"
+            class="dc-fc-tab"
+            [class.active]="mode() === 'sideBySide'"
+            [attr.aria-selected]="mode() === 'sideBySide'"
+            (click)="setMode('sideBySide')"
+          >
+            Side-by-Side
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-fc-tab"
+            [class.active]="mode() === 'unified'"
+            [attr.aria-selected]="mode() === 'unified'"
+            (click)="setMode('unified')"
+          >
+            Unified
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-fc-tab"
+            [class.active]="mode() === 'merge'"
+            [attr.aria-selected]="mode() === 'merge'"
+            (click)="setMode('merge')"
+          >
+            3-Way Merge
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dc-fc-tab"
+            [class.active]="mode() === 'folder'"
+            [attr.aria-selected]="mode() === 'folder'"
+            (click)="setMode('folder')"
+          >
+            Folder Compare
+          </button>
+        </div>
+
+        @if (mode() === 'sideBySide' || mode() === 'unified') {
+          <div class="dc-fc-controls">
+            <div class="dc-fc-nav" role="group" aria-label="Difference navigation">
+              <button
+                type="button"
+                class="dc-fc-btn"
+                [disabled]="hunkCount() === 0"
+                title="Previous Difference (Shift+F7)"
+                aria-label="Previous Difference"
+                (click)="prevDifference()"
+              >
+                Prev (Shift+F7)
+              </button>
+              <span class="dc-fc-counter" aria-live="polite">
+                {{ hunkCount() === 0 ? '0 / 0' : activeHunkIndex() + 1 + ' / ' + hunkCount() }}
+              </span>
+              <button
+                type="button"
+                class="dc-fc-btn"
+                [disabled]="hunkCount() === 0"
+                title="Next Difference (F7)"
+                aria-label="Next Difference"
+                (click)="nextDifference()"
+              >
+                Next (F7)
+              </button>
+            </div>
+
+            <label class="dc-fc-field">
+              <span>Algo</span>
+              <select
+                class="dc-fc-select"
+                [value]="options().algorithm"
+                (change)="onAlgorithmChange($event)"
+              >
+                <option value="histogram">Histogram</option>
+                <option value="patience">Patience</option>
+                <option value="myers">Myers</option>
+              </select>
+            </label>
+
+            <label class="dc-fc-field">
+              <span>Whitespace</span>
+              <select
+                class="dc-fc-select"
+                [value]="options().whitespace"
+                (change)="onWhitespaceChange($event)"
+              >
+                <option value="exact">Exact</option>
+                <option value="ignoreTrim">Ignore Trim</option>
+                <option value="ignoreAll">Ignore All</option>
+              </select>
+            </label>
+
+            <label class="dc-fc-check">
+              <input
+                type="checkbox"
+                [checked]="options().ignoreCase"
+                (change)="toggleOption('ignoreCase')"
+              />
+              <span>Ignore Case</span>
+            </label>
+
+            <label class="dc-fc-check">
+              <input
+                type="checkbox"
+                [checked]="options().ignoreEol"
+                (change)="toggleOption('ignoreEol')"
+              />
+              <span>Ignore EOL</span>
+            </label>
+
+            @if (mode() === 'sideBySide') {
+              <button
+                type="button"
+                class="dc-fc-btn"
+                [class.active]="rawEditMode()"
+                (click)="toggleRawEditMode()"
+              >
+                {{ rawEditMode() ? 'Diff View' : 'Edit Raw' }}
+              </button>
+            }
+
+            <button type="button" class="dc-fc-btn" (click)="swapSides()">Swap</button>
+          </div>
+        }
+      </header>
+
+      <!-- Stats Sub-Bar for 2-Way Diff -->
+      @if (mode() === 'sideBySide' || mode() === 'unified') {
+        <div class="dc-fc-stats" aria-live="polite">
+          <span class="dc-fc-badge added">+{{ diffResult().added }} added</span>
+          <span class="dc-fc-badge removed">-{{ diffResult().removed }} removed</span>
+          <span class="dc-fc-badge modified">~{{ diffResult().modified }} modified</span>
+          <span class="dc-fc-badge neutral">{{ diffResult().unchanged }} equal</span>
+          <span class="dc-fc-hint">
+            Click any line in Side-by-Side to edit inline; use F7 / Shift+F7 to jump differences.
+          </span>
+        </div>
+      }
+
+      <!-- SIDE-BY-SIDE VIEW -->
+      @if (mode() === 'sideBySide') {
+        @if (rawEditMode()) {
+          <div class="dc-fc-raw-split">
+            <div class="dc-fc-raw-pane">
+              <div class="dc-fc-pane-header">{{ activeLeftLabel() }}</div>
+              <textarea
+                class="dc-fc-textarea"
+                aria-label="Left file content"
+                [value]="leftContent()"
+                (input)="onRawContentChange('left', $event)"
+              ></textarea>
+            </div>
+            <div class="dc-fc-raw-pane">
+              <div class="dc-fc-pane-header">{{ activeRightLabel() }}</div>
+              <textarea
+                class="dc-fc-textarea"
+                aria-label="Right file content"
+                [value]="rightContent()"
+                (input)="onRawContentChange('right', $event)"
+              ></textarea>
+            </div>
+          </div>
+        } @else {
+          <div class="dc-fc-sbs-headers">
+            <div class="dc-fc-pane-header">{{ activeLeftLabel() }}</div>
+            <div class="dc-fc-gutter-header" aria-hidden="true">Hunks</div>
+            <div class="dc-fc-pane-header">{{ activeRightLabel() }}</div>
+          </div>
+
+          <div class="dc-fc-sbs-body">
+            <!-- Left Pane -->
+            <div
+              #leftPane
+              class="dc-fc-pane"
+              aria-label="Left diff pane"
+              (scroll)="onPaneScroll('left', $event)"
+            >
+              <div class="dc-fc-rows" [style.minHeight.px]="totalContentHeightPx()">
+                @for (row of diffResult().rows; track $index) {
+                  <div
+                    class="dc-fc-row"
+                    [class.kind-added]="row.kind === 'added'"
+                    [class.kind-removed]="row.kind === 'removed'"
+                    [class.kind-modified]="row.kind === 'modified'"
+                    [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
+                    [style.height.px]="rowHeightPx"
+                  >
+                    <span class="dc-fc-lnum">{{ row.leftLine ?? '' }}</span>
+                    <div class="dc-fc-code">
+                      @if (row.leftLine !== null) {
+                        @if (isEditing('left', row.leftLine)) {
+                          <input
+                            type="text"
+                            class="dc-fc-inline-input"
+                            aria-label="Edit left line"
+                            [value]="editingCell()?.draft ?? ''"
+                            (input)="updateInlineDraft($event)"
+                            (keydown.enter)="commitInlineEdit()"
+                            (keydown.escape)="cancelInlineEdit()"
+                            (blur)="commitInlineEdit()"
+                          />
+                        } @else {
+                          <button
+                            type="button"
+                            class="dc-fc-line-btn"
+                            [attr.aria-label]="'Edit left line ' + row.leftLine"
+                            (click)="beginInlineEdit('left', row.leftLine, row.leftText ?? '')"
+                          >
+                            @if (row.leftSegments.length > 0) {
+                              @for (seg of row.leftSegments; track $index) {
+                                <span [class.dc-fc-seg-emph]="seg.emphasized">{{ seg.text }}</span>
+                              }
+                            } @else {
+                              <span>{{ row.leftText ?? '' }}</span>
+                            }
+                          </button>
+                        }
+                      } @else {
+                        <span class="dc-fc-filler" aria-hidden="true"></span>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- Center SVG Bezier Connector Gutter & One-Click Hunk Apply -->
+            <div #gutterPane class="dc-fc-center-gutter" aria-label="Diff hunk connectors">
+              <div class="dc-fc-gutter-canvas" [style.height.px]="totalContentHeightPx()">
+                <svg
+                  class="dc-fc-bezier-svg"
+                  [attr.width]="gutterWidthPx"
+                  [attr.height]="totalContentHeightPx()"
+                  aria-hidden="true"
+                >
+                  @for (conn of hunkConnectors(); track conn.hunk.id) {
+                    <path
+                      [attr.d]="conn.pathData"
+                      class="dc-fc-connector"
+                      [class.kind-added]="conn.kind === 'added'"
+                      [class.kind-removed]="conn.kind === 'removed'"
+                      [class.kind-modified]="conn.kind === 'modified'"
+                      [class.active]="conn.hunk.id === activeHunkId()"
+                    />
+                  }
+                </svg>
+
+                @for (conn of hunkConnectors(); track conn.hunk.id) {
+                  <div class="dc-fc-hunk-actions" [style.top.px]="conn.buttonTopPx">
+                    <button
+                      type="button"
+                      class="dc-fc-hunk-btn"
+                      title="Apply left hunk to right"
+                      [attr.aria-label]="'Apply left hunk ' + (conn.hunk.id + 1) + ' to right'"
+                      (click)="applyHunkToRight(conn.hunk)"
+                    >
+                      &gt;&gt;
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-fc-hunk-btn"
+                      title="Apply right hunk to left"
+                      [attr.aria-label]="'Apply right hunk ' + (conn.hunk.id + 1) + ' to left'"
+                      (click)="applyHunkToLeft(conn.hunk)"
+                    >
+                      &lt;&lt;
+                    </button>
+                  </div>
+                }
+              </div>
+            </div>
+
+            <!-- Right Pane -->
+            <div
+              #rightPane
+              class="dc-fc-pane"
+              aria-label="Right diff pane"
+              (scroll)="onPaneScroll('right', $event)"
+            >
+              <div class="dc-fc-rows" [style.minHeight.px]="totalContentHeightPx()">
+                @for (row of diffResult().rows; track $index) {
+                  <div
+                    class="dc-fc-row"
+                    [class.kind-added]="row.kind === 'added'"
+                    [class.kind-removed]="row.kind === 'removed'"
+                    [class.kind-modified]="row.kind === 'modified'"
+                    [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
+                    [style.height.px]="rowHeightPx"
+                  >
+                    <span class="dc-fc-lnum">{{ row.rightLine ?? '' }}</span>
+                    <div class="dc-fc-code">
+                      @if (row.rightLine !== null) {
+                        @if (isEditing('right', row.rightLine)) {
+                          <input
+                            type="text"
+                            class="dc-fc-inline-input"
+                            aria-label="Edit right line"
+                            [value]="editingCell()?.draft ?? ''"
+                            (input)="updateInlineDraft($event)"
+                            (keydown.enter)="commitInlineEdit()"
+                            (keydown.escape)="cancelInlineEdit()"
+                            (blur)="commitInlineEdit()"
+                          />
+                        } @else {
+                          <button
+                            type="button"
+                            class="dc-fc-line-btn"
+                            [attr.aria-label]="'Edit right line ' + row.rightLine"
+                            (click)="beginInlineEdit('right', row.rightLine, row.rightText ?? '')"
+                          >
+                            @if (row.rightSegments.length > 0) {
+                              @for (seg of row.rightSegments; track $index) {
+                                <span [class.dc-fc-seg-emph]="seg.emphasized">{{ seg.text }}</span>
+                              }
+                            } @else {
+                              <span>{{ row.rightText ?? '' }}</span>
+                            }
+                          </button>
+                        }
+                      } @else {
+                        <span class="dc-fc-filler" aria-hidden="true"></span>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+        }
+      }
+
+      <!-- UNIFIED DIFF VIEW -->
+      @if (mode() === 'unified') {
+        <div #unifiedPane class="dc-fc-unified" aria-label="Unified diff view">
+          @for (line of diffResult().unifiedLines; track $index) {
+            <div
+              class="dc-fc-row unified"
+              [class.kind-added]="line.kind === 'added'"
+              [class.kind-removed]="line.kind === 'removed'"
+              [style.height.px]="rowHeightPx"
+            >
+              <span class="dc-fc-lnum">{{ line.leftLine ?? '' }}</span>
+              <span class="dc-fc-lnum">{{ line.rightLine ?? '' }}</span>
+              <span class="dc-fc-prefix">
+                {{ line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' ' }}
+              </span>
+              <span class="dc-fc-unified-text">{{ line.text }}</span>
+            </div>
+          }
+        </div>
+      }
+
+      <!-- 3-WAY MERGE EDITOR -->
+      @if (mode() === 'merge') {
+        <div class="dc-fc-merge-bar">
+          <div class="dc-fc-merge-badges">
+            <span
+              class="dc-fc-badge"
+              [class.removed]="mergeResult().hasConflicts"
+              [class.added]="!mergeResult().hasConflicts"
+            >
+              {{ mergeResult().conflictCount }} unresolved conflict(s)
+            </span>
+            <span class="dc-fc-badge modified">
+              {{ mergeResult().autoMergedCount }} auto-merged
+            </span>
+          </div>
+          <div class="dc-fc-merge-actions">
+            <button type="button" class="dc-fc-btn" (click)="applyAllNonConflicting()">
+              Apply Non-Conflicting
+            </button>
+            <button type="button" class="dc-fc-btn" (click)="recomputeMerge()">Recompute</button>
+            <button
+              type="button"
+              class="dc-fc-btn primary"
+              [disabled]="mergeResult().hasConflicts"
+              (click)="emitMergedOutput()"
+            >
+              Finish Merge
+            </button>
+          </div>
+        </div>
+
+        <div class="dc-fc-merge-grid">
+          <!-- Left Input -->
+          <div class="dc-fc-merge-col">
+            <div class="dc-fc-pane-header">Left (Local)</div>
+            <div class="dc-fc-merge-chunks">
+              @for (chunk of mergeResult().chunks; track chunk.id) {
+                <div
+                  class="dc-fc-chunk"
+                  [class.conflict]="chunk.kind === 'conflict' && chunk.resolvedLines === null"
+                  [class.auto-left]="chunk.kind === 'autoMergedLeft'"
+                >
+                  @for (line of chunk.leftLines; track $index) {
+                    <div class="dc-fc-chunk-line">{{ line }}</div>
+                  }
+                  @if (chunk.leftLines.length === 0) {
+                    <div class="dc-fc-chunk-line empty">(deleted)</div>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+
+          <!-- Center Result + Conflict Resolver -->
+          <div class="dc-fc-merge-col center">
+            <div class="dc-fc-pane-header">Result ({{ baseLabel() }})</div>
+            <div class="dc-fc-merge-chunks">
+              @for (chunk of mergeResult().chunks; track chunk.id) {
+                <div
+                  class="dc-fc-chunk"
+                  [class.conflict]="chunk.kind === 'conflict' && chunk.resolvedLines === null"
+                  [class.resolved]="chunk.kind === 'conflict' && chunk.resolvedLines !== null"
+                  [class.auto-left]="chunk.kind === 'autoMergedLeft'"
+                  [class.auto-right]="chunk.kind === 'autoMergedRight'"
+                >
+                  @if (chunk.kind === 'conflict') {
+                    <div class="dc-fc-conflict-bar">
+                      <span class="dc-fc-conflict-label">
+                        {{ chunk.resolvedLines === null ? 'Conflict' : 'Resolved' }} #{{
+                          chunk.id + 1
+                        }}
+                      </span>
+                      <div class="dc-fc-conflict-btns">
+                        <button
+                          type="button"
+                          class="dc-fc-mini-btn"
+                          (click)="resolveMergeChunk(chunk.id, { kind: 'acceptLeft' })"
+                        >
+                          Accept Left
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-fc-mini-btn"
+                          (click)="resolveMergeChunk(chunk.id, { kind: 'acceptRight' })"
+                        >
+                          Accept Right
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-fc-mini-btn"
+                          (click)="resolveMergeChunk(chunk.id, { kind: 'acceptBoth' })"
+                        >
+                          Accept Both
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-fc-mini-btn"
+                          (click)="resolveMergeChunk(chunk.id, { kind: 'acceptBase' })"
+                        >
+                          Accept Base
+                        </button>
+                      </div>
+                    </div>
+                  }
+
+                  @if (chunk.resolvedLines !== null) {
+                    @for (line of chunk.resolvedLines; track $index) {
+                      <div class="dc-fc-chunk-line">{{ line }}</div>
+                    }
+                    @if (chunk.resolvedLines.length === 0) {
+                      <div class="dc-fc-chunk-line empty">(empty)</div>
+                    }
+                  } @else {
+                    <div class="dc-fc-chunk-line marker">&lt;&lt;&lt;&lt;&lt;&lt;&lt; LEFT</div>
+                    @for (line of chunk.leftLines; track $index) {
+                      <div class="dc-fc-chunk-line">{{ line }}</div>
+                    }
+                    <div class="dc-fc-chunk-line marker">=======</div>
+                    @for (line of chunk.rightLines; track $index) {
+                      <div class="dc-fc-chunk-line">{{ line }}</div>
+                    }
+                    <div class="dc-fc-chunk-line marker">&gt;&gt;&gt;&gt;&gt;&gt;&gt; RIGHT</div>
+                  }
+                </div>
+              }
+            </div>
+
+            <div class="dc-fc-merge-editor-box">
+              <label class="dc-fc-pane-header" for="dc-fc-merge-output">
+                Editable Merged Output
+              </label>
+              <textarea
+                id="dc-fc-merge-output"
+                class="dc-fc-textarea compact"
+                [value]="mergeOutputText()"
+                (input)="onMergeOutputInput($event)"
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- Right Input -->
+          <div class="dc-fc-merge-col">
+            <div class="dc-fc-pane-header">Right (Incoming)</div>
+            <div class="dc-fc-merge-chunks">
+              @for (chunk of mergeResult().chunks; track chunk.id) {
+                <div
+                  class="dc-fc-chunk"
+                  [class.conflict]="chunk.kind === 'conflict' && chunk.resolvedLines === null"
+                  [class.auto-right]="chunk.kind === 'autoMergedRight'"
+                >
+                  @for (line of chunk.rightLines; track $index) {
+                    <div class="dc-fc-chunk-line">{{ line }}</div>
+                  }
+                  @if (chunk.rightLines.length === 0) {
+                    <div class="dc-fc-chunk-line empty">(deleted)</div>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- FOLDER COMPARE VIEW (GuiExpert Table) -->
+      @if (mode() === 'folder') {
+        <div class="dc-fc-folder-bar">
+          <label class="dc-fc-dir-input">
+            <span>Left Dir</span>
+            <input
+              type="text"
+              class="dc-fc-input"
+              [value]="leftDir()"
+              (input)="onDirInput('left', $event)"
+            />
+          </label>
+          <label class="dc-fc-dir-input">
+            <span>Right Dir</span>
+            <input
+              type="text"
+              class="dc-fc-input"
+              [value]="rightDir()"
+              (input)="onDirInput('right', $event)"
+            />
+          </label>
+          <label class="dc-fc-check">
+            <input type="checkbox" [checked]="folderUseSha256()" (change)="toggleFolderSha256()" />
+            <span>SHA-256</span>
+          </label>
+          <button type="button" class="dc-fc-btn primary" (click)="refreshFolderCompare()">
+            Compare
+          </button>
+        </div>
+
+        <div class="dc-fc-filter-bar">
+          <div class="dc-fc-chips" role="group" aria-label="Directory diff filter">
+            @for (chip of filterChips; track chip.value) {
+              <button
+                type="button"
+                class="dc-fc-chip"
+                [class.active]="folderFilter() === chip.value"
+                (click)="setFolderFilter(chip.value)"
+              >
+                {{ chip.label }}
+              </button>
+            }
+          </div>
+
+          <div class="dc-fc-folder-actions">
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [disabled]="!selectedFolderEntry() || selectedFolderEntry()?.isDir"
+              (click)="openSelectedFolderEntry()"
+            >
+              Open Side-by-Side
+            </button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [disabled]="!selectedFolderEntry()"
+              (click)="syncSelectedEntry('leftToRight')"
+            >
+              Sync &gt;&gt;
+            </button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [disabled]="!selectedFolderEntry()"
+              (click)="syncSelectedEntry('rightToLeft')"
+            >
+              Sync &lt;&lt;
+            </button>
+          </div>
+        </div>
+
+        <div class="dc-fc-grid-wrap">
+          <dc-data-grid
+            [tableModel]="folderTableModel()"
+            [(tableApi)]="folderTableApi"
+            ariaLabel="Folder comparison entries"
+          />
+        </div>
+      }
+    </section>
+  `,
+  styles: `
+    :host {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-family: var(--dc-font-ui);
+      font-size: var(--dc-font-size-ui);
+    }
+
+    .dc-fc-root {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-fc-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border);
+    }
+
+    .dc-fc-tabs {
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .dc-fc-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--dc-text-muted);
+      padding: 4px 10px;
+      border-radius: var(--dc-radius-sm);
+      cursor: pointer;
+      font: inherit;
+    }
+
+    .dc-fc-tab:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-tab.active {
+      background: var(--dc-bg-selected);
+      color: var(--dc-text);
+      border-color: var(--dc-accent);
+      font-weight: 600;
+    }
+
+    .dc-fc-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dc-fc-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dc-fc-counter {
+      min-width: 44px;
+      text-align: center;
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-btn,
+    .dc-fc-mini-btn,
+    .dc-fc-chip {
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      padding: 3px 8px;
+      border-radius: var(--dc-radius-sm);
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .dc-fc-btn:hover:not(:disabled),
+    .dc-fc-mini-btn:hover:not(:disabled),
+    .dc-fc-chip:hover {
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-fc-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .dc-fc-btn.active,
+    .dc-fc-chip.active {
+      background: var(--dc-bg-selected);
+      border-color: var(--dc-accent);
+      font-weight: 600;
+    }
+
+    .dc-fc-btn.primary {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-fc-field,
+    .dc-fc-check,
+    .dc-fc-dir-input {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-select,
+    .dc-fc-input {
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      border-radius: var(--dc-radius-sm);
+      padding: 2px 6px;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    .dc-fc-stats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 12px;
+    }
+
+    .dc-fc-badge {
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      border: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-fc-badge.added {
+      background: var(--ed-diff-added);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-badge.removed {
+      background: var(--ed-diff-removed);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-badge.modified {
+      background: var(--ed-diff-modified);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-badge.neutral {
+      background: var(--dc-bg-surface);
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-hint {
+      margin-left: auto;
+      color: var(--dc-text-muted);
+      font-size: 11px;
+    }
+
+    .dc-fc-sbs-headers {
+      display: grid;
+      grid-template-columns: 1fr 56px 1fr;
+      border-bottom: 1px solid var(--dc-border);
+      background: var(--dc-bg-header);
+    }
+
+    .dc-fc-pane-header,
+    .dc-fc-gutter-header {
+      padding: 4px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-fc-gutter-header {
+      text-align: center;
+      border-left: 1px solid var(--dc-border-subtle);
+      border-right: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-fc-sbs-body {
+      display: grid;
+      grid-template-columns: 1fr 56px 1fr;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+    }
+
+    .dc-fc-pane {
+      overflow: auto;
+      min-width: 0;
+      min-height: 0;
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+    }
+
+    .dc-fc-rows {
+      width: max-content;
+      min-width: 100%;
+    }
+
+    .dc-fc-row {
+      display: flex;
+      align-items: center;
+      box-sizing: border-box;
+      border-bottom: 1px solid transparent;
+    }
+
+    .dc-fc-row.kind-added {
+      background: var(--ed-diff-added);
+    }
+
+    .dc-fc-row.kind-removed {
+      background: var(--ed-diff-removed);
+    }
+
+    .dc-fc-row.kind-modified {
+      background: var(--ed-diff-modified);
+    }
+
+    .dc-fc-row.active-hunk {
+      box-shadow: inset 3px 0 0 var(--dc-accent);
+    }
+
+    .dc-fc-lnum {
+      flex: 0 0 44px;
+      padding: 0 6px;
+      text-align: right;
+      color: var(--ed-gutter-fg);
+      background: var(--ed-gutter-bg);
+      border-right: 1px solid var(--dc-border-subtle);
+      user-select: none;
+      line-height: 22px;
+      font-size: 11px;
+    }
+
+    .dc-fc-code {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 0 8px;
+      white-space: pre;
+      line-height: 22px;
+    }
+
+    .dc-fc-line-btn {
+      all: unset;
+      display: block;
+      width: 100%;
+      min-height: 22px;
+      cursor: text;
+      white-space: pre;
+      font: inherit;
+      color: inherit;
+    }
+
+    .dc-fc-line-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
+    }
+
+    .dc-fc-inline-input {
+      width: 100%;
+      height: 20px;
+      border: 1px solid var(--dc-accent);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+      padding: 0 4px;
+      box-sizing: border-box;
+    }
+
+    .dc-fc-seg-emph {
+      background: var(--ed-selection);
+      border-radius: 2px;
+      font-weight: 600;
+    }
+
+    .dc-fc-filler {
+      display: block;
+      height: 22px;
+      background: var(--dc-bg-surface-alt);
+      opacity: 0.45;
+    }
+
+    .dc-fc-center-gutter {
+      position: relative;
+      overflow: hidden;
+      background: var(--ed-gutter-bg);
+      border-left: 1px solid var(--dc-border-subtle);
+      border-right: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-fc-gutter-canvas {
+      position: relative;
+      width: 56px;
+    }
+
+    .dc-fc-bezier-svg {
+      display: block;
+      pointer-events: none;
+    }
+
+    .dc-fc-connector {
+      stroke: var(--dc-border);
+      stroke-width: 1;
+    }
+
+    .dc-fc-connector.kind-added {
+      fill: var(--ed-diff-added);
+    }
+
+    .dc-fc-connector.kind-removed {
+      fill: var(--ed-diff-removed);
+    }
+
+    .dc-fc-connector.kind-modified {
+      fill: var(--ed-diff-modified);
+    }
+
+    .dc-fc-connector.active {
+      stroke: var(--dc-accent);
+      stroke-width: 1.5;
+    }
+
+    .dc-fc-hunk-actions {
+      position: absolute;
+      left: 2px;
+      right: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 2px;
+      z-index: 2;
+    }
+
+    .dc-fc-hunk-btn {
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 9px;
+      line-height: 14px;
+      padding: 0 3px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+
+    .dc-fc-hunk-btn:hover {
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-fc-raw-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-height: 0;
+      padding: 8px;
+    }
+
+    .dc-fc-raw-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      overflow: hidden;
+    }
+
+    .dc-fc-textarea {
+      flex: 1 1 auto;
+      min-height: 0;
+      border: 0;
+      resize: none;
+      padding: 8px;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+      line-height: 1.45;
+    }
+
+    .dc-fc-textarea.compact {
+      min-height: 110px;
+      max-height: 180px;
+      border-top: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-fc-unified {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+    }
+
+    .dc-fc-prefix {
+      flex: 0 0 22px;
+      text-align: center;
+      font-weight: 700;
+      user-select: none;
+    }
+
+    .dc-fc-unified-text {
+      white-space: pre;
+      padding-right: 12px;
+    }
+
+    .dc-fc-merge-bar,
+    .dc-fc-folder-bar,
+    .dc-fc-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-fc-merge-badges,
+    .dc-fc-merge-actions,
+    .dc-fc-chips,
+    .dc-fc-folder-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dc-fc-merge-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.35fr 1fr;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-fc-merge-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--dc-border);
+      background: var(--ed-bg);
+    }
+
+    .dc-fc-merge-col:last-child {
+      border-right: 0;
+    }
+
+    .dc-fc-merge-chunks {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: var(--dc-font-mono);
+      font-size: var(--dc-font-size-code);
+    }
+
+    .dc-fc-chunk {
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      padding: 4px 6px;
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-fc-chunk.auto-left,
+    .dc-fc-chunk.auto-right {
+      background: var(--ed-diff-added);
+    }
+
+    .dc-fc-chunk.conflict {
+      background: var(--ed-diff-removed);
+      border-color: var(--dc-danger);
+    }
+
+    .dc-fc-chunk.resolved {
+      background: var(--ed-diff-modified);
+      border-color: var(--dc-accent);
+    }
+
+    .dc-fc-conflict-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding-bottom: 4px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-family: var(--dc-font-ui);
+    }
+
+    .dc-fc-conflict-label {
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .dc-fc-conflict-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .dc-fc-chunk-line {
+      white-space: pre-wrap;
+      line-height: 1.4;
+    }
+
+    .dc-fc-chunk-line.empty,
+    .dc-fc-chunk-line.marker {
+      color: var(--dc-text-muted);
+      font-style: italic;
+    }
+
+    .dc-fc-merge-editor-box {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--dc-border);
+      background: var(--dc-bg-header);
+    }
+
+    .dc-fc-grid-wrap {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+  `,
+})
+export class FileCompareComponent {
+  private readonly backend = inject(DIFF_BACKEND_API);
+
+  readonly mode = model<CompareViewMode>('sideBySide');
+  readonly leftLabel = input<string>('Left (Original)');
+  readonly rightLabel = input<string>('Right (Modified)');
+  readonly baseLabel = input<string>('Base (Ancestor)');
+
+  readonly leftContent = model<string>(DEFAULT_LEFT_SAMPLE);
+  readonly rightContent = model<string>(DEFAULT_RIGHT_SAMPLE);
+  readonly baseContent = model<string>(DEFAULT_BASE_SAMPLE);
+  readonly mergeLeftContent = model<string>(DEFAULT_MERGE_LEFT_SAMPLE);
+  readonly mergeRightContent = model<string>(DEFAULT_MERGE_RIGHT_SAMPLE);
+
+  readonly leftDir = model<string>('/workspace/main');
+  readonly rightDir = model<string>('/workspace/feature-diff');
+
+  readonly mergedOutput = output<string>();
+  readonly fileOpened = output<FileComparePair>();
+
+  readonly rowHeightPx = ROW_HEIGHT_PX;
+  readonly gutterWidthPx = GUTTER_WIDTH_PX;
+
+  readonly filterChips: readonly { readonly value: DirDiffFilter; readonly label: string }[] = [
+    { value: 'all', label: 'All' },
+    { value: 'differencesOnly', label: 'Differences' },
+    { value: 'leftOnly', label: 'Left Only' },
+    { value: 'rightOnly', label: 'Right Only' },
+    { value: 'identical', label: 'Identical' },
+  ];
+
+  readonly options = signal<DiffOptions>({ ...DEFAULT_DIFF_OPTIONS });
+  readonly rawEditMode = signal<boolean>(false);
+  readonly activeHunkIndex = signal<number>(0);
+  readonly editingCell = signal<InlineEditState | null>(null);
+  readonly openedPairLabels = signal<{ readonly left: string; readonly right: string } | null>(
+    null,
+  );
+
+  readonly diffResult = signal<FullDiffResult>({
+    added: 0,
+    removed: 0,
+    modified: 0,
+    unchanged: 0,
+    hunks: [],
+    rows: [],
+    unifiedLines: [],
+  });
+
+  readonly mergeResult = signal<MergeResult>({
+    chunks: [],
+    conflictCount: 0,
+    autoMergedCount: 0,
+    hasConflicts: false,
+  });
+  readonly mergeOutputText = signal<string>('');
+
+  readonly folderUseSha256 = signal<boolean>(true);
+  readonly folderFilter = signal<DirDiffFilter>('all');
+  readonly folderEntries = signal<readonly DirDiffEntry[]>([]);
+  readonly selectedFolderEntry = signal<DirDiffEntry | null>(null);
+  readonly folderTableApi = signal<TableApi | undefined>(undefined);
+
+  private readonly leftPaneRef = viewChild<ElementRef<HTMLDivElement>>('leftPane');
+  private readonly rightPaneRef = viewChild<ElementRef<HTMLDivElement>>('rightPane');
+  private readonly gutterPaneRef = viewChild<ElementRef<HTMLDivElement>>('gutterPane');
+  private readonly unifiedPaneRef = viewChild<ElementRef<HTMLDivElement>>('unifiedPane');
+
+  private syncingScroll = false;
+  private diffRequestSeq = 0;
+
+  readonly activeLeftLabel = computed(() => this.openedPairLabels()?.left ?? this.leftLabel());
+  readonly activeRightLabel = computed(() => this.openedPairLabels()?.right ?? this.rightLabel());
+  readonly hunkCount = computed(() => this.diffResult().hunks.length);
+  readonly activeHunkId = computed<number | null>(() => {
+    const hunks = this.diffResult().hunks;
+    if (hunks.length === 0) {
+      return null;
+    }
+    const idx = Math.min(Math.max(0, this.activeHunkIndex()), hunks.length - 1);
+    return hunks[idx].id;
+  });
+
+  readonly totalContentHeightPx = computed(() =>
+    Math.max(ROW_HEIGHT_PX, this.diffResult().rows.length * ROW_HEIGHT_PX),
+  );
+
+  readonly hunkConnectors = computed<readonly HunkConnectorGeometry[]>(() => {
+    const result = this.diffResult();
+    const connectors: HunkConnectorGeometry[] = [];
+    const half = GUTTER_WIDTH_PX / 2;
+
+    for (const hunk of result.hunks) {
+      let firstRow = -1;
+      let leftFirst = -1;
+      let leftLast = -1;
+      let rightFirst = -1;
+      let rightLast = -1;
+
+      for (let i = 0; i < result.rows.length; i += 1) {
+        const row = result.rows[i];
+        if (row.hunkId !== hunk.id) {
+          continue;
+        }
+        if (firstRow === -1) {
+          firstRow = i;
+        }
+        if (row.leftLine !== null) {
+          if (leftFirst === -1) {
+            leftFirst = i;
+          }
+          leftLast = i;
+        }
+        if (row.rightLine !== null) {
+          if (rightFirst === -1) {
+            rightFirst = i;
+          }
+          rightLast = i;
+        }
+      }
+
+      if (firstRow === -1) {
+        continue;
+      }
+
+      const ly1 = (leftFirst === -1 ? firstRow : leftFirst) * ROW_HEIGHT_PX;
+      const ly2 = leftLast === -1 ? ly1 + 3 : (leftLast + 1) * ROW_HEIGHT_PX;
+      const ry1 = (rightFirst === -1 ? firstRow : rightFirst) * ROW_HEIGHT_PX;
+      const ry2 = rightLast === -1 ? ry1 + 3 : (rightLast + 1) * ROW_HEIGHT_PX;
+
+      const pathData =
+        `M 0 ${ly1} ` +
+        `C ${half} ${ly1}, ${half} ${ry1}, ${GUTTER_WIDTH_PX} ${ry1} ` +
+        `L ${GUTTER_WIDTH_PX} ${ry2} ` +
+        `C ${half} ${ry2}, ${half} ${ly2}, 0 ${ly2} Z`;
+
+      connectors.push({
+        hunk,
+        pathData,
+        buttonTopPx: Math.min(ly1, ry1) + 2,
+        startRowIndex: firstRow,
+        kind: hunk.kind,
+      });
+    }
+
+    return connectors;
+  });
+
+  readonly folderRows = computed<readonly FolderGridRow[]>(() =>
+    this.folderEntries().map((entry) => ({
+      relPath: entry.relPath,
+      statusLabel: formatStatusLabel(entry.status),
+      leftSizeLabel: formatSize(entry.leftSize, entry.isDir),
+      rightSizeLabel: formatSize(entry.rightSize, entry.isDir),
+      hashStatus:
+        entry.leftSha256 && entry.rightSha256
+          ? entry.leftSha256 === entry.rightSha256
+            ? 'SHA-256 Match'
+            : 'SHA-256 Diff'
+          : entry.leftSha256 || entry.rightSha256
+            ? 'Single Side'
+            : 'Metadata',
+      entry,
+    })),
+  );
+
+  readonly folderTableModel = computed<TableModelIf>(() =>
+    TableFactory.createTableModel({
+      rows: [...this.folderRows()],
+      columnDefs: [
+        ColumnDef.create({ property: 'relPath', headerLabel: 'Relative Path', width: px160 }),
+        ColumnDef.create({ property: 'statusLabel', headerLabel: 'Status', width: px120 }),
+        ColumnDef.create({ property: 'leftSizeLabel', headerLabel: 'Left Size', width: px80 }),
+        ColumnDef.create({ property: 'rightSizeLabel', headerLabel: 'Right Size', width: px80 }),
+        ColumnDef.create({ property: 'hashStatus', headerLabel: 'Compare Mode', width: px120 }),
+      ],
+    }),
+  );
+
+  constructor() {
+    effect(() => {
+      const left = this.leftContent();
+      const right = this.rightContent();
+      const opts = this.options();
+      void this.recomputeDiff(left, right, opts);
+    });
+
+    effect(() => {
+      const base = this.baseContent();
+      const left = this.mergeLeftContent();
+      const right = this.mergeRightContent();
+      void this.computeMerge(base, left, right);
+    });
+
+    effect(() => {
+      const lDir = this.leftDir();
+      const rDir = this.rightDir();
+      const sha = this.folderUseSha256();
+      const filter = this.folderFilter();
+      void this.loadFolderEntries(lDir, rDir, sha, filter);
+    });
+
+    effect((onCleanup) => {
+      const api = this.folderTableApi();
+      if (!api) {
+        return;
+      }
+      const unsubscribe = api.subscribe({
+        onMouseClicked: (evt: GeMouseEvent) => {
+          if (evt.areaIdent !== 'body' || evt.rowIndex < 0) {
+            return;
+          }
+          const rows = this.folderRows();
+          const row = rows[evt.rowIndex];
+          if (!row) {
+            return;
+          }
+          this.selectedFolderEntry.set(row.entry);
+          if (evt.clickCount === 2 && !row.entry.isDir) {
+            void this.openFolderEntryInSideBySide(row.entry);
+          }
+        },
+      });
+      onCleanup(() => unsubscribe());
+    });
+  }
+
+  setMode(next: CompareViewMode): void {
+    this.mode.set(next);
+  }
+
+  onHostKeydown(event: KeyboardEvent): void {
+    if (event.key === 'F7') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.prevDifference();
+      } else {
+        this.nextDifference();
+      }
+    }
+  }
+
+  nextDifference(): void {
+    const count = this.hunkCount();
+    if (count === 0) {
+      return;
+    }
+    const next = (this.activeHunkIndex() + 1) % count;
+    this.activeHunkIndex.set(next);
+    this.scrollToHunk(next);
+  }
+
+  prevDifference(): void {
+    const count = this.hunkCount();
+    if (count === 0) {
+      return;
+    }
+    const prev = (this.activeHunkIndex() - 1 + count) % count;
+    this.activeHunkIndex.set(prev);
+    this.scrollToHunk(prev);
+  }
+
+  onAlgorithmChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value as DiffAlgorithm;
+    this.options.update((prev) => ({ ...prev, algorithm: value }));
+  }
+
+  onWhitespaceChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value as WhitespaceMode;
+    this.options.update((prev) => ({ ...prev, whitespace: value }));
+  }
+
+  toggleOption(field: 'ignoreCase' | 'ignoreEol'): void {
+    this.options.update((prev) => ({ ...prev, [field]: !prev[field] }));
+  }
+
+  toggleRawEditMode(): void {
+    this.editingCell.set(null);
+    this.rawEditMode.update((prev) => !prev);
+  }
+
+  swapSides(): void {
+    const currentLeft = this.leftContent();
+    const currentRight = this.rightContent();
+    this.leftContent.set(currentRight);
+    this.rightContent.set(currentLeft);
+    const labels = this.openedPairLabels();
+    if (labels) {
+      this.openedPairLabels.set({ left: labels.right, right: labels.left });
+    }
+  }
+
+  onRawContentChange(side: 'left' | 'right', event: Event): void {
+    const value = (event.target as HTMLTextAreaElement).value;
+    if (side === 'left') {
+      this.leftContent.set(value);
+    } else {
+      this.rightContent.set(value);
+    }
+  }
+
+  onPaneScroll(source: 'left' | 'right', event: Event): void {
+    if (this.syncingScroll) {
+      return;
+    }
+    const el = event.target as HTMLDivElement;
+    this.syncingScroll = true;
+    try {
+      const other =
+        source === 'left' ? this.rightPaneRef()?.nativeElement : this.leftPaneRef()?.nativeElement;
+      if (other) {
+        other.scrollTop = el.scrollTop;
+        other.scrollLeft = el.scrollLeft;
+      }
+      const gutter = this.gutterPaneRef()?.nativeElement;
+      if (gutter) {
+        gutter.scrollTop = el.scrollTop;
+      }
+    } finally {
+      this.syncingScroll = false;
+    }
+  }
+
+  isEditing(side: 'left' | 'right', lineNumber: number): boolean {
+    const active = this.editingCell();
+    return active !== null && active.side === side && active.lineNumber === lineNumber;
+  }
+
+  beginInlineEdit(side: 'left' | 'right', lineNumber: number, text: string): void {
+    this.editingCell.set({ side, lineNumber, draft: text });
+  }
+
+  updateInlineDraft(event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.editingCell.update((prev) => (prev ? { ...prev, draft: value } : null));
+  }
+
+  cancelInlineEdit(): void {
+    this.editingCell.set(null);
+  }
+
+  commitInlineEdit(): void {
+    const active = this.editingCell();
+    if (!active) {
+      return;
+    }
+    this.editingCell.set(null);
+    const current = active.side === 'left' ? this.leftContent() : this.rightContent();
+    const hasTrailingNewline = current.endsWith('\n');
+    const eol = current.includes('\r\n') ? '\r\n' : '\n';
+    const rawLines = current.length === 0 ? [] : current.replace(/\r\n/g, '\n').split('\n');
+    if (hasTrailingNewline && rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+      rawLines.pop();
+    }
+    const idx = active.lineNumber - 1;
+    if (idx < 0 || idx >= rawLines.length) {
+      return;
+    }
+    if (rawLines[idx] === active.draft) {
+      return;
+    }
+    rawLines[idx] = active.draft;
+    const next = `${rawLines.join(eol)}${hasTrailingNewline ? eol : ''}`;
+    if (active.side === 'left') {
+      this.leftContent.set(next);
+    } else {
+      this.rightContent.set(next);
+    }
+  }
+
+  async applyHunkToRight(hunk: DiffHunk): Promise<void> {
+    const updated = await this.backend.applyHunkToRight(
+      this.leftContent(),
+      this.rightContent(),
+      hunk,
+    );
+    this.rightContent.set(updated);
+  }
+
+  async applyHunkToLeft(hunk: DiffHunk): Promise<void> {
+    const updated = await this.backend.applyHunkToLeft(
+      this.leftContent(),
+      this.rightContent(),
+      hunk,
+    );
+    this.leftContent.set(updated);
+  }
+
+  async resolveMergeChunk(chunkId: number, resolution: ConflictResolution): Promise<void> {
+    const updated = await this.backend.resolveConflict(this.mergeResult(), chunkId, resolution);
+    this.mergeResult.set(updated);
+    const rendered = await this.backend.applyNonConflicting(updated);
+    this.mergeOutputText.set(rendered);
+  }
+
+  async applyAllNonConflicting(): Promise<void> {
+    const rendered = await this.backend.applyNonConflicting(this.mergeResult());
+    this.mergeOutputText.set(rendered);
+  }
+
+  recomputeMerge(): void {
+    void this.computeMerge(this.baseContent(), this.mergeLeftContent(), this.mergeRightContent());
+  }
+
+  onMergeOutputInput(event: Event): void {
+    this.mergeOutputText.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  emitMergedOutput(): void {
+    this.mergedOutput.emit(this.mergeOutputText());
+  }
+
+  onDirInput(side: 'left' | 'right', event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    if (side === 'left') {
+      this.leftDir.set(value);
+    } else {
+      this.rightDir.set(value);
+    }
+  }
+
+  toggleFolderSha256(): void {
+    this.folderUseSha256.update((prev) => !prev);
+  }
+
+  setFolderFilter(filter: DirDiffFilter): void {
+    this.folderFilter.set(filter);
+  }
+
+  refreshFolderCompare(): void {
+    void this.loadFolderEntries(
+      this.leftDir(),
+      this.rightDir(),
+      this.folderUseSha256(),
+      this.folderFilter(),
+    );
+  }
+
+  async openSelectedFolderEntry(): Promise<void> {
+    const entry = this.selectedFolderEntry();
+    if (!entry || entry.isDir) {
+      return;
+    }
+    await this.openFolderEntryInSideBySide(entry);
+  }
+
+  async openFolderEntryInSideBySide(entry: DirDiffEntry): Promise<void> {
+    const pair = await this.backend.readFilePair(this.leftDir(), this.rightDir(), entry.relPath);
+    this.openedPairLabels.set({ left: pair.leftLabel, right: pair.rightLabel });
+    this.leftContent.set(pair.leftContent);
+    this.rightContent.set(pair.rightContent);
+    this.activeHunkIndex.set(0);
+    this.mode.set('sideBySide');
+    this.fileOpened.emit(pair);
+  }
+
+  async syncSelectedEntry(direction: 'leftToRight' | 'rightToLeft'): Promise<void> {
+    const entry = this.selectedFolderEntry();
+    if (!entry) {
+      return;
+    }
+    if (direction === 'leftToRight') {
+      await this.backend.syncEntryLeftToRight(this.leftDir(), this.rightDir(), entry.relPath);
+    } else {
+      await this.backend.syncEntryRightToLeft(this.leftDir(), this.rightDir(), entry.relPath);
+    }
+    await this.loadFolderEntries(
+      this.leftDir(),
+      this.rightDir(),
+      this.folderUseSha256(),
+      this.folderFilter(),
+    );
+  }
+
+  private async recomputeDiff(left: string, right: string, opts: DiffOptions): Promise<void> {
+    const seq = ++this.diffRequestSeq;
+    const result = await this.backend.computeDiff(left, right, opts);
+    if (seq !== this.diffRequestSeq) {
+      return;
+    }
+    this.diffResult.set(result);
+    if (result.hunks.length === 0) {
+      this.activeHunkIndex.set(0);
+    } else if (this.activeHunkIndex() >= result.hunks.length) {
+      this.activeHunkIndex.set(result.hunks.length - 1);
+    }
+  }
+
+  private async computeMerge(base: string, left: string, right: string): Promise<void> {
+    const merged = await this.backend.mergeThreeWay(base, left, right);
+    this.mergeResult.set(merged);
+    const rendered = await this.backend.applyNonConflicting(merged);
+    this.mergeOutputText.set(rendered);
+  }
+
+  private async loadFolderEntries(
+    leftDir: string,
+    rightDir: string,
+    useSha256: boolean,
+    filter: DirDiffFilter,
+  ): Promise<void> {
+    const entries = await this.backend.compareDirectories(leftDir, rightDir, useSha256, filter);
+    this.folderEntries.set(entries);
+    const current = this.selectedFolderEntry();
+    if (current && !entries.some((e) => e.relPath === current.relPath)) {
+      this.selectedFolderEntry.set(entries[0] ?? null);
+    } else if (!current && entries.length > 0) {
+      this.selectedFolderEntry.set(entries[0]);
+    }
+  }
+
+  private scrollToHunk(hunkIndex: number): void {
+    const connectors = this.hunkConnectors();
+    const target = connectors[hunkIndex];
+    if (!target) {
+      return;
+    }
+    const targetTop = Math.max(0, (target.startRowIndex - 2) * ROW_HEIGHT_PX);
+    const left = this.leftPaneRef()?.nativeElement;
+    const right = this.rightPaneRef()?.nativeElement;
+    const gutter = this.gutterPaneRef()?.nativeElement;
+    if (left) {
+      left.scrollTop = targetTop;
+    }
+    if (right) {
+      right.scrollTop = targetTop;
+    }
+    if (gutter) {
+      gutter.scrollTop = targetTop;
+    }
+    const unified = this.unifiedPaneRef()?.nativeElement;
+    if (unified) {
+      unified.scrollTop = targetTop;
+    }
+  }
+}

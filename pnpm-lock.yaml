@@ -53,6 +53,9 @@ importers:
       '@angular/platform-browser':
         specifier: ^22.3.0
         version: 22.3.2(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))
+      '@dev-commander/file-compare':
+        specifier: workspace:*
+        version: link:../../packages/file-compare
       '@dev-commander/ide-workbench':
         specifier: workspace:*
         version: link:../../packages/ide-workbench
@@ -91,6 +94,30 @@ importers:
         specifier: ^22.3.0
         version: 22.3.2(@angular/compiler@22.3.2)(typescript@6.0.3)
 
+  packages/file-compare:
+    dependencies:
+      '@angular/common':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^22.0.0
+        version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@dev-commander/super-editor':
+        specifier: workspace:*
+        version: link:../super-editor
+      '@dev-commander/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      '@guiexpert/angular-table':
+        specifier: 22.1.121
+        version: 22.1.121(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@guiexpert/table@1.1.121)
+      '@guiexpert/table':
+        specifier: 1.1.121
+        version: 1.1.121
+      tslib:
+        specifier: ^2.3.0
+        version: 2.9.1
+
   packages/ide-workbench:
     dependencies:
       '@angular/common':
@@ -99,6 +126,9 @@ importers:
       '@angular/core':
         specifier: ^22.0.0
         version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@dev-commander/file-compare':
+        specifier: workspace:*
+        version: link:../file-compare
       '@dev-commander/shell-console':
         specifier: workspace:*
         version: link:../shell-console
