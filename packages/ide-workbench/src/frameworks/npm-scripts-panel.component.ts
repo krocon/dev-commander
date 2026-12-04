@@ -1,4 +1,4 @@
-import { Component, computed, inject, output } from '@angular/core';
+import { Component, computed, effect, inject, input, output } from '@angular/core';
 import {
   FrameworkKind,
   ManifestOpenRequest,
@@ -611,11 +611,22 @@ import {
 export class NpmScriptsPanelComponent {
   readonly packagesService = inject(WorkspacePackagesService);
 
+  readonly workspaceRoot = input<string | null>(null);
+
   readonly scriptRunRequested = output<ScriptRunRequest>();
   readonly manifestOpenRequested = output<ManifestOpenRequest>();
   readonly installRequested = output<PackageInstallRequest>();
   readonly runConfigRequested = output<RunConfiguration>();
   readonly generatorRequested = output<string>();
+
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (root && root.trim().length > 0) {
+        void this.packagesService.refresh(root);
+      }
+    });
+  }
 
   readonly defaultTargetDir = computed<string>(() => {
     const firstApp = this.packagesService

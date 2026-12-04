@@ -1190,6 +1190,29 @@ export class ShellConsoleComponent {
     await this.spawnNewTab(profile);
   }
 
+  async launchProfileById(profileId: string, cwd?: string): Promise<void> {
+    const all = this.profiles();
+    const profile =
+      all.find((p) => p.id === profileId) ??
+      all.find((p) => p.command === profileId) ??
+      this.shellProfiles()[0];
+    await this.spawnNewTab(profile, cwd);
+  }
+
+  async runCommandInActiveTab(command: string, cwd?: string): Promise<void> {
+    if (this.tabs().length === 0) {
+      const defaultShell =
+        this.shellProfiles().find((p) => p.available) ?? this.shellProfiles()[0] ?? undefined;
+      await this.spawnNewTab(defaultShell, cwd);
+    }
+    const tab = this.activeTab();
+    if (!tab) {
+      return;
+    }
+    const pane = tab.focusedPane === 'secondary' && tab.secondary ? tab.secondary : tab.primary;
+    await this.backend.writeInput(pane.sessionId, `${command}\r`);
+  }
+
   async splitActiveTab(mode: 'right' | 'down'): Promise<void> {
     const current = this.activeTab();
     if (!current) {
@@ -1518,8 +1541,8 @@ export class ShellConsoleComponent {
     }
   }
 
-  private async spawnNewTab(profile?: ShellProfile): Promise<void> {
-    const cwd = this.activeCwd();
+  private async spawnNewTab(profile?: ShellProfile, cwdOverride?: string): Promise<void> {
+    const cwd = cwdOverride ?? this.activeCwd();
     const pane = await this.createPaneSession(profile, cwd);
     const id = `term-tab-${nextTabSeq++}`;
     const existingLocalCount = this.tabs().filter((t) => t.kind === 'shell').length;

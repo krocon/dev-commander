@@ -367,7 +367,7 @@ function buildRenderedLines(frame: ViewportFrame | null): RenderedLine[] {
       <div class="se-workspace">
         @if (splitEnabled()) {
           <dc-split-pane
-            direction="horizontal"
+            [direction]="splitDirection()"
             [ratio]="splitRatio()"
             (ratioChange)="splitRatio.set($event)"
           >
@@ -1052,6 +1052,7 @@ export class SuperEditorComponent {
   readonly fontSize = model<number>(13);
 
   readonly activeBufferChange = output<BufferSummary | null>();
+  readonly activeFrameChange = output<ViewportFrame | null>();
   readonly bufferSaved = output<BufferSummary>();
   readonly runScript = output<string>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
@@ -1067,6 +1068,7 @@ export class SuperEditorComponent {
   readonly primaryFirstLine = signal<number>(1);
   readonly secondaryFirstLine = signal<number>(1);
   readonly splitEnabled = signal<boolean>(false);
+  readonly splitDirection = signal<'horizontal' | 'vertical'>('horizontal');
   readonly splitRatio = signal<number>(0.5);
 
   readonly findOpen = signal<boolean>(false);
@@ -1177,12 +1179,87 @@ export class SuperEditorComponent {
         void this.bootstrapBuffers(seeds);
       }
     });
+    effect(() => {
+      this.activeFrameChange.emit(this.primaryFrame());
+    });
   }
 
   async openBuffer(path: string, initialText = ''): Promise<void> {
     const summary = await this.backend.openBuffer(path, initialText);
     await this.refreshBufferList();
     await this.selectBuffer(summary.id);
+  }
+
+  async openFileAt(
+    path: string,
+    line = 1,
+    column = 1,
+    initialText?: string,
+  ): Promise<BufferSummary> {
+    const norm = path.replace(/\\/g, '/');
+    const existing = this.buffers().find(
+      (b) => (b.path ?? '').replace(/\\/g, '/') === norm || b.id === path,
+    );
+    let targetId: string;
+    if (existing) {
+      targetId = existing.id;
+      await this.selectBuffer(targetId);
+    } else {
+      const summary = await this.backend.openBuffer(path, initialText);
+      await this.refreshBufferList();
+      targetId = summary.id;
+      await this.selectBuffer(targetId);
+    }
+    if (line > 1 || column > 1) {
+      await this.goToPosition(line, column);
+    }
+    return this.buffers().find((b) => b.id === targetId) ?? this.buffers()[0];
+  }
+
+  async goToPosition(line: number, column = 1): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id) {
+      return;
+    }
+    const targetLine = Math.max(1, Math.trunc(line));
+    const targetCol = Math.max(1, Math.trunc(column));
+    const firstLine = Math.max(1, targetLine - Math.floor(this.visibleRows() / 3));
+    this.primaryFirstLine.set(firstLine);
+    await this.backend.setCaret(id, { line: targetLine, column: targetCol });
+    const frame = await this.backend.getViewportFrame(
+      id,
+      firstLine,
+      this.visibleRows(),
+      0,
+      this.visibleCols(),
+    );
+    this.primaryFrame.set(frame);
+  }
+
+  async openSplit(direction: 'horizontal' | 'vertical'): Promise<void> {
+    this.splitDirection.set(direction);
+    if (!this.splitEnabled()) {
+      await this.toggleSplitView();
+    }
+  }
+
+  async saveAllBuffers(): Promise<number> {
+    const dirtyBuffers = this.buffers().filter((b) => b.dirty);
+    for (const buf of dirtyBuffers) {
+      const saved = await this.backend.saveBuffer(buf.id);
+      this.bufferSaved.emit(saved);
+    }
+    await this.refreshBufferList();
+    await this.refreshPrimaryFrame();
+    return dirtyBuffers.length;
+  }
+
+  async getActiveBufferText(): Promise<string> {
+    const id = this.activeBufferId();
+    if (!id) {
+      return '';
+    }
+    return this.backend.getBufferText(id);
   }
 
   async createUntitledBuffer(): Promise<void> {

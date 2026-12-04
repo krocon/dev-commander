@@ -1,4 +1,15 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ContextMenuItem, ContextMenuService } from '@dev-commander/ui-kit';
 import {
   DirectoryMark,
@@ -43,6 +54,15 @@ interface InlinePromptState {
           }
         </div>
         <div class="dc-explorer-actions" role="toolbar" aria-label="Explorer actions">
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Open Project Folder..."
+            aria-label="Open Project Folder"
+            (click)="openFolderRequested.emit()"
+          >
+            Open
+          </button>
           <button
             type="button"
             class="dc-icon-btn"
@@ -134,6 +154,7 @@ interface InlinePromptState {
       }
 
       <div
+        #treeViewport
         class="dc-tree-viewport"
         role="tree"
         aria-label="Project files"
@@ -144,7 +165,14 @@ interface InlinePromptState {
             @if (filterQuery()) {
               No files matching "{{ filterQuery() }}"
             } @else {
-              No open project.
+              <p>No open project.</p>
+              <button
+                type="button"
+                class="dc-prompt-btn dc-prompt-confirm"
+                (click)="openFolderRequested.emit()"
+              >
+                Open Folder...
+              </button>
             }
           </div>
         } @else {
@@ -788,11 +816,37 @@ export class ProjectExplorerComponent implements OnInit {
   readonly viewportHeightPx = input<number>(480);
 
   readonly fileOpened = output<ProjectTreeNode>();
+  readonly openFolderRequested = output<void>();
   readonly actionRequested = output<ProjectExplorerActionEvent>();
   readonly historyRestored = output<{
     readonly snapshot: HistorySnapshot;
     readonly targetPath: string;
   }>();
+
+  private readonly treeViewportRef = viewChild<ElementRef<HTMLElement>>('treeViewport');
+
+  constructor() {
+    effect((onCleanup) => {
+      const el = this.treeViewportRef()?.nativeElement;
+      if (!el) {
+        return;
+      }
+      if (el.clientHeight > 0) {
+        this.measuredViewportHeight.set(el.clientHeight);
+      }
+      if (typeof ResizeObserver === 'undefined') {
+        return;
+      }
+      const observer = new ResizeObserver((entries) => {
+        const height = entries[0]?.contentRect.height ?? el.clientHeight;
+        if (height > 0) {
+          this.measuredViewportHeight.set(Math.ceil(height));
+        }
+      });
+      observer.observe(el);
+      onCleanup(() => observer.disconnect());
+    });
+  }
 
   readonly rowHeightPx = ROW_HEIGHT_PX;
 

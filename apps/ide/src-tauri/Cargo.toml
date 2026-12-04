@@ -25,7 +25,9 @@ dc-git.workspace = true
 dc-lsp.workspace = true
 dc-shell.workspace = true
 dc-sql.workspace = true
+serde.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

@@ -5,12 +5,38 @@
   <!-- Top Islands Toolbar -->
   <header class="toolbar" role="banner">
     <div class="toolbar-group">
-      <div class="project-badge" dcTooltip="Active Workspace">
-        <span class="monogram" aria-hidden="true">DC</span>
-        <span class="project-name">dev-commander</span>
-      </div>
-      <span class="pill branch-pill" dcTooltip="Current Git Branch">git: main</span>
-      <span class="active-file-chip">{{ activeFile().path }}</span>
+      <button
+        type="button"
+        class="project-badge-btn"
+        aria-label="Switch or open project folder"
+        dcTooltip="Active Workspace - Click to switch or open project"
+        (click)="openProjectMenu($event)"
+      >
+        <span
+          class="monogram"
+          aria-hidden="true"
+          [style.background]="activeProject()?.accentColor ?? 'var(--dc-project-accent)'"
+        >
+          {{ activeProjectMonogram() }}
+        </span>
+        <span class="project-name">{{ activeProjectName() }}</span>
+        <span class="badge-caret" aria-hidden="true">▾</span>
+      </button>
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label="Open Project Folder"
+        dcTooltip="Open Folder... (Cmd+O)"
+        (click)="openProjectFolder(false)"
+      >
+        Open Folder
+      </button>
+      <span class="pill branch-pill" dcTooltip="Current Git Branch">
+        git: {{ gitBranchLabel() }}
+      </span>
+      <span class="active-file-chip" [title]="activeFileDisplayPath()">
+        {{ activeFileDisplayPath() }}
+      </span>
     </div>
 
     <div class="toolbar-group">
@@ -21,8 +47,8 @@
         [value]="activeRunConfig()"
         (change)="onRunConfigChange($event)"
       >
-        @for (script of npmScripts; track script) {
-          <option [value]="script">pnpm: {{ script }}</option>
+        @for (script of availableScripts(); track script) {
+          <option [value]="script">{{ packagesService.packageManager() }}: {{ script }}</option>
         }
       </select>
       <button
@@ -148,55 +174,43 @@
             (ratioChange)="layoutService.setSideSplitRatio('left', $event)"
           >
             <div dcSplitFirst class="dock-pane">
-              <div class="island-header">
-                <span>Project</span>
-                <span class="muted">monorepo</span>
-              </div>
-              <ul class="tree-list" role="tree" aria-label="Workspace Files">
-                @for (file of files(); track file.id) {
-                  <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
-                    <button
-                      type="button"
-                      class="tree-item"
-                      [class.selected]="activeFile().id === file.id"
-                      (click)="selectFile(file.id)"
-                      (contextmenu)="onFileContextMenu($event, file)"
-                    >
-                      <span class="file-name">{{ file.name }}</span>
-                      <span class="file-lang">{{ file.language }}</span>
-                    </button>
-                  </li>
-                }
-              </ul>
+              <dc-project-explorer
+                (fileOpened)="onExplorerFileOpened($event)"
+                (openFolderRequested)="openProjectFolder(false)"
+                (actionRequested)="onExplorerAction($event)"
+              />
             </div>
             <div dcSplitSecond class="dock-pane">
-              <div class="island-header">
-                <span>Structure</span>
-                <span class="muted">{{ activeFile().name }}</span>
-              </div>
-              <p class="panel-hint">Tree-sitter AST outline active in Prompt 006.</p>
+              <dc-structure-panel
+                [symbols]="activeOutlineSymbols()"
+                [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
+                [fileName]="activeFileDisplayName()"
+                (symbolSelected)="onSymbolSelected($event)"
+              />
             </div>
           </dc-split-pane>
         } @else {
           @switch (layoutService.leftDock().primaryToolId) {
             @case ('project') {
               <dc-project-explorer
-                [viewportHeightPx]="440"
                 (fileOpened)="onExplorerFileOpened($event)"
+                (openFolderRequested)="openProjectFolder(false)"
                 (actionRequested)="onExplorerAction($event)"
               />
             }
             @case ('structure') {
               <dc-structure-panel
                 [symbols]="activeOutlineSymbols()"
-                [activeLine]="1"
-                [fileName]="activeFile().name"
+                [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
+                [fileName]="activeFileDisplayName()"
                 (symbolSelected)="onSymbolSelected($event)"
               />
             }
             @case ('npm') {
               <dc-npm-scripts-panel
+                [workspaceRoot]="activeProjectRoot()"
                 (scriptRunRequested)="onPackageScriptRun($event)"
+                (manifestOpenRequested)="onNpmManifestOpen($event)"
                 (generatorRequested)="generatorOpen.set(true)"
               />
             }
@@ -204,6 +218,7 @@
               @defer (on immediate) {
                 <dc-docker-explorer
                   [autoInitialize]="true"
+                  [workspaceRoot]="activeProjectRoot()"
                   (execShellRequested)="onDockerExecShell($event)"
                   (composeFileOpened)="onDockerComposeFileOpen($event)"
                 />
@@ -213,8 +228,8 @@
             }
             @case ('bookmarks') {
               <dc-bookmarks-panel
-                [activeFilePath]="activeFile().path"
-                [activeLine]="1"
+                [activeFilePath]="activeFileDisplayPath()"
+                [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
                 (bookmarkSelected)="onBookmarkSelected($event)"
               />
             }
@@ -245,8 +260,8 @@
       <section class="island editor-island" aria-label="Super-Editor">
         @if (inlineAiOpen()) {
           <dc-inline-ai-prompt
-            [filePath]="activeFile().path"
-            [language]="activeFile().language"
+            [filePath]="activeFileDisplayPath()"
+            [language]="activeFileDisplayLanguage()"
             [visible]="inlineAiOpen()"
             (visibleChange)="inlineAiOpen.set($event)"
             (accepted)="onInlineAiAccepted($event)"
@@ -256,6 +271,8 @@
         <dc-super-editor
           [initialBuffers]="initialEditorBuffers"
           (activeBufferChange)="onActiveEditorBufferChange($event)"
+          (activeFrameChange)="onActiveEditorFrameChange($event)"
+          (bufferSaved)="onEditorBufferSaved($event)"
           (runScript)="runScript($event)"
           (breadcrumbSelected)="onBreadcrumbSelect($event)"
         />
@@ -337,7 +354,13 @@
             @switch (layoutService.bottomDock().activeToolId) {
               @case ('git') {
                 @defer (on immediate) {
-                  <dc-git-browser />
+                  <dc-git-browser
+                    [repoPath]="activeProjectRoot()"
+                    (branchChanged)="gitBranchLabel.set($event)"
+                    (openFileRequested)="
+                      onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
+                    "
+                  />
                 } @placeholder {
                   <p class="panel-hint">Loading Git Browser...</p>
                 }
@@ -345,19 +368,32 @@
               @case ('terminal') {
                 <dc-shell-console
                   [autoStart]="true"
+                  [initialCwd]="activeProjectRoot()"
                   (fileLinkClicked)="onTerminalFileLink($event)"
                 />
               }
               @case ('find') {
                 @defer (on immediate) {
-                  <dc-find-in-files (hitOpened)="onSearchHitOpened($event)" />
+                  <dc-find-in-files
+                    [rootPath]="activeProjectRoot()"
+                    (hitOpened)="onSearchHitOpened($event)"
+                  />
                 } @placeholder {
                   <p class="panel-hint">Loading Find in Files...</p>
                 }
               }
               @case ('compare') {
                 @defer (on immediate) {
-                  <dc-file-compare />
+                  @if (hasCustomCompare()) {
+                    <dc-file-compare
+                      [leftLabel]="compareLeftLabel()"
+                      [rightLabel]="compareRightLabel()"
+                      [leftContent]="compareLeftContent()"
+                      [rightContent]="compareRightContent()"
+                    />
+                  } @else {
+                    <dc-file-compare />
+                  }
                 } @placeholder {
                   <p class="panel-hint">Loading File Compare...</p>
                 }
@@ -400,7 +436,7 @@
         } @else if (layoutService.rightDock().primaryToolId === 'ai') {
           @defer (on immediate) {
             <dc-ai-assistant-panel
-              [activeFilePath]="activeFile().path"
+              [activeFilePath]="activeFileDisplayPath()"
               (launchCliAgent)="onAiLaunchCli($event)"
               (applyCodeViaDiff)="onAiApplyDiff($event)"
             />
@@ -459,11 +495,11 @@
       (segmentSelected)="onBreadcrumbSelect($event)"
     />
     <div class="status-right">
-      <span>Ln 1, Col 1</span>
-      <span>LF</span>
-      <span>UTF-8</span>
-      <span>2 spaces</span>
-      <span>{{ activeFile().language }}</span>
+      <span>{{ statusCaretLabel() }}</span>
+      <span>{{ statusLineEndingLabel() }}</span>
+      <span>{{ statusEncodingLabel() }}</span>
+      <span>{{ statusIndentLabel() }}</span>
+      <span>{{ activeFileDisplayLanguage() }}</span>
       <span>UI: {{ themeService.activeIdeTheme().name }}</span>
       <span>Editor: {{ themeService.activeEditorScheme().name }}</span>
       @if (appInfo(); as info) {
@@ -471,6 +507,34 @@
       }
     </div>
   </footer>
+
+  <!-- Browser Fallback Open Folder Dialog -->
+  <dc-modal-dialog
+    [open]="folderModalOpen()"
+    [title]="folderModalAttach() ? 'Attach Project Folder' : 'Open Project Folder'"
+    width="480px"
+    (closed)="folderModalOpen.set(false)"
+  >
+    <form class="settings-form" (submit)="submitFolderModal($event)">
+      <label class="setting-row" for="open-folder-path">
+        <span>Project Directory Path</span>
+      </label>
+      <input
+        id="open-folder-path"
+        type="text"
+        class="folder-path-input"
+        placeholder="/Users/you/projects/my-app"
+        [value]="folderPathDraft()"
+        (input)="onFolderPathInput($event)"
+      />
+      <div class="folder-modal-actions">
+        <button type="button" class="icon-btn" (click)="folderModalOpen.set(false)">Cancel</button>
+        <button type="submit" class="icon-btn run-btn">
+          {{ folderModalAttach() ? 'Attach Folder' : 'Open Folder' }}
+        </button>
+      </div>
+    </form>
+  </dc-modal-dialog>
 
   <!-- Complete Searchable Settings Dialog (Prompt 017) -->
   @if (settingsOpen()) {

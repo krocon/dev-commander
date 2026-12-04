@@ -1,6 +1,15 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
-import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { GIT_BACKEND_API, GitBrowserComponent } from '@dev-commander/git-browser';
 import {
   AiAssistantPanelComponent,
   AiCodeApplyRequest,
@@ -18,14 +27,17 @@ import {
   InlineAiPromptComponent,
   LspDiagnostic,
   LspService,
+  ManifestOpenRequest,
   NpmScriptsPanelComponent,
   ProblemsPanelComponent,
   ProjectExplorerActionEvent,
   ProjectExplorerComponent,
+  ProjectExplorerService,
   ProjectTreeNode,
   ScriptRunRequest,
   SettingsDialogComponent,
   StructurePanelComponent,
+  WorkspacePackagesService,
   WorkspaceSearchHit,
 } from '@dev-commander/ide-workbench';
 import { ShellConsoleComponent, ShellFileLinkEvent } from '@dev-commander/shell-console';
@@ -34,6 +46,7 @@ import {
   CreateBufferOptions,
   StructureSymbol,
   SuperEditorComponent,
+  ViewportFrame,
   detectLanguageFromPath,
   extractOutlineClient,
 } from '@dev-commander/super-editor';
@@ -43,10 +56,12 @@ import {
   BreadcrumbsComponent,
   CommandPaletteComponent,
   ContextMenuComponent,
+  ContextMenuItem,
   ContextMenuService,
   KeyboardDispatcherService,
   LayoutService,
   MenuBarComponent,
+  ModalDialogComponent,
   PaletteExtraItem,
   SplitPaneComponent,
   ThemeService,
@@ -55,6 +70,7 @@ import {
   TooltipDirective,
 } from '@dev-commander/ui-kit';
 import { AppInfo, IdeBackendApi, ShellProfile } from './core/backend/ide-backend.api';
+import { listenDesktopEvent } from './core/backend/ipc';
 
 interface EditorFileTab {
   readonly id: string;
@@ -142,6 +158,34 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
   },
 ];
 
+const DEFAULT_SCRIPTS = [
+  'start',
+  'tauri:dev',
+  'build',
+  'test',
+  'lint',
+  'format:check',
+  'rust:fmt',
+  'rust:lint',
+  'rust:test',
+  'check',
+] as const;
+
+function basenameOf(path: string): string {
+  const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function resolvePath(base: string, target: string): string {
+  const normTarget = target.replace(/\\/g, '/');
+  if (normTarget.startsWith('/') || /^[A-Za-z]:\//.test(normTarget)) {
+    return target;
+  }
+  const cleanBase = base.replace(/\\/g, '/').replace(/\/+$/, '');
+  return `${cleanBase}/${normTarget.replace(/^\.\//, '')}`;
+}
+
 @Component({
   selector: 'dc-root',
   imports: [
@@ -158,6 +202,7 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
     GitBrowserComponent,
     InlineAiPromptComponent,
     MenuBarComponent,
+    ModalDialogComponent,
     NpmScriptsPanelComponent,
     ProblemsPanelComponent,
     ProjectExplorerComponent,
@@ -181,9 +226,16 @@ export class App implements OnInit {
   readonly actionCatalog = inject(ActionCatalogService);
   readonly keyboardDispatcher = inject(KeyboardDispatcherService);
   readonly lspService = inject(LspService);
+  readonly explorerService = inject(ProjectExplorerService);
+  readonly packagesService = inject(WorkspacePackagesService);
+  private readonly gitBackend = inject(GIT_BACKEND_API);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly toastService = inject(ToastService);
   private readonly backend = inject(IdeBackendApi);
+  private readonly destroyRef = inject(DestroyRef);
+
+  private readonly editorRef = viewChild(SuperEditorComponent);
+  private readonly shellRef = viewChild(ShellConsoleComponent);
 
   readonly appInfo = signal<AppInfo | null>(null);
   readonly shellProfiles = signal<ShellProfile[]>([]);
@@ -197,7 +249,117 @@ export class App implements OnInit {
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);
 
+  // Browser fallback modal for opening a folder path when running without Tauri desktop dialog
+  readonly folderModalOpen = signal<boolean>(false);
+  readonly folderModalAttach = signal<boolean>(false);
+  readonly folderPathDraft = signal<string>('');
+
+  readonly activeEditorBuffer = signal<BufferSummary | null>(null);
+  readonly activeEditorFrame = signal<ViewportFrame | null>(null);
+  readonly activeBufferText = signal<string>(INITIAL_FILES[0].lines.map((l) => l.text).join('\n'));
+  readonly gitBranchLabel = signal<string>('main');
+
+  // Compare panel live override when comparing from Explorer or AI diff
+  readonly compareLeftLabel = signal<string>('Original');
+  readonly compareRightLabel = signal<string>('Modified');
+  readonly compareLeftContent = signal<string>('');
+  readonly compareRightContent = signal<string>('');
+  readonly hasCustomCompare = signal<boolean>(false);
+
+  readonly activeProject = this.explorerService.activeProject;
+  readonly activeProjectName = computed(() => this.activeProject()?.name ?? 'dev-commander');
+  readonly activeProjectMonogram = computed(() => this.activeProject()?.monogram ?? 'DC');
+  readonly activeProjectRoot = computed(
+    () => this.activeProject()?.rootPath ?? '/workspace/dev-commander',
+  );
+
+  readonly availableScripts = computed<readonly string[]>(() => {
+    const rootPkg = this.packagesService.packages()[0];
+    if (rootPkg && rootPkg.scripts.length > 0) {
+      return rootPkg.scripts.map((s) => s.name);
+    }
+    return DEFAULT_SCRIPTS;
+  });
+
+  readonly npmScripts = DEFAULT_SCRIPTS;
+
+  readonly activeFile = computed(
+    () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
+  );
+
+  readonly activeFileDisplayPath = computed(
+    () =>
+      this.activeEditorBuffer()?.path ?? this.activeEditorBuffer()?.title ?? this.activeFile().path,
+  );
+
+  readonly activeFileDisplayName = computed(
+    () => this.activeEditorBuffer()?.title ?? this.activeFile().name,
+  );
+
+  readonly activeFileDisplayLanguage = computed(() => {
+    const frameLang = this.activeEditorFrame()?.language;
+    if (frameLang) {
+      return frameLang;
+    }
+    return this.activeFile().language;
+  });
+
+  readonly statusCaretLabel = computed(() => {
+    const caret = this.activeEditorFrame()?.caret;
+    return caret ? `Ln ${caret.line}, Col ${caret.column}` : 'Ln 1, Col 1';
+  });
+
+  readonly statusLineEndingLabel = computed(() => {
+    const eol = this.activeEditorFrame()?.lineEnding ?? 'lf';
+    return eol.toUpperCase();
+  });
+
+  readonly statusEncodingLabel = computed(() => {
+    const enc = this.activeEditorFrame()?.encoding ?? 'utf8';
+    switch (enc) {
+      case 'utf8Bom':
+        return 'UTF-8 BOM';
+      case 'utf16Le':
+        return 'UTF-16 LE';
+      case 'utf16Be':
+        return 'UTF-16 BE';
+      case 'windows1252':
+        return 'Windows-1252';
+      case 'latin1':
+        return 'ISO-8859-1';
+      default:
+        return 'UTF-8';
+    }
+  });
+
+  readonly statusIndentLabel = computed(() => {
+    const indent = this.activeEditorFrame()?.indentStyle ?? { useTabs: false, size: 2 };
+    return indent.useTabs ? `Tabs: ${indent.size}` : `${indent.size} spaces`;
+  });
+
+  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() =>
+    this.activeFileDisplayPath()
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter(Boolean)
+      .map((label, idx) => ({ id: `${idx}-${label}`, label })),
+  );
+
   readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
+    {
+      id: 'open-folder',
+      title: 'Open Project Folder...',
+      detail: 'File > Open... (Cmd+O)',
+      kind: 'action' as const,
+      run: () => void this.openProjectFolder(false),
+    },
+    {
+      id: 'attach-folder',
+      title: 'Attach Project Folder to Workspace...',
+      detail: 'File > Attach Project...',
+      kind: 'action' as const,
+      run: () => void this.openProjectFolder(true),
+    },
     ...this.files().map((file) => ({
       id: file.id,
       title: file.name,
@@ -214,48 +376,64 @@ export class App implements OnInit {
     },
   ]);
 
-  readonly activeFile = computed(
-    () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
-  );
-
-  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() =>
-    this.activeFile()
-      .path.split('/')
-      .map((label, idx) => ({ id: `${idx}-${label}`, label })),
-  );
-
   readonly aiAgents = computed(() =>
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
 
-  readonly npmScripts = [
-    'start',
-    'tauri:dev',
-    'build',
-    'test',
-    'lint',
-    'format:check',
-    'rust:fmt',
-    'rust:lint',
-    'rust:test',
-    'check',
-  ] as const;
+  readonly initialEditorBuffers: readonly CreateBufferOptions[] = INITIAL_FILES.map((file) => ({
+    title: file.name,
+    path: file.path,
+    text: file.lines.map((l) => l.text).join('\n'),
+  }));
 
-  readonly monorepoProducts = [
-    { name: 'Super-Editor', crate: 'dc-editor-core', scope: 'Source, JSON, XML, HTML, MD' },
-    { name: 'File-Compare', crate: 'dc-diff', scope: '2-Way / 3-Way Diff & Dir Compare' },
-    { name: 'Git-Browser', crate: 'dc-git', scope: 'Graph, Branches, Worktrees, Blame' },
-    { name: 'Shell-Console', crate: 'dc-shell', scope: 'Multi-Tab PTY + AI CLI Agents' },
-  ] as const;
+  readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
+    const text = this.activeBufferText();
+    const lang = detectLanguageFromPath(this.activeFileDisplayPath());
+    return extractOutlineClient(text, lang);
+  });
+
+  constructor() {
+    effect(() => {
+      const root = this.activeProjectRoot();
+      if (!root) {
+        return;
+      }
+      void this.refreshProjectContext(root);
+    });
+  }
 
   async ngOnInit(): Promise<void> {
     this.registerCoreActionHandlers();
+    const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
+      void this.actionCatalog.execute(actionId);
+    });
+    this.destroyRef.onDestroy(() => unlistenMenu());
     const [info, profiles] = await Promise.all([
       this.backend.getAppInfo(),
       this.backend.detectShellProfiles(),
     ]);
     this.appInfo.set(info);
     this.shellProfiles.set(profiles);
+  }
+
+  private async refreshProjectContext(root: string): Promise<void> {
+    try {
+      const status = await this.gitBackend.getStatus(root);
+      const branch = status.branch ?? (status.detached ? 'detached' : 'no-git');
+      this.gitBranchLabel.set(branch);
+    } catch {
+      this.gitBranchLabel.set('no-git');
+    }
+
+    try {
+      await this.packagesService.refresh(root);
+      const scripts = this.availableScripts();
+      if (scripts.length > 0 && !scripts.includes(this.activeRunConfig())) {
+        this.activeRunConfig.set(scripts[0]);
+      }
+    } catch {
+      // Non-JS project without package.json is normal.
+    }
   }
 
   private registerCoreActionHandlers(): void {
@@ -265,10 +443,38 @@ export class App implements OnInit {
     this.actionCatalog.registerHandler('view.searchEverywhere', () =>
       this.commandPaletteOpen.set(true),
     );
-    this.actionCatalog.registerHandler('file.settings', () => this.openSettings());
-    this.actionCatalog.registerHandler('file.saveAll', () =>
-      this.toastService.show('Saved all modified buffers', { severity: 'success' }),
+    this.actionCatalog.registerHandler('file.open', () => void this.openProjectFolder(false));
+    this.actionCatalog.registerHandler(
+      'file.attachProject',
+      () => void this.openProjectFolder(true),
     );
+    this.actionCatalog.registerHandler('file.new', () => {
+      void this.editorRef()?.createUntitledBuffer();
+    });
+    this.actionCatalog.registerHandler('file.settings', () => this.openSettings());
+    this.actionCatalog.registerHandler('file.saveAll', () => {
+      void this.saveAllBuffers();
+    });
+    this.actionCatalog.registerHandler('file.reloadAllFromDisk', () => {
+      void this.explorerService.reloadAll();
+      this.toastService.show('Reloaded workspace from disk', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('file.closeProject', () => {
+      const proj = this.activeProject();
+      if (proj) {
+        void this.explorerService.closeProject(proj.id);
+        this.toastService.show(`Closed project ${proj.name}`, { severity: 'info' });
+      }
+    });
+    this.actionCatalog.registerHandler('file.closeOtherProjects', () => {
+      const proj = this.activeProject();
+      if (proj) {
+        void this.explorerService.closeOtherProjects(proj.id);
+      }
+    });
+    this.actionCatalog.registerHandler('file.closeAllProjects', () => {
+      void this.explorerService.closeAllProjects();
+    });
     this.actionCatalog.registerHandler('view.toggleProject', () => this.selectLeftTool('project'));
     this.actionCatalog.registerHandler('view.toggleStructure', () =>
       this.selectLeftTool('structure'),
@@ -279,10 +485,12 @@ export class App implements OnInit {
     );
     this.actionCatalog.registerHandler('view.splitRight', () => {
       this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+      void this.editorRef()?.openSplit('horizontal');
       this.toastService.show('Split editor pane right', { severity: 'info' });
     });
     this.actionCatalog.registerHandler('view.splitDown', () => {
       this.layoutService.splitPane(this.layoutService.activePaneId(), 'vertical');
+      void this.editorRef()?.openSplit('vertical');
       this.toastService.show('Split editor pane down', { severity: 'info' });
     });
     this.actionCatalog.registerHandler('code.generateWithAi', () => this.inlineAiOpen.set(true));
@@ -292,6 +500,12 @@ export class App implements OnInit {
     this.actionCatalog.registerHandler('tools.openTerminal', () =>
       this.selectBottomTool('terminal'),
     );
+    this.actionCatalog.registerHandler('tools.dockerExplorer', () => this.selectLeftTool('docker'));
+    this.actionCatalog.registerHandler('tools.databaseStudio', () => this.selectRightTool('sql'));
+    this.actionCatalog.registerHandler('edit.find', () => this.editorRef()?.openFind(false));
+    this.actionCatalog.registerHandler('edit.replace', () => this.editorRef()?.openFind(true));
+    this.actionCatalog.registerHandler('edit.findInFiles', () => this.ensureBottomTool('find'));
+    this.actionCatalog.registerHandler('edit.replaceInFiles', () => this.ensureBottomTool('find'));
     this.actionCatalog.registerHandler('git.showLog', () => this.selectBottomTool('git'));
     this.actionCatalog.registerHandler('window.resetLayout', () => {
       this.layoutService.resetLayout();
@@ -305,6 +519,162 @@ export class App implements OnInit {
     );
   }
 
+  async openProjectFolder(attach = false): Promise<void> {
+    if (this.backend.isDesktop) {
+      const picked = await this.backend.pickFolderDialog(
+        attach ? 'Attach Folder to Workspace' : 'Open Project Folder',
+        this.activeProject()?.rootPath,
+      );
+      if (!picked) {
+        return;
+      }
+      await this.loadProjectAtPath(picked, attach);
+      return;
+    }
+
+    this.folderModalAttach.set(attach);
+    this.folderPathDraft.set(this.activeProjectRoot());
+    this.folderModalOpen.set(true);
+  }
+
+  async openSingleFile(): Promise<void> {
+    if (!this.backend.isDesktop) {
+      this.toastService.show('Select any file in the Project Explorer to open it', {
+        severity: 'info',
+      });
+      return;
+    }
+    const picked = await this.backend.pickFileDialog('Open File', this.activeProject()?.rootPath);
+    if (!picked) {
+      return;
+    }
+    await this.openFileInEditor(picked, 1, 1);
+  }
+
+  async submitFolderModal(event: Event): Promise<void> {
+    event.preventDefault();
+    const path = this.folderPathDraft().trim();
+    if (!path) {
+      return;
+    }
+    this.folderModalOpen.set(false);
+    await this.loadProjectAtPath(path, this.folderModalAttach());
+  }
+
+  onFolderPathInput(event: Event): void {
+    this.folderPathDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  private async loadProjectAtPath(path: string, attach: boolean): Promise<void> {
+    const project = attach
+      ? await this.explorerService.attachProject(path)
+      : await this.explorerService.openProject(path);
+    if (project) {
+      this.lastRunMessage.set(`Workspace: ${project.name} (${project.rootPath})`);
+      this.toastService.show(`${attach ? 'Attached' : 'Opened'} project ${project.name}`, {
+        detail: project.rootPath,
+        severity: 'success',
+      });
+      if (!this.layoutService.leftDock().open) {
+        this.layoutService.toggleSideDock('left', 'project');
+      }
+    } else if (this.explorerService.errorMessage()) {
+      this.toastService.show('Could not open folder', {
+        detail: this.explorerService.errorMessage() ?? undefined,
+        severity: 'error',
+      });
+    }
+  }
+
+  openProjectMenu(event: MouseEvent): void {
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const x = rect ? rect.left : event.clientX;
+    const y = rect ? rect.bottom + 4 : event.clientY;
+
+    const items: ContextMenuItem[] = [
+      {
+        id: 'project.openFolder',
+        label: 'Open Folder...',
+        shortcut: 'Cmd+O',
+        action: () => void this.openProjectFolder(false),
+      },
+      {
+        id: 'project.attachFolder',
+        label: 'Attach Folder to Workspace...',
+        action: () => void this.openProjectFolder(true),
+      },
+      {
+        id: 'project.openFile',
+        label: 'Open File...',
+        action: () => void this.openSingleFile(),
+      },
+    ];
+
+    const openProjects = this.explorerService.openProjects();
+    if (openProjects.length > 0) {
+      openProjects.forEach((proj, idx) => {
+        items.push({
+          id: `project.switch.${proj.id}`,
+          label: `${proj.id === this.activeProject()?.id ? '● ' : ''}${proj.name}`,
+          separatorBefore: idx === 0,
+          action: () => void this.loadProjectAtPath(proj.rootPath, false),
+        });
+      });
+    }
+
+    const recent = this.explorerService
+      .recentProjects()
+      .filter((r) => !openProjects.some((o) => o.rootPath === r.rootPath));
+    if (recent.length > 0) {
+      recent.slice(0, 6).forEach((proj, idx) => {
+        items.push({
+          id: `project.recent.${proj.id}`,
+          label: `Recent: ${proj.name}`,
+          separatorBefore: idx === 0,
+          action: () => void this.loadProjectAtPath(proj.rootPath, false),
+        });
+      });
+    }
+
+    this.contextMenu.openAt(x, y, items, 'Workspace Projects');
+  }
+
+  private async openFileInEditor(path: string, line = 1, column = 1): Promise<void> {
+    const editor = this.editorRef();
+    if (editor) {
+      await editor.openFileAt(path, line, column);
+      const text = await editor.getActiveBufferText();
+      this.activeBufferText.set(text);
+    }
+    const match = this.files().find((f) => f.path === path || f.name === basenameOf(path));
+    if (match) {
+      this.activeFileId.set(match.id);
+    }
+  }
+
+  private async saveAllBuffers(): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    const count = await editor.saveAllBuffers();
+    this.toastService.show(
+      count > 0 ? `Saved ${count} modified file(s)` : 'All open buffers are already saved',
+      { severity: 'success' },
+    );
+    await this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onEditorBufferSaved(buffer: BufferSummary): void {
+    this.toastService.show(`Saved ${buffer.title}`, {
+      detail: buffer.path ?? undefined,
+      severity: 'success',
+    });
+    void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
   openCommandPalette(): void {
     this.commandPaletteOpen.set(true);
   }
@@ -313,89 +683,69 @@ export class App implements OnInit {
     this.commandPaletteOpen.set(false);
   }
 
-  readonly initialEditorBuffers: readonly CreateBufferOptions[] = INITIAL_FILES.map((file) => ({
-    title: file.name,
-    path: file.path,
-    text: file.lines.map((l) => l.text).join('\n'),
-  }));
-
-  readonly activeEditorBuffer = signal<BufferSummary | null>(null);
-
-  readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
-    const file = this.activeFile();
-    const text = file.lines.map((l) => l.text).join('\n');
-    const lang = detectLanguageFromPath(file.path);
-    return extractOutlineClient(text, lang);
-  });
-
   onSymbolSelected(symbol: StructureSymbol): void {
-    this.toastService.show(`Jump to ${symbol.name} (line ${symbol.startLine})`, {
-      severity: 'info',
-    });
+    void this.editorRef()?.goToPosition(symbol.startLine, 1);
+    this.lastRunMessage.set(`Navigated to ${symbol.name} (line ${symbol.startLine})`);
   }
 
   onSearchHitOpened(hit: WorkspaceSearchHit): void {
-    this.toastService.show(`Opened search match ${hit.relPath}:${hit.lineNumber}`, {
-      severity: 'info',
-    });
+    void this.openFileInEditor(hit.filePath, hit.lineNumber, hit.column);
+    this.lastRunMessage.set(`Opened ${hit.relPath}:${hit.lineNumber}`);
   }
 
   onBookmarkSelected(bookmark: BookmarkEntry): void {
-    this.toastService.show(`Jump to bookmark ${bookmark.filePath}:${bookmark.line}`, {
-      severity: 'info',
-    });
+    void this.openFileInEditor(bookmark.filePath, bookmark.line, 1);
+    this.lastRunMessage.set(`Bookmark ${basenameOf(bookmark.filePath)}:${bookmark.line}`);
   }
 
   onDockerExecShell(req: DockerExecShellRequest): void {
-    if (
-      !this.layoutService.bottomDock().open ||
-      this.layoutService.bottomDock().activeToolId !== 'terminal'
-    ) {
-      this.layoutService.toggleBottomDock('terminal');
-    }
-    this.lastRunMessage.set(`docker exec -it ${req.containerName} ${req.shell}`);
-    this.toastService.show(`Container shell requested: ${req.containerName}`, { severity: 'info' });
+    const cmd = `docker ${req.commandArgs.join(' ')}`;
+    this.executeCommandInTerminal(cmd);
+    this.toastService.show(`Container shell: ${req.containerName}`, { severity: 'info' });
   }
 
   onDockerComposeFileOpen(ev: DockerComposeOpenFileEvent): void {
-    this.toastService.show(`Compose service ${ev.serviceName} (${ev.filePath}:${ev.lineNumber})`, {
-      severity: 'info',
-    });
+    void this.openFileInEditor(ev.filePath, ev.lineNumber, 1);
   }
 
   onPackageScriptRun(req: ScriptRunRequest): void {
-    this.runScript(req.scriptName);
+    this.executeCommandInTerminal(req.resolvedCommand);
+  }
+
+  onNpmManifestOpen(req: ManifestOpenRequest): void {
+    void this.openFileInEditor(req.manifestPath, req.lineNumber ?? 1, 1);
   }
 
   onDiagnosticSelected(diag: LspDiagnostic): void {
+    const filePath = diag.uri.replace(/^file:\/\//, '');
+    void this.openFileInEditor(filePath, diag.range.start.line + 1, diag.range.start.character + 1);
     this.toastService.show(`${diag.severity.toUpperCase()}: ${diag.message}`, {
-      detail: `${diag.uri}:${diag.range.start.line + 1}`,
+      detail: `${basenameOf(filePath)}:${diag.range.start.line + 1}`,
       severity: diag.severity === 'error' ? 'error' : 'warning',
     });
   }
 
   onFilesGenerated(files: readonly GeneratedFile[]): void {
     this.generatorOpen.set(false);
+    void this.explorerService.reloadAll();
     this.toastService.show(`Generated ${files.length} framework file(s)`, { severity: 'success' });
   }
 
   onAiLaunchCli(req: CliAgentLaunchRequest): void {
-    if (
-      !this.layoutService.bottomDock().open ||
-      this.layoutService.bottomDock().activeToolId !== 'terminal'
-    ) {
-      this.layoutService.toggleBottomDock('terminal');
-    }
+    this.ensureBottomTool('terminal');
+    setTimeout(() => {
+      void this.shellRef()?.launchProfileById(req.profile.id, this.activeProjectRoot());
+    }, 50);
     this.lastRunMessage.set(`AI CLI launched: ${req.profile.label} (${req.program})`);
   }
 
   onAiApplyDiff(req: AiCodeApplyRequest): void {
-    if (
-      !this.layoutService.bottomDock().open ||
-      this.layoutService.bottomDock().activeToolId !== 'compare'
-    ) {
-      this.layoutService.toggleBottomDock('compare');
-    }
+    this.compareLeftLabel.set(`${this.activeFileDisplayName()} (Current)`);
+    this.compareRightLabel.set(`${this.activeFileDisplayName()} (AI Proposal)`);
+    this.compareLeftContent.set(this.activeBufferText());
+    this.compareRightContent.set(req.code);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
     this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
   }
 
@@ -405,31 +755,76 @@ export class App implements OnInit {
   }
 
   onExplorerFileOpened(node: ProjectTreeNode): void {
-    const match = this.files().find((f) => f.name === node.name || node.path.endsWith(f.name));
-    if (match) {
-      this.selectFile(match.id);
-    }
-    this.toastService.show(`Opened ${node.name}`, { detail: node.path, severity: 'info' });
+    void this.openFileInEditor(node.path, 1, 1);
+    this.lastRunMessage.set(`Opened ${node.relativePath || node.name}`);
   }
 
   onExplorerAction(event: ProjectExplorerActionEvent): void {
-    this.toastService.show(`Explorer action: ${event.kind}`, {
-      detail: event.node.path,
-      severity: 'info',
-    });
+    switch (event.kind) {
+      case 'openInFinder':
+        void this.backend.revealInOsFileManager(event.node.path);
+        this.toastService.show(`Revealed ${event.node.name}`, {
+          detail: event.node.path,
+          severity: 'info',
+        });
+        break;
+      case 'copyPath':
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          void navigator.clipboard.writeText(event.payload ?? event.node.path);
+        }
+        this.toastService.show('Copied path to clipboard', {
+          detail: event.payload ?? event.node.path,
+          severity: 'success',
+        });
+        break;
+      case 'findInFiles':
+        this.ensureBottomTool('find');
+        break;
+      case 'gitHistory':
+        this.ensureBottomTool('git');
+        break;
+      case 'compareWith':
+        this.compareLeftLabel.set(event.node.name);
+        this.compareRightLabel.set(this.activeFileDisplayName());
+        this.compareLeftContent.set(this.activeBufferText());
+        this.compareRightContent.set(this.activeBufferText());
+        this.hasCustomCompare.set(true);
+        this.ensureBottomTool('compare');
+        break;
+      case 'runFile':
+        this.executeCommandInTerminal(`node "${event.node.path}"`);
+        break;
+    }
   }
 
   onActiveEditorBufferChange(buffer: BufferSummary | null): void {
     this.activeEditorBuffer.set(buffer);
+    if (buffer) {
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          this.activeBufferText.set(text);
+        });
+    }
+  }
+
+  onActiveEditorFrameChange(frame: ViewportFrame | null): void {
+    this.activeEditorFrame.set(frame);
   }
 
   onTerminalFileLink(link: ShellFileLinkEvent): void {
-    this.toastService.show(`Jump to ${link.target}:${link.line ?? 1}`, { severity: 'info' });
+    const resolved = resolvePath(link.cwd || this.activeProjectRoot(), link.target);
+    void this.openFileInEditor(resolved, link.line ?? 1, link.column ?? 1);
+    this.lastRunMessage.set(`Jump to ${link.target}:${link.line ?? 1}`);
   }
 
   selectFile(fileId: string): void {
     this.activeFileId.set(fileId);
     this.layoutService.openTabInPane(this.layoutService.activePaneId(), fileId);
+    const tab = this.files().find((f) => f.id === fileId);
+    if (tab) {
+      void this.editorRef()?.openFileAt(tab.path, 1, 1, tab.lines.map((l) => l.text).join('\n'));
+    }
   }
 
   selectLeftTool(tool: string): void {
@@ -446,6 +841,31 @@ export class App implements OnInit {
 
   selectBottomTool(tool: string): void {
     this.layoutService.toggleBottomDock(tool);
+  }
+
+  private ensureBottomTool(tool: string): void {
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== tool
+    ) {
+      this.layoutService.toggleBottomDock(tool);
+    }
+  }
+
+  private executeCommandInTerminal(command: string): void {
+    this.ensureBottomTool('terminal');
+    this.lastRunMessage.set(`Running: ${command}`);
+    const runNow = () => {
+      const shell = this.shellRef();
+      if (shell) {
+        void shell.runCommandInActiveTab(command, this.activeProjectRoot());
+      }
+    };
+    if (this.shellRef()) {
+      runNow();
+    } else {
+      setTimeout(runNow, 80);
+    }
   }
 
   startDockResize(event: PointerEvent, target: 'left' | 'right' | 'bottom'): void {
@@ -531,6 +951,7 @@ export class App implements OnInit {
           shortcut: 'Cmd+\\',
           action: () => {
             this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+            void this.editorRef()?.openSplit('horizontal');
             this.toastService.show(`Split editor pane for ${file.name}`, { severity: 'info' });
           },
         },
@@ -557,23 +978,18 @@ export class App implements OnInit {
   }
 
   runScript(scriptName: string): void {
-    if (
-      !this.layoutService.bottomDock().open ||
-      this.layoutService.bottomDock().activeToolId !== 'terminal'
-    ) {
-      this.layoutService.toggleBottomDock('terminal');
-    }
-    this.lastRunMessage.set(`Queued: pnpm ${scriptName}`);
-    this.toastService.show(`Running pnpm ${scriptName}`, { severity: 'info', durationMs: 2500 });
+    const pm = this.packagesService.packageManager();
+    const cmd = pm === 'npm' ? `npm run ${scriptName}` : `${pm} ${scriptName}`;
+    this.executeCommandInTerminal(cmd);
+    this.lastRunMessage.set(`Queued: ${cmd}`);
+    this.toastService.show(`Running ${cmd}`, { severity: 'info', durationMs: 2500 });
   }
 
   launchAiAgent(profile: ShellProfile): void {
-    if (
-      !this.layoutService.bottomDock().open ||
-      this.layoutService.bottomDock().activeToolId !== 'terminal'
-    ) {
-      this.layoutService.toggleBottomDock('terminal');
-    }
+    this.ensureBottomTool('terminal');
+    setTimeout(() => {
+      void this.shellRef()?.launchProfileById(profile.id, this.activeProjectRoot());
+    }, 50);
     this.lastRunMessage.set(`AI Agent profile selected: ${profile.label} (${profile.command})`);
   }
 

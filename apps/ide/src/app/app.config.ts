@@ -1,4 +1,20 @@
 import { ApplicationConfig, inject, provideBrowserGlobalErrorListeners } from '@angular/core';
+import { DIFF_BACKEND_API } from '@dev-commander/file-compare';
+import { GIT_BACKEND_API } from '@dev-commander/git-browser';
+import {
+  AI_BACKEND_API,
+  DATABASE_BACKEND_API,
+  DOCKER_BACKEND_API,
+  IdeSettingsDocument,
+  LSP_BACKEND_API,
+  SETTINGS_PERSISTENCE,
+  SettingsPersistenceAdapter,
+  WORKSPACE_BACKEND_API,
+  WORKSPACE_PACKAGES_API,
+  WORKSPACE_SEARCH_API,
+} from '@dev-commander/ide-workbench';
+import { SHELL_BACKEND_API } from '@dev-commander/shell-console';
+import { EDITOR_BACKEND_API } from '@dev-commander/super-editor';
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
@@ -8,6 +24,19 @@ import {
   LayoutPersistenceAdapter,
 } from '@dev-commander/ui-kit';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import {
+  createAiBackend,
+  createDatabaseBackend,
+  createDiffBackend,
+  createDockerBackend,
+  createEditorBackend,
+  createGitBackend,
+  createLspBackend,
+  createShellBackend,
+  createWorkspaceBackend,
+  createWorkspacePackagesBackend,
+  createWorkspaceSearchBackend,
+} from './core/backend/tauri-domain-backends';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -54,5 +83,43 @@ export const appConfig: ApplicationConfig = {
         };
       },
     },
+    {
+      provide: SETTINGS_PERSISTENCE,
+      useFactory: (): SettingsPersistenceAdapter => {
+        const api = inject(IdeBackendApi);
+        return {
+          load: async () => {
+            if (!api.isDesktop) {
+              return null;
+            }
+            const raw = await api.loadIdeSettingsDoc();
+            if (!raw) {
+              return null;
+            }
+            try {
+              return JSON.parse(raw) as Partial<IdeSettingsDocument>;
+            } catch {
+              return null;
+            }
+          },
+          save: async (settings) => {
+            if (api.isDesktop) {
+              await api.saveIdeSettingsDoc(JSON.stringify(settings, null, 2));
+            }
+          },
+        };
+      },
+    },
+    { provide: WORKSPACE_BACKEND_API, useFactory: createWorkspaceBackend },
+    { provide: EDITOR_BACKEND_API, useFactory: createEditorBackend },
+    { provide: GIT_BACKEND_API, useFactory: createGitBackend },
+    { provide: SHELL_BACKEND_API, useFactory: createShellBackend },
+    { provide: DIFF_BACKEND_API, useFactory: createDiffBackend },
+    { provide: WORKSPACE_SEARCH_API, useFactory: createWorkspaceSearchBackend },
+    { provide: WORKSPACE_PACKAGES_API, useFactory: createWorkspacePackagesBackend },
+    { provide: DOCKER_BACKEND_API, useFactory: createDockerBackend },
+    { provide: LSP_BACKEND_API, useFactory: createLspBackend },
+    { provide: DATABASE_BACKEND_API, useFactory: createDatabaseBackend },
+    { provide: AI_BACKEND_API, useFactory: createAiBackend },
   ],
 };

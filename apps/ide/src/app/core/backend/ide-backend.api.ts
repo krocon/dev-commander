@@ -128,4 +128,59 @@ export class IdeBackendApi {
     }
     return invokeCommand<KeymapConfig>('save_keymap_config', { config });
   }
+
+  async pickFolderDialog(title?: string, defaultPath?: string): Promise<string | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<string | null>('pick_folder_dialog', {
+      title: title ?? 'Open Project Folder',
+      defaultPath: defaultPath ?? null,
+    });
+  }
+
+  async pickFileDialog(title?: string, defaultPath?: string): Promise<string | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<string | null>('pick_file_dialog', {
+      title: title ?? 'Open File',
+      defaultPath: defaultPath ?? null,
+    });
+  }
+
+  async readTextFile(path: string): Promise<string> {
+    if (!this.isDesktop) {
+      throw new Error('Direct filesystem read requires desktop runtime');
+    }
+    return invokeCommand<string>('read_text_file', { path });
+  }
+
+  async writeTextFile(path: string, content: string): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('write_text_file', { path, content });
+  }
+
+  async revealInOsFileManager(path: string): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('reveal_in_os_file_manager', { path });
+  }
+
+  async loadIdeSettingsDoc(): Promise<string | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<string | null>('load_ide_settings_doc');
+  }
+
+  async saveIdeSettingsDoc(settingsJson: string): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('save_ide_settings_doc', { settingsJson });
+  }
 }

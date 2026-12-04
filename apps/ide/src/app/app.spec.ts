@@ -55,4 +55,35 @@ describe('App', () => {
     );
     expect(app.layoutService.bottomDock().heightPx).toBe(initialBottom + 40);
   });
+
+  it('opens the fallback folder dialog in browser mode and updates live status bar metrics', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+
+    await app.openProjectFolder(false);
+    expect(app.folderModalOpen()).toBe(true);
+    expect(app.folderModalAttach()).toBe(false);
+
+    app.onActiveEditorFrameChange({
+      totalLines: 42,
+      firstLine: 1,
+      firstCol: 0,
+      lineEnding: 'crlf',
+      encoding: 'utf8Bom',
+      dirty: true,
+      language: 'rust',
+      indentStyle: { useTabs: false, size: 4 },
+      caret: { line: 17, column: 9 },
+      carets: [{ anchor: { line: 17, column: 9 }, head: { line: 17, column: 9 } }],
+      lines: [],
+      spans: [],
+      decorations: [],
+      colors: [],
+    });
+
+    expect(app.statusCaretLabel()).toBe('Ln 17, Col 9');
+    expect(app.statusLineEndingLabel()).toBe('CRLF');
+    expect(app.statusEncodingLabel()).toBe('UTF-8 BOM');
+    expect(app.statusIndentLabel()).toBe('4 spaces');
+  });
 });

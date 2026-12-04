@@ -7,17 +7,19 @@ use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
     DeleteResult, DirEntry, DirectoryMark, FilePreview, FrameworkGeneratorKind, GeneratedFile,
     HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict,
-    LocalHistoryStore, ProjectTreeNode, ReplaceSummary, ThemeDescriptor, WorkspaceFileEntry,
-    WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
-    WorkspaceState, builtin_themes, current_app_info, default_config_dir, generate_framework_files,
-    scan_workspace_packages,
+    LocalHistoryStore, ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor,
+    WorkspaceFileEntry, WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit,
+    WorkspaceSearchOptions, WorkspaceState, atomic_write_bytes, builtin_themes, current_app_info,
+    default_config_dir, find_linked_files, generate_framework_files, load_run_configurations,
+    save_run_configurations, scan_workspace_packages, write_generated_files,
 };
 use dc_diff::{
     DiffOptions, DirDiffEntry, DirDiffFilter, FullDiffResult, MergeResult, compare_directories,
-    compute_diff, merge_three_way,
+    compute_diff, merge_three_way, sync_entry_left_to_right, sync_entry_right_to_left,
 };
 use dc_docker::{
-    ComposeProject, DaemonStatus, DockerClient, RegistryConfig, detect_daemon_status,
+    ComposeAction, ComposeProject, ContainerAction, ContainerInfo, ContainerStats, DaemonStatus,
+    DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, detect_daemon_status,
     discover_compose_projects, load_registries, save_registries,
 };
 use dc_editor_core::structured::{
@@ -29,7 +31,8 @@ use dc_editor_core::{
     parse_syntax_tree, search_document,
 };
 use dc_git::{
-    BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary, WorktreeInfo,
+    BlameLine, BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary,
+    GutterDiffHunk, MergeBranchResult, RemoteInfo, StashEntry, WorktreeInfo,
 };
 use dc_lsp::{
     DetectedServer, RustRunnableTarget, detect_language_servers, extract_rust_runnable_targets,
@@ -40,14 +43,16 @@ use dc_shell::{
 };
 use dc_sql::{
     ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExportFormat, QueryResult,
-    SqliteEngine, export_query_result,
+    SqliteEngine, export_query_result, format_sql, load_connections, save_connections,
 };
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 
 /// Shared native backend state owned by Tauri and accessed with short-lived locks.
 pub struct BackendState {
@@ -209,12 +214,13 @@ pub async fn mark_directory(
 pub async fn read_directory_tree(
     project_root: String,
     dir_path: String,
+    marks: Option<BTreeMap<String, DirectoryMark>>,
 ) -> DcResult<Vec<ProjectTreeNode>> {
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(dir_path);
+    let mark_map = marks.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        let marks = BTreeMap::new();
-        dc_core::read_directory_tree_node(&root, &target, &marks)
+        dc_core::read_directory_tree_node(&root, &target, &mark_map)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -870,6 +876,724 @@ pub async fn read_text_preview(path: String, max_bytes: Option<usize>) -> DcResu
     tokio::task::spawn_blocking(move || dc_core::read_text_preview(&file_path, max_bytes))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+// --- Native OS Dialogs, Direct File I/O & Extended Live IPC ---
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileDiffPairDto {
+    pub path: String,
+    pub left_label: String,
+    pub right_label: String,
+    pub left_content: String,
+    pub right_content: String,
+}
+
+#[tauri::command]
+pub async fn pick_folder_dialog(
+    app: AppHandle,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> DcResult<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        builder = builder.set_title(t);
+    }
+    if let Some(dir) = default_path.filter(|s| !s.trim().is_empty()) {
+        builder = builder.set_directory(PathBuf::from(dir));
+    }
+    builder.pick_folder(move |picked| {
+        let path_str = picked
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned());
+        let _ = tx.send(path_str);
+    });
+    rx.await.map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("folder dialog cancelled: {err}"),
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn pick_file_dialog(
+    app: AppHandle,
+    title: Option<String>,
+    default_path: Option<String>,
+) -> DcResult<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        builder = builder.set_title(t);
+    }
+    if let Some(dir) = default_path.filter(|s| !s.trim().is_empty()) {
+        builder = builder.set_directory(PathBuf::from(dir));
+    }
+    builder.pick_file(move |picked| {
+        let path_str = picked
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned());
+        let _ = tx.send(path_str);
+    });
+    rx.await.map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("file dialog cancelled: {err}"),
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn read_text_file(path: String) -> DcResult<String> {
+    let file_path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
+        let meta = std::fs::metadata(&file_path).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to stat {}: {err}", file_path.display()),
+            )
+        })?;
+        if meta.len() > MAX_DIRECT_READ_BYTES {
+            let preview = dc_core::read_text_preview(&file_path, Some(2 * 1024 * 1024))?;
+            return Ok(preview.content);
+        }
+        let bytes = std::fs::read(&file_path).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to read {}: {err}", file_path.display()),
+            )
+        })?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn write_text_file(
+    path: String,
+    content: String,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    let file_path = PathBuf::from(path);
+    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    tokio::task::spawn_blocking(move || {
+        let bytes = content.as_bytes();
+        atomic_write_bytes(&file_path, bytes)?;
+        let store = LocalHistoryStore::new(&history_dir);
+        let _ = store.record_snapshot(&file_path, bytes, HistoryAction::Save, None);
+        Ok(())
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn close_project(
+    project_id: String,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        dc_core::close_project(&mut state, &project_id)?;
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn close_other_projects(
+    keep_project_id: String,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        dc_core::close_other_projects(&mut state, &keep_project_id)?;
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn close_all_projects(config_dir: Option<String>) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        dc_core::close_all_projects(&mut state);
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn rename_project(
+    project_id: String,
+    new_name: String,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceState> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let mut state = dc_core::load_workspace_state(&dir)?;
+        dc_core::rename_project(&mut state, &project_id, &new_name)?;
+        dc_core::save_workspace_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn copy_fs_entry(from: String, to: String) -> DcResult<()> {
+    let src = PathBuf::from(from);
+    let dst = PathBuf::from(to);
+    tokio::task::spawn_blocking(move || dc_core::copy_entry(&src, &dst))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn move_fs_entry(from: String, to: String) -> DcResult<()> {
+    let src = PathBuf::from(from);
+    let dst = PathBuf::from(to);
+    tokio::task::spawn_blocking(move || dc_core::move_entry(&src, &dst))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn read_history_snapshot(
+    snapshot_id: String,
+    config_dir: Option<String>,
+) -> DcResult<String> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        let bytes = store.read_snapshot_content(&snapshot_id)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn reveal_in_os_file_manager(path: String) -> DcResult<()> {
+    let target = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || reveal_path_native(&target))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_path_native(path: &std::path::Path) -> DcResult<()> {
+    let mut cmd = std::process::Command::new("open");
+    if path.is_file() {
+        cmd.arg("-R");
+    }
+    cmd.arg(path);
+    cmd.spawn().map(|_| ()).map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to reveal path: {err}"),
+        )
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_path_native(path: &std::path::Path) -> DcResult<()> {
+    let mut cmd = std::process::Command::new("explorer");
+    if path.is_file() {
+        cmd.arg(format!("/select,{}", path.display()));
+    } else {
+        cmd.arg(path);
+    }
+    cmd.spawn().map(|_| ()).map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to reveal path: {err}"),
+        )
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_path_native(path: &std::path::Path) -> DcResult<()> {
+    let dir = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to reveal path: {err}"),
+            )
+        })
+}
+
+#[tauri::command]
+pub async fn load_ide_settings_doc(config_dir: Option<String>) -> DcResult<Option<String>> {
+    let file = resolve_config_dir(config_dir).join("ide_settings.json");
+    tokio::task::spawn_blocking(move || {
+        if !file.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&file).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to read ide_settings.json: {err}"),
+            )
+        })?;
+        Ok(Some(raw))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn save_ide_settings_doc(
+    settings_json: String,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    let file = resolve_config_dir(config_dir).join("ide_settings.json");
+    tokio::task::spawn_blocking(move || atomic_write_bytes(&file, settings_json.as_bytes()))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn set_bookmark_mnemonic(
+    bookmark_id: String,
+    mnemonic: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<BookmarkEntry> {
+    let dir = resolve_config_dir(config_dir);
+    let ch = mnemonic.and_then(|s| s.chars().next());
+    tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).set_mnemonic(&bookmark_id, ch))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn remove_bookmark(bookmark_id: String, config_dir: Option<String>) -> DcResult<bool> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).remove_bookmark(&bookmark_id))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_checkout_branch(repo_path: String, name: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).checkout_branch(&name))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_create_branch(
+    repo_path: String,
+    name: String,
+    start_point: Option<String>,
+    checkout: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).create_branch(&name, start_point.as_deref(), checkout.unwrap_or(true))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_delete_branch(
+    repo_path: String,
+    name: String,
+    force: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).delete_branch(&name, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_merge_branch(repo_path: String, branch: String) -> DcResult<MergeBranchResult> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).merge_branch(&branch))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stage_file(&file_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_unstage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).unstage_file(&file_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    repo_path: String,
+    message: String,
+    amend: Option<bool>,
+) -> DcResult<String> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).commit(&message, amend.unwrap_or(false)))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_add_worktree(
+    repo_path: String,
+    worktree_path: String,
+    branch: String,
+    create_branch: bool,
+) -> DcResult<WorktreeInfo> {
+    let path = PathBuf::from(repo_path);
+    let wt = PathBuf::from(worktree_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).add_worktree(&wt, &branch, create_branch)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_remove_worktree(
+    repo_path: String,
+    worktree_path: String,
+    force: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    let wt = PathBuf::from(worktree_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).remove_worktree(&wt, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_stash_push(
+    repo_path: String,
+    message: Option<String>,
+    include_untracked: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).stash_push(message.as_deref(), include_untracked.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_stash_list(repo_path: String) -> DcResult<Vec<StashEntry>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stash_list())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_stash_pop(repo_path: String, index: usize) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stash_pop(index))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_create_patch(
+    repo_path: String,
+    commit_or_range: Option<String>,
+) -> DcResult<String> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).create_patch(commit_or_range.as_deref()))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_blame_file(
+    repo_path: String,
+    file_path: String,
+    revision: Option<String>,
+) -> DcResult<Vec<BlameLine>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).blame_file(&file_path, revision.as_deref())
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_file_history(
+    repo_path: String,
+    file_path: String,
+    limit: Option<usize>,
+) -> DcResult<Vec<CommitGraphRow>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).file_history(&file_path, limit))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_gutter_diff_hunks(
+    repo_path: String,
+    file_path: String,
+) -> DcResult<Vec<GutterDiffHunk>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).gutter_diff_hunks(&file_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_list_remotes(repo_path: String) -> DcResult<Vec<RemoteInfo>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_remotes())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn git_file_diff_pair(
+    repo_path: String,
+    file_path: String,
+    commit_hash: Option<String>,
+) -> DcResult<GitFileDiffPairDto> {
+    let root = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        let repo = GitRepo::new(&root);
+        if let Some(hash) = commit_hash {
+            let short: String = hash.chars().take(7).collect();
+            let left_content = repo
+                .file_content_at_revision(&format!("{hash}^"), &file_path)
+                .unwrap_or_default();
+            let right_content = repo
+                .file_content_at_revision(&hash, &file_path)
+                .unwrap_or_default();
+            Ok(GitFileDiffPairDto {
+                path: file_path.clone(),
+                left_label: format!("{file_path} ({short}^)"),
+                right_label: format!("{file_path} ({short})"),
+                left_content,
+                right_content,
+            })
+        } else {
+            let left_content = repo
+                .file_content_at_revision("HEAD", &file_path)
+                .unwrap_or_default();
+            let full_path = root.join(&file_path);
+            let right_content = std::fs::read(&full_path)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            Ok(GitFileDiffPairDto {
+                path: file_path.clone(),
+                left_label: format!("{file_path} (HEAD)"),
+                right_label: format!("{file_path} (Working Tree)"),
+                left_content,
+                right_content,
+            })
+        }
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_list_containers(include_all: Option<bool>) -> DcResult<Vec<ContainerInfo>> {
+    tokio::task::spawn_blocking(move || {
+        DockerClient::new().list_containers(include_all.unwrap_or(true))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_container_action(
+    container_id: String,
+    action: ContainerAction,
+    force: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        DockerClient::new().container_action(&container_id, action, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_container_logs(container_id: String, tail: Option<usize>) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        DockerClient::new().container_logs(&container_id, tail.unwrap_or(200))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_container_stats() -> DcResult<Vec<ContainerStats>> {
+    tokio::task::spawn_blocking(|| DockerClient::new().container_stats())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_list_images() -> DcResult<Vec<ImageInfo>> {
+    tokio::task::spawn_blocking(|| DockerClient::new().list_images())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_list_volumes() -> DcResult<Vec<VolumeInfo>> {
+    tokio::task::spawn_blocking(|| DockerClient::new().list_volumes())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_list_networks() -> DcResult<Vec<NetworkInfo>> {
+    tokio::task::spawn_blocking(|| DockerClient::new().list_networks())
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn docker_compose_action(
+    file_path: String,
+    action: ComposeAction,
+    service: Option<String>,
+) -> DcResult<String> {
+    let path = PathBuf::from(file_path);
+    tokio::task::spawn_blocking(move || {
+        DockerClient::new().run_compose(&path, action, service.as_deref())
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_load_connections(config_dir: Option<String>) -> DcResult<Vec<ConnectionConfig>> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || load_connections(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_save_connections(
+    connections: Vec<ConnectionConfig>,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || save_connections(&dir, &connections))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn sql_format(sql: String) -> DcResult<String> {
+    Ok(format_sql(&sql))
+}
+
+#[tauri::command]
+pub async fn workspace_load_run_configs(workspace_root: String) -> DcResult<Vec<RunConfiguration>> {
+    let path = PathBuf::from(workspace_root)
+        .join(".dev-commander")
+        .join("run-configs.json");
+    tokio::task::spawn_blocking(move || load_run_configurations(&path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_save_run_configs(
+    workspace_root: String,
+    configs: Vec<RunConfiguration>,
+) -> DcResult<()> {
+    let path = PathBuf::from(workspace_root)
+        .join(".dev-commander")
+        .join("run-configs.json");
+    tokio::task::spawn_blocking(move || save_run_configurations(&path, &configs))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn framework_write_generated_files(
+    workspace_root: String,
+    kind: FrameworkGeneratorKind,
+    name: String,
+    target_dir: String,
+) -> DcResult<Vec<GeneratedFile>> {
+    let root = PathBuf::from(workspace_root);
+    tokio::task::spawn_blocking(move || {
+        let files = generate_framework_files(kind, &name, &target_dir)?;
+        write_generated_files(&root, &files)?;
+        Ok(files)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_find_linked_files(file_path: String) -> DcResult<Vec<String>> {
+    let path = PathBuf::from(file_path);
+    tokio::task::spawn_blocking(move || find_linked_files(&path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+}
+
+#[tauri::command]
+pub async fn diff_sync_entry(
+    left_dir: String,
+    right_dir: String,
+    rel_path: String,
+    left_to_right: bool,
+) -> DcResult<()> {
+    let left = PathBuf::from(left_dir);
+    let right = PathBuf::from(right_dir);
+    tokio::task::spawn_blocking(move || {
+        if left_to_right {
+            sync_entry_left_to_right(&left, &right, &rel_path)
+        } else {
+            sync_entry_right_to_left(&left, &right, &rel_path)
+        }
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[cfg(test)]

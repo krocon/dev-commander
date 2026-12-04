@@ -1,0 +1,1059 @@
+import {
+  ConflictResolution,
+  DiffBackendApi,
+  DiffHunk,
+  DiffOptions,
+  DirDiffEntry,
+  DirDiffFilter,
+  FileComparePair,
+  FullDiffResult,
+  InMemoryDiffBackend,
+  MergeResult,
+} from '@dev-commander/file-compare';
+import {
+  BlameLine,
+  BranchRef,
+  CommitDetail,
+  CommitFilter,
+  CommitGraphRow,
+  GitBackendApi,
+  GitFileDiffPair,
+  GitStatusSummary,
+  GutterDiffHunk,
+  InMemoryGitBackend,
+  MergeBranchResult,
+  RemoteInfo,
+  StashEntry,
+  WorkingTreeFile,
+  WorktreeInfo,
+} from '@dev-commander/git-browser';
+import {
+  AiBackendApi,
+  AiSendChatRequest,
+  AiStreamChunk,
+  ApiProviderConfig,
+  BookmarkEntry,
+  BrowserAiBackendFake,
+  BrowserDatabaseBackendFake,
+  BrowserDockerBackendFake,
+  BrowserLspBackendFake,
+  BrowserWorkspaceBackendFake,
+  BrowserWorkspacePackagesApiFake,
+  BrowserWorkspaceSearchFake,
+  CliAgentProfile,
+  ComposeAction,
+  ComposeProject,
+  ConnectionConfig,
+  ConnectionTestResult,
+  ContainerAction,
+  ContainerInfo,
+  ContainerStats,
+  ContextBundle,
+  DaemonStatus,
+  DatabaseBackendApi,
+  DatabaseSchema,
+  DeleteResult,
+  DirectoryMark,
+  DockerBackendApi,
+  ExportFormat,
+  FileContextSnippet,
+  FrameworkGeneratorKind,
+  GeneratedFile,
+  HistorySnapshot,
+  ImageInfo,
+  InlineCodeProposal,
+  InlineCodeRequest,
+  LspBackendApi,
+  LspServerKind,
+  LspServerStatus,
+  McpIdeToolDescriptor,
+  McpServerConfig,
+  NetworkInfo,
+  ProjectMetadata,
+  ProjectTreeNode,
+  QueryResult,
+  RegistryConfig,
+  RegistryRepository,
+  ReplacePreviewItem,
+  ReplaceSummary,
+  RunConfiguration,
+  RustRunnableTarget,
+  VolumeInfo,
+  WorkspaceBackendApi,
+  WorkspaceFileEntry,
+  WorkspacePackagesApi,
+  WorkspacePackagesReport,
+  WorkspaceSearchApi,
+  WorkspaceSearchHit,
+  WorkspaceSearchOptions,
+  WorkspaceSearchStats,
+  WorkspaceState,
+} from '@dev-commander/ide-workbench';
+import {
+  InMemoryShellBackend,
+  ShellBackendApi,
+  ShellOutputChunk,
+  ShellProfile,
+  ShellSessionInfo,
+  ShellSignal,
+  SpawnShellRequest,
+} from '@dev-commander/shell-console';
+import {
+  BufferSummary,
+  EditorBackendApi,
+  InMemoryEditorBackend,
+} from '@dev-commander/super-editor';
+import { createIpcChannel, invokeCommand, isDesktopRuntime } from './ipc';
+
+function normalizeSlashes(path: string): string {
+  return path.replace(/\\/g, '/');
+}
+
+function joinPath(base: string, rel: string): string {
+  const cleanBase = normalizeSlashes(base).replace(/\/+$/, '');
+  const cleanRel = normalizeSlashes(rel).replace(/^\/+/, '');
+  return `${cleanBase}/${cleanRel}`;
+}
+
+class TauriWorkspaceBackend implements WorkspaceBackendApi {
+  private lastActiveRoot = '';
+
+  async loadWorkspaceState(): Promise<WorkspaceState> {
+    const state = await invokeCommand<WorkspaceState>('load_workspace_state');
+    const active =
+      state.openProjects.find((p) => p.id === state.activeProjectId) ?? state.openProjects[0];
+    if (active) {
+      this.lastActiveRoot = active.rootPath;
+    }
+    return state;
+  }
+
+  async openProject(rootPath: string): Promise<ProjectMetadata> {
+    const state = await invokeCommand<WorkspaceState>('open_project', {
+      rootPath,
+      attach: false,
+    });
+    const active =
+      state.openProjects.find((p) => p.id === state.activeProjectId) ?? state.openProjects[0];
+    if (!active) {
+      throw new Error(`Failed to open project at ${rootPath}`);
+    }
+    this.lastActiveRoot = active.rootPath;
+    return active;
+  }
+
+  async attachProject(rootPath: string): Promise<ProjectMetadata> {
+    const state = await invokeCommand<WorkspaceState>('open_project', {
+      rootPath,
+      attach: true,
+    });
+    const match =
+      state.openProjects.find((p) => normalizeSlashes(p.rootPath) === normalizeSlashes(rootPath)) ??
+      state.openProjects[state.openProjects.length - 1];
+    if (!match) {
+      throw new Error(`Failed to attach project at ${rootPath}`);
+    }
+    this.lastActiveRoot = match.rootPath;
+    return match;
+  }
+
+  async closeProject(projectId: string): Promise<boolean> {
+    await invokeCommand<WorkspaceState>('close_project', { projectId });
+    return true;
+  }
+
+  async closeOtherProjects(keepProjectId: string): Promise<number> {
+    const before = await this.loadWorkspaceState();
+    await invokeCommand<WorkspaceState>('close_other_projects', { keepProjectId });
+    return Math.max(0, before.openProjects.length - 1);
+  }
+
+  async closeAllProjects(): Promise<number> {
+    const before = await this.loadWorkspaceState();
+    await invokeCommand<WorkspaceState>('close_all_projects');
+    return before.openProjects.length;
+  }
+
+  async renameProject(projectId: string, newName: string): Promise<ProjectMetadata> {
+    const state = await invokeCommand<WorkspaceState>('rename_project', { projectId, newName });
+    const found = state.openProjects.find((p) => p.id === projectId) ?? state.openProjects[0];
+    if (!found) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+    return found;
+  }
+
+  async markDirectory(
+    projectId: string,
+    relativeDir: string,
+    mark: DirectoryMark | null,
+  ): Promise<ProjectMetadata> {
+    const state = await invokeCommand<WorkspaceState>('mark_directory', {
+      projectId,
+      relPath: relativeDir,
+      mark,
+    });
+    const found = state.openProjects.find((p) => p.id === projectId) ?? state.openProjects[0];
+    if (!found) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+    return found;
+  }
+
+  async readDirectoryTreeNode(
+    projectRoot: string,
+    dirPath: string,
+    marks: Readonly<Record<string, DirectoryMark>>,
+  ): Promise<readonly ProjectTreeNode[]> {
+    this.lastActiveRoot = projectRoot;
+    return invokeCommand<ProjectTreeNode[]>('read_directory_tree', {
+      projectRoot,
+      dirPath,
+      marks,
+    });
+  }
+
+  async createFile(path: string, content?: string): Promise<void> {
+    await invokeCommand<void>('create_fs_entry', { path, isDir: false });
+    if (content && content.length > 0) {
+      await invokeCommand<void>('write_text_file', { path, content });
+    }
+  }
+
+  async createDirectory(path: string): Promise<void> {
+    await invokeCommand<void>('create_fs_entry', { path, isDir: true });
+  }
+
+  async renameEntry(from: string, to: string): Promise<void> {
+    await invokeCommand<void>('rename_fs_entry', { from, to });
+  }
+
+  async copyEntry(from: string, to: string): Promise<void> {
+    await invokeCommand<void>('copy_fs_entry', { from, to });
+  }
+
+  async moveEntry(from: string, to: string): Promise<void> {
+    await invokeCommand<void>('move_fs_entry', { from, to });
+  }
+
+  async deleteEntry(path: string, permanent: boolean): Promise<DeleteResult> {
+    return invokeCommand<DeleteResult>('delete_fs_entry', {
+      path,
+      workspaceRoot: this.lastActiveRoot || path,
+      permanent,
+    });
+  }
+
+  async copyPathReference(projectRoot: string, targetPath: string, line?: number): Promise<string> {
+    const normRoot = normalizeSlashes(projectRoot).replace(/\/+$/, '');
+    const normTarget = normalizeSlashes(targetPath);
+    const rel = normTarget.startsWith(`${normRoot}/`)
+      ? normTarget.slice(normRoot.length + 1)
+      : normTarget;
+    return line ? `${rel}:${line}` : rel;
+  }
+
+  async listHistorySnapshots(filePath: string): Promise<readonly HistorySnapshot[]> {
+    return invokeCommand<HistorySnapshot[]>('list_local_history', { filePath });
+  }
+
+  async readHistorySnapshotContent(snapshotId: string): Promise<string> {
+    return invokeCommand<string>('read_history_snapshot', { snapshotId });
+  }
+
+  async restoreHistorySnapshot(snapshotId: string, targetPath: string): Promise<HistorySnapshot> {
+    return invokeCommand<HistorySnapshot>('restore_local_history', { snapshotId, targetPath });
+  }
+}
+
+class TauriEditorBackend extends InMemoryEditorBackend {
+  override async openBuffer(path: string, initialText?: string): Promise<BufferSummary> {
+    let text = initialText;
+    if (text === undefined || text === '') {
+      try {
+        text = await invokeCommand<string>('read_text_file', { path });
+      } catch {
+        text = initialText ?? '';
+      }
+    }
+    return super.openBuffer(path, text);
+  }
+
+  override async saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary> {
+    const buffers = await this.listBuffers();
+    const existing = buffers.find((b) => b.id === bufferId);
+    const savePath = targetPath ?? existing?.path ?? null;
+    if (savePath && (savePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(savePath))) {
+      const content = await this.getBufferText(bufferId);
+      await invokeCommand<void>('write_text_file', { path: savePath, content });
+    }
+    return super.saveBuffer(bufferId, targetPath);
+  }
+}
+
+class TauriGitBackend implements GitBackendApi {
+  async getStatus(repoPath: string): Promise<GitStatusSummary> {
+    return invokeCommand<GitStatusSummary>('git_status', { repoPath });
+  }
+
+  async logCommits(repoPath: string, filter: CommitFilter): Promise<readonly CommitGraphRow[]> {
+    return invokeCommand<CommitGraphRow[]>('git_log_graph', { repoPath, filter });
+  }
+
+  async getCommitDetail(repoPath: string, hash: string): Promise<CommitDetail> {
+    return invokeCommand<CommitDetail>('git_commit_detail', { repoPath, hash });
+  }
+
+  async getCommitFileDiff(
+    repoPath: string,
+    hash: string,
+    filePath: string,
+  ): Promise<GitFileDiffPair> {
+    return invokeCommand<GitFileDiffPair>('git_file_diff_pair', {
+      repoPath,
+      filePath,
+      commitHash: hash,
+    });
+  }
+
+  async getWorkingTreeFileDiff(repoPath: string, filePath: string): Promise<GitFileDiffPair> {
+    return invokeCommand<GitFileDiffPair>('git_file_diff_pair', {
+      repoPath,
+      filePath,
+      commitHash: null,
+    });
+  }
+
+  async listBranchesAndTags(repoPath: string): Promise<readonly BranchRef[]> {
+    return invokeCommand<BranchRef[]>('git_branches', { repoPath });
+  }
+
+  async checkoutBranch(repoPath: string, name: string): Promise<void> {
+    await invokeCommand<void>('git_checkout_branch', { repoPath, name });
+  }
+
+  async createBranch(
+    repoPath: string,
+    name: string,
+    startPoint?: string,
+    checkout?: boolean,
+  ): Promise<void> {
+    await invokeCommand<void>('git_create_branch', {
+      repoPath,
+      name,
+      startPoint: startPoint ?? null,
+      checkout: checkout ?? true,
+    });
+  }
+
+  async deleteBranch(repoPath: string, name: string, force?: boolean): Promise<void> {
+    await invokeCommand<void>('git_delete_branch', { repoPath, name, force: force ?? false });
+  }
+
+  async mergeBranch(repoPath: string, branch: string): Promise<MergeBranchResult> {
+    return invokeCommand<MergeBranchResult>('git_merge_branch', { repoPath, branch });
+  }
+
+  async stageFile(repoPath: string, filePath: string): Promise<void> {
+    await invokeCommand<void>('git_stage_file', { repoPath, filePath });
+  }
+
+  async unstageFile(repoPath: string, filePath: string): Promise<void> {
+    await invokeCommand<void>('git_unstage_file', { repoPath, filePath });
+  }
+
+  async commit(repoPath: string, message: string, amend?: boolean): Promise<string> {
+    return invokeCommand<string>('git_commit', { repoPath, message, amend: amend ?? false });
+  }
+
+  async push(): Promise<string> {
+    return 'Use Terminal (git push) or VCS Ops to authenticate push.';
+  }
+
+  async listWorktrees(repoPath: string): Promise<readonly WorktreeInfo[]> {
+    return invokeCommand<WorktreeInfo[]>('git_worktrees', { repoPath });
+  }
+
+  async addWorktree(
+    repoPath: string,
+    worktreePath: string,
+    branch: string,
+    createBranch: boolean,
+  ): Promise<WorktreeInfo> {
+    return invokeCommand<WorktreeInfo>('git_add_worktree', {
+      repoPath,
+      worktreePath,
+      branch,
+      createBranch,
+    });
+  }
+
+  async removeWorktree(repoPath: string, worktreePath: string, force?: boolean): Promise<void> {
+    await invokeCommand<void>('git_remove_worktree', {
+      repoPath,
+      worktreePath,
+      force: force ?? false,
+    });
+  }
+
+  async stashPush(repoPath: string, message?: string, includeUntracked?: boolean): Promise<void> {
+    await invokeCommand<void>('git_stash_push', {
+      repoPath,
+      message: message ?? null,
+      includeUntracked: includeUntracked ?? false,
+    });
+  }
+
+  async stashList(repoPath: string): Promise<readonly StashEntry[]> {
+    return invokeCommand<StashEntry[]>('git_stash_list', { repoPath });
+  }
+
+  async stashPop(repoPath: string, index: number): Promise<void> {
+    await invokeCommand<void>('git_stash_pop', { repoPath, index });
+  }
+
+  async createPatch(repoPath: string, commitOrRange?: string): Promise<string> {
+    return invokeCommand<string>('git_create_patch', {
+      repoPath,
+      commitOrRange: commitOrRange ?? null,
+    });
+  }
+
+  async blameFile(
+    repoPath: string,
+    filePath: string,
+    revision?: string,
+  ): Promise<readonly BlameLine[]> {
+    return invokeCommand<BlameLine[]>('git_blame_file', {
+      repoPath,
+      filePath,
+      revision: revision ?? null,
+    });
+  }
+
+  async fileHistory(
+    repoPath: string,
+    filePath: string,
+    limit?: number,
+  ): Promise<readonly CommitGraphRow[]> {
+    return invokeCommand<CommitGraphRow[]>('git_file_history', {
+      repoPath,
+      filePath,
+      limit: limit ?? 100,
+    });
+  }
+
+  async gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]> {
+    return invokeCommand<GutterDiffHunk[]>('git_gutter_diff_hunks', { repoPath, filePath });
+  }
+
+  async listRemotes(repoPath: string): Promise<readonly RemoteInfo[]> {
+    return invokeCommand<RemoteInfo[]>('git_list_remotes', { repoPath });
+  }
+
+  async suggestCommitMessage(
+    _repoPath: string,
+    stagedFiles: readonly WorkingTreeFile[],
+  ): Promise<string> {
+    if (stagedFiles.length === 0) {
+      return 'chore: update workspace files';
+    }
+    const first = stagedFiles[0].path;
+    const scope = first.includes('/') ? first.split('/')[0] : 'core';
+    return stagedFiles.length === 1
+      ? `feat(${scope}): update ${first}`
+      : `feat(${scope}): update ${stagedFiles.length} files`;
+  }
+}
+
+class TauriShellBackend implements ShellBackendApi {
+  async detectProfiles(): Promise<ShellProfile[]> {
+    return invokeCommand<ShellProfile[]>('detect_shell_profiles');
+  }
+
+  async spawnSession(
+    request: SpawnShellRequest,
+    onChunk: (chunk: ShellOutputChunk) => void,
+  ): Promise<ShellSessionInfo> {
+    const channel = createIpcChannel<ShellOutputChunk>(onChunk);
+    return invokeCommand<ShellSessionInfo>('shell_spawn_session', {
+      request,
+      onChunk: channel,
+    });
+  }
+
+  async writeInput(sessionId: string, data: string): Promise<void> {
+    await invokeCommand<void>('shell_write_input', { sessionId, data });
+  }
+
+  async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {
+    await invokeCommand<void>('shell_resize', { sessionId, cols, rows });
+  }
+
+  async sendSignal(sessionId: string, signal: ShellSignal): Promise<void> {
+    await invokeCommand<void>('shell_signal', { sessionId, signal });
+  }
+
+  async closeSession(sessionId: string): Promise<number | null> {
+    return invokeCommand<number | null>('shell_close_session', { sessionId });
+  }
+}
+
+class TauriDiffBackend extends InMemoryDiffBackend implements DiffBackendApi {
+  override async computeDiff(
+    left: string,
+    right: string,
+    options: DiffOptions,
+  ): Promise<FullDiffResult> {
+    return invokeCommand<FullDiffResult>('diff_compute', { left, right, options });
+  }
+
+  override async mergeThreeWay(base: string, left: string, right: string): Promise<MergeResult> {
+    return invokeCommand<MergeResult>('diff_merge_three_way', { base, left, right });
+  }
+
+  override async compareDirectories(
+    leftDir: string,
+    rightDir: string,
+    useSha256: boolean,
+    filter: DirDiffFilter,
+  ): Promise<DirDiffEntry[]> {
+    return invokeCommand<DirDiffEntry[]>('diff_compare_directories', {
+      leftDir,
+      rightDir,
+      useSha256,
+      filter,
+    });
+  }
+
+  override async syncEntryLeftToRight(
+    leftDir: string,
+    rightDir: string,
+    relPath: string,
+  ): Promise<void> {
+    await invokeCommand<void>('diff_sync_entry', {
+      leftDir,
+      rightDir,
+      relPath,
+      leftToRight: true,
+    });
+  }
+
+  override async syncEntryRightToLeft(
+    leftDir: string,
+    rightDir: string,
+    relPath: string,
+  ): Promise<void> {
+    await invokeCommand<void>('diff_sync_entry', {
+      leftDir,
+      rightDir,
+      relPath,
+      leftToRight: false,
+    });
+  }
+
+  override async readFilePair(
+    leftDir: string,
+    rightDir: string,
+    relPath: string,
+  ): Promise<FileComparePair> {
+    const leftPath = joinPath(leftDir, relPath);
+    const rightPath = joinPath(rightDir, relPath);
+    const [leftContent, rightContent] = await Promise.all([
+      invokeCommand<string>('read_text_file', { path: leftPath }).catch(() => ''),
+      invokeCommand<string>('read_text_file', { path: rightPath }).catch(() => ''),
+    ]);
+    return {
+      relPath,
+      leftLabel: leftPath,
+      rightLabel: rightPath,
+      leftContent,
+      rightContent,
+    };
+  }
+
+  override async applyHunkToLeft(left: string, right: string, hunk: DiffHunk): Promise<string> {
+    return super.applyHunkToLeft(left, right, hunk);
+  }
+
+  override async applyHunkToRight(left: string, right: string, hunk: DiffHunk): Promise<string> {
+    return super.applyHunkToRight(left, right, hunk);
+  }
+
+  override async resolveConflict(
+    result: MergeResult,
+    chunkId: number,
+    resolution: ConflictResolution,
+  ): Promise<MergeResult> {
+    return super.resolveConflict(result, chunkId, resolution);
+  }
+}
+
+class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
+  async searchWorkspace(
+    rootPath: string,
+    options: WorkspaceSearchOptions,
+    onHit?: (hit: WorkspaceSearchHit) => void,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceSearchStats> {
+    const files = new Set<string>();
+    let count = 0;
+    const channel = createIpcChannel<WorkspaceSearchHit>((hit) => {
+      if (signal?.aborted) {
+        return;
+      }
+      count += 1;
+      files.add(hit.filePath);
+      onHit?.(hit);
+    });
+    const total = await invokeCommand<number>('workspace_search', {
+      root: rootPath,
+      options,
+      onHit: channel,
+    });
+    return {
+      totalHits: total,
+      filesSearched: Math.max(files.size, count > 0 ? files.size : 0),
+      filesWithHits: files.size,
+      truncated: total >= options.maxResults,
+      cancelled: Boolean(signal?.aborted),
+    };
+  }
+
+  async previewReplaceInFiles(
+    rootPath: string,
+    options: WorkspaceSearchOptions,
+    replacement: string,
+  ): Promise<readonly ReplacePreviewItem[]> {
+    const hitsByFile = new Map<string, WorkspaceSearchHit[]>();
+    await this.searchWorkspace(rootPath, options, (hit) => {
+      const list = hitsByFile.get(hit.filePath) ?? [];
+      list.push(hit);
+      hitsByFile.set(hit.filePath, list);
+    });
+    return Array.from(hitsByFile.entries()).map(([filePath, list]) => {
+      const first = list[0];
+      const before = first.lineText;
+      const after = before.replace(first.matchedText, replacement);
+      return {
+        filePath,
+        relPath: first.relPath,
+        matchCount: list.length,
+        sampleBefore: before,
+        sampleAfter: after,
+      };
+    });
+  }
+
+  async replaceInFiles(
+    rootPath: string,
+    options: WorkspaceSearchOptions,
+    replacement: string,
+    selectedFiles?: readonly string[],
+  ): Promise<ReplaceSummary> {
+    return invokeCommand<ReplaceSummary>('workspace_replace_in_files', {
+      root: rootPath,
+      options,
+      replacement,
+      selectedFiles: selectedFiles ?? null,
+    });
+  }
+
+  async listWorkspaceFiles(
+    rootPath: string,
+    query: string,
+    limit?: number,
+  ): Promise<readonly WorkspaceFileEntry[]> {
+    return invokeCommand<WorkspaceFileEntry[]>('list_workspace_files', {
+      root: rootPath,
+      query,
+      limit: limit ?? 100,
+    });
+  }
+
+  async readFileContext(
+    filePath: string,
+    lineNumber: number,
+    radius = 4,
+  ): Promise<FileContextSnippet | null> {
+    try {
+      const text = await invokeCommand<string>('read_text_file', { path: filePath });
+      const lines = text.split(/\r?\n/);
+      const startLine = Math.max(1, lineNumber - radius);
+      const endLine = Math.min(lines.length, lineNumber + radius);
+      return {
+        filePath,
+        startLine,
+        lines: lines.slice(startLine - 1, endLine).map((content, idx) => ({
+          lineNumber: startLine + idx,
+          text: content,
+        })),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async listBookmarks(): Promise<readonly BookmarkEntry[]> {
+    return invokeCommand<BookmarkEntry[]>('list_bookmarks');
+  }
+
+  async toggleBookmark(
+    filePath: string,
+    line: number,
+    description?: string,
+  ): Promise<BookmarkEntry | null> {
+    return invokeCommand<BookmarkEntry | null>('toggle_bookmark', {
+      filePath,
+      line,
+      description: description ?? null,
+    });
+  }
+
+  async setBookmarkMnemonic(bookmarkId: string, mnemonic: string | null): Promise<BookmarkEntry> {
+    return invokeCommand<BookmarkEntry>('set_bookmark_mnemonic', { bookmarkId, mnemonic });
+  }
+
+  async removeBookmark(bookmarkId: string): Promise<boolean> {
+    return invokeCommand<boolean>('remove_bookmark', { bookmarkId });
+  }
+}
+
+class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
+  async scanWorkspacePackages(workspaceRoot: string): Promise<WorkspacePackagesReport> {
+    return invokeCommand<WorkspacePackagesReport>('workspace_scan_packages', { workspaceRoot });
+  }
+
+  async loadRunConfigurations(workspaceRoot: string): Promise<readonly RunConfiguration[]> {
+    return invokeCommand<RunConfiguration[]>('workspace_load_run_configs', { workspaceRoot });
+  }
+
+  async saveRunConfigurations(
+    workspaceRoot: string,
+    configs: readonly RunConfiguration[],
+  ): Promise<void> {
+    await invokeCommand<void>('workspace_save_run_configs', { workspaceRoot, configs });
+  }
+
+  async previewFrameworkFiles(
+    kind: FrameworkGeneratorKind,
+    name: string,
+    targetDir: string,
+  ): Promise<readonly GeneratedFile[]> {
+    return invokeCommand<GeneratedFile[]>('framework_generate_preview', {
+      kind,
+      name,
+      targetDir,
+    });
+  }
+
+  async generateFrameworkFiles(
+    workspaceRoot: string,
+    kind: FrameworkGeneratorKind,
+    name: string,
+    targetDir: string,
+  ): Promise<readonly GeneratedFile[]> {
+    return invokeCommand<GeneratedFile[]>('framework_write_generated_files', {
+      workspaceRoot,
+      kind,
+      name,
+      targetDir,
+    });
+  }
+
+  async findLinkedFiles(filePath: string): Promise<readonly string[]> {
+    return invokeCommand<string[]>('workspace_find_linked_files', { filePath });
+  }
+}
+
+class TauriDockerBackend extends BrowserDockerBackendFake implements DockerBackendApi {
+  override async getDaemonStatus(): Promise<DaemonStatus> {
+    return invokeCommand<DaemonStatus>('docker_daemon_status');
+  }
+
+  override async listContainers(includeAll = true): Promise<readonly ContainerInfo[]> {
+    return invokeCommand<ContainerInfo[]>('docker_list_containers', { includeAll }).catch(() => []);
+  }
+
+  override async performContainerAction(
+    containerId: string,
+    action: ContainerAction,
+    force = false,
+  ): Promise<string> {
+    return invokeCommand<string>('docker_container_action', { containerId, action, force });
+  }
+
+  override async getContainerLogs(containerId: string, tail = 200): Promise<string> {
+    return invokeCommand<string>('docker_container_logs', { containerId, tail });
+  }
+
+  override async getContainerStats(): Promise<readonly ContainerStats[]> {
+    return invokeCommand<ContainerStats[]>('docker_container_stats').catch(() => []);
+  }
+
+  override async listImages(): Promise<readonly ImageInfo[]> {
+    return invokeCommand<ImageInfo[]>('docker_list_images').catch(() => []);
+  }
+
+  override async listVolumes(): Promise<readonly VolumeInfo[]> {
+    return invokeCommand<VolumeInfo[]>('docker_list_volumes').catch(() => []);
+  }
+
+  override async listNetworks(): Promise<readonly NetworkInfo[]> {
+    return invokeCommand<NetworkInfo[]>('docker_list_networks').catch(() => []);
+  }
+
+  override async listComposeProjects(workspaceRoot?: string): Promise<readonly ComposeProject[]> {
+    if (!workspaceRoot) {
+      return [];
+    }
+    return invokeCommand<ComposeProject[]>('docker_discover_compose', { workspaceRoot }).catch(
+      () => [],
+    );
+  }
+
+  override async runComposeAction(
+    filePath: string,
+    action: ComposeAction,
+    service?: string,
+  ): Promise<string> {
+    return invokeCommand<string>('docker_compose_action', {
+      filePath,
+      action,
+      service: service ?? null,
+    });
+  }
+
+  override async listRegistries(): Promise<readonly RegistryConfig[]> {
+    return invokeCommand<RegistryConfig[]>('docker_load_registries').catch(() => []);
+  }
+
+  override async saveRegistry(registry: RegistryConfig): Promise<readonly RegistryConfig[]> {
+    const existing = await this.listRegistries();
+    const next = [...existing.filter((r) => r.id !== registry.id), registry];
+    await invokeCommand<void>('docker_save_registries', { registries: next });
+    return next;
+  }
+
+  override async removeRegistry(registryId: string): Promise<readonly RegistryConfig[]> {
+    const existing = await this.listRegistries();
+    const next = existing.filter((r) => r.id !== registryId);
+    await invokeCommand<void>('docker_save_registries', { registries: next });
+    return next;
+  }
+
+  override async browseRegistryRepositories(
+    registryId: string,
+  ): Promise<readonly RegistryRepository[]> {
+    return super.browseRegistryRepositories(registryId);
+  }
+}
+
+class TauriLspBackend extends BrowserLspBackendFake implements LspBackendApi {
+  private workspaceRoot = '.';
+
+  setWorkspaceRoot(root: string): void {
+    this.workspaceRoot = root;
+  }
+
+  override async listServerStatuses(): Promise<readonly LspServerStatus[]> {
+    try {
+      const detected = await invokeCommand<
+        {
+          kind: LspServerKind;
+          displayName: string;
+          binaryPath?: string | null;
+          available: boolean;
+        }[]
+      >('lsp_detect_servers', { workspaceRoot: this.workspaceRoot });
+      return detected.map((item) => ({
+        kind: item.kind,
+        name: item.displayName,
+        state: item.available ? 'ready' : 'stopped',
+        binaryPath: item.binaryPath ?? null,
+        workspaceRoot: this.workspaceRoot,
+        progress: null,
+        message: item.available ? 'Detected on host' : 'Server binary not installed',
+        restartCount: 0,
+      }));
+    } catch {
+      return super.listServerStatuses();
+    }
+  }
+
+  override async restartServer(
+    kind: LspServerKind,
+    workspaceRoot?: string,
+  ): Promise<LspServerStatus> {
+    if (workspaceRoot) {
+      this.workspaceRoot = workspaceRoot;
+    }
+    const list = await this.listServerStatuses();
+    return list.find((s) => s.kind === kind) ?? super.restartServer(kind);
+  }
+
+  override async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
+    return invokeCommand<RustRunnableTarget[]>('lsp_extract_rust_runnables', { source: text });
+  }
+}
+
+class TauriDatabaseBackend extends BrowserDatabaseBackendFake implements DatabaseBackendApi {
+  private cachedConnections: ConnectionConfig[] = [];
+
+  override async listConnections(): Promise<readonly ConnectionConfig[]> {
+    try {
+      const loaded = await invokeCommand<ConnectionConfig[]>('sql_load_connections');
+      this.cachedConnections = loaded;
+      return loaded;
+    } catch {
+      return super.listConnections();
+    }
+  }
+
+  override async saveConnection(
+    connection: ConnectionConfig,
+  ): Promise<readonly ConnectionConfig[]> {
+    const existing = await this.listConnections();
+    const next = [...existing.filter((c) => c.id !== connection.id), connection];
+    await invokeCommand<void>('sql_save_connections', { connections: next });
+    this.cachedConnections = next;
+    return next;
+  }
+
+  override async removeConnection(connectionId: string): Promise<readonly ConnectionConfig[]> {
+    const existing = await this.listConnections();
+    const next = existing.filter((c) => c.id !== connectionId);
+    await invokeCommand<void>('sql_save_connections', { connections: next });
+    this.cachedConnections = next;
+    return next;
+  }
+
+  override async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
+    return invokeCommand<ConnectionTestResult>('sql_test_connection', { config });
+  }
+
+  override async introspectSchema(connectionId: string): Promise<DatabaseSchema> {
+    const config = this.cachedConnections.find((c) => c.id === connectionId);
+    if (!config) {
+      return super.introspectSchema(connectionId);
+    }
+    return invokeCommand<DatabaseSchema>('sql_introspect_schema', { config });
+  }
+
+  override async executeQuery(
+    connectionId: string,
+    sql: string,
+    limit?: number,
+    offset?: number,
+  ): Promise<QueryResult> {
+    const config = this.cachedConnections.find((c) => c.id === connectionId);
+    if (!config) {
+      return super.executeQuery(connectionId, sql, limit, offset);
+    }
+    return invokeCommand<QueryResult>('sql_execute_query', {
+      config,
+      sql,
+      limit: limit ?? null,
+      offset: offset ?? null,
+    });
+  }
+
+  override async formatSql(sql: string): Promise<string> {
+    return invokeCommand<string>('sql_format', { sql });
+  }
+
+  override async exportResult(
+    result: QueryResult,
+    tableName: string,
+    format: ExportFormat,
+  ): Promise<string> {
+    return invokeCommand<string>('sql_export_result', { result, tableName, format });
+  }
+}
+
+class TauriAiBackend extends BrowserAiBackendFake implements AiBackendApi {
+  override async detectCliAgents(): Promise<readonly CliAgentProfile[]> {
+    return invokeCommand<CliAgentProfile[]>('ai_detect_cli_agents');
+  }
+
+  override async collectProjectRules(workspaceRoot: string): Promise<ContextBundle> {
+    return invokeCommand<ContextBundle>('ai_collect_project_rules', { workspaceRoot });
+  }
+
+  override async loadMcpServers(): Promise<readonly McpServerConfig[]> {
+    return invokeCommand<McpServerConfig[]>('ai_load_mcp_servers');
+  }
+
+  override async saveMcpServers(
+    servers: readonly McpServerConfig[],
+  ): Promise<readonly McpServerConfig[]> {
+    await invokeCommand<void>('ai_save_mcp_servers', { servers });
+    return servers;
+  }
+
+  override async listExposedIdeTools(optIn: boolean): Promise<readonly McpIdeToolDescriptor[]> {
+    return invokeCommand<McpIdeToolDescriptor[]>('ai_list_exposed_mcp_tools', { optIn });
+  }
+
+  override async listProviders(): Promise<readonly ApiProviderConfig[]> {
+    return super.listProviders();
+  }
+
+  override async streamChat(
+    request: AiSendChatRequest,
+    onChunk: (chunk: AiStreamChunk) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return super.streamChat(request, onChunk, signal);
+  }
+
+  override async generateInlineCode(request: InlineCodeRequest): Promise<InlineCodeProposal> {
+    return super.generateInlineCode(request);
+  }
+}
+
+export function createWorkspaceBackend(): WorkspaceBackendApi {
+  return isDesktopRuntime() ? new TauriWorkspaceBackend() : new BrowserWorkspaceBackendFake();
+}
+
+export function createEditorBackend(): EditorBackendApi {
+  return isDesktopRuntime() ? new TauriEditorBackend() : new InMemoryEditorBackend();
+}
+
+export function createGitBackend(): GitBackendApi {
+  return isDesktopRuntime() ? new TauriGitBackend() : new InMemoryGitBackend();
+}
+
+export function createShellBackend(): ShellBackendApi {
+  return isDesktopRuntime() ? new TauriShellBackend() : new InMemoryShellBackend();
+}
+
+export function createDiffBackend(): DiffBackendApi {
+  return isDesktopRuntime() ? new TauriDiffBackend() : new InMemoryDiffBackend();
+}
+
+export function createWorkspaceSearchBackend(): WorkspaceSearchApi {
+  return isDesktopRuntime() ? new TauriWorkspaceSearchBackend() : new BrowserWorkspaceSearchFake();
+}
+
+export function createWorkspacePackagesBackend(): WorkspacePackagesApi {
+  return isDesktopRuntime()
+    ? new TauriWorkspacePackagesBackend()
+    : new BrowserWorkspacePackagesApiFake();
+}
+
+export function createDockerBackend(): DockerBackendApi {
+  return isDesktopRuntime() ? new TauriDockerBackend() : new BrowserDockerBackendFake();
+}
+
+export function createLspBackend(): LspBackendApi {
+  return isDesktopRuntime() ? new TauriLspBackend() : new BrowserLspBackendFake();
+}
+
+export function createDatabaseBackend(): DatabaseBackendApi {
+  return isDesktopRuntime() ? new TauriDatabaseBackend() : new BrowserDatabaseBackendFake();
+}
+
+export function createAiBackend(): AiBackendApi {
+  return isDesktopRuntime() ? new TauriAiBackend() : new BrowserAiBackendFake();
+}

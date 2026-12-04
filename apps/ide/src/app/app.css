@@ -29,11 +29,51 @@
   min-width: 0;
 }
 
-.project-badge {
+.project-badge,
+.project-badge-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-weight: 600;
+}
+
+.project-badge-btn {
+  padding: 2px 8px 2px 3px;
+  border: 1px solid transparent;
+  border-radius: var(--dc-radius-sm);
+  background: transparent;
+  color: var(--dc-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.project-badge-btn:hover {
+  background: var(--dc-bg-hover);
+  border-color: var(--dc-border);
+}
+
+.badge-caret {
+  font-size: 10px;
+  color: var(--dc-text-muted);
+}
+
+.folder-path-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  font-family: var(--dc-font-mono);
+  font-size: 12px;
+}
+
+.folder-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .monogram {

@@ -256,7 +256,7 @@ function createEmptyConnectionForm(): NewConnectionFormState {
         </form>
       }
 
-      <div class="dc-db-workspace">
+      <div class="dc-db-workspace" [style.--dc-db-schema-w.px]="schemaPaneWidth()">
         <aside class="dc-schema-explorer" aria-label="Database Schema Explorer">
           <div class="dc-pane-subheader">
             <h3 class="dc-pane-title">Schema Explorer</h3>
@@ -371,6 +371,20 @@ function createEmptyConnectionForm(): NewConnectionFormState {
             }
           </div>
         </aside>
+
+        <div
+          class="dc-db-sash"
+          role="separator"
+          tabindex="0"
+          aria-label="Resize database schema explorer"
+          aria-orientation="vertical"
+          [attr.aria-valuenow]="schemaPaneWidth()"
+          aria-valuemin="160"
+          aria-valuemax="520"
+          (pointerdown)="startSchemaResize($event)"
+          (dblclick)="schemaPaneWidth.set(240)"
+          (keydown)="onSchemaSashKeydown($event)"
+        ></div>
 
         <div class="dc-console-and-results">
           <div class="dc-sql-console">
@@ -785,18 +799,43 @@ function createEmptyConnectionForm(): NewConnectionFormState {
 
     .dc-db-workspace {
       display: grid;
-      grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
+      grid-template-columns: var(--dc-db-schema-w, 240px) 6px minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
     }
 
+    .dc-db-sash {
+      position: relative;
+      cursor: col-resize;
+      touch-action: none;
+      user-select: none;
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-db-sash::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      right: 2px;
+      background: var(--dc-border-subtle);
+      transition: background 120ms ease;
+    }
+
+    .dc-db-sash:hover::after,
+    .dc-db-sash:focus-visible::after,
+    .dc-db-sash.dragging::after {
+      background: var(--dc-accent);
+    }
+
     .dc-schema-explorer {
       display: flex;
       flex-direction: column;
-      border-right: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface-alt);
       min-height: 0;
+      min-width: 0;
       overflow: hidden;
     }
 
@@ -1201,6 +1240,41 @@ export class DatabaseStudioComponent implements OnInit {
   readonly exportActions = EXPORT_ACTIONS;
 
   readonly addFormOpen = signal<boolean>(false);
+  readonly schemaPaneWidth = signal<number>(240);
+
+  startSchemaResize(event: PointerEvent): void {
+    event.preventDefault();
+    const sash = event.currentTarget as HTMLElement | null;
+    sash?.classList.add('dragging');
+    const startX = event.clientX;
+    const startW = this.schemaPaneWidth();
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.min(520, Math.max(160, Math.round(startW + (moveEvent.clientX - startX))));
+      this.schemaPaneWidth.set(next);
+    };
+    const onUp = () => {
+      sash?.classList.remove('dragging');
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  onSchemaSashKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+      return;
+    }
+    event.preventDefault();
+    const step = (event.shiftKey ? 40 : 16) * (event.key === 'ArrowRight' ? 1 : -1);
+    this.schemaPaneWidth.set(Math.min(520, Math.max(160, this.schemaPaneWidth() + step)));
+  }
   readonly newForm = signal<NewConnectionFormState>(createEmptyConnectionForm());
   readonly copiedFeedback = signal<boolean>(false);
 
