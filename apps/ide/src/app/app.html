@@ -142,7 +142,11 @@
     @if (layoutService.leftDock().open) {
       <aside class="island toolwindow-island left-panel" aria-label="Explorer Sidebar">
         @if (layoutService.leftDock().secondaryToolId) {
-          <dc-split-pane direction="vertical" [ratio]="layoutService.leftDock().splitRatio">
+          <dc-split-pane
+            direction="vertical"
+            [ratio]="layoutService.leftDock().splitRatio"
+            (ratioChange)="layoutService.setSideSplitRatio('left', $event)"
+          >
             <div dcSplitFirst class="dock-pane">
               <div class="island-header">
                 <span>Project</span>
@@ -217,6 +221,19 @@
           }
         }
       </aside>
+      <div
+        class="dock-sash vertical"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize left tool window"
+        aria-orientation="vertical"
+        [attr.aria-valuenow]="layoutService.leftDock().sizePx"
+        aria-valuemin="160"
+        aria-valuemax="800"
+        (pointerdown)="startDockResize($event, 'left')"
+        (dblclick)="layoutService.resizeSideDock('left', 260)"
+        (keydown)="onDockSashKeydown($event, 'left')"
+      ></div>
     }
 
     <!-- Center Column: Editor Island + Bottom Tool Window Island -->
@@ -246,6 +263,19 @@
 
       <!-- Bottom Tool Window Island -->
       @if (layoutService.bottomDock().open) {
+        <div
+          class="dock-sash horizontal"
+          role="separator"
+          tabindex="0"
+          aria-label="Resize bottom tool window"
+          aria-orientation="horizontal"
+          [attr.aria-valuenow]="layoutService.bottomDock().heightPx"
+          aria-valuemin="120"
+          aria-valuemax="900"
+          (pointerdown)="startDockResize($event, 'bottom')"
+          (dblclick)="layoutService.resizeBottomDock(230)"
+          (keydown)="onDockSashKeydown($event, 'bottom')"
+        ></div>
         <section class="island toolwindow-island bottom-island" aria-label="Bottom Tool Window">
           <div class="bottom-header">
             <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
@@ -347,6 +377,19 @@
 
     <!-- Optional Right Tool Window Island -->
     @if (layoutService.rightDock().open) {
+      <div
+        class="dock-sash vertical"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize right tool window"
+        aria-orientation="vertical"
+        [attr.aria-valuenow]="layoutService.rightDock().sizePx"
+        aria-valuemin="160"
+        aria-valuemax="800"
+        (pointerdown)="startDockResize($event, 'right')"
+        (dblclick)="layoutService.resizeSideDock('right', 300)"
+        (keydown)="onDockSashKeydown($event, 'right')"
+      ></div>
       <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
         @if (layoutService.rightDock().primaryToolId === 'sql') {
           @defer (on immediate) {

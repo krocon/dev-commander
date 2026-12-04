@@ -146,11 +146,20 @@ export class LayoutService {
   }
 
   resizeSideDock(side: 'left' | 'right', sizePx: number): void {
-    const clamped = Math.min(640, Math.max(160, Math.round(sizePx)));
+    const clamped = Math.min(800, Math.max(160, Math.round(sizePx)));
     this.state.update((prev) =>
       side === 'left'
         ? { ...prev, leftDock: { ...prev.leftDock, sizePx: clamped } }
         : { ...prev, rightDock: { ...prev.rightDock, sizePx: clamped } },
+    );
+  }
+
+  setSideSplitRatio(side: 'left' | 'right', ratio: number): void {
+    const clamped = Math.min(0.85, Math.max(0.15, Number(ratio.toFixed(3))));
+    this.state.update((prev) =>
+      side === 'left'
+        ? { ...prev, leftDock: { ...prev.leftDock, splitRatio: clamped } }
+        : { ...prev, rightDock: { ...prev.rightDock, splitRatio: clamped } },
     );
   }
 
@@ -168,7 +177,7 @@ export class LayoutService {
   }
 
   resizeBottomDock(heightPx: number): void {
-    const clamped = Math.min(600, Math.max(120, Math.round(heightPx)));
+    const clamped = Math.min(900, Math.max(120, Math.round(heightPx)));
     this.state.update((prev) => ({
       ...prev,
       bottomDock: { ...prev.bottomDock, heightPx: clamped },

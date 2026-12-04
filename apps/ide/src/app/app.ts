@@ -448,6 +448,76 @@ export class App implements OnInit {
     this.layoutService.toggleBottomDock(tool);
   }
 
+  startDockResize(event: PointerEvent, target: 'left' | 'right' | 'bottom'): void {
+    event.preventDefault();
+    const sash = event.currentTarget as HTMLElement | null;
+    sash?.classList.add('dragging');
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startSize =
+      target === 'left'
+        ? this.layoutService.leftDock().sizePx
+        : target === 'right'
+          ? this.layoutService.rightDock().sizePx
+          : this.layoutService.bottomDock().heightPx;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = target === 'bottom' ? 'row-resize' : 'col-resize';
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (target === 'left') {
+        this.layoutService.resizeSideDock('left', startSize + (moveEvent.clientX - startX));
+      } else if (target === 'right') {
+        this.layoutService.resizeSideDock('right', startSize - (moveEvent.clientX - startX));
+      } else {
+        this.layoutService.resizeBottomDock(startSize - (moveEvent.clientY - startY));
+      }
+    };
+
+    const onUp = () => {
+      sash?.classList.remove('dragging');
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  onDockSashKeydown(event: KeyboardEvent, target: 'left' | 'right' | 'bottom'): void {
+    const step = event.shiftKey ? 40 : 16;
+    if (target === 'left') {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('left', this.layoutService.leftDock().sizePx - step);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('left', this.layoutService.leftDock().sizePx + step);
+      }
+    } else if (target === 'right') {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('right', this.layoutService.rightDock().sizePx + step);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('right', this.layoutService.rightDock().sizePx - step);
+      }
+    } else {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        this.layoutService.resizeBottomDock(this.layoutService.bottomDock().heightPx + step);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.layoutService.resizeBottomDock(this.layoutService.bottomDock().heightPx - step);
+      }
+    }
+  }
+
   onFileContextMenu(event: MouseEvent, file: EditorFileTab): void {
     event.preventDefault();
     this.contextMenu.openAt(

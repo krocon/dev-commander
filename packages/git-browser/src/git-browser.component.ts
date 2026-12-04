@@ -402,7 +402,11 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
       <!-- TAB 1: 3-COLUMN GIT LOG (img_git.png) -->
       @if (activeTab() === 'log') {
-        <div class="dc-gb-log-layout">
+        <div
+          class="dc-gb-log-layout"
+          [style.--dc-gb-branch-w.px]="branchPaneWidth()"
+          [style.--dc-gb-detail-w.px]="detailPaneWidth()"
+        >
           <!-- Column 1: Searchable Branch / Tag Tree -->
           <aside class="dc-gb-branch-pane" aria-label="Branches and Tags">
             <div class="dc-gb-pane-header">
@@ -508,6 +512,20 @@ function statusBadgeLetter(status: FileStatusKind): string {
             </div>
           </aside>
 
+          <div
+            class="dc-gb-sash"
+            role="separator"
+            tabindex="0"
+            aria-label="Resize branches pane"
+            aria-orientation="vertical"
+            [attr.aria-valuenow]="branchPaneWidth()"
+            aria-valuemin="140"
+            aria-valuemax="520"
+            (pointerdown)="startPaneResize($event, 'branch')"
+            (dblclick)="branchPaneWidth.set(230)"
+            (keydown)="onPaneSashKeydown($event, 'branch')"
+          ></div>
+
           <!-- Column 2: Filter Bar + Virtualized GuiExpert Table Commit Graph -->
           <div class="dc-gb-center-pane">
             <div class="dc-gb-filter-bar" role="search" aria-label="Filter commits">
@@ -582,6 +600,20 @@ function statusBadgeLetter(status: FileStatusKind): string {
               />
             </div>
           </div>
+
+          <div
+            class="dc-gb-sash"
+            role="separator"
+            tabindex="0"
+            aria-label="Resize commit details pane"
+            aria-orientation="vertical"
+            [attr.aria-valuenow]="detailPaneWidth()"
+            aria-valuemin="200"
+            aria-valuemax="680"
+            (pointerdown)="startPaneResize($event, 'detail')"
+            (dblclick)="detailPaneWidth.set(360)"
+            (keydown)="onPaneSashKeydown($event, 'detail')"
+          ></div>
 
           <!-- Column 3: Commit Details + Changed Files + Inline File Compare -->
           <aside class="dc-gb-detail-pane" aria-label="Commit details">
@@ -685,7 +717,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
       <!-- TAB 2: COMMIT / UNCOMMITTED CHANGES PANEL -->
       @if (activeTab() === 'commit') {
-        <div class="dc-gb-commit-layout">
+        <div class="dc-gb-commit-layout" [style.--dc-gb-staging-w.px]="stagingPaneWidth()">
           <div class="dc-gb-staging-pane">
             <div class="dc-gb-section-bar">
               <span class="dc-gb-section-title">
@@ -791,6 +823,20 @@ function statusBadgeLetter(status: FileStatusKind): string {
               </div>
             </div>
           </div>
+
+          <div
+            class="dc-gb-sash"
+            role="separator"
+            tabindex="0"
+            aria-label="Resize staging pane"
+            aria-orientation="vertical"
+            [attr.aria-valuenow]="stagingPaneWidth()"
+            aria-valuemin="240"
+            aria-valuemax="680"
+            (pointerdown)="startPaneResize($event, 'staging')"
+            (dblclick)="stagingPaneWidth.set(380)"
+            (keydown)="onPaneSashKeydown($event, 'staging')"
+          ></div>
 
           <!-- Right Preview: Working Tree Diff or Blame -->
           <div class="dc-gb-working-preview">
@@ -1224,10 +1270,38 @@ function statusBadgeLetter(status: FileStatusKind): string {
     /* 3-Column Git Log Layout */
     .dc-gb-log-layout {
       display: grid;
-      grid-template-columns: 230px minmax(0, 1fr) 360px;
+      grid-template-columns: var(--dc-gb-branch-w, 230px) 6px minmax(0, 1fr) 6px var(
+          --dc-gb-detail-w,
+          360px
+        );
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
+    }
+
+    .dc-gb-sash {
+      position: relative;
+      cursor: col-resize;
+      touch-action: none;
+      user-select: none;
+      background: var(--dc-bg-surface-alt);
+    }
+
+    .dc-gb-sash::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      right: 2px;
+      background: var(--dc-border);
+      transition: background 120ms ease;
+    }
+
+    .dc-gb-sash:hover::after,
+    .dc-gb-sash:focus-visible::after,
+    .dc-gb-sash.dragging::after {
+      background: var(--dc-accent);
     }
 
     .dc-gb-branch-pane,
@@ -1235,16 +1309,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       flex-direction: column;
       min-height: 0;
+      min-width: 0;
       background: var(--dc-bg-surface-alt);
       overflow: hidden;
-    }
-
-    .dc-gb-branch-pane {
-      border-right: 1px solid var(--dc-border);
-    }
-
-    .dc-gb-detail-pane {
-      border-left: 1px solid var(--dc-border);
     }
 
     .dc-gb-center-pane {
@@ -1644,7 +1711,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     /* Commit / Changes Panel */
     .dc-gb-commit-layout {
       display: grid;
-      grid-template-columns: 380px minmax(0, 1fr);
+      grid-template-columns: var(--dc-gb-staging-w, 380px) 6px minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
@@ -1654,7 +1721,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      border-right: 1px solid var(--dc-border);
+      min-width: 0;
       background: var(--dc-bg-surface-alt);
     }
 
@@ -2001,6 +2068,68 @@ export class GitBrowserComponent {
   readonly openFileRequested = output<string>();
 
   readonly activeTab = signal<GitBrowserTab>('log');
+  readonly branchPaneWidth = signal<number>(230);
+  readonly detailPaneWidth = signal<number>(360);
+  readonly stagingPaneWidth = signal<number>(380);
+
+  startPaneResize(event: PointerEvent, pane: 'branch' | 'detail' | 'staging'): void {
+    event.preventDefault();
+    const sash = event.currentTarget as HTMLElement | null;
+    sash?.classList.add('dragging');
+    const startX = event.clientX;
+    const startWidth =
+      pane === 'branch'
+        ? this.branchPaneWidth()
+        : pane === 'detail'
+          ? this.detailPaneWidth()
+          : this.stagingPaneWidth();
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (pane === 'branch') {
+        this.branchPaneWidth.set(Math.min(520, Math.max(140, Math.round(startWidth + dx))));
+      } else if (pane === 'detail') {
+        this.detailPaneWidth.set(Math.min(680, Math.max(200, Math.round(startWidth - dx))));
+      } else {
+        this.stagingPaneWidth.set(Math.min(680, Math.max(240, Math.round(startWidth + dx))));
+      }
+      this.commitTableApi()?.repaintHard();
+    };
+
+    const onUp = () => {
+      sash?.classList.remove('dragging');
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      this.commitTableApi()?.repaintHard();
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  onPaneSashKeydown(event: KeyboardEvent, pane: 'branch' | 'detail' | 'staging'): void {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+      return;
+    }
+    event.preventDefault();
+    const step = (event.shiftKey ? 40 : 16) * (event.key === 'ArrowRight' ? 1 : -1);
+    if (pane === 'branch') {
+      this.branchPaneWidth.set(Math.min(520, Math.max(140, this.branchPaneWidth() + step)));
+    } else if (pane === 'detail') {
+      this.detailPaneWidth.set(Math.min(680, Math.max(200, this.detailPaneWidth() - step)));
+    } else {
+      this.stagingPaneWidth.set(Math.min(680, Math.max(240, this.stagingPaneWidth() + step)));
+    }
+    this.commitTableApi()?.repaintHard();
+  }
   readonly status = signal<GitStatusSummary>({
     branch: 'main',
     detached: false,

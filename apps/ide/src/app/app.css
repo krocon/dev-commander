@@ -101,25 +101,76 @@
 .workspace-body {
   --dc-left-w: 260px;
   --dc-right-w: 300px;
+  --dc-sash-size: 8px;
   display: grid;
-  grid-template-columns: var(--dc-stripe-w) var(--dc-left-w) 1fr var(--dc-stripe-w);
-  gap: var(--dc-gap-island);
+  grid-template-columns: var(--dc-stripe-w) var(--dc-left-w) var(--dc-sash-size) minmax(0, 1fr) var(
+      --dc-stripe-w
+    );
+  column-gap: 0;
   padding: var(--dc-gap-island);
   min-height: 0;
 }
 
 .workspace-body.left-closed {
-  grid-template-columns: var(--dc-stripe-w) 1fr var(--dc-stripe-w);
+  grid-template-columns: var(--dc-stripe-w) minmax(0, 1fr) var(--dc-stripe-w);
 }
 
 .workspace-body.right-open {
-  grid-template-columns: var(--dc-stripe-w) var(--dc-left-w) 1fr var(--dc-right-w) var(
-      --dc-stripe-w
-    );
+  grid-template-columns:
+    var(--dc-stripe-w) var(--dc-left-w) var(--dc-sash-size) minmax(0, 1fr) var(--dc-sash-size)
+    var(--dc-right-w) var(--dc-stripe-w);
 }
 
 .workspace-body.left-closed.right-open {
-  grid-template-columns: var(--dc-stripe-w) 1fr var(--dc-right-w) var(--dc-stripe-w);
+  grid-template-columns:
+    var(--dc-stripe-w) minmax(0, 1fr) var(--dc-sash-size) var(--dc-right-w)
+    var(--dc-stripe-w);
+}
+
+.dock-sash {
+  position: relative;
+  z-index: 4;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+}
+
+.dock-sash.vertical {
+  width: var(--dc-sash-size, 8px);
+  cursor: col-resize;
+}
+
+.dock-sash.horizontal {
+  height: var(--dc-sash-size, 8px);
+  cursor: row-resize;
+}
+
+.dock-sash::after {
+  content: '';
+  position: absolute;
+  border-radius: 999px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.dock-sash.vertical::after {
+  top: 8px;
+  bottom: 8px;
+  left: 3px;
+  right: 3px;
+}
+
+.dock-sash.horizontal::after {
+  left: 8px;
+  right: 8px;
+  top: 3px;
+  bottom: 3px;
+}
+
+.dock-sash:hover::after,
+.dock-sash:focus-visible::after,
+.dock-sash.dragging::after {
+  background: var(--dc-accent);
 }
 
 .tool-stripe {
@@ -268,14 +319,14 @@
 
 .center-column {
   display: grid;
-  grid-template-rows: 1fr var(--dc-bottom-h, 230px);
-  gap: var(--dc-gap-island);
+  grid-template-rows: minmax(120px, 1fr) var(--dc-sash-size, 8px) var(--dc-bottom-h, 230px);
+  row-gap: 0;
   min-height: 0;
   min-width: 0;
 }
 
 .center-column.bottom-closed {
-  grid-template-rows: 1fr;
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .editor-tabs {

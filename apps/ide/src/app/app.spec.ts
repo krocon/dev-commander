@@ -39,4 +39,20 @@ describe('App', () => {
     expect(app.layoutService.bottomDock().activeToolId).toBe('terminal');
     expect(app.lastRunMessage()).toContain('pnpm check');
   });
+
+  it('resizes left, right, and bottom docks via sash keyboard controls', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+
+    const initialLeft = app.layoutService.leftDock().sizePx;
+    app.onDockSashKeydown(new KeyboardEvent('keydown', { key: 'ArrowRight' }), 'left');
+    expect(app.layoutService.leftDock().sizePx).toBe(initialLeft + 16);
+
+    const initialBottom = app.layoutService.bottomDock().heightPx;
+    app.onDockSashKeydown(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true }),
+      'bottom',
+    );
+    expect(app.layoutService.bottomDock().heightPx).toBe(initialBottom + 40);
+  });
 });
