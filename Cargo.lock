@@ -596,6 +596,7 @@ dependencies = [
  "dc-shell",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tokio",
 ]
 

@@ -1,7 +1,7 @@
 {
   "name": "@dev-commander/ui-kit",
   "version": "0.1.0",
-  "description": "Shared WebStorm-Islands UI tokens, 21 curated themes, and Angular 22 workbench primitives for Dev Commander",
+  "description": "Shared WebStorm-Islands UI tokens, 24 curated themes, docking/split-panes, and Angular 22 workbench primitives for Dev Commander",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -12,11 +12,15 @@
   "peerDependencies": {
     "@angular/common": "^22.0.0",
     "@angular/core": "^22.0.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
   },
   "devDependencies": {
     "@angular/common": "^22.3.0",
     "@angular/core": "^22.3.0",
+    "@guiexpert/angular-table": "22.1.121",
+    "@guiexpert/table": "1.1.121",
     "tslib": "^2.3.0"
   }
 }

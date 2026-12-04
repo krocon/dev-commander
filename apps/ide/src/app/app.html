@@ -2,11 +2,11 @@
   <!-- Top Islands Toolbar -->
   <header class="toolbar" role="banner">
     <div class="toolbar-group">
-      <div class="project-badge" title="Active Workspace">
+      <div class="project-badge" dcTooltip="Active Workspace">
         <span class="monogram" aria-hidden="true">DC</span>
         <span class="project-name">dev-commander</span>
       </div>
-      <span class="pill branch-pill" title="Current Git Branch">git: main</span>
+      <span class="pill branch-pill" dcTooltip="Current Git Branch">git: main</span>
       <span class="active-file-chip">{{ activeFile().path }}</span>
     </div>
 
@@ -54,14 +54,22 @@
     </div>
   </header>
 
-  <!-- Main 3-Column Islands Area -->
-  <div class="workspace-body">
+  <!-- Main Islands Workbench -->
+  <div
+    class="workspace-body"
+    [class.left-closed]="!layoutService.leftDock().open"
+    [class.right-open]="layoutService.rightDock().open"
+    [style.--dc-left-w.px]="layoutService.leftDock().sizePx"
+    [style.--dc-right-w.px]="layoutService.rightDock().sizePx"
+  >
     <!-- Left Tool Window Stripe -->
     <nav class="tool-stripe" aria-label="Left Tool Windows">
       <button
         type="button"
         class="stripe-btn"
-        [class.active]="activeLeftTool() === 'project'"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'project'
+        "
         (click)="selectLeftTool('project')"
       >
         Project
@@ -69,7 +77,9 @@
       <button
         type="button"
         class="stripe-btn"
-        [class.active]="activeLeftTool() === 'structure'"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'structure'
+        "
         (click)="selectLeftTool('structure')"
       >
         Outline
@@ -77,7 +87,9 @@
       <button
         type="button"
         class="stripe-btn"
-        [class.active]="activeLeftTool() === 'npm'"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'npm'
+        "
         (click)="selectLeftTool('npm')"
       >
         pnpm
@@ -85,88 +97,139 @@
       <button
         type="button"
         class="stripe-btn"
-        [class.active]="activeLeftTool() === 'docker'"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'docker'
+        "
         (click)="selectLeftTool('docker')"
       >
         Docker
       </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        dcTooltip="Toggle secondary bottom split in left dock"
+        [class.active]="layoutService.leftDock().secondaryToolId === 'structure'"
+        (click)="toggleLeftSecondary('structure')"
+      >
+        Split
+      </button>
     </nav>
 
     <!-- Left Tool Window Island -->
-    <aside class="island left-panel" aria-label="Explorer Sidebar">
-      @switch (activeLeftTool()) {
-        @case ('project') {
-          <div class="island-header">
-            <span>Project</span>
-            <span class="muted">monorepo</span>
-          </div>
-          <ul class="tree-list" role="tree" aria-label="Workspace Files">
-            @for (file of files(); track file.id) {
-              <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
-                <button
-                  type="button"
-                  class="tree-item"
-                  [class.selected]="activeFile().id === file.id"
-                  (click)="selectFile(file.id)"
-                >
-                  <span class="file-name">{{ file.name }}</span>
-                  <span class="file-lang">{{ file.language }}</span>
-                </button>
-              </li>
-            }
-          </ul>
+    @if (layoutService.leftDock().open) {
+      <aside class="island toolwindow-island left-panel" aria-label="Explorer Sidebar">
+        @if (layoutService.leftDock().secondaryToolId) {
+          <dc-split-pane direction="vertical" [ratio]="layoutService.leftDock().splitRatio">
+            <div dcSplitFirst class="dock-pane">
+              <div class="island-header">
+                <span>Project</span>
+                <span class="muted">monorepo</span>
+              </div>
+              <ul class="tree-list" role="tree" aria-label="Workspace Files">
+                @for (file of files(); track file.id) {
+                  <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
+                    <button
+                      type="button"
+                      class="tree-item"
+                      [class.selected]="activeFile().id === file.id"
+                      (click)="selectFile(file.id)"
+                      (contextmenu)="onFileContextMenu($event, file)"
+                    >
+                      <span class="file-name">{{ file.name }}</span>
+                      <span class="file-lang">{{ file.language }}</span>
+                    </button>
+                  </li>
+                }
+              </ul>
+            </div>
+            <div dcSplitSecond class="dock-pane">
+              <div class="island-header">
+                <span>Structure</span>
+                <span class="muted">{{ activeFile().name }}</span>
+              </div>
+              <p class="panel-hint">Tree-sitter AST outline active in Prompt 006.</p>
+            </div>
+          </dc-split-pane>
+        } @else {
+          @switch (layoutService.leftDock().primaryToolId) {
+            @case ('project') {
+              <div class="island-header">
+                <span>Project</span>
+                <span class="muted">monorepo</span>
+              </div>
+              <ul class="tree-list" role="tree" aria-label="Workspace Files">
+                @for (file of files(); track file.id) {
+                  <li role="treeitem" [attr.aria-selected]="activeFile().id === file.id">
+                    <button
+                      type="button"
+                      class="tree-item"
+                      [class.selected]="activeFile().id === file.id"
+                      (click)="selectFile(file.id)"
+                      (contextmenu)="onFileContextMenu($event, file)"
+                    >
+                      <span class="file-name">{{ file.name }}</span>
+                      <span class="file-lang">{{ file.language }}</span>
+                    </button>
+                  </li>
+                }
+              </ul>
 
-          <div class="section-divider">Standalone Products</div>
-          <ul class="product-list">
-            @for (product of monorepoProducts; track product.name) {
-              <li class="product-card">
-                <strong>{{ product.name }}</strong>
-                <span class="muted">{{ product.crate }}</span>
-                <small>{{ product.scope }}</small>
-              </li>
+              <div class="section-divider">Standalone Products</div>
+              <ul class="product-list">
+                @for (product of monorepoProducts; track product.name) {
+                  <li class="product-card">
+                    <strong>{{ product.name }}</strong>
+                    <span class="muted">{{ product.crate }}</span>
+                    <small>{{ product.scope }}</small>
+                  </li>
+                }
+              </ul>
             }
-          </ul>
-        }
-        @case ('structure') {
-          <div class="island-header">
-            <span>Structure</span>
-            <span class="muted">{{ activeFile().name }}</span>
-          </div>
-          <p class="panel-hint">
-            Tree-sitter AST outline for JS, TS, Rust, SQL, JSON, XML, HTML &amp; Markdown (Prompt
-            006).
-          </p>
-        }
-        @case ('npm') {
-          <div class="island-header">
-            <span>npm / pnpm Scripts</span>
-            <span class="muted">package.json</span>
-          </div>
-          <ul class="tree-list">
-            @for (script of npmScripts; track script) {
-              <li>
-                <button type="button" class="tree-item" (click)="runScript(script)">
-                  <span>▶ {{ script }}</span>
-                  <span class="muted">pnpm</span>
-                </button>
-              </li>
+            @case ('structure') {
+              <div class="island-header">
+                <span>Structure</span>
+                <span class="muted">{{ activeFile().name }}</span>
+              </div>
+              <p class="panel-hint">
+                Tree-sitter AST outline for JS, TS, Rust, SQL, JSON, XML, HTML &amp; Markdown.
+              </p>
             }
-          </ul>
+            @case ('npm') {
+              <div class="island-header">
+                <span>npm / pnpm Scripts</span>
+                <span class="muted">package.json</span>
+              </div>
+              <ul class="tree-list">
+                @for (script of npmScripts; track script) {
+                  <li>
+                    <button type="button" class="tree-item" (click)="runScript(script)">
+                      <span>▶ {{ script }}</span>
+                      <span class="muted">pnpm</span>
+                    </button>
+                  </li>
+                }
+              </ul>
+            }
+            @case ('docker') {
+              <div class="island-header">
+                <span>Docker &amp; Registry</span>
+                <span class="muted">dc-docker</span>
+              </div>
+              <p class="panel-hint">
+                Manage Containers, Images, Compose Stacks &amp; Container Registries.
+              </p>
+            }
+          }
         }
-        @case ('docker') {
-          <div class="island-header">
-            <span>Docker &amp; Registry</span>
-            <span class="muted">dc-docker</span>
-          </div>
-          <p class="panel-hint">
-            Manage Containers, Images, Compose Stacks &amp; Container Registries (Prompt 015).
-          </p>
-        }
-      }
-    </aside>
+      </aside>
+    }
 
     <!-- Center Column: Editor Island + Bottom Tool Window Island -->
-    <main class="center-column">
+    <main
+      class="center-column"
+      [class.bottom-closed]="!layoutService.bottomDock().open"
+      [style.--dc-bottom-h.px]="layoutService.bottomDock().heightPx"
+    >
       <section class="island editor-island" aria-label="Super-Editor">
         <div class="editor-tabs" role="tablist" aria-label="Open Files">
           @for (file of files(); track file.id) {
@@ -177,6 +240,7 @@
               [class.active]="activeFile().id === file.id"
               [attr.aria-selected]="activeFile().id === file.id"
               (click)="selectFile(file.id)"
+              (contextmenu)="onFileContextMenu($event, file)"
             >
               {{ file.name }}
             </button>
@@ -206,99 +270,130 @@
       </section>
 
       <!-- Bottom Tool Window Island -->
-      <section class="island bottom-island" aria-label="Bottom Tool Window">
-        <div class="bottom-header">
-          <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
-            <button
-              type="button"
-              role="tab"
-              class="bottom-tab"
-              [class.active]="activeBottomTool() === 'git'"
-              [attr.aria-selected]="activeBottomTool() === 'git'"
-              (click)="selectBottomTool('git')"
-            >
-              Git Log (GuiExpert Table)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="bottom-tab"
-              [class.active]="activeBottomTool() === 'terminal'"
-              [attr.aria-selected]="activeBottomTool() === 'terminal'"
-              (click)="selectBottomTool('terminal')"
-            >
-              Terminal &amp; AI Agents
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="bottom-tab"
-              [class.active]="activeBottomTool() === 'problems'"
-              [attr.aria-selected]="activeBottomTool() === 'problems'"
-              (click)="selectBottomTool('problems')"
-            >
-              Problems (0)
-            </button>
+      @if (layoutService.bottomDock().open) {
+        <section class="island toolwindow-island bottom-island" aria-label="Bottom Tool Window">
+          <div class="bottom-header">
+            <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'git'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'git'"
+                (click)="selectBottomTool('git')"
+              >
+                Git Log (GuiExpert Table)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'terminal'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'terminal'"
+                (click)="selectBottomTool('terminal')"
+              >
+                Terminal &amp; AI Agents
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'problems'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'problems'"
+                (click)="selectBottomTool('problems')"
+              >
+                Problems (0)
+              </button>
+            </div>
+            <span class="status-note">{{ lastRunMessage() }}</span>
           </div>
-          <span class="status-note">{{ lastRunMessage() }}</span>
-        </div>
 
-        <div class="bottom-content">
-          @switch (activeBottomTool()) {
-            @case ('git') {
-              <div class="dc-grid-host">
-                <guiexpert-table-signal
+          <div class="bottom-content">
+            @switch (layoutService.bottomDock().activeToolId) {
+              @case ('git') {
+                <dc-data-grid
                   [tableModel]="gitTableModel"
-                  [tableOptions]="gitTableOptions"
                   [(tableApi)]="gitTableApi"
+                  ariaLabel="Git commit history"
                 />
-              </div>
-            }
-            @case ('terminal') {
-              <div class="terminal-pane">
-                <div class="terminal-bar">
-                  <span class="pill">Local (zsh / bash)</span>
-                  <div class="ai-launchers">
-                    <span class="muted">AI Agents:</span>
-                    @for (agent of aiAgents(); track agent.id) {
-                      <button type="button" class="mini-btn" (click)="launchAiAgent(agent)">
-                        {{ agent.label }}
-                      </button>
-                    }
+              }
+              @case ('terminal') {
+                <div class="terminal-pane">
+                  <div class="terminal-bar">
+                    <span class="pill">Local (zsh / bash)</span>
+                    <div class="ai-launchers">
+                      <span class="muted">AI Agents:</span>
+                      @for (agent of aiAgents(); track agent.id) {
+                        <button type="button" class="mini-btn" (click)="launchAiAgent(agent)">
+                          {{ agent.label }}
+                        </button>
+                      }
+                    </div>
                   </div>
+                  <pre class="terminal-output">dev-commander % {{ lastRunMessage() }}</pre>
                 </div>
-                <pre class="terminal-output">dev-commander % {{ lastRunMessage() }}</pre>
-              </div>
+              }
+              @case ('problems') {
+                <p class="panel-hint">No diagnostics reported.</p>
+              }
             }
-            @case ('problems') {
-              <p class="panel-hint">
-                No diagnostics reported. LSP providers for JS/TS, Rust &amp; SQL connect in Prompts
-                013 &amp; 014.
-              </p>
-            }
-          }
-        </div>
-      </section>
+          </div>
+        </section>
+      }
     </main>
+
+    <!-- Optional Right Tool Window Island -->
+    @if (layoutService.rightDock().open) {
+      <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
+        <div class="island-header">
+          <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
+          <button
+            type="button"
+            class="mini-btn"
+            aria-label="Hide right tool window"
+            (click)="selectRightTool(layoutService.rightDock().primaryToolId)"
+          >
+            x
+          </button>
+        </div>
+        <p class="panel-hint">
+          Docked tool window ({{ layoutService.rightDock().primaryToolId }}).
+        </p>
+      </aside>
+    }
 
     <!-- Right Tool Window Stripe -->
     <aside class="tool-stripe right-stripe" aria-label="Right Tool Windows">
-      <button type="button" class="stripe-btn" (click)="selectBottomTool('terminal')">AI</button>
-      <button type="button" class="stripe-btn" (click)="selectFile('query.sql')">SQL</button>
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="
+          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'ai'
+        "
+        (click)="selectRightTool('ai')"
+      >
+        AI
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        [class.active]="
+          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'sql'
+        "
+        (click)="selectRightTool('sql')"
+      >
+        SQL
+      </button>
       <button type="button" class="stripe-btn" (click)="openSettings()">Themes</button>
     </aside>
   </div>
 
   <!-- Bottom Status Bar -->
   <footer class="status-bar" role="contentinfo">
-    <div class="breadcrumbs">
-      @for (segment of breadcrumbs(); track $index) {
-        @if ($index > 0) {
-          <span class="crumb-sep" aria-hidden="true">›</span>
-        }
-        <span>{{ segment }}</span>
-      }
-    </div>
+    <dc-breadcrumbs
+      [segments]="breadcrumbSegments()"
+      (segmentSelected)="onBreadcrumbSelect($event)"
+    />
     <div class="status-right">
       <span>Ln 1, Col 1</span>
       <span>LF</span>
@@ -313,94 +408,141 @@
     </div>
   </footer>
 
-  <!-- Appearance Settings Dialog -->
-  @if (settingsOpen()) {
-    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2 id="settings-title">Appearance &amp; Color Schemes</h2>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Close Settings"
-            (click)="closeSettings()"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div class="modal-body">
-          <div class="setting-row">
-            <label for="settings-ide-theme"
-              >IDE Theme ({{ themeService.themes().length }} built-in)</label
-            >
-            <select
-              id="settings-ide-theme"
-              class="toolbar-select"
-              [value]="themeService.ideThemeId()"
-              (change)="onIdeThemeChange($event)"
-            >
-              @for (theme of themeService.themes(); track theme.id) {
-                <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
-              }
-            </select>
-          </div>
-
-          <div class="setting-row">
-            <label for="settings-editor-scheme">Editor Color Scheme</label>
-            <select
-              id="settings-editor-scheme"
-              class="toolbar-select"
-              [value]="themeService.editorSchemeId()"
-              (change)="onEditorSchemeChange($event)"
-            >
-              @for (theme of themeService.themes(); track theme.id) {
-                <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
-              }
-            </select>
-          </div>
-
-          <label class="checkbox-row">
-            <input
-              type="checkbox"
-              [checked]="themeService.linkEditorToIdeTheme()"
-              (change)="onLinkThemeToggle($event)"
-            />
-            <span>Link Editor Color Scheme to IDE Theme</span>
-          </label>
-
-          <label class="checkbox-row">
-            <input
-              type="checkbox"
-              [checked]="themeService.syncWithOs()"
-              (change)="onSyncOsToggle($event)"
-            />
-            <span>Sync IDE Theme with OS</span>
-          </label>
-
-          <label class="checkbox-row">
-            <input
-              type="checkbox"
-              [checked]="themeService.compactMode()"
-              (change)="onCompactToggle($event)"
-            />
-            <span>Compact mode (denser Islands spacing)</span>
-          </label>
-
-          <label class="checkbox-row">
-            <input
-              type="checkbox"
-              [checked]="themeService.colorVisionDeficiency()"
-              (change)="onCvdToggle($event)"
-            />
-            <span>Adjust status &amp; diff colors for red-green vision deficiency</span>
-          </label>
-        </div>
-
-        <div class="modal-footer">
-          <button type="button" class="icon-btn run-btn" (click)="closeSettings()">Done</button>
-        </div>
+  <!-- Appearance Settings Modal (native <dialog> via ui-kit) -->
+  <dc-modal-dialog
+    [open]="settingsOpen()"
+    title="Appearance &amp; Color Schemes"
+    width="560px"
+    (closed)="closeSettings()"
+  >
+    <div class="settings-form">
+      <div class="setting-row">
+        <label for="settings-ide-theme"
+          >IDE Theme ({{ themeService.themes().length }} built-in)</label
+        >
+        <select
+          id="settings-ide-theme"
+          class="toolbar-select"
+          [value]="themeService.ideThemeId()"
+          (change)="onIdeThemeChange($event)"
+        >
+          @for (theme of themeService.themes(); track theme.id) {
+            <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
+          }
+        </select>
       </div>
+
+      <div class="setting-row">
+        <label for="settings-editor-scheme">Editor Color Scheme</label>
+        <select
+          id="settings-editor-scheme"
+          class="toolbar-select"
+          [value]="themeService.editorSchemeId()"
+          (change)="onEditorSchemeChange($event)"
+        >
+          @for (theme of themeService.themes(); track theme.id) {
+            <option [value]="theme.id">{{ theme.name }} ({{ theme.mode }})</option>
+          }
+        </select>
+      </div>
+
+      <div class="setting-row">
+        <label for="settings-ui-zoom">UI Zoom ({{ themeService.uiZoom() }}%)</label>
+        <input
+          id="settings-ui-zoom"
+          type="range"
+          min="80"
+          max="150"
+          step="5"
+          [value]="themeService.uiZoom()"
+          (input)="onZoomChange($event)"
+        />
+      </div>
+
+      <div class="setting-row">
+        <label for="settings-font-size"
+          >UI Font Size ({{ themeService.customUiFontSize() }}px)</label
+        >
+        <input
+          id="settings-font-size"
+          type="range"
+          min="11"
+          max="20"
+          step="1"
+          [value]="themeService.customUiFontSize()"
+          (input)="onFontSizeChange($event)"
+        />
+      </div>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.linkEditorToIdeTheme()"
+          (change)="onLinkThemeToggle($event)"
+        />
+        <span>Link Editor Color Scheme to IDE Theme</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.syncWithOs()"
+          (change)="onSyncOsToggle($event)"
+        />
+        <span>Sync IDE Theme with OS</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.compactMode()"
+          (change)="onCompactToggle($event)"
+        />
+        <span>Compact mode (denser Islands spacing)</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.differentToolWindowBackground()"
+          (change)="onAltToolWindowToggle($event)"
+        />
+        <span>Different tool window background</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.useProjectColorsInMainToolbar()"
+          (change)="onProjectToolbarToggle($event)"
+        />
+        <span>Use project colors in main toolbar</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.useContrastScrollbars()"
+          (change)="onContrastScrollbarsToggle($event)"
+        />
+        <span>Use contrast scrollbars</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          [checked]="themeService.colorVisionDeficiency()"
+          (change)="onCvdToggle($event)"
+        />
+        <span>Adjust status &amp; diff colors for red-green vision deficiency</span>
+      </label>
     </div>
-  }
+
+    <button dcModalFooter type="button" class="icon-btn run-btn" (click)="closeSettings()">
+      Done
+    </button>
+  </dc-modal-dialog>
+
+  <dc-context-menu />
+  <dc-toast-host />
 </div>

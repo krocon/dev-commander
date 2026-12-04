@@ -5,6 +5,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::list_themes,
+            commands::load_appearance_settings,
+            commands::save_appearance_settings,
+            commands::load_workspace_layout,
+            commands::save_workspace_layout,
             commands::read_directory,
             commands::read_text_preview,
             commands::detect_shell_profiles,

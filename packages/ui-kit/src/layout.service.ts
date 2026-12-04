@@ -1,0 +1,344 @@
+import {
+  DOCUMENT,
+  Injectable,
+  InjectionToken,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
+
+const LAYOUT_STORAGE_KEY = 'dev-commander.workspace-layout.v1';
+
+export type SplitDirection = 'horizontal' | 'vertical';
+
+export interface SplitLeafNode {
+  readonly kind: 'leaf';
+  readonly id: string;
+  readonly tabs: readonly string[];
+  readonly activeTabId: string | null;
+}
+
+export interface SplitBranchNode {
+  readonly kind: 'split';
+  readonly id: string;
+  readonly direction: SplitDirection;
+  readonly ratio: number;
+  readonly first: SplitPaneNode;
+  readonly second: SplitPaneNode;
+}
+
+export type SplitPaneNode = SplitLeafNode | SplitBranchNode;
+
+export interface SideDockState {
+  readonly open: boolean;
+  readonly sizePx: number;
+  readonly primaryToolId: string;
+  readonly secondaryToolId: string | null;
+  readonly splitRatio: number;
+}
+
+export interface BottomDockState {
+  readonly open: boolean;
+  readonly heightPx: number;
+  readonly activeToolId: string;
+}
+
+export interface WorkspaceLayout {
+  readonly leftDock: SideDockState;
+  readonly rightDock: SideDockState;
+  readonly bottomDock: BottomDockState;
+  readonly editorTree: SplitPaneNode;
+  readonly activePaneId: string;
+}
+
+export interface LayoutPersistenceAdapter {
+  load(): Promise<WorkspaceLayout | null>;
+  save(layout: WorkspaceLayout): Promise<void>;
+}
+
+export const LAYOUT_PERSISTENCE = new InjectionToken<LayoutPersistenceAdapter>(
+  'DC_LAYOUT_PERSISTENCE',
+);
+
+export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
+  leftDock: {
+    open: true,
+    sizePx: 260,
+    primaryToolId: 'project',
+    secondaryToolId: null,
+    splitRatio: 0.58,
+  },
+  rightDock: {
+    open: false,
+    sizePx: 300,
+    primaryToolId: 'ai',
+    secondaryToolId: null,
+    splitRatio: 0.55,
+  },
+  bottomDock: {
+    open: true,
+    heightPx: 230,
+    activeToolId: 'git',
+  },
+  editorTree: {
+    kind: 'leaf',
+    id: 'pane-main',
+    tabs: ['package.json', 'Cargo.toml', 'app.ts', 'query.sql'],
+    activeTabId: 'package.json',
+  },
+  activePaneId: 'pane-main',
+};
+
+let paneSequence = 1;
+
+@Injectable({ providedIn: 'root' })
+export class LayoutService {
+  private readonly document = inject(DOCUMENT);
+  private readonly persistence = inject(LAYOUT_PERSISTENCE, { optional: true });
+
+  private readonly state = signal<WorkspaceLayout>(this.loadLocal());
+
+  readonly layout = computed(() => this.state());
+  readonly leftDock = computed(() => this.state().leftDock);
+  readonly rightDock = computed(() => this.state().rightDock);
+  readonly bottomDock = computed(() => this.state().bottomDock);
+  readonly editorTree = computed(() => this.state().editorTree);
+  readonly activePaneId = computed(() => this.state().activePaneId);
+
+  constructor() {
+    void this.hydrateFromPersistence();
+
+    effect(() => {
+      const current = this.state();
+      this.saveLocal(current);
+      if (this.persistence) {
+        void this.persistence.save(current);
+      }
+    });
+  }
+
+  toggleSideDock(side: 'left' | 'right', toolId?: string): void {
+    this.state.update((prev) => {
+      const dock = side === 'left' ? prev.leftDock : prev.rightDock;
+      let nextDock: SideDockState;
+      if (!toolId) {
+        nextDock = { ...dock, open: !dock.open };
+      } else if (dock.open && dock.primaryToolId === toolId) {
+        nextDock = { ...dock, open: false };
+      } else {
+        nextDock = { ...dock, open: true, primaryToolId: toolId };
+      }
+      return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
+    });
+  }
+
+  setSideSecondaryTool(side: 'left' | 'right', toolId: string | null): void {
+    this.state.update((prev) => {
+      const dock = side === 'left' ? prev.leftDock : prev.rightDock;
+      const nextDock: SideDockState = {
+        ...dock,
+        open: true,
+        secondaryToolId: dock.secondaryToolId === toolId ? null : toolId,
+      };
+      return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
+    });
+  }
+
+  resizeSideDock(side: 'left' | 'right', sizePx: number): void {
+    const clamped = Math.min(640, Math.max(160, Math.round(sizePx)));
+    this.state.update((prev) =>
+      side === 'left'
+        ? { ...prev, leftDock: { ...prev.leftDock, sizePx: clamped } }
+        : { ...prev, rightDock: { ...prev.rightDock, sizePx: clamped } },
+    );
+  }
+
+  toggleBottomDock(toolId?: string): void {
+    this.state.update((prev) => {
+      const dock = prev.bottomDock;
+      if (!toolId) {
+        return { ...prev, bottomDock: { ...dock, open: !dock.open } };
+      }
+      if (dock.open && dock.activeToolId === toolId) {
+        return { ...prev, bottomDock: { ...dock, open: false } };
+      }
+      return { ...prev, bottomDock: { ...dock, open: true, activeToolId: toolId } };
+    });
+  }
+
+  resizeBottomDock(heightPx: number): void {
+    const clamped = Math.min(600, Math.max(120, Math.round(heightPx)));
+    this.state.update((prev) => ({
+      ...prev,
+      bottomDock: { ...prev.bottomDock, heightPx: clamped },
+    }));
+  }
+
+  splitPane(paneId: string, direction: SplitDirection): string {
+    const seq = paneSequence++;
+    const splitId = `split-${seq}`;
+    const newLeafId = `pane-${seq + 1}`;
+    this.state.update((prev) => ({
+      ...prev,
+      editorTree: splitTreeNode(prev.editorTree, paneId, splitId, newLeafId, direction),
+      activePaneId: newLeafId,
+    }));
+    return newLeafId;
+  }
+
+  closePane(paneId: string): void {
+    this.state.update((prev) => {
+      const nextTree = closeTreeNode(prev.editorTree, paneId);
+      if (!nextTree) {
+        return prev;
+      }
+      const nextActive = firstLeafId(nextTree);
+      return {
+        ...prev,
+        editorTree: nextTree,
+        activePaneId: prev.activePaneId === paneId ? nextActive : prev.activePaneId,
+      };
+    });
+  }
+
+  updateSplitRatio(splitId: string, ratio: number): void {
+    const clamped = Math.min(0.85, Math.max(0.15, ratio));
+    this.state.update((prev) => ({
+      ...prev,
+      editorTree: updateRatioNode(prev.editorTree, splitId, clamped),
+    }));
+  }
+
+  setActivePane(paneId: string): void {
+    this.state.update((prev) => ({ ...prev, activePaneId: paneId }));
+  }
+
+  openTabInPane(paneId: string, tabId: string): void {
+    this.state.update((prev) => ({
+      ...prev,
+      activePaneId: paneId,
+      editorTree: updateLeafNode(prev.editorTree, paneId, (leaf) => ({
+        ...leaf,
+        tabs: leaf.tabs.includes(tabId) ? leaf.tabs : [...leaf.tabs, tabId],
+        activeTabId: tabId,
+      })),
+    }));
+  }
+
+  resetLayout(): void {
+    this.state.set(DEFAULT_WORKSPACE_LAYOUT);
+  }
+
+  private async hydrateFromPersistence(): Promise<void> {
+    if (!this.persistence) {
+      return;
+    }
+    try {
+      const remote = await this.persistence.load();
+      if (remote) {
+        this.state.set(remote);
+      }
+    } catch {
+      // Keep local layout when backend is unavailable.
+    }
+  }
+
+  private loadLocal(): WorkspaceLayout {
+    try {
+      const raw = this.document.defaultView?.localStorage?.getItem(LAYOUT_STORAGE_KEY);
+      if (!raw) {
+        return DEFAULT_WORKSPACE_LAYOUT;
+      }
+      return { ...DEFAULT_WORKSPACE_LAYOUT, ...(JSON.parse(raw) as Partial<WorkspaceLayout>) };
+    } catch {
+      return DEFAULT_WORKSPACE_LAYOUT;
+    }
+  }
+
+  private saveLocal(layout: WorkspaceLayout): void {
+    try {
+      this.document.defaultView?.localStorage?.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // Ignore storage failures in headless environments.
+    }
+  }
+}
+
+function splitTreeNode(
+  node: SplitPaneNode,
+  targetPaneId: string,
+  splitId: string,
+  newLeafId: string,
+  direction: SplitDirection,
+): SplitPaneNode {
+  if (node.kind === 'leaf') {
+    if (node.id !== targetPaneId) {
+      return node;
+    }
+    const duplicatedTabs = node.activeTabId ? [node.activeTabId] : [];
+    return {
+      kind: 'split',
+      id: splitId,
+      direction,
+      ratio: 0.5,
+      first: node,
+      second: {
+        kind: 'leaf',
+        id: newLeafId,
+        tabs: duplicatedTabs,
+        activeTabId: node.activeTabId,
+      },
+    };
+  }
+  return {
+    ...node,
+    first: splitTreeNode(node.first, targetPaneId, splitId, newLeafId, direction),
+    second: splitTreeNode(node.second, targetPaneId, splitId, newLeafId, direction),
+  };
+}
+
+function closeTreeNode(node: SplitPaneNode, targetPaneId: string): SplitPaneNode | null {
+  if (node.kind === 'leaf') {
+    return node.id === targetPaneId ? null : node;
+  }
+  const nextFirst = closeTreeNode(node.first, targetPaneId);
+  const nextSecond = closeTreeNode(node.second, targetPaneId);
+  if (nextFirst && nextSecond) {
+    return { ...node, first: nextFirst, second: nextSecond };
+  }
+  return nextFirst ?? nextSecond;
+}
+
+function updateRatioNode(node: SplitPaneNode, splitId: string, ratio: number): SplitPaneNode {
+  if (node.kind === 'leaf') {
+    return node;
+  }
+  if (node.id === splitId) {
+    return { ...node, ratio };
+  }
+  return {
+    ...node,
+    first: updateRatioNode(node.first, splitId, ratio),
+    second: updateRatioNode(node.second, splitId, ratio),
+  };
+}
+
+function updateLeafNode(
+  node: SplitPaneNode,
+  paneId: string,
+  updater: (leaf: SplitLeafNode) => SplitLeafNode,
+): SplitPaneNode {
+  if (node.kind === 'leaf') {
+    return node.id === paneId ? updater(node) : node;
+  }
+  return {
+    ...node,
+    first: updateLeafNode(node.first, paneId, updater),
+    second: updateLeafNode(node.second, paneId, updater),
+  };
+}
+
+function firstLeafId(node: SplitPaneNode): string {
+  return node.kind === 'leaf' ? node.id : firstLeafId(node.first);
+}

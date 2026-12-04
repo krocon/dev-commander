@@ -1,9 +1,22 @@
 pub mod app_info;
 pub mod error;
 pub mod fs;
+pub mod layout;
+pub mod settings;
 pub mod theme;
 
 pub use app_info::{AppInfo, current_app_info};
 pub use error::{DcError, DcErrorCode, DcResult};
-pub use fs::{DirEntry, FilePreview, read_directory, read_text_preview};
-pub use theme::{ThemeDescriptor, ThemeMode, builtin_themes, find_theme};
+pub use fs::{
+    DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
+    read_directory, read_json_optional, read_text_preview,
+};
+pub use layout::{
+    BottomDockState, SideDockState, SplitDirection, SplitPaneNode, WorkspaceLayout, close_pane,
+    load_workspace_layout, save_workspace_layout, split_pane,
+};
+pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
+pub use theme::{
+    ThemeDescriptor, ThemeMode, builtin_themes, contrast_ratio, find_theme, parse_hex_color,
+    relative_luminance,
+};

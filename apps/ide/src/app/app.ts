@@ -1,15 +1,19 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { ThemeService } from '@dev-commander/ui-kit';
-import { TableSignalComponent } from '@guiexpert/angular-table';
 import {
-  ColumnDef,
-  TableApi,
-  TableFactory,
-  TableOptions,
-  px120,
-  px160,
-  px80,
-} from '@guiexpert/table';
+  BreadcrumbSegment,
+  BreadcrumbsComponent,
+  ContextMenuComponent,
+  ContextMenuService,
+  DataGridComponent,
+  LayoutService,
+  ModalDialogComponent,
+  SplitPaneComponent,
+  ThemeService,
+  ToastHostComponent,
+  ToastService,
+  TooltipDirective,
+} from '@dev-commander/ui-kit';
+import { ColumnDef, TableApi, TableFactory, px120, px160, px80 } from '@guiexpert/table';
 import { AppInfo, IdeBackendApi, ShellProfile } from './core/backend/ide-backend.api';
 
 interface EditorFileTab {
@@ -27,9 +31,6 @@ interface GitCommitRow {
   readonly author: string;
   readonly date: string;
 }
-
-type LeftTool = 'project' | 'structure' | 'npm' | 'docker';
-type BottomTool = 'git' | 'terminal' | 'problems';
 
 const INITIAL_FILES: readonly EditorFileTab[] = [
   {
@@ -86,13 +87,12 @@ const INITIAL_FILES: readonly EditorFileTab[] = [
     language: 'TypeScript (Angular 22)',
     lines: [
       { text: "import { Component, computed, inject, signal } from '@angular/core';" },
-      { text: "import { ThemeService } from '@dev-commander/ui-kit';" },
-      { text: "import { TableSignalComponent } from '@guiexpert/angular-table';" },
+      { text: "import { ThemeService, LayoutService } from '@dev-commander/ui-kit';" },
       { text: '' },
       { text: '// Zoneless Angular 22 + Tauri 2 + Rust Super-Editor workbench' },
       { text: 'export class App {' },
       { text: '  readonly themeService = inject(ThemeService);' },
-      { text: "  readonly activeBranch = signal('main');" },
+      { text: '  readonly layoutService = inject(LayoutService);' },
       { text: '}' },
     ],
   },
@@ -114,7 +114,7 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
   {
     hash: '000init',
     branch: 'HEAD -> main',
-    subject: 'feat(init): scaffold pnpm + Cargo monorepo, AI rules, prompts & 21 themes',
+    subject: 'feat(init): scaffold pnpm + Cargo monorepo, AI rules, prompts & 24 themes',
     author: 'Marc Kronberg',
     date: '2026-12-04 19:40',
   },
@@ -129,15 +129,23 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
 
 @Component({
   selector: 'dc-root',
-  imports: [TableSignalComponent],
+  imports: [
+    BreadcrumbsComponent,
+    ContextMenuComponent,
+    DataGridComponent,
+    ModalDialogComponent,
+    SplitPaneComponent,
+    ToastHostComponent,
+    TooltipDirective,
+  ],
   templateUrl: './app.html',
   styleUrl: './app.css',
-  host: {
-    '(window:keydown.escape)': 'closeSettings()',
-  },
 })
 export class App implements OnInit {
   readonly themeService = inject(ThemeService);
+  readonly layoutService = inject(LayoutService);
+  private readonly contextMenu = inject(ContextMenuService);
+  private readonly toastService = inject(ToastService);
   private readonly backend = inject(IdeBackendApi);
 
   readonly appInfo = signal<AppInfo | null>(null);
@@ -145,8 +153,6 @@ export class App implements OnInit {
 
   readonly files = signal<readonly EditorFileTab[]>(INITIAL_FILES);
   readonly activeFileId = signal<string>('package.json');
-  readonly activeLeftTool = signal<LeftTool>('project');
-  readonly activeBottomTool = signal<BottomTool>('git');
   readonly activeRunConfig = signal<string>('tauri:dev');
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
@@ -155,7 +161,11 @@ export class App implements OnInit {
     () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
   );
 
-  readonly breadcrumbs = computed(() => this.activeFile().path.split('/'));
+  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() =>
+    this.activeFile()
+      .path.split('/')
+      .map((label, idx) => ({ id: `${idx}-${label}`, label })),
+  );
 
   readonly aiAgents = computed(() =>
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
@@ -172,15 +182,6 @@ export class App implements OnInit {
       ColumnDef.create({ property: 'date', headerLabel: 'Date', width: px120 }),
     ],
   });
-  readonly gitTableOptions: TableOptions = {
-    ...new TableOptions(),
-    hoverColumnVisible: false,
-    defaultRowHeights: {
-      header: 28,
-      body: 26,
-      footer: 0,
-    },
-  };
 
   readonly npmScripts = [
     'start',
@@ -213,14 +214,56 @@ export class App implements OnInit {
 
   selectFile(fileId: string): void {
     this.activeFileId.set(fileId);
+    this.layoutService.openTabInPane(this.layoutService.activePaneId(), fileId);
   }
 
-  selectLeftTool(tool: LeftTool): void {
-    this.activeLeftTool.set(tool);
+  selectLeftTool(tool: string): void {
+    this.layoutService.toggleSideDock('left', tool);
   }
 
-  selectBottomTool(tool: BottomTool): void {
-    this.activeBottomTool.set(tool);
+  toggleLeftSecondary(tool: string): void {
+    this.layoutService.setSideSecondaryTool('left', tool);
+  }
+
+  selectRightTool(tool: string): void {
+    this.layoutService.toggleSideDock('right', tool);
+  }
+
+  selectBottomTool(tool: string): void {
+    this.layoutService.toggleBottomDock(tool);
+  }
+
+  onFileContextMenu(event: MouseEvent, file: EditorFileTab): void {
+    event.preventDefault();
+    this.contextMenu.openAt(
+      event.clientX,
+      event.clientY,
+      [
+        { id: 'open', label: 'Open in Editor', action: () => this.selectFile(file.id) },
+        {
+          id: 'split',
+          label: 'Split Right',
+          shortcut: 'Cmd+\\',
+          action: () => {
+            this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+            this.toastService.show(`Split editor pane for ${file.name}`, { severity: 'info' });
+          },
+        },
+        {
+          id: 'copy-path',
+          label: 'Copy Path',
+          shortcut: 'Shift+Cmd+C',
+          separatorBefore: true,
+          action: () =>
+            this.toastService.show('Copied path', { detail: file.path, severity: 'success' }),
+        },
+      ],
+      `Actions for ${file.name}`,
+    );
+  }
+
+  onBreadcrumbSelect(segment: BreadcrumbSegment): void {
+    this.toastService.show(`Navigated to ${segment.label}`, { severity: 'info' });
   }
 
   onRunConfigChange(event: Event): void {
@@ -229,12 +272,23 @@ export class App implements OnInit {
   }
 
   runScript(scriptName: string): void {
-    this.activeBottomTool.set('terminal');
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== 'terminal'
+    ) {
+      this.layoutService.toggleBottomDock('terminal');
+    }
     this.lastRunMessage.set(`Queued: pnpm ${scriptName}`);
+    this.toastService.show(`Running pnpm ${scriptName}`, { severity: 'info', durationMs: 2500 });
   }
 
   launchAiAgent(profile: ShellProfile): void {
-    this.activeBottomTool.set('terminal');
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== 'terminal'
+    ) {
+      this.layoutService.toggleBottomDock('terminal');
+    }
     this.lastRunMessage.set(`AI Agent profile selected: ${profile.label} (${profile.command})`);
   }
 
@@ -249,23 +303,39 @@ export class App implements OnInit {
   }
 
   onSyncOsToggle(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.themeService.setSyncWithOs(target.checked);
+    this.themeService.setSyncWithOs((event.target as HTMLInputElement).checked);
   }
 
   onLinkThemeToggle(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.themeService.setLinkEditorToIdeTheme(target.checked);
+    this.themeService.setLinkEditorToIdeTheme((event.target as HTMLInputElement).checked);
   }
 
   onCompactToggle(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.themeService.setCompactMode(target.checked);
+    this.themeService.setCompactMode((event.target as HTMLInputElement).checked);
+  }
+
+  onZoomChange(event: Event): void {
+    this.themeService.setUiZoom(Number((event.target as HTMLInputElement).value));
+  }
+
+  onFontSizeChange(event: Event): void {
+    this.themeService.setCustomUiFontSize(Number((event.target as HTMLInputElement).value));
+  }
+
+  onAltToolWindowToggle(event: Event): void {
+    this.themeService.setDifferentToolWindowBackground((event.target as HTMLInputElement).checked);
+  }
+
+  onProjectToolbarToggle(event: Event): void {
+    this.themeService.setUseProjectColorsInMainToolbar((event.target as HTMLInputElement).checked);
+  }
+
+  onContrastScrollbarsToggle(event: Event): void {
+    this.themeService.setUseContrastScrollbars((event.target as HTMLInputElement).checked);
   }
 
   onCvdToggle(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.themeService.setColorVisionDeficiency(target.checked);
+    this.themeService.setColorVisionDeficiency((event.target as HTMLInputElement).checked);
   }
 
   openSettings(): void {

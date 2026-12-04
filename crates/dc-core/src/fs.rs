@@ -1,13 +1,17 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::fs::File;
-use std::io::Read;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
 const MAX_ALLOWED_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     pub name: String,
@@ -17,7 +21,7 @@ pub struct DirEntry {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilePreview {
     pub path: String,
@@ -25,6 +29,101 @@ pub struct FilePreview {
     pub truncated: bool,
     pub is_binary: bool,
     pub byte_len: u64,
+}
+
+/// Returns the default cross-platform configuration directory for Dev Commander.
+pub fn default_config_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("dev-commander");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("dev-commander");
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("dev-commander");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config").join("dev-commander");
+        }
+    }
+    std::env::temp_dir().join("dev-commander-config")
+}
+
+/// Atomically writes `bytes` to `path` by writing to a sibling temp file, syncing, and renaming.
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
+    let parent = path.parent().ok_or_else(|| {
+        DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Target path has no parent directory",
+            path,
+        )
+    })?;
+    std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("tmpfile");
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> DcResult<()> {
+        let mut file = File::create(&tmp_path).map_err(|err| DcError::from_io(err, &tmp_path))?;
+        file.write_all(bytes)
+            .map_err(|err| DcError::from_io(err, &tmp_path))?;
+        file.sync_all()
+            .map_err(|err| DcError::from_io(err, &tmp_path))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(DcError::from_io(err, path));
+    }
+    Ok(())
+}
+
+/// Atomically serializes `value` as pretty JSON to `path`.
+pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> DcResult<()> {
+    let json = serde_json::to_vec_pretty(value).map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Failed to serialize JSON: {err}"),
+        )
+    })?;
+    atomic_write_bytes(path, &json)
+}
+
+/// Reads and deserializes JSON from `path`, returning `Ok(None)` if the file does not exist.
+pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> DcResult<Option<T>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read(path).map_err(|err| DcError::from_io(err, path))?;
+    let value = serde_json::from_slice(&raw).map_err(|err| {
+        DcError::with_path(
+            DcErrorCode::InvalidInput,
+            format!("Invalid JSON in file: {err}"),
+            path,
+        )
+    })?;
+    Ok(Some(value))
 }
 
 /// Lists direct children of `path`, sorted directories-first then case-insensitively by name.
@@ -97,7 +196,7 @@ pub fn read_text_preview(path: &Path, max_bytes: Option<usize>) -> DcResult<File
     let byte_len = meta.len();
     let mut file = File::open(path).map_err(|err| DcError::from_io(err, path))?;
     let mut buf = Vec::with_capacity(limit.min(byte_len as usize));
-    file.by_ref()
+    Read::by_ref(&mut file)
         .take(limit as u64)
         .read_to_end(&mut buf)
         .map_err(|err| DcError::from_io(err, path))?;
@@ -157,5 +256,21 @@ mod tests {
         let bin_preview = read_text_preview(&bin_path, None).expect("read bin");
         assert!(bin_preview.is_binary);
         assert!(bin_preview.content.is_empty());
+    }
+
+    #[test]
+    fn atomic_json_write_and_read_roundtrip() {
+        let dir = TempDir::new().expect("create temp dir");
+        let target = dir.path().join("nested").join("config.json");
+        let payload = serde_json::json!({ "zoom": 110, "compact": true });
+
+        atomic_write_json(&target, &payload).expect("write json");
+        let read_back: Option<serde_json::Value> = read_json_optional(&target).expect("read json");
+        assert_eq!(read_back, Some(payload));
+
+        let missing = dir.path().join("missing.json");
+        let none_val: Option<serde_json::Value> =
+            read_json_optional(&missing).expect("read missing");
+        assert!(none_val.is_none());
     }
 }

@@ -100,13 +100,18 @@ dev-commander/
 
 ---
 
-## 5. Tauri IPC & Streaming-Vertrag (Startstand 000)
+## 5. Tauri IPC & Streaming-Vertrag
 
 | Command | Input | Output | Crate |
 |---|---|---|---|
 | `get_app_info` | - | `AppInfo { name, version, os, arch, tauriVersion }` | `dc-core` |
-| `list_themes` | - | `ThemeDescriptor[]` | `dc-core` |
+| `list_themes` | - | `ThemeDescriptor[]` (24 WCAG-AA-gepruefte Themes) | `dc-core` |
+| `load_appearance_settings` | `configDir?: string` | `AppearanceSettings` | `dc-core` |
+| `save_appearance_settings` | `settings: AppearanceSettings, configDir?: string` | `AppearanceSettings` | `dc-core` |
+| `load_workspace_layout` | `configDir?: string` | `WorkspaceLayout` | `dc-core` |
+| `save_workspace_layout` | `layout: WorkspaceLayout, configDir?: string` | `WorkspaceLayout` | `dc-core` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |
+| `detect_shell_profiles` | - | `ShellProfile[]` | `dc-shell` |
 
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.

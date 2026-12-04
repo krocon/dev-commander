@@ -5,6 +5,7 @@
   width: 100vw;
   background: var(--dc-bg-canvas);
   color: var(--dc-text);
+  font-size: var(--dc-font-size-ui);
 }
 
 .toolbar {
@@ -15,6 +16,10 @@
   padding: 0 12px;
   background: var(--dc-bg-header);
   border-bottom: 1px solid var(--dc-border-subtle);
+}
+
+:host-context(:root[data-dc-project-toolbar='true']) .toolbar {
+  border-top: 2px solid var(--dc-project-accent);
 }
 
 .toolbar-group {
@@ -37,7 +42,7 @@
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: var(--dc-accent);
+  background: var(--dc-project-accent);
   color: var(--dc-accent-fg);
   font-size: 11px;
   font-weight: 700;
@@ -74,6 +79,7 @@
   border-radius: var(--dc-radius-sm);
   border: 1px solid var(--dc-border);
   background: var(--dc-bg-surface);
+  color: var(--dc-text);
   cursor: pointer;
 }
 
@@ -93,11 +99,27 @@
 }
 
 .workspace-body {
+  --dc-left-w: 260px;
+  --dc-right-w: 300px;
   display: grid;
-  grid-template-columns: var(--dc-stripe-w) 248px 1fr var(--dc-stripe-w);
+  grid-template-columns: var(--dc-stripe-w) var(--dc-left-w) 1fr var(--dc-stripe-w);
   gap: var(--dc-gap-island);
   padding: var(--dc-gap-island);
   min-height: 0;
+}
+
+.workspace-body.left-closed {
+  grid-template-columns: var(--dc-stripe-w) 1fr var(--dc-stripe-w);
+}
+
+.workspace-body.right-open {
+  grid-template-columns: var(--dc-stripe-w) var(--dc-left-w) 1fr var(--dc-right-w) var(
+      --dc-stripe-w
+    );
+}
+
+.workspace-body.left-closed.right-open {
+  grid-template-columns: var(--dc-stripe-w) 1fr var(--dc-right-w) var(--dc-stripe-w);
 }
 
 .tool-stripe {
@@ -142,6 +164,18 @@
   min-height: 0;
 }
 
+.toolwindow-island {
+  background: var(--dc-bg-toolwindow);
+}
+
+.dock-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 .island-header {
   display: flex;
   align-items: center;
@@ -158,7 +192,8 @@
   font-weight: 400;
 }
 
-.left-panel {
+.left-panel,
+.right-panel {
   overflow-y: auto;
 }
 
@@ -181,6 +216,7 @@
   border: none;
   border-radius: var(--dc-radius-sm);
   background: transparent;
+  color: var(--dc-text);
   cursor: pointer;
   text-align: left;
 }
@@ -232,10 +268,14 @@
 
 .center-column {
   display: grid;
-  grid-template-rows: 1fr 220px;
+  grid-template-rows: 1fr var(--dc-bottom-h, 230px);
   gap: var(--dc-gap-island);
   min-height: 0;
   min-width: 0;
+}
+
+.center-column.bottom-closed {
+  grid-template-rows: 1fr;
 }
 
 .editor-tabs {
@@ -383,6 +423,7 @@
   border-radius: var(--dc-radius-sm);
   border: 1px solid var(--dc-border);
   background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
   font-size: 11px;
   cursor: pointer;
 }
@@ -396,8 +437,8 @@
   flex: 1;
   padding: 10px;
   border-radius: var(--dc-radius-sm);
-  background: var(--ed-bg);
-  color: var(--ed-text);
+  background: var(--term-bg);
+  color: var(--term-fg);
   border: 1px solid var(--dc-border-subtle);
   font-family: var(--dc-font-mono);
   font-size: 12px;
@@ -414,61 +455,16 @@
   color: var(--dc-text-muted);
 }
 
-.breadcrumbs,
 .status-right {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.crumb-sep {
-  opacity: 0.6;
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(10, 14, 24, 0.45);
-  display: grid;
-  place-items: center;
-  z-index: 100;
-}
-
-.modal-card {
-  width: min(520px, 92vw);
-  background: var(--dc-bg-surface);
-  border: 1px solid var(--dc-border);
-  border-radius: var(--dc-radius-lg);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
-  overflow: hidden;
-}
-
-.modal-header,
-.modal-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  background: var(--dc-bg-surface-alt);
-  border-bottom: 1px solid var(--dc-border-subtle);
-}
-
-.modal-header h2 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.modal-footer {
-  border-bottom: none;
-  border-top: 1px solid var(--dc-border-subtle);
-  justify-content: flex-end;
-}
-
-.modal-body {
+.settings-form {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
 }
 
 .setting-row {

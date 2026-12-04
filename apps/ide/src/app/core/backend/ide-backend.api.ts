@@ -1,4 +1,10 @@
 import { Injectable } from '@angular/core';
+import {
+  AppearancePreferences,
+  DEFAULT_APPEARANCE_PREFERENCES,
+  DEFAULT_WORKSPACE_LAYOUT,
+  WorkspaceLayout,
+} from '@dev-commander/ui-kit';
 import { invokeCommand, isDesktopRuntime } from './ipc';
 
 export interface AppInfo {
@@ -78,5 +84,33 @@ export class IdeBackendApi {
       return BROWSER_FALLBACK_SHELLS;
     }
     return invokeCommand<ShellProfile[]>('detect_shell_profiles');
+  }
+
+  async loadAppearanceSettings(): Promise<AppearancePreferences> {
+    if (!this.isDesktop) {
+      return { ...DEFAULT_APPEARANCE_PREFERENCES };
+    }
+    return invokeCommand<AppearancePreferences>('load_appearance_settings');
+  }
+
+  async saveAppearanceSettings(settings: AppearancePreferences): Promise<AppearancePreferences> {
+    if (!this.isDesktop) {
+      return settings;
+    }
+    return invokeCommand<AppearancePreferences>('save_appearance_settings', { settings });
+  }
+
+  async loadWorkspaceLayout(): Promise<WorkspaceLayout> {
+    if (!this.isDesktop) {
+      return DEFAULT_WORKSPACE_LAYOUT;
+    }
+    return invokeCommand<WorkspaceLayout>('load_workspace_layout');
+  }
+
+  async saveWorkspaceLayout(layout: WorkspaceLayout): Promise<WorkspaceLayout> {
+    if (!this.isDesktop) {
+      return layout;
+    }
+    return invokeCommand<WorkspaceLayout>('save_workspace_layout', { layout });
   }
 }

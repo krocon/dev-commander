@@ -90,6 +90,12 @@ importers:
       '@angular/core':
         specifier: ^22.3.0
         version: 22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2)
+      '@guiexpert/angular-table':
+        specifier: 22.1.121
+        version: 22.1.121(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(@guiexpert/table@1.1.121)
+      '@guiexpert/table':
+        specifier: 1.1.121
+        version: 1.1.121
       tslib:
         specifier: ^2.3.0
         version: 2.9.1

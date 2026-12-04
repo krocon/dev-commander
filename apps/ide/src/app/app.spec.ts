@@ -36,7 +36,7 @@ describe('App', () => {
     expect(app.activeFile().name).toBe('Cargo.toml');
 
     app.runScript('check');
-    expect(app.activeBottomTool()).toBe('terminal');
+    expect(app.layoutService.bottomDock().activeToolId).toBe('terminal');
     expect(app.lastRunMessage()).toContain('pnpm check');
   });
 });
