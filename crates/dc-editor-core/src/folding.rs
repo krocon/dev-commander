@@ -379,7 +379,9 @@ fn collect_import_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRang
 fn collect_comment_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRange>) {
     // 1. Block comments (`/* ... */` or `<!-- ... -->`)
     let (block_open, block_close) = match lang {
-        LanguageId::Html | LanguageId::Xml | LanguageId::Markdown => ("<!--", "-->"),
+        LanguageId::Html | LanguageId::Xml | LanguageId::Markdown | LanguageId::Svelte => {
+            ("<!--", "-->")
+        }
         _ => ("/*", "*/"),
     };
 

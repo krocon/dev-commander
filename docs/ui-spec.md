@@ -12,18 +12,18 @@ Vorlagen: `img_git.png`, `img_docker.png`, `img_shell.png`, `img_structure.png`,
    - Links: Projekt-Badge (2-Buchstaben-Monogramm + Projektname, Dropdown fuer Recent/Attach Projects), Git-Branch-Widget (aktueller Branch + Quick-Branch-Popup), aktive Datei/Breadcrumb.
    - Mitte/Rechts: Terminal-Quick-Button, Run-Konfiguration-Dropdown (`tauri:dev`, `npm:start`, `cargo:run` ...), Run-Button (Gruen), Debug-Button, KI-Agenten-Buttons (Claude Code, Gemini, ChatGPT), Search Everywhere (`Cmd+K` / Doppel-Shift), Settings-Zahnrad.
 2. **Linke Tool-Window-Leiste (Stripe):**
-   - Oben: **Project** (Dateibaum), **Commit / Changes**, **Git**, **Structure** (Outline), **Docker / Registry Explorer**, **npm / pnpm Scripts**, **Bookmarks**.
-   - Unten: **Problems**, **Run**, **Terminal / Shell**, **Services**, **File-Compare**.
+   - Oben: **Project** (Dateibaum), **Structure** (Outline), **npm / pnpm Scripts**, **Docker / Registry Explorer**, **Bookmarks**, **Tests** (Test Explorer & Live Unit Testing), **Tools** (Scratches, SSR, TODOs, Timeline), **Ext** (Extensions & Importer), **Security** (Workspace Trust, Crash Recovery, Secrets, Prozesse, Logs, `.env`), **Analysis** (Code Metrics, Clones, Dead Code, SQLite/FTS5 Indexer), **Arch** (Dependency Graph, Zyklen, Regeln, Impact), **Market** (Plugin Marketplace & WASM Extension Host).
+   - Unten (Bottom Dock Tabs): **Git Log**, **Terminal & AI Agents** (`Cmd+I` Terminal AI), **Find in Files**, **File Compare**, **Problems**, **Debug** (DAP), **Services & Ports**, **Web Studio** (Live Preview, Components, CDP DevTools, OpenAPI/GraphQL), **Profiler** (Flamegraph, Heap Delta, Disassembly, Self-Profiler), **Remote / K8s** (SSH/SFTP, Dev Containers, Kubernetes).
 3. **Rechte Tool-Window-Leiste (Stripe):**
-   - **Notifications**, **AI Assistant** (Claude / ChatGPT / Gemini), **Database / SQL** (Schema-Baum + Data Editor), **HTTP / REST Client**, **Framework Tools** (Angular / NestJS / Vue / React / Nx Generators).
+   - **AI Assistant** (Claude / ChatGPT / Gemini), **AI Agent** (Autonomer Agent Mode, Multi-File Diff Review, Code Review, Codebase Q&A), **Live Share** (CRDT Echtzeit-Kollaboration, Follow Mode, Session-Chat), **Database / SQL**, **HTTP / REST Client**, **Notifications**, **Themes**.
 4. **Zentraler Editor-Bereich (Islands-Karten mit sanften Abstaenden & runden Ecken):**
    - Mehrreihige oder scrollbare **Editor-Tabs** mit Dateityp-Icons, Dirty-Indikator, Schliessen-Button, Pinning, Split Right/Down.
    - Editor-Header-Controls: Split-Ansicht (Code / Split / Preview fuer Markdown, HTML, JSON/XML), Inspektions-Ampel (`Warnings / Errors / Checkmark`) oben rechts.
    - **Gutter**: Zeilennummern (Absolut/Relativ/Hybrid), Git-Diff-Marker, Farbfelder, Folding-Pfeile, **Run-Play-Icons** (z. B. neben jedem Skript in `package.json`, `img_package_json_start_scripte.png`, oder neben Rust `fn main`/`#[test]`).
    - **Editor-Untertabs** fuer strukturierte Modi (z. B. `Source | Tree | Preview` bei JSON/XML/HTML/Markdown).
 5. **Untere Statusleiste:**
-   - Links: Klickbare **Breadcrumbs** (`projekt > ordner > datei.ts > Klasse > Methode`).
-   - Rechts: Caret-Position (`Line:Col`), Git/Read-Only-Status, Zeilenende (`LF` / `CRLF`), Encoding (`UTF-8`), Einrueckung (`2 spaces` / `4 spaces` / `Tab`), aktive Sprache/LSP-Status, Quick-Theme-Wechsler.
+   - Links: Interaktive **Remote-Transport-Pill** (`Local`/`SSH`/`DevContainer`), **Workspace-Trust-Badge** (`Trusted`/`Restricted Mode`) und klickbare **Breadcrumbs** (`projekt > ordner > datei.ts > Klasse > Methode`).
+   - Rechts: **CPU/RAM-Monitor-Pill**, **Indexer-Status-Pill**, **Live-Share-Badge**, Caret-Position (`Line:Col`), Zeilenende (`LF`/`CRLF`), Encoding (`UTF-8` + 9 Encodings), Einrueckung (`2 spaces`/`4 spaces`/`Tab`), aktive Sprache/LSP-Status, UI-Theme & Editor-Schema.
 
 ---
 

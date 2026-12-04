@@ -618,6 +618,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-arch"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-index",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dc-collab"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dc-core"
 version = "0.1.0"
 dependencies = [
@@ -632,6 +654,17 @@ dependencies = [
 
 [[package]]
 name = "dc-debug"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dc-devtools"
 version = "0.1.0"
 dependencies = [
  "dc-core",
@@ -714,6 +747,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-index"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "ignore",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "dc-k8s"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dc-lsp"
 version = "0.1.0"
 dependencies = [
@@ -722,6 +779,26 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "dc-profile"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dc-remote"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -794,15 +871,22 @@ name = "dev-commander-ide"
 version = "0.1.0"
 dependencies = [
  "dc-ai",
+ "dc-arch",
+ "dc-collab",
  "dc-core",
  "dc-debug",
+ "dc-devtools",
  "dc-diff",
  "dc-docker",
  "dc-editor-core",
  "dc-ext",
  "dc-git",
  "dc-http",
+ "dc-index",
+ "dc-k8s",
  "dc-lsp",
+ "dc-profile",
+ "dc-remote",
  "dc-shell",
  "dc-sql",
  "dc-test",

@@ -1,0 +1,1339 @@
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev-commander/ui-kit';
+import {
+  ColumnDef,
+  SelectionModel,
+  TableFactory,
+  TableModelIf,
+  TableOptions,
+  px120,
+  px180,
+  px220,
+  px80,
+  px90,
+} from '@guiexpert/table';
+import {
+  AgentApprovalPolicy,
+  AgentStepStatus,
+  AiAgentLocationEvent,
+  AiAgentPanelTab,
+  AiChangeSetFile,
+  AiDiffReviewRequest,
+  AiReviewFindingItem,
+  AiReviewScope,
+  AiReviewSeverity,
+  CodebaseQaCitation,
+} from './ai-agent.models';
+import { AiAgentService } from './ai-agent.service';
+
+interface AiAgentTabDescriptor {
+  readonly id: AiAgentPanelTab;
+  readonly label: string;
+  readonly icon: DcIconName;
+}
+
+const AGENT_TABS: readonly AiAgentTabDescriptor[] = [
+  { id: 'agent', label: 'Agent Mode', icon: 'bot' },
+  { id: 'diffReview', label: 'Diff Review', icon: 'git-diff' },
+  { id: 'codeReview', label: 'Code Review', icon: 'shield' },
+  { id: 'codebaseQa', label: 'Codebase Q&A', icon: 'search' },
+];
+
+const SEVERITY_OPTIONS: readonly ('all' | AiReviewSeverity)[] = [
+  'all',
+  'critical',
+  'high',
+  'medium',
+  'low',
+];
+
+const QUICK_GOALS: readonly string[] = [
+  'Add Workspace Trust guard to MCP execution',
+  'Refactor viewport Rope slice allocation',
+  'Generate unit tests for keymap collision check',
+];
+
+@Component({
+  selector: 'dc-ai-agent-panel',
+  imports: [DataGridComponent, DcIconComponent],
+  host: {
+    class: 'dc-ai-agent-panel-host',
+  },
+  template: `
+    <section
+      class="dc-ag-panel"
+      aria-label="AI Agent Mode, Diff Review, Code Review, and Codebase Q&A"
+    >
+      <header class="dc-ag-header">
+        <div class="dc-ag-title-row">
+          <span class="dc-ag-title">
+            <dc-icon name="bot" [size]="15" tone="accent" />
+            <span>AI Agent Mode</span>
+            <span class="dc-ag-pill" [attr.data-status]="agent.runStatus()">
+              {{ runStatusLabel() }}
+            </span>
+          </span>
+
+          <div class="dc-ag-header-controls">
+            <button
+              type="button"
+              class="dc-ag-chip"
+              [class.active]="agent.workspaceTrusted()"
+              [class.warn]="!agent.workspaceTrusted()"
+              [attr.aria-pressed]="agent.workspaceTrusted()"
+              title="Toggle Workspace Trust (Restricted Mode blocks shell & MCP tools)"
+              (click)="agent.setWorkspaceTrusted(!agent.workspaceTrusted())"
+            >
+              <dc-icon
+                [name]="agent.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [size]="12"
+                [tone]="agent.workspaceTrusted() ? 'success' : 'warning'"
+              />
+              <span>{{ agent.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+            </button>
+
+            <label class="dc-ag-sr" for="dc-ag-policy">Agent approval policy</label>
+            <select
+              id="dc-ag-policy"
+              class="dc-ag-select"
+              [value]="agent.approvalPolicy()"
+              (change)="onPolicyChange($event)"
+            >
+              <option value="askEvery">Ask Every Edit &amp; Cmd</option>
+              <option value="autoSafeAskCommands">Auto Safe / Ask Cmds</option>
+              <option value="supervisedWorkspace">Supervised Workspace</option>
+            </select>
+
+            @if (latestCheckpoint(); as cp) {
+              <button
+                type="button"
+                class="dc-ag-btn"
+                title="Restore latest Local History checkpoint"
+                (click)="agent.restoreCheckpoint(cp.id)"
+              >
+                <dc-icon name="history" [size]="12" />
+                <span>Restore Checkpoint</span>
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="dc-ag-budget-row" aria-label="AI context token budget">
+          <span class="dc-ag-mono">{{ agent.tokenBudget().modelName }}</span>
+          <div
+            class="dc-ag-meter"
+            role="progressbar"
+            aria-label="Context token usage"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            [attr.aria-valuenow]="agent.tokenUsagePercent()"
+          >
+            <div class="dc-ag-meter-fill" [style.width.%]="agent.tokenUsagePercent()"></div>
+          </div>
+          <span class="dc-ag-mono">
+            {{ formatTokens(agent.tokenBudget().usedTokens) }} /
+            {{ formatTokens(agent.tokenBudget().maxTokens) }} ({{ agent.tokenUsagePercent() }}%)
+          </span>
+          <span class="dc-ag-tag" title="Active .dcaiignore exclusion rules">
+            .dcaiignore: {{ agent.tokenBudget().ignoredPatterns.length }}
+          </span>
+          @if (agent.tokenBudget().redactedSecretsCount > 0) {
+            <span class="dc-ag-tag dc-ag-tag-warn">
+              <dc-icon name="lock" [size]="10" tone="warning" />
+              <span>{{ agent.tokenBudget().redactedSecretsCount }} redacted</span>
+            </span>
+          }
+        </div>
+      </header>
+
+      @if (agent.pendingApproval(); as pending) {
+        <div class="dc-ag-approval" role="alert">
+          <div class="dc-ag-approval-copy">
+            <dc-icon name="warning" [size]="14" tone="warning" />
+            <span class="dc-ag-approval-title">Approval Gate: {{ pending.toolName }}</span>
+            <span class="dc-ag-tag">{{ pending.risk }}</span>
+            <span class="dc-ag-muted">{{ pending.summary }}</span>
+          </div>
+          <div class="dc-ag-row-actions">
+            <button
+              type="button"
+              class="dc-ag-btn dc-ag-btn-accent"
+              [disabled]="!agent.workspaceTrusted() && pending.risk === 'command'"
+              (click)="agent.approvePendingTool()"
+            >
+              <dc-icon name="check" [size]="12" />
+              <span>Approve</span>
+            </button>
+            <button
+              type="button"
+              class="dc-ag-btn dc-ag-btn-danger"
+              (click)="agent.rejectPendingTool()"
+            >
+              <dc-icon name="close" [size]="12" />
+              <span>Reject</span>
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (agent.statusMessage(); as msg) {
+        <div class="dc-ag-status" role="status" aria-live="polite">
+          <dc-icon name="info" [size]="12" tone="accent" />
+          <span>{{ msg }}</span>
+        </div>
+      }
+
+      <div class="dc-ag-tabs" role="tablist" aria-label="AI Agent views">
+        @for (tab of tabs; track tab.id) {
+          <button
+            type="button"
+            role="tab"
+            class="dc-ag-tab"
+            [id]="'dc-ag-tab-' + tab.id"
+            [attr.aria-selected]="activeTab() === tab.id"
+            [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+            (click)="activeTab.set(tab.id)"
+            (keydown)="onTabsKeydown($event)"
+          >
+            <dc-icon [name]="tab.icon" [size]="13" />
+            <span>{{ tab.label }}</span>
+            <span class="dc-ag-badge">{{ tabBadgeCount(tab.id) }}</span>
+          </button>
+        }
+      </div>
+
+      <div class="dc-ag-body" role="tabpanel" [attr.aria-labelledby]="'dc-ag-tab-' + activeTab()">
+        @switch (activeTab()) {
+          @case ('agent') {
+            <form class="dc-ag-goal-bar" (submit)="submitGoal($event)">
+              <label class="dc-ag-sr" for="dc-ag-goal-input">Agent task goal</label>
+              <input
+                id="dc-ag-goal-input"
+                type="text"
+                class="dc-ag-input"
+                placeholder="Describe multi-file goal (plan, edit, diagnostics, tests)..."
+                [value]="goalDraft()"
+                (input)="onGoalInput($event)"
+              />
+              <button
+                type="submit"
+                class="dc-ag-btn dc-ag-btn-accent"
+                [disabled]="goalDraft().trim().length === 0"
+              >
+                <dc-icon name="sparkles" [size]="12" />
+                <span>Run Agent</span>
+              </button>
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-danger"
+                [disabled]="
+                  agent.runStatus() === 'idle' ||
+                  agent.runStatus() === 'completed' ||
+                  agent.runStatus() === 'cancelled'
+                "
+                (click)="agent.cancelRun()"
+              >
+                <dc-icon name="stop" [size]="12" />
+                <span>Cancel</span>
+              </button>
+            </form>
+
+            <div class="dc-ag-presets" role="group" aria-label="Quick agent tasks">
+              @for (preset of quickGoals; track preset) {
+                <button type="button" class="dc-ag-chip" (click)="runPresetGoal(preset)">
+                  {{ preset }}
+                </button>
+              }
+            </div>
+
+            <div class="dc-ag-split">
+              <section class="dc-ag-pane" aria-label="Live execution plan">
+                <div class="dc-ag-pane-head">
+                  <span class="dc-ag-pane-title">Plan Steps</span>
+                  <span class="dc-ag-muted">{{ agent.activeGoal() }}</span>
+                </div>
+                <ol class="dc-ag-step-list">
+                  @for (step of agent.planSteps(); track step.id) {
+                    <li class="dc-ag-step-card" [attr.data-status]="step.status">
+                      <dc-icon
+                        [name]="stepIcon(step.status)"
+                        [size]="13"
+                        [tone]="stepTone(step.status)"
+                      />
+                      <div class="dc-ag-step-copy">
+                        <div class="dc-ag-step-top">
+                          <span class="dc-ag-strong">{{ step.index }}. {{ step.title }}</span>
+                          @if (step.toolName) {
+                            <span class="dc-ag-tag">{{ step.toolName }}</span>
+                          }
+                          @if (step.durationMs !== undefined) {
+                            <span class="dc-ag-mono">{{ step.durationMs }} ms</span>
+                          }
+                        </div>
+                        <p class="dc-ag-muted">{{ step.detail }}</p>
+                      </div>
+                    </li>
+                  }
+                </ol>
+              </section>
+
+              <section class="dc-ag-pane" aria-label="Tool call trace and checkpoints">
+                <div class="dc-ag-pane-head">
+                  <span class="dc-ag-pane-title">Tool Trace</span>
+                  <span class="dc-ag-tag">{{ agent.toolTrace().length }} call(s)</span>
+                </div>
+                <ul class="dc-ag-trace-list">
+                  @for (trace of agent.toolTrace(); track trace.id) {
+                    <li class="dc-ag-trace-card" [attr.data-status]="trace.status">
+                      <div class="dc-ag-step-top">
+                        <span class="dc-ag-mono dc-ag-strong">{{ trace.toolName }}</span>
+                        <span class="dc-ag-tag">{{ trace.risk }}</span>
+                        <span class="dc-ag-tag">{{ trace.status }}</span>
+                        <span class="dc-ag-mono dc-ag-push-right">{{ trace.timestamp }}</span>
+                      </div>
+                      <p class="dc-ag-muted">{{ trace.summary }}</p>
+                      <code class="dc-ag-code-line">{{ trace.argumentsPreview }}</code>
+                      @if (trace.outputPreview) {
+                        <p class="dc-ag-output-line">{{ trace.outputPreview }}</p>
+                      }
+                    </li>
+                  }
+                </ul>
+
+                <div class="dc-ag-pane-head">
+                  <span class="dc-ag-pane-title">Checkpoints</span>
+                  <span class="dc-ag-tag">{{ agent.checkpoints().length }}</span>
+                </div>
+                <ul class="dc-ag-cp-list">
+                  @for (cp of agent.checkpoints(); track cp.id) {
+                    <li class="dc-ag-cp-row">
+                      <div class="dc-ag-step-copy">
+                        <span class="dc-ag-strong">{{ cp.label }}</span>
+                        <span class="dc-ag-muted">
+                          {{ cp.id }} - {{ cp.createdAt }} - {{ cp.filesAffected }} file(s)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        class="dc-ag-btn"
+                        (click)="agent.restoreCheckpoint(cp.id)"
+                      >
+                        <dc-icon name="history" [size]="11" />
+                        <span>{{ cp.restored ? 'Restored' : 'Restore' }}</span>
+                      </button>
+                    </li>
+                  }
+                </ul>
+              </section>
+            </div>
+          }
+
+          @case ('diffReview') {
+            <div class="dc-ag-toolbar">
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-accent"
+                [disabled]="agent.changeSetFiles().length === 0"
+                (click)="agent.keepAll()"
+              >
+                <dc-icon name="check" [size]="12" />
+                <span>Keep All</span>
+              </button>
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-danger"
+                [disabled]="agent.changeSetFiles().length === 0"
+                (click)="agent.revertAll()"
+              >
+                <dc-icon name="close" [size]="12" />
+                <span>Revert All</span>
+              </button>
+
+              @if (selectedChangeFile(); as file) {
+                <button type="button" class="dc-ag-btn" (click)="emitDiffReview(file)">
+                  <dc-icon name="git-diff" [size]="12" />
+                  <span>Open Diff</span>
+                </button>
+                <button type="button" class="dc-ag-btn" (click)="agent.acceptFile(file.id)">
+                  <dc-icon name="check" [size]="12" tone="success" />
+                  <span>Accept File</span>
+                </button>
+                <button type="button" class="dc-ag-btn" (click)="agent.rejectFile(file.id)">
+                  <dc-icon name="close" [size]="12" tone="danger" />
+                  <span>Reject File</span>
+                </button>
+                <button
+                  type="button"
+                  class="dc-ag-btn"
+                  (click)="emitLocation(file.filePath, 1, file.relPath)"
+                >
+                  <dc-icon name="external-link" [size]="12" />
+                  <span>Open File</span>
+                </button>
+              }
+            </div>
+
+            <div class="dc-ag-grid-split">
+              <div class="dc-ag-grid-wrap">
+                <dc-data-grid
+                  [tableModel]="changeSetTableModel()"
+                  [tableOptions]="changeSetTableOptions"
+                  ariaLabel="Multi-file AI change set queue"
+                />
+              </div>
+
+              @if (selectedChangeFile(); as file) {
+                <div class="dc-ag-detail-box">
+                  <div class="dc-ag-pane-head">
+                    <span class="dc-ag-mono dc-ag-strong">{{ file.relPath }}</span>
+                    <span class="dc-ag-tag">
+                      +{{ file.linesAdded }} / -{{ file.linesRemoved }} ({{ file.status }})
+                    </span>
+                  </div>
+                  <ul class="dc-ag-hunk-list">
+                    @for (hunk of file.hunks; track hunk.id) {
+                      <li class="dc-ag-hunk-row">
+                        <code class="dc-ag-mono">{{ hunk.header }}</code>
+                        <span class="dc-ag-tag">{{ hunk.status }}</span>
+                        <div class="dc-ag-row-actions">
+                          <button
+                            type="button"
+                            class="dc-ag-btn"
+                            (click)="agent.acceptHunk(file.id, hunk.id)"
+                          >
+                            Accept Hunk
+                          </button>
+                          <button
+                            type="button"
+                            class="dc-ag-btn"
+                            (click)="agent.rejectHunk(file.id, hunk.id)"
+                          >
+                            Reject Hunk
+                          </button>
+                        </div>
+                      </li>
+                    }
+                  </ul>
+                  <pre class="dc-ag-code-preview">{{ file.proposedContent }}</pre>
+                </div>
+              }
+            </div>
+          }
+
+          @case ('codeReview') {
+            <div class="dc-ag-toolbar">
+              <label class="dc-ag-sr" for="dc-ag-review-scope">Code review scope</label>
+              <select
+                id="dc-ag-review-scope"
+                class="dc-ag-select"
+                [value]="agent.reviewScope()"
+                (change)="onReviewScopeChange($event)"
+              >
+                <option value="uncommitted">Uncommitted Git Changes</option>
+                <option value="branchVsBase">Current Branch vs. Base</option>
+                <option value="activeFile">Active File</option>
+                <option value="openPr">Open Pull Request</option>
+              </select>
+
+              <button type="button" class="dc-ag-btn dc-ag-btn-accent" (click)="agent.runReview()">
+                <dc-icon name="refresh" [size]="12" />
+                <span>Run Review</span>
+              </button>
+
+              <div class="dc-ag-row-actions" role="group" aria-label="Severity filter">
+                @for (sev of severityOptions; track sev) {
+                  <button
+                    type="button"
+                    class="dc-ag-chip"
+                    [class.active]="agent.reviewSeverityFilter() === sev"
+                    [attr.aria-pressed]="agent.reviewSeverityFilter() === sev"
+                    (click)="agent.setReviewSeverityFilter(sev)"
+                  >
+                    {{ sev === 'all' ? 'All' : sev }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="dc-ag-grid-split">
+              <div class="dc-ag-grid-wrap">
+                <dc-data-grid
+                  [tableModel]="reviewTableModel()"
+                  [tableOptions]="reviewTableOptions"
+                  ariaLabel="AI code review findings"
+                />
+              </div>
+
+              @if (selectedReviewFinding(); as finding) {
+                <div class="dc-ag-detail-box">
+                  <div class="dc-ag-pane-head">
+                    <span class="dc-ag-strong">{{ finding.title }}</span>
+                    <div class="dc-ag-row-actions">
+                      <button
+                        type="button"
+                        class="dc-ag-btn dc-ag-btn-accent"
+                        [disabled]="finding.status === 'applied'"
+                        (click)="agent.applySuggestedFix(finding.id)"
+                      >
+                        <dc-icon name="sparkles" [size]="12" />
+                        <span>{{
+                          finding.status === 'applied' ? 'Fix Queued' : 'Apply Suggested Fix'
+                        }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-ag-btn"
+                        [disabled]="finding.status === 'dismissed'"
+                        (click)="agent.dismissFinding(finding.id)"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-ag-btn"
+                        (click)="emitLocation(finding.filePath, finding.line, finding.title)"
+                      >
+                        <dc-icon name="file-code" [size]="12" />
+                        <span>{{ finding.relPath }}:{{ finding.line }}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p class="dc-ag-muted">{{ finding.description }}</p>
+                  <code class="dc-ag-code-line">Suggested fix: {{ finding.suggestedFix }}</code>
+                </div>
+              }
+            </div>
+          }
+
+          @case ('codebaseQa') {
+            <form class="dc-ag-goal-bar" (submit)="submitQaQuestion($event)">
+              <label class="dc-ag-sr" for="dc-ag-qa-input"
+                >Ask a codebase architecture question</label
+              >
+              <input
+                id="dc-ag-qa-input"
+                type="text"
+                class="dc-ag-input"
+                placeholder="Ask across crates/ and packages/ (returns verified file:line citations)..."
+                [value]="qaDraft()"
+                (input)="onQaInput($event)"
+              />
+              <button
+                type="submit"
+                class="dc-ag-btn dc-ag-btn-accent"
+                [disabled]="qaDraft().trim().length === 0"
+              >
+                <dc-icon name="send" [size]="12" />
+                <span>Ask</span>
+              </button>
+            </form>
+
+            <div class="dc-ag-ignore-bar" aria-label=".dcaiignore excluded paths">
+              <span class="dc-ag-muted">.dcaiignore:</span>
+              @for (pat of agent.tokenBudget().ignoredPatterns; track pat) {
+                <span class="dc-ag-tag">
+                  <span>{{ pat }}</span>
+                  <button
+                    type="button"
+                    class="dc-ag-tag-x"
+                    [attr.aria-label]="'Remove ignore pattern ' + pat"
+                    (click)="agent.removeIgnorePattern(pat)"
+                  >
+                    <dc-icon name="close" [size]="10" />
+                  </button>
+                </span>
+              }
+              <label class="dc-ag-sr" for="dc-ag-ignore-input">Add .dcaiignore pattern</label>
+              <input
+                id="dc-ag-ignore-input"
+                type="text"
+                class="dc-ag-input dc-ag-input-sm"
+                placeholder="Add glob..."
+                [value]="ignoreDraft()"
+                (input)="onIgnoreInput($event)"
+                (keydown.enter)="addIgnoreRule($event)"
+              />
+              <button type="button" class="dc-ag-btn" (click)="addIgnoreRule()">
+                <dc-icon name="plus" [size]="11" />
+                <span>Ignore</span>
+              </button>
+            </div>
+
+            <div class="dc-ag-qa-list">
+              @for (entry of agent.qaHistory(); track entry.id) {
+                <article class="dc-ag-qa-card">
+                  <div class="dc-ag-step-top">
+                    <span class="dc-ag-strong">Q: {{ entry.question }}</span>
+                    <span class="dc-ag-mono dc-ag-push-right">{{ entry.askedAt }}</span>
+                  </div>
+                  <p class="dc-ag-qa-answer">{{ entry.answer }}</p>
+                  <div class="dc-ag-citations">
+                    @for (src of entry.retrievalSources; track src) {
+                      <span class="dc-ag-tag">{{ src }}</span>
+                    }
+                    @for (cit of entry.citations; track cit.id) {
+                      <button
+                        type="button"
+                        class="dc-ag-cite-btn"
+                        [title]="cit.excerpt"
+                        (click)="emitCitation(cit)"
+                      >
+                        <dc-icon name="file-code" [size]="11" tone="accent" />
+                        <span>{{ cit.relPath }}:{{ cit.line }}</span>
+                      </button>
+                    }
+                  </div>
+                </article>
+              }
+            </div>
+          }
+        }
+      </div>
+    </section>
+  `,
+  styles: `
+    :host {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .dc-ag-sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .dc-ag-panel {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      background: var(--dc-bg-toolwindow);
+      color: var(--dc-text);
+      font-family: var(--dc-font-ui);
+      font-size: var(--dc-font-size-ui);
+      overflow: hidden;
+    }
+
+    .dc-ag-header {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 6px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-ag-title-row,
+    .dc-ag-header-controls,
+    .dc-ag-budget-row,
+    .dc-ag-row-actions,
+    .dc-ag-step-top,
+    .dc-ag-citations {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-ag-title-row {
+      justify-content: space-between;
+    }
+
+    .dc-ag-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+
+    .dc-ag-pill {
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      border: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-ag-pill[data-status='awaitingApproval'] {
+      background: color-mix(in oklab, var(--dc-warning) 18%, var(--dc-bg-surface));
+      color: var(--dc-warning);
+    }
+
+    .dc-ag-pill[data-status='completed'] {
+      background: color-mix(in oklab, var(--dc-success) 16%, var(--dc-bg-surface));
+      color: var(--dc-success);
+    }
+
+    .dc-ag-pill[data-status='blocked'] {
+      background: color-mix(in oklab, var(--dc-danger) 16%, var(--dc-bg-surface));
+      color: var(--dc-danger);
+    }
+
+    .dc-ag-meter {
+      flex: 1;
+      min-width: 80px;
+      max-width: 180px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      overflow: hidden;
+    }
+
+    .dc-ag-meter-fill {
+      height: 100%;
+      background: var(--dc-accent);
+    }
+
+    .dc-ag-approval {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: color-mix(in oklab, var(--dc-warning) 14%, var(--dc-bg-surface));
+      border-bottom: 1px solid var(--dc-warning);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .dc-ag-approval-copy {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dc-ag-approval-title {
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .dc-ag-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      flex-shrink: 0;
+    }
+
+    .dc-ag-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 4px 8px 0;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+
+    .dc-ag-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border: 1px solid transparent;
+      border-bottom: 2px solid transparent;
+      border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .dc-ag-tab:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-ag-tab[aria-selected='true'] {
+      background: var(--dc-bg-toolwindow);
+      color: var(--dc-text);
+      border-color: var(--dc-border-subtle);
+      border-bottom-color: var(--dc-accent);
+    }
+
+    .dc-ag-badge {
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+    }
+
+    .dc-ag-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .dc-ag-goal-bar,
+    .dc-ag-toolbar,
+    .dc-ag-presets,
+    .dc-ag-ignore-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .dc-ag-input,
+    .dc-ag-select {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 11px;
+    }
+
+    .dc-ag-input {
+      flex: 1;
+      min-width: 140px;
+    }
+
+    .dc-ag-input-sm {
+      flex: none;
+      width: 110px;
+      min-width: 90px;
+    }
+
+    .dc-ag-btn,
+    .dc-ag-chip,
+    .dc-ag-cite-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .dc-ag-chip {
+      height: 22px;
+      padding: 0 7px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-ag-chip.active {
+      background: var(--dc-bg-selected);
+      border-color: var(--dc-accent);
+      color: var(--dc-text);
+    }
+
+    .dc-ag-chip.warn {
+      border-color: var(--dc-warning);
+      color: var(--dc-warning);
+    }
+
+    .dc-ag-btn-accent {
+      background: var(--dc-accent);
+      border-color: var(--dc-accent);
+      color: var(--dc-accent-fg);
+    }
+
+    .dc-ag-btn-danger {
+      border-color: var(--dc-danger);
+      color: var(--dc-danger);
+    }
+
+    .dc-ag-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .dc-ag-tab:focus-visible,
+    .dc-ag-btn:focus-visible,
+    .dc-ag-chip:focus-visible,
+    .dc-ag-cite-btn:focus-visible,
+    .dc-ag-input:focus-visible,
+    .dc-ag-select:focus-visible {
+      outline: 2px solid var(--dc-accent);
+      outline-offset: 1px;
+    }
+
+    .dc-ag-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      overflow: auto;
+    }
+
+    .dc-ag-pane {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--dc-border-subtle);
+      min-width: 0;
+    }
+
+    .dc-ag-pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-wrap: wrap;
+    }
+
+    .dc-ag-pane-title,
+    .dc-ag-strong {
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .dc-ag-step-list,
+    .dc-ag-trace-list,
+    .dc-ag-cp-list,
+    .dc-ag-hunk-list {
+      list-style: none;
+      margin: 0;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-ag-step-card,
+    .dc-ag-trace-card,
+    .dc-ag-cp-row,
+    .dc-ag-qa-card {
+      padding: 7px 9px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-ag-step-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+
+    .dc-ag-step-copy {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dc-ag-cp-row,
+    .dc-ag-hunk-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .dc-ag-grid-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: minmax(130px, 1fr) minmax(110px, 0.75fr);
+    }
+
+    .dc-ag-grid-wrap {
+      min-height: 120px;
+      overflow: hidden;
+    }
+
+    .dc-ag-detail-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-top: 1px solid var(--dc-border);
+      overflow: auto;
+      padding-bottom: 8px;
+    }
+
+    .dc-ag-code-line {
+      display: block;
+      margin: 2px 10px 0;
+      padding: 4px 7px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--ed-bg);
+      color: var(--syn-function);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      overflow-x: auto;
+    }
+
+    .dc-ag-code-preview {
+      margin: 0 8px;
+      padding: 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      overflow: auto;
+    }
+
+    .dc-ag-qa-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dc-ag-qa-answer {
+      margin: 4px 0 6px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .dc-ag-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-ag-tag-warn {
+      border-color: var(--dc-warning);
+      color: var(--dc-warning);
+    }
+
+    .dc-ag-tag-x {
+      display: inline-flex;
+      align-items: center;
+      border: 0;
+      background: transparent;
+      color: var(--dc-text-muted);
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .dc-ag-muted {
+      margin: 0;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-ag-output-line {
+      margin: 3px 0 0;
+      font-size: 11px;
+      color: var(--syn-string);
+      font-family: var(--dc-font-mono);
+    }
+
+    .dc-ag-mono {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .dc-ag-push-right {
+      margin-left: auto;
+    }
+  `,
+})
+export class AiAgentPanelComponent {
+  readonly agent = inject(AiAgentService);
+
+  readonly initialTab = input<AiAgentPanelTab>('agent');
+  readonly workspaceName = input<string>('dev-commander');
+
+  readonly openLocation = output<AiAgentLocationEvent>();
+  readonly openDiffReview = output<AiDiffReviewRequest>();
+
+  readonly tabs = AGENT_TABS;
+  readonly severityOptions = SEVERITY_OPTIONS;
+  readonly quickGoals = QUICK_GOALS;
+
+  readonly activeTab = signal<AiAgentPanelTab>('agent');
+  readonly goalDraft = signal<string>('');
+  readonly qaDraft = signal<string>('');
+  readonly ignoreDraft = signal<string>('');
+  readonly selectedChangeIndex = signal<number>(0);
+  readonly selectedReviewIndex = signal<number>(0);
+
+  readonly latestCheckpoint = computed(() => this.agent.checkpoints()[0] ?? null);
+
+  readonly selectedChangeFile = computed<AiChangeSetFile | null>(() => {
+    const files = this.agent.changeSetFiles();
+    return files[this.selectedChangeIndex()] ?? files[0] ?? null;
+  });
+
+  readonly selectedReviewFinding = computed<AiReviewFindingItem | null>(() => {
+    const list = this.agent.filteredReviewFindings();
+    return list[this.selectedReviewIndex()] ?? list[0] ?? null;
+  });
+
+  readonly runStatusLabel = computed<string>(() => {
+    switch (this.agent.runStatus()) {
+      case 'idle':
+        return 'Idle';
+      case 'planning':
+        return 'Planning';
+      case 'running':
+        return 'Running';
+      case 'awaitingApproval':
+        return 'Awaiting Approval';
+      case 'paused':
+        return 'Paused';
+      case 'completed':
+        return 'Completed';
+      case 'cancelled':
+        return 'Cancelled';
+      case 'blocked':
+        return 'Restricted';
+    }
+  });
+
+  readonly changeSetTableOptions: Partial<TableOptions> = this.createRowSelectionOptions(
+    (rowIndex) => {
+      this.selectedChangeIndex.set(rowIndex);
+    },
+  );
+
+  readonly changeSetTableModel = computed<TableModelIf>(() => {
+    const rows = this.agent.changeSetFiles().map((file) => ({
+      file: file.relPath,
+      diff: `+${file.linesAdded} / -${file.linesRemoved}`,
+      status: file.status.toUpperCase(),
+      summary: file.summary,
+    }));
+
+    return TableFactory.createTableModel({
+      rows,
+      columnDefs: [
+        ColumnDef.create({ property: 'file', headerLabel: 'File', width: px220 }),
+        ColumnDef.create({ property: 'diff', headerLabel: '+ / -', width: px90 }),
+        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px90 }),
+        ColumnDef.create({ property: 'summary', headerLabel: 'Summary', width: px220 }),
+      ],
+    });
+  });
+
+  readonly reviewTableOptions: Partial<TableOptions> = this.createRowSelectionOptions(
+    (rowIndex) => {
+      this.selectedReviewIndex.set(rowIndex);
+    },
+  );
+
+  readonly reviewTableModel = computed<TableModelIf>(() => {
+    const rows = this.agent.filteredReviewFindings().map((finding) => ({
+      severity: finding.severity.toUpperCase(),
+      category: finding.category,
+      location: `${finding.relPath}:${finding.line}`,
+      title: finding.title,
+      status: finding.status.toUpperCase(),
+    }));
+
+    return TableFactory.createTableModel({
+      rows,
+      columnDefs: [
+        ColumnDef.create({ property: 'severity', headerLabel: 'Severity', width: px80 }),
+        ColumnDef.create({ property: 'category', headerLabel: 'Category', width: px120 }),
+        ColumnDef.create({ property: 'location', headerLabel: 'Location', width: px180 }),
+        ColumnDef.create({ property: 'title', headerLabel: 'Finding', width: px220 }),
+        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px80 }),
+      ],
+    });
+  });
+
+  constructor() {
+    effect(() => {
+      this.activeTab.set(this.initialTab());
+    });
+  }
+
+  tabBadgeCount(tab: AiAgentPanelTab): number {
+    switch (tab) {
+      case 'agent':
+        return this.agent.planSteps().length;
+      case 'diffReview':
+        return this.agent.pendingChangesCount();
+      case 'codeReview':
+        return this.agent.openReviewCount();
+      case 'codebaseQa':
+        return this.agent.qaHistory().length;
+    }
+  }
+
+  onTabsKeydown(event: KeyboardEvent): void {
+    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.activeTab.set(this.tabs[(idx + 1) % this.tabs.length].id);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      this.activeTab.set(this.tabs[(idx - 1 + this.tabs.length) % this.tabs.length].id);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.activeTab.set(this.tabs[0].id);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.activeTab.set(this.tabs[this.tabs.length - 1].id);
+    }
+  }
+
+  onPolicyChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    this.agent.setApprovalPolicy(select.value as AgentApprovalPolicy);
+  }
+
+  onReviewScopeChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    this.agent.setReviewScope(select.value as AiReviewScope);
+  }
+
+  onGoalInput(event: Event): void {
+    this.goalDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  submitGoal(event: Event): void {
+    event.preventDefault();
+    const goal = this.goalDraft().trim();
+    if (!goal) {
+      return;
+    }
+    this.agent.runGoal(goal);
+    this.goalDraft.set('');
+  }
+
+  runPresetGoal(preset: string): void {
+    this.agent.runGoal(preset);
+  }
+
+  onQaInput(event: Event): void {
+    this.qaDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  submitQaQuestion(event: Event): void {
+    event.preventDefault();
+    const question = this.qaDraft().trim();
+    if (!question) {
+      return;
+    }
+    this.agent.askCodebase(question);
+    this.qaDraft.set('');
+  }
+
+  onIgnoreInput(event: Event): void {
+    this.ignoreDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  addIgnoreRule(event?: Event): void {
+    event?.preventDefault();
+    const pattern = this.ignoreDraft().trim();
+    if (!pattern) {
+      return;
+    }
+    this.agent.addIgnorePattern(pattern);
+    this.ignoreDraft.set('');
+  }
+
+  emitDiffReview(file: AiChangeSetFile): void {
+    this.openDiffReview.emit(this.agent.createDiffReviewRequest(file));
+  }
+
+  emitLocation(filePath: string, line: number, label?: string): void {
+    this.openLocation.emit({ filePath, line, column: 1, label });
+  }
+
+  emitCitation(citation: CodebaseQaCitation): void {
+    this.openLocation.emit({
+      filePath: citation.filePath,
+      line: citation.line,
+      column: 1,
+      label: citation.symbol ?? citation.relPath,
+    });
+  }
+
+  formatTokens(count: number): string {
+    return count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+  }
+
+  stepIcon(status: AgentStepStatus): DcIconName {
+    switch (status) {
+      case 'completed':
+        return 'check-circle';
+      case 'running':
+        return 'play';
+      case 'failed':
+        return 'error';
+      case 'skipped':
+        return 'warning';
+      case 'pending':
+        return 'info';
+    }
+  }
+
+  stepTone(status: AgentStepStatus): DcIconTone {
+    switch (status) {
+      case 'completed':
+        return 'success';
+      case 'running':
+        return 'accent';
+      case 'failed':
+        return 'danger';
+      case 'skipped':
+        return 'warning';
+      case 'pending':
+        return 'muted';
+    }
+  }
+
+  private createRowSelectionOptions(
+    onRowSelected: (rowIndex: number) => void,
+  ): Partial<TableOptions> {
+    const selectionModel = new SelectionModel('row', 'single');
+    selectionModel.addEventSelectionChangedListener({
+      onSelectionChanged: () => {
+        const indices = selectionModel.getMergedRowIndices();
+        if (indices.length > 0) {
+          onRowSelected(indices[0]);
+        }
+      },
+    });
+    return {
+      getSelectionModel: () => selectionModel,
+    };
+  }
+}

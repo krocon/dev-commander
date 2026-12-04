@@ -12,6 +12,13 @@ import {
 } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
+  TerminalAiCommandGenerator,
+  TerminalExplainErrorEvent,
+  TerminalSharedMode,
+  redactTerminalSecrets,
+} from './shell-ai-agent';
+import { ShellAiPromptBarComponent } from './shell-ai-prompt-bar.component';
+import {
   AnsiSpan,
   CustomProfileSpec,
   DetectedLink,
@@ -57,6 +64,8 @@ interface TerminalPaneState {
   readonly history: readonly string[];
   readonly historyIndex: number;
   readonly inputDraft: string;
+  readonly lastCommand?: string;
+  readonly lastExitCode?: number;
   readonly exited: boolean;
   readonly exitCode?: number;
 }
@@ -78,7 +87,7 @@ let nextSegmentSeq = 1;
 
 @Component({
   selector: 'dc-shell-console',
-  imports: [DcIconComponent],
+  imports: [DcIconComponent, ShellAiPromptBarComponent],
   host: {
     '(document:pointerdown)': 'onDocumentPointerDown()',
     '(keydown)': 'onHostKeydown($event)',
@@ -96,6 +105,24 @@ let nextSegmentSeq = 1;
             <dc-icon name="terminal" [size]="14" tone="accent" />
             <span>Terminal</span>
           </span>
+
+          @if (sharedMode() !== 'none') {
+            <span
+              class="shell-shared-badge"
+              [class.read-write]="sharedMode() === 'readWrite'"
+              [title]="
+                sharedMode() === 'readWrite'
+                  ? 'Shared terminal (Read-Write)'
+                  : 'Shared terminal (Read-Only)'
+              "
+            >
+              <dc-icon name="share" [size]="11" tone="accent" />
+              <span>Shared</span>
+              <span class="shell-shared-perm">{{
+                sharedMode() === 'readWrite' ? 'RW' : 'RO'
+              }}</span>
+            </span>
+          }
 
           <div class="shell-tabs" role="tablist" aria-label="Terminal sessions">
             @for (tab of tabs(); track tab.id) {
@@ -231,6 +258,17 @@ let nextSegmentSeq = 1;
               (click)="splitActiveTab('down')"
             >
               <dc-icon name="split-vertical" [size]="14" />
+            </button>
+            <button
+              type="button"
+              class="shell-icon-btn"
+              [class.active]="aiPromptOpen()"
+              [attr.aria-pressed]="aiPromptOpen()"
+              aria-label="Toggle Inline Terminal AI Agent"
+              title="Terminal AI Agent (Cmd+I)"
+              (click)="toggleAiPrompt()"
+            >
+              <dc-icon name="bot" [size]="14" tone="accent" />
             </button>
             <button
               type="button"
@@ -424,6 +462,36 @@ let nextSegmentSeq = 1;
             (click)="searchOpen.set(false)"
           >
             <dc-icon name="close" [size]="13" />
+          </button>
+        </div>
+      }
+
+      @if (aiPromptOpen()) {
+        <dc-shell-ai-prompt-bar
+          [shellId]="focusedPaneState()?.profileId ?? 'zsh'"
+          [cwd]="activeCwd()"
+          [generator]="aiCommandGenerator()"
+          (runCommand)="runAiCommand($event)"
+          (insertCommand)="insertAiCommand($event)"
+          (closed)="aiPromptOpen.set(false)"
+        />
+      }
+
+      @if (focusedPaneError(); as errInfo) {
+        <div class="shell-error-chip-bar" role="status" aria-live="polite">
+          <span class="shell-error-code">Exit {{ errInfo.exitCode }}</span>
+          <button type="button" class="shell-ai-fix-chip" (click)="requestExplainError(errInfo)">
+            <dc-icon name="sparkles" [size]="12" tone="accent" />
+            <span>Explain / Fix Error with AI</span>
+          </button>
+          <button
+            type="button"
+            class="shell-tab-close"
+            aria-label="Dismiss error chip"
+            title="Dismiss"
+            (click)="dismissPaneError()"
+          >
+            <dc-icon name="close" [size]="11" />
           </button>
         </div>
       }
@@ -705,6 +773,67 @@ let nextSegmentSeq = 1;
       font-size: var(--dc-font-size-ui);
       margin-right: 4px;
       white-space: nowrap;
+    }
+
+    .shell-shared-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--dc-accent);
+      background: color-mix(in srgb, var(--dc-accent) 14%, transparent);
+      color: var(--dc-text);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .shell-shared-badge.read-write {
+      border-color: var(--dc-success);
+      background: color-mix(in srgb, var(--dc-success) 14%, transparent);
+    }
+
+    .shell-shared-perm {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+    }
+
+    .shell-error-chip-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      background: color-mix(in srgb, var(--dc-danger) 10%, var(--dc-bg-surface-alt));
+      border-bottom: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .shell-error-code {
+      font-family: var(--dc-font-mono);
+      font-weight: 700;
+      color: var(--dc-danger);
+    }
+
+    .shell-ai-fix-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border: 1px solid var(--dc-accent);
+      border-radius: 999px;
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .shell-ai-fix-chip:hover {
+      background: var(--dc-bg-selected);
     }
 
     .shell-tabs {
@@ -1160,15 +1289,19 @@ export class ShellConsoleComponent {
   private readonly backend = inject(SHELL_BACKEND_API);
   private readonly destroyRef = inject(DestroyRef);
   private readonly viewportHost = viewChild<ElementRef<HTMLElement>>('viewportHost');
+  private readonly aiPromptBar = viewChild(ShellAiPromptBarComponent);
 
   readonly initialCwd = input<string>('/workspace/dev-commander');
   readonly consoleFont = input<string>('var(--dc-font-mono)');
   readonly consoleFontSize = input<number>(13);
   readonly autoStart = input<boolean>(true);
+  readonly sharedMode = input<TerminalSharedMode>('none');
+  readonly aiCommandGenerator = input<TerminalAiCommandGenerator | null>(null);
 
   readonly fileLinkClicked = output<ShellFileLinkEvent>();
   readonly urlLinkClicked = output<string>();
   readonly activeCwdChanged = output<string>();
+  readonly explainErrorRequested = output<TerminalExplainErrorEvent>();
 
   readonly profiles = signal<readonly ShellProfile[]>([]);
   readonly customProfiles = signal<readonly CustomProfileSpec[]>([]);
@@ -1177,6 +1310,8 @@ export class ShellConsoleComponent {
 
   readonly profileMenuOpen = signal<boolean>(false);
   readonly aiMenuOpen = signal<boolean>(false);
+  readonly aiPromptOpen = signal<boolean>(false);
+  readonly errorBannerDismissed = signal<boolean>(false);
   readonly renamingTabId = signal<string | null>(null);
   readonly renameDraft = signal<string>('');
 
@@ -1218,6 +1353,28 @@ export class ShellConsoleComponent {
       return tab.secondary;
     }
     return tab.primary;
+  });
+
+  readonly focusedPaneError = computed<TerminalExplainErrorEvent | null>(() => {
+    if (this.errorBannerDismissed()) {
+      return null;
+    }
+    const pane = this.focusedPaneState();
+    if (!pane) {
+      return null;
+    }
+    const code = pane.lastExitCode ?? pane.exitCode;
+    if (code === undefined || code === 0) {
+      return null;
+    }
+    const recent = pane.lines.slice(-20).map((line) => line.text);
+    return {
+      sessionId: pane.sessionId,
+      cwd: pane.cwd,
+      exitCode: code,
+      command: pane.lastCommand ?? pane.history[pane.history.length - 1] ?? '',
+      recentOutput: redactTerminalSecrets(recent),
+    };
   });
 
   readonly searchMatches = computed<readonly number[]>(() => {
@@ -1306,7 +1463,59 @@ export class ShellConsoleComponent {
       return;
     }
     const pane = tab.focusedPane === 'secondary' && tab.secondary ? tab.secondary : tab.primary;
+    this.errorBannerDismissed.set(false);
+    this.updatePane(tab.id, tab.focusedPane, (p) => ({
+      ...p,
+      lastCommand: command,
+      lastExitCode: undefined,
+    }));
     await this.backend.writeInput(pane.sessionId, `${command}\r`);
+  }
+
+  toggleAiPrompt(): void {
+    const next = !this.aiPromptOpen();
+    this.aiPromptOpen.set(next);
+    if (next) {
+      queueMicrotask(() => this.aiPromptBar()?.focusGoalInput());
+    }
+  }
+
+  async runAiCommand(command: string): Promise<void> {
+    this.aiPromptOpen.set(false);
+    await this.runCommandInActiveTab(command);
+  }
+
+  insertAiCommand(command: string): void {
+    const current = this.activeTab();
+    if (!current) {
+      return;
+    }
+    this.updatePane(current.id, current.focusedPane, (pane) => ({
+      ...pane,
+      inputDraft: command,
+    }));
+    this.aiPromptOpen.set(false);
+  }
+
+  reportCommandExit(exitCode: number, command?: string): void {
+    const current = this.activeTab();
+    if (!current) {
+      return;
+    }
+    this.errorBannerDismissed.set(false);
+    this.updatePane(current.id, current.focusedPane, (pane) => ({
+      ...pane,
+      lastCommand: command ?? pane.lastCommand,
+      lastExitCode: exitCode,
+    }));
+  }
+
+  requestExplainError(event: TerminalExplainErrorEvent): void {
+    this.explainErrorRequested.emit(event);
+  }
+
+  dismissPaneError(): void {
+    this.errorBannerDismissed.set(true);
   }
 
   async splitActiveTab(mode: 'right' | 'down'): Promise<void> {
@@ -1574,9 +1783,12 @@ export class ShellConsoleComponent {
       const commandText = pane.inputDraft;
       const nextHistory =
         commandText.trim().length > 0 ? [...pane.history, commandText] : [...pane.history];
+      this.errorBannerDismissed.set(false);
       this.updatePane(current.id, which, (p) => ({
         ...p,
         inputDraft: '',
+        lastCommand: commandText.trim() ? commandText : p.lastCommand,
+        lastExitCode: undefined,
         history: nextHistory,
         historyIndex: nextHistory.length,
       }));
@@ -1607,6 +1819,11 @@ export class ShellConsoleComponent {
   }
 
   onHostKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'i') {
+      event.preventDefault();
+      this.toggleAiPrompt();
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       this.searchOpen.set(true);
@@ -1616,6 +1833,7 @@ export class ShellConsoleComponent {
       this.profileMenuOpen.set(false);
       this.aiMenuOpen.set(false);
       this.customFormOpen.set(false);
+      this.aiPromptOpen.set(false);
     }
   }
 
@@ -1708,6 +1926,9 @@ export class ShellConsoleComponent {
   }
 
   private applyChunkToSession(chunk: ShellOutputChunk): void {
+    if (chunk.exitCode !== undefined && chunk.exitCode !== 0) {
+      this.errorBannerDismissed.set(false);
+    }
     this.tabs.update((list) =>
       list.map((tab) => {
         if (tab.primary.sessionId === chunk.sessionId) {
@@ -1772,6 +1993,7 @@ function applyChunkToPane(pane: TerminalPaneState, chunk: ShellOutputChunk): Ter
     lines: trimmedLines,
     exited: pane.exited || chunk.exited,
     exitCode: chunk.exitCode ?? pane.exitCode,
+    lastExitCode: chunk.exitCode !== undefined ? chunk.exitCode : pane.lastExitCode,
   };
 }
 

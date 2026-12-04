@@ -9,7 +9,8 @@ use crate::document::{
 };
 use crate::extras::{FrameColorSwatch, detect_runnable_script, extract_css_colors};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId};
-use dc_core::DcResult;
+use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -207,6 +208,8 @@ pub struct EditorSession {
     pub(crate) indent_style: IndentStyle,
     pub(crate) highlighter: Highlighter,
     pub(crate) decorations: DecorationStore,
+    pub(crate) read_only: bool,
+    pub(crate) read_only_reason: Option<ReadOnlyReason>,
 }
 
 impl EditorSession {
@@ -228,12 +231,18 @@ impl EditorSession {
             indent_style: IndentStyle::default(),
             highlighter: Highlighter::new(language),
             decorations: DecorationStore::new(),
+            read_only: false,
+            read_only_reason: None,
         }
     }
 
     pub fn open_file(path: &Path, cancel: Option<&AtomicBool>) -> DcResult<Self> {
         let doc = Document::open_file(path, cancel)?;
-        Ok(Self::from_document(doc))
+        let mut session = Self::from_document(doc);
+        if let Some(reason) = detect_read_only_reason(path) {
+            session.set_read_only_with_reason(Some(reason));
+        }
+        Ok(session)
     }
 
     pub fn atomic_save(&mut self, target: Option<&Path>) -> DcResult<()> {
@@ -277,6 +286,47 @@ impl EditorSession {
 
     pub fn is_dirty(&self) -> bool {
         self.document.is_dirty()
+    }
+
+    /// Returns `true` when the buffer is locked against mutating text operations.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Returns the reason the buffer is currently in read-only mode, if any.
+    pub fn read_only_reason(&self) -> Option<ReadOnlyReason> {
+        self.read_only_reason
+    }
+
+    /// Enables or disables read-only mode (uses [`ReadOnlyReason::ManualToggle`] when enabling).
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+        self.read_only_reason = if read_only {
+            Some(ReadOnlyReason::ManualToggle)
+        } else {
+            None
+        };
+    }
+
+    /// Sets read-only mode with an explicit [`ReadOnlyReason`] (or clears it when `None`).
+    pub fn set_read_only_with_reason(&mut self, reason: Option<ReadOnlyReason>) {
+        self.read_only = reason.is_some();
+        self.read_only_reason = reason;
+    }
+
+    /// Verifies that the buffer is writable, returning `PermissionDenied` when read-only.
+    pub fn enforce_writable(&self) -> DcResult<()> {
+        if self.read_only {
+            let detail = self
+                .read_only_reason
+                .map(ReadOnlyReason::label)
+                .unwrap_or("read-only");
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                format!("Cannot modify read-only buffer ({detail})"),
+            ));
+        }
+        Ok(())
     }
 
     pub fn text(&self) -> String {
@@ -457,7 +507,7 @@ impl EditorSession {
         edits: Vec<(usize, usize, String)>,
         coalesce: CoalesceKind,
     ) -> Vec<EditDelta> {
-        if edits.is_empty() {
+        if self.read_only || edits.is_empty() {
             return Vec::new();
         }
         let earliest_char = edits.iter().map(|e| e.0).min().unwrap_or(0);
@@ -500,6 +550,9 @@ impl EditorSession {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(deltas) = self.document.undo() else {
             return false;
         };
@@ -508,6 +561,9 @@ impl EditorSession {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(deltas) = self.document.redo() else {
             return false;
         };
@@ -617,6 +673,7 @@ impl EditorSession {
                     self.language(),
                     LanguageId::Css
                         | LanguageId::Html
+                        | LanguageId::Svelte
                         | LanguageId::TypeScript
                         | LanguageId::JavaScript
                         | LanguageId::Json

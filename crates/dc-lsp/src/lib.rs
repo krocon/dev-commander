@@ -8,6 +8,7 @@
 pub mod client;
 pub mod discovery;
 pub mod protocol;
+pub mod semantic_tokens;
 
 pub use client::{
     LspClient, LspEvent, LspOrchestrator, path_to_file_uri, server_kind_for_language_id,
@@ -26,6 +27,13 @@ pub use protocol::{
     parse_code_actions, parse_completion_response, parse_hover_response, parse_inlay_hints,
     parse_location_response, parse_progress_params, parse_publish_diagnostics, parse_text_edits,
     parse_workspace_edit, read_rpc_message, read_rpc_message_sync,
+};
+pub use semantic_tokens::{
+    DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,
+    LspSemanticTokensDeltaResponse, LspSemanticTokensEdit, WebLspServerKind,
+    apply_lsp_semantic_delta, decode_lsp_semantic_tokens, detect_web_language_servers,
+    detect_web_language_servers_with_env, parse_semantic_token_legend,
+    parse_semantic_tokens_response,
 };
 
 #[cfg(test)]
@@ -77,7 +85,17 @@ mod tests {
                                     "renameProvider": true,
                                     "codeActionProvider": true,
                                     "inlayHintProvider": true,
-                                    "documentFormattingProvider": true
+                                    "documentFormattingProvider": true,
+                                    "declarationProvider": true,
+                                    "typeDefinitionProvider": true,
+                                    "semanticTokensProvider": {
+                                        "legend": {
+                                            "tokenTypes": ["namespace", "function", "parameter", "variable"],
+                                            "tokenModifiers": ["declaration", "readonly"]
+                                        },
+                                        "full": { "delta": true },
+                                        "range": true
+                                    }
                                 }
                             }
                         }),
@@ -328,6 +346,66 @@ mod tests {
                     )
                     .await;
                 }
+                "textDocument/declaration" | "textDocument/typeDefinition" => {
+                    let uri = params["textDocument"]["uri"].as_str().unwrap_or_default();
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [
+                                {
+                                    "uri": uri,
+                                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 8 } }
+                                }
+                            ]
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/semanticTokens/full" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "resultId": "sem-1",
+                                "data": [0, 9, 10, 1, 1, 0, 11, 1, 2, 2]
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/semanticTokens/full/delta" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "resultId": "sem-2",
+                                "edits": [
+                                    { "start": 5, "deleteCount": 5, "data": [0, 11, 1, 3, 2] }
+                                ]
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                "textDocument/semanticTokens/range" => {
+                    write_framed(
+                        &mut writer,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "data": [0, 9, 10, 1, 1]
+                            }
+                        }),
+                    )
+                    .await;
+                }
                 "shutdown" => {
                     write_framed(
                         &mut writer,
@@ -556,6 +634,54 @@ mod tests {
             .expect("formatting succeeds");
         assert_eq!(format_edits.len(), 1);
         assert_eq!(format_edits[0].new_text, "// formatted\n");
+
+        // 8b. Declaration, Type Definition, and Semantic Tokens (full, delta, range).
+        let decls = client
+            .request_declaration(doc_uri, LspPosition::new(2, 5))
+            .await
+            .expect("declaration succeeds");
+        assert_eq!(decls.len(), 1);
+
+        let type_defs = client
+            .request_type_definition(doc_uri, LspPosition::new(2, 5))
+            .await
+            .expect("typeDefinition succeeds");
+        assert_eq!(type_defs.len(), 1);
+
+        let legend = parse_semantic_token_legend(&init["capabilities"]).expect("legend");
+        let sem_full = client
+            .request_semantic_tokens_full(doc_uri)
+            .await
+            .expect("semanticTokens/full")
+            .expect("full payload");
+        assert_eq!(sem_full.result_id.as_deref(), Some("sem-1"));
+        let raw_v1 = apply_lsp_semantic_delta(&[], &sem_full);
+        let decoded_v1 = decode_lsp_semantic_tokens(&raw_v1, &legend);
+        assert_eq!(decoded_v1.len(), 2);
+        assert_eq!(decoded_v1[0].token_type, "function");
+        assert_eq!(decoded_v1[1].token_type, "parameter");
+
+        let sem_delta = client
+            .request_semantic_tokens_delta(doc_uri, "sem-1")
+            .await
+            .expect("semanticTokens/full/delta")
+            .expect("delta payload");
+        let raw_v2 = apply_lsp_semantic_delta(&raw_v1, &sem_delta);
+        let decoded_v2 = decode_lsp_semantic_tokens(&raw_v2, &legend);
+        assert_eq!(decoded_v2.len(), 2);
+        assert_eq!(decoded_v2[1].token_type, "variable");
+
+        let sem_range = client
+            .request_semantic_tokens_range(
+                doc_uri,
+                LspRange::new(LspPosition::new(0, 0), LspPosition::new(1, 0)),
+            )
+            .await
+            .expect("semanticTokens/range")
+            .expect("range payload");
+        let range_tokens =
+            decode_lsp_semantic_tokens(&apply_lsp_semantic_delta(&[], &sem_range), &legend);
+        assert_eq!(range_tokens.len(), 1);
 
         // 9. Clean shutdown + exit.
         orchestrator.shutdown_all().await.expect("shutdown_all");

@@ -1,8 +1,20 @@
 //! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
 
+pub mod agent;
 pub mod mcp;
 pub mod models;
 pub mod providers;
+
+pub use agent::{
+    AgentApprovalPolicy, AgentCheckpoint, AgentCheckpointFile, AgentEvent, AgentPlanStep,
+    AgentSessionEngine, AgentStepStatus, AgentToolCall, AgentToolKind, AiChangeSet,
+    AiCodeReviewFinding, AiFilePatch, AiIgnoreRules, AiPatchHunk, CodeCitation, CodebaseQaAnswer,
+    CommandRiskLevel, DCAIIGNORE_FILE_NAME, MockAgentSessionResult, PatchReviewStatus,
+    ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
+    answer_codebase_question_mock, classify_terminal_command_risk, estimate_token_budget,
+    estimate_tokens, generate_doc_comment, redact_agent_secrets, run_ai_code_review,
+    suggest_terminal_command,
+};
 
 pub use mcp::{
     MCP_SERVERS_FILE_NAME, list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers,

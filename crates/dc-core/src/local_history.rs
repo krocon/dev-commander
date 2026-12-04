@@ -70,6 +70,28 @@ impl LocalHistoryStore {
         self.record_snapshot_at(file_path, content, action, label, current_epoch_ms())
     }
 
+    /// Creates a named milestone snapshot for `file_path` with a required non-empty `label`.
+    pub fn put_label(
+        &self,
+        file_path: &Path,
+        content: &[u8],
+        label: &str,
+    ) -> DcResult<HistorySnapshot> {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Local history label must not be empty",
+            ));
+        }
+        self.record_snapshot(
+            file_path,
+            content,
+            HistoryAction::Save,
+            Some(trimmed.to_string()),
+        )
+    }
+
     /// Records a snapshot with an explicit timestamp (useful for deterministic tests and imports).
     pub fn record_snapshot_at(
         &self,
@@ -446,5 +468,34 @@ mod tests {
             .read_snapshot_content("snap-missing")
             .expect_err("missing snapshot");
         assert_eq!(err.code, DcErrorCode::NotFound);
+    }
+
+    #[test]
+    fn put_label_records_named_milestone_and_rejects_blank_labels() {
+        let store_root = TempDir::new().expect("store temp dir");
+        let store = LocalHistoryStore::new(store_root.path());
+        let file_path = Path::new("src/main.rs");
+
+        let blank_err = store
+            .put_label(file_path, b"fn main() {}", "   ")
+            .expect_err("blank label must fail");
+        assert_eq!(blank_err.code, DcErrorCode::InvalidInput);
+
+        let labeled = store
+            .put_label(file_path, b"fn main() { /* v1 */ }", "  Before Refactor  ")
+            .expect("put label");
+        assert_eq!(labeled.label.as_deref(), Some("Before Refactor"));
+        assert_eq!(labeled.action, HistoryAction::Save);
+
+        let snapshots = store.list_snapshots(file_path).expect("list snapshots");
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].id, labeled.id);
+        assert_eq!(snapshots[0].label.as_deref(), Some("Before Refactor"));
+        assert_eq!(
+            store
+                .read_snapshot_content(&labeled.id)
+                .expect("read labeled content"),
+            b"fn main() { /* v1 */ }"
+        );
     }
 }

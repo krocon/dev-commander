@@ -15,12 +15,15 @@ pub mod gutter;
 pub mod highlight;
 pub mod ops;
 pub mod postfix;
+pub mod read_only_encoding;
 pub mod search;
+pub mod semantic;
 pub mod session;
 pub mod ssr;
 pub mod sticky;
 pub mod structured;
 pub mod vscode_ops;
+pub mod web_studio;
 
 pub use ast::{
     AstNode, AstNodeKind, OccurrenceSpan, SelectionRange, SurroundKind, SymbolKind, SymbolNode,
@@ -57,8 +60,21 @@ pub use ops::{
 pub use postfix::{
     InjectedLanguageSpan, PostfixExpansion, detect_injected_languages, expand_postfix,
 };
+pub use read_only_encoding::{
+    DEFAULT_LARGE_FILE_MAX_BYTES, DEFAULT_LARGE_FILE_MAX_LINES, EncodingConversionResult,
+    EncodingLossIssue, ExtendedEncoding, LargeFileGuardrailConfig, LargeFileGuardrailStatus,
+    ReadOnlyReason, decode_with_encoding, detect_read_only_reason, encode_with_loss_check,
+    evaluate_large_file_guardrails, is_library_readonly_path,
+};
 pub use search::{
     SearchMatch, SearchOptions, replace_all, replace_match, search_document, search_in_selection,
+};
+pub use semantic::{
+    CompletionCandidate, CompletionFrecencyScorer, FrecencyEntry, MergedHighlightSpan,
+    MoveSymbolFileUpdate, MoveSymbolPlan, ScoredCompletion, SemanticTokenLegend,
+    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SemanticTokensEdit,
+    SyntaxConversionResult, SyntaxConvertKind, apply_semantic_tokens_delta, convert_syntax,
+    decode_semantic_tokens_data, merge_semantic_over_syntax, plan_move_symbol,
 };
 pub use session::{
     Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
@@ -74,6 +90,10 @@ pub use vscode_ops::{
     insert_with_auto_close, move_carets, move_lines_down, move_lines_up, paste_lines,
     remove_duplicate_lines, select_all_occurrences, skip_last_selection_to_next_find_match,
     toggle_caret_at, transform_case, trim_trailing_whitespace,
+};
+pub use web_studio::{
+    SvgInspectInfo, balance_html_tag, expand_css_emmet, format_svg, inspect_svg, optimize_svg,
+    wrap_with_emmet_abbreviation,
 };
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! deterministic $O(N)$ Metro branch-graph layout.
 
 pub mod advanced;
+pub mod gist;
 pub mod graph;
 pub mod models;
 pub mod pr;
@@ -15,6 +16,10 @@ pub use advanced::{
     parse_unified_diff_hunks, read_shelved_patch, revert_hunk_patch, save_changelist_state,
     shelve_changes, stage_hunk_patch, suggest_conventional_scopes, unshelve_patch,
     unstage_hunk_patch, validate_rebase_plan,
+};
+pub use gist::{
+    CreateGistRequest, CreateGistResult, GistCommandSpec, GistProvider, GistVisibility,
+    build_gist_cli_command, create_gist_mock, validate_gist_request,
 };
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{

@@ -151,6 +151,20 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'file.openWorkspaceFile',
+    title: 'Open Multi-Root Workspace (.dc-workspace)...',
+    category: 'File',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'file.createGist',
+    title: 'Create Gist...',
+    category: 'File',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
     id: 'file.manageSettings',
     title: 'Manage IDE Settings (Import / Export)',
     category: 'File',
@@ -576,6 +590,42 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
       vscode: 'Ctrl+Tab',
     },
   },
+  {
+    id: 'navigate.goToDeclaration',
+    title: 'Go to Declaration',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
+    id: 'navigate.goToTypeDefinition',
+    title: 'Go to Type Definition',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
+    id: 'navigate.goToRelatedFile',
+    title: 'Go to Related File (Test <-> Implementation)',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Cmd+T',
+      'webstorm-win-linux': 'Ctrl+Shift+T',
+      vscode: '',
+    },
+  },
+  {
+    id: 'navigate.repeatLastCommand',
+    title: 'Repeat Last Command',
+    category: 'Navigate',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Cmd+.',
+      'webstorm-win-linux': 'Ctrl+Shift+.',
+      vscode: '',
+    },
+  },
 
   // --- Code (img_main_menu_code.png) ---
   {
@@ -765,6 +815,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'editor',
     shortcuts: { 'webstorm-macos': 'Alt+Cmd+M', 'webstorm-win-linux': 'Ctrl+Alt+M', vscode: '' },
   },
+  {
+    id: 'refactor.moveSymbol',
+    title: 'Move Symbol...',
+    category: 'Refactor',
+    when: 'editor',
+    shortcuts: { 'webstorm-macos': 'F6', 'webstorm-win-linux': 'F6', vscode: '' },
+  },
 
   // --- Build ---
   {
@@ -875,6 +932,77 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   {
     id: 'tools.notifications',
     title: 'Notifications & Activity Log',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.securityCenter',
+    title: 'Security, Trust, Recovery & Diagnostics Center',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+    separatorBefore: true,
+  },
+  {
+    id: 'tools.codeAnalysis',
+    title: 'Code Metrics, Clones, Dead Code & Indexer',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.aiAgent',
+    title: 'AI Agent Mode, Multi-File Diff & Codebase Q&A',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.webStudio',
+    title: 'Web Studio, Live Preview & Browser DevTools',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.profiler',
+    title: 'Performance Profiler (Flamegraph, Heap & Disassembly)',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.marketplace',
+    title: 'Plugin Marketplace & Sandboxed Extension Host',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.remoteK8s',
+    title: 'Remote SSH, Dev Containers & Kubernetes Explorer',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.architecture',
+    title: 'Architecture & Dependency Graph',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.collab',
+    title: 'Live Share Real-Time Collaboration',
+    category: 'Tools',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'tools.externalTerminal',
+    title: 'Open in External Terminal',
     category: 'Tools',
     when: 'global',
     shortcuts: {},

@@ -575,10 +575,26 @@ export class InMemoryShellBackend implements ShellBackendApi {
       return;
     }
 
-    if (line === 'exit') {
+    if (line === 'exit' || /^exit\s+\d+$/.test(line)) {
+      const code = line.includes(' ') ? Number.parseInt(line.split(/\s+/)[1] ?? '0', 10) : 0;
       session.closed = true;
-      this.emitSpans(session, [{ text: 'Process exited with code 0\n', dim: true }]);
-      this.emitExit(session, 0);
+      this.emitSpans(session, [{ text: `Process exited with code ${code}\n`, dim: true }]);
+      this.emitExit(session, Number.isFinite(code) ? code : 0);
+      return;
+    }
+
+    if (line === 'false' || line === 'fail') {
+      const msg = 'error: command failed with non-zero exit status (exit code 1)\n';
+      session.seq += 1;
+      session.onChunk({
+        sessionId: session.id,
+        seq: session.seq,
+        raw: msg,
+        spans: [{ text: msg, fg: { kind: 'palette', index: 1 }, bold: true }],
+        links: [],
+        exited: false,
+        exitCode: 1,
+      });
       return;
     }
 

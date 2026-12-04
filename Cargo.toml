@@ -13,6 +13,13 @@ members = [
     "crates/dc-test",
     "crates/dc-http",
     "crates/dc-ext",
+    "crates/dc-index",
+    "crates/dc-devtools",
+    "crates/dc-profile",
+    "crates/dc-remote",
+    "crates/dc-k8s",
+    "crates/dc-arch",
+    "crates/dc-collab",
     "apps/ide/src-tauri",
 ]
 resolver = "2"
@@ -39,6 +46,13 @@ dc-lsp = { path = "crates/dc-lsp" }
 dc-shell = { path = "crates/dc-shell" }
 dc-sql = { path = "crates/dc-sql" }
 dc-test = { path = "crates/dc-test" }
+dc-index = { path = "crates/dc-index" }
+dc-devtools = { path = "crates/dc-devtools" }
+dc-profile = { path = "crates/dc-profile" }
+dc-remote = { path = "crates/dc-remote" }
+dc-k8s = { path = "crates/dc-k8s" }
+dc-arch = { path = "crates/dc-arch" }
+dc-collab = { path = "crates/dc-collab" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2.13.0", features = [] }

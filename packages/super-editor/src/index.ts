@@ -5,6 +5,8 @@ export * from './editor-intelligence.models';
 export * from './editor-minimap.component';
 export * from './editor-color-picker.component';
 export * from './editor-overlays.component';
+export * from './editor-pickers.component';
+export * from './editor-svg-preview.component';
 export * from './super-editor.component';
 export * from './ide-features';
 export * from './structured-modes';

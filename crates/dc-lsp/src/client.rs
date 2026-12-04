@@ -9,6 +9,7 @@ use crate::protocol::{
     parse_inlay_hints, parse_location_response, parse_progress_params, parse_publish_diagnostics,
     parse_text_edits, parse_workspace_edit, read_rpc_message,
 };
+use crate::semantic_tokens::{LspSemanticTokensDeltaResponse, parse_semantic_tokens_response};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -543,6 +544,94 @@ impl LspClient {
             )
             .await?;
         Ok(parse_location_response(&res))
+    }
+
+    /// Requests symbol declaration location(s) via `textDocument/declaration`.
+    pub async fn request_declaration(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspLocation>> {
+        let res = self
+            .send_request(
+                "textDocument/declaration",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        Ok(parse_location_response(&res))
+    }
+
+    /// Requests symbol type definition location(s) via `textDocument/typeDefinition`.
+    pub async fn request_type_definition(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspLocation>> {
+        let res = self
+            .send_request(
+                "textDocument/typeDefinition",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        Ok(parse_location_response(&res))
+    }
+
+    /// Requests full semantic tokens for `uri` via `textDocument/semanticTokens/full`.
+    pub async fn request_semantic_tokens_full(
+        &self,
+        uri: &str,
+    ) -> DcResult<Option<LspSemanticTokensDeltaResponse>> {
+        let res = self
+            .send_request(
+                "textDocument/semanticTokens/full",
+                json!({
+                    "textDocument": { "uri": uri },
+                }),
+            )
+            .await?;
+        Ok(parse_semantic_tokens_response(&res))
+    }
+
+    /// Requests incremental semantic token deltas via `textDocument/semanticTokens/full/delta`.
+    pub async fn request_semantic_tokens_delta(
+        &self,
+        uri: &str,
+        previous_result_id: &str,
+    ) -> DcResult<Option<LspSemanticTokensDeltaResponse>> {
+        let res = self
+            .send_request(
+                "textDocument/semanticTokens/full/delta",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "previousResultId": previous_result_id,
+                }),
+            )
+            .await?;
+        Ok(parse_semantic_tokens_response(&res))
+    }
+
+    /// Requests semantic tokens for a specific viewport `range` via `textDocument/semanticTokens/range`.
+    pub async fn request_semantic_tokens_range(
+        &self,
+        uri: &str,
+        range: LspRange,
+    ) -> DcResult<Option<LspSemanticTokensDeltaResponse>> {
+        let res = self
+            .send_request(
+                "textDocument/semanticTokens/range",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "range": range,
+                }),
+            )
+            .await?;
+        Ok(parse_semantic_tokens_response(&res))
     }
 
     /// Requests all references to the symbol at `position`.

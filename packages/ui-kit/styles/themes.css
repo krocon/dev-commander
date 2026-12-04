@@ -79,6 +79,27 @@
   --syn-property: #871094;
   --syn-comment: #6e7781;
   --syn-operator: #24292f;
+  --syn-sem-parameter: var(--syn-property);
+  --syn-sem-property: var(--syn-property);
+  --syn-sem-enum-member: var(--syn-number);
+  --syn-sem-type-parameter: var(--syn-type);
+  --syn-sem-macro: var(--syn-keyword);
+  --syn-sem-namespace: var(--syn-type);
+  --syn-sem-readonly: var(--syn-number);
+  --syn-sem-deprecated: var(--syn-comment);
+
+  /* Wave-3 Collaboration Presence Tokens (WCAG AA distinguishable palette) */
+  --dc-collab-1: #2563eb;
+  --dc-collab-2: #0891b2;
+  --dc-collab-3: #7c3aed;
+  --dc-collab-4: #d97706;
+  --dc-collab-5: #db2777;
+  --dc-collab-6: #16a34a;
+  --dc-collab-7: #ea580c;
+  --dc-collab-8: #0d9488;
+  --ed-font-weight: 400;
+  --ed-line-height: 1.55;
+  --ed-letter-spacing: 0px;
 
   /* Default Terminal 16-Color ANSI Palette (Light) */
   --term-bg: var(--ed-bg);

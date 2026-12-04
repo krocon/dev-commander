@@ -229,6 +229,62 @@
       <button
         type="button"
         class="stripe-btn"
+        aria-label="Security, Recovery and Diagnostics"
+        dcTooltip="Security Center, Workspace Trust, Recovery & Diagnostics"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'security'
+        "
+        (click)="selectLeftTool('security')"
+      >
+        <dc-icon
+          [name]="securityService.restrictedMode() ? 'shield-alert' : 'shield'"
+          [size]="16"
+          [tone]="securityService.restrictedMode() ? 'warning' : 'default'"
+        />
+        <span class="stripe-label">Security</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        aria-label="Code Analysis, Metrics and Indexer"
+        dcTooltip="Code Analysis, Complexity, Clones, Dead Code & Indexer"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'analysis'
+        "
+        (click)="selectLeftTool('analysis')"
+      >
+        <dc-icon name="activity" [size]="16" />
+        <span class="stripe-label">Analysis</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        aria-label="Architecture and Dependency Graph"
+        dcTooltip="Architecture, Dependency Graph, Cycles & Impact Analysis"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'arch'
+        "
+        (click)="selectLeftTool('arch')"
+      >
+        <dc-icon name="network" [size]="16" />
+        <span class="stripe-label">Arch</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        aria-label="Plugin Marketplace and Extension Host"
+        dcTooltip="Plugin Marketplace (Open VSX) & Sandboxed Extension Host"
+        [class.active]="
+          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'marketplace'
+        "
+        (click)="selectLeftTool('marketplace')"
+      >
+        <dc-icon name="store" [size]="16" />
+        <span class="stripe-label">Market</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
         aria-label="Toggle split sidebar"
         dcTooltip="Toggle secondary bottom split in left dock"
         [class.active]="layoutService.leftDock().secondaryToolId === 'structure'"
@@ -339,6 +395,51 @@
                 <p class="panel-hint">Loading Extensions Manager...</p>
               }
             }
+            @case ('security') {
+              @defer (on immediate) {
+                <dc-security-diagnostics-panel
+                  [initialTab]="securityInitialTab()"
+                  (openLocation)="onSecurityOpenLocation($event)"
+                  (compareRecoveryWithDisk)="onSecurityCompareRecovery($event)"
+                  (runBuildTarget)="onSecurityRunBuildTarget($event)"
+                  (exportDiagnostics)="onDiagnosticsExported($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Security &amp; Diagnostics...</p>
+              }
+            }
+            @case ('analysis') {
+              @defer (on immediate) {
+                <dc-code-analysis-panel
+                  [initialTab]="analysisInitialTab()"
+                  (openLocation)="onAnalysisOpenLocation($event)"
+                  (compareClonesRequested)="onAnalysisCompareClones($event)"
+                  (safeDeleteRequested)="onAnalysisSafeDelete($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Code Analysis &amp; Indexer...</p>
+              }
+            }
+            @case ('arch') {
+              @defer (on immediate) {
+                <dc-architecture-panel
+                  (openLocation)="onArchOpenLocation($event)"
+                  (runAffectedTests)="onArchRunAffectedTests($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Architecture Graph...</p>
+              }
+            }
+            @case ('marketplace') {
+              @defer (on immediate) {
+                <dc-marketplace-panel
+                  (extensionInstalled)="onMarketplaceInstalled($event)"
+                  (sampleCommandRegistered)="onMarketplaceSampleCommand($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Plugin Marketplace...</p>
+              }
+            }
           }
         }
       </aside>
@@ -380,6 +481,9 @@
           [inlineDebugValues]="activeEditorInlineDebugValues()"
           [activeDebugLine]="activeEditorDebugLine()"
           [coverageLines]="activeEditorCoverageLines()"
+          [inlineDiagnostics]="activeEditorInlineDiagnostics()"
+          [remotePresences]="collabService.editorRemotePresences()"
+          [followingUser]="followingUserName()"
           (activeBufferChange)="onActiveEditorBufferChange($event)"
           (activeFrameChange)="onActiveEditorFrameChange($event)"
           (bufferSaved)="onEditorBufferSaved($event)"
@@ -387,6 +491,8 @@
           (breadcrumbSelected)="onBreadcrumbSelect($event)"
           (breakpointToggled)="onEditorBreakpointToggled($event)"
           (compareWithClipboardRequested)="onCompareWithClipboard($event)"
+          (tabActionRequested)="onEditorTabAction($event)"
+          (resumeFollow)="onResumeFollow()"
         />
       </section>
 
@@ -485,6 +591,39 @@
                 <dc-icon name="server" [size]="13" />
                 <span>Services &amp; Ports</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'web-studio'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'web-studio'"
+                (click)="selectBottomTool('web-studio')"
+              >
+                <dc-icon name="globe" [size]="13" />
+                <span>Web Studio</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'profiler'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'profiler'"
+                (click)="selectBottomTool('profiler')"
+              >
+                <dc-icon name="flame" [size]="13" />
+                <span>Profiler</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="bottom-tab"
+                [class.active]="layoutService.bottomDock().activeToolId === 'remote'"
+                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'remote'"
+                (click)="selectBottomTool('remote')"
+              >
+                <dc-icon name="cloud" [size]="13" />
+                <span>Remote / K8s</span>
+              </button>
             </div>
             <span class="status-note">{{ lastRunMessage() }}</span>
           </div>
@@ -508,7 +647,9 @@
                 <dc-shell-console
                   [autoStart]="true"
                   [initialCwd]="activeProjectRoot()"
+                  [sharedMode]="activeTerminalSharedMode()"
                   (fileLinkClicked)="onTerminalFileLink($event)"
+                  (explainErrorRequested)="onShellExplainError($event)"
                 />
               }
               @case ('find') {
@@ -562,6 +703,39 @@
                   <p class="panel-hint">Loading Services &amp; Ports...</p>
                 }
               }
+              @case ('web-studio') {
+                @defer (on immediate) {
+                  <dc-web-studio-panel
+                    (openLocation)="onWebStudioOpenLocation($event)"
+                    (openInHttpClient)="onWebStudioOpenHttpRequest($event)"
+                    (generatedHttpRequest)="onWebStudioOpenHttpRequest($event)"
+                  />
+                } @placeholder {
+                  <p class="panel-hint">Loading Frontend Web Studio...</p>
+                }
+              }
+              @case ('profiler') {
+                @defer (on immediate) {
+                  <dc-profiler-panel
+                    (openLocation)="onProfilerOpenLocation($event)"
+                    (attachProcessRequested)="onProfilerAttachProcess($event)"
+                  />
+                } @placeholder {
+                  <p class="panel-hint">Loading Performance Profiler...</p>
+                }
+              }
+              @case ('remote') {
+                @defer (on immediate) {
+                  <dc-remote-k8s-panel
+                    (openSshTerminal)="onRemoteSshTerminal($event)"
+                    (openPodShell)="onRemotePodShell($event)"
+                    (openYamlDiff)="onRemoteYamlDiff($event)"
+                    (compareRemoteFile)="onRemoteFileCompare($event)"
+                  />
+                } @placeholder {
+                  <p class="panel-hint">Loading Remote SSH, Dev Containers &amp; Kubernetes...</p>
+                }
+              }
             }
           </div>
         </section>
@@ -606,6 +780,26 @@
           } @placeholder {
             <p class="panel-hint">Loading AI Assistant...</p>
           }
+        } @else if (layoutService.rightDock().primaryToolId === 'ai-agent') {
+          @defer (on immediate) {
+            <dc-ai-agent-panel
+              [initialTab]="aiAgentInitialTab()"
+              [workspaceName]="activeProjectName()"
+              (openLocation)="onAiAgentOpenLocation($event)"
+              (openDiffReview)="onAiAgentDiffReview($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading AI Agent Mode...</p>
+          }
+        } @else if (layoutService.rightDock().primaryToolId === 'collab') {
+          @defer (on immediate) {
+            <dc-collab-panel
+              (openLocation)="onCollabOpenLocation($event)"
+              (followParticipantChanged)="onCollabFollowChanged($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Live Share Collaboration...</p>
+          }
         } @else {
           <div class="island-header">
             <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
@@ -640,6 +834,32 @@
       >
         <dc-icon name="sparkles" [size]="16" />
         <span class="stripe-label">AI</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        aria-label="AI Agent Mode and Code Review"
+        dcTooltip="Autonomous AI Agent, Multi-File Diff & Code Review"
+        [class.active]="
+          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'ai-agent'
+        "
+        (click)="selectRightTool('ai-agent')"
+      >
+        <dc-icon name="bot" [size]="16" />
+        <span class="stripe-label">Agent</span>
+      </button>
+      <button
+        type="button"
+        class="stripe-btn"
+        aria-label="Live Share Collaboration"
+        dcTooltip="Real-Time Collaborative Editing & Live Share"
+        [class.active]="
+          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'collab'
+        "
+        (click)="selectRightTool('collab')"
+      >
+        <dc-icon name="users" [size]="16" />
+        <span class="stripe-label">Live</span>
       </button>
       <button
         type="button"
@@ -696,11 +916,72 @@
 
   <!-- Bottom Status Bar -->
   <footer class="status-bar" role="contentinfo">
-    <dc-breadcrumbs
-      [segments]="breadcrumbSegments()"
-      (segmentSelected)="onBreadcrumbSelect($event)"
-    />
+    <div class="status-left">
+      <button
+        type="button"
+        class="status-pill"
+        [class.status-pill-remote]="remoteService.activeTransportLabel() !== 'Local'"
+        aria-label="Remote workspace transport"
+        dcTooltip="Active Remote Transport (SSH / Dev Container / Local)"
+        (click)="selectBottomTool('remote')"
+      >
+        <dc-icon name="cloud" [size]="11" />
+        <span>{{ remoteService.activeTransportLabel() }}</span>
+      </button>
+      <button
+        type="button"
+        class="status-pill"
+        [class.status-pill-warn]="securityService.restrictedMode()"
+        aria-label="Workspace Trust status"
+        dcTooltip="Workspace Trust & Security Center"
+        (click)="openSecuritySection('trust-security')"
+      >
+        <dc-icon
+          [name]="securityService.restrictedMode() ? 'shield-alert' : 'shield'"
+          [size]="11"
+        />
+        <span>{{ securityService.restrictedMode() ? 'Restricted Mode' : 'Trusted' }}</span>
+      </button>
+      <dc-breadcrumbs
+        [segments]="breadcrumbSegments()"
+        (segmentSelected)="onBreadcrumbSelect($event)"
+      />
+    </div>
     <div class="status-right">
+      <button
+        type="button"
+        class="status-pill"
+        aria-label="IDE resource monitor"
+        dcTooltip="Open Process Monitor & Diagnostics"
+        (click)="openSecuritySection('processes-logs')"
+      >
+        <dc-icon name="cpu" [size]="11" />
+        <span>
+          CPU {{ securityService.totalCpuPct() }}% | RAM {{ securityService.totalRamMb() }} MB
+        </span>
+      </button>
+      <button
+        type="button"
+        class="status-pill"
+        aria-label="Workspace indexer status"
+        dcTooltip="Open Background Indexer & Code Analysis"
+        (click)="openAnalysisSection('indexer')"
+      >
+        <dc-icon name="activity" [size]="11" />
+        <span>Indexed {{ codeAnalysisService.indexedFiles() }} files</span>
+      </button>
+      @if (collabService.sessionActive()) {
+        <button
+          type="button"
+          class="status-pill status-pill-collab"
+          aria-label="Live Share active session"
+          dcTooltip="Open Live Share Collaboration"
+          (click)="selectRightTool('collab')"
+        >
+          <dc-icon name="users" [size]="11" />
+          <span>Live: {{ collabService.participants().length }}</span>
+        </button>
+      }
       <span>{{ statusCaretLabel() }}</span>
       <span>{{ statusLineEndingLabel() }}</span>
       <span>{{ statusEncodingLabel() }}</span>
@@ -775,6 +1056,34 @@
     [open]="recentLocationsOpen()"
     (locationSelected)="onRecentLocationSelected($event)"
     (closed)="recentLocationsOpen.set(false)"
+  />
+
+  <!-- Prompt 034 Tab Action Dialogs -->
+  <dc-copy-path-dialog
+    [open]="copyPathDialogOpen()"
+    [filePath]="copyPathTarget() || activeFileDisplayPath()"
+    [workspaceRoot]="activeProjectRoot()"
+    [repoRoot]="activeProjectRoot()"
+    [line]="copyPathLine()"
+    [column]="copyPathColumn()"
+    [branchOrCommit]="gitBranchLabel()"
+    (copied)="onCopyPathCopied($event)"
+    (closed)="copyPathDialogOpen.set(false)"
+  />
+
+  <dc-create-gist-dialog
+    [open]="createGistDialogOpen()"
+    [initialFileName]="gistTargetFileName() || activeFileDisplayName()"
+    [initialContent]="gistTargetContent()"
+    (gistCreated)="onGistCreated($event)"
+    (closed)="createGistDialogOpen.set(false)"
+  />
+
+  <dc-local-history-label-dialog
+    [open]="historyLabelDialogOpen()"
+    [filePath]="historyLabelTargetPath() || activeFileDisplayPath()"
+    (labelCreated)="onLocalHistoryLabelCreated($event)"
+    (closed)="historyLabelDialogOpen.set(false)"
   />
 
   @if (

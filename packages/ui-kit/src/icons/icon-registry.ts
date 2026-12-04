@@ -729,6 +729,96 @@ export const ICON_REGISTRY = {
   record: {
     primitives: [c(8, 8, 5.5), c(8, 8, 2.5, 'currentColor')],
   },
+  // Wave-3 Icons (Security, Profiler, Cloud/K8s, Graph, Collab, Marketplace, Agent)
+  shield: {
+    primitives: [p('M8 2L13.5 4.2v3.6c0 3.3-2.3 5.5-5.5 6.4-3.2-.9-5.5-3.1-5.5-6.4V4.2L8 2z')],
+  },
+  'shield-alert': {
+    primitives: [
+      p('M8 2L13.5 4.2v3.6c0 3.3-2.3 5.5-5.5 6.4-3.2-.9-5.5-3.1-5.5-6.4V4.2L8 2z'),
+      l(8, 5.5, 8, 8.8),
+      c(8, 10.8, 0.7, 'currentColor'),
+    ],
+  },
+  flame: {
+    primitives: [
+      p(
+        'M8.5 2C11.2 4.5 13 6.8 13 9.5a5 5 0 0 1-10 0c0-2 1.2-3.8 2.8-5.2-.1 1.4.5 2.4 1.5 2.8-.2-1.8.3-3.6 1.2-5.1z',
+      ),
+    ],
+  },
+  cpu: {
+    primitives: [
+      r(4.5, 4.5, 7, 7, 1),
+      r(6.5, 6.5, 3, 3, 0.4),
+      l(6.5, 2, 6.5, 4.5),
+      l(9.5, 2, 9.5, 4.5),
+      l(6.5, 11.5, 6.5, 14),
+      l(9.5, 11.5, 9.5, 14),
+      l(2, 6.5, 4.5, 6.5),
+      l(2, 9.5, 4.5, 9.5),
+      l(11.5, 6.5, 14, 6.5),
+      l(11.5, 9.5, 14, 9.5),
+    ],
+  },
+  activity: {
+    primitives: [pl('1.8 8.5 4.5 8.5 6.2 3.5 9.2 12.5 11.2 8.5 14.2 8.5')],
+  },
+  cloud: {
+    primitives: [p('M4.5 12.5h7.5a2.8 2.8 0 0 0 .4-5.6A4.2 4.2 0 0 0 4.3 6a3.1 3.1 0 0 0 .2 6.5z')],
+  },
+  users: {
+    primitives: [
+      c(6, 5.5, 2.2),
+      p('M2 13.5c.6-2.2 2-3.2 4-3.2s3.4 1 4 3.2'),
+      c(11.2, 6, 1.8),
+      p('M10.5 10.6c1.5.2 2.7 1.1 3.3 2.9'),
+    ],
+  },
+  share: {
+    primitives: [
+      c(12, 3.8, 1.7),
+      c(4, 8, 1.7),
+      c(12, 12.2, 1.7),
+      l(5.5, 7.2, 10.5, 4.6),
+      l(5.5, 8.8, 10.5, 11.4),
+    ],
+  },
+  network: {
+    primitives: [
+      c(8, 3.2, 1.8),
+      c(3.5, 12.2, 1.8),
+      c(12.5, 12.2, 1.8),
+      l(7.1, 4.8, 4.4, 10.6),
+      l(8.9, 4.8, 11.6, 10.6),
+      l(5.3, 12.2, 10.7, 12.2),
+    ],
+  },
+  bot: {
+    primitives: [
+      r(3, 5, 10, 8, 1.8),
+      l(8, 2.2, 8, 5),
+      c(8, 2, 0.7, 'currentColor'),
+      c(6, 8.8, 0.9, 'currentColor'),
+      c(10, 8.8, 0.9, 'currentColor'),
+      l(6, 11.2, 10, 11.2),
+    ],
+  },
+  gauge: {
+    primitives: [
+      p('M2.5 11.5a6 6 0 1 1 11 0'),
+      l(8, 10.5, 11.2, 6.8),
+      c(8, 10.5, 1.1, 'currentColor'),
+    ],
+  },
+  store: {
+    primitives: [
+      p('M2.5 6.5l1-3.5h9l1 3.5'),
+      p('M3.5 6.5v6.5h9V6.5'),
+      r(6.5, 9, 3, 4, 0.4),
+      l(2.5, 6.5, 13.5, 6.5),
+    ],
+  },
 } as const satisfies Record<string, DcIconDefinition>;
 
 export type DcIconName = keyof typeof ICON_REGISTRY;
@@ -848,6 +938,7 @@ export function resolveFileIcon(
     case 'htm':
     case 'xml':
     case 'svg':
+    case 'svelte':
       return { icon: 'code', tone: 'danger', variant: 'markup' };
     case 'css':
     case 'scss':

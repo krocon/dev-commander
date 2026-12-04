@@ -229,6 +229,8 @@
   gap: 6px;
   align-items: center;
   padding-top: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .stripe-btn {
@@ -485,6 +487,9 @@
 .bottom-tabs {
   display: flex;
   gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  min-width: 0;
 }
 
 .bottom-tab {
@@ -495,6 +500,8 @@
   color: var(--dc-text-muted);
   cursor: pointer;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bottom-tab.active {
@@ -564,17 +571,58 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 0 12px;
   background: var(--dc-bg-header);
   border-top: 1px solid var(--dc-border-subtle);
   font-size: 11px;
   color: var(--dc-text-muted);
+  overflow-x: auto;
+}
+
+.status-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .status-right {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border-subtle);
+  background: var(--dc-bg-surface-alt);
+  color: var(--dc-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.status-pill:hover {
+  background: var(--dc-bg-hover);
+  border-color: var(--dc-border);
+}
+
+.status-pill-warn {
+  border-color: var(--dc-warning);
+  color: var(--dc-warning);
+}
+
+.status-pill-remote,
+.status-pill-collab {
+  border-color: var(--dc-accent);
+  color: var(--dc-accent);
 }
 
 .settings-form {

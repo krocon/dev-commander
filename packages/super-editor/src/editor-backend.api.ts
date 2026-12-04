@@ -3,7 +3,16 @@ import { autoClosePartnerFor, expandPostfixClient, transformTextCase } from './e
 
 export type LineEnding = 'lf' | 'crlf' | 'cr';
 
-export type EncodingKind = 'utf8' | 'utf8Bom' | 'utf16Le' | 'utf16Be' | 'windows1252' | 'latin1';
+export type EncodingKind =
+  | 'utf8'
+  | 'utf8Bom'
+  | 'utf16Le'
+  | 'utf16Be'
+  | 'windows1252'
+  | 'latin1'
+  | 'shiftJis'
+  | 'eucKr'
+  | 'gb18030';
 
 export type LanguageId =
   | 'plainText'
@@ -19,7 +28,9 @@ export type LanguageId =
   | 'dockerfile'
   | 'toml'
   | 'yaml'
-  | 'http';
+  | 'http'
+  | 'shell'
+  | 'svelte';
 
 export type TokenKind =
   | 'keyword'
@@ -265,6 +276,13 @@ export interface EditorBackendApi {
   ): Promise<{ replaced: number; frame: ViewportFrame }>;
   setLineEnding(bufferId: string, lineEnding: LineEnding): Promise<ViewportFrame>;
   setIndentStyle(bufferId: string, indentStyle: IndentStyle): Promise<ViewportFrame>;
+  setLanguage?(bufferId: string, language: LanguageId): Promise<ViewportFrame>;
+  setEncoding?(
+    bufferId: string,
+    encoding: EncodingKind,
+    mode?: 'reopen' | 'save',
+  ): Promise<ViewportFrame>;
+  replaceAllText?(bufferId: string, text: string): Promise<ViewportFrame>;
   setDecorations(
     bufferId: string,
     owner: string,
@@ -349,6 +367,13 @@ export function detectLanguageFromPath(path: string | null | undefined): Languag
     case 'http':
     case 'rest':
       return 'http';
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'ps1':
+      return 'shell';
+    case 'svelte':
+      return 'svelte';
     default:
       return 'plainText';
   }
@@ -574,7 +599,13 @@ function highlightLineInMemory(
         push(i, len, 'comment');
         break;
       }
-      if (ch === '#' && (language === 'yaml' || language === 'toml' || language === 'dockerfile')) {
+      if (
+        ch === '#' &&
+        (language === 'yaml' ||
+          language === 'toml' ||
+          language === 'dockerfile' ||
+          language === 'shell')
+      ) {
         push(i, len, 'comment');
         break;
       }
@@ -1112,7 +1143,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     bufferId: string,
   ): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }> {
     const payload = await this.getSelectedText(bufferId);
-    const buf = this.requireBuffer(bufferId);
+    this.requireBuffer(bufferId);
     if (payload.wholeLine) {
       const frame = await this.runOperation(bufferId, 'deleteLines');
       return { ...payload, frame };
@@ -1240,7 +1271,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     replacement: string,
     options: SearchOptions,
   ): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
+    this.requireBuffer(bufferId);
     const actualReplacement = options.preserveCase
       ? preserveReplacementCase(match.matchedText, replacement)
       : replacement;
@@ -1855,6 +1886,39 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       useTabs: indentStyle.useTabs,
       size: Math.max(1, Math.min(8, Math.round(indentStyle.size))),
     };
+    return this.frameFromLastViewport(buf);
+  }
+
+  async setLanguage(bufferId: string, language: LanguageId): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    buf.language = language;
+    return this.frameFromLastViewport(buf);
+  }
+
+  async setEncoding(
+    bufferId: string,
+    encoding: EncodingKind,
+    _mode: 'reopen' | 'save' = 'save',
+  ): Promise<ViewportFrame> {
+    void _mode;
+    const buf = this.requireBuffer(bufferId);
+    buf.encoding = encoding;
+    return this.frameFromLastViewport(buf);
+  }
+
+  async replaceAllText(bufferId: string, text: string): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    const normalized = normalizeNewlines(text);
+    if (normalized === buf.text) {
+      return this.frameFromLastViewport(buf);
+    }
+    this.pushSnapshot(buf);
+    buf.text = normalized;
+    buf.carets = buf.carets.map((c) => ({
+      anchor: this.clampPosition(buf.text, c.anchor),
+      head: this.clampPosition(buf.text, c.head),
+      virtualCol: null,
+    }));
     return this.frameFromLastViewport(buf);
   }
 

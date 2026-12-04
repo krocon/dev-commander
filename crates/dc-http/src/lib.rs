@@ -5,11 +5,17 @@
 //! `curl`-backed HTTPS fallback, post-response assertions, redacted persistent history,
 //! cURL importing, and multi-language snippet generation.
 
+pub mod api_explorer;
 pub mod client;
 pub mod codegen;
 pub mod env;
 pub mod models;
 pub mod parser;
+
+pub use api_explorer::{
+    ApiEndpointNode, ApiExplorerTree, ApiParameterSpec, ApiSpecKind,
+    generate_http_request_for_endpoint, parse_graphql_schema, parse_openapi_json,
+};
 
 pub use client::{
     HISTORY_FILE_NAME, HttpClient, HttpHistoryStore, build_redacted_history_entry,

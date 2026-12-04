@@ -349,6 +349,7 @@ export class EditorPeekZoneComponent {
             role="option"
             class="ov-clip-row"
             [class.active]="idx === 0"
+            [attr.aria-selected]="idx === 0"
             (click)="selected.emit(entry)"
           >
             <span class="ov-clip-idx">{{ idx + 1 }}</span>
@@ -487,3 +488,340 @@ export type EditorOverlayCodeActions = readonly EditorCodeActionItem[];
 export type EditorOverlayHover = EditorHoverCard;
 export type EditorOverlaySignature = EditorSignatureHelp;
 export type EditorOverlayGitHunk = EditorGitHunk;
+
+@Component({
+  selector: 'dc-editor-hunk-peek',
+  imports: [DcIconComponent],
+  template: `
+    <div class="se-hunk-peek" role="region" aria-label="Inline Git diff hunk">
+      <div class="se-hunk-header">
+        <span>Git {{ hunk().kind }} hunk (L{{ hunk().startLine }}-{{ hunk().endLine }})</span>
+        <div class="se-hunk-actions">
+          <button type="button" class="ov-btn" (click)="stageHunk.emit(hunk())">Stage Hunk</button>
+          <button type="button" class="ov-btn" (click)="revertHunk.emit(hunk())">
+            Revert Hunk
+          </button>
+          <button
+            type="button"
+            class="ov-icon-btn"
+            aria-label="Close hunk diff"
+            (click)="closed.emit()"
+          >
+            <dc-icon name="close" [size]="12" />
+          </button>
+        </div>
+      </div>
+      <pre class="se-hunk-orig">{{ originalText() }}</pre>
+    </div>
+  `,
+  styles: `
+    .se-hunk-peek {
+      margin: 3px 14px 4px 74px;
+      border: 1px solid var(--dc-border);
+      border-left: 3px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      overflow: hidden;
+    }
+
+    .se-hunk-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      background: var(--dc-bg-header);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .se-hunk-actions {
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .se-hunk-orig {
+      margin: 0;
+      padding: 6px 10px;
+      background: var(--ed-diff-removed);
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      overflow-x: auto;
+    }
+
+    .ov-btn,
+    .ov-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: var(--dc-radius-sm);
+      cursor: pointer;
+    }
+
+    .ov-btn:hover,
+    .ov-icon-btn:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+  `,
+})
+export class EditorHunkPeekComponent {
+  readonly hunk = input.required<EditorGitHunk>();
+  readonly stageHunk = output<EditorGitHunk>();
+  readonly revertHunk = output<EditorGitHunk>();
+  readonly closed = output<void>();
+
+  readonly originalText = computed(
+    () => this.hunk().originalLines.join('\n') || '(empty original)',
+  );
+}
+
+@Component({
+  selector: 'dc-editor-floating-overlays',
+  imports: [DcIconComponent],
+  template: `
+    @if (signatureHelp(); as sig) {
+      <div class="se-sig-popup" role="status" aria-label="Parameter hints">
+        <span class="se-sig-text">{{ sig.signatures[sig.activeSignature]?.label }}</span>
+        <button
+          type="button"
+          class="ov-icon-btn"
+          aria-label="Close parameter hints"
+          (click)="signatureClosed.emit()"
+        >
+          <dc-icon name="close" [size]="11" />
+        </button>
+      </div>
+    }
+
+    @if (hoverCard(); as hover) {
+      <div class="se-hover-card" role="dialog" aria-label="Symbol documentation">
+        <div class="se-hover-head">
+          <code>{{ hover.signature }}</code>
+          <button
+            type="button"
+            class="ov-icon-btn"
+            aria-label="Close hover card"
+            (click)="hoverClosed.emit()"
+          >
+            <dc-icon name="close" [size]="11" />
+          </button>
+        </div>
+        <p class="se-hover-doc">{{ hover.documentation }}</p>
+        <div class="se-hover-links">
+          <button type="button" class="ov-btn" (click)="peekRequested.emit()">
+            Peek Definition
+          </button>
+          <button type="button" class="ov-btn" (click)="renameRequested.emit()">Rename (F2)</button>
+        </div>
+      </div>
+    }
+
+    @if (codeActionsOpen() && codeActions().length > 0) {
+      <div class="se-code-actions" role="menu" aria-label="Code Actions and Quick Fixes">
+        @for (action of codeActions(); track action.id) {
+          <button
+            type="button"
+            role="menuitem"
+            class="se-ca-item"
+            (click)="codeActionSelected.emit(action)"
+          >
+            <dc-icon
+              [name]="
+                action.category === 'ai'
+                  ? 'sparkles'
+                  : action.category === 'quickfix'
+                    ? 'lightbulb'
+                    : 'wand'
+              "
+              [size]="13"
+              tone="accent"
+            />
+            <span>{{ action.title }}</span>
+          </button>
+        }
+      </div>
+    }
+
+    @if (inlineRenameOpen()) {
+      <form
+        class="se-rename-box"
+        role="dialog"
+        aria-label="Rename symbol"
+        (submit)="onRenameSubmit($event)"
+      >
+        <dc-icon name="edit" [size]="13" tone="accent" />
+        <input
+          type="text"
+          class="se-rename-input"
+          aria-label="New symbol name"
+          [value]="inlineRenameDraft()"
+          (input)="onRenameInput($event)"
+          (keydown.escape)="renameCanceled.emit()"
+        />
+        <button type="submit" class="ov-btn active">Rename</button>
+        <button
+          type="button"
+          class="ov-icon-btn"
+          aria-label="Cancel rename"
+          (click)="renameCanceled.emit()"
+        >
+          <dc-icon name="close" [size]="12" />
+        </button>
+      </form>
+    }
+  `,
+  styles: `
+    .se-sig-popup,
+    .se-hover-card,
+    .se-code-actions,
+    .se-rename-box {
+      position: absolute;
+      left: 84px;
+      top: 12px;
+      z-index: 48;
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-md);
+      box-shadow: var(--dc-shadow);
+    }
+
+    .se-sig-popup {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .se-hover-card {
+      max-width: 420px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .se-hover-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .se-hover-doc {
+      margin: 0;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-hover-links {
+      display: flex;
+      gap: 6px;
+    }
+
+    .se-code-actions {
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 240px;
+    }
+
+    .se-ca-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      border: none;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      font-size: 12px;
+      padding: 5px 8px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .se-ca-item:hover {
+      background: var(--dc-bg-selected);
+    }
+
+    .se-rename-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+    }
+
+    .se-rename-input {
+      border: 1px solid var(--dc-accent);
+      border-radius: var(--dc-radius-sm);
+      background: var(--ed-bg);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      padding: 3px 6px;
+      width: 180px;
+    }
+
+    .ov-btn,
+    .ov-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-size: 11px;
+      padding: 3px 6px;
+      border-radius: var(--dc-radius-sm);
+      cursor: pointer;
+    }
+
+    .ov-btn:hover,
+    .ov-icon-btn:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .ov-btn.active {
+      background: var(--dc-bg-selected);
+      border-color: var(--dc-accent);
+      color: var(--dc-text);
+    }
+  `,
+})
+export class EditorFloatingOverlaysComponent {
+  readonly signatureHelp = input<EditorSignatureHelp | null>(null);
+  readonly hoverCard = input<EditorHoverCard | null>(null);
+  readonly codeActionsOpen = input<boolean>(false);
+  readonly codeActions = input<readonly EditorCodeActionItem[]>([]);
+  readonly inlineRenameOpen = input<boolean>(false);
+  readonly inlineRenameDraft = input<string>('');
+
+  readonly signatureClosed = output<void>();
+  readonly hoverClosed = output<void>();
+  readonly peekRequested = output<void>();
+  readonly renameRequested = output<void>();
+  readonly codeActionSelected = output<EditorCodeActionItem>();
+  readonly renameDraftChange = output<string>();
+  readonly renameCommitted = output<void>();
+  readonly renameCanceled = output<void>();
+
+  onRenameInput(event: Event): void {
+    this.renameDraftChange.emit((event.target as HTMLInputElement).value);
+  }
+
+  onRenameSubmit(event: Event): void {
+    event.preventDefault();
+    this.renameCommitted.emit();
+  }
+}

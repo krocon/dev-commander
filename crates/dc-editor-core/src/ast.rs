@@ -243,7 +243,7 @@ fn parse_syntax_tree_with_version(text: &str, lang: LanguageId, version: u64) ->
         LanguageId::Sql => parse_sql(&slices, text),
         LanguageId::Css => parse_css(&slices, text),
         LanguageId::Json => parse_json(&slices, text),
-        LanguageId::Html => parse_markup(&slices, text, true),
+        LanguageId::Html | LanguageId::Svelte => parse_markup(&slices, text, true),
         LanguageId::Xml => parse_markup(&slices, text, false),
         LanguageId::Markdown => parse_markdown(&slices),
         _ => Vec::new(),
@@ -832,7 +832,10 @@ pub fn auto_indent_lines(
         .saturating_sub(1)
         .min(lines.len().saturating_sub(1));
 
-    let is_markup = matches!(lang, LanguageId::Html | LanguageId::Xml);
+    let is_markup = matches!(
+        lang,
+        LanguageId::Html | LanguageId::Xml | LanguageId::Svelte
+    );
     let mut depth = 0_usize;
     let mut result = Vec::with_capacity(lines.len());
 
@@ -856,7 +859,11 @@ pub fn auto_indent_lines(
         }
 
         if is_markup {
-            depth = next_markup_depth(depth, trimmed, lang == LanguageId::Html);
+            depth = next_markup_depth(
+                depth,
+                trimmed,
+                matches!(lang, LanguageId::Html | LanguageId::Svelte),
+            );
         } else {
             depth = next_brace_depth(depth, trimmed);
         }
@@ -966,7 +973,11 @@ pub fn highlight_occurrences(
 pub fn extract_tag_tree_spans(text: &str, lang: LanguageId, max_depth: usize) -> Vec<TagDepthSpan> {
     if !matches!(
         lang,
-        LanguageId::Html | LanguageId::Xml | LanguageId::TypeScript | LanguageId::JavaScript
+        LanguageId::Html
+            | LanguageId::Xml
+            | LanguageId::Svelte
+            | LanguageId::TypeScript
+            | LanguageId::JavaScript
     ) {
         return Vec::new();
     }

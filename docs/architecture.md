@@ -17,7 +17,7 @@ Durch das duale **pnpm Workspace + Cargo Workspace Monorepo** entstehen vier Ker
 | **File-Compare** | `crates/dc-diff` | `packages/file-compare` | `apps/file-compare-app` | 2-Wege/3-Wege Datei- & Ordner-Vergleich + Merge |
 | **Git-Browser** | `crates/dc-git` | `packages/git-browser` | `apps/git-browser-app` | Branch-Baum, Commit-Graph, Log, Staging, Commit, Blame, Worktrees |
 | **Shell (Console)** | `crates/dc-shell` | `packages/shell-console` | `apps/shell-app` | Integriertes Multi-Tab PTY-Terminal (Bash/Zsh/Pwsh) + AI-Agent-Starter |
-| **Dev Commander IDE** | `apps/ide/src-tauri` + `dc-core`, `dc-lsp`, `dc-docker`, `dc-ai`, `dc-sql`, `dc-debug`, `dc-test`, `dc-http`, `dc-ext` | `packages/ui-kit`, `packages/ide-workbench` | `apps/ide` | Komplette IDE (JS/TS, SQL, Rust, npm/pnpm, Frameworks, Git, Docker, KI, DAP-Debugger, Test-Runner, HTTP/GraphQL, Extensions) |
+| **Dev Commander IDE** | `apps/ide/src-tauri` + `dc-core`, `dc-lsp`, `dc-docker`, `dc-ai`, `dc-sql`, `dc-debug`, `dc-test`, `dc-http`, `dc-ext`, `dc-index`, `dc-devtools`, `dc-profile`, `dc-remote`, `dc-k8s`, `dc-arch`, `dc-collab` | `packages/ui-kit`, `packages/ide-workbench` | `apps/ide` | Komplette IDE (JS/TS, SQL, Rust, Frameworks, Git, Docker, KI-Agent, DAP-Debugger, Test-Runner, HTTP/GraphQL, Security/Trust, Indexer/Analyse, Web-Studio/CDP, Profiler, Marketplace/WASM, Remote/K8s, Architektur-Graph, Live Share) |
 
 ---
 
@@ -48,8 +48,15 @@ Durch das duale **pnpm Workspace + Cargo Workspace Monorepo** entstehen vier Ker
 |   |-- crates/dc-ai           (Claude Code, Gemini CLI, ChatGPT/Codex, API & MCP)       |
 |   |-- crates/dc-debug        (DAP 1.60+ Client, Breakpoint Groups, launch.json)        |
 |   |-- crates/dc-test         (Test Discovery, Parsers, Live Unit Testing, Coverage)    |
-|   |-- crates/dc-http         (Native HTTP/REST/GraphQL Client, .http Parser, Chaining) |
-|   +-- crates/dc-ext          (Declarative Extension Registry, VS Code/WebStorm Import) |
+|   |-- crates/dc-http         (Native HTTP/REST/GraphQL Client, .http Parser, OpenAPI)  |
+|   |-- crates/dc-ext          (Marketplace Open VSX, SHA-256, Sandboxed WASM Ext Host)  |
+|   |-- crates/dc-index        (SQLite WAL + FTS5 Background Indexer, Metrics, Clones)   |
+|   |-- crates/dc-devtools     (CDP Console/Network/DOM/CSS Inspector, Static Preview)   |
+|   |-- crates/dc-profile      (V8 CPU/Folded Flamegraph, Heap Leak Delta, Self-Profile) |
+|   |-- crates/dc-remote       (SSH Config/Tunnels/SFTP, Dev Containers + Trust Gate)    |
+|   |-- crates/dc-k8s          (Kubeconfig, Workloads, Masked Secrets, Helm, YAML Diff)  |
+|   |-- crates/dc-arch         (Workspace/Import Graphs, Tarjan Cycles, Impact, Export)  |
+|   +-- crates/dc-collab       (RGA Text CRDT, Host Approval, Roles, .dccollabignore)    |
 +----------------------------------------------------------------------------------------+
 ```
 
@@ -81,15 +88,22 @@ dev-commander/
 │   ├── dc-ai/                     # AI Providers, CLI Agents & MCP
 │   ├── dc-debug/                  # DAP Debugger Engine (Node/TS/Rust/Mock)
 │   ├── dc-test/                   # Test Runner, Live Unit Testing & Coverage Engine
-│   ├── dc-http/                   # HTTP / REST / GraphQL Client Engine
-│   └── dc-ext/                    # Declarative Extensions & VS Code / WebStorm Importer
+│   ├── dc-http/                   # HTTP / REST / GraphQL Client & OpenAPI/GraphQL Explorer
+│   ├── dc-ext/                    # Extensions, Marketplace (Open VSX, SHA-256) & Sandboxed WASM Host
+│   ├── dc-index/                  # SQLite WAL + FTS5 Background Indexer, Complexity, Clones & Dead Code
+│   ├── dc-devtools/               # Chrome DevTools Protocol (CDP) & Loopback Static Preview Server
+│   ├── dc-profile/                # V8 CPU Flamegraph, Heap Snapshot Diff & IDE Self-Profiler
+│   ├── dc-remote/                 # SSH Config/Tunnels, SFTP Explorer & Dev Containers
+│   ├── dc-k8s/                    # Kubernetes Explorer (Workloads, Masked Secrets, Helm, Dry-Run Diff)
+│   ├── dc-arch/                   # Dependency Graph, Tarjan SCC Cycles, Coupling, Rules & Mermaid/SVG
+│   └── dc-collab/                 # RGA Text CRDT Co-Editing, Host Approval, Roles & Follow Mode
 ├── packages/
-│   ├── ui-kit/                    # @dev-commander/ui-kit: 24 Themes, 124 SVG Icons (4 Icon-Themes), Docking, Actions
-│   ├── super-editor/              # @dev-commander/super-editor: VS-Code-Paritaet, Maus-Selektion, Minimap, Peek, Inline Git
+│   ├── ui-kit/                    # @dev-commander/ui-kit: 24 Themes, 136 SVG Icons, Cascading Menus, Command History
+│   ├── super-editor/              # @dev-commander/super-editor: VS-Code-Paritaet, Tab-Aktionen, Read-Only/Encoding, Error Lens, SVG Preview, Remote Presence
 │   ├── file-compare/              # @dev-commander/file-compare: Diff, Folder Compare, 3-Wege-Merge mit Checkboxen
 │   ├── git-browser/               # @dev-commander/git-browser: Graph, Staging, Changelists/Shelf, Rebase, PRs
-│   ├── shell-console/             # @dev-commander/shell-console: Multi-Tab PTY Terminal & AI Agents
-│   └── ide-workbench/             # @dev-commander/ide-workbench: Explorer, Debug, Tests, HTTP, Extensions, Power Tools, Services
+│   ├── shell-console/             # @dev-commander/shell-console: Multi-Tab PTY Terminal, AI Prompt Bar (Cmd+I) & Shared Mode
+│   └── ide-workbench/             # @dev-commander/ide-workbench: Explorer, Debug, Tests, HTTP, Security, Analysis, AI Agent, Web Studio, Profiler, Marketplace, Remote/K8s, Architecture, Live Share
 └── apps/
     ├── ide/                       # Dev Commander IDE (Angular 22 + src-tauri/ Tauri 2)
     ├── super-editor-app/          # Standalone Super-Editor
@@ -159,18 +173,35 @@ dev-commander/
 | `core_load_profiles` / `core_save_profiles` / `core_load_tasks` / `core_detect_listening_ports` / `core_parse_cli_args` | `configDir?`, `workspaceRoot`, `args` | `ProfileStoreState` / `WorkspaceTask[]` / `ListeningPortInfo[]` / `CliLaunchAction` | `dc-core` |
 | `git_stage_hunk_patch` / `git_suggest_conventional_scopes` / `git_list_pull_requests` / `git_validate_rebase_plan` | `repoPath`, `patch`, `changedPaths`, `RebasePlanItem[]` | `()` / `string[]` / `PullRequestSummary[]` | `dc-git` |
 | `ext_discover_extensions` / `ext_set_enabled` / `ext_import_vscode_theme` / `ext_import_vscode_snippets` / `ext_import_webstorm_templates` / `ext_preview_migration` | `workspaceRoot?`, `profileId`, `json/xml`, `sourceDir` | `InstalledExtension[]` / `ImportedThemeTokens` / `ImportedSnippet[]` / `ImportPreviewItem[]` | `dc-ext` |
+| `tab_copy_path_references` / `tab_toggle_ignore_entry` / `tab_open_external_terminal` / `tab_put_local_history_label` / `tab_create_gist` (`wave3_commands.rs`) | `filePath`, `workspaceRoot`, `CreateGistRequest` | `CopyPathReferenceItem[]` / `IgnoreToggleResult` / `ExternalTerminalLaunch` / `GistResult` | `dc-core`, `dc-git` |
+| `security_check_workspace_trust` / `security_scan_secrets` / `security_parse_audit` / `recovery_list_snapshots` / `diag_list_processes` / `diag_export_sanitized_bundle` | `workspaceRoot`, `text`, `auditOutput` | `TrustDecision` / `SecretFinding[]` / `VulnerabilityFinding[]` / `RecoveryEntry[]` / `SanitizedBundle` | `dc-core` |
+| `workspace_load_multi_root` / `workspace_resolve_layered_settings` / `workspace_parse_env_file` / `workspace_discover_build_targets` | `workspaceFile`, `trusted`, `envContent` | `MultiRootWorkspace` / `LayeredSettings` / `EnvEntry[]` / `BuildTarget[]` | `dc-core` |
+| `editor_set_read_only` / `editor_reopen_with_encoding` / `editor_merge_semantic_tokens` / `editor_convert_syntax` / `editor_move_symbol` / `editor_inspect_svg` | `bufferId`, `EncodingKind`, `SemanticTokens`, `svgSource` | `ViewportFrame` / `SemanticHighlightRow[]` / `SvgInspection` | `dc-editor-core`, `dc-lsp` |
+| `index_workspace_directory` / `index_query_symbols` / `index_fts_search` / `index_invalidate_caches` / `analysis_compute_metrics` / `analysis_detect_clones` / `analysis_detect_dead_code` | `workspaceRoot`, `query` | `IndexStats` / `IndexedSymbol[]` / `CodeMetric[]` / `CloneGroup[]` / `DeadCodeFinding[]` | `dc-index` |
+| `ai_agent_plan_goal` / `ai_agent_review_diff` / `ai_agent_generate_docs` / `ai_terminal_suggest` / `ai_codebase_qa` | `goal`, `trusted`, `diffText`, `question` | `AgentPlan` / `ReviewFinding[]` / `TerminalSuggestion` / `CodebaseAnswer` | `dc-ai` |
+| `devtools_inspect_mock_session` / `devtools_export_request_http` / `http_parse_api_schema` | `targetUrl`, `networkRequest`, `schemaText` | `CdpSessionSnapshot` / `.http` / `ApiEndpoint[]` | `dc-devtools`, `dc-http` |
+| `profile_parse_cpuprofile` / `profile_compute_diff_flamegraph` / `profile_compare_heap_snapshots` / `profile_ide_self_metrics` / `debug_list_os_processes` / `debug_read_disassembly` | `json`, `before`/`after` | `FlameGraphReport` / `HeapLeakReport` / `SelfProfileSnapshot` / `OsProcess[]` | `dc-profile`, `dc-debug` |
+| `marketplace_search` / `marketplace_install_verified` / `ext_host_execute_sandbox` / `ext_host_scaffold_template` | `query`, `packageId`, `SandboxPackage` | `MarketplaceListing[]` / `InstallOutcome` / `SandboxHostState` | `dc-ext` |
+| `remote_parse_ssh_config` / `remote_list_sftp` / `remote_parse_devcontainer` / `k8s_parse_kubeconfig` / `k8s_list_workloads` / `k8s_diff_dry_run` | `configText`, `trusted`, `context`, `namespace` | `SshHost[]` / `SftpEntry[]` / `DevContainerSpec` / `K8sWorkload[]` / `YamlDiff` | `dc-remote`, `dc-k8s` |
+| `arch_build_graph` / `arch_find_cycles` / `arch_check_boundary_rules` / `arch_impact_analysis` / `arch_export_mermaid` / `arch_export_svg` | `workspaceRoot`, `nodeId`, `ArchRule[]` | `ArchGraph` / `ArchCycle[]` / `RuleViolation[]` / `ImpactReport` / `string` | `dc-arch` |
+| `collab_create_session` / `collab_apply_crdt_ops` / `collab_check_ignore_exclusion` | `sessionName`, `CrdtOp[]`, `filePath` | `CollabSessionState` / `CrdtDocumentView` / `bool` | `dc-collab` |
 
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
 
 ---
 
-## 6. Performance-Benchmarks (Wave 2 / Prompt 033, Release-Build auf Apple Silicon)
+## 6. Performance-Benchmarks (Wave 2 & Wave 3 / Prompts 033 & 045, Release-Build auf Apple Silicon)
 
 Ausgefuehrt via `pnpm bench:rust` (`cargo test --release -- --ignored measure_ --nocapture`):
 
 | Benchmark | Zielwert | Gemessen | Status |
 |---|---|---|---|
-| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.089 ms` (`88.75 us`) | Bestanden |
-| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.015 ms` (`15.0 us`) | Bestanden |
-| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `22.97 ms` | Bestanden |
-| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `16.68 ms` | Bestanden |
+| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.065 ms` | Bestanden |
+| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.016 ms` | Bestanden |
+| `dc-editor-core`: 100.000 Zeilen Semantic-Token-Merge (400k Tokens) | `< 5 ms` | `0.038 ms` | Bestanden |
+| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `19.68 ms` | Bestanden |
+| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `13.90 ms` | Bestanden |
+| `dc-index`: 10.000 Dateien Cold-Index (SQLite WAL + FTS5) | `< 3000 ms` | `287 ms` (1-Datei-Reindex: `1 ms`, FTS5: `< 1 ms`, Symbol-Query 30k: `4 ms`) | Bestanden |
+| `dc-profile`: 50.000 Stack-Frames Aggregation + Flamegraph-Layout | `< 16 ms` | `4.44 ms` | Bestanden |
+| `dc-arch`: 1.000 Knoten / 2.002 Kanten Tarjan SCC + Coupling + Layout | `< 150 ms` | `2 ms` | Bestanden |
+| `dc-collab`: 1.000 parallele CRDT-Ops (4 Clients, Konvergenz) | `< 50 ms` | `3.32 ms` | Bestanden |

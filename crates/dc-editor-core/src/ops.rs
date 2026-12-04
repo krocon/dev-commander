@@ -9,6 +9,9 @@ use crate::session::{Caret, EditorSession, next_grapheme_col, prev_grapheme_col}
 impl EditorSession {
     /// Inserts `text` at every active caret, replacing any active selection and padding virtual space.
     pub fn insert_text(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
         if text.is_empty() && self.carets.iter().all(Caret::is_empty) {
             return;
         }
@@ -43,6 +46,9 @@ impl EditorSession {
 
     /// Inserts a newline at each caret, preserving the current line's leading indentation.
     pub fn insert_newline(&mut self) {
+        if self.read_only {
+            return;
+        }
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
             let (start, end) = caret.char_range(&self.document);
@@ -62,6 +68,9 @@ impl EditorSession {
 
     /// Grapheme-aware backward deletion across all carets (deletes selection if non-empty).
     pub fn delete_backward(&mut self) {
+        if self.read_only {
+            return;
+        }
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
             let (start, end) = caret.char_range(&self.document);
@@ -94,8 +103,16 @@ impl EditorSession {
         self.collapse_carets_after_insert(&deltas);
     }
 
+    /// Alias for [`Self::delete_backward`] matching standard keyboard backspace terminology.
+    pub fn backspace(&mut self) {
+        self.delete_backward();
+    }
+
     /// Grapheme-aware forward deletion across all carets (deletes selection if non-empty).
     pub fn delete_forward(&mut self) {
+        if self.read_only {
+            return;
+        }
         let doc_len = self.document.len_chars();
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {

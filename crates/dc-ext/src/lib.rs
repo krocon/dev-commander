@@ -1,14 +1,30 @@
 //! Declarative extension registry and VS Code / WebStorm configuration importer (`crates/dc-ext`).
 
+pub mod host;
 pub mod importer;
+pub mod marketplace;
 pub mod models;
 pub mod registry;
 
+pub use host::{
+    EXTENSION_ARCHIVE_FORMAT, EXTENSION_HOST_API_VERSION, EditorDecorationState, ExtensionOp,
+    HostCapability, PackedExtensionArchive, RegisteredHostCommand, SandboxExecutionError,
+    SandboxHostState, SandboxLimits, SandboxedExtensionHost, SandboxedExtensionPackage,
+    StatusBarItemState, WASM_MAGIC_HEADER, WASM_MINIMAL_MODULE, pack_extension_manifest_archive,
+    sample_wasm_extension_package, scaffold_extension_template,
+};
 pub use importer::{
     check_theme_tokens_contrast, import_vscode_keybindings_json, import_vscode_launch_json,
     import_vscode_snippets_json, import_vscode_tasks_json, import_vscode_theme_json,
     import_webstorm_live_templates_xml, normalize_hex_color, preview_vscode_migration,
     run_migration_import, strip_jsonc,
+};
+pub use marketplace::{
+    InstallPackageRequest, InstalledPackageLock, MARKETPLACE_LOCK_FILE_NAME, MarketplaceCategory,
+    MarketplaceClient, MarketplaceListing, MarketplaceSearchQuery, MarketplaceSearchResult,
+    MarketplaceSortOrder, MarketplaceUpdateInfo, MarketplaceVersionRecord, RegistryKind,
+    RegistrySourceConfig, WorkspaceRecommendations, compute_sha256_hex, is_elevated_permission,
+    parse_workspace_recommendations, verify_package_sha256,
 };
 pub use models::{
     ActiveContributions, AutoClosingPair, CURRENT_ENGINE_VERSION, CommandContribution,

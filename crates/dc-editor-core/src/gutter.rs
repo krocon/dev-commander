@@ -156,6 +156,7 @@ pub fn extract_gutter_markers(
         lang,
         LanguageId::Css
             | LanguageId::Html
+            | LanguageId::Svelte
             | LanguageId::TypeScript
             | LanguageId::JavaScript
             | LanguageId::Json

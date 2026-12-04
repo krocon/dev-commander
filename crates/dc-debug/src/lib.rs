@@ -10,12 +10,23 @@
 //! - [`client`]: Async [`DapClient`] over child-process stdio, TCP, or `tokio::io::duplex`.
 //! - [`mock`]: Deterministic in-process [`MockDapServer`] and [`MockDapSession`] over duplex streams.
 
+pub mod advanced;
 pub mod breakpoints;
 pub mod client;
 pub mod launch;
 pub mod mock;
 pub mod models;
 pub mod protocol;
+
+pub use advanced::{
+    CompoundSessionCoordinator, CompoundSessionEntry, DataBreakpoint, DataBreakpointAccess,
+    DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot, MemoryRow,
+    OsProcessInfo, SourcePathMapping, StepInTarget, WatchpointRegistry, build_hex_memory_rows,
+    detect_debug_port_and_runtime, filter_attachable_processes, list_attachable_processes,
+    map_local_to_remote, map_remote_to_local, mock_attachable_processes, mock_disassembly_listing,
+    mock_goto_targets, mock_memory_snapshot, mock_step_in_targets, parse_unix_ps_output,
+    parse_windows_process_output,
+};
 
 pub use breakpoints::{
     BreakpointGroup, BreakpointGroupSummary, BreakpointManager, BreakpointUpdate,

@@ -1,0 +1,1044 @@
+import { Injectable, computed, signal } from '@angular/core';
+import {
+  AgentApprovalPolicy,
+  AgentRunStatus,
+  AgentStepItem,
+  AgentToolTraceItem,
+  AiChangeSetFile,
+  AiChangeSetStatus,
+  AiCheckpointItem,
+  AiDiffReviewRequest,
+  AiReviewFindingItem,
+  AiReviewScope,
+  AiReviewSeverity,
+  AiTokenBudget,
+  CodebaseQaCitation,
+  CodebaseQaEntry,
+} from './ai-agent.models';
+
+const INITIAL_PLAN_STEPS: readonly AgentStepItem[] = [
+  {
+    id: 'step-1',
+    index: 1,
+    title: 'Inspect workspace index & active diagnostics',
+    detail: 'Read keymap conflict checker and LSP diagnostics across packages/ui-kit.',
+    status: 'completed',
+    toolName: 'search_workspace',
+    durationMs: 142,
+  },
+  {
+    id: 'step-2',
+    index: 2,
+    title: 'Draft atomic multi-file patch',
+    detail: 'Update keymap conflict resolver, Rust command validator, and unit tests.',
+    status: 'completed',
+    toolName: 'propose_edit',
+    durationMs: 380,
+  },
+  {
+    id: 'step-3',
+    index: 3,
+    title: 'Verify unit tests & clippy gate',
+    detail: 'Run cargo test -p dc-ai and Vitest suite after user approval.',
+    status: 'running',
+    toolName: 'run_tests',
+  },
+];
+
+const INITIAL_TOOL_TRACE: readonly AgentToolTraceItem[] = [
+  {
+    id: 'trace-1',
+    toolName: 'search_workspace',
+    summary: 'Located 4 references to detectKeymapConflicts via dc-index FTS5',
+    argumentsPreview: '{ query: "detectKeymapConflicts", limit: 20 }',
+    risk: 'readOnly',
+    status: 'completed',
+    timestamp: '10:14:02',
+    outputPreview: 'packages/ui-kit/src/actions/action-catalog.service.ts:118',
+    requiresApproval: false,
+  },
+  {
+    id: 'trace-2',
+    toolName: 'propose_edit',
+    summary: 'Prepared 3-file AI Change Set (42 additions, 11 deletions)',
+    argumentsPreview: '{ files: 3, checkpoint: "cp-101" }',
+    risk: 'modifiesFiles',
+    status: 'approved',
+    timestamp: '10:14:05',
+    outputPreview: 'Staged in AI Diff Review queue (awaiting Accept/Reject)',
+    requiresApproval: false,
+  },
+  {
+    id: 'trace-3',
+    toolName: 'run_tests',
+    summary: 'Execute workspace test target: pnpm test -- ai-agent',
+    argumentsPreview: '{ command: "pnpm", args: ["test", "--", "ai-agent"] }',
+    risk: 'command',
+    status: 'pending',
+    timestamp: '10:14:07',
+    requiresApproval: true,
+  },
+];
+
+const INITIAL_CHANGE_SET: readonly AiChangeSetFile[] = [
+  {
+    id: 'chg-1',
+    filePath: '/workspace/crates/dc-ai/src/agent.rs',
+    relPath: 'crates/dc-ai/src/agent.rs',
+    language: 'rust',
+    linesAdded: 24,
+    linesRemoved: 5,
+    status: 'pending',
+    summary: 'Enforce Workspace Trust guard before executing shell or MCP tools',
+    originalContent: [
+      'pub fn can_execute_tool(policy: ApprovalPolicy, risk: ToolRisk) -> bool {',
+      '    match policy {',
+      '        ApprovalPolicy::AskEvery => false,',
+      '        ApprovalPolicy::AutoSafeAskCommands => risk == ToolRisk::ReadOnly,',
+      '    }',
+      '}',
+    ].join('\n'),
+    proposedContent: [
+      'pub fn can_execute_tool(policy: ApprovalPolicy, risk: ToolRisk, trusted: bool) -> bool {',
+      '    if !trusted && matches!(risk, ToolRisk::Command | ToolRisk::Destructive) {',
+      '        return false;',
+      '    }',
+      '    match policy {',
+      '        ApprovalPolicy::AskEvery => false,',
+      '        ApprovalPolicy::AutoSafeAskCommands => matches!(risk, ToolRisk::ReadOnly | ToolRisk::ModifiesFiles),',
+      '        ApprovalPolicy::SupervisedWorkspace => risk != ToolRisk::Destructive,',
+      '    }',
+      '}',
+    ].join('\n'),
+    hunks: [
+      {
+        id: 'chg-1-h1',
+        header: '@@ -1,6 +1,10 @@ fn can_execute_tool',
+        oldStart: 1,
+        newStart: 1,
+        linesAdded: 24,
+        linesRemoved: 5,
+        status: 'pending',
+      },
+    ],
+  },
+  {
+    id: 'chg-2',
+    filePath: '/workspace/packages/ui-kit/src/actions/action-catalog.service.ts',
+    relPath: 'packages/ui-kit/src/actions/action-catalog.service.ts',
+    language: 'typescript',
+    linesAdded: 12,
+    linesRemoved: 4,
+    status: 'pending',
+    summary: 'Normalize chord comparison for macOS Cmd vs Ctrl bindings',
+    originalContent: [
+      'export function hasChordCollision(a: string, b: string): boolean {',
+      '  return a.toLowerCase() === b.toLowerCase();',
+      '}',
+    ].join('\n'),
+    proposedContent: [
+      'export function hasChordCollision(a: string, b: string): boolean {',
+      '  const normA = normalizeChord(a).toLowerCase();',
+      '  const normB = normalizeChord(b).toLowerCase();',
+      '  return normA.length > 0 && normA === normB;',
+      '}',
+    ].join('\n'),
+    hunks: [
+      {
+        id: 'chg-2-h1',
+        header: '@@ -116,3 +116,5 @@ hasChordCollision',
+        oldStart: 116,
+        newStart: 116,
+        linesAdded: 12,
+        linesRemoved: 4,
+        status: 'pending',
+      },
+    ],
+  },
+  {
+    id: 'chg-3',
+    filePath: '/workspace/crates/dc-ai/tests/agent_guard.rs',
+    relPath: 'crates/dc-ai/tests/agent_guard.rs',
+    language: 'rust',
+    linesAdded: 18,
+    linesRemoved: 2,
+    status: 'accepted',
+    summary: 'Add regression test ensuring Restricted Mode denies command tools',
+    originalContent: '// placeholder test\n',
+    proposedContent: [
+      '#[test]',
+      'fn restricted_workspace_blocks_shell_tools() {',
+      '    assert!(!can_execute_tool(ApprovalPolicy::SupervisedWorkspace, ToolRisk::Command, false));',
+      '}',
+    ].join('\n'),
+    hunks: [
+      {
+        id: 'chg-3-h1',
+        header: '@@ -1,1 +1,4 @@ restricted_workspace_blocks_shell_tools',
+        oldStart: 1,
+        newStart: 1,
+        linesAdded: 18,
+        linesRemoved: 2,
+        status: 'accepted',
+      },
+    ],
+  },
+];
+
+const INITIAL_CHECKPOINTS: readonly AiCheckpointItem[] = [
+  {
+    id: 'cp-101',
+    label: 'Before Agent Run: Workspace Trust & Keymap Guard',
+    createdAt: '10:14:01',
+    filesAffected: 3,
+    goalSummary: 'Harden agent tool approval gate and keymap collision check',
+    restored: false,
+  },
+  {
+    id: 'cp-100',
+    label: 'Before Refactor: Diff Review Stream Channel',
+    createdAt: '09:42:18',
+    filesAffected: 2,
+    goalSummary: 'Stream incremental agent step updates via Tauri IPC channel',
+    restored: false,
+  },
+];
+
+const INITIAL_REVIEW_FINDINGS: readonly AiReviewFindingItem[] = [
+  {
+    id: 'rev-1',
+    filePath: '/workspace/crates/dc-ai/src/providers.rs',
+    relPath: 'crates/dc-ai/src/providers.rs',
+    line: 214,
+    category: 'security',
+    severity: 'critical',
+    title: 'Potential secret token leakage in error trace log',
+    description:
+      'Error formatting interpolates raw request headers when upstream returns HTTP 401. Redact Authorization headers before logging.',
+    suggestedFix:
+      'Sanitize header map via redact_sensitive_headers(&headers) before emitting tracing::warn!.',
+    status: 'open',
+  },
+  {
+    id: 'rev-2',
+    filePath: '/workspace/crates/dc-editor-core/src/viewport.rs',
+    relPath: 'crates/dc-editor-core/src/viewport.rs',
+    line: 88,
+    category: 'performance',
+    severity: 'high',
+    title: 'Unnecessary Rope clone on viewport slice scroll',
+    description:
+      'Calling rope.clone() inside render_frame allocates per scroll tick on 50 MB files. Borrow an immutable RopeSlice instead.',
+    suggestedFix: 'Replace `let slice = rope.clone().slice(range);` with `rope.slice(range)`.',
+    status: 'open',
+  },
+  {
+    id: 'rev-3',
+    filePath: '/workspace/packages/ide-workbench/src/debug/debug.service.ts',
+    relPath: 'packages/ide-workbench/src/debug/debug.service.ts',
+    line: 164,
+    category: 'bug',
+    severity: 'medium',
+    title: 'Stale frame index when switching threads during step-over',
+    description:
+      'Switching activeThreadId preserves the previous thread activeFrameId when the new thread has fewer frames.',
+    suggestedFix: 'Reset activeFrameId to frames[0]?.id ?? null inside selectThread().',
+    status: 'open',
+  },
+  {
+    id: 'rev-4',
+    filePath: '/workspace/packages/ui-kit/src/actions/action-catalog.service.ts',
+    relPath: 'packages/ui-kit/src/actions/action-catalog.service.ts',
+    line: 142,
+    category: 'missingTest',
+    severity: 'low',
+    title: 'Missing edge-case test for multi-chord prefix overlap',
+    description:
+      'Single-chord shortcuts are tested, but two-chord sequences sharing a prefix have no Vitest coverage.',
+    suggestedFix: 'Add spec asserting Cmd+K Cmd+C collides with Cmd+K in same when-context.',
+    status: 'open',
+  },
+];
+
+const INITIAL_QA_HISTORY: readonly CodebaseQaEntry[] = [
+  {
+    id: 'qa-1',
+    question: 'Where are keymap conflicts detected and surfaced in Settings?',
+    answer:
+      'ActionCatalogService normalizes keyboard chords and computes duplicate bindings per context scope. SettingsDialogComponent binds those conflicts into the GuiExpert Keymap grid with warning badges.',
+    askedAt: '10:02:14',
+    retrievalSources: ['FTS5', 'Tree-sitter Symbols', 'Import Graph'],
+    citations: [
+      {
+        id: 'cit-1',
+        filePath: '/workspace/packages/ui-kit/src/actions/action-catalog.service.ts',
+        relPath: 'packages/ui-kit/src/actions/action-catalog.service.ts',
+        line: 118,
+        symbol: 'ActionCatalogService.findConflicts',
+        excerpt: 'Groups registered actions by normalized chord and when-clause.',
+      },
+      {
+        id: 'cit-2',
+        filePath: '/workspace/packages/ide-workbench/src/settings/settings-dialog.component.ts',
+        relPath: 'packages/ide-workbench/src/settings/settings-dialog.component.ts',
+        line: 3492,
+        symbol: 'SettingsDialogComponent.keymapTableModel',
+        excerpt: 'Projects keymap rows and conflict counts into <dc-data-grid>.',
+      },
+    ],
+    secretRedactionsCount: 0,
+  },
+  {
+    id: 'qa-2',
+    question: 'How does a file diff flow from Rust dc-diff into the Angular File-Compare UI?',
+    answer:
+      'crates/dc-diff computes bounded line/word hunks and character edits on a spawn_blocking thread. apps/ide/src-tauri exposes thin async commands consumed by DiffBackendApi in packages/file-compare, with an in-memory browser fallback.',
+    askedAt: '10:08:39',
+    retrievalSources: ['FTS5', 'Tree-sitter Symbols'],
+    citations: [
+      {
+        id: 'cit-3',
+        filePath: '/workspace/crates/dc-diff/src/lib.rs',
+        relPath: 'crates/dc-diff/src/lib.rs',
+        line: 64,
+        symbol: 'compute_diff',
+        excerpt: 'Produces structured DiffHunk slices without transferring unchanged megabytes.',
+      },
+      {
+        id: 'cit-4',
+        filePath: '/workspace/packages/file-compare/src/file-compare.component.ts',
+        relPath: 'packages/file-compare/src/file-compare.component.ts',
+        line: 42,
+        symbol: 'FileCompareComponent',
+        excerpt: 'Renders side-by-side and unified diff panes with hunk accept/reject actions.',
+      },
+    ],
+    secretRedactionsCount: 0,
+  },
+];
+
+const INITIAL_TOKEN_BUDGET: AiTokenBudget = {
+  modelName: 'claude-sonnet-4-6',
+  usedTokens: 28_400,
+  maxTokens: 200_000,
+  contextFilesCount: 7,
+  pinnedItems: ['AGENTS.md', 'crates/dc-ai/src/agent.rs', 'packages/ui-kit/src/themes.ts'],
+  ignoredPatterns: ['.env*', 'secrets/**', '**/*.pem', '**/*.key', 'target/**'],
+  redactedSecretsCount: 2,
+};
+
+const SECRET_PATTERN =
+  /(?:sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|(?:API_KEY|SECRET|TOKEN)\s*=\s*[^\s]+)/g;
+
+function nowTimestamp(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+@Injectable({ providedIn: 'root' })
+export class AiAgentService {
+  private seq = 200;
+
+  // --- Autonomous Agent Mode ---
+  readonly runStatus = signal<AgentRunStatus>('awaitingApproval');
+  readonly activeGoal = signal<string>(
+    'Harden agent tool approval gate, respect Workspace Trust, and normalize keymap collisions',
+  );
+  readonly approvalPolicy = signal<AgentApprovalPolicy>('autoSafeAskCommands');
+  readonly workspaceTrusted = signal<boolean>(true);
+  readonly planSteps = signal<readonly AgentStepItem[]>(INITIAL_PLAN_STEPS);
+  readonly toolTrace = signal<readonly AgentToolTraceItem[]>(INITIAL_TOOL_TRACE);
+  readonly statusMessage = signal<string | null>(
+    'Checkpoint cp-101 created. Waiting for approval on run_tests.',
+  );
+
+  readonly pendingApproval = computed<AgentToolTraceItem | null>(
+    () => this.toolTrace().find((item) => item.status === 'pending') ?? null,
+  );
+
+  // --- Multi-File AI Change Set & Checkpoints ---
+  readonly changeSetFiles = signal<readonly AiChangeSetFile[]>(INITIAL_CHANGE_SET);
+  readonly checkpoints = signal<readonly AiCheckpointItem[]>(INITIAL_CHECKPOINTS);
+
+  readonly pendingChangesCount = computed<number>(
+    () => this.changeSetFiles().filter((file) => file.status === 'pending').length,
+  );
+
+  readonly acceptedChangesCount = computed<number>(
+    () => this.changeSetFiles().filter((file) => file.status === 'accepted').length,
+  );
+
+  // --- AI Code Review ---
+  readonly reviewScope = signal<AiReviewScope>('uncommitted');
+  readonly reviewSeverityFilter = signal<'all' | AiReviewSeverity>('all');
+  readonly reviewFindings = signal<readonly AiReviewFindingItem[]>(INITIAL_REVIEW_FINDINGS);
+
+  readonly filteredReviewFindings = computed<readonly AiReviewFindingItem[]>(() => {
+    const severity = this.reviewSeverityFilter();
+    const list = this.reviewFindings();
+    if (severity === 'all') {
+      return list;
+    }
+    return list.filter((item) => item.severity === severity);
+  });
+
+  readonly openReviewCount = computed<number>(
+    () => this.reviewFindings().filter((item) => item.status === 'open').length,
+  );
+
+  // --- Codebase Q&A & Token Budget ---
+  readonly qaHistory = signal<readonly CodebaseQaEntry[]>(INITIAL_QA_HISTORY);
+  readonly tokenBudget = signal<AiTokenBudget>(INITIAL_TOKEN_BUDGET);
+
+  readonly tokenUsagePercent = computed<number>(() => {
+    const budget = this.tokenBudget();
+    if (budget.maxTokens <= 0) {
+      return 0;
+    }
+    return Math.min(100, Math.round((budget.usedTokens / budget.maxTokens) * 100));
+  });
+
+  // --- Agent Loop Actions ---
+  setApprovalPolicy(policy: AgentApprovalPolicy): void {
+    this.approvalPolicy.set(policy);
+    this.statusMessage.set(`Approval policy updated to "${this.formatPolicyLabel(policy)}".`);
+  }
+
+  setWorkspaceTrusted(trusted: boolean): void {
+    this.workspaceTrusted.set(trusted);
+    if (!trusted) {
+      this.toolTrace.update((list) =>
+        list.map((item) =>
+          item.status === 'pending' && (item.risk === 'command' || item.risk === 'destructive')
+            ? {
+                ...item,
+                status: 'blocked',
+                outputPreview: 'Blocked by Restricted Mode (Workspace Trust disabled).',
+              }
+            : item,
+        ),
+      );
+      if (this.runStatus() === 'awaitingApproval' || this.runStatus() === 'running') {
+        this.runStatus.set('blocked');
+      }
+      this.statusMessage.set(
+        'Restricted Mode active: shell commands and MCP execution are disabled.',
+      );
+    } else {
+      this.statusMessage.set('Workspace trusted: supervised agent commands enabled.');
+    }
+  }
+
+  runGoal(goal: string): void {
+    const trimmed = goal.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const checkpoint = this.createCheckpoint(
+      `Before Agent Run: ${trimmed.slice(0, 44)}`,
+      this.changeSetFiles().length + 1,
+      trimmed,
+    );
+
+    const policy = this.approvalPolicy();
+    const trusted = this.workspaceTrusted();
+    const ts = nowTimestamp();
+    const editNeedsApproval = policy === 'askEvery';
+    const commandBlocked = !trusted;
+    const commandNeedsApproval = policy !== 'supervisedWorkspace';
+
+    this.activeGoal.set(trimmed);
+
+    const steps: AgentStepItem[] = [
+      {
+        id: this.nextId('step'),
+        index: 1,
+        title: 'Retrieve relevant files & symbol graph',
+        detail: `Querying dc-index FTS5 and Tree-sitter symbols for "${trimmed}".`,
+        status: 'completed',
+        toolName: 'search_workspace',
+        durationMs: 118,
+      },
+      {
+        id: this.nextId('step'),
+        index: 2,
+        title: 'Propose multi-file edit patch',
+        detail: `Staged edits against Local History checkpoint ${checkpoint.id}.`,
+        status: editNeedsApproval ? 'running' : 'completed',
+        toolName: 'propose_edit',
+        durationMs: editNeedsApproval ? undefined : 265,
+      },
+      {
+        id: this.nextId('step'),
+        index: 3,
+        title: 'Run targeted verification tests',
+        detail: commandBlocked
+          ? 'Blocked: Workspace is in Restricted Mode.'
+          : 'Execute Vitest & cargo test verification command.',
+        status: commandBlocked
+          ? 'failed'
+          : editNeedsApproval
+            ? 'pending'
+            : commandNeedsApproval
+              ? 'running'
+              : 'completed',
+        toolName: 'run_tests',
+        durationMs:
+          !commandBlocked && !editNeedsApproval && !commandNeedsApproval ? 412 : undefined,
+      },
+    ];
+
+    const traces: AgentToolTraceItem[] = [
+      {
+        id: this.nextId('trace'),
+        toolName: 'search_workspace',
+        summary: `Indexed symbols matching "${trimmed.slice(0, 38)}"`,
+        argumentsPreview: JSON.stringify({ query: trimmed, respectDcAiIgnore: true }),
+        risk: 'readOnly',
+        status: 'completed',
+        timestamp: ts,
+        outputPreview: 'Matched 5 files (0 ignored files accessed)',
+        requiresApproval: false,
+      },
+      {
+        id: this.nextId('trace'),
+        toolName: 'propose_edit',
+        summary: `Queue atomic diff for "${trimmed.slice(0, 36)}"`,
+        argumentsPreview: JSON.stringify({ checkpointId: checkpoint.id, files: 1 }),
+        risk: 'modifiesFiles',
+        status: editNeedsApproval ? 'pending' : 'approved',
+        timestamp: ts,
+        outputPreview: editNeedsApproval ? undefined : 'Queued in AI Diff Review tab',
+        requiresApproval: editNeedsApproval,
+      },
+      {
+        id: this.nextId('trace'),
+        toolName: 'run_tests',
+        summary: 'Run workspace checks (pnpm test)',
+        argumentsPreview: '{ command: "pnpm", args: ["test"] }',
+        risk: 'command',
+        status: commandBlocked
+          ? 'blocked'
+          : editNeedsApproval
+            ? 'pending'
+            : commandNeedsApproval
+              ? 'pending'
+              : 'completed',
+        timestamp: ts,
+        outputPreview: commandBlocked
+          ? 'Denied by Workspace Trust (Restricted Mode).'
+          : !editNeedsApproval && !commandNeedsApproval
+            ? 'All checks passed (0 failed).'
+            : undefined,
+        requiresApproval: commandNeedsApproval,
+      },
+    ];
+
+    this.planSteps.set(steps);
+    this.toolTrace.set(traces);
+
+    const addedFile: AiChangeSetFile = {
+      id: this.nextId('chg'),
+      filePath: '/workspace/packages/ide-workbench/src/ai-agent/agent-task-plan.ts',
+      relPath: 'packages/ide-workbench/src/ai-agent/agent-task-plan.ts',
+      language: 'typescript',
+      linesAdded: 14,
+      linesRemoved: 2,
+      status: 'pending',
+      summary: `Agent patch for: ${trimmed}`,
+      originalContent: 'export const AGENT_PLAN_READY = false;\n',
+      proposedContent: `export const AGENT_PLAN_READY = true;\nexport const LAST_AGENT_GOAL = ${JSON.stringify(trimmed)};\n`,
+      hunks: [
+        {
+          id: this.nextId('hunk'),
+          header: '@@ -1,1 +1,2 @@ AGENT_PLAN_READY',
+          oldStart: 1,
+          newStart: 1,
+          linesAdded: 14,
+          linesRemoved: 2,
+          status: 'pending',
+        },
+      ],
+    };
+
+    this.changeSetFiles.update((prev) => [addedFile, ...prev]);
+    this.consumeTokens(3_250);
+
+    if (commandBlocked) {
+      this.runStatus.set('blocked');
+      this.statusMessage.set(
+        `Checkpoint ${checkpoint.id} saved. Command execution blocked in Restricted Mode.`,
+      );
+    } else if (traces.some((item) => item.status === 'pending')) {
+      this.runStatus.set('awaitingApproval');
+      this.statusMessage.set(`Checkpoint ${checkpoint.id} saved. Awaiting tool approval.`);
+    } else {
+      this.runStatus.set('completed');
+      this.statusMessage.set(`Agent run completed cleanly (checkpoint ${checkpoint.id}).`);
+    }
+  }
+
+  approvePendingTool(): boolean {
+    const pending = this.pendingApproval();
+    if (!pending) {
+      return false;
+    }
+
+    if (
+      !this.workspaceTrusted() &&
+      (pending.risk === 'command' || pending.risk === 'destructive')
+    ) {
+      this.toolTrace.update((list) =>
+        list.map((item) =>
+          item.id === pending.id
+            ? {
+                ...item,
+                status: 'blocked',
+                outputPreview: 'Blocked: trust workspace before executing commands.',
+              }
+            : item,
+        ),
+      );
+      this.runStatus.set('blocked');
+      this.statusMessage.set('Cannot approve command tool while Workspace Trust is disabled.');
+      return false;
+    }
+
+    this.toolTrace.update((list) =>
+      list.map((item) =>
+        item.id === pending.id
+          ? {
+              ...item,
+              status: 'completed',
+              outputPreview:
+                item.risk === 'command'
+                  ? 'Command completed with exit code 0 (412 ms).'
+                  : 'Edit proposal approved and staged in AI Diff Review.',
+            }
+          : item,
+      ),
+    );
+
+    const hasMorePending = this.pendingApproval() !== null;
+    this.planSteps.update((steps) =>
+      steps.map((step) => {
+        if (step.toolName === pending.toolName && step.status !== 'completed') {
+          return { ...step, status: 'completed', durationMs: step.durationMs ?? 290 };
+        }
+        if (hasMorePending && step.status === 'pending') {
+          return { ...step, status: 'running' };
+        }
+        return step;
+      }),
+    );
+
+    if (hasMorePending) {
+      this.runStatus.set('awaitingApproval');
+      this.statusMessage.set(`Approved ${pending.toolName}. Next tool awaiting approval.`);
+    } else {
+      this.runStatus.set('completed');
+      this.statusMessage.set(`Approved ${pending.toolName}. Agent run completed.`);
+    }
+    return true;
+  }
+
+  rejectPendingTool(reason = 'Rejected by user'): boolean {
+    const pending = this.pendingApproval();
+    if (!pending) {
+      return false;
+    }
+
+    this.toolTrace.update((list) =>
+      list.map((item) =>
+        item.id === pending.id ? { ...item, status: 'rejected', outputPreview: reason } : item,
+      ),
+    );
+    this.planSteps.update((steps) =>
+      steps.map((step) =>
+        step.toolName === pending.toolName || step.status === 'running'
+          ? { ...step, status: 'skipped' }
+          : step,
+      ),
+    );
+    this.runStatus.set('paused');
+    this.statusMessage.set(`Rejected tool "${pending.toolName}". Agent paused.`);
+    return true;
+  }
+
+  cancelRun(): void {
+    this.toolTrace.update((list) =>
+      list.map((item) =>
+        item.status === 'pending'
+          ? { ...item, status: 'rejected', outputPreview: 'Cancelled by user.' }
+          : item,
+      ),
+    );
+    this.planSteps.update((steps) =>
+      steps.map((step) =>
+        step.status === 'running' || step.status === 'pending'
+          ? { ...step, status: 'skipped' }
+          : step,
+      ),
+    );
+    this.runStatus.set('cancelled');
+    this.statusMessage.set('Agent execution cancelled.');
+  }
+
+  // --- Multi-File AI Change Set & Checkpoints ---
+  acceptFile(fileId: string): void {
+    this.updateFileStatus(fileId, 'accepted');
+    this.statusMessage.set('Accepted file change set into workspace.');
+  }
+
+  rejectFile(fileId: string): void {
+    this.updateFileStatus(fileId, 'rejected');
+    this.statusMessage.set('Rejected proposed file edits.');
+  }
+
+  acceptHunk(fileId: string, hunkId: string): void {
+    this.updateHunkStatus(fileId, hunkId, 'accepted');
+  }
+
+  rejectHunk(fileId: string, hunkId: string): void {
+    this.updateHunkStatus(fileId, hunkId, 'rejected');
+  }
+
+  keepAll(): void {
+    this.changeSetFiles.update((files) =>
+      files.map((file) => ({
+        ...file,
+        status: 'accepted',
+        hunks: file.hunks.map((hunk) => ({ ...hunk, status: 'accepted' })),
+      })),
+    );
+    this.statusMessage.set('Accepted all proposed multi-file AI changes.');
+  }
+
+  revertAll(): void {
+    this.changeSetFiles.update((files) =>
+      files.map((file) => ({
+        ...file,
+        status: 'rejected',
+        hunks: file.hunks.map((hunk) => ({ ...hunk, status: 'rejected' })),
+      })),
+    );
+    this.statusMessage.set('Reverted all proposed multi-file AI changes.');
+  }
+
+  createDiffReviewRequest(file: AiChangeSetFile): AiDiffReviewRequest {
+    return {
+      fileId: file.id,
+      filePath: file.filePath,
+      relPath: file.relPath,
+      leftLabel: `${file.relPath} (Workspace)`,
+      rightLabel: `${file.relPath} (AI Proposed)`,
+      originalContent: file.originalContent,
+      proposedContent: file.proposedContent,
+    };
+  }
+
+  createCheckpoint(label: string, filesAffected: number, goalSummary: string): AiCheckpointItem {
+    const checkpoint: AiCheckpointItem = {
+      id: this.nextId('cp'),
+      label,
+      createdAt: nowTimestamp(),
+      filesAffected,
+      goalSummary,
+      restored: false,
+    };
+    this.checkpoints.update((list) => [checkpoint, ...list]);
+    return checkpoint;
+  }
+
+  restoreCheckpoint(checkpointId: string): boolean {
+    const exists = this.checkpoints().some((cp) => cp.id === checkpointId);
+    if (!exists) {
+      return false;
+    }
+    this.checkpoints.update((list) =>
+      list.map((cp) => (cp.id === checkpointId ? { ...cp, restored: true } : cp)),
+    );
+    this.changeSetFiles.update((files) =>
+      files.map((file) => ({
+        ...file,
+        status: 'pending',
+        hunks: file.hunks.map((hunk) => ({ ...hunk, status: 'pending' })),
+      })),
+    );
+    this.statusMessage.set(
+      `Restored Local History checkpoint ${checkpointId}. All file changes reset.`,
+    );
+    return true;
+  }
+
+  // --- AI Code Review ---
+  setReviewScope(scope: AiReviewScope): void {
+    this.reviewScope.set(scope);
+  }
+
+  setReviewSeverityFilter(severity: 'all' | AiReviewSeverity): void {
+    this.reviewSeverityFilter.set(severity);
+  }
+
+  runReview(scope?: AiReviewScope): readonly AiReviewFindingItem[] {
+    const activeScope = scope ?? this.reviewScope();
+    this.reviewScope.set(activeScope);
+
+    const scopedFinding: AiReviewFindingItem = {
+      id: this.nextId('rev'),
+      filePath: '/workspace/crates/dc-git/src/status.rs',
+      relPath: 'crates/dc-git/src/status.rs',
+      line: 132,
+      category: 'maintainability',
+      severity: 'medium',
+      title: `Review (${activeScope}): avoid blocking git status on UI IPC thread`,
+      description:
+        'Ensure repository status scan always runs inside tokio::task::spawn_blocking for large monorepos.',
+      suggestedFix: 'Wrap status_summary(&repo_root) in tokio::task::spawn_blocking.',
+      status: 'open',
+    };
+
+    this.reviewFindings.update((prev) => [
+      scopedFinding,
+      ...prev.filter((item) => item.status !== 'dismissed'),
+    ]);
+    this.consumeTokens(2_100);
+    this.statusMessage.set(`AI Code Review completed on scope "${activeScope}".`);
+    return this.reviewFindings();
+  }
+
+  applySuggestedFix(findingId: string): boolean {
+    const finding = this.reviewFindings().find((item) => item.id === findingId);
+    if (!finding || finding.status === 'applied') {
+      return false;
+    }
+    this.reviewFindings.update((list) =>
+      list.map((item) => (item.id === findingId ? { ...item, status: 'applied' } : item)),
+    );
+    const fixFile: AiChangeSetFile = {
+      id: this.nextId('chg'),
+      filePath: finding.filePath,
+      relPath: finding.relPath,
+      language: finding.relPath.endsWith('.rs') ? 'rust' : 'typescript',
+      linesAdded: 6,
+      linesRemoved: 2,
+      status: 'pending',
+      summary: `AI Review Fix: ${finding.title}`,
+      originalContent: `// Line ${finding.line}: original implementation\n`,
+      proposedContent: `// Line ${finding.line}: ${finding.suggestedFix}\n`,
+      hunks: [
+        {
+          id: this.nextId('hunk'),
+          header: `@@ -${finding.line},2 +${finding.line},6 @@ ${finding.category}`,
+          oldStart: finding.line,
+          newStart: finding.line,
+          linesAdded: 6,
+          linesRemoved: 2,
+          status: 'pending',
+        },
+      ],
+    };
+    this.changeSetFiles.update((files) => [fixFile, ...files]);
+    this.statusMessage.set(`Queued suggested fix for "${finding.title}" in Diff Review.`);
+    return true;
+  }
+
+  dismissFinding(findingId: string): void {
+    this.reviewFindings.update((list) =>
+      list.map((item) => (item.id === findingId ? { ...item, status: 'dismissed' } : item)),
+    );
+  }
+
+  // --- Codebase Q&A & .dcaiignore ---
+  askCodebase(rawQuestion: string): CodebaseQaEntry | null {
+    const trimmed = rawQuestion.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    const matches = trimmed.match(SECRET_PATTERN);
+    const redactions = matches ? matches.length : 0;
+    const sanitizedQuestion = trimmed.replace(SECRET_PATTERN, '[REDACTED_SECRET]');
+    const lower = sanitizedQuestion.toLowerCase();
+
+    const citations = this.retrieveCitationsForQuestion(lower);
+    const answer = this.buildAnswerForQuestion(lower, citations, redactions);
+
+    const entry: CodebaseQaEntry = {
+      id: this.nextId('qa'),
+      question: sanitizedQuestion,
+      answer,
+      askedAt: nowTimestamp(),
+      retrievalSources: ['FTS5', 'Tree-sitter Symbols', 'Import Graph'],
+      citations,
+      secretRedactionsCount: redactions,
+    };
+
+    this.qaHistory.update((list) => [entry, ...list]);
+    this.consumeTokens(1_850, redactions);
+    this.statusMessage.set(
+      redactions > 0
+        ? `Redacted ${redactions} secret pattern(s) before Codebase Q&A retrieval.`
+        : `Codebase Q&A returned ${citations.length} verified citation(s).`,
+    );
+    return entry;
+  }
+
+  addIgnorePattern(pattern: string): void {
+    const clean = pattern.trim();
+    if (!clean) {
+      return;
+    }
+    this.tokenBudget.update((budget) =>
+      budget.ignoredPatterns.includes(clean)
+        ? budget
+        : { ...budget, ignoredPatterns: [...budget.ignoredPatterns, clean] },
+    );
+  }
+
+  removeIgnorePattern(pattern: string): void {
+    this.tokenBudget.update((budget) => ({
+      ...budget,
+      ignoredPatterns: budget.ignoredPatterns.filter((item) => item !== pattern),
+    }));
+  }
+
+  private updateFileStatus(fileId: string, status: AiChangeSetStatus): void {
+    this.changeSetFiles.update((files) =>
+      files.map((file) =>
+        file.id === fileId
+          ? {
+              ...file,
+              status,
+              hunks: file.hunks.map((hunk) => ({
+                ...hunk,
+                status: status === 'accepted' ? 'accepted' : 'rejected',
+              })),
+            }
+          : file,
+      ),
+    );
+  }
+
+  private updateHunkStatus(fileId: string, hunkId: string, status: 'accepted' | 'rejected'): void {
+    this.changeSetFiles.update((files) =>
+      files.map((file) => {
+        if (file.id !== fileId) {
+          return file;
+        }
+        const nextHunks = file.hunks.map((hunk) =>
+          hunk.id === hunkId ? { ...hunk, status } : hunk,
+        );
+        const allAccepted = nextHunks.every((hunk) => hunk.status === 'accepted');
+        const allRejected = nextHunks.every((hunk) => hunk.status === 'rejected');
+        const nextStatus: AiChangeSetStatus = allAccepted
+          ? 'accepted'
+          : allRejected
+            ? 'rejected'
+            : 'edited';
+        return { ...file, status: nextStatus, hunks: nextHunks };
+      }),
+    );
+  }
+
+  private retrieveCitationsForQuestion(lower: string): readonly CodebaseQaCitation[] {
+    if (lower.includes('theme') || lower.includes('token') || lower.includes('color')) {
+      return [
+        {
+          id: this.nextId('cit'),
+          filePath: '/workspace/packages/ui-kit/src/theme.service.ts',
+          relPath: 'packages/ui-kit/src/theme.service.ts',
+          line: 120,
+          symbol: 'ThemeService',
+          excerpt: 'Syncs data-dc-theme, data-ed-scheme, and OS color-scheme attributes.',
+        },
+        {
+          id: this.nextId('cit'),
+          filePath: '/workspace/packages/ui-kit/styles/themes.css',
+          relPath: 'packages/ui-kit/styles/themes.css',
+          line: 24,
+          symbol: ':root design tokens',
+          excerpt: 'Defines --dc-*, --ed-*, and --syn-* CSS custom properties across 24 themes.',
+        },
+      ];
+    }
+
+    if (lower.includes('debug') || lower.includes('breakpoint') || lower.includes('dap')) {
+      return [
+        {
+          id: this.nextId('cit'),
+          filePath: '/workspace/packages/ide-workbench/src/debug/debug.service.ts',
+          relPath: 'packages/ide-workbench/src/debug/debug.service.ts',
+          line: 92,
+          symbol: 'DebugService',
+          excerpt: 'Coordinates DAP sessions, breakpoints, scopes, and inline variable overlays.',
+        },
+      ];
+    }
+
+    return [
+      {
+        id: this.nextId('cit'),
+        filePath: '/workspace/crates/dc-ai/src/lib.rs',
+        relPath: 'crates/dc-ai/src/lib.rs',
+        line: 48,
+        symbol: 'dc_ai::AgentCoordinator',
+        excerpt: 'Runs provider-agnostic tool calling with approval gates and checkpoints.',
+      },
+      {
+        id: this.nextId('cit'),
+        filePath: '/workspace/packages/ide-workbench/src/ai-agent/ai-agent.service.ts',
+        relPath: 'packages/ide-workbench/src/ai-agent/ai-agent.service.ts',
+        line: 280,
+        symbol: 'AiAgentService.runGoal',
+        excerpt: 'Synchronizes plan steps, multi-file diffs, review findings, and token budget.',
+      },
+    ];
+  }
+
+  private buildAnswerForQuestion(
+    lower: string,
+    citations: readonly CodebaseQaCitation[],
+    redactions: number,
+  ): string {
+    const prefix =
+      redactions > 0
+        ? `Security notice: ${redactions} secret-like token(s) were redacted locally before retrieval. `
+        : '';
+    if (lower.includes('theme') || lower.includes('token') || lower.includes('color')) {
+      return `${prefix}ThemeService manages independent IDE Theme and Editor Color Scheme selection while CSS custom properties (--dc-*, --ed-*, --syn-*) in themes.css style all panels without hardcoded colors.`;
+    }
+    if (lower.includes('debug') || lower.includes('breakpoint') || lower.includes('dap')) {
+      return `${prefix}DebugService drives the DAP lifecycle (launch, attach, breakpoints, stepping) using reactive Angular signals backed by crates/dc-debug.`;
+    }
+    return `${prefix}Retrieved ${citations.length} matching symbols across crates/ and packages/ while respecting .dcaiignore exclusions. Click any citation below to jump straight to that line in Super-Editor.`;
+  }
+
+  private consumeTokens(delta: number, addedRedactions = 0): void {
+    this.tokenBudget.update((budget) => ({
+      ...budget,
+      usedTokens: Math.min(budget.maxTokens, budget.usedTokens + delta),
+      redactedSecretsCount: budget.redactedSecretsCount + addedRedactions,
+    }));
+  }
+
+  private formatPolicyLabel(policy: AgentApprovalPolicy): string {
+    switch (policy) {
+      case 'askEvery':
+        return 'Ask Before Every Edit & Command';
+      case 'autoSafeAskCommands':
+        return 'Auto-Approve Safe Reads & Edits / Ask Commands';
+      case 'supervisedWorkspace':
+        return 'Supervised Workspace Only';
+    }
+  }
+
+  private nextId(prefix: string): string {
+    this.seq += 1;
+    return `${prefix}-${this.seq}`;
+  }
+}

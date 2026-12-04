@@ -1,5 +1,108 @@
 import { InjectionToken } from '@angular/core';
-import { EditorPosition, LanguageId } from './editor-backend.api';
+import { EditorPosition, EncodingKind, LanguageId } from './editor-backend.api';
+
+export interface EditorInlineDiagnostic {
+  readonly lineNumber: number;
+  readonly severity: 'error' | 'warning' | 'info' | 'hint';
+  readonly message: string;
+  readonly source?: string;
+  readonly code?: string;
+}
+
+export interface EditorRemotePresence {
+  readonly participantId: string;
+  readonly name: string;
+  readonly colorToken: string;
+  readonly line: number;
+  readonly column: number;
+  readonly selectionEndCol?: number;
+}
+
+export type EditorTabActionKind =
+  | 'copyPathReference'
+  | 'openInNewWindow'
+  | 'configureEditorTabs'
+  | 'closeUnmodifiedTabs'
+  | 'closeIgnoredTabs'
+  | 'toggleFileBookmark'
+  | 'showBookmarks'
+  | 'overrideFileType'
+  | 'revertFileTypeOverride'
+  | 'openInExternalTerminal'
+  | 'setDefaultExternalTerminalDir'
+  | 'openInFileManager'
+  | 'openInBuiltInTerminal'
+  | 'openInExternalTerminalSub'
+  | 'openInProjectView'
+  | 'openInStructureView'
+  | 'openInGitLog'
+  | 'openInDefaultBrowser'
+  | 'localHistoryShow'
+  | 'localHistoryPutLabel'
+  | 'gitCommitFile'
+  | 'gitShowHistory'
+  | 'gitAnnotateBlame'
+  | 'renameFile'
+  | 'showNpmScripts'
+  | 'runPackageInstall'
+  | 'addToIgnoreFile'
+  | 'createGist'
+  | 'reopenWithEncoding'
+  | 'saveWithEncoding'
+  | 'toggleReadOnly';
+
+export interface EditorTabActionEvent {
+  readonly action: EditorTabActionKind;
+  readonly bufferId: string;
+  readonly title: string;
+  readonly path: string | null;
+  readonly line?: number;
+  readonly column?: number;
+  readonly payload?: string;
+}
+
+export interface EditorLanguageOption {
+  readonly id: LanguageId;
+  readonly label: string;
+  readonly sampleFile: string;
+}
+
+export const EDITOR_LANGUAGE_OPTIONS: readonly EditorLanguageOption[] = [
+  { id: 'typeScript', label: 'TypeScript', sampleFile: 'file.ts' },
+  { id: 'javaScript', label: 'JavaScript', sampleFile: 'file.js' },
+  { id: 'json', label: 'JSON / JSONC', sampleFile: 'file.json' },
+  { id: 'rust', label: 'Rust', sampleFile: 'file.rs' },
+  { id: 'sql', label: 'SQL', sampleFile: 'file.sql' },
+  { id: 'html', label: 'HTML', sampleFile: 'file.html' },
+  { id: 'css', label: 'CSS / SCSS', sampleFile: 'file.css' },
+  { id: 'svelte', label: 'Svelte', sampleFile: 'file.svelte' },
+  { id: 'xml', label: 'XML / SVG', sampleFile: 'file.xml' },
+  { id: 'yaml', label: 'YAML', sampleFile: 'file.yaml' },
+  { id: 'toml', label: 'TOML', sampleFile: 'file.toml' },
+  { id: 'markdown', label: 'Markdown', sampleFile: 'file.md' },
+  { id: 'shell', label: 'Shell Script', sampleFile: 'file.sh' },
+  { id: 'dockerfile', label: 'Dockerfile', sampleFile: 'Dockerfile' },
+  { id: 'http', label: 'HTTP Request', sampleFile: 'file.http' },
+  { id: 'plainText', label: 'Plain Text', sampleFile: 'file.txt' },
+];
+
+export interface EditorEncodingOption {
+  readonly id: EncodingKind;
+  readonly label: string;
+  readonly description: string;
+}
+
+export const EDITOR_ENCODING_OPTIONS: readonly EditorEncodingOption[] = [
+  { id: 'utf8', label: 'UTF-8', description: 'Unicode UTF-8 (recommended default)' },
+  { id: 'utf8Bom', label: 'UTF-8 BOM', description: 'Unicode UTF-8 with Byte Order Mark' },
+  { id: 'utf16Le', label: 'UTF-16 LE', description: 'Unicode UTF-16 Little Endian' },
+  { id: 'utf16Be', label: 'UTF-16 BE', description: 'Unicode UTF-16 Big Endian' },
+  { id: 'latin1', label: 'ISO-8859-1', description: 'Western European Latin-1' },
+  { id: 'windows1252', label: 'Windows-1252', description: 'Windows Western European' },
+  { id: 'shiftJis', label: 'Shift-JIS', description: 'Japanese Shift-JIS' },
+  { id: 'eucKr', label: 'EUC-KR', description: 'Korean EUC-KR' },
+  { id: 'gb18030', label: 'GB18030', description: 'Chinese GB18030' },
+];
 
 export interface EditorCompletionItem {
   readonly label: string;

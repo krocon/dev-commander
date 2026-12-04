@@ -28,6 +28,7 @@ pub enum LanguageId {
     Toml,
     Yaml,
     Http,
+    Svelte,
 }
 
 impl LanguageId {
@@ -63,6 +64,7 @@ impl LanguageId {
             "toml" => Self::Toml,
             "yml" | "yaml" => Self::Yaml,
             "http" | "rest" => Self::Http,
+            "svelte" => Self::Svelte,
             _ => Self::PlainText,
         }
     }
@@ -131,6 +133,8 @@ pub enum LexState {
     HtmlComment,
     TemplateString,
     CodeFence,
+    SvelteScript,
+    SvelteStyle,
 }
 
 /// Checkpoint-cached syntax highlighter.
@@ -277,6 +281,7 @@ pub fn tokenize_line(
         LanguageId::PlainText => (Vec::new(), state),
         LanguageId::Markdown => tokenize_markdown(line, state),
         LanguageId::Xml | LanguageId::Html => tokenize_markup(line, state),
+        LanguageId::Svelte => tokenize_svelte(line, state),
         LanguageId::Json => (tokenize_json(line), LexState::Normal),
         LanguageId::Yaml => (tokenize_yaml(line), LexState::Normal),
         LanguageId::Toml => (tokenize_toml(line), LexState::Normal),
@@ -1613,6 +1618,283 @@ fn push_http_text_with_vars(
     }
 }
 
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let lower = haystack.to_ascii_lowercase();
+    lower.find(needle_lower)
+}
+
+fn append_shifted_spans(
+    target: &mut Vec<HighlightSpan>,
+    spans: Vec<HighlightSpan>,
+    col_offset: usize,
+) {
+    for span in spans {
+        push_span(
+            target,
+            span.start_col + col_offset,
+            span.end_col + col_offset,
+            span.token_kind,
+        );
+    }
+}
+
+fn tokenize_svelte(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexState) {
+    if state == LexState::SvelteScript {
+        if let Some(close_byte) = find_ascii_ci(line, "</script>") {
+            let before = &line[..close_byte];
+            let after = &line[close_byte..];
+            let (mut spans, _) = tokenize_code(LanguageId::TypeScript, before, LexState::Normal);
+            let col_offset = before.chars().count();
+            let (tail_spans, next_state) = tokenize_svelte(after, LexState::Normal);
+            append_shifted_spans(&mut spans, tail_spans, col_offset);
+            return (spans, next_state);
+        }
+        let (spans, _) = tokenize_code(LanguageId::TypeScript, line, LexState::Normal);
+        return (spans, LexState::SvelteScript);
+    }
+
+    if state == LexState::SvelteStyle {
+        if let Some(close_byte) = find_ascii_ci(line, "</style>") {
+            let before = &line[..close_byte];
+            let after = &line[close_byte..];
+            let (mut spans, _) = tokenize_css(before, LexState::Normal);
+            let col_offset = before.chars().count();
+            let (tail_spans, next_state) = tokenize_svelte(after, LexState::Normal);
+            append_shifted_spans(&mut spans, tail_spans, col_offset);
+            return (spans, next_state);
+        }
+        let (spans, _) = tokenize_css(line, LexState::Normal);
+        return (spans, LexState::SvelteStyle);
+    }
+
+    let chars: Vec<char> = line.chars().collect();
+    let len = chars.len();
+    let mut spans = Vec::new();
+    let mut i = 0_usize;
+
+    while i < len {
+        if state == LexState::HtmlComment {
+            let start = i;
+            while i < len {
+                if i + 2 < len && chars[i] == '-' && chars[i + 1] == '-' && chars[i + 2] == '>' {
+                    i += 3;
+                    state = LexState::Normal;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Comment);
+            continue;
+        }
+
+        if i + 3 < len
+            && chars[i] == '<'
+            && chars[i + 1] == '!'
+            && chars[i + 2] == '-'
+            && chars[i + 3] == '-'
+        {
+            let start = i;
+            i += 4;
+            state = LexState::HtmlComment;
+            while i < len {
+                if i + 2 < len && chars[i] == '-' && chars[i + 1] == '-' && chars[i + 2] == '>' {
+                    i += 3;
+                    state = LexState::Normal;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Comment);
+            continue;
+        }
+
+        // Svelte template block or expression: `{#if ...}`, `{#each ...}`, `{:else}`, `{/if}`, `{@html ...}`, `{expr}`
+        if chars[i] == '{' {
+            push_span(&mut spans, i, i + 1, TokenKind::Operator);
+            i += 1;
+
+            let expr_start = i;
+            let mut depth = 1_usize;
+            let mut quote: Option<char> = None;
+            while i < len && depth > 0 {
+                let c = chars[i];
+                if let Some(q) = quote {
+                    if c == '\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if c == q {
+                        quote = None;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if matches!(c, '"' | '\'' | '`') {
+                    quote = Some(c);
+                    i += 1;
+                    continue;
+                }
+                if c == '{' {
+                    depth += 1;
+                } else if c == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let expr_end = i;
+
+            let mut inner_pos = expr_start;
+            while inner_pos < expr_end && chars[inner_pos].is_whitespace() {
+                inner_pos += 1;
+            }
+            if inner_pos < expr_end && matches!(chars[inner_pos], '#' | ':' | '/' | '@') {
+                let kw_start = inner_pos;
+                inner_pos += 1;
+                while inner_pos < expr_end && chars[inner_pos].is_ascii_alphabetic() {
+                    inner_pos += 1;
+                }
+                push_span(&mut spans, kw_start, inner_pos, TokenKind::Keyword);
+            }
+            if inner_pos < expr_end {
+                let inner_str: String = chars[inner_pos..expr_end].iter().collect();
+                let (inner_spans, _) =
+                    tokenize_code(LanguageId::TypeScript, &inner_str, LexState::Normal);
+                append_shifted_spans(&mut spans, inner_spans, inner_pos);
+            }
+
+            if i < len && chars[i] == '}' {
+                push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                i += 1;
+            }
+            continue;
+        }
+
+        // Markup tags including `<script>` and `<style>` transitions
+        if chars[i] == '<' {
+            push_span(&mut spans, i, i + 1, TokenKind::Operator);
+            i += 1;
+            let mut is_closing = false;
+            if i < len && (chars[i] == '/' || chars[i] == '!' || chars[i] == '?') {
+                is_closing = chars[i] == '/';
+                push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                i += 1;
+            }
+            let tag_start = i;
+            while i < len
+                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '-' | ':' | '_'))
+            {
+                i += 1;
+            }
+            let tag_name: String = chars[tag_start..i].iter().collect();
+            let tag_kind = if tag_name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+            {
+                TokenKind::Type
+            } else {
+                TokenKind::Keyword
+            };
+            push_span(&mut spans, tag_start, i, tag_kind);
+
+            let mut self_closing = false;
+            while i < len && chars[i] != '>' {
+                if chars[i].is_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' || chars[i] == '\'' {
+                    let quote = chars[i];
+                    let s = i;
+                    i += 1;
+                    while i < len && chars[i] != quote {
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                    }
+                    push_span(&mut spans, s, i, TokenKind::String);
+                    continue;
+                }
+                if chars[i] == '{' {
+                    push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                    i += 1;
+                    let es = i;
+                    let mut depth = 1_usize;
+                    while i < len && depth > 0 {
+                        if chars[i] == '{' {
+                            depth += 1;
+                        } else if chars[i] == '}' {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    let expr: String = chars[es..i].iter().collect();
+                    let (expr_spans, _) =
+                        tokenize_code(LanguageId::TypeScript, &expr, LexState::Normal);
+                    append_shifted_spans(&mut spans, expr_spans, es);
+                    if i < len && chars[i] == '}' {
+                        push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                        i += 1;
+                    }
+                    continue;
+                }
+                if chars[i] == '=' || chars[i] == '/' || chars[i] == '?' {
+                    if chars[i] == '/' && i + 1 < len && chars[i + 1] == '>' {
+                        self_closing = true;
+                    }
+                    push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                    i += 1;
+                    continue;
+                }
+                let attr_start = i;
+                while i < len
+                    && !chars[i].is_whitespace()
+                    && !matches!(chars[i], '=' | '>' | '/' | '?' | '{')
+                {
+                    i += 1;
+                }
+                push_span(&mut spans, attr_start, i, TokenKind::Property);
+            }
+            if i < len && chars[i] == '>' {
+                push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                i += 1;
+            }
+
+            if !is_closing && !self_closing {
+                let next_block_state = if tag_name.eq_ignore_ascii_case("script") {
+                    Some(LexState::SvelteScript)
+                } else if tag_name.eq_ignore_ascii_case("style") {
+                    Some(LexState::SvelteStyle)
+                } else {
+                    None
+                };
+
+                if let Some(block_state) = next_block_state {
+                    if i < len {
+                        let tail: String = chars[i..].iter().collect();
+                        let (tail_spans, final_state) = tokenize_svelte(&tail, block_state);
+                        append_shifted_spans(&mut spans, tail_spans, i);
+                        return (spans, final_state);
+                    }
+                    return (spans, block_state);
+                }
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+
+    (spans, state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1681,6 +1963,7 @@ mod tests {
                 LanguageId::Http,
                 "GET https://api.example.com/{{version}}/users HTTP/1.1",
             ),
+            (LanguageId::Svelte, "{#if active}<Counter count={n} />{/if}"),
         ];
         for (lang, line) in samples {
             let (spans, _) = tokenize_line(lang, line, LexState::Normal);
