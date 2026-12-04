@@ -1,6 +1,7 @@
 use dc_core::{
     AppInfo, AppearanceSettings, DcError, DcErrorCode, DcResult, DirEntry, FilePreview,
-    ThemeDescriptor, WorkspaceLayout, builtin_themes, current_app_info, default_config_dir,
+    KeyBindingEntry, KeymapConfig, KeymapConflict, ThemeDescriptor, WorkspaceLayout,
+    builtin_themes, current_app_info, default_config_dir,
 };
 use dc_shell::{ShellProfile, detect_profiles};
 use std::path::PathBuf;
@@ -58,6 +59,32 @@ pub async fn save_workspace_layout(
     tokio::task::spawn_blocking(move || dc_core::save_workspace_layout(&dir, layout))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn load_keymap_config(config_dir: Option<String>) -> DcResult<KeymapConfig> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || dc_core::load_keymap_config(&dir))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn save_keymap_config(
+    config: KeymapConfig,
+    config_dir: Option<String>,
+) -> DcResult<KeymapConfig> {
+    let dir = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || dc_core::save_keymap_config(&dir, config))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn detect_keymap_conflicts(
+    bindings: Vec<KeyBindingEntry>,
+) -> DcResult<Vec<KeymapConflict>> {
+    Ok(dc_core::detect_keymap_conflicts(&bindings))
 }
 
 #[tauri::command]

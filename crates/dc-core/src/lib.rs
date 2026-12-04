@@ -1,6 +1,7 @@
 pub mod app_info;
 pub mod error;
 pub mod fs;
+pub mod keymap;
 pub mod layout;
 pub mod settings;
 pub mod theme;
@@ -10,6 +11,10 @@ pub use error::{DcError, DcErrorCode, DcResult};
 pub use fs::{
     DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
     read_directory, read_json_optional, read_text_preview,
+};
+pub use keymap::{
+    ConflictKind, KeyBindingEntry, KeymapConfig, KeymapConflict, KeymapProfileId,
+    detect_keymap_conflicts, load_keymap_config, normalize_chord, save_keymap_config,
 };
 pub use layout::{
     BottomDockState, SideDockState, SplitDirection, SplitPaneNode, WorkspaceLayout, close_pane,

@@ -110,6 +110,9 @@ dev-commander/
 | `save_appearance_settings` | `settings: AppearanceSettings, configDir?: string` | `AppearanceSettings` | `dc-core` |
 | `load_workspace_layout` | `configDir?: string` | `WorkspaceLayout` | `dc-core` |
 | `save_workspace_layout` | `layout: WorkspaceLayout, configDir?: string` | `WorkspaceLayout` | `dc-core` |
+| `load_keymap_config` | `configDir?: string` | `KeymapConfig` | `dc-core` |
+| `save_keymap_config` | `config: KeymapConfig, configDir?: string` | `KeymapConfig` | `dc-core` |
+| `detect_keymap_conflicts` | `bindings: KeyBindingEntry[]` | `KeymapConflict[]` | `dc-core` |
 | `read_directory` | `path: string` | `DirEntry[]` | `dc-core` |
 | `read_text_preview` | `path: string, maxBytes?: number` | `FilePreview` | `dc-core` |
 | `detect_shell_profiles` | - | `ShellProfile[]` | `dc-shell` |

@@ -2,6 +2,8 @@ import { ApplicationConfig, inject, provideBrowserGlobalErrorListeners } from '@
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
+  KEYMAP_PERSISTENCE,
+  KeymapPersistenceAdapter,
   LAYOUT_PERSISTENCE,
   LayoutPersistenceAdapter,
 } from '@dev-commander/ui-kit';
@@ -33,6 +35,20 @@ export const appConfig: ApplicationConfig = {
           save: async (layout) => {
             if (api.isDesktop) {
               await api.saveWorkspaceLayout(layout);
+            }
+          },
+        };
+      },
+    },
+    {
+      provide: KEYMAP_PERSISTENCE,
+      useFactory: (): KeymapPersistenceAdapter => {
+        const api = inject(IdeBackendApi);
+        return {
+          load: async () => (api.isDesktop ? api.loadKeymapConfig() : null),
+          save: async (cfg) => {
+            if (api.isDesktop) {
+              await api.saveKeymapConfig(cfg);
             }
           },
         };

@@ -1,6 +1,8 @@
 export * from './themes';
 export * from './theme.service';
 export * from './layout.service';
+export * from './actions/action-catalog.service';
+export * from './actions/keyboard-dispatcher.service';
 export * from './components/modal-dialog.component';
 export * from './components/context-menu.component';
 export * from './components/dropdown.component';
@@ -9,4 +11,6 @@ export * from './components/toast-host.component';
 export * from './components/breadcrumbs.component';
 export * from './components/data-grid.component';
 export * from './components/split-pane.component';
+export * from './components/menu-bar.component';
+export * from './components/command-palette.component';
 export * from './directives/tooltip.directive';

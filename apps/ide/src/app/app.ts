@@ -1,12 +1,17 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import {
+  ActionCatalogService,
   BreadcrumbSegment,
   BreadcrumbsComponent,
+  CommandPaletteComponent,
   ContextMenuComponent,
   ContextMenuService,
   DataGridComponent,
+  KeyboardDispatcherService,
   LayoutService,
+  MenuBarComponent,
   ModalDialogComponent,
+  PaletteExtraItem,
   SplitPaneComponent,
   ThemeService,
   ToastHostComponent,
@@ -131,8 +136,10 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
   selector: 'dc-root',
   imports: [
     BreadcrumbsComponent,
+    CommandPaletteComponent,
     ContextMenuComponent,
     DataGridComponent,
+    MenuBarComponent,
     ModalDialogComponent,
     SplitPaneComponent,
     ToastHostComponent,
@@ -144,6 +151,8 @@ const SAMPLE_COMMITS: GitCommitRow[] = [
 export class App implements OnInit {
   readonly themeService = inject(ThemeService);
   readonly layoutService = inject(LayoutService);
+  readonly actionCatalog = inject(ActionCatalogService);
+  readonly keyboardDispatcher = inject(KeyboardDispatcherService);
   private readonly contextMenu = inject(ContextMenuService);
   private readonly toastService = inject(ToastService);
   private readonly backend = inject(IdeBackendApi);
@@ -156,6 +165,24 @@ export class App implements OnInit {
   readonly activeRunConfig = signal<string>('tauri:dev');
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
+  readonly commandPaletteOpen = signal<boolean>(false);
+
+  readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
+    ...this.files().map((file) => ({
+      id: file.id,
+      title: file.name,
+      detail: file.path,
+      kind: 'file' as const,
+      run: () => this.selectFile(file.id),
+    })),
+    {
+      id: 'appearance',
+      title: 'Appearance & Color Schemes',
+      detail: 'Settings > Appearance & Behavior',
+      kind: 'setting' as const,
+      run: () => this.openSettings(),
+    },
+  ]);
 
   readonly activeFile = computed(
     () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
@@ -204,12 +231,67 @@ export class App implements OnInit {
   ] as const;
 
   async ngOnInit(): Promise<void> {
+    this.registerCoreActionHandlers();
     const [info, profiles] = await Promise.all([
       this.backend.getAppInfo(),
       this.backend.detectShellProfiles(),
     ]);
     this.appInfo.set(info);
     this.shellProfiles.set(profiles);
+  }
+
+  private registerCoreActionHandlers(): void {
+    this.actionCatalog.registerHandler('view.commandPalette', () =>
+      this.commandPaletteOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('view.searchEverywhere', () =>
+      this.commandPaletteOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('file.settings', () => this.openSettings());
+    this.actionCatalog.registerHandler('file.saveAll', () =>
+      this.toastService.show('Saved all modified buffers', { severity: 'success' }),
+    );
+    this.actionCatalog.registerHandler('view.toggleProject', () => this.selectLeftTool('project'));
+    this.actionCatalog.registerHandler('view.toggleStructure', () =>
+      this.selectLeftTool('structure'),
+    );
+    this.actionCatalog.registerHandler('view.toggleGit', () => this.selectBottomTool('git'));
+    this.actionCatalog.registerHandler('view.toggleTerminal', () =>
+      this.selectBottomTool('terminal'),
+    );
+    this.actionCatalog.registerHandler('view.splitRight', () => {
+      this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+      this.toastService.show('Split editor pane right', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('view.splitDown', () => {
+      this.layoutService.splitPane(this.layoutService.activePaneId(), 'vertical');
+      this.toastService.show('Split editor pane down', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('run.runSelected', () =>
+      this.runScript(this.activeRunConfig()),
+    );
+    this.actionCatalog.registerHandler('tools.openTerminal', () =>
+      this.selectBottomTool('terminal'),
+    );
+    this.actionCatalog.registerHandler('git.showLog', () => this.selectBottomTool('git'));
+    this.actionCatalog.registerHandler('window.resetLayout', () => {
+      this.layoutService.resetLayout();
+      this.toastService.show('Restored default workspace layout', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('help.about', () =>
+      this.toastService.show('Dev Commander', {
+        detail: 'Cross-platform IDE (Tauri 2 + Angular 22 + Rust Super-Editor)',
+        severity: 'info',
+      }),
+    );
+  }
+
+  openCommandPalette(): void {
+    this.commandPaletteOpen.set(true);
+  }
+
+  closeCommandPalette(): void {
+    this.commandPaletteOpen.set(false);
   }
 
   selectFile(fileId: string): void {

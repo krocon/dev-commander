@@ -1,4 +1,7 @@
 <div class="workbench">
+  <!-- In-App Application Menu Bar -->
+  <dc-menu-bar />
+
   <!-- Top Islands Toolbar -->
   <header class="toolbar" role="banner">
     <div class="toolbar-group">
@@ -42,6 +45,16 @@
           <option [value]="theme.id">{{ theme.name }}</option>
         }
       </select>
+
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label="Open Search Everywhere / Command Palette"
+        dcTooltip="Search Everywhere (Double-Shift / Cmd+Shift+P)"
+        (click)="openCommandPalette()"
+      >
+        Search
+      </button>
 
       <button
         type="button"
@@ -542,6 +555,12 @@
       Done
     </button>
   </dc-modal-dialog>
+
+  <dc-command-palette
+    [open]="commandPaletteOpen()"
+    [extraItems]="paletteExtraItems()"
+    (closed)="closeCommandPalette()"
+  />
 
   <dc-context-menu />
   <dc-toast-host />

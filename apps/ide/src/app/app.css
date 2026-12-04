@@ -1,6 +1,6 @@
 .workbench {
   display: grid;
-  grid-template-rows: var(--dc-toolbar-h) 1fr var(--dc-statusbar-h);
+  grid-template-rows: auto var(--dc-toolbar-h) 1fr var(--dc-statusbar-h);
   height: 100vh;
   width: 100vw;
   background: var(--dc-bg-canvas);

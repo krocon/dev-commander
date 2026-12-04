@@ -3,6 +3,7 @@ import {
   AppearancePreferences,
   DEFAULT_APPEARANCE_PREFERENCES,
   DEFAULT_WORKSPACE_LAYOUT,
+  KeymapConfig,
   WorkspaceLayout,
 } from '@dev-commander/ui-kit';
 import { invokeCommand, isDesktopRuntime } from './ipc';
@@ -112,5 +113,19 @@ export class IdeBackendApi {
       return layout;
     }
     return invokeCommand<WorkspaceLayout>('save_workspace_layout', { layout });
+  }
+
+  async loadKeymapConfig(): Promise<KeymapConfig | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<KeymapConfig>('load_keymap_config');
+  }
+
+  async saveKeymapConfig(config: KeymapConfig): Promise<KeymapConfig> {
+    if (!this.isDesktop) {
+      return config;
+    }
+    return invokeCommand<KeymapConfig>('save_keymap_config', { config });
   }
 }
