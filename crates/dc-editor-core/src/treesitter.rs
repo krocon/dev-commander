@@ -1,0 +1,1771 @@
+//! Incremental Tree-sitter AST, syntax highlighting, smart selection, and bracket analysis
+//! for `crates/dc-editor-core` (Prompt 051).
+//!
+//! Uses official MIT-licensed Tree-sitter grammars for TypeScript/TSX, JavaScript, Rust,
+//! JSON, HTML, CSS, SQL, and Markdown with incremental `Tree::edit` updates.
+
+use crate::ast::{AstNode, AstNodeKind, SelectionRange};
+use crate::brackets::BracketColorSpan;
+use crate::document::Document;
+use crate::highlight::{HighlightSpan, LanguageId, TokenKind};
+use std::sync::Arc;
+use tree_sitter::{InputEdit, Language, Node, Parser, Point, Tree};
+
+/// Guardrail above which eager Tree-sitter full parsing is deferred so huge multi-MB files
+/// stay within the `< 5 ms` viewport frame budget.
+pub const MAX_TREESITTER_BYTES: usize = 2 * 1024 * 1024;
+
+/// Returns the Tree-sitter [`Language`] grammar for `lang`, if available.
+#[must_use]
+pub fn ts_language_for(lang: LanguageId) -> Option<Language> {
+    match lang {
+        LanguageId::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        LanguageId::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
+        LanguageId::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
+        LanguageId::Json => Some(tree_sitter_json::LANGUAGE.into()),
+        LanguageId::Html | LanguageId::Svelte => Some(tree_sitter_html::LANGUAGE.into()),
+        LanguageId::Css => Some(tree_sitter_css::LANGUAGE.into()),
+        LanguageId::Sql => Some(tree_sitter_sequel::LANGUAGE.into()),
+        LanguageId::Markdown => Some(tree_sitter_md::LANGUAGE.into()),
+        LanguageId::Xml
+        | LanguageId::PlainText
+        | LanguageId::Dockerfile
+        | LanguageId::Toml
+        | LanguageId::Yaml
+        | LanguageId::Http => None,
+    }
+}
+
+/// Parses `text` with Tree-sitter (optionally reusing `old_tree` for incremental reparsing).
+#[must_use]
+pub fn parse_with_tree_sitter(
+    text: &str,
+    lang: LanguageId,
+    old_tree: Option<&Tree>,
+) -> Option<Tree> {
+    if text.len() > MAX_TREESITTER_BYTES {
+        return None;
+    }
+    let language = ts_language_for(lang)?;
+    let mut parser = Parser::new();
+    parser.set_language(&language).ok()?;
+    parser.parse(text, old_tree)
+}
+
+/// Incrementally reparses `new_text` from `old_tree` using `Tree::edit` over the changed line span.
+#[must_use]
+pub fn incremental_reparse_text(
+    old_tree: &Tree,
+    old_lines: &[String],
+    old_byte_len: usize,
+    new_text: &str,
+    edit_start_line: usize,
+    edit_end_line: usize,
+    lang: LanguageId,
+) -> Option<Tree> {
+    if new_text.len() > MAX_TREESITTER_BYTES {
+        return None;
+    }
+    let language = ts_language_for(lang)?;
+    let mut edited = old_tree.clone();
+
+    let start_row = edit_start_line.saturating_sub(1);
+    let old_end_row = edit_end_line.max(edit_start_line);
+    let start_byte = byte_offset_for_line_start(old_lines, start_row, old_byte_len);
+    let old_end_byte = byte_offset_for_line_start(old_lines, old_end_row, old_byte_len);
+
+    let new_line_count = new_text.bytes().filter(|&b| b == b'\n').count() + 1;
+    let old_line_count = old_lines.len().max(1);
+    let line_delta = new_line_count as isize - old_line_count as isize;
+    let new_end_row = ((old_end_row as isize) + line_delta)
+        .max(start_row as isize)
+        .min(new_line_count as isize) as usize;
+    let new_end_byte = byte_offset_in_str_for_row(new_text, new_end_row);
+
+    let input_edit = InputEdit {
+        start_byte: start_byte.min(old_byte_len),
+        old_end_byte: old_end_byte.max(start_byte).min(old_byte_len),
+        new_end_byte: new_end_byte.max(start_byte).min(new_text.len()),
+        start_position: Point::new(start_row, 0),
+        old_end_position: Point::new(old_end_row, 0),
+        new_end_position: Point::new(new_end_row, 0),
+    };
+    edited.edit(&input_edit);
+
+    let mut parser = Parser::new();
+    parser.set_language(&language).ok()?;
+    parser.parse(new_text, Some(&edited))
+}
+
+/// Incremental Tree-sitter session cache attached to an [`crate::EditorSession`].
+#[derive(Debug, Clone, Default)]
+pub struct IncrementalTsState {
+    language: LanguageId,
+    tree: Option<Arc<Tree>>,
+    dirty: bool,
+}
+
+impl IncrementalTsState {
+    #[must_use]
+    pub fn new(language: LanguageId) -> Self {
+        Self {
+            language,
+            tree: None,
+            dirty: true,
+        }
+    }
+
+    pub fn set_language(&mut self, language: LanguageId) {
+        if self.language != language {
+            self.language = language;
+            self.tree = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.tree = None;
+        self.dirty = true;
+    }
+
+    #[must_use]
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_deref()
+    }
+
+    /// Snapshot `(start_byte, old_end_byte, start_point, old_end_point)` BEFORE applying edits
+    /// covering `[min_start_char, max_old_end_char]` on `old_doc`.
+    #[must_use]
+    pub fn snapshot_pre_edit(
+        &self,
+        old_doc: &Document,
+        min_start_char: usize,
+        max_old_end_char: usize,
+    ) -> Option<(usize, usize, Point, Point)> {
+        if self.tree.is_none() || old_doc.len_bytes() > MAX_TREESITTER_BYTES {
+            return None;
+        }
+        let rope = old_doc.rope();
+        let max_ch = rope.len_chars();
+        let s_ch = min_start_char.min(max_ch);
+        let e_ch = max_old_end_char.clamp(s_ch, max_ch);
+        let start_byte = rope.char_to_byte(s_ch);
+        let old_end_byte = rope.char_to_byte(e_ch);
+        let start_point = rope_char_to_point(rope, s_ch);
+        let old_end_point = rope_char_to_point(rope, e_ch);
+        Some((start_byte, old_end_byte, start_point, old_end_point))
+    }
+
+    /// Commits a Rope edit via `Tree::edit` and immediately reparses incrementally.
+    pub fn commit_rope_edit(
+        &mut self,
+        new_doc: &Document,
+        pre: Option<(usize, usize, Point, Point)>,
+        new_end_char: usize,
+    ) {
+        if new_doc.len_bytes() > MAX_TREESITTER_BYTES {
+            self.tree = None;
+            self.dirty = false;
+            return;
+        }
+        if let (Some(existing), Some((start_byte, old_end_byte, start_point, old_end_point))) =
+            (self.tree.as_ref(), pre)
+        {
+            let rope = new_doc.rope();
+            let clamped_end = new_end_char.min(rope.len_chars());
+            let new_end_byte = rope.char_to_byte(clamped_end).max(start_byte);
+            let new_end_point = rope_char_to_point(rope, clamped_end);
+            let mut cloned = (**existing).clone();
+            cloned.edit(&InputEdit {
+                start_byte,
+                old_end_byte,
+                new_end_byte,
+                start_position: start_point,
+                old_end_position: old_end_point,
+                new_end_position: new_end_point,
+            });
+            self.tree = Some(Arc::new(cloned));
+        }
+        self.dirty = true;
+        let _ = self.ensure_parsed(new_doc);
+    }
+
+    /// Ensures the cached Tree-sitter [`Tree`] is up to date with `doc`, streaming directly
+    /// from `ropey::Rope` slices without allocating a full-document copy.
+    pub fn ensure_parsed(&mut self, doc: &Document) -> Option<&Tree> {
+        if doc.len_bytes() > MAX_TREESITTER_BYTES {
+            self.tree = None;
+            self.dirty = false;
+            return None;
+        }
+        if !self.dirty && self.tree.is_some() {
+            return self.tree.as_deref();
+        }
+        let language = ts_language_for(self.language)?;
+        let mut parser = Parser::new();
+        parser.set_language(&language).ok()?;
+        let rope = doc.rope();
+        let old = self.tree.as_deref();
+        let parsed = parser.parse_with_options(
+            &mut |byte_offset, _pos| {
+                if byte_offset >= rope.len_bytes() {
+                    return &[][..];
+                }
+                let (chunk, chunk_byte_idx, _, _) = rope.chunk_at_byte(byte_offset);
+                let rel = byte_offset.saturating_sub(chunk_byte_idx);
+                &chunk.as_bytes()[rel..]
+            },
+            old,
+            None,
+        )?;
+        self.tree = Some(Arc::new(parsed));
+        self.dirty = false;
+        self.tree.as_deref()
+    }
+}
+
+fn rope_char_to_point(rope: &ropey::Rope, char_idx: usize) -> Point {
+    let clamped = char_idx.min(rope.len_chars());
+    let row = rope.char_to_line(clamped);
+    let line_start_byte = rope.line_to_byte(row);
+    let target_byte = rope.char_to_byte(clamped);
+    Point::new(row, target_byte.saturating_sub(line_start_byte))
+}
+
+fn byte_offset_for_line_start(lines: &[String], row: usize, total_bytes: usize) -> usize {
+    if row == 0 {
+        return 0;
+    }
+    let mut offset = 0_usize;
+    for line in lines.iter().take(row) {
+        offset = offset.saturating_add(line.len() + 1);
+    }
+    offset.min(total_bytes)
+}
+
+fn byte_offset_in_str_for_row(text: &str, target_row: usize) -> usize {
+    if target_row == 0 {
+        return 0;
+    }
+    let mut row = 0_usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            row += 1;
+            if row == target_row {
+                return idx + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+/// Converts a Tree-sitter `(row, byte_column)` point into `(1-based line, 0-based Unicode scalar col)`.
+fn point_to_line_col(point: Point, lines: &[String]) -> (usize, usize) {
+    let line_1 = point.row + 1;
+    let col = lines
+        .get(point.row)
+        .map(|line| {
+            let clamped = point.column.min(line.len());
+            // Ensure valid UTF-8 boundary
+            let mut safe = clamped;
+            while safe > 0 && !line.is_char_boundary(safe) {
+                safe -= 1;
+            }
+            line[..safe].chars().count()
+        })
+        .unwrap_or(0);
+    (line_1, col)
+}
+
+fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    let start = node.start_byte().min(source.len());
+    let end = node.end_byte().min(source.len()).max(start);
+    if source.is_char_boundary(start) && source.is_char_boundary(end) {
+        &source[start..end]
+    } else {
+        ""
+    }
+}
+
+fn make_ast_node(
+    node: Node<'_>,
+    kind: AstNodeKind,
+    name: Option<String>,
+    signature: Option<String>,
+    children: Vec<AstNode>,
+    lines: &[String],
+) -> AstNode {
+    let (start_line, start_col) = point_to_line_col(node.start_position(), lines);
+    let (end_line, end_col) = point_to_line_col(node.end_position(), lines);
+    AstNode {
+        id: 0,
+        kind,
+        name,
+        signature,
+        start_line,
+        end_line: end_line.max(start_line),
+        start_col,
+        end_col,
+        start_byte: node.start_byte(),
+        end_byte: node.end_byte(),
+        children,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. AST Projection from Tree-sitter CST to Dev Commander `AstNode`
+// ---------------------------------------------------------------------------
+
+/// Projects a parsed Tree-sitter [`Tree`] into Dev Commander's structured `AstNode` children.
+#[must_use]
+pub fn build_ast_children_from_ts(
+    ts_tree: &Tree,
+    text: &str,
+    lines: &[String],
+    lang: LanguageId,
+) -> Vec<AstNode> {
+    let root = ts_tree.root_node();
+    match lang {
+        LanguageId::TypeScript | LanguageId::JavaScript => {
+            project_js_ts_children(root, text, lines, false)
+        }
+        LanguageId::Rust => project_rust_children(root, text, lines, false),
+        LanguageId::Json => project_json_root(root, text, lines),
+        LanguageId::Html | LanguageId::Svelte => project_html_children(root, text, lines),
+        LanguageId::Css => project_css_children(root, text, lines),
+        LanguageId::Sql => project_sql_children(root, text, lines),
+        LanguageId::Markdown => project_markdown_children(root, text, lines),
+        _ => Vec::new(),
+    }
+}
+
+fn project_js_ts_children(
+    parent: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_class: bool,
+) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut import_group: Option<AstNode> = None;
+    let mut cursor = parent.walk();
+
+    for child in parent.children(&mut cursor) {
+        if child.kind() == "import_statement" {
+            let (sl, sc) = point_to_line_col(child.start_position(), lines);
+            let (el, ec) = point_to_line_col(child.end_position(), lines);
+            match import_group.as_mut() {
+                Some(grp) if sl <= grp.end_line + 1 => {
+                    grp.end_line = el.max(grp.end_line);
+                    grp.end_col = ec;
+                    grp.end_byte = child.end_byte();
+                }
+                _ => {
+                    if let Some(prev) = import_group.take() {
+                        out.push(prev);
+                    }
+                    import_group = Some(AstNode {
+                        id: 0,
+                        kind: AstNodeKind::ImportGroup,
+                        name: Some("imports".to_owned()),
+                        signature: None,
+                        start_line: sl,
+                        end_line: el,
+                        start_col: sc,
+                        end_col: ec,
+                        start_byte: child.start_byte(),
+                        end_byte: child.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            continue;
+        } else if let Some(prev) = import_group.take() {
+            out.push(prev);
+        }
+
+        if child.kind() == "export_statement" {
+            if let Some(decl) = child.child_by_field_name("declaration") {
+                if let Some(mut projected) = project_js_ts_node(decl, source, lines, inside_class) {
+                    // Expand outer node span to cover the `export` keyword so move/fold cover it.
+                    let (sl, sc) = point_to_line_col(child.start_position(), lines);
+                    let (el, ec) = point_to_line_col(child.end_position(), lines);
+                    projected.start_line = sl;
+                    projected.start_col = sc;
+                    projected.end_line = el.max(projected.end_line);
+                    projected.end_col = ec;
+                    projected.start_byte = child.start_byte();
+                    projected.end_byte = child.end_byte();
+                    out.push(projected);
+                }
+            } else {
+                let nested = project_js_ts_children(child, source, lines, inside_class);
+                out.extend(nested);
+            }
+            continue;
+        }
+
+        if let Some(projected) = project_js_ts_node(child, source, lines, inside_class) {
+            out.push(projected);
+        }
+    }
+
+    if let Some(prev) = import_group.take() {
+        out.push(prev);
+    }
+
+    out
+}
+
+fn project_js_ts_node(
+    node: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_class: bool,
+) -> Option<AstNode> {
+    match node.kind() {
+        "class_declaration" | "abstract_class_declaration" | "class" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_js_ts_children(body, source, lines, true))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Class,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "interface_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_js_ts_interface_members(body, source, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Interface,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "type_alias_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Interface,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "enum_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Enum,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "function_declaration" | "generator_function_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let sig = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let kind = if inside_class {
+                AstNodeKind::Method
+            } else {
+                AstNodeKind::Function
+            };
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| collect_js_ts_nested_blocks(body, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(node, kind, Some(name), sig, children, lines))
+        }
+        "method_definition" | "abstract_method_signature" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let sig = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| collect_js_ts_nested_blocks(body, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Method,
+                Some(name),
+                sig,
+                children,
+                lines,
+            ))
+        }
+        "public_field_definition" | "field_definition" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let is_fn_val = node.child_by_field_name("value").is_some_and(|v| {
+                matches!(
+                    v.kind(),
+                    "arrow_function" | "function_expression" | "function"
+                )
+            });
+            let kind = if is_fn_val {
+                AstNodeKind::Method
+            } else {
+                AstNodeKind::Property
+            };
+            Some(make_ast_node(
+                node,
+                kind,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cursor = node.walk();
+            for decl in node.children(&mut cursor) {
+                if decl.kind() == "variable_declarator" {
+                    let Some(name_node) = decl.child_by_field_name("name") else {
+                        continue;
+                    };
+                    if name_node.kind() != "identifier" {
+                        continue;
+                    }
+                    let name = node_text(name_node, source).to_owned();
+                    let val = decl.child_by_field_name("value");
+                    let (kind, sig, children) = match val.map(|v| v.kind()) {
+                        Some("arrow_function" | "function_expression" | "function") => {
+                            let params = val
+                                .and_then(|v| v.child_by_field_name("parameters"))
+                                .map(|p| node_text(p, source).to_owned());
+                            let nested = val
+                                .and_then(|v| v.child_by_field_name("body"))
+                                .map(|body| collect_js_ts_nested_blocks(body, lines))
+                                .unwrap_or_default();
+                            (AstNodeKind::Function, params, nested)
+                        }
+                        _ => {
+                            let is_const =
+                                node_text(node, source).trim_start().starts_with("const");
+                            (
+                                if is_const {
+                                    AstNodeKind::Constant
+                                } else {
+                                    AstNodeKind::Variable
+                                },
+                                None,
+                                Vec::new(),
+                            )
+                        }
+                    };
+                    return Some(make_ast_node(node, kind, Some(name), sig, children, lines));
+                }
+            }
+            None
+        }
+        "internal_module" | "module" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_js_ts_children(body, source, lines, false))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Module,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn collect_js_ts_nested_blocks(parent: Node<'_>, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        if matches!(
+            child.kind(),
+            "if_statement"
+                | "for_statement"
+                | "for_in_statement"
+                | "while_statement"
+                | "do_statement"
+                | "switch_statement"
+                | "try_statement"
+        ) {
+            let (sl, _) = point_to_line_col(child.start_position(), lines);
+            let (el, _) = point_to_line_col(child.end_position(), lines);
+            let nested = collect_js_ts_nested_blocks(child, lines);
+            if el > sl {
+                out.push(make_ast_node(
+                    child,
+                    AstNodeKind::Block,
+                    None,
+                    None,
+                    nested,
+                    lines,
+                ));
+            } else {
+                out.extend(nested);
+            }
+        } else if child.child_count() > 0 {
+            out.extend(collect_js_ts_nested_blocks(child, lines));
+        }
+    }
+    out
+}
+
+fn project_js_ts_interface_members(body: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = body.walk();
+    for child in body.children(&mut cursor) {
+        if child.kind() == "method_signature"
+            && let Some(name) = child.child_by_field_name("name")
+        {
+            let sig = child
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            out.push(make_ast_node(
+                child,
+                AstNodeKind::Method,
+                Some(node_text(name, source).to_owned()),
+                sig,
+                Vec::new(),
+                lines,
+            ));
+        }
+    }
+    out
+}
+
+fn project_rust_children(
+    parent: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_impl_or_trait: bool,
+) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut import_group: Option<AstNode> = None;
+    let mut cursor = parent.walk();
+
+    for child in parent.children(&mut cursor) {
+        if child.kind() == "use_declaration" {
+            let (sl, sc) = point_to_line_col(child.start_position(), lines);
+            let (el, ec) = point_to_line_col(child.end_position(), lines);
+            match import_group.as_mut() {
+                Some(grp) if sl <= grp.end_line + 1 => {
+                    grp.end_line = el.max(grp.end_line);
+                    grp.end_col = ec;
+                    grp.end_byte = child.end_byte();
+                }
+                _ => {
+                    if let Some(prev) = import_group.take() {
+                        out.push(prev);
+                    }
+                    import_group = Some(AstNode {
+                        id: 0,
+                        kind: AstNodeKind::ImportGroup,
+                        name: Some("use".to_owned()),
+                        signature: None,
+                        start_line: sl,
+                        end_line: el,
+                        start_col: sc,
+                        end_col: ec,
+                        start_byte: child.start_byte(),
+                        end_byte: child.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            continue;
+        } else if let Some(prev) = import_group.take() {
+            out.push(prev);
+        }
+
+        if let Some(projected) = project_rust_node(child, source, lines, inside_impl_or_trait) {
+            out.push(projected);
+        }
+    }
+
+    if let Some(prev) = import_group.take() {
+        out.push(prev);
+    }
+    out
+}
+
+fn project_rust_node(
+    node: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_impl_or_trait: bool,
+) -> Option<AstNode> {
+    match node.kind() {
+        "mod_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_rust_children(body, source, lines, false))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Module,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "struct_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Struct,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "enum_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Enum,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "trait_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_rust_children(body, source, lines, true))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Trait,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "impl_item" => {
+            let ty_name = node
+                .child_by_field_name("type")
+                .map(|n| clean_rust_type_name(node_text(n, source)))
+                .unwrap_or_else(|| "impl".to_owned());
+            let name = if let Some(trait_node) = node.child_by_field_name("trait") {
+                format!(
+                    "{} for {}",
+                    clean_rust_type_name(node_text(trait_node, source)),
+                    ty_name
+                )
+            } else {
+                ty_name
+            };
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_rust_children(body, source, lines, true))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Impl,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "function_item" | "function_signature_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let sig = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let kind = if inside_impl_or_trait {
+                AstNodeKind::Method
+            } else {
+                AstNodeKind::Function
+            };
+            Some(make_ast_node(
+                node,
+                kind,
+                Some(name),
+                sig,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "const_item" | "static_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Constant,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "type_item" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Interface,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn clean_rust_type_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .split('<')
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_owned()
+}
+
+fn project_json_root(root: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        if child.kind() == "object" {
+            let pairs = project_json_object_pairs(child, source, lines);
+            return vec![make_ast_node(
+                child,
+                AstNodeKind::JsonObject,
+                None,
+                None,
+                pairs,
+                lines,
+            )];
+        }
+        if child.kind() == "array" {
+            return vec![project_json_array(child, source, lines)];
+        }
+    }
+    Vec::new()
+}
+
+fn project_json_object_pairs(obj: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = obj.walk();
+    for child in obj.children(&mut cursor) {
+        if child.kind() == "pair" {
+            let key_raw = child
+                .child_by_field_name("key")
+                .map(|k| node_text(k, source))
+                .unwrap_or("");
+            let key = unquote_json_key(key_raw);
+            let value_node = child.child_by_field_name("value");
+            let children = match value_node {
+                Some(v) if v.kind() == "object" => project_json_object_pairs(v, source, lines),
+                Some(v) if v.kind() == "array" => project_json_array_children(v, source, lines),
+                _ => Vec::new(),
+            };
+            out.push(make_ast_node(
+                child,
+                AstNodeKind::JsonPair,
+                Some(key),
+                None,
+                children,
+                lines,
+            ));
+        }
+    }
+    out
+}
+
+fn project_json_array(arr: Node<'_>, source: &str, lines: &[String]) -> AstNode {
+    let children = project_json_array_children(arr, source, lines);
+    make_ast_node(arr, AstNodeKind::JsonArray, None, None, children, lines)
+}
+
+fn project_json_array_children(arr: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = arr.walk();
+    for child in arr.children(&mut cursor) {
+        if child.kind() == "object" {
+            let nested = project_json_object_pairs(child, source, lines);
+            out.push(make_ast_node(
+                child,
+                AstNodeKind::JsonObject,
+                None,
+                None,
+                nested,
+                lines,
+            ));
+        } else if child.kind() == "array" {
+            out.push(project_json_array(child, source, lines));
+        }
+    }
+    out
+}
+
+fn unquote_json_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn project_html_children(parent: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        if matches!(child.kind(), "element" | "script_element" | "style_element") {
+            let (tag_name, sig) = extract_html_element_meta(child, source);
+            let nested = project_html_children(child, source, lines);
+            if !tag_name.is_empty() {
+                out.push(make_ast_node(
+                    child,
+                    AstNodeKind::Tag,
+                    Some(tag_name),
+                    sig,
+                    nested,
+                    lines,
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn extract_html_element_meta(elem: Node<'_>, source: &str) -> (String, Option<String>) {
+    let mut tag_name = String::new();
+    let mut id_attr: Option<String> = None;
+    let mut class_attr: Option<String> = None;
+
+    let mut cursor = elem.walk();
+    for child in elem.children(&mut cursor) {
+        if matches!(child.kind(), "start_tag" | "self_closing_tag") {
+            let mut inner_cursor = child.walk();
+            for part in child.children(&mut inner_cursor) {
+                if part.kind() == "tag_name" && tag_name.is_empty() {
+                    tag_name = node_text(part, source).to_owned();
+                } else if part.kind() == "attribute" {
+                    let mut attr_name = None;
+                    let mut attr_val = None;
+                    let mut attr_cursor = part.walk();
+                    for ac in part.children(&mut attr_cursor) {
+                        if ac.kind() == "attribute_name" {
+                            attr_name = Some(node_text(ac, source));
+                        } else if matches!(ac.kind(), "quoted_attribute_value" | "attribute_value")
+                        {
+                            let raw = node_text(ac, source).trim();
+                            let unquoted = raw
+                                .strip_prefix('"')
+                                .and_then(|s| s.strip_suffix('"'))
+                                .or_else(|| {
+                                    raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+                                })
+                                .unwrap_or(raw);
+                            if !unquoted.is_empty() {
+                                attr_val = Some(unquoted.to_owned());
+                            }
+                        }
+                    }
+                    if attr_name == Some("id") {
+                        id_attr = attr_val;
+                    } else if attr_name == Some("class") {
+                        class_attr = attr_val
+                            .and_then(|v| v.split_whitespace().next().map(ToOwned::to_owned));
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    let mut parts = Vec::new();
+    if let Some(id) = id_attr {
+        parts.push(format!("#{id}"));
+    }
+    if let Some(cls) = class_attr {
+        parts.push(format!(".{cls}"));
+    }
+    let sig = if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(""))
+    };
+    (tag_name, sig)
+}
+
+fn project_css_children(parent: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        match child.kind() {
+            "rule_set" => {
+                let mut sel_text = None;
+                let mut rc = child.walk();
+                for part in child.children(&mut rc) {
+                    if part.kind() == "selectors" {
+                        sel_text = Some(
+                            node_text(part, source)
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                        break;
+                    }
+                }
+                if let Some(name) = sel_text {
+                    out.push(make_ast_node(
+                        child,
+                        AstNodeKind::RuleSet,
+                        Some(name),
+                        None,
+                        Vec::new(),
+                        lines,
+                    ));
+                }
+            }
+            "media_statement"
+            | "supports_statement"
+            | "keyframes_statement"
+            | "scope_statement"
+            | "at_rule" => {
+                let full = node_text(child, source);
+                let header = full
+                    .split('{')
+                    .next()
+                    .unwrap_or(full)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut nested = Vec::new();
+                let mut ac = child.walk();
+                for part in child.children(&mut ac) {
+                    if matches!(part.kind(), "block" | "keyframe_block_list") {
+                        nested.extend(project_css_children(part, source, lines));
+                    }
+                }
+                if !header.is_empty() {
+                    out.push(make_ast_node(
+                        child,
+                        AstNodeKind::AtRule,
+                        Some(header),
+                        None,
+                        nested,
+                        lines,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn project_sql_children(parent: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        if child.kind() == "statement" || child.kind() == "transaction" {
+            let raw = node_text(child, source).trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let (name, sig) = summarize_sql_statement(raw);
+            out.push(make_ast_node(
+                child,
+                AstNodeKind::SqlStatement,
+                Some(name),
+                Some(sig),
+                Vec::new(),
+                lines,
+            ));
+        }
+    }
+    out
+}
+
+fn summarize_sql_statement(raw: &str) -> (String, String) {
+    let tokens: Vec<&str> = raw
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let verb = tokens
+        .first()
+        .map(|t| t.to_ascii_uppercase())
+        .unwrap_or_else(|| "SQL".to_owned());
+
+    match verb.as_str() {
+        "CREATE" | "ALTER" | "DROP" => {
+            // Skip optional OR REPLACE / TEMPORARY / IF NOT EXISTS
+            let mut idx = 1;
+            while idx < tokens.len()
+                && matches!(
+                    tokens[idx].to_ascii_uppercase().as_str(),
+                    "OR" | "REPLACE" | "TEMP" | "TEMPORARY" | "UNIQUE"
+                )
+            {
+                idx += 1;
+            }
+            let obj_kind = tokens
+                .get(idx)
+                .map(|t| t.to_ascii_uppercase())
+                .unwrap_or_default();
+            idx += 1;
+            while idx < tokens.len()
+                && matches!(
+                    tokens[idx].to_ascii_uppercase().as_str(),
+                    "IF" | "NOT" | "EXISTS"
+                )
+            {
+                idx += 1;
+            }
+            let target = tokens.get(idx).copied().unwrap_or(&obj_kind);
+            let clean_name = target
+                .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'))
+                .to_owned();
+            let sig = if obj_kind.is_empty() {
+                verb
+            } else {
+                format!("{verb} {obj_kind}")
+            };
+            (clean_name, sig)
+        }
+        "SELECT" | "WITH" => {
+            let from_table = tokens
+                .windows(2)
+                .find(|w| w[0].eq_ignore_ascii_case("FROM"))
+                .map(|w| w[1].trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')));
+            let name = match from_table {
+                Some(tbl) => format!("{verb} FROM {tbl}"),
+                None => verb.clone(),
+            };
+            (name, verb)
+        }
+        "UPDATE" => {
+            let tbl = tokens
+                .get(1)
+                .map(|t| t.trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')))
+                .unwrap_or("");
+            let name = if tbl.is_empty() {
+                verb.clone()
+            } else {
+                format!("UPDATE {tbl}")
+            };
+            (name, verb)
+        }
+        "INSERT" => {
+            let into_tbl = tokens
+                .windows(2)
+                .find(|w| w[0].eq_ignore_ascii_case("INTO"))
+                .map(|w| w[1].trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')));
+            let name = match into_tbl {
+                Some(tbl) => format!("INSERT INTO {tbl}"),
+                None => verb.clone(),
+            };
+            (name, verb)
+        }
+        "DELETE" => {
+            let from_tbl = tokens
+                .windows(2)
+                .find(|w| w[0].eq_ignore_ascii_case("FROM"))
+                .map(|w| w[1].trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')));
+            let name = match from_tbl {
+                Some(tbl) => format!("DELETE FROM {tbl}"),
+                None => verb.clone(),
+            };
+            (name, verb)
+        }
+        _ => (verb.clone(), verb),
+    }
+}
+
+fn project_markdown_children(root: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut headings: Vec<(usize, AstNode)> = Vec::new();
+    let mut fences: Vec<AstNode> = Vec::new();
+    collect_markdown_leaves(root, source, lines, &mut headings, &mut fences);
+
+    let total_lines = lines.len().max(1);
+    // Compute exact inclusive end_line for each heading (up to the line before the next heading
+    // of equal or shallower depth, trimming trailing blank lines).
+    for i in 0..headings.len() {
+        let level = headings[i].0;
+        let next_start = headings[i + 1..]
+            .iter()
+            .find(|(lvl, _)| *lvl <= level)
+            .map(|(_, node)| node.start_line.saturating_sub(1))
+            .unwrap_or(total_lines);
+        let mut end_line = next_start.max(headings[i].1.start_line);
+        while end_line > headings[i].1.start_line
+            && lines.get(end_line - 1).is_some_and(|l| l.trim().is_empty())
+        {
+            end_line -= 1;
+        }
+        headings[i].1.end_line = end_line;
+        headings[i].1.end_col = lines
+            .get(end_line.saturating_sub(1))
+            .map(|l| l.chars().count())
+            .unwrap_or(0);
+    }
+
+    // Build nested H1 -> H2 -> H3 hierarchy.
+    let mut stack: Vec<(usize, AstNode)> = Vec::new();
+    let mut roots: Vec<AstNode> = Vec::new();
+    for (level, node) in headings {
+        while let Some((top_level, _)) = stack.last() {
+            if *top_level >= level {
+                if let Some((_, finished)) = stack.pop() {
+                    if let Some((_, parent)) = stack.last_mut() {
+                        parent.children.push(finished);
+                    } else {
+                        roots.push(finished);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        stack.push((level, node));
+    }
+    while let Some((_, finished)) = stack.pop() {
+        if let Some((_, parent)) = stack.last_mut() {
+            parent.children.push(finished);
+        } else {
+            roots.push(finished);
+        }
+    }
+
+    // Include top-level fenced code blocks for folding (never affects outline symbols).
+    roots.extend(fences);
+    roots.sort_by_key(|n| (n.start_line, n.start_col));
+    roots
+}
+
+fn collect_markdown_leaves(
+    node: Node<'_>,
+    source: &str,
+    lines: &[String],
+    headings: &mut Vec<(usize, AstNode)>,
+    fences: &mut Vec<AstNode>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "atx_heading" => {
+                let raw = node_text(child, source).trim();
+                let hashes = raw.bytes().take_while(|&b| b == b'#').count().clamp(1, 6);
+                let title = raw[hashes..].trim().trim_end_matches('#').trim().to_owned();
+                let (sl, sc) = point_to_line_col(child.start_position(), lines);
+                let end_col = lines
+                    .get(sl.saturating_sub(1))
+                    .map(|l| l.chars().count())
+                    .unwrap_or(0);
+                headings.push((
+                    hashes,
+                    AstNode {
+                        id: 0,
+                        kind: AstNodeKind::Heading,
+                        name: Some(title),
+                        signature: Some(format!("H{hashes}")),
+                        start_line: sl,
+                        end_line: sl,
+                        start_col: sc,
+                        end_col,
+                        start_byte: child.start_byte(),
+                        end_byte: child.end_byte(),
+                        children: Vec::new(),
+                    },
+                ));
+            }
+            "fenced_code_block" => {
+                let mut ast =
+                    make_ast_node(child, AstNodeKind::CodeFence, None, None, Vec::new(), lines);
+                // Tree-sitter fenced_code_block often ends at col 0 of the line AFTER the closing ```.
+                if child.end_position().column == 0 && ast.end_line > ast.start_line {
+                    ast.end_line -= 1;
+                    ast.end_col = lines
+                        .get(ast.end_line.saturating_sub(1))
+                        .map(|l| l.chars().count())
+                        .unwrap_or(0);
+                }
+                fences.push(ast);
+            }
+            _ => {
+                if child.child_count() > 0 {
+                    collect_markdown_leaves(child, source, lines, headings, fences);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. AST-Parent Smart Selection (`extend_selection`)
+// ---------------------------------------------------------------------------
+
+/// Collects strictly nested AST node selection candidates walking upward from the deepest
+/// Tree-sitter node covering `selection` up to the root node.
+#[must_use]
+pub fn ts_selection_ancestors(
+    ts_tree: &Tree,
+    lines: &[String],
+    selection: SelectionRange,
+) -> Vec<SelectionRange> {
+    let start_point = line_col_to_point(selection.start_line, selection.start_col, lines);
+    let end_point = line_col_to_point(selection.end_line, selection.end_col, lines);
+
+    let root = ts_tree.root_node();
+    let mut current = root.descendant_for_point_range(start_point, end_point);
+    let mut out = Vec::new();
+
+    while let Some(node) = current {
+        let (sl, sc) = point_to_line_col(node.start_position(), lines);
+        let (el, ec) = point_to_line_col(node.end_position(), lines);
+        out.push(SelectionRange::new(sl, sc, el, ec));
+        current = node.parent();
+    }
+    out
+}
+
+fn line_col_to_point(line_1: usize, col_0: usize, lines: &[String]) -> Point {
+    let row = line_1.saturating_sub(1);
+    let byte_col = lines
+        .get(row)
+        .map(|line| {
+            line.char_indices()
+                .nth(col_0)
+                .map(|(idx, _)| idx)
+                .unwrap_or(line.len())
+        })
+        .unwrap_or(0);
+    Point::new(row, byte_col)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Viewport-Bounded Tree-sitter Syntax Highlighting
+// ---------------------------------------------------------------------------
+
+/// Highlights a single 0-based `line_idx` from a parsed Tree-sitter [`Tree`] in
+/// `O(log N + visible_tokens)` by pruning subtrees outside `line_idx`.
+#[must_use]
+pub fn ts_highlight_line(
+    ts_tree: &Tree,
+    line_text: &str,
+    line_idx: usize,
+    lang: LanguageId,
+) -> Vec<HighlightSpan> {
+    if line_text.is_empty() {
+        return Vec::new();
+    }
+    let mut spans: Vec<HighlightSpan> = Vec::new();
+    let mut cursor = ts_tree.root_node().walk();
+
+    // DFS with strict line-range pruning.
+    let mut visit_children = true;
+    loop {
+        let node = cursor.node();
+        let start = node.start_position();
+        let end = node.end_position();
+        let overlaps = start.row <= line_idx && end.row >= line_idx;
+
+        if visit_children && overlaps {
+            if let Some(token_kind) = classify_ts_highlight_node(node, lang) {
+                let s_byte = if start.row == line_idx {
+                    start.column.min(line_text.len())
+                } else {
+                    0
+                };
+                let e_byte = if end.row == line_idx {
+                    end.column.min(line_text.len())
+                } else {
+                    line_text.len()
+                };
+                if e_byte > s_byte {
+                    let start_col = byte_to_char_col(line_text, s_byte);
+                    let end_col = byte_to_char_col(line_text, e_byte);
+                    push_ts_span(&mut spans, start_col, end_col, token_kind);
+                }
+                // Don't descend into comments/strings/regexes except template substitutions.
+                let descend = matches!(
+                    node.kind(),
+                    "template_string" | "template_substitution" | "jsx_expression"
+                );
+                if descend && cursor.goto_first_child() {
+                    continue;
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+        }
+
+        if cursor.goto_next_sibling() {
+            visit_children = true;
+        } else if cursor.goto_parent() {
+            visit_children = false;
+        } else {
+            break;
+        }
+    }
+
+    spans
+}
+
+fn byte_to_char_col(line: &str, byte_col: usize) -> usize {
+    let mut safe = byte_col.min(line.len());
+    while safe > 0 && !line.is_char_boundary(safe) {
+        safe -= 1;
+    }
+    line[..safe].chars().count()
+}
+
+fn push_ts_span(spans: &mut Vec<HighlightSpan>, start_col: usize, end_col: usize, kind: TokenKind) {
+    if start_col >= end_col || kind == TokenKind::Plain {
+        return;
+    }
+    if let Some(last) = spans.last_mut() {
+        if last.end_col > start_col {
+            return;
+        }
+        if last.token_kind == kind && last.end_col == start_col {
+            last.end_col = end_col;
+            return;
+        }
+    }
+    spans.push(HighlightSpan {
+        start_col,
+        end_col,
+        token_kind: kind,
+    });
+}
+
+fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenKind> {
+    let kind = node.kind();
+
+    // Comments across all grammars
+    if kind.contains("comment") {
+        return Some(TokenKind::Comment);
+    }
+
+    // Strings / chars / regexes
+    if matches!(
+        kind,
+        "string"
+            | "string_literal"
+            | "raw_string_literal"
+            | "char_literal"
+            | "string_fragment"
+            | "regex"
+            | "regex_pattern"
+            | "quoted_attribute_value"
+            | "string_value"
+            | "literal"
+            | "code_fence_content"
+    ) {
+        if lang == LanguageId::Json
+            && node
+                .parent()
+                .is_some_and(|p| p.kind() == "pair" && p.child_by_field_name("key") == Some(node))
+        {
+            return Some(TokenKind::Property);
+        }
+        return Some(TokenKind::String);
+    }
+
+    if kind == "template_string" {
+        return None; // Let children highlight fragments vs `${...}` expressions
+    }
+
+    // Numbers & booleans
+    if matches!(
+        kind,
+        "number"
+            | "integer_literal"
+            | "float_literal"
+            | "integer_value"
+            | "float_value"
+            | "color_value"
+            | "plain_value"
+    ) {
+        return Some(TokenKind::Number);
+    }
+
+    if matches!(
+        kind,
+        "true" | "false" | "null" | "undefined" | "boolean_literal"
+    ) {
+        return Some(TokenKind::Keyword);
+    }
+
+    // Types
+    if matches!(
+        kind,
+        "type_identifier"
+            | "predefined_type"
+            | "primitive_type"
+            | "metavariable"
+            | "tag_name"
+            | "class_name"
+            | "id_name"
+    ) {
+        return Some(TokenKind::Type);
+    }
+
+    // Properties & attributes
+    if matches!(
+        kind,
+        "property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "field_identifier"
+            | "property_name"
+            | "attribute_name"
+    ) {
+        return Some(TokenKind::Property);
+    }
+
+    // Function & method identifiers (via parent context)
+    if matches!(
+        kind,
+        "identifier" | "field_identifier" | "property_identifier"
+    ) && let Some(parent) = node.parent()
+    {
+        let pk = parent.kind();
+        let is_decl_name = parent.child_by_field_name("name") == Some(node)
+            && matches!(
+                pk,
+                "function_declaration"
+                    | "generator_function_declaration"
+                    | "function_item"
+                    | "function_signature_item"
+                    | "method_definition"
+                    | "method_signature"
+            );
+        let is_call_fn = parent.child_by_field_name("function") == Some(node)
+            && matches!(pk, "call_expression" | "macro_invocation");
+        if is_decl_name || is_call_fn {
+            return Some(TokenKind::Function);
+        }
+    }
+
+    // Markdown headings
+    if matches!(kind, "atx_heading" | "setext_heading") {
+        return Some(TokenKind::Keyword);
+    }
+
+    // Unnamed leaf tokens: keywords vs operators
+    if !node.is_named() && node.child_count() == 0 {
+        if kind.starts_with('@')
+            || (kind.len() >= 2 && kind.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
+        {
+            return Some(TokenKind::Keyword);
+        }
+        if matches!(
+            kind,
+            "+" | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "="
+                | "=="
+                | "==="
+                | "!="
+                | "!=="
+                | "<"
+                | "<="
+                | ">"
+                | ">="
+                | "=>"
+                | "->"
+                | "&&"
+                | "||"
+                | "!"
+                | "&"
+                | "|"
+                | "::"
+                | "?"
+                | ":"
+                | "??"
+        ) {
+            return Some(TokenKind::Operator);
+        }
+    }
+
+    // SQL keyword nodes (`keyword_select`, `keyword_from`, etc.)
+    if lang == LanguageId::Sql && kind.starts_with("keyword_") {
+        return Some(TokenKind::Keyword);
+    }
+
+    None
+}
+
+// ---------------------------------------------------------------------------
+// 4. Grammar-Aware Bracket Colorization
+// ---------------------------------------------------------------------------
+
+/// Computes grammar-aware bracket colorization spans from a Tree-sitter [`Tree`],
+/// guaranteeing brackets inside strings, Rust raw strings (`r#"}"#`), JS regexes (`/}/`),
+/// and comments are never treated as code delimiters.
+#[must_use]
+pub fn ts_compute_bracket_color_spans(
+    ts_tree: &Tree,
+    text: &str,
+    lines: &[String],
+    first_line_1: usize,
+    visible_rows: usize,
+) -> Vec<BracketColorSpan> {
+    if visible_rows == 0 || lines.is_empty() {
+        return Vec::new();
+    }
+    let end_line_1 = first_line_1.saturating_add(visible_rows);
+    let mut spans: Vec<BracketColorSpan> = Vec::new();
+    let mut stack: Vec<(usize, char, u8)> = Vec::new();
+
+    let mut cursor = ts_tree.root_node().walk();
+    let mut visit_children = true;
+
+    loop {
+        let node = cursor.node();
+        let kind = node.kind();
+
+        // Skip comments, string literals, raw strings, and regexes completely.
+        let skip_subtree = visit_children
+            && (kind.contains("comment")
+                || matches!(
+                    kind,
+                    "string"
+                        | "string_literal"
+                        | "raw_string_literal"
+                        | "char_literal"
+                        | "regex"
+                        | "regex_pattern"
+                        | "quoted_attribute_value"
+                        | "string_fragment"
+                ));
+
+        if visit_children && !skip_subtree {
+            if node.child_count() == 0 {
+                let raw = node_text(node, text);
+                let bracket_ch = match raw {
+                    "(" => Some('('),
+                    ")" => Some(')'),
+                    "[" => Some('['),
+                    "]" => Some(']'),
+                    "{" | "${" => Some('{'),
+                    "}" => Some('}'),
+                    _ => None,
+                };
+                if let Some(ch) = bracket_ch {
+                    let mut pos = node.start_position();
+                    if raw == "${" {
+                        pos.column = pos.column.saturating_add(1);
+                    }
+                    let (line_number, col) = point_to_line_col(pos, lines);
+                    if matches!(ch, '(' | '[' | '{') {
+                        let depth = (stack.len() % 6) as u8;
+                        let span_idx = spans.len();
+                        spans.push(BracketColorSpan {
+                            line_number,
+                            col,
+                            ch,
+                            depth,
+                            unmatched: true,
+                        });
+                        stack.push((span_idx, ch, depth));
+                    } else if let Some(match_idx) = stack
+                        .iter()
+                        .rposition(|(_, open, _)| matches_pair(*open, ch))
+                    {
+                        let (open_span_idx, _, depth) = stack.remove(match_idx);
+                        if let Some(open_span) = spans.get_mut(open_span_idx) {
+                            open_span.unmatched = false;
+                        }
+                        spans.push(BracketColorSpan {
+                            line_number,
+                            col,
+                            ch,
+                            depth,
+                            unmatched: false,
+                        });
+                    } else {
+                        spans.push(BracketColorSpan {
+                            line_number,
+                            col,
+                            ch,
+                            depth: 0,
+                            unmatched: true,
+                        });
+                    }
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+        }
+
+        if cursor.goto_next_sibling() {
+            visit_children = true;
+        } else if cursor.goto_parent() {
+            visit_children = false;
+        } else {
+            break;
+        }
+    }
+
+    spans
+        .into_iter()
+        .filter(|s| s.line_number >= first_line_1 && s.line_number < end_line_1)
+        .collect()
+}
+
+const fn matches_pair(open: char, close: char) -> bool {
+    matches!((open, close), ('(', ')') | ('[', ']') | ('{', '}'))
+}

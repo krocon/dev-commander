@@ -79,8 +79,23 @@ import {
   InlineCodeRequest,
   InstalledExtension,
   LspBackendApi,
+  LspCodeAction,
+  LspCodeLens,
+  LspCompletionItem,
+  LspDecodedSemanticToken,
+  LspDiagnostic,
+  LspEvent,
+  LspHover,
+  LspInlayHint,
+  LspLocation,
+  LspPosition,
+  LspPrepareRenameResult,
+  LspRange,
   LspServerKind,
   LspServerStatus,
+  LspSignatureHelp,
+  LspTextEdit,
+  LspWorkspaceEdit,
   McpIdeToolDescriptor,
   McpServerConfig,
   MigrationPreviewItem,
@@ -1398,50 +1413,179 @@ export class TauriDockerBackend extends BrowserDockerBackendFake implements Dock
   }
 }
 
-class TauriLspBackend extends BrowserLspBackendFake implements LspBackendApi {
+class TauriLspBackend implements LspBackendApi {
+  readonly isDesktopLive = true;
   private workspaceRoot = '.';
 
   setWorkspaceRoot(root: string): void {
+    const trimmed = root.trim();
+    if (trimmed) {
+      this.workspaceRoot = trimmed;
+    }
+  }
+
+  async listServerStatuses(): Promise<readonly LspServerStatus[]> {
+    return invokeCommand<LspServerStatus[]>('lsp_list_statuses', {
+      workspaceRoot: this.workspaceRoot,
+    });
+  }
+
+  async startServer(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot;
     this.workspaceRoot = root;
+    return invokeCommand<LspServerStatus>('lsp_start_server', {
+      workspaceRoot: root,
+      kind,
+    });
   }
 
-  override async listServerStatuses(): Promise<readonly LspServerStatus[]> {
-    try {
-      const detected = await invokeCommand<
-        {
-          kind: LspServerKind;
-          displayName: string;
-          binaryPath?: string | null;
-          available: boolean;
-        }[]
-      >('lsp_detect_servers', { workspaceRoot: this.workspaceRoot });
-      return detected.map((item) => ({
-        kind: item.kind,
-        name: item.displayName,
-        state: item.available ? 'ready' : 'stopped',
-        binaryPath: item.binaryPath ?? null,
-        workspaceRoot: this.workspaceRoot,
-        progress: null,
-        message: item.available ? 'Detected on host' : 'Server binary not installed',
-        restartCount: 0,
-      }));
-    } catch {
-      return super.listServerStatuses();
-    }
+  async stopServer(kind: LspServerKind): Promise<void> {
+    await invokeCommand<void>('lsp_stop_server', { kind });
   }
 
-  override async restartServer(
-    kind: LspServerKind,
-    workspaceRoot?: string,
-  ): Promise<LspServerStatus> {
-    if (workspaceRoot) {
-      this.workspaceRoot = workspaceRoot;
-    }
-    const list = await this.listServerStatuses();
-    return list.find((s) => s.kind === kind) ?? super.restartServer(kind);
+  async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot;
+    this.workspaceRoot = root;
+    return invokeCommand<LspServerStatus>('lsp_restart_server', {
+      workspaceRoot: root,
+      kind,
+    });
   }
 
-  override async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
+  async subscribeEvents(onEvent: (event: LspEvent) => void): Promise<void> {
+    const channel = createIpcChannel<LspEvent>(onEvent);
+    await invokeCommand<void>('lsp_subscribe_events', { onEvent: channel });
+  }
+
+  async getLogs(kind: LspServerKind): Promise<readonly string[]> {
+    return invokeCommand<string[]>('lsp_get_logs', { kind });
+  }
+
+  async didOpen(uri: string, languageId: string, version: number, text: string): Promise<void> {
+    await invokeCommand<void>('lsp_did_open', {
+      uri,
+      languageId,
+      version,
+      text,
+      workspaceRoot: this.workspaceRoot,
+    });
+  }
+
+  async didChange(uri: string, version: number, text: string): Promise<void> {
+    await invokeCommand<void>('lsp_did_change', {
+      uri,
+      version,
+      changes: [{ text }],
+    });
+  }
+
+  async didSave(uri: string, text?: string): Promise<void> {
+    await invokeCommand<void>('lsp_did_save', {
+      uri,
+      text: text ?? null,
+    });
+  }
+
+  async didClose(uri: string): Promise<void> {
+    await invokeCommand<void>('lsp_did_close', { uri });
+  }
+
+  async getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]> {
+    return invokeCommand<LspDiagnostic[]>('lsp_get_diagnostics', {
+      uri: uri ?? null,
+    });
+  }
+
+  async requestCompletion(
+    uri: string,
+    position: LspPosition,
+  ): Promise<readonly LspCompletionItem[]> {
+    return invokeCommand<LspCompletionItem[]>('lsp_completion', { uri, position });
+  }
+
+  async requestHover(uri: string, position: LspPosition): Promise<LspHover | null> {
+    return invokeCommand<LspHover | null>('lsp_hover', { uri, position });
+  }
+
+  async requestSignatureHelp(uri: string, position: LspPosition): Promise<LspSignatureHelp | null> {
+    return invokeCommand<LspSignatureHelp | null>('lsp_signature_help', { uri, position });
+  }
+
+  async requestDefinition(uri: string, position: LspPosition): Promise<readonly LspLocation[]> {
+    return invokeCommand<LspLocation[]>('lsp_definition', { uri, position });
+  }
+
+  async requestDeclaration(uri: string, position: LspPosition): Promise<readonly LspLocation[]> {
+    return invokeCommand<LspLocation[]>('lsp_declaration', { uri, position });
+  }
+
+  async requestTypeDefinition(uri: string, position: LspPosition): Promise<readonly LspLocation[]> {
+    return invokeCommand<LspLocation[]>('lsp_type_definition', { uri, position });
+  }
+
+  async requestReferences(
+    uri: string,
+    position: LspPosition,
+    includeDeclaration = true,
+  ): Promise<readonly LspLocation[]> {
+    return invokeCommand<LspLocation[]>('lsp_references', {
+      uri,
+      position,
+      includeDeclaration,
+    });
+  }
+
+  async requestPrepareRename(
+    uri: string,
+    position: LspPosition,
+  ): Promise<LspPrepareRenameResult | null> {
+    return invokeCommand<LspPrepareRenameResult | null>('lsp_prepare_rename', { uri, position });
+  }
+
+  async requestRename(
+    uri: string,
+    position: LspPosition,
+    newName: string,
+  ): Promise<LspWorkspaceEdit | null> {
+    return invokeCommand<LspWorkspaceEdit | null>('lsp_rename', { uri, position, newName });
+  }
+
+  async requestCodeActions(
+    uri: string,
+    range: LspRange,
+    diagnostics: readonly LspDiagnostic[],
+  ): Promise<readonly LspCodeAction[]> {
+    return invokeCommand<LspCodeAction[]>('lsp_code_action', { uri, range, diagnostics });
+  }
+
+  async requestInlayHints(uri: string, range: LspRange): Promise<readonly LspInlayHint[]> {
+    return invokeCommand<LspInlayHint[]>('lsp_inlay_hints', { uri, range });
+  }
+
+  async requestFormatting(
+    uri: string,
+    tabSize = 2,
+    insertSpaces = true,
+  ): Promise<readonly LspTextEdit[]> {
+    return invokeCommand<LspTextEdit[]>('lsp_formatting', { uri, tabSize, insertSpaces });
+  }
+
+  async requestSemanticTokens(uri: string): Promise<readonly LspDecodedSemanticToken[]> {
+    return invokeCommand<LspDecodedSemanticToken[]>('lsp_semantic_tokens', { uri });
+  }
+
+  async requestCodeLens(uri: string): Promise<readonly LspCodeLens[]> {
+    return invokeCommand<LspCodeLens[]>('lsp_code_lens', { uri });
+  }
+
+  async applyWorkspaceEdit(edit: LspWorkspaceEdit): Promise<readonly string[]> {
+    return invokeCommand<string[]>('lsp_apply_workspace_edit', {
+      workspaceRoot: this.workspaceRoot,
+      edit,
+    });
+  }
+
+  async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
     return invokeCommand<RustRunnableTarget[]>('lsp_extract_rust_runnables', { source: text });
   }
 }

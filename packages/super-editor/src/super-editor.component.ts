@@ -73,6 +73,8 @@ import {
   EditorSignatureHelp,
   EditorTabActionEvent,
   EditorTabActionKind,
+  EditorTextEdit,
+  EditorWorkspaceEditPayload,
 } from './editor-intelligence.models';
 import { EditorMinimapComponent } from './editor-minimap.component';
 import {
@@ -2332,6 +2334,13 @@ export class SuperEditorComponent {
   readonly codeLensActivated = output<EditorCodeLens>();
   readonly tabActionRequested = output<EditorTabActionEvent>();
   readonly resumeFollow = output<void>();
+  readonly workspaceEditRequested = output<EditorWorkspaceEditPayload>();
+  readonly aiCodeActionRequested = output<{
+    readonly filePath: string;
+    readonly line: number;
+    readonly selectedText: string;
+    readonly language: LanguageId;
+  }>();
   readonly compareWithClipboardRequested = output<{
     readonly title: string;
     readonly left: string;
@@ -2639,14 +2648,16 @@ export class SuperEditorComponent {
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
     if (!frame || !text || !this.showInlayHints() || this.largeFileMode()) return [];
-    return this.intelligence.provideInlayHints(text, frame.language);
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+    return this.intelligence.provideInlayHints(text, frame.language, filePath);
   });
 
   readonly activeCodeLenses = computed<readonly EditorCodeLens[]>(() => {
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
     if (!frame || !text || !this.showCodeLens() || this.largeFileMode()) return [];
-    return this.intelligence.provideCodeLenses(text, frame.language);
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+    return this.intelligence.provideCodeLenses(text, frame.language, filePath);
   });
 
   readonly activeGhostText = computed<string | null>(() => {
@@ -3917,21 +3928,23 @@ export class SuperEditorComponent {
     await this.runSearch();
   }
 
-  // --- IntelliSense, Hover, Peek, Rename, Code Actions (Prompt 023) ---
+  // --- IntelliSense, Hover, Peek, Rename, Code Actions (Prompts 023 & 051) ---
 
   async triggerCompletions(): Promise<void> {
     const frame = this.primaryFrame();
     if (!frame) return;
-    const text = this.activeBufferFullText();
+    const text = await this.ensureIntelligenceText();
     const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
     const prefixMatch = /([A-Za-z0-9_$.]*)$/.exec(before);
     const prefix = prefixMatch?.[1] ?? '';
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
     const items = await this.intelligence.provideCompletions(
       text,
       frame.language,
       frame.caret,
       prefix,
+      filePath,
     );
     this.completionItems.set(items);
     this.completionIndex.set(0);
@@ -3943,18 +3956,34 @@ export class SuperEditorComponent {
     const frame = this.primaryFrame();
     if (!id || !frame || !this.guardWritable()) return;
     this.completionOpen.set(false);
-    const curLine = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
+    const fullText = await this.ensureIntelligenceText();
+    const curLine = fullText.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
-    const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
-    const replaceLen = wordMatch?.[1]?.length ?? 0;
-    const startCol = Math.max(1, frame.caret.column - replaceLen);
-    const nextFrame = await this.backend.replaceRange(
+    let startCol: number;
+    if (item.replaceStartCol !== undefined) {
+      startCol = Math.max(1, item.replaceStartCol);
+    } else {
+      const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
+      const replaceLen = wordMatch?.[1]?.length ?? 0;
+      startCol = Math.max(1, frame.caret.column - replaceLen);
+    }
+    let nextFrame = await this.backend.replaceRange(
       id,
       { line: frame.caret.line, column: startCol },
       frame.caret,
       item.insertText,
     );
+    if (item.autoImport && !fullText.includes(item.autoImport.trim())) {
+      const importLine = item.autoImport.endsWith('\n') ? item.autoImport : `${item.autoImport}\n`;
+      nextFrame = await this.backend.replaceRange(
+        id,
+        { line: 1, column: 1 },
+        { line: 1, column: 1 },
+        importLine,
+      );
+    }
     this.primaryFrame.set(nextFrame);
+    this.promotePreviewTab(id);
     await this.refreshBufferList();
     await this.syncActiveBufferText();
     this.focusImeInput();
@@ -3963,11 +3992,9 @@ export class SuperEditorComponent {
   async triggerHoverAtCaret(): Promise<void> {
     const frame = this.primaryFrame();
     if (!frame) return;
-    const card = await this.intelligence.provideHover(
-      this.activeBufferFullText(),
-      frame.language,
-      frame.caret,
-    );
+    const text = await this.ensureIntelligenceText();
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+    const card = await this.intelligence.provideHover(text, frame.language, frame.caret, filePath);
     this.hoverCard.set(card);
   }
 
@@ -3978,10 +4005,13 @@ export class SuperEditorComponent {
     }
     const frame = this.primaryFrame();
     if (!frame) return;
+    const text = await this.ensureIntelligenceText();
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
     const actions = await this.intelligence.provideCodeActions(
-      this.activeBufferFullText(),
+      text,
       frame.language,
       frame.caret,
+      filePath,
     );
     this.activeCodeActions.set(actions);
     this.codeActionsOpen.set(actions.length > 0);
@@ -3990,24 +4020,72 @@ export class SuperEditorComponent {
   async applyCodeAction(action: EditorCodeActionItem): Promise<void> {
     this.codeActionsOpen.set(false);
     const id = this.activeBufferId();
-    if (!id) return;
+    const frame = this.primaryFrame();
+    if (!id || !frame) return;
+
+    if (action.workspaceEdit) {
+      if (!this.guardWritable()) return;
+      await this.applyWorkspaceEditPayload(id, action.workspaceEdit);
+      return;
+    }
+
     if (action.replacement) {
       if (!this.guardWritable()) return;
-      const frame = await this.backend.replaceRange(
+      const nextFrame = await this.backend.replaceRange(
         id,
         action.replacement.start,
         action.replacement.end,
         action.replacement.text,
       );
-      this.primaryFrame.set(frame);
+      this.primaryFrame.set(nextFrame);
+      this.promotePreviewTab(id);
       await this.refreshBufferList();
       await this.syncActiveBufferText();
       return;
     }
+
     if (action.id === 'refactor.rename') {
       this.openInlineRename();
-    } else if (action.id === 'source.format') {
-      await this.executeOperation('trimTrailingWhitespace');
+      return;
+    }
+
+    if (action.id === 'refactor.extract-const') {
+      if (!this.guardWritable()) return;
+      await this.extractSelectionToConstant(id, frame);
+      return;
+    }
+
+    if (action.id === 'source.organize-imports') {
+      if (!this.guardWritable()) return;
+      await this.optimizeImportsActiveBuffer();
+      return;
+    }
+
+    if (action.id === 'source.format') {
+      if (!this.guardWritable()) return;
+      const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? '';
+      const fullText = await this.ensureIntelligenceText();
+      const lspEdits = this.intelligence.provideFormatEdits
+        ? await this.intelligence.provideFormatEdits(fullText, filePath, frame.language)
+        : [];
+      if (lspEdits.length > 0) {
+        await this.applyTextEditsToActiveBuffer(id, lspEdits);
+      } else {
+        await this.reformatActiveBuffer();
+      }
+      return;
+    }
+
+    if (action.id === 'ai.explain-or-fix') {
+      const sel = await this.backend.getSelectedText(id);
+      const fullText = await this.ensureIntelligenceText();
+      const fallbackLine = fullText.split('\n')[frame.caret.line - 1] ?? '';
+      this.aiCodeActionRequested.emit({
+        filePath: this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? 'untitled',
+        line: frame.caret.line,
+        selectedText: sel.text.trim() || fallbackLine.trim(),
+        language: frame.language,
+      });
     }
   }
 
@@ -4066,18 +4144,148 @@ export class SuperEditorComponent {
   async commitInlineRename(event?: Event): Promise<void> {
     event?.preventDefault();
     const id = this.activeBufferId();
+    const frame = this.primaryFrame();
     const nextName = this.inlineRenameDraft().trim();
     this.inlineRenameOpen.set(false);
-    if (!id || !nextName || nextName === this.inlineRenameOriginal || !this.guardWritable()) return;
+    if (
+      !id ||
+      !frame ||
+      !nextName ||
+      nextName === this.inlineRenameOriginal ||
+      !this.guardWritable()
+    ) {
+      return;
+    }
+
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? '';
+    if (this.intelligence.provideRenameEdit && filePath) {
+      const fullText = await this.ensureIntelligenceText();
+      const wsEdit = await this.intelligence.provideRenameEdit(
+        fullText,
+        filePath,
+        frame.language,
+        frame.caret,
+        nextName,
+      );
+      if (wsEdit && Object.keys(wsEdit.changes).length > 0) {
+        await this.applyWorkspaceEditPayload(id, wsEdit);
+        this.focusImeInput();
+        return;
+      }
+    }
+
     const res = await this.backend.replaceAll(id, this.inlineRenameOriginal, nextName, {
       caseSensitive: true,
       wholeWord: true,
       regex: false,
     });
     this.primaryFrame.set(res.frame);
+    this.promotePreviewTab(id);
     await this.refreshBufferList();
     await this.syncActiveBufferText();
     this.focusImeInput();
+  }
+
+  private async applyTextEditsToActiveBuffer(
+    bufferId: string,
+    edits: readonly EditorTextEdit[],
+  ): Promise<void> {
+    if (edits.length === 0) return;
+    const sorted = [...edits].sort((a, b) => {
+      if (b.start.line !== a.start.line) return b.start.line - a.start.line;
+      if (b.start.column !== a.start.column) return b.start.column - a.start.column;
+      if (b.end.line !== a.end.line) return b.end.line - a.end.line;
+      return b.end.column - a.end.column;
+    });
+    let latestFrame = this.primaryFrame();
+    for (const edit of sorted) {
+      latestFrame = await this.backend.replaceRange(bufferId, edit.start, edit.end, edit.newText);
+    }
+    if (latestFrame) {
+      this.primaryFrame.set(latestFrame);
+    }
+    this.promotePreviewTab(bufferId);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+  }
+
+  private async applyWorkspaceEditPayload(
+    activeBufferId: string,
+    payload: EditorWorkspaceEditPayload,
+  ): Promise<void> {
+    const activePath = normalizeEditPath(
+      this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? '',
+    );
+    const localEdits: EditorTextEdit[] = [];
+    const remoteChanges: Record<string, readonly EditorTextEdit[]> = {};
+
+    for (const [rawPath, edits] of Object.entries(payload.changes)) {
+      if (edits.length === 0) continue;
+      if (activePath && normalizeEditPath(rawPath) === activePath) {
+        localEdits.push(...edits);
+      } else {
+        remoteChanges[rawPath] = edits;
+      }
+    }
+
+    if (localEdits.length > 0) {
+      await this.applyTextEditsToActiveBuffer(activeBufferId, localEdits);
+    }
+    if (Object.keys(remoteChanges).length > 0) {
+      this.workspaceEditRequested.emit({ changes: remoteChanges });
+    }
+  }
+
+  private async extractSelectionToConstant(bufferId: string, frame: ViewportFrame): Promise<void> {
+    const fullText = await this.ensureIntelligenceText();
+    const lines = fullText.split('\n');
+    const primaryCaret = frame.carets[0];
+    const hasRange =
+      primaryCaret &&
+      (primaryCaret.anchor.line !== primaryCaret.head.line ||
+        primaryCaret.anchor.column !== primaryCaret.head.column);
+    const isRust = frame.language === 'rust';
+    const declKeyword = isRust ? 'let' : 'const';
+    const varName = 'extractedValue';
+
+    if (hasRange && primaryCaret) {
+      const [start, end] =
+        compareEditorPos(primaryCaret.anchor, primaryCaret.head) <= 0
+          ? [primaryCaret.anchor, primaryCaret.head]
+          : [primaryCaret.head, primaryCaret.anchor];
+      const sel = await this.backend.getSelectedText(bufferId);
+      const expr = sel.text.trim();
+      if (!expr) return;
+      const lineText = lines[start.line - 1] ?? '';
+      const indent = /^(\s*)/.exec(lineText)?.[1] ?? '';
+      await this.applyTextEditsToActiveBuffer(bufferId, [
+        { start, end, newText: varName },
+        {
+          start: { line: start.line, column: 1 },
+          end: { line: start.line, column: 1 },
+          newText: `${indent}${declKeyword} ${varName} = ${expr};\n`,
+        },
+      ]);
+      return;
+    }
+
+    const lineIdx = Math.max(0, Math.min(lines.length - 1, frame.caret.line - 1));
+    const curLine = lines[lineIdx] ?? '';
+    const indent = /^(\s*)/.exec(curLine)?.[1] ?? '';
+    const trimmed = curLine.trim();
+    if (!trimmed) return;
+    const rhsMatch = /^(?:return\s+)(.+?);?$/.exec(trimmed);
+    const expr = rhsMatch ? rhsMatch[1].trim() : trimmed.replace(/;$/, '');
+    const replacement = rhsMatch
+      ? `${indent}${declKeyword} ${varName} = ${expr};\n${indent}return ${varName};`
+      : `${indent}${declKeyword} ${varName} = ${expr};`;
+    await this.applyTextEditsToActiveBuffer(bufferId, [
+      {
+        start: { line: lineIdx + 1, column: 1 },
+        end: { line: lineIdx + 1, column: curLine.length + 1 },
+        newText: replacement,
+      },
+    ]);
   }
 
   // --- Clipboard & Clipboard History (Prompt 021 & 049) ---
@@ -4583,7 +4791,8 @@ export class SuperEditorComponent {
       if (!frame || this.destroyed) return;
       void this.ensureIntelligenceText().then(async (text) => {
         if (!text || this.destroyed) return;
-        const card = await this.intelligence.provideHover(text, frame.language, pos);
+        const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+        const card = await this.intelligence.provideHover(text, frame.language, pos, filePath);
         if (card) {
           this.hoverAnchorLeftPx.set(anchorLeft);
           this.hoverAnchorTopPx.set(anchorTop);
@@ -5731,10 +5940,12 @@ export class SuperEditorComponent {
           void this.triggerCompletions();
         } else if (text === '(' || text === ',') {
           const full = await this.ensureIntelligenceText();
+          const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
           const sig = await this.intelligence.provideSignatureHelp(
             full,
             frame.language,
             frame.caret,
+            filePath,
           );
           this.signatureHelp.set(sig);
         }
@@ -5965,4 +6176,11 @@ export class SuperEditorComponent {
     this.secondaryFrame.set(frame);
     void this.refreshViewportBrackets('secondary');
   }
+}
+
+function normalizeEditPath(pathOrUri: string): string {
+  const withoutScheme = pathOrUri.startsWith('file://')
+    ? decodeURIComponent(pathOrUri.slice('file://'.length))
+    : pathOrUri;
+  return withoutScheme.replace(/\\/g, '/').replace(/^\/([A-Za-z]:\/)/, '$1');
 }

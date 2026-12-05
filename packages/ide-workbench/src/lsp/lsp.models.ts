@@ -101,7 +101,98 @@ export interface LspProgressStatus {
   readonly done: boolean;
 }
 
-export type LspServerKind = 'typeScript' | 'angular' | 'vue' | 'rustAnalyzer';
+export type LspServerKind =
+  | 'typeScript'
+  | 'angular'
+  | 'vue'
+  | 'rustAnalyzer'
+  | 'html'
+  | 'css'
+  | 'json'
+  | 'tailwind'
+  | 'svelte'
+  | 'sql';
+
+export interface LspParameterInfo {
+  readonly label: string;
+  readonly documentation?: string | null;
+}
+
+export interface LspSignatureInfo {
+  readonly label: string;
+  readonly documentation?: string | null;
+  readonly parameters: readonly LspParameterInfo[];
+}
+
+export interface LspSignatureHelp {
+  readonly signatures: readonly LspSignatureInfo[];
+  readonly activeSignature: number;
+  readonly activeParameter: number;
+}
+
+export interface LspPrepareRenameResult {
+  readonly range: LspRange;
+  readonly placeholder?: string | null;
+}
+
+export interface LspCodeLens {
+  readonly range: LspRange;
+  readonly title: string;
+  readonly command?: string | null;
+  readonly arguments: readonly unknown[];
+}
+
+export interface LspDocumentSymbol {
+  readonly name: string;
+  readonly detail?: string | null;
+  readonly kind: number;
+  readonly range: LspRange;
+  readonly selectionRange: LspRange;
+  readonly children: readonly LspDocumentSymbol[];
+}
+
+export interface LspSymbolInformation {
+  readonly name: string;
+  readonly kind: number;
+  readonly location: LspLocation;
+  readonly containerName?: string | null;
+}
+
+export interface LspDecodedSemanticToken {
+  readonly line: number;
+  readonly startChar: number;
+  readonly length: number;
+  readonly tokenType: string;
+  readonly modifiers: readonly string[];
+}
+
+export type LspEvent =
+  | {
+      readonly type: 'diagnostics';
+      readonly kind: LspServerKind;
+      readonly uri: string;
+      readonly diagnostics: readonly LspDiagnostic[];
+    }
+  | {
+      readonly type: 'progress';
+      readonly kind: LspServerKind;
+      readonly progress: LspProgressStatus;
+    }
+  | {
+      readonly type: 'statusChanged';
+      readonly status: LspServerStatus;
+    }
+  | {
+      readonly type: 'logMessage';
+      readonly kind: LspServerKind;
+      readonly message: string;
+    }
+  | {
+      readonly type: 'applyEdit';
+      readonly kind: LspServerKind;
+      readonly label?: string | null;
+      readonly edit: LspWorkspaceEdit;
+    };
 
 export type LspServerState = 'stopped' | 'starting' | 'indexing' | 'ready' | 'error';
 
@@ -133,16 +224,50 @@ export type ProblemsSeverityFilter = 'all' | 'error' | 'warning' | 'info';
 export type InspectionHealth = 'clean' | 'info' | 'warnings' | 'errors';
 
 export interface LspBackendApi {
+  readonly isDesktopLive?: boolean;
+  setWorkspaceRoot?(root: string): void;
   listServerStatuses(): Promise<readonly LspServerStatus[]>;
+  startServer?(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus>;
+  stopServer?(kind: LspServerKind): Promise<void>;
   restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus>;
+  subscribeEvents?(onEvent: (event: LspEvent) => void): Promise<void>;
+  getLogs?(kind: LspServerKind): Promise<readonly string[]>;
+  didOpen?(uri: string, languageId: string, version: number, text: string): Promise<void>;
+  didChange?(uri: string, version: number, text: string): Promise<void>;
+  didSave?(uri: string, text?: string): Promise<void>;
+  didClose?(uri: string): Promise<void>;
   getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]>;
   requestCompletion(uri: string, position: LspPosition): Promise<readonly LspCompletionItem[]>;
   requestHover(uri: string, position: LspPosition): Promise<LspHover | null>;
+  requestSignatureHelp?(uri: string, position: LspPosition): Promise<LspSignatureHelp | null>;
+  requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
+  requestDeclaration?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
+  requestTypeDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
+  requestReferences?(
+    uri: string,
+    position: LspPosition,
+    includeDeclaration?: boolean,
+  ): Promise<readonly LspLocation[]>;
+  requestPrepareRename?(uri: string, position: LspPosition): Promise<LspPrepareRenameResult | null>;
+  requestRename?(
+    uri: string,
+    position: LspPosition,
+    newName: string,
+  ): Promise<LspWorkspaceEdit | null>;
   requestCodeActions(
     uri: string,
     range: LspRange,
     diagnostics: readonly LspDiagnostic[],
   ): Promise<readonly LspCodeAction[]>;
+  requestInlayHints?(uri: string, range: LspRange): Promise<readonly LspInlayHint[]>;
+  requestFormatting?(
+    uri: string,
+    tabSize?: number,
+    insertSpaces?: boolean,
+  ): Promise<readonly LspTextEdit[]>;
+  requestSemanticTokens?(uri: string): Promise<readonly LspDecodedSemanticToken[]>;
+  requestCodeLens?(uri: string): Promise<readonly LspCodeLens[]>;
+  applyWorkspaceEdit?(edit: LspWorkspaceEdit): Promise<readonly string[]>;
   extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]>;
 }
 

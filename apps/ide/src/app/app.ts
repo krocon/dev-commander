@@ -70,6 +70,7 @@ import {
   LocalHistoryLabelEvent,
   LspDiagnostic,
   LspService,
+  LspWorkspaceEdit,
   ManifestOpenRequest,
   MarketplacePanelComponent,
   MarketplaceService,
@@ -124,6 +125,7 @@ import {
   WorkbenchServicesStore,
   WorkspacePackagesService,
   WorkspaceSearchHit,
+  pathToFileUri,
 } from '@dev-commander/ide-workbench';
 import {
   ShellConsoleComponent,
@@ -140,6 +142,8 @@ import {
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
   EditorTabActionEvent,
+  EditorWorkspaceEditPayload,
+  LanguageId,
   StructureSymbol,
   SuperEditorComponent,
   ViewportFrame,
@@ -918,14 +922,26 @@ export class App implements OnInit {
   readonly hasDirtyBuffers = computed(() => this.dirtyBuffers().length > 0);
   private syncedTrustWorkspace: string | null = null;
   private syncingTrustFromBackend = false;
+  private readonly lspOpenedPaths = new Set<string>();
+  private lspChangeSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastLspSyncedText = new Map<string, string>();
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.lspChangeSyncTimer !== null) {
+        clearTimeout(this.lspChangeSyncTimer);
+        this.lspChangeSyncTimer = null;
+      }
+    });
+
     effect(() => {
       const root = this.activeProjectRoot();
       if (!root) {
         return;
       }
       this.securityService.setCurrentWorkspace(root);
+      this.lspService.setWorkspaceRoot(root);
+      void this.lspService.initialize();
       void this.backend.watchWorkspaceFiles(root);
       void this.refreshProjectContext(root);
       if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
@@ -1975,6 +1991,15 @@ export class App implements OnInit {
     if (buffer.path && this.testRunnerService.liveTestingEnabled()) {
       void this.testRunnerService.notifyFilesChanged([buffer.path]);
     }
+    if (buffer.path) {
+      const savedPath = buffer.path;
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          this.lastLspSyncedText.set(savedPath, text);
+          return this.lspService.didSaveDocument(savedPath, text);
+        });
+    }
     void this.refreshProjectContext(this.activeProjectRoot());
   }
 
@@ -2628,12 +2653,135 @@ export class App implements OnInit {
         ?.getActiveBufferText()
         .then((text) => {
           this.activeBufferText.set(text);
+          if (buffer.path) {
+            const langId = this.mapLanguageToLspId(buffer.language, buffer.path);
+            this.lastLspSyncedText.set(buffer.path, text);
+            if (!this.lspOpenedPaths.has(buffer.path)) {
+              this.lspOpenedPaths.add(buffer.path);
+              void this.lspService.didOpenDocument(buffer.path, langId, text);
+            } else {
+              void this.lspService.didChangeDocument(buffer.path, text);
+            }
+          }
         });
     }
   }
 
   onActiveEditorFrameChange(frame: ViewportFrame | null): void {
     this.activeEditorFrame.set(frame);
+    const buffer = this.activeEditorBuffer();
+    if (!frame || !buffer?.path || !buffer.dirty) {
+      return;
+    }
+    const targetPath = buffer.path;
+    const targetLang = buffer.language;
+    if (this.lspChangeSyncTimer !== null) {
+      clearTimeout(this.lspChangeSyncTimer);
+    }
+    this.lspChangeSyncTimer = setTimeout(() => {
+      this.lspChangeSyncTimer = null;
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          if (this.lastLspSyncedText.get(targetPath) === text) {
+            return;
+          }
+          this.lastLspSyncedText.set(targetPath, text);
+          if (!this.lspOpenedPaths.has(targetPath)) {
+            this.lspOpenedPaths.add(targetPath);
+            void this.lspService.didOpenDocument(
+              targetPath,
+              this.mapLanguageToLspId(targetLang, targetPath),
+              text,
+            );
+          } else {
+            void this.lspService.didChangeDocument(targetPath, text);
+          }
+        });
+    }, 250);
+  }
+
+  onLspStatusPillClick(): void {
+    this.ensureBottomTool('problems');
+    const summary = this.lspService.statusBarSummary();
+    if (summary.primaryKind) {
+      void this.lspService.loadServerLogs(summary.primaryKind);
+    }
+    void this.lspService.refresh();
+  }
+
+  async onEditorWorkspaceEdit(payload: EditorWorkspaceEditPayload): Promise<void> {
+    const changes: Record<
+      string,
+      {
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        newText: string;
+      }[]
+    > = {};
+    for (const [filePath, edits] of Object.entries(payload.changes)) {
+      const uri = filePath.startsWith('file://') ? filePath : pathToFileUri(filePath);
+      changes[uri] = edits.map((e) => ({
+        range: {
+          start: {
+            line: Math.max(0, e.start.line - 1),
+            character: Math.max(0, e.start.column - 1),
+          },
+          end: { line: Math.max(0, e.end.line - 1), character: Math.max(0, e.end.column - 1) },
+        },
+        newText: e.newText,
+      }));
+    }
+    const wsEdit: LspWorkspaceEdit = { changes };
+    const touched = await this.lspService.applyWorkspaceEdit(wsEdit);
+    if (touched.length > 0) {
+      await this.syncOpenFilesWithDisk(touched);
+      this.toastService.show(`Applied workspace edit to ${touched.length} file(s)`, {
+        severity: 'success',
+      });
+    }
+  }
+
+  onEditorAiCodeAction(req: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly selectedText: string;
+    readonly language: LanguageId;
+  }): void {
+    this.inlineAiOpen.set(true);
+    this.lastRunMessage.set(`AI Quick Action at ${req.filePath}:${req.line}`);
+  }
+
+  private mapLanguageToLspId(language: LanguageId, filePath: string): string {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.tsx')) return 'typescriptreact';
+    if (lower.endsWith('.jsx')) return 'javascriptreact';
+    if (lower.endsWith('.vue')) return 'vue';
+    if (lower.endsWith('.svelte')) return 'svelte';
+    switch (language) {
+      case 'typeScript':
+        return 'typescript';
+      case 'javaScript':
+        return 'javascript';
+      case 'rust':
+        return 'rust';
+      case 'json':
+        return 'json';
+      case 'html':
+        return 'html';
+      case 'css':
+        return 'css';
+      case 'svelte':
+        return 'svelte';
+      case 'sql':
+        return 'sql';
+      case 'markdown':
+        return 'markdown';
+      default:
+        return 'plaintext';
+    }
   }
 
   readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>

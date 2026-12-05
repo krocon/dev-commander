@@ -16,6 +16,7 @@ use crate::folding::{FoldRange, compute_fold_ranges};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId};
 use crate::postfix::expand_postfix;
 use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
+use crate::treesitter::{IncrementalTsState, ts_compute_bracket_color_spans, ts_highlight_line};
 use crate::vscode_ops::CaseTransformKind;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
@@ -230,6 +231,7 @@ pub struct EditorSession {
     pub(crate) secondary_scroll: ScrollOffset,
     pub(crate) indent_style: IndentStyle,
     pub(crate) highlighter: Highlighter,
+    pub(crate) ts_state: IncrementalTsState,
     pub(crate) decorations: DecorationStore,
     pub(crate) read_only: bool,
     pub(crate) read_only_reason: Option<ReadOnlyReason>,
@@ -248,6 +250,8 @@ impl EditorSession {
             .path()
             .map(LanguageId::from_path)
             .unwrap_or(LanguageId::PlainText);
+        let mut ts_state = IncrementalTsState::new(language);
+        let _ = ts_state.ensure_parsed(&document);
         Self {
             document,
             carets: vec![Caret::at(EditorPosition::new(1, 1))],
@@ -259,6 +263,7 @@ impl EditorSession {
             secondary_scroll: ScrollOffset::default(),
             indent_style: IndentStyle::default(),
             highlighter: Highlighter::new(language),
+            ts_state,
             decorations: DecorationStore::new(),
             read_only: false,
             read_only_reason: None,
@@ -284,6 +289,8 @@ impl EditorSession {
             let detected = LanguageId::from_path(path);
             if detected != LanguageId::PlainText {
                 self.highlighter.set_language(detected);
+                self.ts_state.set_language(detected);
+                let _ = self.ts_state.ensure_parsed(&self.document);
             }
         }
         Ok(())
@@ -320,6 +327,8 @@ impl EditorSession {
     pub fn reopen_with_encoding(&mut self, encoding: EncodingKind) -> DcResult<()> {
         self.document.reopen_with_encoding(encoding)?;
         self.highlighter.invalidate_from_line(0);
+        self.ts_state.invalidate();
+        let _ = self.ts_state.ensure_parsed(&self.document);
         self.fold_ranges_rev = None;
         self.collapsed_folds.clear();
         self.carets = vec![Caret::at(EditorPosition::new(1, 1))];
@@ -445,6 +454,20 @@ impl EditorSession {
         first_line: usize,
         visible_rows: usize,
     ) -> Vec<BracketColorSpan> {
+        if let Some(ts_tree) = self.ts_state.tree() {
+            let text = self.document.text();
+            let lines: Vec<String> = text
+                .split('\n')
+                .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+                .collect();
+            return ts_compute_bracket_color_spans(
+                ts_tree,
+                &text,
+                &lines,
+                first_line,
+                visible_rows,
+            );
+        }
         compute_bracket_color_spans(&self.document, first_line, visible_rows)
     }
 
@@ -669,6 +692,8 @@ impl EditorSession {
 
     pub fn set_language(&mut self, language: LanguageId) {
         self.highlighter.set_language(language);
+        self.ts_state.set_language(language);
+        let _ = self.ts_state.ensure_parsed(&self.document);
     }
 
     pub fn indent_style(&self) -> IndentStyle {
@@ -841,6 +866,10 @@ impl EditorSession {
             return Vec::new();
         }
         let earliest_char = edits.iter().map(|e| e.0).min().unwrap_or(0);
+        let max_old_end_char = edits.iter().map(|e| e.1).max().unwrap_or(earliest_char);
+        let pre_ts_edit =
+            self.ts_state
+                .snapshot_pre_edit(&self.document, earliest_char, max_old_end_char);
         let earliest_line = self
             .document
             .char_to_pos(earliest_char)
@@ -874,6 +903,9 @@ impl EditorSession {
         self.fold_ranges_rev = None;
 
         let map = EditMap::new(&deltas);
+        let new_end_char = map.map(max_old_end_char, Bias::Right);
+        self.ts_state
+            .commit_rope_edit(&self.document, pre_ts_edit, new_end_char);
         self.carets = caret_offsets
             .into_iter()
             .map(|(anchor_ch, head_ch)| {
@@ -986,6 +1018,8 @@ impl EditorSession {
             .line
             .saturating_sub(1);
         self.highlighter.invalidate_from_line(earliest_line);
+        self.ts_state.invalidate();
+        let _ = self.ts_state.ensure_parsed(&self.document);
         if let Some(&(start, _, inserted)) = deltas.last() {
             let pos = self.document.char_to_pos(start + inserted);
             self.carets = vec![Caret::at(pos)];
@@ -1114,12 +1148,34 @@ impl EditorSession {
 
             let (line_spans, next_state) = if raw_len <= MAX_FULL_LINE_LEX_CHARS {
                 let full_line = self.document.line_text(line_idx);
-                let res = self.highlighter.highlight_line_clipped(
-                    &full_line,
-                    lex_state,
-                    first_col,
-                    visible_cols,
-                );
+                let res = if let Some(ts_tree) = self.ts_state.tree() {
+                    let raw_ts_spans =
+                        ts_highlight_line(ts_tree, &full_line, line_idx, self.language());
+                    let col_end = first_col.saturating_add(visible_cols);
+                    let mut clipped = Vec::with_capacity(raw_ts_spans.len());
+                    for span in raw_ts_spans {
+                        if span.end_col <= first_col || span.start_col >= col_end {
+                            continue;
+                        }
+                        let s = span.start_col.max(first_col) - first_col;
+                        let e = span.end_col.min(col_end) - first_col;
+                        if s < e {
+                            clipped.push(HighlightSpan {
+                                start_col: s,
+                                end_col: e,
+                                token_kind: span.token_kind,
+                            });
+                        }
+                    }
+                    (clipped, lex_state)
+                } else {
+                    self.highlighter.highlight_line_clipped(
+                        &full_line,
+                        lex_state,
+                        first_col,
+                        visible_cols,
+                    )
+                };
                 if matches!(
                     self.language(),
                     LanguageId::Css

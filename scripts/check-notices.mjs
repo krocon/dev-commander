@@ -17,6 +17,7 @@ const requiredAttributions = [
   'Tauri',
   'GuiExpert',
   'ropey',
+  'tree-sitter',
   'portable-pty',
   '@xterm/xterm',
   'similar',

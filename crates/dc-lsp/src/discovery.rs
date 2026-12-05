@@ -93,6 +93,69 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         args: &[],
         check_node_modules: false,
     },
+    ServerCandidate {
+        kind: LspServerKind::Html,
+        binary: "vscode-html-language-server",
+        display_name: "HTML Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Css,
+        binary: "vscode-css-language-server",
+        display_name: "CSS Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Json,
+        binary: "vscode-json-language-server",
+        display_name: "JSON Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Tailwind,
+        binary: "tailwindcss-language-server",
+        display_name: "Tailwind CSS Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Svelte,
+        binary: "svelteserver",
+        display_name: "Svelte Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Svelte,
+        binary: "svelte-language-server",
+        display_name: "Svelte Language Server",
+        args: &["--stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Sql,
+        binary: "sqls",
+        display_name: "sqls (SQL Language Server)",
+        args: &[],
+        check_node_modules: false,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Sql,
+        binary: "sql-language-server",
+        display_name: "sql-language-server",
+        args: &["up", "--method", "stdio"],
+        check_node_modules: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Sql,
+        binary: "postgres-language-server",
+        display_name: "postgres-language-server",
+        args: &["lsp-proxy"],
+        check_node_modules: true,
+    },
 ];
 
 #[cfg(unix)]
@@ -313,13 +376,16 @@ fn strip_comments_preserving_lines(text: &str) -> Vec<String> {
     let mut i = 0;
     let mut block_depth: usize = 0;
     let mut in_string = false;
+    let mut raw_string_hashes: Option<usize> = None;
 
     while i < bytes.len() {
         let ch = bytes[i];
 
         if ch == b'\n' {
             lines.push(std::mem::take(&mut current));
-            in_string = false;
+            if raw_string_hashes.is_none() {
+                in_string = false;
+            }
             i += 1;
             continue;
         }
@@ -341,18 +407,109 @@ fn strip_comments_preserving_lines(text: &str) -> Vec<String> {
             continue;
         }
 
+        if let Some(hashes) = raw_string_hashes {
+            if ch == b'"' {
+                let mut matched = 0_usize;
+                while matched < hashes && bytes.get(i + 1 + matched) == Some(&b'#') {
+                    matched += 1;
+                }
+                if matched == hashes {
+                    current.push('"');
+                    for _ in 0..hashes {
+                        current.push('#');
+                    }
+                    raw_string_hashes = None;
+                    i += 1 + hashes;
+                    continue;
+                }
+            }
+            if let Some(c) = text.get(i..).and_then(|s| s.chars().next()) {
+                current.push(c);
+                i += c.len_utf8();
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
         if in_string {
-            current.push(ch as char);
             if ch == b'\\' && i + 1 < bytes.len() {
-                current.push(bytes[i + 1] as char);
-                i += 2;
+                current.push('\\');
+                if let Some(c) = text.get(i + 1..).and_then(|s| s.chars().next()) {
+                    current.push(c);
+                    i += 1 + c.len_utf8();
+                } else {
+                    i += 2;
+                }
                 continue;
             }
             if ch == b'"' {
+                current.push('"');
                 in_string = false;
+                i += 1;
+                continue;
             }
-            i += 1;
+            if let Some(c) = text.get(i..).and_then(|s| s.chars().next()) {
+                current.push(c);
+                i += c.len_utf8();
+            } else {
+                i += 1;
+            }
             continue;
+        }
+
+        // Rust raw string literal: r"..." / r#"..."# / br#"..."#
+        let raw_start = if ch == b'r' {
+            Some(i + 1)
+        } else if ch == b'b' && bytes.get(i + 1) == Some(&b'r') {
+            Some(i + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_start {
+            let prev_is_ident = i > 0
+                && text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !prev_is_ident {
+                let mut hashes = 0_usize;
+                while bytes.get(j) == Some(&b'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    current.push_str(&text[i..=j]);
+                    raw_string_hashes = Some(hashes);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Rust char literal: `'a'`, `'"'`, `'\''`
+        if ch == b'\''
+            && let Some(rest) = text.get(i + 1..)
+        {
+            if let Some(after_esc) = rest.strip_prefix('\\')
+                && let Some(escaped_ch) = after_esc.chars().next()
+                && after_esc[escaped_ch.len_utf8()..].starts_with('\'')
+            {
+                let total = 1 + 1 + escaped_ch.len_utf8() + 1;
+                current.push_str(&text[i..i + total]);
+                i += total;
+                continue;
+            }
+            if let Some(ch_lit) = rest.chars().next()
+                && ch_lit != '\''
+                && ch_lit != '\n'
+                && rest[ch_lit.len_utf8()..].starts_with('\'')
+            {
+                let total = 1 + ch_lit.len_utf8() + 1;
+                current.push_str(&text[i..i + total]);
+                i += total;
+                continue;
+            }
         }
 
         if ch == b'"' {
@@ -745,5 +902,63 @@ mod tests {
             .expect("global fallback");
         assert_eq!(ts.command, safe_global_ts);
         assert_eq!(ts.source, ServerDiscoverySource::SystemPath);
+    }
+
+    #[test]
+    fn strip_comments_handles_utf8_raw_strings_and_quote_char_literals() {
+        let src = r##"fn helper() {
+    let euro = "€ // not a comment";
+    let quote_char = '"';
+    let raw = r#"// also not a comment " still raw"#;
+}
+#[test]
+fn real_test_after_raw_string() {}"##;
+        let targets = extract_rust_runnable_targets(src);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].name, "real_test_after_raw_string");
+        assert_eq!(targets[0].line, 7);
+
+        let cleaned = strip_comments_preserving_lines(src);
+        assert!(cleaned[1].contains("€"));
+    }
+
+    #[test]
+    fn detects_web_and_sql_servers_with_workspace_trust_gate() {
+        let tmp = TempDir::new().expect("tempdir");
+        let workspace = tmp.path().join("full-stack");
+        let local_bin = workspace.join("node_modules").join(".bin");
+        let global_bin = tmp.path().join("global-bin");
+
+        let _local_html = create_fake_executable(&local_bin, "vscode-html-language-server");
+        let global_sql = create_fake_executable(&global_bin, "sqls");
+        let global_css = create_fake_executable(&global_bin, "vscode-css-language-server");
+        let path_env = std::env::join_paths([global_bin.as_path()]).expect("join paths");
+
+        let untrusted = detect_language_servers_with_env_and_trust(
+            &workspace,
+            Some(path_env.as_os_str()),
+            None,
+            false,
+        );
+        assert!(untrusted.iter().all(|s| s.kind != LspServerKind::Html));
+        assert!(
+            untrusted
+                .iter()
+                .any(|s| s.kind == LspServerKind::Sql && s.command == global_sql)
+        );
+        assert!(
+            untrusted
+                .iter()
+                .any(|s| s.kind == LspServerKind::Css && s.command == global_css)
+        );
+
+        let trusted = detect_language_servers_with_env_and_trust(
+            &workspace,
+            Some(path_env.as_os_str()),
+            None,
+            true,
+        );
+        assert!(trusted.iter().any(|s| s.kind == LspServerKind::Html));
+        assert!(trusted.iter().any(|s| s.kind == LspServerKind::Sql));
     }
 }

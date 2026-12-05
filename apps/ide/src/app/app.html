@@ -608,6 +608,8 @@
               (compareWithClipboardRequested)="onCompareWithClipboard($event)"
               (tabActionRequested)="onEditorTabAction($event)"
               (resumeFollow)="onResumeFollow()"
+              (workspaceEditRequested)="onEditorWorkspaceEdit($event)"
+              (aiCodeActionRequested)="onEditorAiCodeAction($event)"
             />
           </section>
         </main>
@@ -1091,6 +1093,18 @@
           <span>Live: {{ collabService.participants().length }}</span>
         </button>
       }
+      <button
+        type="button"
+        class="status-pill"
+        [class.status-pill-active]="lspService.statusBarSummary().tone === 'ready'"
+        [class.status-pill-warn]="lspService.statusBarSummary().tone === 'error'"
+        aria-label="Language server status"
+        [dcTooltip]="lspService.statusBarSummary().tooltip"
+        (click)="onLspStatusPillClick()"
+      >
+        <dc-icon name="terminal" [size]="11" />
+        <span>{{ lspService.statusBarSummary().label }}</span>
+      </button>
       @if (!showWelcomeScreen()) {
         <span class="status-meta">{{ statusCaretLabel() }}</span>
         <button

@@ -2,30 +2,40 @@
 
 use crate::discovery::DetectedServer;
 use crate::protocol::{
-    LspCodeAction, LspCompletionItem, LspDiagnostic, LspHover, LspInlayHint, LspLocation,
-    LspPosition, LspProgressStatus, LspRange, LspServerKind, LspServerState, LspServerStatus,
-    LspTextEdit, LspWorkspaceEdit, TextDocumentContentChange, diagnostic_to_lsp_wire,
-    encode_rpc_message, parse_code_actions, parse_completion_response, parse_hover_response,
-    parse_inlay_hints, parse_location_response, parse_progress_params, parse_publish_diagnostics,
-    parse_text_edits, parse_workspace_edit, read_rpc_message,
+    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionItem, LspDiagnostic,
+    LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation,
+    LspPosition, LspPrepareRenameResult, LspProgressStatus, LspRange, LspServerKind,
+    LspServerState, LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit,
+    LspTypeHierarchyResult, LspWorkspaceEdit, TextDocumentContentChange, diagnostic_to_lsp_wire,
+    encode_rpc_message, parse_call_hierarchy_calls, parse_call_hierarchy_item, parse_code_actions,
+    parse_code_lenses, parse_completion_response, parse_document_symbols, parse_hover_response,
+    parse_inlay_hints, parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
+    parse_progress_params, parse_publish_diagnostics, parse_signature_help, parse_text_edits,
+    parse_type_hierarchy_item, parse_workspace_edit, parse_workspace_symbols, read_rpc_message,
 };
-use crate::semantic_tokens::{LspSemanticTokensDeltaResponse, parse_semantic_tokens_response};
+use crate::semantic_tokens::{
+    LspSemanticTokenLegend, LspSemanticTokensDeltaResponse, parse_semantic_token_legend,
+    parse_semantic_tokens_response,
+};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+const MAX_RECENT_LOGS: usize = 200;
+const MAX_AUTO_CRASH_RESTARTS: u32 = 3;
+const SHUTDOWN_EXIT_GRACE: Duration = Duration::from_millis(300);
 
 /// Live events emitted by an [`LspClient`] for streaming to the editor and Problems panel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,12 +57,72 @@ pub enum LspEvent {
         kind: LspServerKind,
         message: String,
     },
+    ApplyEdit {
+        kind: LspServerKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        edit: LspWorkspaceEdit,
+    },
 }
 
-/// Converts a filesystem path into a standard `file://` URI across Unix and Windows.
+fn percent_encode_uri_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len() + 16);
+    for (idx, &b) in bytes.iter().enumerate() {
+        let is_unreserved =
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/');
+        // Keep Windows drive colon `C:` unencoded at index 1 or index 2 after leading `/`
+        let is_drive_colon = b == b':'
+            && ((idx == 1 && bytes[0].is_ascii_alphabetic())
+                || (idx == 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic()));
+        if is_unreserved || is_drive_colon {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn percent_decode_uri_path(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Converts a filesystem path into a standard RFC-3986 percent-encoded `file://` URI
+/// across Unix and Windows (normalizing drive letters and escaping `#`, `?`, `%`, spaces, Unicode).
 pub fn path_to_file_uri(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let encoded = raw.replace(' ', "%20");
+    let mut raw = path.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = raw.strip_prefix("//?/") {
+        raw = stripped.to_owned();
+    }
+    let encoded = percent_encode_uri_path(&raw);
     if encoded.starts_with('/') {
         format!("file://{encoded}")
     } else {
@@ -60,7 +130,23 @@ pub fn path_to_file_uri(path: &Path) -> String {
     }
 }
 
-/// Maps an editor language ID (e.g. `"typescript"`, `"rust"`, `"vue"`) to its Stage-1 server kind.
+/// Converts a `file://` URI back into a local filesystem [`PathBuf`].
+#[must_use]
+pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let stripped = uri
+        .strip_prefix("file://localhost")
+        .or_else(|| uri.strip_prefix("file://"))?;
+    let without_query = stripped.split(['?', '#']).next().unwrap_or(stripped);
+    let decoded = percent_decode_uri_path(without_query);
+    let b = decoded.as_bytes();
+    // Handle Windows drive URI `/C:/path` -> `C:/path`
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return Some(PathBuf::from(&decoded[1..]));
+    }
+    Some(PathBuf::from(decoded))
+}
+
+/// Maps an editor language ID (e.g. `"typescript"`, `"rust"`, `"html"`, `"sql"`) to its server kind.
 pub fn server_kind_for_language_id(language_id: &str) -> Option<LspServerKind> {
     match language_id.trim().to_ascii_lowercase().as_str() {
         "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "ts" | "tsx"
@@ -68,11 +154,16 @@ pub fn server_kind_for_language_id(language_id: &str) -> Option<LspServerKind> {
         "angular" | "angular-html" => Some(LspServerKind::Angular),
         "vue" => Some(LspServerKind::Vue),
         "rust" | "rs" => Some(LspServerKind::RustAnalyzer),
+        "html" | "htm" => Some(LspServerKind::Html),
+        "css" | "scss" | "less" => Some(LspServerKind::Css),
+        "json" | "jsonc" => Some(LspServerKind::Json),
+        "svelte" => Some(LspServerKind::Svelte),
+        "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
         _ => None,
     }
 }
 
-/// Maps a file path extension to its Stage-1 language server kind.
+/// Maps a file path extension to its language server kind.
 pub fn server_kind_for_path(path: &Path) -> Option<LspServerKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -81,6 +172,11 @@ pub fn server_kind_for_path(path: &Path) -> Option<LspServerKind> {
         }
         "vue" => Some(LspServerKind::Vue),
         "rs" => Some(LspServerKind::RustAnalyzer),
+        "html" | "htm" => Some(LspServerKind::Html),
+        "css" | "scss" | "less" => Some(LspServerKind::Css),
+        "json" | "jsonc" => Some(LspServerKind::Json),
+        "svelte" => Some(LspServerKind::Svelte),
+        "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
         _ => None,
     }
 }
@@ -95,6 +191,9 @@ pub struct LspClient {
     pending: PendingMap,
     diagnostics: Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
     status: Arc<RwLock<LspServerStatus>>,
+    semantic_legend: Arc<RwLock<Option<LspSemanticTokenLegend>>>,
+    logs: Arc<RwLock<VecDeque<String>>>,
+    shutting_down: Arc<AtomicBool>,
     events: broadcast::Sender<LspEvent>,
     request_timeout: Duration,
     child: AsyncMutex<Option<Child>>,
@@ -134,6 +233,9 @@ impl LspClient {
             restart_count,
         };
         let status = Arc::new(RwLock::new(initial_status));
+        let semantic_legend = Arc::new(RwLock::new(None));
+        let logs = Arc::new(RwLock::new(VecDeque::with_capacity(MAX_RECENT_LOGS)));
+        let shutting_down = Arc::new(AtomicBool::new(false));
 
         // Writer pump: serializes framed messages sequentially without holding locks across .await.
         let writer_handle = tokio::spawn(async move {
@@ -152,6 +254,7 @@ impl LspClient {
         let reader_pending = Arc::clone(&pending);
         let reader_diags = Arc::clone(&diagnostics);
         let reader_status = Arc::clone(&status);
+        let reader_logs = Arc::clone(&logs);
         let reader_events = events.clone();
         let reader_write_tx = write_tx.clone();
 
@@ -166,6 +269,7 @@ impl LspClient {
                             &reader_pending,
                             &reader_diags,
                             &reader_status,
+                            &reader_logs,
                             &reader_events,
                             &reader_write_tx,
                         )
@@ -203,6 +307,9 @@ impl LspClient {
             pending,
             diagnostics,
             status,
+            semantic_legend,
+            logs,
+            shutting_down,
             events,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             child: AsyncMutex::new(None),
@@ -210,7 +317,7 @@ impl LspClient {
         }
     }
 
-    /// Spawns a discovered language server child process wired via stdio pipes.
+    /// Spawns a discovered language server child process wired via stdio pipes (capturing stderr).
     pub fn spawn(
         server: &DetectedServer,
         workspace_root: &Path,
@@ -221,7 +328,7 @@ impl LspClient {
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         let mut child = cmd
@@ -245,6 +352,7 @@ impl LspClient {
                 ),
             )
         })?;
+        let stderr = child.stderr.take();
 
         let client = Self::from_io(
             server.kind,
@@ -255,10 +363,58 @@ impl LspClient {
             Some(server.command.to_string_lossy().into_owned()),
             restart_count,
         );
+
+        if let Some(err_stream) = stderr {
+            let log_buf = Arc::clone(&client.logs);
+            let log_events = client.events.clone();
+            let srv_kind = server.kind;
+            let stderr_handle = tokio::spawn(async move {
+                let mut reader = BufReader::new(err_stream);
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end().to_owned();
+                    if !trimmed.is_empty() {
+                        push_bounded_log(&log_buf, trimmed.clone());
+                        let _ = log_events.send(LspEvent::LogMessage {
+                            kind: srv_kind,
+                            message: trimmed,
+                        });
+                    }
+                    line.clear();
+                }
+            });
+            if let Ok(mut guard) = client.tasks.try_lock() {
+                guard.push(stderr_handle);
+            }
+        }
+
         if let Ok(mut guard) = client.child.try_lock() {
             *guard = Some(child);
         }
         Ok(client)
+    }
+
+    /// Returns recent stderr / window/logMessage lines captured from this server.
+    pub fn recent_logs(&self) -> Vec<String> {
+        match self.logs.read() {
+            Ok(guard) => guard.iter().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().iter().cloned().collect(),
+        }
+    }
+
+    /// Returns the semantic token legend advertised by the server during `initialize`.
+    pub fn semantic_token_legend(&self) -> Option<LspSemanticTokenLegend> {
+        match self.semantic_legend.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     /// Returns a new receiver for live LSP diagnostics, progress, and status events.
@@ -379,8 +535,11 @@ impl LspClient {
             "capabilities": {
                 "workspace": {
                     "applyEdit": true,
+                    "configuration": true,
                     "workspaceEdit": { "documentChanges": true },
-                    "workspaceFolders": true
+                    "workspaceFolders": true,
+                    "didChangeWatchedFiles": { "dynamicRegistration": false },
+                    "symbol": { "dynamicRegistration": false }
                 },
                 "window": {
                     "workDoneProgress": true
@@ -394,32 +553,76 @@ impl LspClient {
                     "completion": {
                         "completionItem": {
                             "snippetSupport": true,
-                            "documentationFormat": ["markdown", "plaintext"]
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
                         }
                     },
                     "hover": {
                         "contentFormat": ["markdown", "plaintext"]
                     },
+                    "signatureHelp": {
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "parameterInformation": { "labelOffsetSupport": true },
+                            "activeParameterSupport": true
+                        }
+                    },
+                    "declaration": { "linkSupport": true },
                     "definition": { "linkSupport": true },
+                    "typeDefinition": { "linkSupport": true },
                     "references": {},
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                    "codeLens": {},
+                    "linkedEditingRange": {},
+                    "callHierarchy": {},
+                    "typeHierarchy": {},
                     "rename": { "prepareSupport": true },
                     "codeAction": {
                         "codeActionLiteralSupport": {
                             "codeActionKind": {
-                                "valueSet": ["quickfix", "refactor", "source.organizeImports"]
+                                "valueSet": ["quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]
                             }
                         }
                     },
                     "inlayHint": {},
                     "formatting": {},
+                    "semanticTokens": {
+                        "requests": {
+                            "range": true,
+                            "full": { "delta": true }
+                        },
+                        "tokenTypes": [
+                            "namespace", "type", "class", "enum", "interface", "struct",
+                            "typeParameter", "parameter", "variable", "property", "enumMember",
+                            "event", "function", "method", "macro", "keyword", "modifier",
+                            "comment", "string", "number", "regexp", "operator", "decorator"
+                        ],
+                        "tokenModifiers": [
+                            "declaration", "definition", "readonly", "static", "deprecated",
+                            "abstract", "async", "modification", "documentation", "defaultLibrary"
+                        ],
+                        "formats": ["relative"],
+                        "multilineTokenSupport": false,
+                        "overlappingTokenSupport": false
+                    },
                     "publishDiagnostics": {
-                        "tagSupport": { "valueSet": [1, 2] }
+                        "tagSupport": { "valueSet": [1, 2] },
+                        "relatedInformation": true
                     }
                 }
             }
         });
 
         let result = self.send_request("initialize", params).await?;
+        if let Some(caps) = result.get("capabilities")
+            && let Some(legend) = parse_semantic_token_legend(caps)
+        {
+            let mut guard = match self.semantic_legend.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *guard = Some(legend);
+        }
         self.send_notification("initialized", json!({}))?;
         self.update_status(|st| {
             st.state = LspServerState::Ready;
@@ -735,8 +938,203 @@ impl LspClient {
         Ok(parse_text_edits(&res))
     }
 
-    /// Performs an orderly LSP `shutdown` request followed by an `exit` notification.
+    /// Requests signature help at `position` via `textDocument/signatureHelp`.
+    pub async fn request_signature_help(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Option<LspSignatureHelp>> {
+        let res = self
+            .send_request(
+                "textDocument/signatureHelp",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        Ok(parse_signature_help(&res))
+    }
+
+    /// Validates whether the symbol at `position` can be renamed via `textDocument/prepareRename`.
+    pub async fn request_prepare_rename(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Option<LspPrepareRenameResult>> {
+        let res = self
+            .send_request(
+                "textDocument/prepareRename",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        Ok(parse_prepare_rename(&res))
+    }
+
+    /// Requests actionable CodeLenses via `textDocument/codeLens`.
+    pub async fn request_code_lens(&self, uri: &str) -> DcResult<Vec<LspCodeLens>> {
+        let res = self
+            .send_request(
+                "textDocument/codeLens",
+                json!({
+                    "textDocument": { "uri": uri },
+                }),
+            )
+            .await?;
+        Ok(parse_code_lenses(&res))
+    }
+
+    /// Requests hierarchical document symbols via `textDocument/documentSymbol`.
+    pub async fn request_document_symbol(&self, uri: &str) -> DcResult<Vec<LspDocumentSymbol>> {
+        let res = self
+            .send_request(
+                "textDocument/documentSymbol",
+                json!({
+                    "textDocument": { "uri": uri },
+                }),
+            )
+            .await?;
+        Ok(parse_document_symbols(&res))
+    }
+
+    /// Queries workspace symbols via `workspace/symbol`.
+    pub async fn request_workspace_symbol(
+        &self,
+        query: &str,
+    ) -> DcResult<Vec<LspSymbolInformation>> {
+        let res = self
+            .send_request(
+                "workspace/symbol",
+                json!({
+                    "query": query,
+                }),
+            )
+            .await?;
+        Ok(parse_workspace_symbols(&res))
+    }
+
+    /// Prepares call hierarchy at `position` and fetches incoming + outgoing calls.
+    pub async fn request_call_hierarchy(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<LspCallHierarchyResult> {
+        let prepared = self
+            .send_request(
+                "textDocument/prepareCallHierarchy",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        let Some(first_raw) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
+            return Ok(LspCallHierarchyResult::default());
+        };
+        let Some(root) = parse_call_hierarchy_item(&first_raw) else {
+            return Ok(LspCallHierarchyResult::default());
+        };
+        let incoming_raw = self
+            .send_request("callHierarchy/incomingCalls", json!({ "item": first_raw }))
+            .await
+            .unwrap_or(Value::Null);
+        let outgoing_raw = self
+            .send_request("callHierarchy/outgoingCalls", json!({ "item": first_raw }))
+            .await
+            .unwrap_or(Value::Null);
+        Ok(LspCallHierarchyResult {
+            root: Some(root),
+            incoming: parse_call_hierarchy_calls(&incoming_raw, "from"),
+            outgoing: parse_call_hierarchy_calls(&outgoing_raw, "to"),
+        })
+    }
+
+    /// Prepares type hierarchy at `position` and fetches supertypes + subtypes.
+    pub async fn request_type_hierarchy(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<LspTypeHierarchyResult> {
+        let prepared = self
+            .send_request(
+                "textDocument/prepareTypeHierarchy",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        let Some(first_raw) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
+            return Ok(LspTypeHierarchyResult::default());
+        };
+        let Some(root) = parse_type_hierarchy_item(&first_raw) else {
+            return Ok(LspTypeHierarchyResult::default());
+        };
+        let super_raw = self
+            .send_request("typeHierarchy/supertypes", json!({ "item": first_raw }))
+            .await
+            .unwrap_or(Value::Null);
+        let sub_raw = self
+            .send_request("typeHierarchy/subtypes", json!({ "item": first_raw }))
+            .await
+            .unwrap_or(Value::Null);
+        let supertypes = super_raw
+            .as_array()
+            .map(|a| a.iter().filter_map(parse_type_hierarchy_item).collect())
+            .unwrap_or_default();
+        let subtypes = sub_raw
+            .as_array()
+            .map(|a| a.iter().filter_map(parse_type_hierarchy_item).collect())
+            .unwrap_or_default();
+        Ok(LspTypeHierarchyResult {
+            root: Some(root),
+            supertypes,
+            subtypes,
+        })
+    }
+
+    /// Requests linked editing ranges via `textDocument/linkedEditingRange`.
+    pub async fn request_linked_editing_range(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Option<LspLinkedEditingRanges>> {
+        let res = self
+            .send_request(
+                "textDocument/linkedEditingRange",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": position,
+                }),
+            )
+            .await?;
+        Ok(parse_linked_editing_ranges(&res))
+    }
+
+    /// Sends a `workspace/didChangeWatchedFiles` notification.
+    pub fn did_change_watched_files(&self, changes: &[LspFileEvent]) -> DcResult<()> {
+        let wire: Vec<Value> = changes
+            .iter()
+            .map(|ev| {
+                json!({
+                    "uri": ev.uri,
+                    "type": ev.change_type as u32,
+                })
+            })
+            .collect();
+        self.send_notification(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": wire }),
+        )
+    }
+
+    /// Performs an orderly LSP `shutdown` request followed by a flushed `exit` notification,
+    /// giving the child process a short grace window before forcing termination.
     pub async fn shutdown(&self) -> DcResult<()> {
+        self.shutting_down.store(true, Ordering::SeqCst);
         let shutdown_result = self.send_request("shutdown", Value::Null).await;
         let _ = self.send_notification("exit", Value::Null);
 
@@ -746,10 +1144,18 @@ impl LspClient {
             st.message = Some("Stopped".to_owned());
         });
 
+        // Allow writer pump to flush the `exit` notification before stopping child/tasks.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
         {
             let mut child_guard = self.child.lock().await;
-            if let Some(mut child) = child_guard.take() {
+            if let Some(mut child) = child_guard.take()
+                && tokio::time::timeout(SHUTDOWN_EXIT_GRACE, child.wait())
+                    .await
+                    .is_err()
+            {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
             }
         }
 
@@ -778,12 +1184,25 @@ impl LspClient {
     }
 }
 
+fn push_bounded_log(logs: &Arc<RwLock<VecDeque<String>>>, line: String) {
+    let mut guard = match logs.write() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.len() >= MAX_RECENT_LOGS {
+        guard.pop_front();
+    }
+    guard.push_back(line);
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_incoming_message(
     kind: LspServerKind,
     msg: Value,
     pending: &PendingMap,
     diagnostics: &Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
     status: &Arc<RwLock<LspServerStatus>>,
+    logs: &Arc<RwLock<VecDeque<String>>>,
     events: &broadcast::Sender<LspEvent>,
     write_tx: &mpsc::UnboundedSender<Vec<u8>>,
 ) {
@@ -813,11 +1232,31 @@ async fn dispatch_incoming_message(
         return;
     }
 
-    // 2. Server-initiated request (has both `id` and `method`): reply with null/empty result so
-    //    real servers like `rust-analyzer` and `vtsls` never stall waiting for capability acks.
+    // 2. Server-initiated request (has both `id` and `method`).
     if has_id && let Some(req_method) = method {
+        let params = msg.get("params").unwrap_or(&Value::Null);
         let response_result = match req_method {
-            "workspace/configuration" => json!([]),
+            // LSP 3.17 requires the returned array to match `params.items.len()` 1:1.
+            "workspace/configuration" => {
+                let count = params
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                Value::Array(vec![Value::Null; count])
+            }
+            "workspace/applyEdit" => {
+                let label = params
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                if let Some(edit) = params.get("edit").and_then(parse_workspace_edit) {
+                    let _ = events.send(LspEvent::ApplyEdit { kind, label, edit });
+                    json!({ "applied": true })
+                } else {
+                    json!({ "applied": false, "failureReason": "empty workspace edit" })
+                }
+            }
             _ => Value::Null,
         };
         let reply = json!({
@@ -885,6 +1324,7 @@ async fn dispatch_incoming_message(
         }
         "window/logMessage" | "window/showMessage" => {
             if let Some(message) = params.get("message").and_then(Value::as_str) {
+                push_bounded_log(logs, message.to_owned());
                 let _ = events.send(LspEvent::LogMessage {
                     kind,
                     message: message.to_owned(),
@@ -952,11 +1392,25 @@ async fn mark_transport_error(
 }
 
 /// Manages multiple active language servers across a workspace (`TypeScript`, `Angular`,
-/// `Vue`, `RustAnalyzer`), handling discovery, restarts, and aggregated diagnostics.
-#[derive(Default)]
+/// `Vue`, `RustAnalyzer`, `Html`, `Css`, `Json`, `Tailwind`, `Svelte`, `Sql`),
+/// handling discovery, backoff crash restarts, event aggregation, and logs.
 pub struct LspOrchestrator {
     clients: RwLock<BTreeMap<LspServerKind, Arc<LspClient>>>,
     restart_counts: RwLock<BTreeMap<LspServerKind, u32>>,
+    launch_configs: RwLock<BTreeMap<LspServerKind, (PathBuf, bool)>>,
+    events: broadcast::Sender<LspEvent>,
+}
+
+impl Default for LspOrchestrator {
+    fn default() -> Self {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY * 2);
+        Self {
+            clients: RwLock::new(BTreeMap::new()),
+            restart_counts: RwLock::new(BTreeMap::new()),
+            launch_configs: RwLock::new(BTreeMap::new()),
+            events,
+        }
+    }
 }
 
 impl LspOrchestrator {
@@ -964,13 +1418,32 @@ impl LspOrchestrator {
         Self::default()
     }
 
-    /// Attaches an already-constructed [`LspClient`] (for custom transports or tests).
+    /// Subscribes to aggregated live LSP events across all managed servers.
+    pub fn subscribe(&self) -> broadcast::Receiver<LspEvent> {
+        self.events.subscribe()
+    }
+
+    /// Attaches an already-constructed [`LspClient`] and relays its events into the orchestrator bus.
     pub fn register_client(&self, kind: LspServerKind, client: Arc<LspClient>) {
+        let mut rx = client.subscribe();
+        let bus = self.events.clone();
+        tokio::spawn(async move {
+            while let Ok(ev) = rx.recv().await {
+                let _ = bus.send(ev);
+            }
+        });
         let mut guard = match self.clients.write() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.insert(kind, client);
+    }
+
+    /// Returns recent stderr / log lines captured for `kind`.
+    pub fn recent_logs(&self, kind: LspServerKind) -> Vec<String> {
+        self.client(kind)
+            .map(|c| c.recent_logs())
+            .unwrap_or_default()
     }
 
     /// Returns the active client for `kind`, if started.
@@ -1009,8 +1482,9 @@ impl LspOrchestrator {
                     DcError::new(
                         DcErrorCode::NotFound,
                         format!(
-                            "language server '{}' not found in trusted paths or PATH",
-                            kind.display_name()
+                            "language server '{}' not found (install: {})",
+                            kind.display_name(),
+                            kind.install_hint()
                         ),
                     )
                 })?;
@@ -1033,11 +1507,63 @@ impl LspOrchestrator {
             *guard.get(&kind).unwrap_or(&0)
         };
 
+        {
+            let mut cfgs = match self.launch_configs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cfgs.insert(kind, (workspace_root.to_path_buf(), workspace_trusted));
+        }
+
         let client = Arc::new(LspClient::spawn(&detected, workspace_root, restart_count)?);
         client.initialize(workspace_root).await?;
         let status = client.status();
         self.register_client(kind, client);
+        let _ = self.events.send(LspEvent::StatusChanged {
+            status: status.clone(),
+        });
         Ok(status)
+    }
+
+    /// Checks whether the client for `kind` crashed unexpectedly and performs an exponential
+    /// backoff restart (`1s -> 2s -> 4s`, up to 3 attempts).
+    pub async fn ensure_client_alive(&self, kind: LspServerKind) -> DcResult<Arc<LspClient>> {
+        if let Some(existing) = self.client(kind) {
+            let st = existing.status();
+            if !matches!(st.state, LspServerState::Error | LspServerState::Stopped)
+                || existing.is_shutting_down()
+            {
+                return Ok(existing);
+            }
+            // Crashed unexpectedly -> backoff restart if within cap
+            let attempts = {
+                let guard = match self.restart_counts.read() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *guard.get(&kind).unwrap_or(&0)
+            };
+            if attempts < MAX_AUTO_CRASH_RESTARTS
+                && let Some((root, trusted)) = {
+                    let guard = match self.launch_configs.read() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.get(&kind).cloned()
+                }
+            {
+                let backoff_secs = 1_u64 << attempts.min(2);
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                let _ = self.restart_server_with_trust(&root, kind, trusted).await?;
+                if let Some(revived) = self.client(kind) {
+                    return Ok(revived);
+                }
+            }
+        }
+        Err(DcError::new(
+            DcErrorCode::NotFound,
+            format!("language server '{}' is not running", kind.display_name()),
+        ))
     }
 
     /// Shuts down an existing server for `kind` (if any), increments its restart count,

@@ -11,8 +11,8 @@ pub mod protocol;
 pub mod semantic_tokens;
 
 pub use client::{
-    LspClient, LspEvent, LspOrchestrator, path_to_file_uri, server_kind_for_language_id,
-    server_kind_for_path,
+    LspClient, LspEvent, LspOrchestrator, file_uri_to_path, path_to_file_uri,
+    server_kind_for_language_id, server_kind_for_path,
 };
 pub use discovery::{
     DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
@@ -21,13 +21,20 @@ pub use discovery::{
     extract_rust_runnable_targets,
 };
 pub use protocol::{
-    CompletionItemKind, DiagnosticSeverity, LspCodeAction, LspCompletionItem, LspDiagnostic,
-    LspHover, LspInlayHint, LspLocation, LspPosition, LspProgressStatus, LspRange, LspServerKind,
-    LspServerState, LspServerStatus, LspTextEdit, LspWorkspaceEdit, MAX_RPC_MESSAGE_BYTES,
+    CompletionItemKind, DiagnosticSeverity, FileChangeType, LspCallHierarchyCall,
+    LspCallHierarchyItem, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionItem,
+    LspDiagnostic, LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint, LspLinkedEditingRanges,
+    LspLocation, LspParameterInfo, LspPosition, LspPrepareRenameResult, LspProgressStatus,
+    LspRange, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp, LspSignatureInfo,
+    LspSymbolInformation, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyResult,
+    LspWorkspaceEdit, MAX_HEADER_LINE_BYTES, MAX_HEADERS_PER_MESSAGE, MAX_RPC_MESSAGE_BYTES,
     TextDocumentContentChange, diagnostic_to_lsp_wire, encode_rpc_bytes, encode_rpc_message,
-    parse_code_actions, parse_completion_response, parse_hover_response, parse_inlay_hints,
-    parse_location_response, parse_progress_params, parse_publish_diagnostics, parse_text_edits,
-    parse_workspace_edit, read_rpc_message, read_rpc_message_sync,
+    parse_call_hierarchy_calls, parse_call_hierarchy_item, parse_code_actions, parse_code_lenses,
+    parse_completion_response, parse_document_symbols, parse_hover_response, parse_inlay_hints,
+    parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
+    parse_progress_params, parse_publish_diagnostics, parse_signature_help, parse_text_edits,
+    parse_type_hierarchy_item, parse_workspace_edit, parse_workspace_symbols, read_rpc_message,
+    read_rpc_message_sync,
 };
 pub use semantic_tokens::{
     DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,
@@ -716,5 +723,250 @@ mod tests {
             server_kind_for_path(Path::new("src/App.vue")),
             Some(LspServerKind::Vue)
         );
+        assert_eq!(
+            server_kind_for_path(Path::new("index.html")),
+            Some(LspServerKind::Html)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("styles.scss")),
+            Some(LspServerKind::Css)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("schema.sql")),
+            Some(LspServerKind::Sql)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("Widget.svelte")),
+            Some(LspServerKind::Svelte)
+        );
+    }
+
+    #[test]
+    fn percent_encodes_and_decodes_rfc3986_file_uris_across_unix_and_windows() {
+        let tricky = Path::new("/Users/dev/my project/c#?%100/ümlaut.ts");
+        let uri = path_to_file_uri(tricky);
+        assert_eq!(
+            uri,
+            "file:///Users/dev/my%20project/c%23%3F%25100/%C3%BCmlaut.ts"
+        );
+        assert_eq!(file_uri_to_path(&uri).as_deref(), Some(tricky));
+
+        let win_uri = path_to_file_uri(Path::new("C:\\Users\\Dev\\a #1\\app.ts"));
+        assert_eq!(win_uri, "file:///C:/Users/Dev/a%20%231/app.ts");
+        assert_eq!(
+            file_uri_to_path(&win_uri),
+            Some(std::path::PathBuf::from("C:/Users/Dev/a #1/app.ts"))
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_lsp_317_workspace_configuration_length_and_extended_methods() {
+        let (client_to_server_tx, client_to_server_rx) = tokio::io::duplex(64 * 1024);
+        let (server_to_client_tx, server_to_client_rx) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_server_rx);
+            let mut writer = server_to_client_tx;
+            let mut saw_config_len_3 = false;
+
+            while let Ok(Some(msg)) = read_rpc_message(&mut reader).await {
+                if msg.get("method").is_none() && msg.get("id").and_then(Value::as_u64) == Some(99)
+                {
+                    let arr = msg["result"].as_array().expect("config array response");
+                    assert_eq!(
+                        arr.len(),
+                        3,
+                        "workspace/configuration MUST return exact items.len()"
+                    );
+                    saw_config_len_3 = true;
+                    continue;
+                }
+                let id = msg.get("id").cloned();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => {
+                        let caps = &msg["params"]["capabilities"];
+                        assert!(caps["textDocument"]["semanticTokens"].is_object());
+                        assert!(caps["textDocument"]["signatureHelp"].is_object());
+                        assert!(caps["textDocument"]["callHierarchy"].is_object());
+                        assert!(caps["textDocument"]["typeHierarchy"].is_object());
+                        assert!(caps["textDocument"]["codeLens"].is_object());
+                        assert!(caps["textDocument"]["documentSymbol"].is_object());
+                        assert!(caps["textDocument"]["linkedEditingRange"].is_object());
+                        assert_eq!(caps["workspace"]["configuration"], json!(true));
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "capabilities": {} }
+                            }),
+                        )
+                        .await;
+                    }
+                    "initialized" => {
+                        // Server requests 3 configuration sections like vtsls / rust-analyzer!
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 99,
+                                "method": "workspace/configuration",
+                                "params": {
+                                    "items": [
+                                        { "section": "typescript" },
+                                        { "section": "rust-analyzer" },
+                                        { "section": "editor" }
+                                    ]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/signatureHelp" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "signatures": [{
+                                    "label": "add(a: number, b: number): number",
+                                    "parameters": [{ "label": "a: number" }, { "label": "b: number" }]
+                                }],
+                                "activeSignature": 0,
+                                "activeParameter": 1
+                            }
+                        })).await;
+                    }
+                    "textDocument/prepareRename" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 } },
+                                "placeholder": "add"
+                            }
+                        })).await;
+                    }
+                    "textDocument/codeLens" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [{
+                                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 } },
+                                "command": { "title": "2 references", "command": "editor.peekReferences" }
+                            }]
+                        })).await;
+                    }
+                    "textDocument/documentSymbol" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [{
+                                "name": "add",
+                                "kind": 12,
+                                "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 2, "character": 1 } },
+                                "selectionRange": { "start": { "line": 0, "character": 9 }, "end": { "line": 0, "character": 12 } }
+                            }]
+                        })).await;
+                    }
+                    "workspace/symbol" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": [{
+                                "name": "add",
+                                "kind": 12,
+                                "location": {
+                                    "uri": "file:///workspace/math.ts",
+                                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 } }
+                                }
+                            }]
+                        })).await;
+                    }
+                    "textDocument/linkedEditingRange" => {
+                        write_framed(&mut writer, &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "ranges": [
+                                    { "start": { "line": 0, "character": 1 }, "end": { "line": 0, "character": 4 } },
+                                    { "start": { "line": 0, "character": 10 }, "end": { "line": 0, "character": 13 } }
+                                ]
+                            }
+                        })).await;
+                    }
+                    "shutdown" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+            assert!(
+                saw_config_len_3,
+                "server never received workspace/configuration reply"
+            );
+        });
+
+        let client = LspClient::from_io(
+            LspServerKind::TypeScript,
+            "vtsls-strict",
+            server_to_client_rx,
+            client_to_server_tx,
+            Some("/workspace".to_owned()),
+            None,
+            0,
+        );
+        client
+            .initialize(Path::new("/workspace"))
+            .await
+            .expect("init");
+
+        let sig = client
+            .request_signature_help("file:///workspace/math.ts", LspPosition::new(0, 5))
+            .await
+            .expect("sig")
+            .expect("some");
+        assert_eq!(sig.active_parameter, 1);
+        assert_eq!(sig.signatures[0].parameters.len(), 2);
+
+        let prep = client
+            .request_prepare_rename("file:///workspace/math.ts", LspPosition::new(0, 1))
+            .await
+            .expect("prep")
+            .expect("some");
+        assert_eq!(prep.placeholder.as_deref(), Some("add"));
+
+        let lenses = client
+            .request_code_lens("file:///workspace/math.ts")
+            .await
+            .expect("lenses");
+        assert_eq!(lenses[0].title, "2 references");
+
+        let doc_syms = client
+            .request_document_symbol("file:///workspace/math.ts")
+            .await
+            .expect("doc syms");
+        assert_eq!(doc_syms[0].name, "add");
+
+        let ws_syms = client
+            .request_workspace_symbol("add")
+            .await
+            .expect("ws syms");
+        assert_eq!(ws_syms[0].name, "add");
+
+        let linked = client
+            .request_linked_editing_range("file:///workspace/index.html", LspPosition::new(0, 2))
+            .await
+            .expect("linked")
+            .expect("some");
+        assert_eq!(linked.ranges.len(), 2);
+
+        client.shutdown().await.expect("shutdown");
+        server_task.await.expect("server exited cleanly");
     }
 }

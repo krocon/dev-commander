@@ -22,6 +22,7 @@ pub mod session;
 pub mod ssr;
 pub mod sticky;
 pub mod structured;
+pub mod treesitter;
 pub mod vscode_ops;
 pub mod web_studio;
 
@@ -82,6 +83,10 @@ pub use session::{
 };
 pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use sticky::{StickyLine, compute_sticky_lines};
+pub use treesitter::{
+    IncrementalTsState, MAX_TREESITTER_BYTES, parse_with_tree_sitter,
+    ts_compute_bracket_color_spans, ts_highlight_line, ts_language_for,
+};
 pub use vscode_ops::{
     CaseTransformKind, MoveDirection, MoveGranularity, add_cursor_above, add_cursor_below,
     add_cursors_to_line_ends, add_selection_to_next_find_match, copy_lines_down, copy_lines_up,

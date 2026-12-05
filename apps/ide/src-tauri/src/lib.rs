@@ -3,6 +3,7 @@ use tauri::{Emitter, Manager};
 
 mod commands;
 mod editor_commands;
+mod lsp_commands;
 mod menu;
 mod wave2_commands;
 mod wave3_commands;
@@ -158,6 +159,37 @@ pub fn run() {
             commands::framework_write_generated_files,
             commands::workspace_find_linked_files,
             commands::lsp_detect_servers,
+            lsp_commands::lsp_list_statuses,
+            lsp_commands::lsp_start_server,
+            lsp_commands::lsp_stop_server,
+            lsp_commands::lsp_restart_server,
+            lsp_commands::lsp_subscribe_events,
+            lsp_commands::lsp_get_diagnostics,
+            lsp_commands::lsp_get_logs,
+            lsp_commands::lsp_did_open,
+            lsp_commands::lsp_did_change,
+            lsp_commands::lsp_did_save,
+            lsp_commands::lsp_did_close,
+            lsp_commands::lsp_completion,
+            lsp_commands::lsp_hover,
+            lsp_commands::lsp_signature_help,
+            lsp_commands::lsp_definition,
+            lsp_commands::lsp_declaration,
+            lsp_commands::lsp_type_definition,
+            lsp_commands::lsp_references,
+            lsp_commands::lsp_prepare_rename,
+            lsp_commands::lsp_rename,
+            lsp_commands::lsp_code_action,
+            lsp_commands::lsp_inlay_hints,
+            lsp_commands::lsp_formatting,
+            lsp_commands::lsp_semantic_tokens,
+            lsp_commands::lsp_code_lens,
+            lsp_commands::lsp_document_symbol,
+            lsp_commands::lsp_workspace_symbol,
+            lsp_commands::lsp_call_hierarchy,
+            lsp_commands::lsp_type_hierarchy,
+            lsp_commands::lsp_linked_editing_range,
+            lsp_commands::lsp_apply_workspace_edit,
             commands::lsp_extract_rust_runnables,
             commands::sql_test_connection,
             commands::sql_introspect_schema,

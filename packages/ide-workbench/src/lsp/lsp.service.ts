@@ -5,17 +5,60 @@ import {
   LSP_BACKEND_API,
   LspBackendApi,
   LspCodeAction,
+  LspCodeLens,
   LspCompletionItem,
   LspDiagnostic,
+  LspEvent,
   LspHover,
+  LspInlayHint,
+  LspLocation,
+  LspPosition,
   LspRange,
   LspServerKind,
   LspServerState,
   LspServerStatus,
+  LspSignatureHelp,
+  LspTextEdit,
+  LspWorkspaceEdit,
   ProblemsScope,
   ProblemsSeverityFilter,
   RustRunnableTarget,
 } from './lsp.models';
+
+export function pathToFileUri(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const normalized = trimmed.replace(/\\/g, '/');
+  const encoded = normalized
+    .split('/')
+    .map((seg, idx) => {
+      if (idx === 0 && /^[A-Za-z]:$/.test(seg)) {
+        return seg;
+      }
+      return encodeURIComponent(seg);
+    })
+    .join('/');
+  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+}
+
+export function fileUriToPath(uri: string): string {
+  const stripped = uri.replace(/^file:\/\/localhost/i, '').replace(/^file:\/\//i, '');
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    decoded = stripped;
+  }
+  if (/^\/[A-Za-z]:\//.test(decoded)) {
+    return decoded.slice(1);
+  }
+  return decoded;
+}
 
 export function diagnosticKey(diag: LspDiagnostic): string {
   return `${diag.uri}:${diag.range.start.line}:${diag.range.start.character}:${diag.code ?? ''}:${diag.message}`;
@@ -387,6 +430,11 @@ export class LspService {
   private readonly loadingSignal = signal<boolean>(false);
   private readonly statusMessageSignal = signal<string | null>(null);
   private readonly errorMessageSignal = signal<string | null>(null);
+  private readonly logsSignal = signal<Readonly<Partial<Record<LspServerKind, readonly string[]>>>>(
+    {},
+  );
+  private readonly docVersions = new Map<string, number>();
+  private eventsSubscribed = false;
 
   readonly servers = this.serversSignal.asReadonly();
   readonly diagnostics = this.diagnosticsSignal.asReadonly();
@@ -399,6 +447,73 @@ export class LspService {
   readonly loading = this.loadingSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
+  readonly serverLogs = this.logsSignal.asReadonly();
+
+  readonly isDesktopLive = computed(() => Boolean(this.backend.isDesktopLive));
+
+  readonly statusBarSummary = computed<{
+    readonly label: string;
+    readonly tooltip: string;
+    readonly tone: 'ready' | 'indexing' | 'error' | 'idle';
+    readonly primaryKind: LspServerKind | null;
+  }>(() => {
+    const list = this.serversSignal();
+    const indexing = list.find((s) => s.state === 'indexing' || s.state === 'starting');
+    if (indexing) {
+      const pct = indexing.progress?.percentage;
+      const pctStr = typeof pct === 'number' ? ` ${pct}%` : '';
+      return {
+        label: `${shortLspLabel(indexing.kind)}: Indexing${pctStr}`,
+        tooltip: indexing.message ?? `${indexing.name} indexing workspace`,
+        tone: 'indexing',
+        primaryKind: indexing.kind,
+      };
+    }
+    const errored = list.find((s) => s.state === 'error');
+    if (errored) {
+      return {
+        label: `${shortLspLabel(errored.kind)}: Error`,
+        tooltip: errored.message ?? `${errored.name} encountered an error — click to restart`,
+        tone: 'error',
+        primaryKind: errored.kind,
+      };
+    }
+    const ready = list.filter((s) => s.state === 'ready');
+    if (ready.length > 0) {
+      const primary = ready[0];
+      const names = ready.map((s) => shortLspLabel(s.kind)).join('/');
+      return {
+        label: `${names}: Ready`,
+        tooltip: ready.map((s) => `${s.name}: ${s.message ?? 'Ready'}`).join(' | '),
+        tone: 'ready',
+        primaryKind: primary.kind,
+      };
+    }
+    const missing = list.find((s) => !s.binaryPath);
+    if (missing) {
+      return {
+        label: 'LSP: Not Found',
+        tooltip: missing.message ?? 'Install vtsls or rust-analyzer for live language intelligence',
+        tone: 'idle',
+        primaryKind: missing.kind,
+      };
+    }
+    const detected = list[0];
+    if (detected) {
+      return {
+        label: `${shortLspLabel(detected.kind)}: Idle`,
+        tooltip: detected.message ?? `${detected.name} ready to start`,
+        tone: 'idle',
+        primaryKind: detected.kind,
+      };
+    }
+    return {
+      label: 'LSP: Idle',
+      tooltip: 'Language servers idle',
+      tone: 'idle',
+      primaryKind: null,
+    };
+  });
 
   readonly scopedDiagnostics = computed<readonly LspDiagnostic[]>(() => {
     const all = this.diagnosticsSignal();
@@ -477,7 +592,224 @@ export class LspService {
   });
 
   async initialize(): Promise<void> {
+    if (!this.eventsSubscribed && this.backend.subscribeEvents) {
+      this.eventsSubscribed = true;
+      void this.backend.subscribeEvents((ev) => this.handleLiveEvent(ev));
+    }
     await this.refresh();
+  }
+
+  setWorkspaceRoot(root: string): void {
+    if (!root.trim()) {
+      return;
+    }
+    this.backend.setWorkspaceRoot?.(root);
+    void this.refresh();
+  }
+
+  async didOpenDocument(filePath: string, languageId: string, text: string): Promise<void> {
+    if (!filePath || !this.backend.didOpen) {
+      return;
+    }
+    const uri = pathToFileUri(filePath);
+    const nextVersion = (this.docVersions.get(uri) ?? 0) + 1;
+    this.docVersions.set(uri, nextVersion);
+    this.activeFileUriSignal.set(uri);
+    try {
+      await this.backend.didOpen(uri, languageId, nextVersion, text);
+    } catch {
+      // Ignore if no server handles this language.
+    }
+  }
+
+  async didChangeDocument(filePath: string, text: string): Promise<void> {
+    if (!filePath || !this.backend.didChange) {
+      return;
+    }
+    const uri = pathToFileUri(filePath);
+    const nextVersion = (this.docVersions.get(uri) ?? 0) + 1;
+    this.docVersions.set(uri, nextVersion);
+    try {
+      await this.backend.didChange(uri, nextVersion, text);
+    } catch {
+      // Ignore if no server handles this language.
+    }
+  }
+
+  async didSaveDocument(filePath: string, text?: string): Promise<void> {
+    if (!filePath || !this.backend.didSave) {
+      return;
+    }
+    try {
+      await this.backend.didSave(pathToFileUri(filePath), text);
+    } catch {
+      // Ignore if no server handles this language.
+    }
+  }
+
+  async didCloseDocument(filePath: string): Promise<void> {
+    if (!filePath || !this.backend.didClose) {
+      return;
+    }
+    const uri = pathToFileUri(filePath);
+    this.docVersions.delete(uri);
+    try {
+      await this.backend.didClose(uri);
+    } catch {
+      // Ignore if no server handles this language.
+    }
+  }
+
+  async requestCompletion(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspCompletionItem[]> {
+    return this.backend.requestCompletion(pathToFileUri(filePath), position);
+  }
+
+  async requestHover(filePath: string, position: LspPosition): Promise<LspHover | null> {
+    return this.backend.requestHover(pathToFileUri(filePath), position);
+  }
+
+  async requestSignatureHelp(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<LspSignatureHelp | null> {
+    if (!this.backend.requestSignatureHelp) {
+      return null;
+    }
+    return this.backend.requestSignatureHelp(pathToFileUri(filePath), position);
+  }
+
+  async requestDefinition(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspLocation[]> {
+    if (!this.backend.requestDefinition) {
+      return [];
+    }
+    return this.backend.requestDefinition(pathToFileUri(filePath), position);
+  }
+
+  async requestReferences(
+    filePath: string,
+    position: LspPosition,
+    includeDeclaration = true,
+  ): Promise<readonly LspLocation[]> {
+    if (!this.backend.requestReferences) {
+      return [];
+    }
+    return this.backend.requestReferences(pathToFileUri(filePath), position, includeDeclaration);
+  }
+
+  async requestRename(
+    filePath: string,
+    position: LspPosition,
+    newName: string,
+  ): Promise<LspWorkspaceEdit | null> {
+    if (!this.backend.requestRename) {
+      return null;
+    }
+    return this.backend.requestRename(pathToFileUri(filePath), position, newName);
+  }
+
+  async requestCodeActionsAt(filePath: string, range: LspRange): Promise<readonly LspCodeAction[]> {
+    const uri = pathToFileUri(filePath);
+    const matching = this.diagnosticsSignal().filter(
+      (d) =>
+        d.uri === uri &&
+        d.range.start.line <= range.end.line &&
+        d.range.end.line >= range.start.line,
+    );
+    return this.backend.requestCodeActions(uri, range, matching);
+  }
+
+  async requestInlayHints(filePath: string, range: LspRange): Promise<readonly LspInlayHint[]> {
+    if (!this.backend.requestInlayHints) {
+      return [];
+    }
+    return this.backend.requestInlayHints(pathToFileUri(filePath), range);
+  }
+
+  async requestFormatting(
+    filePath: string,
+    tabSize = 2,
+    insertSpaces = true,
+  ): Promise<readonly LspTextEdit[]> {
+    if (!this.backend.requestFormatting) {
+      return [];
+    }
+    return this.backend.requestFormatting(pathToFileUri(filePath), tabSize, insertSpaces);
+  }
+
+  async requestCodeLens(filePath: string): Promise<readonly LspCodeLens[]> {
+    if (!this.backend.requestCodeLens) {
+      return [];
+    }
+    return this.backend.requestCodeLens(pathToFileUri(filePath));
+  }
+
+  async applyWorkspaceEdit(edit: LspWorkspaceEdit): Promise<readonly string[]> {
+    if (!this.backend.applyWorkspaceEdit) {
+      return [];
+    }
+    return this.backend.applyWorkspaceEdit(edit);
+  }
+
+  async loadServerLogs(kind: LspServerKind): Promise<readonly string[]> {
+    if (!this.backend.getLogs) {
+      return this.logsSignal()[kind] ?? [];
+    }
+    const fetched = await this.backend.getLogs(kind);
+    this.logsSignal.update((prev) => ({ ...prev, [kind]: fetched }));
+    return fetched;
+  }
+
+  private handleLiveEvent(event: LspEvent): void {
+    switch (event.type) {
+      case 'diagnostics':
+        this.diagnosticsSignal.update((current) => [
+          ...current.filter((d) => d.uri !== event.uri),
+          ...event.diagnostics,
+        ]);
+        break;
+      case 'statusChanged':
+        this.serversSignal.update((list) => {
+          const exists = list.some((s) => s.kind === event.status.kind);
+          return exists
+            ? list.map((s) => (s.kind === event.status.kind ? event.status : s))
+            : [...list, event.status];
+        });
+        break;
+      case 'progress':
+        this.serversSignal.update((list) =>
+          list.map((s) =>
+            s.kind === event.kind
+              ? {
+                  ...s,
+                  state: event.progress.done ? 'ready' : 'indexing',
+                  progress: event.progress.done ? null : event.progress,
+                  message: event.progress.done
+                    ? 'Ready'
+                    : (event.progress.message ?? event.progress.title),
+                }
+              : s,
+          ),
+        );
+        break;
+      case 'logMessage':
+        this.logsSignal.update((prev) => {
+          const existing = prev[event.kind] ?? [];
+          const next = [...existing, event.message].slice(-200);
+          return { ...prev, [event.kind]: next };
+        });
+        break;
+      case 'applyEdit':
+        if (this.backend.applyWorkspaceEdit) {
+          void this.backend.applyWorkspaceEdit(event.edit);
+        }
+        break;
+    }
   }
 
   async refresh(): Promise<void> {
@@ -571,5 +903,30 @@ export class LspService {
     } finally {
       this.loadingSignal.set(false);
     }
+  }
+}
+
+function shortLspLabel(kind: LspServerKind): string {
+  switch (kind) {
+    case 'typeScript':
+      return 'TS';
+    case 'angular':
+      return 'Angular';
+    case 'vue':
+      return 'Vue';
+    case 'rustAnalyzer':
+      return 'Rust';
+    case 'html':
+      return 'HTML';
+    case 'css':
+      return 'CSS';
+    case 'json':
+      return 'JSON';
+    case 'tailwind':
+      return 'Tailwind';
+    case 'svelte':
+      return 'Svelte';
+    case 'sql':
+      return 'SQL';
   }
 }

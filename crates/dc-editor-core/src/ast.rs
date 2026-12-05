@@ -5,9 +5,14 @@
 //! across macOS, Linux, and Windows.
 
 use crate::highlight::LanguageId;
+use crate::treesitter::{
+    build_ast_children_from_ts, incremental_reparse_text, parse_with_tree_sitter,
+    ts_selection_ancestors,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 /// Structural AST node categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -66,8 +71,8 @@ pub struct AstNode {
     pub children: Vec<AstNode>,
 }
 
-/// Versioned syntax tree with per-line hashes for incremental reparsing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Versioned syntax tree backed by incremental Tree-sitter (with structural fallback).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyntaxTree {
     pub language: LanguageId,
@@ -78,7 +83,20 @@ pub struct SyntaxTree {
     pub(crate) line_hashes: Vec<u64>,
     #[serde(skip)]
     pub(crate) lines: Vec<String>,
+    #[serde(skip)]
+    pub(crate) ts_tree: Option<Arc<tree_sitter::Tree>>,
 }
+
+impl PartialEq for SyntaxTree {
+    fn eq(&self, other: &Self) -> bool {
+        self.language == other.language
+            && self.version == other.version
+            && self.line_count == other.line_count
+            && self.root == other.root
+    }
+}
+
+impl Eq for SyntaxTree {}
 
 impl SyntaxTree {
     /// Returns the text of 1-based `line_number` without trailing line endings.
@@ -232,21 +250,36 @@ pub fn parse_syntax_tree(text: &str, lang: LanguageId) -> SyntaxTree {
 }
 
 fn parse_syntax_tree_with_version(text: &str, lang: LanguageId, version: u64) -> SyntaxTree {
+    parse_syntax_tree_with_ts(text, lang, version, None)
+}
+
+fn parse_syntax_tree_with_ts(
+    text: &str,
+    lang: LanguageId,
+    version: u64,
+    preparsed_ts: Option<tree_sitter::Tree>,
+) -> SyntaxTree {
     let slices = split_line_slices(text);
     let line_count = slices.len().max(1);
     let line_hashes: Vec<u64> = slices.iter().map(|s| hash_line(s.text)).collect();
     let lines: Vec<String> = slices.iter().map(|s| s.text.to_owned()).collect();
 
-    let mut children = match lang {
-        LanguageId::JavaScript | LanguageId::TypeScript => parse_js_ts(&slices, text),
-        LanguageId::Rust => parse_rust(&slices, text),
-        LanguageId::Sql => parse_sql(&slices, text),
-        LanguageId::Css => parse_css(&slices, text),
-        LanguageId::Json => parse_json(&slices, text),
-        LanguageId::Html | LanguageId::Svelte => parse_markup(&slices, text, true),
-        LanguageId::Xml => parse_markup(&slices, text, false),
-        LanguageId::Markdown => parse_markdown(&slices),
-        _ => Vec::new(),
+    let ts_tree = preparsed_ts.or_else(|| parse_with_tree_sitter(text, lang, None));
+
+    let mut children = if let Some(ref ts) = ts_tree {
+        build_ast_children_from_ts(ts, text, &lines, lang)
+    } else {
+        match lang {
+            LanguageId::JavaScript | LanguageId::TypeScript => parse_js_ts(&slices, text),
+            LanguageId::Rust => parse_rust(&slices, text),
+            LanguageId::Sql => parse_sql(&slices, text),
+            LanguageId::Css => parse_css(&slices, text),
+            LanguageId::Json => parse_json(&slices, text),
+            LanguageId::Html | LanguageId::Svelte => parse_markup(&slices, text, true),
+            LanguageId::Xml => parse_markup(&slices, text, false),
+            LanguageId::Markdown => parse_markdown(&slices),
+            _ => Vec::new(),
+        }
     };
 
     let last_col = slices.last().map(|s| s.text.chars().count()).unwrap_or(0);
@@ -274,14 +307,14 @@ fn parse_syntax_tree_with_version(text: &str, lang: LanguageId, version: u64) ->
         root,
         line_hashes,
         lines,
+        ts_tree: ts_tree.map(Arc::new),
     }
 }
 
 /// Incrementally updates `tree` after an edit affecting lines `edit_start_line..=edit_end_line`.
 ///
-/// Reuses unchanged prefix and shifted suffix top-level AST subtrees when structural balance
-/// permits, and falls back to a full structural reparse otherwise, always guaranteeing exact
-/// equivalence with `parse_syntax_tree(new_text, tree.language)`.
+/// Uses genuine Tree-sitter `Tree::edit` + incremental `Parser::parse` when a Tree-sitter grammar
+/// is active, guaranteeing exact equivalence with `parse_syntax_tree(new_text, tree.language)`.
 pub fn reparse_after_edit(
     tree: &SyntaxTree,
     new_text: &str,
@@ -289,6 +322,20 @@ pub fn reparse_after_edit(
     edit_end_line: usize,
 ) -> SyntaxTree {
     let next_version = tree.version.saturating_add(1);
+    if let Some(ref old_ts) = tree.ts_tree
+        && let Some(updated_ts) = incremental_reparse_text(
+            old_ts,
+            &tree.lines,
+            tree.root.end_byte,
+            new_text,
+            edit_start_line,
+            edit_end_line,
+            tree.language,
+        )
+    {
+        return parse_syntax_tree_with_ts(new_text, tree.language, next_version, Some(updated_ts));
+    }
+
     let new_slices = split_line_slices(new_text);
     let new_line_count = new_slices.len().max(1);
     let new_hashes: Vec<u64> = new_slices.iter().map(|s| hash_line(s.text)).collect();
@@ -423,6 +470,7 @@ pub fn reparse_after_edit(
                     root,
                     line_hashes: new_hashes,
                     lines: new_slices.iter().map(|s| s.text.to_owned()).collect(),
+                    ts_tree: None,
                 };
             }
         }
@@ -524,7 +572,7 @@ pub fn extend_selection(tree: &SyntaxTree, selection: SelectionRange) -> Selecti
         }
     }
 
-    // Candidate 2: trimmed non-whitespace content of the current line.
+    // Candidate 2: trimmed non-whitespace content of the current line (plus full line when no TS tree).
     if selection.start_line == selection.end_line
         && let Some(line_text) = tree.line_text(selection.start_line)
     {
@@ -541,18 +589,27 @@ pub fn extend_selection(tree: &SyntaxTree, selection: SelectionRange) -> Selecti
                 candidates.push(line_inner);
             }
         }
-        let full_line = SelectionRange::new(
-            selection.start_line,
-            0,
-            selection.start_line,
-            line_text.chars().count(),
-        );
-        if full_line.strictly_larger_than(selection) {
-            candidates.push(full_line);
+        if tree.ts_tree.is_none() {
+            let full_line = SelectionRange::new(
+                selection.start_line,
+                0,
+                selection.start_line,
+                line_text.chars().count(),
+            );
+            if full_line.strictly_larger_than(selection) {
+                candidates.push(full_line);
+            }
         }
     }
 
-    // Candidate 3..N: all AST nodes strictly containing `selection`.
+    // Candidate 3..N: genuine Tree-sitter AST ancestors + structural AST nodes strictly containing `selection`.
+    if let Some(ref ts) = tree.ts_tree {
+        for range in ts_selection_ancestors(ts, &tree.lines, selection) {
+            if range.strictly_larger_than(selection) {
+                candidates.push(range);
+            }
+        }
+    }
     collect_enclosing_ranges(&tree.root, selection, &mut candidates);
 
     candidates
@@ -3159,5 +3216,57 @@ Intro text.
             reparsed.root.children.last().map(|n| n.start_byte),
             full.root.children.last().map(|n| n.start_byte)
         );
+    }
+
+    #[test]
+    fn treesitter_ignores_block_comments_raw_strings_regexes_and_handles_rust_deref_and_utf8() {
+        // 1. TypeScript: block comment symbol must NOT appear; JS regex /}/ & nested template literals must NOT break outline or brackets
+        let ts_src = "/*\nexport function ghostInComment() {}\n*/\nexport function realTs() {\n  const rx = /}/;\n  const tpl = `prefix ${ { inner: '🚀' } } suffix`;\n  return rx.test(tpl);\n}\n";
+        let ts_symbols = extract_structure_outline(ts_src, LanguageId::TypeScript);
+        assert_eq!(ts_symbols.len(), 1);
+        assert_eq!(ts_symbols[0].name, "realTs");
+        assert_eq!(ts_symbols[0].start_line, 4);
+        assert_eq!(ts_symbols[0].end_line, 8);
+
+        let mut ts_session = crate::EditorSession::from_text(ts_src);
+        ts_session.set_language(LanguageId::TypeScript);
+        let ts_brackets = ts_session.viewport_bracket_colors(1, 10);
+        // None of the brackets in realTs should be unmatched, and regex /}/ must NOT produce a bracket span on line 5
+        assert!(ts_brackets.iter().all(|b| !b.unmatched));
+        assert!(ts_brackets.iter().all(|b| b.line_number != 5));
+
+        // 2. Rust: block comment ignored, raw string r#"}"# ignored, `*ptr = 1;` preserved, UTF-8 scalar columns accurate
+        let rs_src = "/*\npub fn fake_commented() {}\n*/\npub fn update_ptr(ptr: &mut i32) {\n    *ptr = 1;\n    let raw = r#\"}\"#;\n    let euro = \"€\";\n}\n";
+        let rs_symbols = extract_structure_outline(rs_src, LanguageId::Rust);
+        assert_eq!(rs_symbols.len(), 1);
+        assert_eq!(rs_symbols[0].name, "update_ptr");
+        assert_eq!(rs_symbols[0].start_line, 4);
+        assert_eq!(rs_symbols[0].end_line, 8);
+
+        let mut rs_session = crate::EditorSession::from_text(rs_src);
+        rs_session.set_language(LanguageId::Rust);
+        let rs_brackets = rs_session.viewport_bracket_colors(1, 10);
+        assert!(rs_brackets.iter().all(|b| !b.unmatched));
+        assert!(rs_brackets.iter().all(|b| b.line_number != 6));
+
+        // Tree-sitter highlighting on line 4 classifies `pub`/`fn` as Keyword and `update_ptr` as Function
+        let frame = rs_session.viewport_frame(4, 5, 0, 120);
+        assert!(
+            frame.spans[0]
+                .iter()
+                .any(|s| s.token_kind == crate::TokenKind::Keyword)
+        );
+        assert!(
+            frame.spans[0]
+                .iter()
+                .any(|s| s.token_kind == crate::TokenKind::Function)
+        );
+
+        // Incremental edit on session keeps Tree-sitter tree synchronized
+        rs_session.set_caret(crate::EditorPosition::new(8, 2));
+        rs_session.insert_text("\npub fn added_live() {}\n");
+        let updated_outline = extract_structure_outline(&rs_session.text(), LanguageId::Rust);
+        assert_eq!(updated_outline.len(), 2);
+        assert_eq!(updated_outline[1].name, "added_live");
     }
 }

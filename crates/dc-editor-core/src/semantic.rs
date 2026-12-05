@@ -1425,6 +1425,32 @@ fn find_top_level_symbol_lines(
     symbol: &str,
     is_rust: bool,
 ) -> Option<(usize, usize)> {
+    // Prefer genuine Tree-sitter AST bounds so braces in raw strings, regexes, or block comments
+    // never corrupt symbol extraction.
+    let lang = if is_rust {
+        crate::LanguageId::Rust
+    } else {
+        crate::LanguageId::TypeScript
+    };
+    let joined = lines.join("\n");
+    let tree = crate::ast::parse_syntax_tree(&joined, lang);
+    if let Some(node) = tree
+        .root
+        .children
+        .iter()
+        .find(|n| n.name.as_deref() == Some(symbol))
+    {
+        let start_idx = node
+            .start_line
+            .saturating_sub(1)
+            .min(lines.len().saturating_sub(1));
+        let end_idx = node
+            .end_line
+            .saturating_sub(1)
+            .min(lines.len().saturating_sub(1));
+        return Some((start_idx, end_idx.max(start_idx)));
+    }
+
     let mut brace_depth = 0_usize;
 
     for (idx, line) in lines.iter().enumerate() {

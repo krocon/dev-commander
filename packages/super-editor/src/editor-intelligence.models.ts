@@ -104,6 +104,16 @@ export const EDITOR_ENCODING_OPTIONS: readonly EditorEncodingOption[] = [
   { id: 'gb18030', label: 'GB18030', description: 'Chinese GB18030' },
 ];
 
+export interface EditorTextEdit {
+  readonly start: EditorPosition;
+  readonly end: EditorPosition;
+  readonly newText: string;
+}
+
+export interface EditorWorkspaceEditPayload {
+  readonly changes: Readonly<Record<string, readonly EditorTextEdit[]>>;
+}
+
 export interface EditorCompletionItem {
   readonly label: string;
   readonly kind: string;
@@ -112,6 +122,8 @@ export interface EditorCompletionItem {
   readonly insertText: string;
   readonly isSnippet?: boolean;
   readonly autoImport?: string;
+  /** Optional 1-based column on the active line from which replacement should start (used by postfix expansion). */
+  readonly replaceStartCol?: number;
 }
 
 export interface EditorSignatureInfo {
@@ -144,6 +156,7 @@ export interface EditorCodeActionItem {
     readonly end: EditorPosition;
     readonly text: string;
   };
+  readonly workspaceEdit?: EditorWorkspaceEditPayload;
 }
 
 export interface EditorPeekLocation {
@@ -262,30 +275,169 @@ export interface EditorIntelligenceProvider {
     language: LanguageId,
     pos: EditorPosition,
     prefix: string,
+    filePath?: string,
   ): Promise<readonly EditorCompletionItem[]>;
   provideHover(
     text: string,
     language: LanguageId,
     pos: EditorPosition,
+    filePath?: string,
   ): Promise<EditorHoverCard | null>;
   provideSignatureHelp(
     text: string,
     language: LanguageId,
     pos: EditorPosition,
+    filePath?: string,
   ): Promise<EditorSignatureHelp | null>;
   provideCodeActions(
     text: string,
     language: LanguageId,
     pos: EditorPosition,
+    filePath?: string,
   ): Promise<readonly EditorCodeActionItem[]>;
   providePeekLocations(
     text: string,
     filePath: string,
     pos: EditorPosition,
   ): Promise<readonly EditorPeekLocation[]>;
-  provideInlayHints(text: string, language: LanguageId): readonly EditorInlayHint[];
-  provideCodeLenses(text: string, language: LanguageId): readonly EditorCodeLens[];
+  provideInlayHints(
+    text: string,
+    language: LanguageId,
+    filePath?: string,
+  ): readonly EditorInlayHint[];
+  provideCodeLenses(
+    text: string,
+    language: LanguageId,
+    filePath?: string,
+  ): readonly EditorCodeLens[];
   provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null;
+  provideRenameEdit?(
+    text: string,
+    filePath: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    newName: string,
+  ): Promise<EditorWorkspaceEditPayload | null>;
+  provideFormatEdits?(
+    text: string,
+    filePath: string,
+    language: LanguageId,
+  ): Promise<readonly EditorTextEdit[]>;
+}
+
+/**
+ * Expands a postfix trigger (e.g. `user.name.log` -> `console.log(user.name)`) on `lineBeforeCaret`.
+ */
+export function buildPostfixCompletionItems(
+  lineBeforeCaret: string,
+  language: LanguageId,
+): EditorCompletionItem[] {
+  const dotIdx = lineBeforeCaret.lastIndexOf('.');
+  if (dotIdx <= 0) {
+    return [];
+  }
+  const suffix = lineBeforeCaret.slice(dotIdx);
+  if (!/^\.[A-Za-z]*$/.test(suffix)) {
+    return [];
+  }
+  const exprSlice = lineBeforeCaret.slice(0, dotIdx);
+  const exprMatch = /([A-Za-z0-9_$.()[\]]+)$/.exec(exprSlice);
+  const target = exprMatch?.[1]?.trim();
+  if (!target) {
+    return [];
+  }
+  const replaceStartCol = dotIdx - target.length + 1;
+
+  const templates =
+    language === 'rust'
+      ? [
+          {
+            label: '.dbg',
+            detail: `dbg!(${target})`,
+            doc: 'Wrap expression in dbg!()',
+            insertText: `dbg!(${target})`,
+          },
+          {
+            label: '.println',
+            detail: `println!("{:?}", ${target});`,
+            doc: 'Print debug representation',
+            insertText: `println!("{:?}", ${target});`,
+          },
+          {
+            label: '.some',
+            detail: `Some(${target})`,
+            doc: 'Wrap expression in Option::Some',
+            insertText: `Some(${target})`,
+          },
+          {
+            label: '.ok',
+            detail: `Ok(${target})`,
+            doc: 'Wrap expression in Result::Ok',
+            insertText: `Ok(${target})`,
+          },
+          {
+            label: '.if',
+            detail: `if ${target} { ... }`,
+            doc: 'Wrap expression in if block',
+            insertText: `if ${target} {\n    \n}`,
+          },
+          {
+            label: '.match',
+            detail: `match ${target} { ... }`,
+            doc: 'Expand match block',
+            insertText: `match ${target} {\n    _ => todo!(),\n}`,
+          },
+        ]
+      : [
+          {
+            label: '.log',
+            detail: `console.log(${target})`,
+            doc: 'Log expression to console',
+            insertText: `console.log(${target})`,
+          },
+          {
+            label: '.if',
+            detail: `if (${target}) { ... }`,
+            doc: 'Wrap expression in if block',
+            insertText: `if (${target}) {\n  \n}`,
+          },
+          {
+            label: '.for',
+            detail: `for (const item of ${target})`,
+            doc: 'Iterate over collection',
+            insertText: `for (const item of ${target}) {\n  \n}`,
+          },
+          {
+            label: '.await',
+            detail: `await ${target}`,
+            doc: 'Await promise expression',
+            insertText: `await ${target}`,
+          },
+          {
+            label: '.return',
+            detail: `return ${target};`,
+            doc: 'Return expression',
+            insertText: `return ${target};`,
+          },
+          {
+            label: '.const',
+            detail: `const value = ${target};`,
+            doc: 'Extract const variable',
+            insertText: `const value = ${target};`,
+          },
+        ];
+
+  return templates
+    .filter((tpl) => tpl.label.startsWith(suffix))
+    .map((tpl) => ({
+      label: tpl.label,
+      kind: 'snippet',
+      detail: `Postfix: ${tpl.detail}`,
+      documentation: tpl.doc,
+      insertText: tpl.insertText,
+      isSnippet: true,
+      replaceStartCol,
+    }));
 }
 
 /**
@@ -343,40 +495,12 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       }
     }
 
-    // Postfix completions when prefix contains a dot
+    // Real postfix completions when line before caret ends with `<expr>.<trigger>`
     if (prefix.includes('.')) {
-      const postfixList =
-        language === 'rust'
-          ? [
-              { label: '.dbg', detail: 'dbg!(expr)', doc: 'Wrap expression in dbg!()' },
-              {
-                label: '.println',
-                detail: 'println!("{:?}", expr)',
-                doc: 'Print debug representation',
-              },
-              { label: '.some', detail: 'Some(expr)', doc: 'Wrap expression in Option::Some' },
-              { label: '.ok', detail: 'Ok(expr)', doc: 'Wrap expression in Result::Ok' },
-              { label: '.if', detail: 'if expr { ... }', doc: 'Wrap expression in if block' },
-              { label: '.match', detail: 'match expr { ... }', doc: 'Expand match block' },
-            ]
-          : [
-              { label: '.log', detail: 'console.log(expr)', doc: 'Log expression to console' },
-              { label: '.if', detail: 'if (expr) { ... }', doc: 'Wrap expression in if block' },
-              { label: '.for', detail: 'for (const item of expr)', doc: 'Iterate over collection' },
-              { label: '.await', detail: 'await expr', doc: 'Await promise expression' },
-              { label: '.return', detail: 'return expr;', doc: 'Return expression' },
-              { label: '.const', detail: 'const value = expr;', doc: 'Extract const variable' },
-            ];
-      for (const pf of postfixList) {
-        items.push({
-          label: pf.label,
-          kind: 'snippet',
-          detail: `Postfix: ${pf.detail}`,
-          documentation: pf.doc,
-          insertText: pf.label,
-          isSnippet: true,
-        });
-      }
+      const lines = text.split('\n');
+      const lineBefore = (lines[_pos.line - 1] ?? '').slice(0, Math.max(0, _pos.column - 1));
+      const postfixItems = buildPostfixCompletionItems(lineBefore, language);
+      items.push(...postfixItems);
     }
 
     // Document identifiers

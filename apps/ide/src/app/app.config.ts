@@ -24,7 +24,7 @@ import {
   WORKSPACE_SEARCH_API,
 } from '@dev-commander/ide-workbench';
 import { SHELL_BACKEND_API } from '@dev-commander/shell-console';
-import { EDITOR_BACKEND_API } from '@dev-commander/super-editor';
+import { EDITOR_BACKEND_API, EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor';
 import {
   APPEARANCE_PERSISTENCE,
   AppearancePersistenceAdapter,
@@ -34,6 +34,7 @@ import {
   LayoutPersistenceAdapter,
 } from '@dev-commander/ui-kit';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
 import {
   createAiBackend,
   createDatabaseBackend,
@@ -131,6 +132,7 @@ export const appConfig: ApplicationConfig = {
     },
     { provide: WORKSPACE_BACKEND_API, useFactory: createWorkspaceBackend },
     { provide: EDITOR_BACKEND_API, useFactory: createEditorBackend },
+    { provide: EDITOR_INTELLIGENCE_PROVIDER, useClass: LspEditorIntelligenceProvider },
     { provide: GIT_BACKEND_API, useFactory: createGitBackend },
     { provide: SHELL_BACKEND_API, useFactory: createShellBackend },
     { provide: DIFF_BACKEND_API, useFactory: createDiffBackend },

@@ -9,6 +9,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
 /// Upper bound on a single framed JSON-RPC 2.0 payload (64 MiB).
 pub const MAX_RPC_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Upper bound on any single LSP header line (16 KiB) to prevent unbounded memory allocation.
+pub const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
+/// Upper bound on total header lines per JSON-RPC frame.
+pub const MAX_HEADERS_PER_MESSAGE: usize = 64;
 
 /// Encodes a pre-serialized JSON body with the LSP `Content-Length` framing header.
 pub fn encode_rpc_bytes(body: &[u8]) -> Vec<u8> {
@@ -59,22 +63,58 @@ fn parse_content_length_header(line: &str) -> DcResult<Option<usize>> {
     Ok(None)
 }
 
+async fn read_header_line_bounded_async<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> DcResult<usize> {
+    buf.clear();
+    let mut limited = reader.take((MAX_HEADER_LINE_BYTES + 1) as u64);
+    let bytes_read = limited.read_until(b'\n', buf).await.map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("failed reading LSP header: {err}"),
+        )
+    })?;
+    if buf.len() > MAX_HEADER_LINE_BYTES {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("LSP header line exceeds limit of {MAX_HEADER_LINE_BYTES} bytes"),
+        ));
+    }
+    Ok(bytes_read)
+}
+
+fn read_header_line_bounded_sync<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> DcResult<usize> {
+    use std::io::Read;
+
+    buf.clear();
+    let mut limited = reader.take((MAX_HEADER_LINE_BYTES + 1) as u64);
+    let bytes_read = limited.read_until(b'\n', buf).map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("failed reading LSP header: {err}"),
+        )
+    })?;
+    if buf.len() > MAX_HEADER_LINE_BYTES {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("LSP header line exceeds limit of {MAX_HEADER_LINE_BYTES} bytes"),
+        ));
+    }
+    Ok(bytes_read)
+}
+
 /// Reads a single `Content-Length` framed JSON-RPC 2.0 message asynchronously.
 ///
 /// Returns `Ok(None)` on a clean EOF before any header bytes are read.
 pub async fn read_rpc_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> DcResult<Option<Value>> {
     let mut content_length: Option<usize> = None;
     let mut saw_any_header = false;
-    let mut line = String::new();
+    let mut header_count = 0_usize;
+    let mut raw_line = Vec::with_capacity(128);
 
     loop {
-        line.clear();
-        let bytes_read = reader.read_line(&mut line).await.map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("failed reading LSP header: {err}"),
-            )
-        })?;
+        let bytes_read = read_header_line_bounded_async(reader, &mut raw_line).await?;
 
         if bytes_read == 0 {
             if !saw_any_header {
@@ -86,12 +126,27 @@ pub async fn read_rpc_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> DcResu
             ));
         }
 
+        let line = std::str::from_utf8(&raw_line).map_err(|err| {
+            DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("non-UTF-8 LSP header line: {err}"),
+            )
+        })?;
+
         if line == "\r\n" || line == "\n" {
             break;
         }
 
+        header_count += 1;
+        if header_count > MAX_HEADERS_PER_MESSAGE {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("too many LSP headers (>{MAX_HEADERS_PER_MESSAGE})"),
+            ));
+        }
+
         saw_any_header = true;
-        if let Some(len) = parse_content_length_header(&line)? {
+        if let Some(len) = parse_content_length_header(line)? {
             content_length = Some(len);
         }
     }
@@ -126,16 +181,11 @@ pub async fn read_rpc_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> DcResu
 pub fn read_rpc_message_sync<R: BufRead>(reader: &mut R) -> DcResult<Option<Value>> {
     let mut content_length: Option<usize> = None;
     let mut saw_any_header = false;
-    let mut line = String::new();
+    let mut header_count = 0_usize;
+    let mut raw_line = Vec::with_capacity(128);
 
     loop {
-        line.clear();
-        let bytes_read = reader.read_line(&mut line).map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("failed reading LSP header: {err}"),
-            )
-        })?;
+        let bytes_read = read_header_line_bounded_sync(reader, &mut raw_line)?;
 
         if bytes_read == 0 {
             if !saw_any_header {
@@ -147,12 +197,27 @@ pub fn read_rpc_message_sync<R: BufRead>(reader: &mut R) -> DcResult<Option<Valu
             ));
         }
 
+        let line = std::str::from_utf8(&raw_line).map_err(|err| {
+            DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("non-UTF-8 LSP header line: {err}"),
+            )
+        })?;
+
         if line == "\r\n" || line == "\n" {
             break;
         }
 
+        header_count += 1;
+        if header_count > MAX_HEADERS_PER_MESSAGE {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("too many LSP headers (>{MAX_HEADERS_PER_MESSAGE})"),
+            ));
+        }
+
         saw_any_header = true;
-        if let Some(len) = parse_content_length_header(&line)? {
+        if let Some(len) = parse_content_length_header(line)? {
             content_length = Some(len);
         }
     }
@@ -439,7 +504,7 @@ pub struct LspProgressStatus {
     pub done: bool,
 }
 
-/// Stage-1 language servers managed by `dc-lsp`.
+/// Language servers managed by `dc-lsp` (JS/TS, Angular, Vue, Rust, Web, SQL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LspServerKind {
@@ -447,6 +512,12 @@ pub enum LspServerKind {
     Angular,
     Vue,
     RustAnalyzer,
+    Html,
+    Css,
+    Json,
+    Tailwind,
+    Svelte,
+    Sql,
 }
 
 impl LspServerKind {
@@ -456,8 +527,199 @@ impl LspServerKind {
             Self::Angular => "Angular Language Server",
             Self::Vue => "Vue Language Server (Volar)",
             Self::RustAnalyzer => "rust-analyzer",
+            Self::Html => "HTML Language Server",
+            Self::Css => "CSS Language Server",
+            Self::Json => "JSON Language Server",
+            Self::Tailwind => "Tailwind CSS Language Server",
+            Self::Svelte => "Svelte Language Server",
+            Self::Sql => "SQL Language Server",
         }
     }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::TypeScript => "TS",
+            Self::Angular => "Angular",
+            Self::Vue => "Vue",
+            Self::RustAnalyzer => "Rust",
+            Self::Html => "HTML",
+            Self::Css => "CSS",
+            Self::Json => "JSON",
+            Self::Tailwind => "Tailwind",
+            Self::Svelte => "Svelte",
+            Self::Sql => "SQL",
+        }
+    }
+
+    pub const fn install_hint(self) -> &'static str {
+        match self {
+            Self::TypeScript => "npm i -g @vtsls/language-server typescript",
+            Self::Angular => "npm i -g @angular/language-server",
+            Self::Vue => "npm i -g @vue/language-server",
+            Self::RustAnalyzer => "rustup component add rust-analyzer",
+            Self::Html | Self::Css | Self::Json => "npm i -g vscode-langservers-extracted",
+            Self::Tailwind => "npm i -g @tailwindcss/language-server",
+            Self::Svelte => "npm i -g svelte-language-server",
+            Self::Sql => "go install github.com/sqls-server/sqls@latest",
+        }
+    }
+}
+
+/// Parameter descriptor inside an [`LspSignatureInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspParameterInfo {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+}
+
+/// Single callable overload signature returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSignatureInfo {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(default)]
+    pub parameters: Vec<LspParameterInfo>,
+}
+
+/// Signature help payload returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>,
+    pub active_signature: u32,
+    pub active_parameter: u32,
+}
+
+/// Prepare-rename validation result returned by `textDocument/prepareRename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspPrepareRenameResult {
+    pub range: LspRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+}
+
+/// Actionable CodeLens returned by `textDocument/codeLens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCodeLens {
+    pub range: LspRange,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<Value>,
+}
+
+/// Hierarchical document symbol returned by `textDocument/documentSymbol`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspDocumentSymbol {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub kind: u32,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+    #[serde(default)]
+    pub children: Vec<LspDocumentSymbol>,
+}
+
+/// Flat workspace symbol returned by `workspace/symbol`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSymbolInformation {
+    pub name: String,
+    pub kind: u32,
+    pub location: LspLocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+}
+
+/// Call hierarchy item (`textDocument/prepareCallHierarchy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCallHierarchyItem {
+    pub name: String,
+    pub kind: u32,
+    pub uri: String,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
+}
+
+/// Incoming or outgoing call hierarchy edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCallHierarchyCall {
+    pub item: LspCallHierarchyItem,
+    pub from_ranges: Vec<LspRange>,
+}
+
+/// Combined call hierarchy snapshot for a symbol at cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCallHierarchyResult {
+    pub root: Option<LspCallHierarchyItem>,
+    pub incoming: Vec<LspCallHierarchyCall>,
+    pub outgoing: Vec<LspCallHierarchyCall>,
+}
+
+/// Type hierarchy item (`textDocument/prepareTypeHierarchy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspTypeHierarchyItem {
+    pub name: String,
+    pub kind: u32,
+    pub uri: String,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
+}
+
+/// Combined type hierarchy snapshot for a type at cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspTypeHierarchyResult {
+    pub root: Option<LspTypeHierarchyItem>,
+    pub supertypes: Vec<LspTypeHierarchyItem>,
+    pub subtypes: Vec<LspTypeHierarchyItem>,
+}
+
+/// Linked editing ranges (`textDocument/linkedEditingRange`, e.g. HTML/JSX tags).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspLinkedEditingRanges {
+    pub ranges: Vec<LspRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_pattern: Option<String>,
+}
+
+/// File change type for `workspace/didChangeWatchedFiles`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileChangeType {
+    Created = 1,
+    Changed = 2,
+    Deleted = 3,
+}
+
+/// Single file watcher event for `workspace/didChangeWatchedFiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspFileEvent {
+    pub uri: String,
+    pub change_type: FileChangeType,
 }
 
 /// Runtime lifecycle state of an LSP server process.
@@ -899,6 +1161,294 @@ pub fn parse_progress_params(params: &Value) -> Option<LspProgressStatus> {
     })
 }
 
+/// Parses a `textDocument/signatureHelp` response.
+pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
+    if result.is_null() {
+        return None;
+    }
+    let raw_sigs = result.get("signatures")?.as_array()?;
+    let mut signatures = Vec::with_capacity(raw_sigs.len());
+    for sig in raw_sigs {
+        let Some(label) = sig.get("label").and_then(Value::as_str) else {
+            continue;
+        };
+        let documentation = parse_documentation(sig.get("documentation"));
+        let parameters = sig
+            .get("parameters")
+            .and_then(Value::as_array)
+            .map(|params| {
+                params
+                    .iter()
+                    .filter_map(|p| {
+                        let p_label = match p.get("label")? {
+                            Value::String(s) => s.clone(),
+                            Value::Array(pair) if pair.len() == 2 => {
+                                let start = pair[0].as_u64()? as usize;
+                                let end = pair[1].as_u64()? as usize;
+                                label
+                                    .chars()
+                                    .skip(start)
+                                    .take(end.saturating_sub(start))
+                                    .collect()
+                            }
+                            _ => return None,
+                        };
+                        Some(LspParameterInfo {
+                            label: p_label,
+                            documentation: parse_documentation(p.get("documentation")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        signatures.push(LspSignatureInfo {
+            label: label.to_owned(),
+            documentation,
+            parameters,
+        });
+    }
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = result
+        .get("activeSignature")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    let active_parameter = result
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    Some(LspSignatureHelp {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
+/// Parses a `textDocument/prepareRename` response (`Range | { range, placeholder } | null`).
+pub fn parse_prepare_rename(result: &Value) -> Option<LspPrepareRenameResult> {
+    if result.is_null() {
+        return None;
+    }
+    if let Some(range) = result.get("range").and_then(parse_range) {
+        let placeholder = result
+            .get("placeholder")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        return Some(LspPrepareRenameResult { range, placeholder });
+    }
+    let range = parse_range(result)?;
+    Some(LspPrepareRenameResult {
+        range,
+        placeholder: None,
+    })
+}
+
+/// Parses a `textDocument/codeLens` response.
+pub fn parse_code_lenses(result: &Value) -> Vec<LspCodeLens> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let range = parse_range(item.get("range")?)?;
+            let cmd = item.get("command");
+            let title = cmd
+                .and_then(|c| c.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("Lens")
+                .to_owned();
+            let command = cmd
+                .and_then(|c| c.get("command"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let arguments = cmd
+                .and_then(|c| c.get("arguments"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Some(LspCodeLens {
+                range,
+                title,
+                command,
+                arguments,
+            })
+        })
+        .collect()
+}
+
+fn parse_single_document_symbol(item: &Value) -> Option<LspDocumentSymbol> {
+    let name = item.get("name")?.as_str()?.to_owned();
+    let kind = item
+        .get("kind")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(13);
+    let detail = item
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if let Some(range) = item.get("range").and_then(parse_range) {
+        let selection_range = item
+            .get("selectionRange")
+            .and_then(parse_range)
+            .unwrap_or(range);
+        let children = item
+            .get("children")
+            .and_then(Value::as_array)
+            .map(|c| c.iter().filter_map(parse_single_document_symbol).collect())
+            .unwrap_or_default();
+        return Some(LspDocumentSymbol {
+            name,
+            detail,
+            kind,
+            range,
+            selection_range,
+            children,
+        });
+    }
+    // SymbolInformation fallback
+    let range = item
+        .get("location")
+        .and_then(|l| l.get("range"))
+        .and_then(parse_range)?;
+    Some(LspDocumentSymbol {
+        name,
+        detail,
+        kind,
+        range,
+        selection_range: range,
+        children: Vec::new(),
+    })
+}
+
+/// Parses a `textDocument/documentSymbol` response (`DocumentSymbol[] | SymbolInformation[]`).
+pub fn parse_document_symbols(result: &Value) -> Vec<LspDocumentSymbol> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(parse_single_document_symbol)
+        .collect()
+}
+
+/// Parses a `workspace/symbol` response (`SymbolInformation[] | WorkspaceSymbol[]`).
+pub fn parse_workspace_symbols(result: &Value) -> Vec<LspSymbolInformation> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_owned();
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(13);
+            let loc = item.get("location")?;
+            let uri = loc.get("uri")?.as_str()?.to_owned();
+            let range = loc.get("range").and_then(parse_range).unwrap_or_default();
+            let container_name = item
+                .get("containerName")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(LspSymbolInformation {
+                name,
+                kind,
+                location: LspLocation { uri, range },
+                container_name,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_call_hierarchy_item(item: &Value) -> Option<LspCallHierarchyItem> {
+    Some(LspCallHierarchyItem {
+        name: item.get("name")?.as_str()?.to_owned(),
+        kind: item
+            .get("kind")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(12),
+        uri: item.get("uri")?.as_str()?.to_owned(),
+        range: parse_range(item.get("range")?)?,
+        selection_range: item
+            .get("selectionRange")
+            .and_then(parse_range)
+            .or_else(|| parse_range(item.get("range")?))?,
+        detail: item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        raw: Some(item.clone()),
+    })
+}
+
+pub fn parse_call_hierarchy_calls(result: &Value, item_field: &str) -> Vec<LspCallHierarchyCall> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|entry| {
+            let item = parse_call_hierarchy_item(entry.get(item_field)?)?;
+            let from_ranges = entry
+                .get("fromRanges")
+                .and_then(Value::as_array)
+                .map(|rs| rs.iter().filter_map(parse_range).collect())
+                .unwrap_or_default();
+            Some(LspCallHierarchyCall { item, from_ranges })
+        })
+        .collect()
+}
+
+pub fn parse_type_hierarchy_item(item: &Value) -> Option<LspTypeHierarchyItem> {
+    Some(LspTypeHierarchyItem {
+        name: item.get("name")?.as_str()?.to_owned(),
+        kind: item
+            .get("kind")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(5),
+        uri: item.get("uri")?.as_str()?.to_owned(),
+        range: parse_range(item.get("range")?)?,
+        selection_range: item
+            .get("selectionRange")
+            .and_then(parse_range)
+            .or_else(|| parse_range(item.get("range")?))?,
+        detail: item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        raw: Some(item.clone()),
+    })
+}
+
+/// Parses a `textDocument/linkedEditingRange` response.
+pub fn parse_linked_editing_ranges(result: &Value) -> Option<LspLinkedEditingRanges> {
+    if result.is_null() {
+        return None;
+    }
+    let ranges: Vec<LspRange> = result
+        .get("ranges")?
+        .as_array()?
+        .iter()
+        .filter_map(parse_range)
+        .collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    let word_pattern = result
+        .get("wordPattern")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    Some(LspLinkedEditingRanges {
+        ranges,
+        word_pattern,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +1500,24 @@ mod tests {
         let mut cursor = Cursor::new(&raw[..]);
         let err = read_rpc_message_sync(&mut cursor).expect_err("should fail without length");
         assert_eq!(err.code, DcErrorCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn rejects_unbounded_header_lines_over_16kib() {
+        let giant_header = format!(
+            "X-Evil: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            "A".repeat(20_000)
+        );
+        let mut async_reader = tokio::io::BufReader::new(giant_header.as_bytes());
+        let async_err = read_rpc_message(&mut async_reader)
+            .await
+            .expect_err("must reject header > 16 KiB");
+        assert_eq!(async_err.code, DcErrorCode::InvalidInput);
+
+        let mut sync_cursor = Cursor::new(giant_header.as_bytes());
+        let sync_err = read_rpc_message_sync(&mut sync_cursor)
+            .expect_err("sync codec must reject header > 16 KiB");
+        assert_eq!(sync_err.code, DcErrorCode::InvalidInput);
     }
 
     #[test]
