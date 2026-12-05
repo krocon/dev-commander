@@ -97,6 +97,7 @@ export interface PackageInstallRequest {
 }
 
 export interface WorkspacePackagesApi {
+  readonly isBrowserFake?: boolean;
   scanWorkspacePackages(workspaceRoot: string): Promise<WorkspacePackagesReport>;
   loadRunConfigurations(workspaceRoot: string): Promise<readonly RunConfiguration[]>;
   saveRunConfigurations(workspaceRoot: string, configs: readonly RunConfiguration[]): Promise<void>;
@@ -692,6 +693,7 @@ export function buildLocalFrameworkPreview(
  * default Run Configurations, and full Angular/NestJS/Vue/React code generator preview.
  */
 export class BrowserWorkspacePackagesApiFake implements WorkspacePackagesApi {
+  readonly isBrowserFake = true;
   private runConfigs: readonly RunConfiguration[] = [
     {
       id: 'dc-tauri-dev',
@@ -884,16 +886,23 @@ export class BrowserWorkspacePackagesApiFake implements WorkspacePackagesApi {
 export class WorkspacePackagesService {
   private readonly api: WorkspacePackagesApi =
     inject(WORKSPACE_PACKAGES_API, { optional: true }) ?? new BrowserWorkspacePackagesApiFake();
+  private readonly isBrowserFakeBackend = this.api.isBrowserFake === true;
 
-  readonly workspaceRoot = signal<string>('/workspace/dev-commander');
+  readonly workspaceRoot = signal<string>(
+    this.isBrowserFakeBackend ? '/workspace/dev-commander' : '',
+  );
   readonly report = signal<WorkspacePackagesReport | null>(null);
   readonly loading = signal<boolean>(false);
   readonly error = signal<string | null>(null);
   readonly filterQuery = signal<string>('');
-  readonly favoriteKeys = signal<readonly string[]>([
-    makeScriptFavoriteKey('/workspace/dev-commander/package.json', 'tauri:dev'),
-    makeScriptFavoriteKey('/workspace/dev-commander/package.json', 'check'),
-  ]);
+  readonly favoriteKeys = signal<readonly string[]>(
+    this.isBrowserFakeBackend
+      ? [
+          makeScriptFavoriteKey('/workspace/dev-commander/package.json', 'tauri:dev'),
+          makeScriptFavoriteKey('/workspace/dev-commander/package.json', 'check'),
+        ]
+      : [],
+  );
   readonly collapsedManifests = signal<readonly string[]>([]);
   readonly runConfigurations = signal<readonly RunConfiguration[]>([]);
   readonly selectedRunConfigId = signal<string | null>(null);
@@ -991,14 +1000,38 @@ export class WorkspacePackagesService {
   });
 
   constructor() {
-    void this.refresh();
+    if (this.isBrowserFakeBackend) {
+      void this.refresh();
+    }
+  }
+
+  reset(): void {
+    this.workspaceRoot.set('');
+    this.report.set(null);
+    this.runConfigurations.set([]);
+    this.selectedRunConfigId.set(null);
+    this.collapsedManifests.set([]);
+    this.filterQuery.set('');
+    this.error.set(null);
+    this.loading.set(false);
+    if (!this.isBrowserFakeBackend) {
+      this.favoriteKeys.set([]);
+    }
   }
 
   async refresh(nextRoot?: string): Promise<void> {
-    if (nextRoot && nextRoot.trim().length > 0) {
+    if (nextRoot !== undefined) {
       this.workspaceRoot.set(nextRoot.trim());
     }
     const root = this.workspaceRoot();
+    if (!root) {
+      this.report.set(null);
+      this.runConfigurations.set([]);
+      this.selectedRunConfigId.set(null);
+      this.error.set(null);
+      this.loading.set(false);
+      return;
+    }
     this.loading.set(true);
     this.error.set(null);
 
@@ -1007,16 +1040,28 @@ export class WorkspacePackagesService {
         this.api.scanWorkspacePackages(root),
         this.api.loadRunConfigurations(root),
       ]);
+      if (this.workspaceRoot() !== root) {
+        return;
+      }
       this.report.set(report);
       this.runConfigurations.set(configs);
-      if (!this.selectedRunConfigId() && configs.length > 0) {
-        this.selectedRunConfigId.set(configs[0].id);
+      const currentConfigId = this.selectedRunConfigId();
+      if (!currentConfigId || !configs.some((cfg) => cfg.id === currentConfigId)) {
+        this.selectedRunConfigId.set(configs[0]?.id ?? null);
       }
     } catch (err: unknown) {
+      if (this.workspaceRoot() !== root) {
+        return;
+      }
+      this.report.set(null);
+      this.runConfigurations.set([]);
+      this.selectedRunConfigId.set(null);
       const message = err instanceof Error ? err.message : 'Failed to scan workspace packages';
       this.error.set(message);
     } finally {
-      this.loading.set(false);
+      if (this.workspaceRoot() === root) {
+        this.loading.set(false);
+      }
     }
   }
 

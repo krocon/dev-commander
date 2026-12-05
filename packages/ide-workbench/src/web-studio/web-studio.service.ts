@@ -817,6 +817,16 @@ export class WebStudioService {
   readonly lastGeneratedHttpText = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
+  resetWorkspace(): void {
+    this.workspaceRoot.set('');
+    if (this.backend) {
+      this.previewTargets.set([]);
+      this.activePreviewServerId = null;
+      this.staticServerRunning.set(false);
+      this.activePreviewUrl.set('');
+    }
+  }
+
   /** Hydrates active loopback preview servers for `workspaceRoot` on desktop. */
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const clean = workspaceRoot.trim();

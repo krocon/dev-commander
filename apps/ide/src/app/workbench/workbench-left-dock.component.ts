@@ -57,6 +57,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
                 [workspaceRoot]="wb.activeProjectRoot()"
                 (scriptRunRequested)="wb.onPackageScriptRun($event)"
                 (manifestOpenRequested)="wb.onNpmManifestOpen($event)"
+                (installRequested)="wb.onPackageInstallRequested($event)"
+                (runConfigRequested)="wb.onRunConfigRequested($event)"
                 (generatorRequested)="wb.generatorOpen.set(true)"
               />
             } @placeholder {
@@ -103,6 +105,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
               [workspaceRoot]="wb.activeProjectRoot()"
               (scriptRunRequested)="wb.onPackageScriptRun($event)"
               (manifestOpenRequested)="wb.onNpmManifestOpen($event)"
+              (installRequested)="wb.onPackageInstallRequested($event)"
+              (runConfigRequested)="wb.onRunConfigRequested($event)"
               (generatorRequested)="wb.generatorOpen.set(true)"
             />
           } @placeholder {

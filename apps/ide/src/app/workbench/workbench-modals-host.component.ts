@@ -221,9 +221,10 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <dc-ide-switcher
           [open]="wb.switcherOpen()"
           [openTabs]="wb.switcherOpenTabs()"
-          [activeTabId]="wb.activeFileId()"
+          [activeTabId]="wb.activeSwitcherTabId()"
           (toolWindowSelected)="wb.onSwitcherToolSelected($event)"
           (tabSelected)="wb.onSwitcherTabSelected($event)"
+          (tabClosed)="wb.onSwitcherTabClosed($event)"
           (closed)="wb.switcherOpen.set(false)"
         />
       }

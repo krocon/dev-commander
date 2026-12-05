@@ -1061,6 +1061,21 @@ export class ArchitectureGraphService {
     return target ? [target.filePath] : [];
   });
 
+  resetWorkspace(): void {
+    this.workspaceRoot.set('');
+    this.lastRawReports.clear();
+    this.selectedEdgeId.set(null);
+    this.statusMessage.set(null);
+    if (this.backend) {
+      this.liveLevelSeeds.set({});
+      this.liveLevelCycles.set({});
+      this.liveLevelViolations.set({});
+      this.selectedNodeId.set(null);
+      this.hasLiveGraph.set(false);
+      this.loading.set(false);
+    }
+  }
+
   /** Extracts the live Rust dependency graph for `workspaceRoot` and active/specified level. */
   async hydrateWorkspace(workspaceRoot: string, targetLevel?: ArchLevel): Promise<void> {
     const clean = workspaceRoot.trim();

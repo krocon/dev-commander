@@ -243,6 +243,7 @@ function normalizeSlashes(path: string): string {
 }
 
 export class TauriWorkspaceBackend implements WorkspaceBackendApi {
+  readonly isBrowserFake = false;
   private lastActiveRoot = '';
 
   async loadWorkspaceState(): Promise<WorkspaceState> {
@@ -524,6 +525,7 @@ export class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
 }
 
 export class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
+  readonly isBrowserFake = false;
   async scanWorkspacePackages(workspaceRoot: string): Promise<WorkspacePackagesReport> {
     return invokeCommand<WorkspacePackagesReport>('workspace_scan_packages', { workspaceRoot });
   }

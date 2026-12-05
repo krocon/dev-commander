@@ -117,6 +117,7 @@ export interface ProjectExplorerActionEvent {
 }
 
 export interface WorkspaceBackendApi {
+  readonly isBrowserFake?: boolean;
   loadWorkspaceState(): Promise<WorkspaceState>;
   openProject(rootPath: string): Promise<ProjectMetadata>;
   attachProject(rootPath: string): Promise<ProjectMetadata>;

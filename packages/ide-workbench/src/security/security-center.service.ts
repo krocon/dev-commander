@@ -921,6 +921,34 @@ export class SecurityCenterService {
   }
 
   // --- Workspace Trust Actions ---
+  clearCurrentWorkspace(): void {
+    this.currentWorkspacePath.set('');
+    if (this.backend) {
+      this.secretAlerts.set([]);
+      this.vulnerabilities.set([]);
+      this.envProfiles.set([]);
+      this.buildTargets.set([]);
+    }
+  }
+
+  syncTrustFromBackend(path: string, trusted: boolean): void {
+    const clean = normalizePath(path);
+    if (!clean) {
+      return;
+    }
+    if (trusted) {
+      this.trustedFolders.update((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    } else {
+      this.trustedFolders.update((prev) => prev.filter((item) => normalizePath(item) !== clean));
+    }
+    this.workspaceFolders.update((prev) =>
+      prev.map((folder) =>
+        normalizePath(folder.path) === clean ? { ...folder, trusted } : folder,
+      ),
+    );
+    this.trustDecidedAtIso.set(new Date().toISOString());
+  }
+
   setCurrentWorkspace(path: string): void {
     const clean = normalizePath(path);
     if (!clean) {

@@ -466,6 +466,19 @@ export class CodeAnalysisService {
     this.backend ? [] : INITIAL_MOVE_SYMBOL_PREVIEWS,
   );
 
+  resetWorkspace(): void {
+    this.workspaceRoot.set('');
+    this.symbolSearchResults.set([]);
+    if (this.backend) {
+      this.hasLiveIndex.set(false);
+      this.indexStatus.set(EMPTY_DESKTOP_INDEX_STATUS);
+      this.metrics.set([]);
+      this.clones.set([]);
+      this.deadCodeItems.set([]);
+      this.moveSymbolPreviews.set([]);
+    }
+  }
+
   /** Starts background indexing + live watcher and hydrates real metrics, clones, and dead code. */
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const trimmed = workspaceRoot.trim();

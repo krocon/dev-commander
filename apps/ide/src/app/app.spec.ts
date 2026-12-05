@@ -40,7 +40,7 @@ describe('App', () => {
     const app = fixture.componentInstance;
 
     app.selectFile('Cargo.toml');
-    expect(app.activeFile().name).toBe('Cargo.toml');
+    expect(app.activeFile()?.name).toBe('Cargo.toml');
 
     app.runScript('check');
     expect(app.layoutService.bottomDock().activeToolId).toBe('terminal');

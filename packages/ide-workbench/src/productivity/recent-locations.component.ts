@@ -100,6 +100,9 @@ export function tokenizeSnippetLine(line: string): readonly CodeSnippetToken[] {
 @Component({
   selector: 'dc-recent-locations',
   imports: [ModalDialogComponent, DcIconComponent, DcFileIconComponent],
+  host: {
+    '(window:keydown)': 'onWindowKeydown($event)',
+  },
   template: `
     <dc-modal-dialog [open]="open()" title="Recent Locations" width="760px" (closed)="close()">
       <div class="dc-recent-locs">
@@ -513,8 +516,35 @@ export class RecentLocationsComponent {
     this.selectedIndex.set(0);
   }
 
+  onWindowKeydown(event: KeyboardEvent): void {
+    if (!this.open()) {
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'e') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.productivity.setRecentLocationsChangedOnly(
+        !this.productivity.recentLocationsChangedOnly(),
+      );
+      this.selectedIndex.set(0);
+    }
+  }
+
   onKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'e') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.productivity.setRecentLocationsChangedOnly(
+        !this.productivity.recentLocationsChangedOnly(),
+      );
+      this.selectedIndex.set(0);
+      return;
+    }
     const list = this.locations();
+    const inputEl = this.filterInputRef()?.nativeElement;
+    const inFilterInput =
+      inputEl !== undefined && (event.target === inputEl || document.activeElement === inputEl);
+
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (list.length > 0) {
@@ -538,6 +568,9 @@ export class RecentLocationsComponent {
       return;
     }
     if (event.key === 'Delete' && list.length > 0) {
+      if (inFilterInput) {
+        return;
+      }
       const target = list[this.selectedIndex()];
       if (target) {
         event.preventDefault();

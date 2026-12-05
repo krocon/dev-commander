@@ -601,10 +601,23 @@ export class LspService {
 
   setWorkspaceRoot(root: string): void {
     if (!root.trim()) {
+      this.resetWorkspace();
       return;
     }
     this.backend.setWorkspaceRoot?.(root);
     void this.refresh();
+  }
+
+  resetWorkspace(): void {
+    this.docVersions.clear();
+    this.activeFileUriSignal.set(null);
+    this.selectedDiagnosticKeySignal.set(null);
+    this.quickFixesSignal.set([]);
+    this.statusMessageSignal.set(null);
+    this.errorMessageSignal.set(null);
+    if (this.backend.isDesktopLive) {
+      this.diagnosticsSignal.set([]);
+    }
   }
 
   async didOpenDocument(filePath: string, languageId: string, text: string): Promise<void> {

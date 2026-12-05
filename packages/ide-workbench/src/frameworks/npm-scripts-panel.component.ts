@@ -645,6 +645,8 @@ export class NpmScriptsPanelComponent {
       const root = this.workspaceRoot();
       if (root && root.trim().length > 0) {
         void this.packagesService.refresh(root);
+      } else if (root === '') {
+        this.packagesService.reset();
       }
     });
   }

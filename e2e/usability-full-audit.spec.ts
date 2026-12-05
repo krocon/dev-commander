@@ -395,6 +395,94 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(page.locator('.se-tab')).toHaveCount(tabsBefore - 1);
     });
 
+    test('Prompt 066: closing all projects resets toolbar metadata and multi-root attach + switch keeps both projects', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+      // Attach a second project via project menu -> Attach Folder modal
+      await page.getByRole('button', { name: 'Switch or open project folder' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: /Attach Folder/i })
+        .click();
+      const folderInput = page.locator('dialog[open] input').first();
+      await expect(folderInput).toBeVisible();
+      await folderInput.fill('/workspace/second-app');
+      await page.locator('dialog[open] button[type="submit"]').click();
+      await expect(page.locator('.project-badge-btn .project-name')).toHaveText('second-app');
+
+      // Switch back to dev-commander via Project Switcher -> both projects remain in Explorer
+      await page.getByRole('button', { name: 'Switch or open project folder' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: /dev-commander/i })
+        .first()
+        .click();
+      await expect(page.locator('.project-badge-btn .project-name')).toHaveText('dev-commander');
+      await expect(page.locator('dc-project-explorer')).toContainText('second-app');
+      await expect(page.locator('dc-project-explorer')).toContainText('dev-commander');
+
+      // File -> Close All Projects shows Welcome Screen, clears branch pill, and disables scripts dropdown
+      await page.locator('.dc-menubar-trigger', { hasText: 'File' }).click();
+      await page
+        .getByRole('menuitem', { name: /Close All Projects/i })
+        .first()
+        .click();
+      await expect(page.locator('.welcome-screen')).toBeVisible();
+      await expect(page.locator('.branch-pill')).toHaveCount(0);
+      await expect(page.locator('#run-config-select')).toBeDisabled();
+      await expect(page.locator('#run-config-select')).toContainText('No scripts');
+    });
+
+    test('Prompt 067: Switcher lists real open tabs, filters to index 0, and Recent Locations records visits and closes on Escape', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+      // Open README.md from Project Explorer so we have a newly opened real buffer (not in INITIAL_FILES)
+      const readmeRow = page
+        .locator('dc-project-explorer [role="treeitem"]', { hasText: 'README.md' })
+        .first();
+      await expect(readmeRow).toBeVisible();
+      await readmeRow.dblclick();
+      await expect(page.locator('.active-file-chip')).toContainText('README.md');
+
+      // Open Switcher via Navigate -> Switcher
+      await page.locator('.dc-menubar-trigger', { hasText: 'Navigate' }).click();
+      await page
+        .getByRole('menuitem', { name: /Switcher/i })
+        .first()
+        .click();
+      const switcherDialog = page.locator('dc-ide-switcher dialog[open]').first();
+      await expect(switcherDialog).toBeVisible();
+      await expect(switcherDialog).toContainText('README.md');
+
+      // Filter to Cargo.toml -> first match selected -> Enter switches to Cargo.toml
+      const swFilter = switcherDialog.locator('input[aria-label="Filter tool windows or open tabs"]');
+      await swFilter.fill('Cargo.toml');
+      await expect(switcherDialog.locator('.dc-switcher-row.selected').first()).toContainText('Cargo.toml');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('dc-ide-switcher dialog[open]')).toHaveCount(0);
+      await expect(page.locator('.active-file-chip')).toContainText('Cargo.toml');
+
+      // Open Recent Locations via Navigate -> Recent Locations -> shows visited files & closes on Escape
+      await page.locator('.dc-menubar-trigger', { hasText: 'Navigate' }).click();
+      await page
+        .getByRole('menuitem', { name: /Recent Locations/i })
+        .first()
+        .click();
+      const recentDialog = page.locator('dc-recent-locations dialog[open]').first();
+      await expect(recentDialog).toBeVisible();
+      await expect(recentDialog).toContainText('README.md');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dc-recent-locations dialog[open]')).toHaveCount(0);
+    });
+
     test.fail(
       'Prompt 068: Database Studio Run button fits inside 1440px viewport when opened in 300px Right Dock',
       async ({ page }) => {

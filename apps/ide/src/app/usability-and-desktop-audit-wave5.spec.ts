@@ -1,6 +1,7 @@
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FileCompareComponent } from '@dev-commander/file-compare';
+import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
 import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import {
@@ -25,9 +26,20 @@ import {
   LspService,
 } from '@dev-commander/ide-workbench/lsp-service';
 import { MarketplaceService } from '@dev-commander/ide-workbench/marketplace-service';
+import {
+  ProductivityService,
+  RecentLocationsComponent,
+  SwitcherModalComponent,
+} from '@dev-commander/ide-workbench/productivity';
 import { SearchReplaceService } from '@dev-commander/ide-workbench/search-service';
 import { SecurityCenterService } from '@dev-commander/ide-workbench/security-service';
 import { StructurePanelComponent } from '@dev-commander/ide-workbench/structure';
+import {
+  ProjectExplorerService,
+  WORKSPACE_PACKAGES_API,
+  WorkspacePackagesApi,
+  WorkspacePackagesService,
+} from '@dev-commander/ide-workbench/tokens';
 import {
   SHELL_BACKEND_API,
   ShellBackendApi,
@@ -633,43 +645,278 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(wb.compareMergeTargetPath()).toBe('');
     });
 
-    it.fails(
-      'Prompt 066: closeAllProjects() clears stale gitBranchLabel and workspace metadata',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [App],
-        }).compileComponents();
+    it('Prompt 066: closeAllProjects() resets workspace metadata, re-hydrates on reopen, avoids desktop demo leaks, preserves multi-root switching, and syncs explorer Git statuses', async () => {
+      // 1. Desktop empty start must leak neither dev-commander/package.json nor tauri:dev nor main
+      TestBed.resetTestingModule();
+      const scanWorkspacePackages = vi.fn().mockResolvedValue({
+        packageManager: 'pnpm',
+        isMonorepo: false,
+        workspaceGlobs: [],
+        packages: [],
+      });
+      const loadRunConfigurations = vi.fn().mockResolvedValue([]);
+      const mockPkgApi: WorkspacePackagesApi = {
+        isBrowserFake: false,
+        scanWorkspacePackages,
+        loadRunConfigurations,
+        saveRunConfigurations: vi.fn().mockResolvedValue(undefined),
+        previewFrameworkFiles: vi.fn().mockResolvedValue([]),
+        generateFrameworkFiles: vi.fn().mockResolvedValue([]),
+        findLinkedFiles: vi.fn().mockResolvedValue([]),
+      };
+      await TestBed.configureTestingModule({
+        imports: [App],
+        providers: [{ provide: WORKSPACE_PACKAGES_API, useValue: mockPkgApi }],
+      }).compileComponents();
+
+      const backend = TestBed.inject(IdeBackendApi);
+      const prevDesktopDesc = Object.getOwnPropertyDescriptor(backend, 'isDesktop');
+      Object.defineProperty(backend, 'isDesktop', { get: () => true, configurable: true });
+      vi.spyOn(backend, 'getAppInfo').mockResolvedValue({
+        name: 'Dev Commander',
+        version: '0.1.0',
+        os: 'macos',
+        arch: 'aarch64',
+        tauriVersion: '2.10.3',
+      });
+      vi.spyOn(backend, 'detectShellProfiles').mockResolvedValue([]);
+      vi.spyOn(backend, 'loadFileTypeOverrides').mockResolvedValue(null);
+      vi.spyOn(backend, 'getCliLaunchContext').mockResolvedValue(null);
+      const checkTrustSpy = vi.spyOn(backend, 'checkWorkspaceTrusted').mockResolvedValue(true);
+      const trustWriteSpy = vi.spyOn(backend, 'trustWorkspaceFolder').mockResolvedValue();
+      const revokeWriteSpy = vi.spyOn(backend, 'revokeWorkspaceTrust').mockResolvedValue();
+      vi.spyOn(backend, 'watchWorkspaceFiles').mockResolvedValue();
+      vi.spyOn(backend, 'setUnsavedChangesState').mockResolvedValue();
+
+      try {
+        const pkgSvc = TestBed.inject(WorkspacePackagesService);
+        expect(pkgSvc.workspaceRoot()).toBe('');
+        expect(scanWorkspacePackages).not.toHaveBeenCalled();
 
         const fixture = TestBed.createComponent(App);
         const app = fixture.componentInstance;
+        fixture.detectChanges();
+
+        expect(app.wb.files()).toEqual([]);
+        expect(app.wb.activeFileDisplayPath()).toBe('');
+        expect(app.wb.activeFileDisplayName()).toBe('');
+        expect(app.wb.activeFileDisplayLanguage()).toBe('');
+        expect(app.wb.activeBufferText()).toBe('');
+        expect(app.wb.availableScripts()).toEqual([]);
+        expect(app.wb.gitBranchLabel()).toBe('');
+        expect(app.wb.activeRunConfig()).toBe('');
+
+        const runSelect = fixture.nativeElement.querySelector(
+          '#run-config-select',
+        ) as HTMLSelectElement | null;
+        expect(runSelect?.disabled).toBe(true);
+        expect(runSelect?.textContent).toContain('No scripts');
+
+        // Open a project, verify hydration + Git status sync + zero redundant trust writes
+        const gitBackend = TestBed.inject(GIT_BACKEND_API);
+        vi.spyOn(gitBackend, 'getStatus').mockResolvedValue({
+          branch: 'feat/wave5-clean',
+          headHash: 'abc1234',
+          detached: false,
+          ahead: 0,
+          behind: 0,
+          files: [
+            { path: 'src/main.ts', status: 'modified', staged: false, unstaged: true },
+            { path: 'src/conflict.ts', status: 'conflicted', staged: false, unstaged: true },
+          ],
+          hasConflicts: true,
+        });
+        const codeHydrateSpy = vi.spyOn(app.wb.codeAnalysisService, 'hydrateWorkspace');
+
+        await app.wb.loadProjectAtPath('/projects/alpha', false);
+        fixture.detectChanges();
+        await new Promise((r) => setTimeout(r, 25));
+        fixture.detectChanges();
+
+        expect(codeHydrateSpy).toHaveBeenCalledWith('/projects/alpha');
+        expect(checkTrustSpy).toHaveBeenCalledWith('/projects/alpha');
+        expect(trustWriteSpy).not.toHaveBeenCalled();
+        expect(revokeWriteSpy).not.toHaveBeenCalled();
+        expect(app.wb.gitBranchLabel()).toBe('feat/wave5-clean');
+        expect(app.explorerService.gitStatuses().get('src/main.ts')).toBe('modified');
+        expect(app.explorerService.gitStatuses().get('src/conflict.ts')).toBe('conflict');
+
+        // Close all projects -> clears stale gitBranchLabel, activeRunConfig, gitStatuses & allows re-hydration
         app.wb.gitBranchLabel.set('feature/stale-branch');
-
         await app.closeAllProjects();
-        expect(app.wb.gitBranchLabel()).not.toBe('feature/stale-branch');
-      },
-    );
-
-    it.fails(
-      'Prompt 067: switcherOpenTabs reflects real open SuperEditor buffers instead of hardcoded INITIAL_FILES',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [App],
-        }).compileComponents();
-
-        const fixture = TestBed.createComponent(App);
-        fixture.detectChanges();
-        await fixture.whenStable();
-        const app = fixture.componentInstance;
-
-        await app.wb.editorRef()?.openBuffer('/workspace/custom/index.html', '<!doctype html>');
         fixture.detectChanges();
 
-        const tabs = app.wb.switcherOpenTabs();
-        expect(tabs.some((tab) => tab.filePath === '/workspace/custom/index.html')).toBe(true);
-      },
-    );
+        expect(app.wb.gitBranchLabel()).toBe('');
+        expect(app.wb.activeRunConfig()).toBe('');
+        expect(app.explorerService.gitStatuses().size).toBe(0);
+
+        // Re-opening the exact same project must hydrate desktop services again
+        codeHydrateSpy.mockClear();
+        await app.wb.loadProjectAtPath('/projects/alpha', false);
+        fixture.detectChanges();
+        await new Promise((r) => setTimeout(r, 25));
+        expect(codeHydrateSpy).toHaveBeenCalledWith('/projects/alpha');
+
+        // Multi-root attach + switchToOpenProject keeps both projects open
+        await app.wb.loadProjectAtPath('/projects/beta', true);
+        expect(app.explorerService.openProjects().length).toBe(2);
+        const alpha = app.explorerService
+          .openProjects()
+          .find((p) => p.rootPath === '/projects/alpha');
+        expect(alpha).toBeTruthy();
+        await app.wb.switchToOpenProject(alpha!.id);
+        expect(app.explorerService.openProjects().length).toBe(2);
+        expect(app.explorerService.activeProject()?.rootPath).toBe('/projects/alpha');
+
+        // Closing single last project closes open buffers & resets state
+        const explorer = TestBed.inject(ProjectExplorerService);
+        expect(explorer.openProjects().length).toBe(2);
+        await app.wb.closeActiveProject(alpha!.id, alpha!.name);
+        expect(explorer.openProjects().length).toBe(1);
+        const remaining = explorer.openProjects()[0];
+        await app.wb.closeActiveProject(remaining.id, remaining.name);
+        expect(explorer.openProjects().length).toBe(0);
+        expect(app.wb.gitBranchLabel()).toBe('');
+      } finally {
+        if (prevDesktopDesc) {
+          Object.defineProperty(backend, 'isDesktop', prevDesktopDesc);
+        } else {
+          delete (backend as unknown as Record<string, unknown>)['isDesktop'];
+        }
+        vi.restoreAllMocks();
+      }
+    });
+
+    it('Prompt 067: switcherOpenTabs reflects real SuperEditor buffers, Switcher filter & input keys work cleanly, and Recent Locations records real navigation + protects input Delete & Cmd+Shift+E', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const app = fixture.componentInstance;
+
+      await app.wb
+        .editorRef()
+        ?.openBuffer('/workspace/custom/index.html', '<!doctype html>\n<h1>Hi</h1>\n');
+      fixture.detectChanges();
+
+      const tabs = app.wb.switcherOpenTabs();
+      expect(tabs.some((tab) => tab.filePath === '/workspace/custom/index.html')).toBe(true);
+      expect(app.wb.activeSwitcherTabId()).toBe(app.wb.activeEditorBuffer()?.id);
+
+      // Selecting a tab from Switcher focuses that buffer in SuperEditor
+      const firstTab = tabs[0];
+      app.wb.onSwitcherTabSelected(firstTab);
+      await fixture.whenStable();
+      expect(app.wb.activeEditorBuffer()?.id).toBe(firstTab.id);
+
+      // Editor navigation records real locations in ProductivityService
+      const productivity = TestBed.inject(ProductivityService);
+      productivity.clearRecentLocations();
+      app.wb.onActiveEditorFrameChange({
+        totalLines: 20,
+        firstLine: 1,
+        firstCol: 0,
+        lineEnding: 'lf',
+        encoding: 'utf8',
+        dirty: true,
+        language: 'html',
+        indentStyle: { useTabs: false, size: 2 },
+        caret: { line: 8, column: 3 },
+        carets: [{ anchor: { line: 8, column: 3 }, head: { line: 8, column: 3 } }],
+        lines: [
+          { lineNumber: 7, text: '<div>', displayWidth: 5 },
+          { lineNumber: 8, text: '  <span>Recorded</span>', displayWidth: 23 },
+          { lineNumber: 9, text: '</div>', displayWidth: 6 },
+        ],
+        spans: [],
+        decorations: [],
+        colors: [],
+      });
+      expect(productivity.recentLocations().length).toBeGreaterThan(0);
+      expect(productivity.recentLocations()[0].line).toBe(8);
+      expect(productivity.recentLocations()[0].changed).toBe(true);
+      expect(
+        productivity.recentLocations()[0].snippetLines.some((l) => l.text.includes('Recorded')),
+      ).toBe(true);
+
+      // SwitcherModalComponent: initial selection index 1 on open, index 0 on filter, input keys protected
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SwitcherModalComponent],
+      }).compileComponents();
+      const swFixture = TestBed.createComponent(SwitcherModalComponent);
+      const sw = swFixture.componentInstance;
+      swFixture.componentRef.setInput('openTabs', [
+        { id: 'b1', title: 'alpha.ts', filePath: '/p/alpha.ts', relPath: 'alpha.ts' },
+        { id: 'b2', title: 'beta.ts', filePath: '/p/beta.ts', relPath: 'beta.ts' },
+        { id: 'b3', title: 'alpha-two.ts', filePath: '/p/alpha-two.ts', relPath: 'alpha-two.ts' },
+      ]);
+      swFixture.componentRef.setInput('activeTabId', 'b1');
+      swFixture.componentRef.setInput('open', true);
+      swFixture.detectChanges();
+      await Promise.resolve();
+
+      expect(sw.selectedTabIndex()).toBe(1);
+      const swInput = swFixture.nativeElement.querySelector(
+        '.dc-switcher-input',
+      ) as HTMLInputElement;
+      swInput.focus();
+      swInput.value = 'alpha';
+      swInput.dispatchEvent(new Event('input'));
+      swFixture.detectChanges();
+
+      // Filter must keep selection at index 0 (first match), NOT jump to index 1
+      expect(sw.filteredTabs().length).toBe(2);
+      expect(sw.selectedTabIndex()).toBe(0);
+
+      // ArrowLeft and Delete inside filter input must NOT switch column or close tab
+      const closedTabs: string[] = [];
+      sw.tabClosed.subscribe((t) => closedTabs.push(t.id));
+      const arrowLeft = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true });
+      swInput.dispatchEvent(arrowLeft);
+      expect(arrowLeft.defaultPrevented).toBe(false);
+      expect(sw.activeColumn()).toBe('tabs');
+
+      const delKey = new KeyboardEvent('keydown', { key: 'Delete', cancelable: true });
+      swInput.dispatchEvent(delKey);
+      expect(delKey.defaultPrevented).toBe(false);
+      expect(closedTabs).toEqual([]);
+
+      // RecentLocationsComponent: Delete inside filter input does not remove cards; Cmd+Shift+E toggles Changed Only
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [RecentLocationsComponent],
+      }).compileComponents();
+      const rlFixture = TestBed.createComponent(RecentLocationsComponent);
+      const rlProd = TestBed.inject(ProductivityService);
+      rlProd.clearRecentLocations();
+      rlProd.recordLocation({ filePath: '/p/one.ts', line: 5, changed: false });
+      rlProd.recordLocation({ filePath: '/p/two.ts', line: 12, changed: true });
+      rlFixture.componentRef.setInput('open', true);
+      rlFixture.detectChanges();
+      await Promise.resolve();
+
+      const rlInput = rlFixture.nativeElement.querySelector('.dc-recent-input') as HTMLInputElement;
+      rlInput.focus();
+      const rlDel = new KeyboardEvent('keydown', { key: 'Delete', cancelable: true });
+      rlInput.dispatchEvent(rlDel);
+      expect(rlDel.defaultPrevented).toBe(false);
+      expect(rlProd.recentLocations().length).toBe(2);
+
+      const cmdShiftE = new KeyboardEvent('keydown', {
+        key: 'E',
+        metaKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      rlInput.dispatchEvent(cmdShiftE);
+      expect(rlProd.recentLocationsChangedOnly()).toBe(true);
+      expect(rlFixture.componentInstance.locations().length).toBe(1);
+    });
 
     it.fails(
       'Prompt 068: Left dock renders activated primaryTool (docker) even while secondaryToolId split is active',

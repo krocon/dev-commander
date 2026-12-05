@@ -506,10 +506,7 @@ export class AiAgentService {
   }
 
   setWorkspaceRoot(root: string): void {
-    const clean = root.trim();
-    if (clean) {
-      this.workspaceRoot.set(clean);
-    }
+    this.workspaceRoot.set(root.trim());
   }
 
   async refreshProviderReadiness(): Promise<void> {

@@ -43,10 +43,12 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <dc-icon name="folder-open" [size]="14" tone="accent" />
           <span class="tb-btn-label">Open Folder</span>
         </button>
-        <span class="pill branch-pill" dcTooltip="Current Git Branch">
-          <dc-icon name="git-branch" [size]="13" tone="accent" />
-          <span>{{ wb.gitBranchLabel() }}</span>
-        </span>
+        @if (wb.gitBranchLabel()) {
+          <span class="pill branch-pill" dcTooltip="Current Git Branch">
+            <dc-icon name="git-branch" [size]="13" tone="accent" />
+            <span>{{ wb.gitBranchLabel() }}</span>
+          </span>
+        }
         @if (!wb.showWelcomeScreen()) {
           <span class="active-file-chip" [title]="wb.activeFileDisplayPath()">
             <dc-file-icon [path]="wb.activeFileDisplayPath()" [size]="13" />
@@ -65,6 +67,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <select
           id="run-config-select"
           class="toolbar-select"
+          [disabled]="wb.availableScripts().length === 0"
           [value]="wb.activeRunConfig()"
           (change)="wb.onRunConfigChange($event)"
         >
@@ -72,6 +75,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             <option [value]="script" [selected]="script === wb.activeRunConfig()">
               {{ wb.packagesService.packageManager() }}: {{ script }}
             </option>
+          } @empty {
+            <option value="" disabled selected>No scripts</option>
           }
         </select>
         <button
@@ -79,6 +84,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           class="icon-btn run-btn"
           aria-label="Run selected script"
           dcTooltip="Run Selected Script"
+          [disabled]="wb.availableScripts().length === 0 || !wb.activeRunConfig()"
           (click)="wb.runScript(wb.activeRunConfig())"
         >
           <dc-icon name="play" [size]="13" />

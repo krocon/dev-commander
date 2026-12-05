@@ -1122,6 +1122,15 @@ export class ProductivityService {
     });
   }
 
+  resetWorkspace(): void {
+    this.workspaceRoot.set('');
+    this.activeFilePath.set('');
+    if (this.backend) {
+      this.todos.set([]);
+      this.timelineEntries.set([]);
+    }
+  }
+
   /** Hydrates scratches and workspace TODOs from the Tauri Rust backend. */
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const clean = workspaceRoot.trim();

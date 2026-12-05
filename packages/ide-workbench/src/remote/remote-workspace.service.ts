@@ -504,6 +504,13 @@ export class RemoteWorkspaceService {
   private templateSeq = 1;
   private forwardSeq = 1;
 
+  resetWorkspace(): void {
+    this.workspaceRootPath = '';
+    if (this.backend) {
+      this.devContainers.set([]);
+    }
+  }
+
   async hydrateWorkspace(workspaceRoot: string | null): Promise<void> {
     this.workspaceRootPath = workspaceRoot?.trim() || '.';
     if (!this.backend) {

@@ -6,6 +6,7 @@ import {
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { DcFileIconComponent, DcIconComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
@@ -423,6 +424,7 @@ export class SwitcherModalComponent {
   readonly selectedTabIndex = signal<number>(0);
 
   private readonly filterInputRef = viewChild<ElementRef<HTMLInputElement>>('filterInput');
+  private wasOpen = false;
 
   readonly filteredToolWindows = computed<readonly SwitcherToolWindowItem[]>(() => {
     const q = this.query().trim().toLowerCase();
@@ -454,14 +456,25 @@ export class SwitcherModalComponent {
 
   constructor() {
     effect(() => {
-      if (this.open()) {
-        const tabs = this.filteredTabs();
+      const isOpen = this.open();
+      if (isOpen && !this.wasOpen) {
+        this.wasOpen = true;
+        this.query.set('');
+        const tabs = untracked(() => this.openTabs());
+        const activeId = untracked(() => this.activeTabId());
         this.activeColumn.set(tabs.length > 0 ? 'tabs' : 'tools');
         this.selectedToolIndex.set(0);
-        this.selectedTabIndex.set(tabs.length > 1 ? 1 : 0);
+        if (tabs.length > 1) {
+          const activeIdx = activeId ? tabs.findIndex((t) => t.id === activeId) : 0;
+          this.selectedTabIndex.set(activeIdx === 0 ? 1 : 0);
+        } else {
+          this.selectedTabIndex.set(0);
+        }
         queueMicrotask(() => {
           this.filterInputRef()?.nativeElement.focus();
         });
+      } else if (!isOpen) {
+        this.wasOpen = false;
       }
     });
   }
@@ -471,6 +484,13 @@ export class SwitcherModalComponent {
     this.query.set(target.value);
     this.selectedToolIndex.set(0);
     this.selectedTabIndex.set(0);
+    const tabs = this.filteredTabs();
+    const tools = this.filteredToolWindows();
+    if (this.activeColumn() === 'tabs' && tabs.length === 0 && tools.length > 0) {
+      this.activeColumn.set('tools');
+    } else if (this.activeColumn() === 'tools' && tools.length === 0 && tabs.length > 0) {
+      this.activeColumn.set('tabs');
+    }
   }
 
   selectToolIndex(index: number): void {
@@ -487,8 +507,14 @@ export class SwitcherModalComponent {
     const tools = this.filteredToolWindows();
     const tabs = this.filteredTabs();
     const col = this.activeColumn();
+    const inputEl = this.filterInputRef()?.nativeElement;
+    const inFilterInput =
+      inputEl !== undefined && (event.target === inputEl || document.activeElement === inputEl);
 
     if (event.key === 'ArrowLeft') {
+      if (inFilterInput) {
+        return;
+      }
       if (tools.length > 0) {
         event.preventDefault();
         this.activeColumn.set('tools');
@@ -498,6 +524,9 @@ export class SwitcherModalComponent {
     }
 
     if (event.key === 'ArrowRight') {
+      if (inFilterInput) {
+        return;
+      }
       if (tabs.length > 0) {
         event.preventDefault();
         this.activeColumn.set('tabs');
@@ -527,6 +556,9 @@ export class SwitcherModalComponent {
     }
 
     if (event.key === 'Delete' && col === 'tabs' && tabs.length > 0) {
+      if (inFilterInput) {
+        return;
+      }
       event.preventDefault();
       const targetTab = tabs[this.selectedTabIndex()] ?? tabs[0];
       if (targetTab) {

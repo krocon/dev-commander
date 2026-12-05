@@ -392,6 +392,14 @@ export class WorkbenchServicesStore {
   readonly doNotDisturb = signal<boolean>(false);
   readonly severityFilter = signal<'all' | NotificationSeverity>('all');
 
+  resetWorkspace(): void {
+    this.workspaceRoot.set('');
+    if (this.backend) {
+      this.tasks.set([]);
+      this.selectedTaskId.set(null);
+    }
+  }
+
   /** Hydrates workspace tasks, live OS listening ports, and persisted profiles from Rust. */
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const clean = workspaceRoot.trim();

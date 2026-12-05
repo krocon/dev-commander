@@ -10,7 +10,11 @@ import {
 } from '@angular/core';
 import type { CompareViewMode, FileCompareSaveEvent } from '@dev-commander/file-compare';
 import type { FileComparePair } from '@dev-commander/file-compare/backend';
-import { GIT_BACKEND_API, GitConflictThreeWayPayload } from '@dev-commander/git-browser/backend';
+import {
+  GIT_BACKEND_API,
+  GitConflictThreeWayPayload,
+  WorkingTreeFile,
+} from '@dev-commander/git-browser/backend';
 import type { QuickNavMode, QuickNavTarget } from '@dev-commander/ide-workbench/search';
 import {
   AiAgentLocationEvent,
@@ -45,6 +49,7 @@ import {
   DockerComposeOpenFileEvent,
   DockerExecShellRequest,
   GeneratedFile,
+  GitFileStatus,
   HttpClientService,
   HttpCompareResponsesEvent,
   HttpMethod,
@@ -60,6 +65,7 @@ import {
   ManifestOpenRequest,
   MarketplaceService,
   NotificationRecord,
+  PackageInstallRequest,
   ProductivityNavigationTarget,
   ProductivityService,
   ProfilerLocationEvent,
@@ -72,6 +78,7 @@ import {
   RemoteFileCompareRequest,
   RemoteSshTerminalRequest,
   RemoteWorkspaceService,
+  RunConfiguration,
   ScratchFileEntry,
   ScriptRunRequest,
   SearchReplaceService,
@@ -454,10 +461,10 @@ export class IdeWorkbenchController {
   readonly appInfo = signal<AppInfo | null>(null);
   readonly shellProfiles = signal<ShellProfile[]>([]);
 
-  readonly files = signal<readonly EditorFileTab[]>(INITIAL_FILES);
-  readonly activeFileId = signal<string>('package.json');
+  readonly files = signal<readonly EditorFileTab[]>(this.backend.isDesktop ? [] : INITIAL_FILES);
+  readonly activeFileId = signal<string>(this.backend.isDesktop ? '' : 'package.json');
   readonly editorFontSize = signal<number>(13);
-  readonly activeRunConfig = signal<string>('tauri:dev');
+  readonly activeRunConfig = signal<string>(this.backend.isDesktop ? '' : 'tauri:dev');
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
   readonly commandPaletteOpen = signal<boolean>(false);
@@ -510,10 +517,12 @@ export class IdeWorkbenchController {
 
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
   readonly activeEditorFrame = signal<ViewportFrame | null>(null);
-  readonly activeBufferText = signal<string>(INITIAL_FILES[0].lines.map((l) => l.text).join('\n'));
+  readonly activeBufferText = signal<string>(
+    this.backend.isDesktop ? '' : INITIAL_FILES[0].lines.map((l) => l.text).join('\n'),
+  );
   readonly activeEditorGitHunks = signal<readonly EditorGitHunk[]>([]);
   readonly activeEditorBlameAnnotations = signal<readonly EditorBlameAnnotation[]>([]);
-  readonly gitBranchLabel = signal<string>('main');
+  readonly gitBranchLabel = signal<string>(this.backend.isDesktop ? '' : 'main');
 
   // Compare panel live override when comparing from Explorer, Git conflicts, or AI diff
   readonly compareModeOverride = signal<CompareViewMode | null>(null);
@@ -548,30 +557,49 @@ export class IdeWorkbenchController {
     if (rootPkg && rootPkg.scripts.length > 0) {
       return rootPkg.scripts.map((s) => s.name);
     }
-    return DEFAULT_SCRIPTS;
+    if (this.backend.isDesktop || !this.activeProject()) {
+      return [];
+    }
+    return this.packagesService.report() ? [] : DEFAULT_SCRIPTS;
   });
 
   readonly npmScripts = DEFAULT_SCRIPTS;
 
-  readonly activeFile = computed(
-    () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
+  readonly activeFile = computed<EditorFileTab | null>(
+    () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0] ?? null,
   );
 
-  readonly activeFileDisplayPath = computed(
-    () =>
-      this.activeEditorBuffer()?.path ?? this.activeEditorBuffer()?.title ?? this.activeFile().path,
-  );
+  readonly activeFileDisplayPath = computed(() => {
+    const buf = this.activeEditorBuffer();
+    if (buf) {
+      return buf.path ?? buf.title;
+    }
+    if (this.openEditorBufferCount() === 0) {
+      return '';
+    }
+    return this.activeFile()?.path ?? '';
+  });
 
-  readonly activeFileDisplayName = computed(
-    () => this.activeEditorBuffer()?.title ?? this.activeFile().name,
-  );
+  readonly activeFileDisplayName = computed(() => {
+    const buf = this.activeEditorBuffer();
+    if (buf) {
+      return buf.title;
+    }
+    if (this.openEditorBufferCount() === 0) {
+      return '';
+    }
+    return this.activeFile()?.name ?? '';
+  });
 
   readonly activeFileDisplayLanguage = computed(() => {
     const frameLang = this.activeEditorFrame()?.language;
     if (frameLang) {
       return LANGUAGE_DISPLAY_LABELS[frameLang] ?? frameLang;
     }
-    return this.activeFile().language;
+    if (this.openEditorBufferCount() === 0) {
+      return '';
+    }
+    return this.activeFile()?.language ?? '';
   });
 
   readonly statusCaretLabel = computed(() => {
@@ -914,13 +942,29 @@ export class IdeWorkbenchController {
     }
   });
 
-  readonly switcherOpenTabs = computed<readonly SwitcherOpenTabItem[]>(() =>
-    this.files().map((file) => ({
-      id: file.id,
-      title: file.name,
-      filePath: file.path,
-      relPath: file.path,
-    })),
+  readonly switcherOpenTabs = computed<readonly SwitcherOpenTabItem[]>(() => {
+    const editor = this.editorRef();
+    if (!editor) {
+      return [];
+    }
+    const root = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    const prefix = root ? `${root}/` : '';
+    return editor.buffers().map((buf) => {
+      const filePath = buf.path ?? buf.title;
+      const norm = filePath.replace(/\\/g, '/');
+      const relPath = prefix && norm.startsWith(prefix) ? norm.slice(prefix.length) : norm;
+      return {
+        id: buf.id,
+        title: buf.title,
+        filePath,
+        relPath,
+        dirty: buf.dirty,
+      };
+    });
+  });
+
+  readonly activeSwitcherTabId = computed<string>(
+    () => this.activeEditorBuffer()?.id ?? this.editorRef()?.activeBufferId() ?? '',
   );
 
   readonly unsavedCloseModalOpen = signal<boolean>(false);
@@ -931,9 +975,17 @@ export class IdeWorkbenchController {
   readonly hasDirtyBuffers = computed(() => this.dirtyBuffers().length > 0);
   private syncedTrustWorkspace: string | null = null;
   private syncingTrustFromBackend = false;
+  private trustSyncGeneration = 0;
+  private lastBackendTrustState: { readonly root: string; readonly trusted: boolean } | null = null;
+  private hasHadWorkspaceRoot = false;
   private readonly lspOpenedPaths = new Set<string>();
   private lspChangeSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLspSyncedText = new Map<string, string>();
+  private lastRecordedLocation: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly changed: boolean;
+  } | null = null;
   private paletteSearchTimer: ReturnType<typeof setTimeout> | null = null;
   private paletteFileQuerySeq = 0;
 
@@ -952,9 +1004,14 @@ export class IdeWorkbenchController {
     effect(() => {
       const root = this.activeProjectRoot();
       if (!root) {
-        this.paletteWorkspaceFiles.set([]);
+        if (this.hasHadWorkspaceRoot || this.backend.isDesktop) {
+          this.resetWorkspaceState();
+        } else {
+          this.paletteWorkspaceFiles.set([]);
+        }
         return;
       }
+      this.hasHadWorkspaceRoot = true;
       this.securityService.setCurrentWorkspace(root);
       this.lspService.setWorkspaceRoot(root);
       this.searchService.workspaceRoot.set(root);
@@ -965,6 +1022,8 @@ export class IdeWorkbenchController {
       if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
         this.syncedTrustWorkspace = root;
         this.syncingTrustFromBackend = true;
+        this.lastBackendTrustState = null;
+        const syncGen = ++this.trustSyncGeneration;
         void this.codeAnalysisService.hydrateWorkspace(root);
         void this.architectureService.hydrateWorkspace(root);
         void this.productivityService.hydrateWorkspace(root);
@@ -977,17 +1036,21 @@ export class IdeWorkbenchController {
         void this.backend
           .checkWorkspaceTrusted(root)
           .then((backendTrusted) => {
-            if (backendTrusted === true) {
-              this.securityService.trustFolder(root);
-            } else if (backendTrusted === false) {
-              this.securityService.revokeFolderTrust(root);
+            if (syncGen !== this.trustSyncGeneration || this.activeProjectRoot() !== root) {
+              return;
+            }
+            if (backendTrusted === true || backendTrusted === false) {
+              this.lastBackendTrustState = { root, trusted: backendTrusted };
+              this.securityService.syncTrustFromBackend(root, backendTrusted);
             }
           })
           .catch(() => {
             // Keep existing trust state if backend query fails.
           })
           .finally(() => {
-            this.syncingTrustFromBackend = false;
+            if (syncGen === this.trustSyncGeneration) {
+              this.syncingTrustFromBackend = false;
+            }
           });
       }
     });
@@ -998,6 +1061,14 @@ export class IdeWorkbenchController {
       this.aiAgentService.setWorkspaceTrusted(trusted);
       this.remoteService.setWorkspaceTrusted(trusted);
       if (this.backend.isDesktop && root && !this.syncingTrustFromBackend) {
+        if (
+          this.lastBackendTrustState &&
+          this.lastBackendTrustState.root === root &&
+          this.lastBackendTrustState.trusted === trusted
+        ) {
+          return;
+        }
+        this.lastBackendTrustState = { root, trusted };
         void (
           trusted
             ? this.backend.trustWorkspaceFolder(root)
@@ -1171,23 +1242,55 @@ export class IdeWorkbenchController {
   }
 
   private async refreshProjectContext(root: string): Promise<void> {
+    if (!root) {
+      return;
+    }
     try {
       const status = await this.gitBackend.getStatus(root);
+      if (this.activeProjectRoot() !== root) {
+        return;
+      }
       const branch = status.branch ?? (status.detached ? 'detached' : 'no-git');
       this.gitBranchLabel.set(branch);
+      const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
+      const statusMap = new Map<string, GitFileStatus>();
+      for (const file of status.files) {
+        const mapped = this.mapGitFileStatus(file.status);
+        const normRel = file.path.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (normRel) {
+          statusMap.set(normRel, mapped);
+          statusMap.set(`${normRoot}/${normRel}`, mapped);
+        }
+      }
+      this.explorerService.setGitStatuses(statusMap);
     } catch {
+      if (this.activeProjectRoot() !== root) {
+        return;
+      }
       this.gitBranchLabel.set('no-git');
+      this.explorerService.setGitStatuses(new Map());
     }
 
     try {
       await this.packagesService.refresh(root);
+      if (this.activeProjectRoot() !== root) {
+        return;
+      }
       const scripts = this.availableScripts();
-      if (scripts.length > 0 && !scripts.includes(this.activeRunConfig())) {
+      if (scripts.length === 0) {
+        this.activeRunConfig.set('');
+      } else if (!scripts.includes(this.activeRunConfig())) {
         this.activeRunConfig.set(scripts[0]);
       }
     } catch {
-      // Non-JS project without package.json is normal.
+      if (this.activeProjectRoot() === root) {
+        this.activeRunConfig.set('');
+      }
     }
+  }
+
+  private mapGitFileStatus(status: WorkingTreeFile['status']): GitFileStatus {
+    return status === 'conflicted' ? 'conflict' : status;
   }
 
   private registerCoreActionHandlers(): void {
@@ -1215,8 +1318,7 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('file.closeProject', () => {
       const proj = this.activeProject();
       if (proj) {
-        void this.explorerService.closeProject(proj.id);
-        this.toastService.show(`Closed project ${proj.name}`, { severity: 'info' });
+        void this.closeActiveProject(proj.id, proj.name);
       }
     });
     this.actionCatalog.registerHandler('file.closeOtherProjects', () => {
@@ -1422,9 +1524,15 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('navigate.goToSymbol', () => this.openQuickNav('symbol'));
     this.actionCatalog.registerHandler('navigate.goToLine', () => this.openQuickNav('line'));
     this.actionCatalog.registerHandler('navigate.recentFiles', () => this.openQuickNav('recent'));
-    this.actionCatalog.registerHandler('navigate.recentLocations', () =>
-      this.recentLocationsOpen.set(true),
-    );
+    this.actionCatalog.registerHandler('navigate.recentLocations', () => {
+      if (this.recentLocationsOpen()) {
+        this.productivityService.setRecentLocationsChangedOnly(
+          !this.productivityService.recentLocationsChangedOnly(),
+        );
+      } else {
+        this.recentLocationsOpen.set(true);
+      }
+    });
     this.actionCatalog.registerHandler('navigate.switcher', () => this.switcherOpen.set(true));
     this.actionCatalog.registerHandler('navigate.goToDeclaration', () => {
       void this.editorRef()?.openPeekDefinition();
@@ -1998,9 +2106,9 @@ export class IdeWorkbenchController {
       openProjects.forEach((proj, idx) => {
         items.push({
           id: `project.switch.${proj.id}`,
-          label: `${proj.id === this.activeProject()?.id ? '● ' : ''}${proj.name}`,
+          label: `${proj.id === this.activeProject()?.id ? '* ' : ''}${proj.name}`,
           separatorBefore: idx === 0,
-          action: () => void this.loadProjectAtPath(proj.rootPath, false),
+          action: () => void this.switchToOpenProject(proj.id),
         });
       });
     }
@@ -2029,6 +2137,19 @@ export class IdeWorkbenchController {
       await editor.openFileAt(path, line, column);
       const text = await editor.getActiveBufferText();
       this.activeBufferText.set(text);
+      const activeBuf =
+        this.activeEditorBuffer() ??
+        editor.buffers().find((b) => b.id === editor.activeBufferId()) ??
+        null;
+      this.recordEditorRecentLocation(
+        activeBuf ?? {
+          title: basenameOf(path),
+          path,
+        },
+        this.activeEditorFrame(),
+        false,
+        { line, column, fullText: text },
+      );
     }
     const match = this.files().find((f) => f.path === path || f.name === basenameOf(path));
     if (match) {
@@ -2049,13 +2170,70 @@ export class IdeWorkbenchController {
     await this.refreshProjectContext(this.activeProjectRoot());
   }
 
+  async switchToOpenProject(projectId: string): Promise<void> {
+    const switched = await this.explorerService.setActiveProject(projectId);
+    if (switched) {
+      this.lastRunMessage.set(`Active workspace: ${switched.name} (${switched.rootPath})`);
+      this.toastService.show(`Switched active project to ${switched.name}`, {
+        detail: switched.rootPath,
+        severity: 'info',
+      });
+    }
+  }
+
+  async closeActiveProject(projectId: string, projectName: string): Promise<void> {
+    await this.explorerService.closeProject(projectId);
+    if (this.explorerService.openProjects().length === 0) {
+      await this.editorRef()?.closeAllBuffers(true);
+      this.activeEditorBuffer.set(null);
+      this.activeEditorFrame.set(null);
+      this.activeBufferText.set('');
+      this.resetWorkspaceState();
+    }
+    this.toastService.show(`Closed project ${projectName}`, { severity: 'info' });
+  }
+
+  resetWorkspaceState(): void {
+    this.syncedTrustWorkspace = null;
+    this.syncingTrustFromBackend = false;
+    this.lastBackendTrustState = null;
+    this.trustSyncGeneration++;
+    this.gitBranchLabel.set('');
+    this.activeRunConfig.set('');
+    this.activeEditorGitHunks.set([]);
+    this.activeEditorBlameAnnotations.set([]);
+    this.defaultExternalTerminalDir.set('');
+    this.paletteWorkspaceFiles.set([]);
+    this.externalFileConflict.set(null);
+    this.activeEditorWorkspacePanel.set(null);
+    this.lspOpenedPaths.clear();
+    this.lastLspSyncedText.clear();
+    this.lastRecordedLocation = null;
+    if (this.lspChangeSyncTimer !== null) {
+      clearTimeout(this.lspChangeSyncTimer);
+      this.lspChangeSyncTimer = null;
+    }
+    this.packagesService.reset();
+    this.lspService.resetWorkspace();
+    this.searchService.workspaceRoot.set('');
+    this.securityService.clearCurrentWorkspace();
+    this.codeAnalysisService.resetWorkspace();
+    this.architectureService.resetWorkspace();
+    this.productivityService.resetWorkspace();
+    this.servicesStore.resetWorkspace();
+    this.webStudioService.resetWorkspace();
+    this.marketplaceService.setWorkspaceRoot('');
+    this.remoteService.resetWorkspace();
+    this.aiAgentService.setWorkspaceRoot('');
+  }
+
   async closeAllProjects(): Promise<void> {
     await this.explorerService.closeAllProjects();
     await this.editorRef()?.closeAllBuffers(true);
     this.activeEditorBuffer.set(null);
     this.activeEditorFrame.set(null);
     this.activeBufferText.set('');
-    this.externalFileConflict.set(null);
+    this.resetWorkspaceState();
     this.lastRunMessage.set('Closed all projects and open files');
     this.toastService.show('Closed all projects', { severity: 'info' });
   }
@@ -2079,6 +2257,9 @@ export class IdeWorkbenchController {
         ?.getActiveBufferText()
         .then((text) => {
           this.lastLspSyncedText.set(savedPath, text);
+          this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
+            fullText: text,
+          });
           return this.lspService.didSaveDocument(savedPath, text);
         });
       void this.refreshActiveEditorVcsOverlays(
@@ -2376,7 +2557,20 @@ export class IdeWorkbenchController {
 
   onSwitcherTabSelected(tab: SwitcherOpenTabItem): void {
     this.switcherOpen.set(false);
+    this.activeEditorWorkspacePanel.set(null);
+    const editor = this.editorRef();
+    if (editor && editor.buffers().some((b) => b.id === tab.id)) {
+      void editor.selectBuffer(tab.id);
+      return;
+    }
     void this.openFileInEditor(tab.filePath, 1, 1);
+  }
+
+  onSwitcherTabClosed(tab: SwitcherOpenTabItem): void {
+    const editor = this.editorRef();
+    if (editor && editor.buffers().some((b) => b.id === tab.id)) {
+      void editor.closeTab(tab.id);
+    }
   }
 
   onRecentLocationSelected(loc: RecentLocationEntry): void {
@@ -2660,7 +2854,56 @@ export class IdeWorkbenchController {
   }
 
   onPackageScriptRun(req: ScriptRunRequest): void {
-    this.executeCommandInTerminal(req.resolvedCommand);
+    const cwd = req.manifestPath ? this.parentDirectoryOf(req.manifestPath) : undefined;
+    this.executeCommandInTerminal(req.resolvedCommand, cwd || this.activeProjectRoot());
+  }
+
+  onPackageInstallRequested(req: PackageInstallRequest): void {
+    const cwd = req.cwd || this.activeProjectRoot();
+    this.executeCommandInTerminal(req.command, cwd);
+    this.toastService.show(`Installing dependencies (${req.packageManager})`, {
+      detail: req.command,
+      severity: 'info',
+      durationMs: 2500,
+    });
+  }
+
+  onRunConfigRequested(config: RunConfiguration): void {
+    const root = this.activeProjectRoot();
+    const resolveCwd = (cfgCwd: string): string => {
+      if (!cfgCwd || cfgCwd === '.') {
+        return root;
+      }
+      return resolvePath(root, cfgCwd);
+    };
+    if (config.kind === 'compound' && config.compoundIds.length > 0) {
+      const all = this.packagesService.runConfigurations();
+      const parts = config.compoundIds
+        .map((id) => all.find((item) => item.id === id))
+        .filter((item): item is RunConfiguration => item !== undefined);
+      if (parts.length > 0) {
+        for (const sub of parts) {
+          this.onRunConfigRequested(sub);
+        }
+        return;
+      }
+    }
+    const baseCmd =
+      config.kind === 'npmScript' && config.packageManager
+        ? config.packageManager === 'npm'
+          ? `npm run ${config.command}`
+          : `${config.packageManager} ${config.command}`
+        : config.command;
+    const fullCommand = [baseCmd, ...config.args].filter((part) => part.length > 0).join(' ');
+    if (!fullCommand.trim()) {
+      return;
+    }
+    this.executeCommandInTerminal(fullCommand, resolveCwd(config.cwd));
+    this.toastService.show(`Running ${config.name}`, {
+      detail: fullCommand,
+      severity: 'info',
+      durationMs: 2500,
+    });
   }
 
   onNpmManifestOpen(req: ManifestOpenRequest): void {
@@ -2859,17 +3102,24 @@ export class IdeWorkbenchController {
     this.activeEditorBuffer.set(buffer);
     if (buffer) {
       const path = buffer.path ?? buffer.title;
+      const caretLine = this.activeEditorFrame()?.caret?.line ?? 1;
+      const caretCol = this.activeEditorFrame()?.caret?.column ?? 1;
       this.searchService.recordLocation({
         filePath: path,
         relPath: path,
-        line: this.activeEditorFrame()?.caret?.line ?? 1,
-        column: this.activeEditorFrame()?.caret?.column ?? 1,
+        line: caretLine,
+        column: caretCol,
         label: buffer.title,
       });
       void this.editorRef()
         ?.getActiveBufferText()
         .then((text) => {
           this.activeBufferText.set(text);
+          this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), buffer.dirty, {
+            line: caretLine,
+            column: caretCol,
+            fullText: text,
+          });
           if (buffer.path) {
             const langId = this.mapLanguageToLspId(buffer.language, buffer.path);
             this.lastLspSyncedText.set(buffer.path, text);
@@ -2887,7 +3137,18 @@ export class IdeWorkbenchController {
   onActiveEditorFrameChange(frame: ViewportFrame | null): void {
     this.activeEditorFrame.set(frame);
     const buffer = this.activeEditorBuffer();
-    if (!frame || !buffer?.path || !buffer.dirty) {
+    if (!frame || !buffer) {
+      return;
+    }
+    const filePath = buffer.path ?? buffer.title;
+    const prev = this.lastRecordedLocation;
+    const lineDelta =
+      prev && prev.filePath === filePath ? Math.abs(prev.line - frame.caret.line) : 99;
+    const becameChanged = frame.dirty && (!prev || prev.filePath !== filePath || !prev.changed);
+    if (!prev || prev.filePath !== filePath || lineDelta >= 3 || becameChanged) {
+      this.recordEditorRecentLocation(buffer, frame, frame.dirty);
+    }
+    if (!buffer.path || !buffer.dirty) {
       return;
     }
     const targetPath = buffer.path;
@@ -2986,6 +3247,65 @@ export class IdeWorkbenchController {
   }): void {
     void this.openInlineAiPrompt(req.selectedText);
     this.lastRunMessage.set(`AI Quick Action at ${req.filePath}:${req.line}`);
+  }
+
+  private recordEditorRecentLocation(
+    buffer: Pick<BufferSummary, 'title' | 'path'>,
+    frame: ViewportFrame | null,
+    changed: boolean,
+    override?: { readonly line?: number; readonly column?: number; readonly fullText?: string },
+  ): void {
+    const filePath = (buffer.path ?? buffer.title).replace(/\\/g, '/');
+    if (!filePath) {
+      return;
+    }
+    const line = Math.max(1, Math.floor(override?.line ?? frame?.caret?.line ?? 1));
+    const column = Math.max(1, Math.floor(override?.column ?? frame?.caret?.column ?? 1));
+    const root = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    const prefix = root ? `${root}/` : '';
+    const relPath =
+      prefix && filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath;
+
+    const snippetLines: {
+      readonly lineNumber: number;
+      readonly text: string;
+      readonly highlighted?: boolean;
+    }[] = [];
+
+    if (frame && frame.lines.length > 0) {
+      for (const fl of frame.lines) {
+        if (fl.lineNumber >= line - 2 && fl.lineNumber <= line + 2) {
+          snippetLines.push({
+            lineNumber: fl.lineNumber,
+            text: fl.text,
+            highlighted: fl.lineNumber === line,
+          });
+        }
+      }
+    }
+    if (snippetLines.length === 0 && override?.fullText) {
+      const allLines = override.fullText.split(/\r?\n/);
+      const start = Math.max(1, line - 2);
+      const end = Math.min(allLines.length, line + 2);
+      for (let ln = start; ln <= end; ln++) {
+        snippetLines.push({
+          lineNumber: ln,
+          text: allLines[ln - 1] ?? '',
+          highlighted: ln === line,
+        });
+      }
+    }
+
+    this.lastRecordedLocation = { filePath, line, changed };
+    this.productivityService.recordLocation({
+      filePath,
+      relPath,
+      line,
+      column,
+      changed,
+      label: buffer.title,
+      snippetLines: snippetLines.length > 0 ? snippetLines : undefined,
+    });
   }
 
   private mapLanguageToLspId(language: LanguageId, filePath: string): string {
@@ -4056,13 +4376,14 @@ export class IdeWorkbenchController {
     }
   }
 
-  private executeCommandInTerminal(command: string): void {
+  private executeCommandInTerminal(command: string, cwd?: string): void {
     this.ensureBottomTool('terminal');
     this.lastRunMessage.set(`Running: ${command}`);
+    const targetCwd = cwd ?? this.activeProjectRoot();
     const runNow = () => {
       const shell = this.shellRef();
       if (shell) {
-        void shell.runCommandInActiveTab(command, this.activeProjectRoot());
+        void shell.runCommandInActiveTab(command, targetCwd);
       }
     };
     if (this.shellRef()) {
@@ -4200,6 +4521,10 @@ export class IdeWorkbenchController {
   }
 
   runScript(scriptName: string): void {
+    const trimmed = scriptName.trim();
+    if (!trimmed) {
+      return;
+    }
     const committed = this.settingsStore.committed();
     if (committed.buildDeployment.autoSaveBeforeRun && this.hasDirtyBuffers()) {
       void this.saveAllBuffers();
@@ -4208,7 +4533,7 @@ export class IdeWorkbenchController {
       this.packagesService.packages().length > 0
         ? this.packagesService.packageManager()
         : committed.languagesAndTools.packageManager;
-    const cmd = pm === 'npm' ? `npm run ${scriptName}` : `${pm} ${scriptName}`;
+    const cmd = pm === 'npm' ? `npm run ${trimmed}` : `${pm} ${trimmed}`;
     if (committed.buildDeployment.openRunToolWindowOnStart) {
       this.executeCommandInTerminal(cmd);
     } else {

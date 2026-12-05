@@ -244,6 +244,7 @@ interface FakeHistoryEntry {
  * In-memory browser fallback backend so `pnpm start` and Vitest tests run without Tauri.
  */
 export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
+  readonly isBrowserFake = true;
   private readonly directories = new Set<string>();
   private readonly files = new Map<string, string>();
   private readonly history: FakeHistoryEntry[] = [];
@@ -746,12 +747,14 @@ export class ProjectExplorerService {
   private readonly selectedPathSignal = signal<string | null>(null);
   private readonly filterQuerySignal = signal<string>('');
   private readonly gitStatusMap = signal<ReadonlyMap<string, GitFileStatus>>(
-    new Map([
-      ['/workspace/dev-commander/apps/ide/src/app.component.ts', 'modified'],
-      ['/workspace/dev-commander/crates/dc-core/src/workspace.rs', 'added'],
-      ['/workspace/dev-commander/crates/dc-core/src/local_history.rs', 'untracked'],
-      ['/workspace/dev-commander/dist', 'ignored'],
-    ]),
+    this.backend.isBrowserFake === true
+      ? new Map([
+          ['/workspace/dev-commander/apps/ide/src/app.component.ts', 'modified'],
+          ['/workspace/dev-commander/crates/dc-core/src/workspace.rs', 'added'],
+          ['/workspace/dev-commander/crates/dc-core/src/local_history.rs', 'untracked'],
+          ['/workspace/dev-commander/dist', 'ignored'],
+        ])
+      : new Map(),
   );
 
   // Local History drawer state
@@ -934,6 +937,8 @@ export class ProjectExplorerService {
       this.stateSignal.set(state);
       this.expandedSet.set(new Set());
       this.childrenMap.set(new Map());
+      this.selectedPathSignal.set(null);
+      this.gitStatusMap.set(new Map());
       await this.expandDirectory(project.id, project.rootPath);
       return project;
     } catch (err) {
@@ -956,11 +961,48 @@ export class ProjectExplorerService {
     }
   }
 
+  async setActiveProject(projectId: string): Promise<ProjectMetadata | null> {
+    const existing = this.openProjects().find((p) => p.id === projectId);
+    if (!existing) {
+      return null;
+    }
+    this.errorMessageSignal.set(null);
+    this.stateSignal.update((prev) => ({
+      ...prev,
+      activeProjectId: existing.id,
+    }));
+    try {
+      await this.backend.attachProject(existing.rootPath);
+      const state = await this.backend.loadWorkspaceState();
+      this.stateSignal.set(state);
+    } catch (err) {
+      this.reportError(err);
+    }
+    await this.expandDirectory(existing.id, existing.rootPath);
+    return existing;
+  }
+
   async closeProject(projectId: string): Promise<void> {
     try {
+      const closing = this.openProjects().find((p) => p.id === projectId);
       await this.backend.closeProject(projectId);
       const state = await this.backend.loadWorkspaceState();
       this.stateSignal.set(state);
+      const selected = this.selectedPathSignal();
+      if (
+        selected &&
+        closing &&
+        (normalizePath(selected) === normalizePath(closing.rootPath) ||
+          normalizePath(selected).startsWith(`${normalizePath(closing.rootPath)}/`))
+      ) {
+        this.selectedPathSignal.set(null);
+      }
+      if (state.openProjects.length === 0) {
+        this.expandedSet.set(new Set());
+        this.childrenMap.set(new Map());
+        this.selectedPathSignal.set(null);
+        this.gitStatusMap.set(new Map());
+      }
     } catch (err) {
       this.reportError(err);
     }
@@ -971,6 +1013,16 @@ export class ProjectExplorerService {
       await this.backend.closeOtherProjects(keepProjectId);
       const state = await this.backend.loadWorkspaceState();
       this.stateSignal.set(state);
+      const kept = state.openProjects.find((p) => p.id === keepProjectId);
+      const selected = this.selectedPathSignal();
+      if (
+        selected &&
+        (!kept ||
+          (normalizePath(selected) !== normalizePath(kept.rootPath) &&
+            !normalizePath(selected).startsWith(`${normalizePath(kept.rootPath)}/`)))
+      ) {
+        this.selectedPathSignal.set(null);
+      }
     } catch (err) {
       this.reportError(err);
     }
@@ -983,6 +1035,8 @@ export class ProjectExplorerService {
       this.stateSignal.set(state);
       this.expandedSet.set(new Set());
       this.childrenMap.set(new Map());
+      this.selectedPathSignal.set(null);
+      this.gitStatusMap.set(new Map());
     } catch (err) {
       this.reportError(err);
     }
@@ -1393,7 +1447,11 @@ export class ProjectExplorerService {
     node: ProjectTreeNode,
     gitMap: ReadonlyMap<string, GitFileStatus>,
   ): GitFileStatus {
-    const direct = gitMap.get(node.path) ?? gitMap.get(node.relativePath);
+    const direct =
+      gitMap.get(node.path) ??
+      gitMap.get(normalizePath(node.path)) ??
+      gitMap.get(node.relativePath) ??
+      gitMap.get(normalizePath(node.relativePath));
     if (direct) {
       return direct;
     }
