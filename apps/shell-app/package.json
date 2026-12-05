@@ -20,6 +20,7 @@
     "@angular/core": "^22.3.0",
     "@angular/platform-browser": "^22.3.0",
     "@dev-commander/shell-console": "workspace:*",
+    "@dev-commander/tauri-adapters": "workspace:*",
     "@dev-commander/ui-kit": "workspace:*",
     "@tauri-apps/api": "^2.13.0",
     "@xterm/addon-fit": "^0.11.0",

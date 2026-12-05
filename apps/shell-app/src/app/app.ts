@@ -1,14 +1,11 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
 import { ShellConsoleComponent } from '@dev-commander/shell-console';
+import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
 import { ThemeService } from '@dev-commander/ui-kit';
-import { invoke } from '@tauri-apps/api/core';
 
 interface ShellCliContext {
   readonly cwd: string;
-}
-
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  readonly profile: string | null;
 }
 
 @Component({
@@ -21,9 +18,15 @@ function isTauriRuntime(): boolean {
           <span class="standalone-badge" aria-hidden="true">&gt;_</span>
           <span class="standalone-title">Shell Console</span>
           <span class="cwd-chip" [title]="activeCwd()">{{ activeCwd() }}</span>
+          @if (initialProfile()) {
+            <span class="profile-chip">{{ initialProfile() }}</span>
+          }
         </div>
 
         <div class="standalone-controls">
+          <button type="button" class="ctrl-btn" (click)="pickWorkingDirectory()">
+            Open Folder...
+          </button>
           <button
             type="button"
             class="ctrl-btn"
@@ -49,7 +52,15 @@ function isTauriRuntime(): boolean {
       </header>
 
       <main class="standalone-main">
-        <dc-shell-console [initialCwd]="initialCwd()" (activeCwdChanged)="activeCwd.set($event)" />
+        @if (!cliReady()) {
+          <div class="loading-shell" role="status">Initializing shell session...</div>
+        } @else {
+          <dc-shell-console
+            [initialCwd]="initialCwd()"
+            [defaultProfileId]="initialProfile() ?? ''"
+            (activeCwdChanged)="activeCwd.set($event)"
+          />
+        }
       </main>
     </div>
   `,
@@ -108,7 +119,8 @@ function isTauriRuntime(): boolean {
       white-space: nowrap;
     }
 
-    .cwd-chip {
+    .cwd-chip,
+    .profile-chip {
       font-family: var(--dc-font-mono);
       font-size: 11px;
       padding: 2px 8px;
@@ -157,6 +169,15 @@ function isTauriRuntime(): boolean {
       font-size: 12px;
     }
 
+    .loading-shell {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 1;
+      color: var(--dc-text-muted);
+      font-size: 13px;
+    }
+
     .standalone-main {
       flex: 1;
       min-height: 0;
@@ -180,12 +201,22 @@ function isTauriRuntime(): boolean {
 })
 export class App {
   readonly themeService = inject(ThemeService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly bridge = new StandaloneDesktopBridge();
 
+  readonly cliReady = signal<boolean>(!this.bridge.isDesktop);
   readonly initialCwd = signal<string>('/workspace/dev-commander');
   readonly activeCwd = signal<string>('/workspace/dev-commander');
+  readonly initialProfile = signal<string | null>(null);
 
   constructor() {
+    effect(() => {
+      const folder = this.activeCwd().split(/[\\/]/).filter(Boolean).pop() ?? 'Shell';
+      void this.bridge.setWindowTitle(`${folder} - Shell Console - Dev Commander`);
+    });
+
     void this.hydrateCliContext();
+    void this.registerDesktopListeners();
   }
 
   onThemeChange(event: Event): void {
@@ -195,18 +226,53 @@ export class App {
     }
   }
 
+  async pickWorkingDirectory(): Promise<void> {
+    const folder = await this.bridge.pickFolder('Select Shell Working Directory');
+    if (folder) {
+      this.initialCwd.set(folder);
+      this.activeCwd.set(folder);
+    }
+  }
+
+  private async registerDesktopListeners(): Promise<void> {
+    const unlistenMenu = await this.bridge.listenMenuAction((actionId) => {
+      if (actionId === 'file.open') void this.pickWorkingDirectory();
+      else if (actionId === 'view.toggleCompact') {
+        this.themeService.setCompactMode(!this.themeService.compactMode());
+      }
+    });
+    const unlistenDrop = await this.bridge.listenDragDrop((payload) => {
+      if (payload.type === 'drop' && payload.paths[0]) {
+        this.initialCwd.set(payload.paths[0]);
+        this.activeCwd.set(payload.paths[0]);
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      unlistenMenu();
+      unlistenDrop();
+    });
+  }
+
   private async hydrateCliContext(): Promise<void> {
-    if (!isTauriRuntime()) {
+    if (!this.bridge.isDesktop) {
+      this.cliReady.set(true);
       return;
     }
     try {
-      const ctx = await invoke<ShellCliContext>('get_cli_launch_context');
-      if (ctx.cwd) {
-        this.initialCwd.set(ctx.cwd);
-        this.activeCwd.set(ctx.cwd);
+      const ctx = await this.bridge.getCliLaunchContext<ShellCliContext>();
+      if (ctx) {
+        if (ctx.cwd) {
+          this.initialCwd.set(ctx.cwd);
+          this.activeCwd.set(ctx.cwd);
+        }
+        if (ctx.profile) {
+          this.initialProfile.set(ctx.profile);
+        }
       }
     } catch {
       // Keep default sample workspace directory in browser preview.
+    } finally {
+      this.cliReady.set(true);
     }
   }
 }

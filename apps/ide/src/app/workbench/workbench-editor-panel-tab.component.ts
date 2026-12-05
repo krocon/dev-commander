@@ -1,0 +1,167 @@
+import { Component, computed, effect, inject, viewChild } from '@angular/core';
+import { FileCompareComponent } from '@dev-commander/file-compare';
+import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
+import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
+import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
+import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio';
+import { DcIconComponent } from '@dev-commander/ui-kit';
+import { IdeWorkbenchController } from './ide-workbench.controller';
+import type { GitBrowserHandle } from './workbench.handles';
+
+@Component({
+  selector: 'dc-workbench-editor-panel-tab',
+  imports: [
+    ArchitecturePanelComponent,
+    DcIconComponent,
+    FileCompareComponent,
+    GitBrowserComponent,
+    ProfilerPanelComponent,
+    RemoteK8sPanelComponent,
+    WebStudioPanelComponent,
+  ],
+  host: { style: 'display: contents' },
+  template: `
+    @if (expandedPanel(); as panel) {
+      <div class="editor-panel-tab-shell">
+        <header class="editor-panel-tab-header">
+          <div class="editor-panel-tab-title">
+            <dc-icon
+              [name]="wb.activeEditorWorkspacePanelMeta()?.icon ?? 'layers'"
+              [size]="14"
+              tone="accent"
+            />
+            <span>{{ wb.activeEditorWorkspacePanelMeta()?.title }}</span>
+          </div>
+          <div class="editor-panel-tab-actions">
+            <button type="button" class="mini-btn" (click)="wb.dockEditorWorkspacePanelBack()">
+              Dock Back
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              aria-label="Return to Editor"
+              (click)="wb.closeEditorWorkspacePanel()"
+            >
+              <dc-icon name="close" [size]="12" />
+              <span>Return to Editor</span>
+            </button>
+          </div>
+        </header>
+        <div class="editor-panel-tab-body">
+          @switch (panel) {
+            @case ('git') {
+              @defer (when expandedPanel() === 'git') {
+                <dc-git-browser
+                  #gitTabHost
+                  [repoPath]="wb.activeProjectRoot()"
+                  (branchChanged)="wb.gitBranchLabel.set($event)"
+                  (openFileRequested)="
+                    wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
+                  "
+                  (resolveConflictRequested)="wb.onGitResolveConflict($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Git Browser...</p>
+              }
+            }
+            @case ('compare') {
+              @defer (when expandedPanel() === 'compare') {
+                @if (wb.hasCustomCompare()) {
+                  <dc-file-compare
+                    [mode]="wb.effectiveCompareMode()"
+                    (modeChange)="wb.compareModeOverride.set($event)"
+                    [leftLabel]="wb.compareLeftLabel()"
+                    [rightLabel]="wb.compareRightLabel()"
+                    [leftPath]="wb.compareLeftPath()"
+                    [rightPath]="wb.compareRightPath()"
+                    [mergeTargetPath]="wb.compareMergeTargetPath()"
+                    [leftContent]="wb.compareLeftContent()"
+                    [rightContent]="wb.compareRightContent()"
+                    [baseContent]="wb.compareBaseContent()"
+                    [mergeLeftContent]="wb.compareMergeLeftContent()"
+                    [mergeRightContent]="wb.compareMergeRightContent()"
+                    [leftDir]="wb.activeProjectRoot()"
+                    (leftContentChange)="wb.compareLeftContent.set($event)"
+                    (rightContentChange)="wb.compareRightContent.set($event)"
+                    (mergedOutput)="wb.onFileCompareMergedOutput($event)"
+                    (fileOpened)="wb.onFileComparePairOpened($event)"
+                    (saveFileRequested)="wb.onFileCompareSave($event)"
+                  />
+                } @else {
+                  <dc-file-compare
+                    [mode]="wb.effectiveCompareMode()"
+                    (modeChange)="wb.compareModeOverride.set($event)"
+                    [leftDir]="wb.activeProjectRoot()"
+                    (mergedOutput)="wb.onFileCompareMergedOutput($event)"
+                    (fileOpened)="wb.onFileComparePairOpened($event)"
+                    (saveFileRequested)="wb.onFileCompareSave($event)"
+                  />
+                }
+              } @placeholder {
+                <p class="panel-hint">Loading File Compare...</p>
+              }
+            }
+            @case ('web-studio') {
+              @defer (when expandedPanel() === 'web-studio') {
+                <dc-web-studio-panel
+                  (openLocation)="wb.onWebStudioOpenLocation($event)"
+                  (openInHttpClient)="wb.onWebStudioOpenHttpRequest($event)"
+                  (generatedHttpRequest)="wb.onWebStudioOpenHttpRequest($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Frontend Web Studio...</p>
+              }
+            }
+            @case ('profiler') {
+              @defer (when expandedPanel() === 'profiler') {
+                <dc-profiler-panel
+                  (openLocation)="wb.onProfilerOpenLocation($event)"
+                  (attachProcessRequested)="wb.onProfilerAttachProcess($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Performance Profiler...</p>
+              }
+            }
+            @case ('remote') {
+              @defer (when expandedPanel() === 'remote') {
+                <dc-remote-k8s-panel
+                  (openSshTerminal)="wb.onRemoteSshTerminal($event)"
+                  (openPodShell)="wb.onRemotePodShell($event)"
+                  (openYamlDiff)="wb.onRemoteYamlDiff($event)"
+                  (compareRemoteFile)="wb.onRemoteFileCompare($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Remote SSH &amp; Kubernetes...</p>
+              }
+            }
+            @case ('arch') {
+              @defer (when expandedPanel() === 'arch') {
+                <dc-architecture-panel
+                  (openLocation)="wb.onArchOpenLocation($event)"
+                  (runAffectedTests)="wb.onArchRunAffectedTests($event)"
+                />
+              } @placeholder {
+                <p class="panel-hint">Loading Architecture Graph...</p>
+              }
+            }
+          }
+        </div>
+      </div>
+    }
+  `,
+})
+export class WorkbenchEditorPanelTabComponent {
+  readonly wb = inject(IdeWorkbenchController);
+  readonly expandedPanel = computed(() => this.wb.activeEditorWorkspacePanel());
+  private readonly gitTabHost = viewChild<GitBrowserHandle>('gitTabHost');
+
+  constructor() {
+    effect(() => {
+      const git = this.gitTabHost();
+      if (git) {
+        this.wb.gitBrowserRef.set(git);
+      }
+    });
+  }
+}

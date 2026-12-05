@@ -5,7 +5,7 @@ import {
   LspWorkspaceEdit,
   fileUriToPath,
   pathToFileUri,
-} from '@dev-commander/ide-workbench';
+} from '@dev-commander/ide-workbench/lsp-service';
 import {
   DefaultEditorIntelligenceProvider,
   EditorCodeActionItem,

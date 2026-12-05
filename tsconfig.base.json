@@ -17,9 +17,16 @@
       "@dev-commander/ui-kit": ["./packages/ui-kit/src/index.ts"],
       "@dev-commander/super-editor": ["./packages/super-editor/src/index.ts"],
       "@dev-commander/file-compare": ["./packages/file-compare/src/index.ts"],
+      "@dev-commander/file-compare/backend": ["./packages/file-compare/src/diff-backend.api.ts"],
       "@dev-commander/git-browser": ["./packages/git-browser/src/index.ts"],
+      "@dev-commander/git-browser/backend": ["./packages/git-browser/src/git-backend.api.ts"],
       "@dev-commander/shell-console": ["./packages/shell-console/src/index.ts"],
-      "@dev-commander/ide-workbench": ["./packages/ide-workbench/src/index.ts"]
+      "@dev-commander/shell-console/backend": ["./packages/shell-console/src/shell-backend.api.ts"],
+      "@dev-commander/shell-console/ai-agent": ["./packages/shell-console/src/shell-ai-agent.ts"],
+      "@dev-commander/tauri-adapters": ["./packages/tauri-adapters/src/index.ts"],
+      "@dev-commander/tauri-adapters/*": ["./packages/tauri-adapters/src/*.ts"],
+      "@dev-commander/ide-workbench": ["./packages/ide-workbench/src/index.ts"],
+      "@dev-commander/ide-workbench/*": ["./packages/ide-workbench/src/entrypoints/*.ts"]
     }
   },
   "angularCompilerOptions": {

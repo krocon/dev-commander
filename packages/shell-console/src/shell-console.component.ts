@@ -790,13 +790,28 @@ export class ShellConsoleComponent {
   }
 
   async openDefaultTab(): Promise<void> {
-    const preferredId = this.defaultProfileId().trim();
+    const preferredId = this.defaultProfileId().trim().toLowerCase();
+    const allProfiles = this.profiles();
     const shells = this.shellProfiles();
+    const matchByPreferred = (list: readonly ShellProfile[]): ShellProfile | undefined => {
+      if (!preferredId) return undefined;
+      return list.find((p) => {
+        if (!p.available) return false;
+        const idLower = p.id.toLowerCase();
+        const labelLower = p.label.toLowerCase();
+        const cmdBase = (p.command.split(/[\\/]/).pop() ?? p.command)
+          .toLowerCase()
+          .replace(/\.exe$/, '');
+        return (
+          idLower === preferredId ||
+          cmdBase === preferredId ||
+          labelLower === preferredId ||
+          labelLower.startsWith(`${preferredId} `)
+        );
+      });
+    };
     const defaultShell =
-      (preferredId ? shells.find((p) => p.id === preferredId && p.available) : undefined) ??
-      shells.find((p) => p.available) ??
-      shells[0] ??
-      null;
+      matchByPreferred(allProfiles) ?? shells.find((p) => p.available) ?? shells[0] ?? null;
     await this.spawnNewTab(defaultShell ?? undefined);
   }
 

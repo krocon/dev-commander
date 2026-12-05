@@ -1,0 +1,31 @@
+[package]
+name = "dc-tauri-bridge"
+description = "Shared Tauri 2 command modules, native menus, dialogs, and appearance bridge for Dev Commander standalone desktop apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+editor = ["dep:dc-editor-core"]
+diff = ["dep:dc-diff"]
+git = ["dep:dc-git"]
+shell = ["dep:dc-shell"]
+
+[dependencies]
+dc-core.workspace = true
+dc-diff = { workspace = true, optional = true }
+dc-editor-core = { workspace = true, optional = true }
+dc-git = { workspace = true, optional = true }
+dc-shell = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

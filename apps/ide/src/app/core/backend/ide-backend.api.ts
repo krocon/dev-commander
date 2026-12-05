@@ -1,5 +1,8 @@
 import { Injectable } from '@angular/core';
-import { TerminalAiSuggestion, synthesizeTerminalCommand } from '@dev-commander/shell-console';
+import {
+  TerminalAiSuggestion,
+  synthesizeTerminalCommand,
+} from '@dev-commander/shell-console/ai-agent';
 import {
   AppearancePreferences,
   DEFAULT_APPEARANCE_PREFERENCES,
@@ -169,6 +172,31 @@ export class IdeBackendApi {
       return BROWSER_FALLBACK_INFO;
     }
     return invokeCommand<AppInfo>('get_app_info');
+  }
+
+  async getCliLaunchContext(): Promise<{
+    readonly action: {
+      readonly kind: string;
+      readonly path?: string;
+      readonly line?: number;
+      readonly column?: number;
+      readonly left?: string;
+      readonly right?: string;
+      readonly base?: string;
+      readonly output?: string | null;
+    };
+    readonly files: readonly {
+      readonly path: string;
+      readonly line?: number | null;
+      readonly column?: number | null;
+    }[];
+    readonly wait: boolean;
+    readonly newWindow: boolean;
+  } | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand('get_ide_cli_launch_context');
   }
 
   async detectShellProfiles(): Promise<ShellProfile[]> {

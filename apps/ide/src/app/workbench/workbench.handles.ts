@@ -1,0 +1,37 @@
+import type { GitBrowserTab } from '@dev-commander/git-browser';
+import type { DcIconName } from '@dev-commander/ui-kit';
+
+export type GitBrowserTabKind = GitBrowserTab;
+
+export interface ShellConsoleHandle {
+  openCommandTab(
+    label: string,
+    command: string,
+    args?: readonly string[],
+    cwd?: string,
+  ): Promise<void>;
+  launchProfileById(profileId: string, cwd?: string): Promise<void>;
+  runCommandInActiveTab(command: string, cwd?: string): Promise<void>;
+}
+
+export interface GitBrowserHandle {
+  setTab(tab: GitBrowserTabKind): void;
+  setWorkingPreviewMode(mode: 'diff' | 'blame'): Promise<void>;
+}
+
+export interface LeftToolDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly ariaLabel: string;
+  readonly tooltip: string;
+  readonly icon: DcIconName;
+}
+
+export interface BottomToolDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: DcIconName;
+}
+
+export type EditorWorkspacePanelKind =
+  'git' | 'compare' | 'web-studio' | 'profiler' | 'remote' | 'arch';

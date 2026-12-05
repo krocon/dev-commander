@@ -18,9 +18,9 @@ tauri-build.workspace = true
 [dependencies]
 dc-core.workspace = true
 dc-shell.workspace = true
+dc-tauri-bridge = { workspace = true, features = ["shell"] }
 serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
 tokio.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -1,11 +1,11 @@
 use crate::commands::BackendState;
 use dc_core::{
     CliLaunchAction, DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo,
-    ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
-    WorkspaceTask, check_safe_delete, create_scratch_file, default_config_dir,
+    ParsedCliInvocation, ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry,
+    TodoEntry, WorkspaceTask, check_safe_delete, create_scratch_file, default_config_dir,
     detect_listening_ports, list_scratches, load_profile_store, load_workspace_tasks,
-    parse_cli_args, preview_safe_move_file, resolve_editorconfig, save_profile_store,
-    scan_workspace_todos,
+    parse_cli_args, parse_cli_args_strict, preview_safe_move_file, resolve_editorconfig,
+    save_profile_store, scan_workspace_todos,
 };
 use dc_debug::{
     DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs, detect_debug_adapters,
@@ -334,6 +334,33 @@ pub async fn core_detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
 #[tauri::command]
 pub async fn core_parse_cli_args(args: Vec<String>) -> DcResult<CliLaunchAction> {
     Ok(parse_cli_args(&args))
+}
+
+/// Process-level CLI arguments captured when `dev-commander` was launched (e.g. via `dc`).
+#[derive(Debug, Default)]
+pub struct IdeCliLaunchState {
+    pub invocation: Option<ParsedCliInvocation>,
+}
+
+impl IdeCliLaunchState {
+    pub fn from_env() -> Self {
+        let args: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| !a.starts_with("-psn_"))
+            .collect();
+        if args.is_empty() {
+            return Self { invocation: None };
+        }
+        let invocation = parse_cli_args_strict(&args).ok();
+        Self { invocation }
+    }
+}
+
+#[tauri::command]
+pub async fn get_ide_cli_launch_context(
+    state: tauri::State<'_, IdeCliLaunchState>,
+) -> DcResult<Option<ParsedCliInvocation>> {
+    Ok(state.invocation.clone())
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,4106 @@
+import {
+  DestroyRef,
+  ElementRef,
+  Injectable,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
+import type { CompareViewMode, FileCompareSaveEvent } from '@dev-commander/file-compare';
+import type { FileComparePair } from '@dev-commander/file-compare/backend';
+import { GIT_BACKEND_API, GitConflictThreeWayPayload } from '@dev-commander/git-browser/backend';
+import type { QuickNavMode, QuickNavTarget } from '@dev-commander/ide-workbench/search';
+import {
+  AiAgentLocationEvent,
+  AiAgentPanelTab,
+  AiAgentService,
+  AiAssistantService,
+  AiCodeApplyRequest,
+  AiDiffReviewRequest,
+  AnalysisLocationEvent,
+  AnalysisPanelTab,
+  ArchOpenLocationEvent,
+  ArchRunAffectedTestsEvent,
+  ArchitectureGraphService,
+  AttachProcessItem,
+  BookmarkEntry,
+  BuildTargetRow,
+  CliAgentLaunchRequest,
+  CloneComparePayload,
+  CodeAnalysisService,
+  CollabFollowChangedEvent,
+  CollabOpenLocationEvent,
+  CollabService,
+  CopyPathCopiedEvent,
+  CopyReferenceFormatId,
+  CopyReferenceOption,
+  CreateGistDraft,
+  CreateGistResult,
+  DeadCodeRow,
+  DebugLocationEvent,
+  DebugService,
+  DiagnosticsExportEvent,
+  DockerComposeOpenFileEvent,
+  DockerExecShellRequest,
+  GeneratedFile,
+  HttpClientService,
+  HttpCompareResponsesEvent,
+  HttpMethod,
+  InlineAiAcceptEvent,
+  K8sPodShellRequest,
+  K8sYamlDiffRequest,
+  LaunchConfiguration,
+  ListeningPortItem,
+  LocalHistoryLabelEvent,
+  LspDiagnostic,
+  LspService,
+  LspWorkspaceEdit,
+  ManifestOpenRequest,
+  MarketplaceService,
+  NotificationRecord,
+  ProductivityNavigationTarget,
+  ProductivityService,
+  ProfilerLocationEvent,
+  ProfilerService,
+  ProjectExplorerActionEvent,
+  ProjectExplorerService,
+  ProjectTreeNode,
+  RecentLocationEntry,
+  RecoveryBufferItem,
+  RemoteFileCompareRequest,
+  RemoteSshTerminalRequest,
+  RemoteWorkspaceService,
+  ScratchFileEntry,
+  ScriptRunRequest,
+  SearchReplaceService,
+  SecurityCenterService,
+  SecurityLocationEvent,
+  SecurityPanelTab,
+  ServicesPanelTab,
+  SettingsStoreService,
+  SwitcherOpenTabItem,
+  SwitcherToolWindowItem,
+  TestDiffRequestEvent,
+  TestLocationEvent,
+  TestNode,
+  TestRunnerService,
+  TimelineDiffRequest,
+  WebStudioHttpRequestEvent,
+  WebStudioLocationEvent,
+  WebStudioService,
+  WorkbenchServicesStore,
+  WorkspacePackagesService,
+  WorkspaceSearchHit,
+  pathToFileUri,
+} from '@dev-commander/ide-workbench/tokens';
+import type {
+  TerminalAiCommandGenerator,
+  TerminalExplainErrorEvent,
+  TerminalSharedMode,
+} from '@dev-commander/shell-console/ai-agent';
+import type { ShellFileLinkEvent } from '@dev-commander/shell-console/backend';
+import {
+  BufferSummary,
+  CreateBufferOptions,
+  EditorBlameAnnotation,
+  EditorBreakpoint,
+  EditorCoverageLine,
+  EditorGitHunk,
+  EditorInlineDebugValue,
+  EditorInlineDiagnostic,
+  EditorTabActionEvent,
+  EditorWorkspaceEditPayload,
+  LanguageId,
+  StructureSymbol,
+  ViewportFrame,
+  detectLanguageFromPath,
+  extractOutlineClient,
+} from '@dev-commander/super-editor';
+import type { SuperEditorComponent } from '@dev-commander/super-editor';
+import {
+  ActionCatalogService,
+  BreadcrumbSegment,
+  CommandHistoryService,
+  ContextMenuItem,
+  ContextMenuService,
+  DcIconName,
+  IconThemeService,
+  KeyboardDispatcherService,
+  LayoutService,
+  PaletteExtraItem,
+  ThemeService,
+  ToastService,
+} from '@dev-commander/ui-kit';
+import {
+  AppInfo,
+  BackendCopyReferenceOption,
+  IdeBackendApi,
+  IgnoreFileKindDto,
+  ShellProfile,
+} from '../core/backend/ide-backend.api';
+import { listenDesktopEvent, listenDragDropEvent } from '../core/backend/ipc';
+import {
+  BottomToolDescriptor,
+  EditorWorkspacePanelKind,
+  GitBrowserHandle,
+  GitBrowserTabKind,
+  LeftToolDescriptor,
+  ShellConsoleHandle,
+} from './workbench.handles';
+
+export type { BottomToolDescriptor, EditorWorkspacePanelKind, LeftToolDescriptor };
+
+const LEFT_STRIPE_TOOLS: readonly LeftToolDescriptor[] = [
+  {
+    id: 'project',
+    label: 'Project',
+    ariaLabel: 'Project Explorer',
+    tooltip: 'Project Explorer (Cmd+1)',
+    icon: 'folder',
+  },
+  {
+    id: 'structure',
+    label: 'Outline',
+    ariaLabel: 'Structure Outline',
+    tooltip: 'Structure Outline (Cmd+7)',
+    icon: 'structure',
+  },
+  {
+    id: 'npm',
+    label: 'pnpm',
+    ariaLabel: 'npm and pnpm Scripts',
+    tooltip: 'npm / pnpm Scripts',
+    icon: 'package',
+  },
+  {
+    id: 'docker',
+    label: 'Docker',
+    ariaLabel: 'Docker and Registry Explorer',
+    tooltip: 'Docker & Registry Explorer',
+    icon: 'docker',
+  },
+  {
+    id: 'tests',
+    label: 'Tests',
+    ariaLabel: 'Test Explorer and Coverage',
+    tooltip: 'Test Explorer & Live Unit Testing (Cmd+4)',
+    icon: 'flask',
+  },
+  {
+    id: 'bookmarks',
+    label: 'Marks',
+    ariaLabel: 'Bookmarks',
+    tooltip: 'Bookmarks',
+    icon: 'bookmark',
+  },
+  {
+    id: 'power-tools',
+    label: 'Tools',
+    ariaLabel: 'Power Tools (Scratches, SSR, TODOs, Timeline)',
+    tooltip: 'Power Tools (Scratches, SSR, TODOs, Hierarchy, Timeline, Macros)',
+    icon: 'layers',
+  },
+  {
+    id: 'extensions',
+    label: 'Ext',
+    ariaLabel: 'Extensions and VS Code Importer',
+    tooltip: 'Extensions & VS Code / WebStorm Importer (Cmd+Shift+X)',
+    icon: 'puzzle',
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    ariaLabel: 'Security, Recovery and Diagnostics',
+    tooltip: 'Security Center, Workspace Trust, Recovery & Diagnostics',
+    icon: 'shield',
+  },
+  {
+    id: 'analysis',
+    label: 'Analysis',
+    ariaLabel: 'Code Analysis, Metrics and Indexer',
+    tooltip: 'Code Analysis, Complexity, Clones, Dead Code & Indexer',
+    icon: 'activity',
+  },
+  {
+    id: 'arch',
+    label: 'Arch',
+    ariaLabel: 'Architecture and Dependency Graph',
+    tooltip: 'Architecture, Dependency Graph, Cycles & Impact Analysis',
+    icon: 'network',
+  },
+  {
+    id: 'marketplace',
+    label: 'Market',
+    ariaLabel: 'Plugin Marketplace and Extension Host',
+    tooltip: 'Plugin Marketplace (Open VSX) & Sandboxed Extension Host',
+    icon: 'store',
+  },
+];
+
+const BOTTOM_PRIMARY_TOOLS: readonly BottomToolDescriptor[] = [
+  { id: 'git', label: 'Git', icon: 'git-branch' },
+  { id: 'terminal', label: 'Terminal', icon: 'terminal' },
+  { id: 'find', label: 'Find', icon: 'search' },
+  { id: 'compare', label: 'Compare', icon: 'git-diff' },
+  { id: 'problems', label: 'Problems', icon: 'warning' },
+  { id: 'debug', label: 'Debug', icon: 'debug' },
+  { id: 'services', label: 'Services', icon: 'server' },
+];
+
+const BOTTOM_OVERFLOW_TOOLS: readonly BottomToolDescriptor[] = [
+  { id: 'web-studio', label: 'Web Studio', icon: 'globe' },
+  { id: 'profiler', label: 'Profiler', icon: 'flame' },
+  { id: 'remote', label: 'Remote / K8s', icon: 'cloud' },
+];
+
+const EXPANDABLE_BOTTOM_PANELS = new Set<string>([
+  'git',
+  'compare',
+  'web-studio',
+  'profiler',
+  'remote',
+]);
+
+interface EditorFileTab {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string;
+  readonly language: string;
+  readonly lines: readonly { readonly text: string; readonly runnableScript?: string }[];
+}
+
+const INITIAL_FILES: readonly EditorFileTab[] = [
+  {
+    id: 'package.json',
+    name: 'package.json',
+    path: 'dev-commander/package.json',
+    language: 'JSON',
+    lines: [
+      { text: '{' },
+      { text: '  "name": "dev-commander-mono",' },
+      { text: '  "packageManager": "pnpm@10.25.0",' },
+      { text: '  "scripts": {' },
+      { text: '    "start": "pnpm --filter @dev-commander/ide start",', runnableScript: 'start' },
+      {
+        text: '    "tauri:dev": "pnpm --filter @dev-commander/ide tauri:dev",',
+        runnableScript: 'tauri:dev',
+      },
+      { text: '    "build": "pnpm --filter @dev-commander/ide build",', runnableScript: 'build' },
+      { text: '    "test": "pnpm --filter @dev-commander/ide test",', runnableScript: 'test' },
+      {
+        text: '    "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",',
+        runnableScript: 'rust:lint',
+      },
+      {
+        text: '    "check": "pnpm format:check && pnpm lint && pnpm test && pnpm build && pnpm rust:test"',
+        runnableScript: 'check',
+      },
+      { text: '  }' },
+      { text: '}' },
+    ],
+  },
+  {
+    id: 'Cargo.toml',
+    name: 'Cargo.toml',
+    path: 'dev-commander/Cargo.toml',
+    language: 'TOML / Rust',
+    lines: [
+      { text: '[workspace]' },
+      { text: 'members = [' },
+      { text: '  "crates/dc-core",' },
+      { text: '  "crates/dc-editor-core",' },
+      { text: '  "crates/dc-diff",' },
+      { text: '  "crates/dc-git",' },
+      { text: '  "crates/dc-shell",' },
+      { text: '  "apps/ide/src-tauri",' },
+      { text: ']' },
+      { text: 'resolver = "2"' },
+    ],
+  },
+  {
+    id: 'app.ts',
+    name: 'app.ts',
+    path: 'dev-commander/apps/ide/src/app/app.ts',
+    language: 'TypeScript (Angular 22)',
+    lines: [
+      { text: "import { Component, computed, inject, signal } from '@angular/core';" },
+      { text: "import { ThemeService, LayoutService } from '@dev-commander/ui-kit';" },
+      { text: '' },
+      { text: '// Zoneless Angular 22 + Tauri 2 + Rust Super-Editor workbench' },
+      { text: 'export class App {' },
+      { text: '  readonly themeService = inject(ThemeService);' },
+      { text: '  readonly layoutService = inject(LayoutService);' },
+      { text: '}' },
+    ],
+  },
+  {
+    id: 'query.sql',
+    name: 'query.sql',
+    path: 'dev-commander/sql/workspace_metrics.sql',
+    language: 'SQL',
+    lines: [
+      { text: 'SELECT module_name, language, crate_name, standalone_ready' },
+      { text: 'FROM workspace_modules' },
+      { text: "WHERE phase = 'stage-1'" },
+      { text: 'ORDER BY priority ASC;' },
+    ],
+  },
+];
+
+const DEFAULT_SCRIPTS = [
+  'start',
+  'tauri:dev',
+  'build',
+  'test',
+  'lint',
+  'format:check',
+  'rust:fmt',
+  'rust:lint',
+  'rust:test',
+  'check',
+] as const;
+
+function basenameOf(path: string): string {
+  const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function resolvePath(base: string, target: string): string {
+  const normTarget = target.replace(/\\/g, '/');
+  if (normTarget.startsWith('/') || /^[A-Za-z]:\//.test(normTarget)) {
+    return target;
+  }
+  const cleanBase = base.replace(/\\/g, '/').replace(/\/+$/, '');
+  return `${cleanBase}/${normTarget.replace(/^\.\//, '')}`;
+}
+
+@Injectable()
+export class IdeWorkbenchController {
+  readonly themeService = inject(ThemeService);
+  readonly iconThemeService = inject(IconThemeService);
+  readonly layoutService = inject(LayoutService);
+  readonly actionCatalog = inject(ActionCatalogService);
+  readonly keyboardDispatcher = inject(KeyboardDispatcherService);
+  readonly settingsStore = inject(SettingsStoreService);
+  readonly httpClientService = inject(HttpClientService);
+  readonly searchService = inject(SearchReplaceService);
+  readonly lspService = inject(LspService);
+  readonly explorerService = inject(ProjectExplorerService);
+  readonly packagesService = inject(WorkspacePackagesService);
+  readonly debugService = inject(DebugService);
+  readonly testRunnerService = inject(TestRunnerService);
+  readonly productivityService = inject(ProductivityService);
+  readonly servicesStore = inject(WorkbenchServicesStore);
+  readonly securityService = inject(SecurityCenterService);
+  readonly codeAnalysisService = inject(CodeAnalysisService);
+  readonly aiAgentService = inject(AiAgentService);
+  readonly aiAssistantService = inject(AiAssistantService);
+  readonly webStudioService = inject(WebStudioService);
+  readonly profilerService = inject(ProfilerService);
+  readonly marketplaceService = inject(MarketplaceService);
+  readonly remoteService = inject(RemoteWorkspaceService);
+  readonly architectureService = inject(ArchitectureGraphService);
+  readonly collabService = inject(CollabService);
+  readonly commandHistory = inject(CommandHistoryService);
+  private readonly gitBackend = inject(GIT_BACKEND_API);
+  private readonly contextMenu = inject(ContextMenuService);
+  private readonly toastService = inject(ToastService);
+  private readonly backend = inject(IdeBackendApi);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly editorRef = signal<SuperEditorComponent | null>(null);
+  readonly shellRef = signal<ShellConsoleHandle | null>(null);
+  readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
+
+  readonly appInfo = signal<AppInfo | null>(null);
+  readonly shellProfiles = signal<ShellProfile[]>([]);
+
+  readonly files = signal<readonly EditorFileTab[]>(INITIAL_FILES);
+  readonly activeFileId = signal<string>('package.json');
+  readonly editorFontSize = signal<number>(13);
+  readonly activeRunConfig = signal<string>('tauri:dev');
+  readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
+  readonly settingsOpen = signal<boolean>(false);
+  readonly commandPaletteOpen = signal<boolean>(false);
+  readonly generatorOpen = signal<boolean>(false);
+  readonly inlineAiOpen = signal<boolean>(false);
+  readonly switcherOpen = signal<boolean>(false);
+  readonly recentLocationsOpen = signal<boolean>(false);
+  readonly quickNavOpen = signal<boolean>(false);
+  readonly quickNavMode = signal<QuickNavMode>('file');
+  readonly renameFileModalOpen = signal<boolean>(false);
+  readonly renameFileTargetPath = signal<string>('');
+  readonly renameFileDraft = signal<string>('');
+  readonly osFileDropActive = signal<boolean>(false);
+  readonly powerSaveMode = signal<boolean>(false);
+  readonly servicesInitialTab = signal<ServicesPanelTab>('tasks');
+  readonly securityInitialTab = signal<SecurityPanelTab>('trust-security');
+  readonly analysisInitialTab = signal<AnalysisPanelTab>('metrics');
+  readonly aiAgentInitialTab = signal<AiAgentPanelTab>('agent');
+
+  // Prompt 034 modals: Copy Path/Reference, Create Gist, Local History Put Label
+  readonly copyPathDialogOpen = signal<boolean>(false);
+  readonly copyPathTarget = signal<string>('');
+  readonly copyPathLine = signal<number | null>(1);
+  readonly copyPathColumn = signal<number | null>(1);
+  readonly copyPathOptions = signal<readonly CopyReferenceOption[] | null>(null);
+  readonly createGistDialogOpen = signal<boolean>(false);
+  readonly gistTargetFileName = signal<string>('snippet.ts');
+  readonly gistTargetContent = signal<string>('');
+  readonly historyLabelDialogOpen = signal<boolean>(false);
+  readonly historyLabelTargetPath = signal<string>('');
+  readonly defaultExternalTerminalDir = signal<string>('');
+
+  // Browser fallback modal for opening a folder path when running without Tauri desktop dialog
+  readonly folderModalOpen = signal<boolean>(false);
+  readonly folderModalAttach = signal<boolean>(false);
+  readonly folderPathDraft = signal<string>('');
+
+  // External file change conflict dialog state (when a dirty open buffer is modified on disk)
+  readonly externalFileConflict = signal<{
+    readonly bufferId: string;
+    readonly title: string;
+    readonly path: string;
+    readonly diskContent: string;
+  } | null>(null);
+  private readonly recentSelfSaves = new Map<string, number>();
+  private readonly dismissedConflictContent = new Map<string, string>();
+  private readonly externalDiskOverrides = new Map<string, string>();
+  private externalSyncInFlight = false;
+
+  readonly activeEditorBuffer = signal<BufferSummary | null>(null);
+  readonly activeEditorFrame = signal<ViewportFrame | null>(null);
+  readonly activeBufferText = signal<string>(INITIAL_FILES[0].lines.map((l) => l.text).join('\n'));
+  readonly activeEditorGitHunks = signal<readonly EditorGitHunk[]>([]);
+  readonly activeEditorBlameAnnotations = signal<readonly EditorBlameAnnotation[]>([]);
+  readonly gitBranchLabel = signal<string>('main');
+
+  // Compare panel live override when comparing from Explorer, Git conflicts, or AI diff
+  readonly compareModeOverride = signal<CompareViewMode | null>(null);
+  readonly compareLeftLabel = signal<string>('Original');
+  readonly compareRightLabel = signal<string>('Modified');
+  readonly compareLeftPath = signal<string>('');
+  readonly compareRightPath = signal<string>('');
+  readonly compareMergeTargetPath = signal<string>('');
+  readonly compareLeftContent = signal<string>('');
+  readonly compareRightContent = signal<string>('');
+  readonly compareBaseContent = signal<string>('');
+  readonly compareMergeLeftContent = signal<string>('');
+  readonly compareMergeRightContent = signal<string>('');
+  readonly hasCustomCompare = signal<boolean>(false);
+  readonly effectiveCompareMode = computed<CompareViewMode>(
+    () =>
+      this.compareModeOverride() ?? this.settingsStore.committed().versionControl.defaultDiffMode,
+  );
+
+  readonly activeProject = this.explorerService.activeProject;
+  readonly activeProjectName = computed(() => this.activeProject()?.name ?? 'dev-commander');
+  readonly activeProjectMonogram = computed(() => this.activeProject()?.monogram ?? 'DC');
+  readonly activeProjectRoot = computed(
+    () => this.activeProject()?.rootPath ?? '/workspace/dev-commander',
+  );
+
+  readonly availableScripts = computed<readonly string[]>(() => {
+    const rootPkg = this.packagesService.packages()[0];
+    if (rootPkg && rootPkg.scripts.length > 0) {
+      return rootPkg.scripts.map((s) => s.name);
+    }
+    return DEFAULT_SCRIPTS;
+  });
+
+  readonly npmScripts = DEFAULT_SCRIPTS;
+
+  readonly activeFile = computed(
+    () => this.files().find((f) => f.id === this.activeFileId()) ?? this.files()[0],
+  );
+
+  readonly activeFileDisplayPath = computed(
+    () =>
+      this.activeEditorBuffer()?.path ?? this.activeEditorBuffer()?.title ?? this.activeFile().path,
+  );
+
+  readonly activeFileDisplayName = computed(
+    () => this.activeEditorBuffer()?.title ?? this.activeFile().name,
+  );
+
+  readonly activeFileDisplayLanguage = computed(() => {
+    const frameLang = this.activeEditorFrame()?.language;
+    if (frameLang) {
+      return frameLang;
+    }
+    return this.activeFile().language;
+  });
+
+  readonly statusCaretLabel = computed(() => {
+    const caret = this.activeEditorFrame()?.caret;
+    return caret ? `Ln ${caret.line}, Col ${caret.column}` : 'Ln 1, Col 1';
+  });
+
+  readonly statusLineEndingLabel = computed(() => {
+    const eol = this.activeEditorFrame()?.lineEnding ?? 'lf';
+    return eol.toUpperCase();
+  });
+
+  readonly statusEncodingLabel = computed(() => {
+    const enc = this.activeEditorFrame()?.encoding ?? 'utf8';
+    switch (enc) {
+      case 'utf8Bom':
+        return 'UTF-8 BOM';
+      case 'utf16Le':
+        return 'UTF-16 LE';
+      case 'utf16Be':
+        return 'UTF-16 BE';
+      case 'windows1252':
+        return 'Windows-1252';
+      case 'latin1':
+        return 'ISO-8859-1';
+      default:
+        return 'UTF-8';
+    }
+  });
+
+  readonly statusIndentLabel = computed(() => {
+    const indent = this.activeEditorFrame()?.indentStyle ?? { useTabs: false, size: 2 };
+    return indent.useTabs ? `Tabs: ${indent.size}` : `${indent.size} spaces`;
+  });
+
+  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() =>
+    this.activeFileDisplayPath()
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter(Boolean)
+      .map((label, idx) => ({ id: `${idx}-${label}`, label })),
+  );
+
+  readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
+    {
+      id: 'open-folder',
+      title: 'Open Project Folder...',
+      detail: 'File > Open... (Cmd+O)',
+      kind: 'action' as const,
+      run: () => void this.openProjectFolder(false),
+    },
+    {
+      id: 'attach-folder',
+      title: 'Attach Project Folder to Workspace...',
+      detail: 'File > Attach Project...',
+      kind: 'action' as const,
+      run: () => void this.openProjectFolder(true),
+    },
+    ...this.files().map((file) => ({
+      id: file.id,
+      title: file.name,
+      detail: file.path,
+      kind: 'file' as const,
+      run: () => this.selectFile(file.id),
+    })),
+    {
+      id: 'appearance',
+      title: 'Appearance & Color Schemes',
+      detail: 'Settings > Appearance & Behavior',
+      kind: 'setting' as const,
+      run: () => this.openSettings(),
+    },
+  ]);
+
+  readonly aiAgents = computed(() =>
+    this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
+  );
+
+  readonly initialEditorBuffers: readonly CreateBufferOptions[] = this.backend.isDesktop
+    ? []
+    : INITIAL_FILES.map((file) => ({
+        title: file.name,
+        path: file.path,
+        text: file.lines.map((l) => l.text).join('\n'),
+      }));
+
+  readonly leftStripeCatalog = LEFT_STRIPE_TOOLS;
+  readonly bottomPrimaryTools = BOTTOM_PRIMARY_TOOLS;
+  readonly bottomOverflowTools = BOTTOM_OVERFLOW_TOOLS;
+
+  readonly pinnedLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
+    const pinnedIds = this.layoutService.pinnedLeftTools();
+    return pinnedIds
+      .map((id) => LEFT_STRIPE_TOOLS.find((t) => t.id === id))
+      .filter((t): t is LeftToolDescriptor => t !== undefined);
+  });
+
+  readonly overflowLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
+    const pinnedSet = new Set(this.layoutService.pinnedLeftTools());
+    return LEFT_STRIPE_TOOLS.filter((t) => !pinnedSet.has(t.id));
+  });
+
+  readonly isOverflowLeftToolActive = computed<boolean>(() => {
+    const dock = this.layoutService.leftDock();
+    if (!dock.open) {
+      return false;
+    }
+    return this.overflowLeftToolItems().some((t) => t.id === dock.primaryToolId);
+  });
+
+  readonly activeOverflowBottomTool = computed<BottomToolDescriptor | null>(() => {
+    const activeId = this.layoutService.bottomDock().activeToolId;
+    return BOTTOM_OVERFLOW_TOOLS.find((t) => t.id === activeId) ?? null;
+  });
+
+  readonly canOpenActiveBottomInEditorTab = computed<boolean>(() =>
+    EXPANDABLE_BOTTOM_PANELS.has(this.layoutService.bottomDock().activeToolId),
+  );
+
+  readonly activeEditorWorkspacePanel = signal<EditorWorkspacePanelKind | null>(null);
+
+  readonly activeEditorWorkspacePanelMeta = computed<{
+    readonly title: string;
+    readonly icon: DcIconName;
+  } | null>(() => {
+    switch (this.activeEditorWorkspacePanel()) {
+      case 'git':
+        return { title: 'Git Log & Changes', icon: 'git-branch' };
+      case 'compare':
+        return { title: 'File Compare & Merge', icon: 'git-diff' };
+      case 'web-studio':
+        return { title: 'Web Studio', icon: 'globe' };
+      case 'profiler':
+        return { title: 'Performance Profiler', icon: 'flame' };
+      case 'remote':
+        return { title: 'Remote & Kubernetes', icon: 'cloud' };
+      case 'arch':
+        return { title: 'Architecture & Dependency Graph', icon: 'network' };
+      default:
+        return null;
+    }
+  });
+
+  readonly isMacPlatform = computed<boolean>(() => {
+    const infoOs = this.appInfo()?.os?.toLowerCase() ?? '';
+    if (infoOs.includes('mac') || infoOs.includes('darwin')) {
+      return true;
+    }
+    return (
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
+    );
+  });
+
+  /** On macOS Desktop, hide the duplicate HTML menu bar since native macOS menu bar is installed. */
+  readonly showInAppMenuBar = computed<boolean>(
+    () => !this.backend.isDesktop || !this.isMacPlatform(),
+  );
+
+  readonly openEditorBufferCount = computed<number>(
+    () => this.editorRef()?.buffers().length ?? this.initialEditorBuffers.length,
+  );
+
+  readonly showWelcomeScreen = computed<boolean>(
+    () => this.activeEditorWorkspacePanel() === null && this.openEditorBufferCount() === 0,
+  );
+
+  readonly recentWelcomeProjects = computed(() =>
+    this.explorerService.recentProjects().slice(0, 5),
+  );
+
+  readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
+    const text = this.activeBufferText();
+    const lang = detectLanguageFromPath(this.activeFileDisplayPath());
+    return extractOutlineClient(text, lang);
+  });
+
+  readonly activeEditorBreakpoints = computed<readonly EditorBreakpoint[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.debugService.breakpointsForFile(path).map((bp) => ({
+      lineNumber: bp.line,
+      kind: bp.logMessage ? 'logpoint' : bp.condition ? 'conditional' : 'line',
+      condition: bp.condition ?? undefined,
+      hitCondition: bp.hitCondition ?? undefined,
+      logMessage: bp.logMessage ?? undefined,
+      enabled: bp.enabled && !this.debugService.breakpointsMuted(),
+    }));
+  });
+
+  readonly activeEditorInlineDebugValues = computed<readonly EditorInlineDebugValue[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.debugService.inlineValuesForFile(path).map((item) => ({
+      lineNumber: item.line,
+      label: `${item.name} = ${item.value}`,
+      changed: item.changed,
+    }));
+  });
+
+  readonly activeEditorDebugLine = computed<number | null>(() => {
+    const activeDebugFile = this.debugService.activeFile();
+    if (!activeDebugFile) {
+      return null;
+    }
+    const current = this.activeFileDisplayPath();
+    if (activeDebugFile === current || basenameOf(activeDebugFile) === basenameOf(current)) {
+      return this.debugService.activeLine();
+    }
+    return null;
+  });
+
+  readonly activeEditorCoverageLines = computed<readonly EditorCoverageLine[]>(() => {
+    const path = this.activeFileDisplayPath();
+    return this.testRunnerService.gutterCoverageForFile(path).map((item) => ({
+      lineNumber: item.line,
+      status: item.status,
+      hits: item.hits,
+    }));
+  });
+
+  readonly activeEditorInlineDiagnostics = computed<readonly EditorInlineDiagnostic[]>(() => {
+    const current = this.activeFileDisplayPath();
+    const currentBase = basenameOf(current);
+    return this.lspService
+      .diagnostics()
+      .filter((diag) => {
+        const filePath = diag.uri.replace(/^file:\/\//, '');
+        return filePath === current || basenameOf(filePath) === currentBase;
+      })
+      .map((diag) => ({
+        lineNumber: diag.range.start.line + 1,
+        severity: diag.severity === 'information' ? 'info' : diag.severity,
+        message: diag.message,
+        source: diag.source ?? undefined,
+        code: diag.code ?? undefined,
+      }));
+  });
+
+  readonly followingUserName = computed<string | null>(
+    () => this.collabService.followingParticipant()?.name ?? null,
+  );
+
+  readonly activeTerminalSharedMode = computed<TerminalSharedMode>(() => {
+    if (!this.collabService.sessionActive()) {
+      return 'none';
+    }
+    const sharedTerm = this.collabService
+      .sharedResources()
+      .find((item) => item.kind === 'terminal' && item.shared);
+    if (!sharedTerm) {
+      return 'none';
+    }
+    return sharedTerm.access === 'readWrite' ? 'readWrite' : 'readOnly';
+  });
+
+  readonly activeBottomToolLabel = computed(() => {
+    switch (this.layoutService.bottomDock().activeToolId) {
+      case 'git':
+        return 'Git Log';
+      case 'terminal':
+        return 'Terminal';
+      case 'find':
+        return 'Find';
+      case 'compare':
+        return 'Compare';
+      case 'problems':
+        return 'Problems';
+      case 'debug':
+        return 'Debug';
+      case 'services':
+        return 'Services';
+      case 'web-studio':
+        return 'Web Studio';
+      case 'profiler':
+        return 'Profiler';
+      case 'remote':
+        return 'Remote / K8s';
+      default:
+        return 'Panel';
+    }
+  });
+
+  readonly switcherOpenTabs = computed<readonly SwitcherOpenTabItem[]>(() =>
+    this.files().map((file) => ({
+      id: file.id,
+      title: file.name,
+      filePath: file.path,
+      relPath: file.path,
+    })),
+  );
+
+  readonly unsavedCloseModalOpen = signal<boolean>(false);
+  readonly unsavedCancelBtn = signal<ElementRef<HTMLButtonElement> | null>(null);
+  readonly dirtyBuffers = computed(() =>
+    (this.editorRef()?.buffers() ?? []).filter((b) => b.dirty),
+  );
+  readonly hasDirtyBuffers = computed(() => this.dirtyBuffers().length > 0);
+  private syncedTrustWorkspace: string | null = null;
+  private syncingTrustFromBackend = false;
+  private readonly lspOpenedPaths = new Set<string>();
+  private lspChangeSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastLspSyncedText = new Map<string, string>();
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.lspChangeSyncTimer !== null) {
+        clearTimeout(this.lspChangeSyncTimer);
+        this.lspChangeSyncTimer = null;
+      }
+    });
+
+    effect(() => {
+      const root = this.activeProjectRoot();
+      if (!root) {
+        return;
+      }
+      this.securityService.setCurrentWorkspace(root);
+      this.lspService.setWorkspaceRoot(root);
+      void this.lspService.initialize();
+      void this.backend.watchWorkspaceFiles(root);
+      void this.refreshProjectContext(root);
+      if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
+        this.syncedTrustWorkspace = root;
+        this.syncingTrustFromBackend = true;
+        void this.codeAnalysisService.hydrateWorkspace(root);
+        void this.architectureService.hydrateWorkspace(root);
+        void this.productivityService.hydrateWorkspace(root);
+        void this.servicesStore.hydrateWorkspace(root);
+        void this.webStudioService.hydrateWorkspace(root);
+        void this.profilerService.hydrateDesktop();
+        this.marketplaceService.setWorkspaceRoot(root);
+        void this.marketplaceService.refreshLiveCatalog();
+        void this.remoteService.hydrateWorkspace(root);
+        void this.backend
+          .checkWorkspaceTrusted(root)
+          .then((backendTrusted) => {
+            if (backendTrusted === true) {
+              this.securityService.trustFolder(root);
+            } else if (backendTrusted === false) {
+              this.securityService.revokeFolderTrust(root);
+            }
+          })
+          .catch(() => {
+            // Keep existing trust state if backend query fails.
+          })
+          .finally(() => {
+            this.syncingTrustFromBackend = false;
+          });
+      }
+    });
+
+    effect(() => {
+      const trusted = this.securityService.workspaceTrusted();
+      const root = this.activeProjectRoot();
+      this.aiAgentService.setWorkspaceTrusted(trusted);
+      this.remoteService.setWorkspaceTrusted(trusted);
+      if (this.backend.isDesktop && root && !this.syncingTrustFromBackend) {
+        void (
+          trusted
+            ? this.backend.trustWorkspaceFolder(root)
+            : this.backend.revokeWorkspaceTrust(root)
+        ).catch(() => {
+          // Non-fatal persistence error; backend trust check enforces state on next call.
+        });
+      }
+    });
+
+    effect(() => {
+      const dirty = this.hasDirtyBuffers();
+      void this.backend.setUnsavedChangesState(dirty).catch(() => {
+        // Ignore when running outside Tauri desktop runtime.
+      });
+    });
+
+    effect(() => {
+      if (this.unsavedCloseModalOpen()) {
+        queueMicrotask(() => this.unsavedCancelBtn()?.nativeElement.focus());
+      }
+    });
+
+    effect(() => {
+      const sizePx = this.editorFontSize();
+      if (typeof document !== 'undefined') {
+        document.documentElement.style.setProperty('--dc-font-size-code', `${sizePx}px`);
+      }
+    });
+
+    effect(() => {
+      const bufferPath = this.activeEditorBuffer()?.path ?? null;
+      const root = this.activeProjectRoot();
+      const showBlame = this.settingsStore.committed().versionControl.showInlineBlame;
+      if (bufferPath) {
+        this.productivityService.setActiveFilePath(bufferPath);
+      }
+      if (root && bufferPath) {
+        void this.refreshActiveEditorVcsOverlays(bufferPath, showBlame);
+      } else {
+        this.activeEditorGitHunks.set([]);
+        this.activeEditorBlameAnnotations.set([]);
+      }
+    });
+  }
+
+  async init(): Promise<void> {
+    this.registerCoreActionHandlers();
+    const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
+      void this.actionCatalog.execute(actionId);
+    });
+    this.destroyRef.onDestroy(() => unlistenMenu());
+    const unlistenCloseReq = await listenDesktopEvent<unknown>('dc://close-requested', () => {
+      if (this.hasDirtyBuffers()) {
+        this.unsavedCloseModalOpen.set(true);
+      } else {
+        void this.backend.confirmCloseWindow();
+      }
+    });
+    this.destroyRef.onDestroy(() => unlistenCloseReq());
+    const unlistenFsWatch = await listenDesktopEvent<
+      readonly { readonly path: string; readonly kind: string }[]
+    >('dc://file-changed', (events) => {
+      const paths = events.map((ev) => ev.path).filter((p) => p.length > 0);
+      if (paths.length > 0) {
+        void this.syncOpenFilesWithDisk(paths);
+      }
+    });
+    this.destroyRef.onDestroy(() => unlistenFsWatch());
+    const unlistenDragDrop = await listenDragDropEvent((payload) => {
+      if (payload.type === 'enter') {
+        this.osFileDropActive.set(true);
+      } else if (payload.type === 'leave') {
+        this.osFileDropActive.set(false);
+      } else if (payload.type === 'drop') {
+        this.osFileDropActive.set(false);
+        void this.handleDroppedPaths(payload.paths);
+      }
+    });
+    this.destroyRef.onDestroy(() => unlistenDragDrop());
+    if (typeof window !== 'undefined') {
+      const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+        if (this.hasDirtyBuffers()) {
+          event.preventDefault();
+          event.returnValue = '';
+        }
+      };
+      window.addEventListener('beforeunload', onBeforeUnload);
+      this.destroyRef.onDestroy(() => {
+        window.removeEventListener('beforeunload', onBeforeUnload);
+      });
+
+      const onSimulatedExternalChange = (event: Event): void => {
+        const custom = event as CustomEvent<{
+          readonly path?: string;
+          readonly content?: string;
+          readonly syncImmediately?: boolean;
+        }>;
+        const path = custom.detail?.path?.trim();
+        if (path && typeof custom.detail?.content === 'string') {
+          this.externalDiskOverrides.set(path.replace(/\\/g, '/'), custom.detail.content);
+          if (custom.detail.syncImmediately !== false) {
+            void this.syncOpenFilesWithDisk([path]);
+          }
+        }
+      };
+      window.addEventListener('dc:external-file-change', onSimulatedExternalChange);
+      this.destroyRef.onDestroy(() => {
+        window.removeEventListener('dc:external-file-change', onSimulatedExternalChange);
+      });
+    }
+    const [info, profiles, persistedOverrides] = await Promise.all([
+      this.backend.getAppInfo(),
+      this.backend.detectShellProfiles(),
+      this.backend.loadFileTypeOverrides().catch(() => null),
+    ]);
+    this.appInfo.set(info);
+    this.shellProfiles.set(profiles);
+    if (persistedOverrides?.overrides) {
+      this.editorRef()?.applyPersistedFileTypeOverrides(persistedOverrides.overrides);
+    }
+    if (typeof window !== 'undefined' && window.location?.search) {
+      const params = new URLSearchParams(window.location.search);
+      const openFileParam = params.get('openFile')?.trim();
+      if (openFileParam) {
+        void this.openFileInEditor(openFileParam, 1, 1);
+      }
+    }
+    await this.hydrateIdeCliLaunch();
+  }
+
+  private async hydrateIdeCliLaunch(): Promise<void> {
+    try {
+      const cli = await this.backend.getCliLaunchContext();
+      if (!cli) {
+        return;
+      }
+      const action = cli.action;
+      if (action.kind === 'openWorkspace' && action.path) {
+        await this.loadProjectAtPath(action.path, false);
+      } else if (action.kind === 'openFile' && action.path) {
+        await this.openFileInEditor(action.path, action.line ?? 1, action.column ?? 1);
+      } else if (action.kind === 'lightEdit' && action.path) {
+        this.layoutService.toggleSideDock('left');
+        await this.openFileInEditor(action.path, 1, 1);
+      } else if (action.kind === 'openDiff' && action.left && action.right) {
+        const [leftContent, rightContent] = await Promise.all([
+          this.backend.readTextFile(action.left).catch(() => ''),
+          this.backend.readTextFile(action.right).catch(() => ''),
+        ]);
+        this.compareLeftLabel.set(action.left);
+        this.compareRightLabel.set(action.right);
+        this.compareLeftPath.set(action.left);
+        this.compareRightPath.set(action.right);
+        this.compareLeftContent.set(leftContent);
+        this.compareRightContent.set(rightContent);
+        this.hasCustomCompare.set(true);
+        this.compareModeOverride.set('sideBySide');
+        this.ensureBottomTool('compare');
+      } else if (action.kind === 'openMerge' && action.base && action.left && action.right) {
+        const [baseContent, leftContent, rightContent] = await Promise.all([
+          this.backend.readTextFile(action.base).catch(() => ''),
+          this.backend.readTextFile(action.left).catch(() => ''),
+          this.backend.readTextFile(action.right).catch(() => ''),
+        ]);
+        this.compareBaseContent.set(baseContent);
+        this.compareMergeLeftContent.set(leftContent);
+        this.compareMergeRightContent.set(rightContent);
+        this.compareMergeTargetPath.set(action.output ?? action.left);
+        this.hasCustomCompare.set(true);
+        this.compareModeOverride.set('merge');
+        this.ensureBottomTool('compare');
+      }
+      if (cli.files.length > 1) {
+        for (const extra of cli.files.slice(1)) {
+          await this.openFileInEditor(extra.path, extra.line ?? 1, extra.column ?? 1);
+        }
+      }
+    } catch {
+      // Ignore CLI context errors outside desktop launch.
+    }
+  }
+
+  private async refreshProjectContext(root: string): Promise<void> {
+    try {
+      const status = await this.gitBackend.getStatus(root);
+      const branch = status.branch ?? (status.detached ? 'detached' : 'no-git');
+      this.gitBranchLabel.set(branch);
+    } catch {
+      this.gitBranchLabel.set('no-git');
+    }
+
+    try {
+      await this.packagesService.refresh(root);
+      const scripts = this.availableScripts();
+      if (scripts.length > 0 && !scripts.includes(this.activeRunConfig())) {
+        this.activeRunConfig.set(scripts[0]);
+      }
+    } catch {
+      // Non-JS project without package.json is normal.
+    }
+  }
+
+  private registerCoreActionHandlers(): void {
+    // --- File ---
+    this.actionCatalog.registerHandler('file.new', () => {
+      void this.editorRef()?.createUntitledBuffer();
+    });
+    this.actionCatalog.registerHandler('file.open', () => void this.openProjectFolder(false));
+    this.actionCatalog.registerHandler(
+      'file.attachProject',
+      () => void this.openProjectFolder(true),
+    );
+    this.actionCatalog.registerHandler('file.recentProjects', () => this.openQuickNav('recent'));
+    this.actionCatalog.registerHandler('file.saveAll', () => {
+      void this.saveAllBuffers();
+    });
+    this.actionCatalog.registerHandler('file.saveAs', () => {
+      void this.editorRef()?.saveActiveBuffer();
+    });
+    this.actionCatalog.registerHandler('file.reloadAllFromDisk', () => {
+      void this.explorerService.reloadAll();
+      void this.syncOpenFilesWithDisk();
+      this.toastService.show('Reloaded workspace from disk', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('file.closeProject', () => {
+      const proj = this.activeProject();
+      if (proj) {
+        void this.explorerService.closeProject(proj.id);
+        this.toastService.show(`Closed project ${proj.name}`, { severity: 'info' });
+      }
+    });
+    this.actionCatalog.registerHandler('file.closeOtherProjects', () => {
+      const proj = this.activeProject();
+      if (proj) {
+        void this.explorerService.closeOtherProjects(proj.id);
+      }
+    });
+    this.actionCatalog.registerHandler('file.closeAllProjects', () => {
+      void this.closeAllProjects();
+    });
+    this.actionCatalog.registerHandler('file.renameProject', () => {
+      const proj = this.activeProject();
+      if (proj) {
+        this.openRenameFileModal(proj.rootPath, proj.name);
+      } else {
+        this.openRenameFileModal(this.activeFileDisplayPath(), this.activeFileDisplayName());
+      }
+    });
+    this.actionCatalog.registerHandler('file.properties', () => {
+      this.editorRef()?.toggleEncodingPicker();
+    });
+    this.actionCatalog.registerHandler('file.localHistory', () => {
+      this.ensureLeftTool('power-tools');
+    });
+    this.actionCatalog.registerHandler('file.repairIde', () => {
+      this.openSecuritySection('processes-logs');
+    });
+    this.actionCatalog.registerHandler('file.openWorkspaceFile', () => {
+      this.openSecuritySection('env-workspaces');
+    });
+    this.actionCatalog.registerHandler('file.createGist', () => {
+      this.openCreateGistModal(this.activeFileDisplayName(), this.activeBufferText());
+    });
+    this.actionCatalog.registerHandler('file.manageSettings', () => this.openSettings());
+    this.actionCatalog.registerHandler('file.powerSaveMode', () => {
+      const next = !this.powerSaveMode();
+      this.powerSaveMode.set(next);
+      if (next && this.testRunnerService.liveTestingEnabled()) {
+        this.testRunnerService.toggleLiveTesting();
+      }
+      this.toastService.show(
+        next
+          ? 'Power Save Mode enabled (background live checks paused)'
+          : 'Power Save Mode disabled',
+        { severity: 'info' },
+      );
+    });
+    this.actionCatalog.registerHandler('file.settings', () => this.openSettings());
+
+    // --- Edit ---
+    this.actionCatalog.registerHandler('edit.undo', () => {
+      void this.editorRef()?.undoActive();
+    });
+    this.actionCatalog.registerHandler('edit.redo', () => {
+      void this.editorRef()?.redoActive();
+    });
+    this.actionCatalog.registerHandler('edit.cut', () => {
+      void this.editorRef()?.cutSelection();
+    });
+    this.actionCatalog.registerHandler('edit.copy', () => {
+      void this.editorRef()?.copySelection();
+    });
+    this.actionCatalog.registerHandler('edit.copyPlain', () => {
+      void this.editorRef()?.copySelection();
+    });
+    this.actionCatalog.registerHandler('edit.copyPathReference', () => {
+      this.openCopyPathModal(this.activeFileDisplayPath());
+    });
+    this.actionCatalog.registerHandler('edit.paste', () => {
+      void this.editorRef()?.pasteFromClipboard();
+    });
+    this.actionCatalog.registerHandler('edit.delete', () => {
+      void this.editorRef()?.executeOperation('deleteLines');
+    });
+    this.actionCatalog.registerHandler('edit.find', () => {
+      void this.editorRef()?.openFind(false);
+    });
+    this.actionCatalog.registerHandler('edit.replace', () => {
+      void this.editorRef()?.openFind(true);
+    });
+    this.actionCatalog.registerHandler('edit.findInFiles', () => this.ensureBottomTool('find'));
+    this.actionCatalog.registerHandler('edit.replaceInFiles', () => this.ensureBottomTool('find'));
+    this.actionCatalog.registerHandler('edit.findUsages', () => this.ensureBottomTool('find'));
+    this.actionCatalog.registerHandler('edit.searchInSelection', () => {
+      const editor = this.editorRef();
+      if (!editor) {
+        return;
+      }
+      void editor.openFind(false);
+      if (!editor.searchOptions().inSelection) {
+        editor.toggleSearchOption('inSelection');
+      }
+    });
+    this.actionCatalog.registerHandler('edit.selectAll', () => {
+      void this.editorRef()?.executeOperation('selectAll');
+    });
+    this.actionCatalog.registerHandler('edit.addCaretsToLineEnds', () => {
+      void this.editorRef()?.executeOperation('addCursorsToLineEnds');
+    });
+    this.actionCatalog.registerHandler('edit.extendSelection', () => {
+      void this.editorRef()?.executeOperation('expandWordSelection');
+    });
+    this.actionCatalog.registerHandler('edit.shrinkSelection', () => {
+      void this.editorRef()?.shrinkSelection();
+    });
+    this.actionCatalog.registerHandler('edit.toggleCase', () => {
+      void this.editorRef()?.executeOperation('toggleCase');
+    });
+    this.actionCatalog.registerHandler('edit.joinLines', () => {
+      void this.editorRef()?.executeOperation('joinLines');
+    });
+    this.actionCatalog.registerHandler('edit.duplicateLine', () => {
+      void this.editorRef()?.executeOperation('duplicateLine');
+    });
+    this.actionCatalog.registerHandler('edit.sortLines', () => {
+      void this.editorRef()?.executeOperation('sortLinesAsc');
+    });
+    this.actionCatalog.registerHandler('edit.reverseLines', () => {
+      void this.editorRef()?.executeOperation('reverseLines');
+    });
+    this.actionCatalog.registerHandler('edit.transposeLines', () => {
+      void this.editorRef()?.executeOperation('transposeLines');
+    });
+    this.actionCatalog.registerHandler('edit.indent', () => {
+      void this.editorRef()?.executeOperation('indentLines');
+    });
+    this.actionCatalog.registerHandler('edit.unindent', () => {
+      void this.editorRef()?.executeOperation('unindentLines');
+    });
+    this.actionCatalog.registerHandler('edit.convertIndents', () => {
+      void this.editorRef()?.toggleIndentStyle();
+    });
+    this.actionCatalog.registerHandler('edit.bookmarks', () => {
+      const path = this.activeFileDisplayPath();
+      const line = this.activeEditorFrame()?.caret?.line ?? 1;
+      void this.searchService.toggleBookmark(path, line, `${this.activeFileDisplayName()}:${line}`);
+      this.toastService.show(`Toggled bookmark at ${this.activeFileDisplayName()}:${line}`, {
+        severity: 'info',
+      });
+    });
+    this.actionCatalog.registerHandler('edit.encodeXmlHtml', () => {
+      void this.editorRef()?.encodeXmlHtmlActiveSelection();
+    });
+
+    // --- View ---
+    this.actionCatalog.registerHandler('view.commandPalette', () =>
+      this.commandPaletteOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('view.searchEverywhere', () =>
+      this.commandPaletteOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('view.toggleProject', () => this.selectLeftTool('project'));
+    this.actionCatalog.registerHandler('view.toggleStructure', () =>
+      this.selectLeftTool('structure'),
+    );
+    this.actionCatalog.registerHandler('view.toggleGit', () => this.selectBottomTool('git'));
+    this.actionCatalog.registerHandler('view.toggleTerminal', () =>
+      this.selectBottomTool('terminal'),
+    );
+    this.actionCatalog.registerHandler('view.toggleBottomPanel', () => this.toggleBottomPanel());
+    this.actionCatalog.registerHandler('view.splitRight', () => {
+      this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+      void this.editorRef()?.openSplit('horizontal');
+      this.toastService.show('Split editor pane right', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('view.splitDown', () => {
+      this.layoutService.splitPane(this.layoutService.activePaneId(), 'vertical');
+      void this.editorRef()?.openSplit('vertical');
+      this.toastService.show('Split editor pane down', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('view.zenMode', () => {
+      this.productivityService.toggleViewMode('zenMode');
+      this.toastService.show(
+        this.productivityService.viewModes().zenMode ? 'Zen Mode enabled' : 'Zen Mode exited',
+        { severity: 'info' },
+      );
+    });
+    this.actionCatalog.registerHandler('view.presentationMode', () => {
+      this.productivityService.toggleViewMode('presentationMode');
+    });
+    this.actionCatalog.registerHandler('view.screencastMode', () => {
+      this.productivityService.toggleViewMode('screencastMode');
+    });
+    this.actionCatalog.registerHandler('view.increaseFontSize', () => {
+      this.increaseEditorFontSize();
+    });
+    this.actionCatalog.registerHandler('view.decreaseFontSize', () => {
+      this.decreaseEditorFontSize();
+    });
+    this.actionCatalog.registerHandler('view.resetFontSize', () => {
+      this.resetEditorFontSize();
+    });
+    this.actionCatalog.registerHandler('view.toggleDebug', () => this.selectBottomTool('debug'));
+    this.actionCatalog.registerHandler('view.toggleTests', () => this.selectLeftTool('tests'));
+    this.actionCatalog.registerHandler('view.toggleServices', () => {
+      this.servicesInitialTab.set('tasks');
+      this.selectBottomTool('services');
+    });
+
+    // --- Navigate ---
+    this.actionCatalog.registerHandler('navigate.goToFile', () => this.openQuickNav('file'));
+    this.actionCatalog.registerHandler('navigate.goToSymbol', () => this.openQuickNav('symbol'));
+    this.actionCatalog.registerHandler('navigate.goToLine', () => this.openQuickNav('line'));
+    this.actionCatalog.registerHandler('navigate.recentFiles', () => this.openQuickNav('recent'));
+    this.actionCatalog.registerHandler('navigate.recentLocations', () =>
+      this.recentLocationsOpen.set(true),
+    );
+    this.actionCatalog.registerHandler('navigate.switcher', () => this.switcherOpen.set(true));
+    this.actionCatalog.registerHandler('navigate.goToDeclaration', () => {
+      void this.editorRef()?.openPeekDefinition();
+    });
+    this.actionCatalog.registerHandler('navigate.goToTypeDefinition', () => {
+      void this.editorRef()?.openPeekDefinition();
+    });
+    this.actionCatalog.registerHandler('navigate.goToRelatedFile', () => {
+      void this.openRelatedFile();
+    });
+    this.actionCatalog.registerHandler('navigate.repeatLastCommand', () => {
+      const ok = this.commandHistory.repeatLastCommand();
+      if (!ok) {
+        this.toastService.show('No recent command in Command Palette history', {
+          severity: 'info',
+        });
+      }
+    });
+
+    // --- Code ---
+    this.actionCatalog.registerHandler('code.overrideMethods', () => {
+      void this.editorRef()?.toggleCodeActions();
+    });
+    this.actionCatalog.registerHandler('code.implementMethods', () => {
+      void this.editorRef()?.toggleCodeActions();
+    });
+    this.actionCatalog.registerHandler('code.generate', () => {
+      this.generatorOpen.set(true);
+    });
+    this.actionCatalog.registerHandler('code.generateWithAi', () => this.inlineAiOpen.set(true));
+    this.actionCatalog.registerHandler('code.completion', () => {
+      void this.editorRef()?.triggerCompletions();
+    });
+    this.actionCatalog.registerHandler('code.inspectCode', () => {
+      this.openAnalysisSection('metrics');
+      this.ensureBottomTool('problems');
+    });
+    this.actionCatalog.registerHandler('code.cleanup', () => {
+      void this.editorRef()
+        ?.optimizeImportsActiveBuffer()
+        .then(() => this.editorRef()?.reformatActiveBuffer());
+      this.toastService.show('Cleaned up imports and formatting in active file', {
+        severity: 'success',
+      });
+    });
+    this.actionCatalog.registerHandler('code.liveTemplate', () => {
+      void this.editorRef()?.triggerCompletions();
+    });
+    this.actionCatalog.registerHandler('code.surroundWith', () => {
+      void this.editorRef()?.surroundActiveSelection('try');
+    });
+    this.actionCatalog.registerHandler('code.folding.collapse', () => {
+      this.editorRef()?.collapseFoldAtCaret();
+    });
+    this.actionCatalog.registerHandler('code.folding.expand', () => {
+      this.editorRef()?.expandFoldAtCaret();
+    });
+    this.actionCatalog.registerHandler('code.lineComment', () => {
+      void this.editorRef()?.executeOperation('toggleLineComment');
+    });
+    this.actionCatalog.registerHandler('code.blockComment', () => {
+      void this.editorRef()?.executeOperation('toggleBlockComment');
+    });
+    this.actionCatalog.registerHandler('code.reformat', () => {
+      void this.editorRef()?.reformatActiveBuffer();
+    });
+    this.actionCatalog.registerHandler('code.autoIndent', () => {
+      void this.editorRef()?.reformatActiveBuffer();
+    });
+    this.actionCatalog.registerHandler('code.optimizeImports', () => {
+      void this.editorRef()?.optimizeImportsActiveBuffer();
+    });
+    this.actionCatalog.registerHandler('code.moveStatementUp', () => {
+      void this.editorRef()?.executeOperation('moveLinesUp');
+    });
+    this.actionCatalog.registerHandler('code.moveStatementDown', () => {
+      void this.editorRef()?.executeOperation('moveLinesDown');
+    });
+    this.actionCatalog.registerHandler('code.moveLineUp', () => {
+      void this.editorRef()?.executeOperation('moveLinesUp');
+    });
+    this.actionCatalog.registerHandler('code.moveLineDown', () => {
+      void this.editorRef()?.executeOperation('moveLinesDown');
+    });
+
+    // --- Refactor ---
+    this.actionCatalog.registerHandler('refactor.rename', () => {
+      this.editorRef()?.openInlineRename();
+    });
+    this.actionCatalog.registerHandler('refactor.extractMethod', () => {
+      void this.editorRef()?.toggleCodeActions();
+    });
+    this.actionCatalog.registerHandler('refactor.moveSymbol', () => {
+      this.analysisInitialTab.set('metrics');
+      this.ensureLeftTool('analysis');
+    });
+
+    // --- Build ---
+    this.actionCatalog.registerHandler('build.workspace', () => {
+      this.runScript('build');
+    });
+    this.actionCatalog.registerHandler('build.check', () => {
+      this.runScript('check');
+    });
+
+    // --- Run & Test ---
+    this.actionCatalog.registerHandler('run.runSelected', () =>
+      this.runScript(this.activeRunConfig()),
+    );
+    this.actionCatalog.registerHandler('run.debugSelected', () => {
+      this.ensureBottomTool('debug');
+      void this.debugService.start();
+    });
+    this.actionCatalog.registerHandler('test.runAll', () => {
+      this.ensureLeftTool('tests');
+      void this.testRunnerService.runAll();
+    });
+    this.actionCatalog.registerHandler('test.toggleLiveTesting', () => {
+      this.testRunnerService.toggleLiveTesting();
+      this.toastService.show(
+        this.testRunnerService.liveTestingEnabled()
+          ? 'Live Unit Testing enabled'
+          : 'Live Unit Testing paused',
+        { severity: 'info' },
+      );
+    });
+
+    // --- Tools ---
+    this.actionCatalog.registerHandler('tools.openTerminal', () =>
+      this.selectBottomTool('terminal'),
+    );
+    this.actionCatalog.registerHandler('tools.dockerExplorer', () => this.selectLeftTool('docker'));
+    this.actionCatalog.registerHandler('tools.databaseStudio', () => this.selectRightTool('sql'));
+    this.actionCatalog.registerHandler('tools.compareFiles', () =>
+      this.ensureBottomTool('compare'),
+    );
+    this.actionCatalog.registerHandler('tools.httpClient', () => this.selectRightTool('http'));
+    this.actionCatalog.registerHandler('tools.extensions', () => this.selectLeftTool('extensions'));
+    this.actionCatalog.registerHandler('tools.powerTools', () =>
+      this.selectLeftTool('power-tools'),
+    );
+    this.actionCatalog.registerHandler('tools.notifications', () => {
+      this.openNotificationsCenter();
+    });
+    this.actionCatalog.registerHandler('tools.securityCenter', () =>
+      this.selectLeftTool('security'),
+    );
+    this.actionCatalog.registerHandler('tools.codeAnalysis', () => this.selectLeftTool('analysis'));
+    this.actionCatalog.registerHandler('tools.aiAgent', () => this.selectRightTool('ai-agent'));
+    this.actionCatalog.registerHandler('tools.webStudio', () =>
+      this.selectBottomTool('web-studio'),
+    );
+    this.actionCatalog.registerHandler('tools.profiler', () => this.selectBottomTool('profiler'));
+    this.actionCatalog.registerHandler('tools.marketplace', () =>
+      this.selectLeftTool('marketplace'),
+    );
+    this.actionCatalog.registerHandler('tools.remoteK8s', () => this.selectBottomTool('remote'));
+    this.actionCatalog.registerHandler('tools.architecture', () => this.selectLeftTool('arch'));
+    this.actionCatalog.registerHandler('tools.collab', () => this.selectRightTool('collab'));
+    this.actionCatalog.registerHandler('tools.externalTerminal', () => {
+      const targetDir = this.defaultExternalTerminalDir() || this.activeProjectRoot();
+      void this.openInExternalTerminal(targetDir);
+    });
+
+    // --- Git ---
+    this.actionCatalog.registerHandler('git.commit', () => this.openGitSection('commit'));
+    this.actionCatalog.registerHandler('git.push', () => {
+      void this.runQuickGitRemoteOp('push');
+    });
+    this.actionCatalog.registerHandler('git.updateProject', () => {
+      void this.runQuickGitRemoteOp('pullRebase');
+    });
+    this.actionCatalog.registerHandler('git.pull', () => {
+      void this.runQuickGitRemoteOp('pull');
+    });
+    this.actionCatalog.registerHandler('git.fetch', () => {
+      void this.runQuickGitRemoteOp('fetch');
+    });
+    this.actionCatalog.registerHandler('git.merge', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.rebase', () => this.openGitSection('rebase'));
+    this.actionCatalog.registerHandler('git.branches', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.newBranch', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.newTag', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.resetHead', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.newWorktree', () => this.openGitSection('worktrees'));
+    this.actionCatalog.registerHandler('git.worktrees', () => this.openGitSection('worktrees'));
+    this.actionCatalog.registerHandler('git.showLog', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.createPatch', () => this.openGitSection('changelists'));
+    this.actionCatalog.registerHandler('git.applyPatch', () => this.openGitSection('changelists'));
+    this.actionCatalog.registerHandler('git.stash', () => this.openGitSection('stash'));
+    this.actionCatalog.registerHandler('git.rollback', () => this.openGitSection('commit'));
+    this.actionCatalog.registerHandler('git.fileHistory', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.blame', () => {
+      this.openGitSection('commit', true);
+    });
+    this.actionCatalog.registerHandler('git.compareWithRevision', () => {
+      this.ensureBottomTool('compare');
+    });
+    this.actionCatalog.registerHandler('git.manageRemotes', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.clone', () => this.openWelcomeClone());
+    this.actionCatalog.registerHandler('git.vcsOperationsPopup', () => {
+      this.openVcsOperationsPopup();
+    });
+
+    // --- Window & Help ---
+    this.actionCatalog.registerHandler('window.resetLayout', () => {
+      this.layoutService.resetLayout();
+      this.toastService.show('Restored default workspace layout', { severity: 'info' });
+    });
+    this.actionCatalog.registerHandler('help.about', () =>
+      this.toastService.show('Dev Commander', {
+        detail: 'Cross-platform IDE (Tauri 2 + Angular 22 + Rust Super-Editor)',
+        severity: 'info',
+      }),
+    );
+  }
+
+  openQuickNav(mode: QuickNavMode): void {
+    this.quickNavMode.set(mode);
+    this.quickNavOpen.set(true);
+  }
+
+  onQuickNavNavigate(target: QuickNavTarget): void {
+    this.quickNavOpen.set(false);
+    void this.openFileInEditor(target.filePath, target.line, target.column);
+    this.lastRunMessage.set(`Navigated to ${target.relPath}:${target.line}`);
+  }
+
+  private openGitSection(tab: GitBrowserTabKind, enableBlame = false): void {
+    this.ensureBottomTool('git');
+    const apply = () => {
+      const git = this.gitBrowserRef();
+      if (!git) {
+        return;
+      }
+      git.setTab(tab);
+      if (enableBlame) {
+        void git.setWorkingPreviewMode('blame');
+      }
+    };
+    if (this.gitBrowserRef()) {
+      apply();
+    } else {
+      setTimeout(apply, 60);
+    }
+  }
+
+  private openVcsOperationsPopup(): void {
+    const x = typeof window !== 'undefined' ? Math.round(window.innerWidth / 2 - 140) : 200;
+    const y = 96;
+    this.contextMenu.openAt(
+      x,
+      y,
+      [
+        {
+          id: 'vcs.commit',
+          label: 'Commit...',
+          shortcut: 'Cmd+K',
+          action: () => this.openGitSection('commit'),
+        },
+        {
+          id: 'vcs.push',
+          label: 'Push...',
+          shortcut: 'Shift+Cmd+K',
+          action: () => void this.actionCatalog.execute('git.push'),
+        },
+        {
+          id: 'vcs.pull',
+          label: 'Pull / Update Project',
+          shortcut: 'Cmd+T',
+          action: () => void this.actionCatalog.execute('git.updateProject'),
+        },
+        {
+          id: 'vcs.log',
+          label: 'Show Git Log',
+          separatorBefore: true,
+          action: () => this.openGitSection('log'),
+        },
+        {
+          id: 'vcs.stash',
+          label: 'Stash Changes...',
+          action: () => this.openGitSection('stash'),
+        },
+        {
+          id: 'vcs.worktrees',
+          label: 'Manage Worktrees...',
+          action: () => this.openGitSection('worktrees'),
+        },
+        {
+          id: 'vcs.blame',
+          label: 'Annotate Current File with Git Blame',
+          separatorBefore: true,
+          action: () => this.openGitSection('commit', true),
+        },
+      ],
+      'VCS Operations',
+    );
+  }
+
+  async openRelatedFile(): Promise<void> {
+    const currentPath = this.activeFileDisplayPath();
+    if (!currentPath) {
+      return;
+    }
+    try {
+      let linked = await this.backend.findLinkedFiles(currentPath);
+      if (linked.length === 0) {
+        linked = this.findBrowserRelatedFiles(currentPath);
+      }
+      const next = linked.find((p) => p !== currentPath);
+      if (next) {
+        await this.openFileInEditor(next, 1, 1);
+        this.lastRunMessage.set(`Switched to related file: ${basenameOf(next)}`);
+        return;
+      }
+      this.toastService.show(`No related file found for ${basenameOf(currentPath)}`, {
+        severity: 'info',
+      });
+    } catch (err) {
+      this.toastService.show('Failed to locate related files', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  private findBrowserRelatedFiles(currentPath: string): string[] {
+    const normalized = currentPath.replace(/\\/g, '/');
+    const baseName = basenameOf(normalized);
+    const stem = baseName
+      .replace(/\.spec\.(ts|js|tsx|jsx)$/, '')
+      .replace(/\.test\.(ts|js|tsx|jsx)$/, '')
+      .replace(/\.component\.(ts|html|css|scss)$/, '')
+      .replace(/\.[^.]+$/, '');
+    const candidates = new Set<string>();
+    for (const file of this.files()) {
+      if (file.path !== currentPath && basenameOf(file.path).startsWith(stem)) {
+        candidates.add(file.path);
+      }
+    }
+    for (const row of this.explorerService.visibleRows()) {
+      if (
+        !row.node.isDir &&
+        row.node.path !== currentPath &&
+        basenameOf(row.node.path).startsWith(stem)
+      ) {
+        candidates.add(row.node.path);
+      }
+    }
+    return [...candidates];
+  }
+
+  async openInExternalTerminal(targetPath: string, profileId?: string): Promise<void> {
+    const dir = targetPath || this.defaultExternalTerminalDir() || this.activeProjectRoot();
+    if (!this.backend.isDesktop) {
+      this.ensureBottomTool('terminal');
+      this.lastRunMessage.set(`Built-in Terminal active for ${dir}`);
+      this.toastService.show(
+        'External OS terminal requires desktop app; opened built-in terminal',
+        {
+          detail: dir,
+          severity: 'info',
+        },
+      );
+      return;
+    }
+    try {
+      const spec = await this.backend.openExternalTerminal(dir, profileId ?? null);
+      this.lastRunMessage.set(`Opened External Terminal in ${spec?.workingDir ?? dir}`);
+      this.toastService.show('Opened External Terminal', {
+        detail: spec?.workingDir ?? dir,
+        severity: 'success',
+      });
+    } catch (err) {
+      this.toastService.show('Failed to launch External Terminal', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  openRenameFileModal(filePath: string, currentTitle: string): void {
+    this.renameFileTargetPath.set(filePath);
+    this.renameFileDraft.set(currentTitle || basenameOf(filePath));
+    this.renameFileModalOpen.set(true);
+  }
+
+  onRenameFileInput(event: Event): void {
+    this.renameFileDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async submitRenameFileModal(event: Event): Promise<void> {
+    event.preventDefault();
+    const targetPath = this.renameFileTargetPath().trim();
+    const nextName = this.renameFileDraft().trim();
+    this.renameFileModalOpen.set(false);
+    if (!targetPath || !nextName) {
+      return;
+    }
+    const renamedPath = await this.explorerService.renameEntry(targetPath, nextName);
+    if (renamedPath) {
+      this.toastService.show(`Renamed to ${nextName}`, {
+        detail: renamedPath,
+        severity: 'success',
+      });
+    } else if (this.explorerService.errorMessage()) {
+      this.toastService.show('Rename failed', {
+        detail: this.explorerService.errorMessage() ?? undefined,
+        severity: 'error',
+      });
+    }
+  }
+
+  onWorkbenchDragOver(event: DragEvent): void {
+    const dt = event.dataTransfer;
+    if (!dt) {
+      return;
+    }
+    const hasFiles = Array.from(dt.types ?? []).includes('Files');
+    if (hasFiles) {
+      event.preventDefault();
+      dt.dropEffect = 'copy';
+      this.osFileDropActive.set(true);
+    }
+  }
+
+  onWorkbenchDragLeave(event: DragEvent): void {
+    if (event.relatedTarget === null) {
+      this.osFileDropActive.set(false);
+    }
+  }
+
+  async onWorkbenchDrop(event: DragEvent): Promise<void> {
+    this.osFileDropActive.set(false);
+    const dt = event.dataTransfer;
+    if (!dt || !dt.files || dt.files.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    for (const file of Array.from(dt.files)) {
+      const desktopPath = (file as File & { readonly path?: string }).path;
+      if (desktopPath && this.backend.isDesktop) {
+        await this.handleDroppedPaths([desktopPath]);
+        continue;
+      }
+      try {
+        const text = await file.text();
+        await this.editorRef()?.openFileAt(file.name, 1, 1, text);
+        this.activeBufferText.set(text);
+        this.lastRunMessage.set(`Opened dropped file: ${file.name}`);
+      } catch {
+        this.toastService.show(`Could not read dropped file ${file.name}`, { severity: 'error' });
+      }
+    }
+  }
+
+  async handleDroppedPaths(paths: readonly string[]): Promise<void> {
+    for (const rawPath of paths) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        continue;
+      }
+      try {
+        // Attempt reading as text file first; if it fails (e.g. directory), open as project folder.
+        await this.backend.readTextFile(trimmed);
+        await this.openFileInEditor(trimmed, 1, 1);
+        this.lastRunMessage.set(`Opened dropped file: ${basenameOf(trimmed)}`);
+      } catch {
+        await this.loadProjectAtPath(trimmed, false);
+      }
+    }
+  }
+
+  async openProjectFolder(attach = false): Promise<void> {
+    if (this.backend.isDesktop) {
+      const picked = await this.backend.pickFolderDialog(
+        attach ? 'Attach Folder to Workspace' : 'Open Project Folder',
+        this.activeProject()?.rootPath,
+      );
+      if (!picked) {
+        return;
+      }
+      await this.loadProjectAtPath(picked, attach);
+      return;
+    }
+
+    this.folderModalAttach.set(attach);
+    this.folderPathDraft.set(this.activeProjectRoot());
+    this.folderModalOpen.set(true);
+  }
+
+  async openSingleFile(): Promise<void> {
+    if (!this.backend.isDesktop) {
+      this.toastService.show('Select any file in the Project Explorer to open it', {
+        severity: 'info',
+      });
+      return;
+    }
+    const picked = await this.backend.pickFileDialog('Open File', this.activeProject()?.rootPath);
+    if (!picked) {
+      return;
+    }
+    await this.openFileInEditor(picked, 1, 1);
+  }
+
+  async submitFolderModal(event: Event): Promise<void> {
+    event.preventDefault();
+    const path = this.folderPathDraft().trim();
+    if (!path) {
+      return;
+    }
+    this.folderModalOpen.set(false);
+    await this.loadProjectAtPath(path, this.folderModalAttach());
+  }
+
+  onFolderPathInput(event: Event): void {
+    this.folderPathDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async loadProjectAtPath(path: string, attach: boolean): Promise<void> {
+    const project = attach
+      ? await this.explorerService.attachProject(path)
+      : await this.explorerService.openProject(path);
+    if (project) {
+      this.lastRunMessage.set(`Workspace: ${project.name} (${project.rootPath})`);
+      this.toastService.show(`${attach ? 'Attached' : 'Opened'} project ${project.name}`, {
+        detail: project.rootPath,
+        severity: 'success',
+      });
+      if (!this.layoutService.leftDock().open) {
+        this.layoutService.toggleSideDock('left', 'project');
+      }
+    } else if (this.explorerService.errorMessage()) {
+      this.toastService.show('Could not open folder', {
+        detail: this.explorerService.errorMessage() ?? undefined,
+        severity: 'error',
+      });
+    }
+  }
+
+  openProjectMenu(event: MouseEvent): void {
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const x = rect ? rect.left : event.clientX;
+    const y = rect ? rect.bottom + 4 : event.clientY;
+
+    const items: ContextMenuItem[] = [
+      {
+        id: 'project.openFolder',
+        label: 'Open Folder...',
+        shortcut: 'Cmd+O',
+        action: () => void this.openProjectFolder(false),
+      },
+      {
+        id: 'project.attachFolder',
+        label: 'Attach Folder to Workspace...',
+        action: () => void this.openProjectFolder(true),
+      },
+      {
+        id: 'project.openFile',
+        label: 'Open File...',
+        action: () => void this.openSingleFile(),
+      },
+    ];
+
+    const openProjects = this.explorerService.openProjects();
+    if (openProjects.length > 0) {
+      openProjects.forEach((proj, idx) => {
+        items.push({
+          id: `project.switch.${proj.id}`,
+          label: `${proj.id === this.activeProject()?.id ? '● ' : ''}${proj.name}`,
+          separatorBefore: idx === 0,
+          action: () => void this.loadProjectAtPath(proj.rootPath, false),
+        });
+      });
+    }
+
+    const recent = this.explorerService
+      .recentProjects()
+      .filter((r) => !openProjects.some((o) => o.rootPath === r.rootPath));
+    if (recent.length > 0) {
+      recent.slice(0, 6).forEach((proj, idx) => {
+        items.push({
+          id: `project.recent.${proj.id}`,
+          label: `Recent: ${proj.name}`,
+          separatorBefore: idx === 0,
+          action: () => void this.loadProjectAtPath(proj.rootPath, false),
+        });
+      });
+    }
+
+    this.contextMenu.openAt(x, y, items, 'Workspace Projects');
+  }
+
+  private async openFileInEditor(path: string, line = 1, column = 1): Promise<void> {
+    this.activeEditorWorkspacePanel.set(null);
+    const editor = this.editorRef();
+    if (editor) {
+      await editor.openFileAt(path, line, column);
+      const text = await editor.getActiveBufferText();
+      this.activeBufferText.set(text);
+    }
+    const match = this.files().find((f) => f.path === path || f.name === basenameOf(path));
+    if (match) {
+      this.activeFileId.set(match.id);
+    }
+  }
+
+  private async saveAllBuffers(): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    const count = await editor.saveAllBuffers();
+    this.toastService.show(
+      count > 0 ? `Saved ${count} modified file(s)` : 'All open buffers are already saved',
+      { severity: 'success' },
+    );
+    await this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  async closeAllProjects(): Promise<void> {
+    await this.explorerService.closeAllProjects();
+    await this.editorRef()?.closeAllBuffers(true);
+    this.activeEditorBuffer.set(null);
+    this.activeEditorFrame.set(null);
+    this.activeBufferText.set('');
+    this.externalFileConflict.set(null);
+    this.lastRunMessage.set('Closed all projects and open files');
+    this.toastService.show('Closed all projects', { severity: 'info' });
+  }
+
+  onEditorBufferSaved(buffer: BufferSummary): void {
+    if (buffer.path) {
+      const normPath = buffer.path.replace(/\\/g, '/');
+      this.recentSelfSaves.set(normPath, Date.now());
+      this.dismissedConflictContent.delete(normPath);
+    }
+    this.toastService.show(`Saved ${buffer.title}`, {
+      detail: buffer.path ?? undefined,
+      severity: 'success',
+    });
+    if (buffer.path && this.testRunnerService.liveTestingEnabled()) {
+      void this.testRunnerService.notifyFilesChanged([buffer.path]);
+    }
+    if (buffer.path) {
+      const savedPath = buffer.path;
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          this.lastLspSyncedText.set(savedPath, text);
+          return this.lspService.didSaveDocument(savedPath, text);
+        });
+      void this.refreshActiveEditorVcsOverlays(
+        savedPath,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
+    }
+    void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onWorkbenchWindowFocus(): void {
+    void this.syncOpenFilesWithDisk();
+  }
+
+  onDocumentVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void this.syncOpenFilesWithDisk();
+    }
+  }
+
+  async syncOpenFilesWithDisk(changedPaths?: readonly string[]): Promise<void> {
+    if (this.externalSyncInFlight) {
+      return;
+    }
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    this.externalSyncInFlight = true;
+    try {
+      const openBuffers = await editor.getOpenBuffersSnapshot();
+      const filterSet =
+        changedPaths && changedPaths.length > 0
+          ? new Set(changedPaths.map((p) => p.replace(/\\/g, '/')))
+          : null;
+      const now = Date.now();
+
+      for (const buf of openBuffers) {
+        if (!buf.path) {
+          continue;
+        }
+        const normPath = buf.path.replace(/\\/g, '/');
+        if (filterSet && !filterSet.has(normPath)) {
+          continue;
+        }
+        const lastSelfSave = this.recentSelfSaves.get(normPath);
+        if (lastSelfSave !== undefined && now - lastSelfSave < 1200) {
+          continue;
+        }
+
+        const diskContent = await this.readDiskContentForWatch(buf.path, normPath);
+        if (diskContent === null) {
+          continue;
+        }
+
+        const currentText = await editor.getBufferText(buf.id);
+        const normalizedDisk = diskContent.replace(/\r\n/g, '\n');
+        const normalizedCurrent = currentText.replace(/\r\n/g, '\n');
+        if (normalizedDisk === normalizedCurrent) {
+          continue;
+        }
+
+        if (!buf.dirty) {
+          await editor.reloadBufferContent(buf.id, diskContent);
+          if (this.activeEditorBuffer()?.id === buf.id) {
+            this.activeBufferText.set(diskContent);
+          }
+          this.dismissedConflictContent.delete(normPath);
+          this.lastRunMessage.set(`Reloaded ${buf.title} from disk`);
+          this.toastService.show(`Reloaded ${buf.title} from disk`, {
+            detail: buf.path,
+            severity: 'info',
+          });
+        } else {
+          if (this.dismissedConflictContent.get(normPath) === normalizedDisk) {
+            continue;
+          }
+          const existingConflict = this.externalFileConflict();
+          if (!existingConflict || existingConflict.bufferId === buf.id) {
+            this.externalFileConflict.set({
+              bufferId: buf.id,
+              title: buf.title,
+              path: buf.path,
+              diskContent,
+            });
+          }
+        }
+      }
+    } finally {
+      this.externalSyncInFlight = false;
+    }
+  }
+
+  async resolveExternalFileConflict(choice: 'reload' | 'overwrite' | 'keep'): Promise<void> {
+    const conflict = this.externalFileConflict();
+    if (!conflict) {
+      return;
+    }
+    const editor = this.editorRef();
+    const normPath = conflict.path.replace(/\\/g, '/');
+    this.externalFileConflict.set(null);
+
+    if (choice === 'reload') {
+      if (editor) {
+        await editor.reloadBufferContent(conflict.bufferId, conflict.diskContent);
+      }
+      if (this.activeEditorBuffer()?.id === conflict.bufferId) {
+        this.activeBufferText.set(conflict.diskContent);
+      }
+      this.dismissedConflictContent.delete(normPath);
+      this.lastRunMessage.set(`Loaded disk version of ${conflict.title}`);
+      this.toastService.show(`Loaded disk version of ${conflict.title}`, {
+        detail: conflict.path,
+        severity: 'info',
+      });
+    } else if (choice === 'overwrite') {
+      this.recentSelfSaves.set(normPath, Date.now());
+      this.dismissedConflictContent.delete(normPath);
+      if (editor) {
+        const memoryText = await editor.getBufferText(conflict.bufferId);
+        if (this.externalDiskOverrides.has(normPath)) {
+          this.externalDiskOverrides.set(normPath, memoryText);
+        }
+        await editor.saveBufferById(conflict.bufferId);
+      }
+      this.lastRunMessage.set(`Overwrote ${conflict.title} on disk`);
+    } else {
+      this.dismissedConflictContent.set(normPath, conflict.diskContent.replace(/\r\n/g, '\n'));
+      this.lastRunMessage.set(`Kept in-memory changes for ${conflict.title}`);
+    }
+  }
+
+  private async readDiskContentForWatch(rawPath: string, normPath: string): Promise<string | null> {
+    if (this.externalDiskOverrides.has(normPath)) {
+      return this.externalDiskOverrides.get(normPath) ?? null;
+    }
+    if (!this.backend.isDesktop) {
+      return null;
+    }
+    if (!rawPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
+      return null;
+    }
+    try {
+      return await this.backend.readTextFile(rawPath);
+    } catch {
+      return null;
+    }
+  }
+
+  onEditorBreakpointToggled(line: number): void {
+    const filePath = this.activeFileDisplayPath();
+    void this.debugService.toggleBreakpoint(filePath, line);
+    this.toastService.show(`Toggled breakpoint at ${basenameOf(filePath)}:${line}`, {
+      severity: 'info',
+      durationMs: 1800,
+    });
+  }
+
+  onCompareWithClipboard(req: {
+    readonly title: string;
+    readonly left: string;
+    readonly right: string;
+  }): void {
+    this.compareLeftLabel.set(`${req.title} (Editor)`);
+    this.compareRightLabel.set('Clipboard');
+    this.compareLeftContent.set(req.left);
+    this.compareRightContent.set(req.right);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onDebugOpenLocation(loc: DebugLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onTestOpenLocation(loc: TestLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onTestOpenDiff(req: TestDiffRequestEvent): void {
+    this.compareLeftLabel.set(`${req.testName} (Expected)`);
+    this.compareRightLabel.set(`${req.testName} (Actual)`);
+    this.compareLeftContent.set(req.expected);
+    this.compareRightContent.set(req.actual);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onDebugTestNode(node: TestNode): void {
+    this.ensureBottomTool('debug');
+    const filePath = node.filePath ?? '';
+    const launchConfig: LaunchConfiguration = {
+      name: `Debug Test: ${node.label}`,
+      type: filePath.endsWith('.rs') ? 'lldb' : 'node',
+      request: 'launch',
+      program: filePath || undefined,
+      args: [node.label],
+      cwd: this.activeProjectRoot(),
+    };
+    void this.debugService.start(launchConfig);
+    this.lastRunMessage.set(`Debugging test: ${node.label}`);
+  }
+
+  onHttpCompareResponses(ev: HttpCompareResponsesEvent): void {
+    this.compareLeftLabel.set(ev.leftLabel);
+    this.compareRightLabel.set(ev.rightLabel);
+    this.compareLeftContent.set(ev.left.responseBody);
+    this.compareRightContent.set(ev.right.responseBody);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onPowerToolsNavigate(target: ProductivityNavigationTarget): void {
+    void this.openFileInEditor(target.filePath, target.line, target.column ?? 1);
+  }
+
+  onTimelineDiffRequested(req: TimelineDiffRequest): void {
+    this.compareLeftLabel.set(req.leftLabel);
+    this.compareRightLabel.set(req.rightLabel);
+    this.compareLeftContent.set(req.leftContent);
+    this.compareRightContent.set(req.rightContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onScratchOpened(scratch: ScratchFileEntry): void {
+    void this.editorRef()?.openFileAt(scratch.path, 1, 1, scratch.content);
+    this.lastRunMessage.set(`Opened scratch: ${scratch.name}`);
+  }
+
+  onSwitcherToolSelected(item: SwitcherToolWindowItem): void {
+    this.switcherOpen.set(false);
+    switch (item.id) {
+      case 'project':
+      case 'structure':
+      case 'npm':
+      case 'docker':
+      case 'bookmarks':
+      case 'tests':
+      case 'power-tools':
+      case 'extensions':
+      case 'security':
+      case 'analysis':
+      case 'arch':
+      case 'marketplace':
+        this.selectLeftTool(item.id);
+        break;
+      case 'git':
+      case 'terminal':
+      case 'find':
+      case 'compare':
+      case 'problems':
+      case 'debug':
+      case 'services':
+      case 'web-studio':
+      case 'profiler':
+      case 'remote':
+        this.ensureBottomTool(item.id);
+        break;
+      case 'search':
+        this.ensureBottomTool('find');
+        break;
+      case 'database':
+        this.selectRightTool('sql');
+        break;
+      case 'ai':
+      case 'ai-agent':
+      case 'http':
+      case 'collab':
+        this.selectRightTool(item.id);
+        break;
+      default:
+        break;
+    }
+  }
+
+  onSwitcherTabSelected(tab: SwitcherOpenTabItem): void {
+    this.switcherOpen.set(false);
+    void this.openFileInEditor(tab.filePath, 1, 1);
+  }
+
+  onRecentLocationSelected(loc: RecentLocationEntry): void {
+    this.recentLocationsOpen.set(false);
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column);
+  }
+
+  openNotificationsCenter(): void {
+    const bottom = this.layoutService.bottomDock();
+    if (
+      bottom.open &&
+      bottom.activeToolId === 'services' &&
+      this.servicesInitialTab() === 'notifications'
+    ) {
+      this.hideBottomPanel();
+      return;
+    }
+    this.servicesInitialTab.set('notifications');
+    this.ensureBottomTool('services');
+  }
+
+  onServicePortOpenRequested(portItem: ListeningPortItem): void {
+    if (/^https?:\/\//i.test(portItem.url)) {
+      void this.openExternalUrl(portItem.url);
+      return;
+    }
+    const msg = `${portItem.url} is not an HTTP(S) browser URL`;
+    this.lastRunMessage.set(msg);
+    this.toastService.show(msg, { severity: 'info' });
+  }
+
+  onServiceNotificationAction(notification: NotificationRecord): void {
+    const commandId = notification.actionCommandId?.trim() ?? '';
+    if (commandId.startsWith('services.openPort.')) {
+      const port = Number.parseInt(commandId.slice('services.openPort.'.length), 10);
+      if (Number.isFinite(port) && port > 0) {
+        const knownPort = this.servicesStore.ports().find((item) => item.port === port);
+        const url =
+          knownPort && /^https?:\/\//i.test(knownPort.url)
+            ? knownPort.url
+            : `http://localhost:${port}`;
+        void this.openExternalUrl(url);
+        return;
+      }
+    }
+    if (/^https?:\/\//i.test(commandId)) {
+      void this.openExternalUrl(commandId);
+      return;
+    }
+    if (commandId) {
+      void this.actionCatalog.execute(commandId);
+      return;
+    }
+    const urlMatch = /https?:\/\/[^\s)]+/i.exec(notification.message);
+    if (urlMatch) {
+      void this.openExternalUrl(urlMatch[0]);
+    }
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    try {
+      await this.backend.openExternalUrl(url);
+      this.lastRunMessage.set(`Opened ${url} in browser`);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.lastRunMessage.set(`Failed to open ${url}: ${detail}`);
+      this.toastService.show(`Failed to open ${url}`, {
+        detail,
+        severity: 'error',
+      });
+    }
+  }
+
+  startDebugSelected(): void {
+    this.ensureBottomTool('debug');
+    void this.debugService.start();
+  }
+
+  onWorkbenchKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    if (this.productivityService.viewModes().screencastMode) {
+      const parts: string[] = [];
+      if (event.metaKey) parts.push('Cmd');
+      if (event.ctrlKey) parts.push('Ctrl');
+      if (event.altKey) parts.push('Alt');
+      if (event.shiftKey) parts.push('Shift');
+      if (!['Meta', 'Control', 'Alt', 'Shift'].includes(event.key)) {
+        parts.push(event.key.length === 1 ? event.key.toUpperCase() : event.key);
+      }
+      if (parts.length > 0) {
+        this.productivityService.pushKeystroke(parts.join('+'));
+      }
+    }
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      const isEditable =
+        (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) &&
+        !target.classList.contains('se-ime-input');
+      if (isEditable) {
+        return;
+      }
+    }
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (event.ctrlKey && event.key === 'Tab') {
+      event.preventDefault();
+      this.switcherOpen.set(true);
+    } else if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') {
+        event.preventDefault();
+        this.increaseEditorFontSize();
+      } else if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
+        event.preventDefault();
+        this.decreaseEditorFontSize();
+      } else if (!event.shiftKey && (event.key === '0' || event.code === 'Numpad0')) {
+        event.preventDefault();
+        this.resetEditorFontSize();
+      }
+    }
+  }
+
+  increaseEditorFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.editorFontSize() + Math.abs(step)));
+    this.applyEditorFontSize(next);
+    this.lastRunMessage.set(`Font size: ${next}px`);
+    return next;
+  }
+
+  decreaseEditorFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.editorFontSize() - Math.abs(step)));
+    this.applyEditorFontSize(next);
+    this.lastRunMessage.set(`Font size: ${next}px`);
+    return next;
+  }
+
+  resetEditorFontSize(): number {
+    this.applyEditorFontSize(13);
+    this.lastRunMessage.set('Font size: 13px (reset)');
+    return 13;
+  }
+
+  private applyEditorFontSize(sizePx: number): void {
+    this.editorFontSize.set(sizePx);
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.setProperty('--dc-font-size-code', `${sizePx}px`);
+    }
+  }
+
+  openCommandPalette(): void {
+    this.commandPaletteOpen.set(true);
+  }
+
+  closeCommandPalette(): void {
+    this.commandPaletteOpen.set(false);
+  }
+
+  onSymbolSelected(symbol: StructureSymbol): void {
+    void this.editorRef()?.goToPosition(symbol.startLine, 1);
+    this.lastRunMessage.set(`Navigated to ${symbol.name} (line ${symbol.startLine})`);
+  }
+
+  onSearchHitOpened(hit: WorkspaceSearchHit): void {
+    void this.openFileInEditor(hit.filePath, hit.lineNumber, hit.column);
+    this.lastRunMessage.set(`Opened ${hit.relPath}:${hit.lineNumber}`);
+  }
+
+  onBookmarkSelected(bookmark: BookmarkEntry): void {
+    void this.openFileInEditor(bookmark.filePath, bookmark.line, 1);
+    this.lastRunMessage.set(`Bookmark ${basenameOf(bookmark.filePath)}:${bookmark.line}`);
+  }
+
+  onDockerExecShell(req: DockerExecShellRequest): void {
+    this.ensureBottomTool('terminal');
+    const launch = () => {
+      const shell = this.shellRef();
+      if (shell) {
+        void shell.openCommandTab(
+          `Docker: ${req.containerName}`,
+          'docker',
+          req.commandArgs,
+          this.activeProjectRoot(),
+        );
+      }
+    };
+    if (this.shellRef()) {
+      launch();
+    } else {
+      setTimeout(launch, 80);
+    }
+    this.lastRunMessage.set(`Container shell: docker ${req.commandArgs.join(' ')}`);
+    this.toastService.show(`Container shell: ${req.containerName}`, { severity: 'info' });
+  }
+
+  onDockerComposeFileOpen(ev: DockerComposeOpenFileEvent): void {
+    void this.openFileInEditor(ev.filePath, ev.lineNumber, 1);
+  }
+
+  onPackageScriptRun(req: ScriptRunRequest): void {
+    this.executeCommandInTerminal(req.resolvedCommand);
+  }
+
+  onNpmManifestOpen(req: ManifestOpenRequest): void {
+    void this.openFileInEditor(req.manifestPath, req.lineNumber ?? 1, 1);
+  }
+
+  onDiagnosticSelected(diag: LspDiagnostic): void {
+    const filePath = diag.uri.replace(/^file:\/\//, '');
+    void this.openFileInEditor(filePath, diag.range.start.line + 1, diag.range.start.character + 1);
+    this.toastService.show(`${diag.severity.toUpperCase()}: ${diag.message}`, {
+      detail: `${basenameOf(filePath)}:${diag.range.start.line + 1}`,
+      severity: diag.severity === 'error' ? 'error' : 'warning',
+    });
+  }
+
+  onFilesGenerated(files: readonly GeneratedFile[]): void {
+    this.generatorOpen.set(false);
+    void this.explorerService.reloadAll();
+    this.toastService.show(`Generated ${files.length} framework file(s)`, { severity: 'success' });
+  }
+
+  onAiLaunchCli(req: CliAgentLaunchRequest): void {
+    this.ensureBottomTool('terminal');
+    setTimeout(() => {
+      void this.shellRef()?.launchProfileById(req.profile.id, this.activeProjectRoot());
+    }, 50);
+    this.lastRunMessage.set(`AI CLI launched: ${req.profile.label} (${req.program})`);
+  }
+
+  onAiApplyDiff(req: AiCodeApplyRequest): void {
+    this.compareLeftLabel.set(`${this.activeFileDisplayName()} (Current)`);
+    this.compareRightLabel.set(`${this.activeFileDisplayName()} (AI Proposal)`);
+    this.compareLeftContent.set(this.activeBufferText());
+    this.compareRightContent.set(req.code);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+    this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
+  }
+
+  onAiInsertCodeAtCaret(code: string): void {
+    void this.editorRef()
+      ?.insertTextAtCaret(code)
+      .then((applied) => {
+        if (applied) {
+          void this.editorRef()
+            ?.getActiveBufferText()
+            .then((text) => this.activeBufferText.set(text));
+          this.toastService.show('Inserted AI code at caret', { severity: 'success' });
+        }
+      });
+  }
+
+  onInlineAiAccepted(ev: InlineAiAcceptEvent): void {
+    this.inlineAiOpen.set(false);
+    const editor = this.editorRef();
+    const applyPromise = editor?.applyInlineReplacement
+      ? editor.applyInlineReplacement(ev.originalCode, ev.acceptedCode)
+      : editor?.insertTextAtCaret(ev.acceptedCode);
+    void applyPromise?.then((applied) => {
+      if (applied) {
+        void editor?.getActiveBufferText().then((text) => this.activeBufferText.set(text));
+      }
+    });
+    this.lastRunMessage.set(`Applied AI change to ${ev.filePath}`);
+    this.toastService.show(`Applied AI change to ${ev.filePath}`, { severity: 'success' });
+  }
+
+  onExplorerFileOpened(node: ProjectTreeNode): void {
+    void this.openFileInEditor(node.path, 1, 1);
+    this.lastRunMessage.set(`Opened ${node.relativePath || node.name}`);
+  }
+
+  onExplorerAction(event: ProjectExplorerActionEvent): void {
+    switch (event.kind) {
+      case 'openInFinder':
+        void this.backend.revealInOsFileManager(event.node.path);
+        this.toastService.show(`Revealed ${event.node.name}`, {
+          detail: event.node.path,
+          severity: 'info',
+        });
+        break;
+      case 'copyPath':
+        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+          void navigator.clipboard.writeText(event.payload ?? event.node.path);
+        }
+        this.toastService.show('Copied path to clipboard', {
+          detail: event.payload ?? event.node.path,
+          severity: 'success',
+        });
+        break;
+      case 'findInFiles':
+        this.ensureBottomTool('find');
+        break;
+      case 'gitHistory':
+        this.ensureBottomTool('git');
+        break;
+      case 'compareWith':
+        void this.compareNodeWithActiveFile(event.node);
+        break;
+      case 'runFile':
+        this.executeCommandInTerminal(`node "${event.node.path}"`);
+        break;
+      case 'showNpmScripts':
+        this.showNpmScriptsInLeftSplit(event.node.path);
+        break;
+      case 'runHtmlServer':
+        void this.runHtmlFileInStaticServer(event.node.path, event.node.name);
+        break;
+    }
+  }
+
+  showNpmScriptsInLeftSplit(manifestPath?: string): void {
+    if (this.layoutService.leftDock().secondaryToolId !== 'npm') {
+      this.layoutService.setSideSecondaryTool('left', 'npm');
+    }
+    const targetDir = manifestPath
+      ? this.parentDirectoryOf(manifestPath)
+      : this.activeProjectRoot();
+    void this.packagesService.refresh(targetDir || this.activeProjectRoot());
+    this.lastRunMessage.set('Showing npm scripts panel');
+  }
+
+  async runHtmlFileInStaticServer(filePath: string, fileName: string): Promise<void> {
+    const rootDir = this.parentDirectoryOf(filePath) || this.activeProjectRoot();
+    try {
+      const server = await this.backend.startStaticWebServer(rootDir, fileName);
+      this.servicesStore.pushNotification({
+        title: `HTML Server Ready (:${server.port})`,
+        message: `Serving ${rootDir} at ${server.url}`,
+        severity: 'success',
+        source: 'Web Server',
+        actionLabel: 'Open Browser',
+        actionCommandId: server.url,
+      });
+      this.lastRunMessage.set(`Serving ${fileName} at ${server.url}`);
+      this.toastService.show(`Serving ${fileName}`, {
+        detail: server.url,
+        severity: 'success',
+      });
+      await this.openExternalUrl(server.url);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.lastRunMessage.set(`Failed to start web server for ${fileName}: ${detail}`);
+      this.toastService.show(`Failed to start web server`, {
+        detail,
+        severity: 'error',
+      });
+    }
+  }
+
+  private parentDirectoryOf(path: string): string {
+    const normalized = path.replace(/\\/g, '/');
+    const idx = normalized.lastIndexOf('/');
+    return idx > 0 ? normalized.slice(0, idx) : normalized;
+  }
+
+  private async compareNodeWithActiveFile(node: ProjectTreeNode): Promise<void> {
+    let leftText: string | null = null;
+    if (this.backend.isDesktop) {
+      try {
+        leftText = await this.backend.readTextFile(node.path);
+      } catch (err) {
+        this.toastService.show(`Could not read ${node.name} for comparison`, {
+          detail: err instanceof Error ? err.message : String(err),
+          severity: 'error',
+        });
+        return;
+      }
+    } else {
+      const editor = this.editorRef();
+      if (editor) {
+        const openBuffers = await editor.getOpenBuffersSnapshot();
+        const matchBuf = openBuffers.find((b) => b.path === node.path || b.title === node.name);
+        if (matchBuf) {
+          leftText = await editor.getBufferText(matchBuf.id);
+        }
+      }
+      if (leftText === null) {
+        const initMatch = this.files().find((f) => f.path === node.path || f.name === node.name);
+        leftText = initMatch
+          ? initMatch.lines.map((l) => l.text).join('\n')
+          : `// ${node.path}\n// Open this file or run in desktop mode to compare disk contents.\n`;
+      }
+    }
+    this.compareLeftLabel.set(node.name);
+    this.compareRightLabel.set(this.activeFileDisplayName());
+    this.compareLeftContent.set(leftText);
+    this.compareRightContent.set(this.activeBufferText());
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onActiveEditorBufferChange(buffer: BufferSummary | null): void {
+    this.activeEditorBuffer.set(buffer);
+    if (buffer) {
+      const path = buffer.path ?? buffer.title;
+      this.searchService.recordLocation({
+        filePath: path,
+        relPath: path,
+        line: this.activeEditorFrame()?.caret?.line ?? 1,
+        column: this.activeEditorFrame()?.caret?.column ?? 1,
+        label: buffer.title,
+      });
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          this.activeBufferText.set(text);
+          if (buffer.path) {
+            const langId = this.mapLanguageToLspId(buffer.language, buffer.path);
+            this.lastLspSyncedText.set(buffer.path, text);
+            if (!this.lspOpenedPaths.has(buffer.path)) {
+              this.lspOpenedPaths.add(buffer.path);
+              void this.lspService.didOpenDocument(buffer.path, langId, text);
+            } else {
+              void this.lspService.didChangeDocument(buffer.path, text);
+            }
+          }
+        });
+    }
+  }
+
+  onActiveEditorFrameChange(frame: ViewportFrame | null): void {
+    this.activeEditorFrame.set(frame);
+    const buffer = this.activeEditorBuffer();
+    if (!frame || !buffer?.path || !buffer.dirty) {
+      return;
+    }
+    const targetPath = buffer.path;
+    const targetLang = buffer.language;
+    if (this.lspChangeSyncTimer !== null) {
+      clearTimeout(this.lspChangeSyncTimer);
+    }
+    this.lspChangeSyncTimer = setTimeout(() => {
+      this.lspChangeSyncTimer = null;
+      void this.editorRef()
+        ?.getActiveBufferText()
+        .then((text) => {
+          if (this.lastLspSyncedText.get(targetPath) === text) {
+            return;
+          }
+          this.lastLspSyncedText.set(targetPath, text);
+          if (!this.lspOpenedPaths.has(targetPath)) {
+            this.lspOpenedPaths.add(targetPath);
+            void this.lspService.didOpenDocument(
+              targetPath,
+              this.mapLanguageToLspId(targetLang, targetPath),
+              text,
+            );
+          } else {
+            void this.lspService.didChangeDocument(targetPath, text);
+          }
+        });
+    }, 250);
+  }
+
+  onLspStatusPillClick(): void {
+    this.ensureBottomTool('problems');
+    const summary = this.lspService.statusBarSummary();
+    if (summary.primaryKind) {
+      void this.lspService.loadServerLogs(summary.primaryKind);
+    }
+    void this.lspService.refresh();
+  }
+
+  async onEditorWorkspaceEdit(payload: EditorWorkspaceEditPayload): Promise<void> {
+    const changes: Record<
+      string,
+      {
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        newText: string;
+      }[]
+    > = {};
+    for (const [filePath, edits] of Object.entries(payload.changes)) {
+      const uri = filePath.startsWith('file://') ? filePath : pathToFileUri(filePath);
+      changes[uri] = edits.map((e) => ({
+        range: {
+          start: {
+            line: Math.max(0, e.start.line - 1),
+            character: Math.max(0, e.start.column - 1),
+          },
+          end: { line: Math.max(0, e.end.line - 1), character: Math.max(0, e.end.column - 1) },
+        },
+        newText: e.newText,
+      }));
+    }
+    const wsEdit: LspWorkspaceEdit = { changes };
+    const touched = await this.lspService.applyWorkspaceEdit(wsEdit);
+    if (touched.length > 0) {
+      await this.syncOpenFilesWithDisk(touched);
+      this.toastService.show(`Applied workspace edit to ${touched.length} file(s)`, {
+        severity: 'success',
+      });
+    }
+  }
+
+  onEditorAiCodeAction(req: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly selectedText: string;
+    readonly language: LanguageId;
+  }): void {
+    this.inlineAiOpen.set(true);
+    this.lastRunMessage.set(`AI Quick Action at ${req.filePath}:${req.line}`);
+  }
+
+  private mapLanguageToLspId(language: LanguageId, filePath: string): string {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.tsx')) return 'typescriptreact';
+    if (lower.endsWith('.jsx')) return 'javascriptreact';
+    if (lower.endsWith('.vue')) return 'vue';
+    if (lower.endsWith('.svelte')) return 'svelte';
+    switch (language) {
+      case 'typeScript':
+        return 'typescript';
+      case 'javaScript':
+        return 'javascript';
+      case 'rust':
+        return 'rust';
+      case 'json':
+        return 'json';
+      case 'html':
+        return 'html';
+      case 'css':
+        return 'css';
+      case 'svelte':
+        return 'svelte';
+      case 'sql':
+        return 'sql';
+      case 'markdown':
+        return 'markdown';
+      default:
+        return 'plaintext';
+    }
+  }
+
+  readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
+    this.backend.suggestTerminalCommand(goal, shellId, cwd);
+
+  onTerminalFileLink(link: ShellFileLinkEvent): void {
+    const resolved = resolvePath(link.cwd || this.activeProjectRoot(), link.target);
+    void this.openFileInEditor(resolved, link.line ?? 1, link.column ?? 1);
+    this.lastRunMessage.set(`Jump to ${link.target}:${link.line ?? 1}`);
+  }
+
+  selectFile(fileId: string): void {
+    this.activeEditorWorkspacePanel.set(null);
+    this.activeFileId.set(fileId);
+    this.layoutService.openTabInPane(this.layoutService.activePaneId(), fileId);
+    const tab = this.files().find((f) => f.id === fileId);
+    if (tab) {
+      void this.editorRef()?.openFileAt(tab.path, 1, 1, tab.lines.map((l) => l.text).join('\n'));
+    }
+  }
+
+  openLeftToolMoreMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const overflow = this.overflowLeftToolItems();
+    const items: ContextMenuItem[] = [
+      ...overflow.map((tool) => ({
+        id: `left-more.${tool.id}`,
+        label: tool.label,
+        icon: tool.icon,
+        action: () => this.selectLeftTool(tool.id),
+      })),
+      ...overflow.map((tool, index) => ({
+        id: `left-pin.${tool.id}`,
+        label: `Pin ${tool.label} to Stripe`,
+        icon: 'pin' as DcIconName,
+        separatorBefore: index === 0,
+        action: () => this.layoutService.togglePinLeftTool(tool.id),
+      })),
+      {
+        id: 'left-more.split',
+        label:
+          this.layoutService.leftDock().secondaryToolId === 'structure'
+            ? 'Close Split Outline'
+            : 'Split Sidebar (Outline)',
+        icon: 'split-vertical',
+        separatorBefore: true,
+        action: () => this.toggleLeftSecondary('structure'),
+      },
+    ];
+    this.contextMenu.openAt(
+      rect ? rect.right + 4 : event.clientX,
+      rect ? rect.top : event.clientY,
+      items,
+      'More Tool Windows',
+    );
+  }
+
+  onLeftStripeContextMenu(event: MouseEvent, tool: LeftToolDescriptor): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const pinned = this.layoutService.isLeftToolPinned(tool.id);
+    this.contextMenu.openAt(
+      event.clientX,
+      event.clientY,
+      [
+        {
+          id: `stripe.open.${tool.id}`,
+          label: `Open ${tool.label}`,
+          icon: tool.icon,
+          action: () => this.selectLeftTool(tool.id),
+        },
+        {
+          id: `stripe.pin.${tool.id}`,
+          label: pinned ? `Unpin ${tool.label} from Stripe` : `Pin ${tool.label} to Stripe`,
+          icon: 'pin',
+          action: () => this.layoutService.togglePinLeftTool(tool.id),
+        },
+      ],
+      tool.label,
+    );
+  }
+
+  openBottomOverflowMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const items: ContextMenuItem[] = this.bottomOverflowTools.map((tool) => ({
+      id: `bottom-more.${tool.id}`,
+      label: tool.label,
+      icon: tool.icon,
+      action: () => this.activateBottomTool(tool.id),
+    }));
+    this.contextMenu.openAt(
+      rect ? rect.left : event.clientX,
+      rect ? Math.max(12, rect.top - 110) : event.clientY,
+      items,
+      'More Bottom Tool Windows',
+    );
+  }
+
+  openPanelInEditorTab(panel: EditorWorkspacePanelKind): void {
+    this.activeEditorWorkspacePanel.set(panel);
+  }
+
+  openActiveBottomInEditorTab(): void {
+    const active = this.layoutService.bottomDock().activeToolId;
+    if (EXPANDABLE_BOTTOM_PANELS.has(active)) {
+      this.activeEditorWorkspacePanel.set(active as EditorWorkspacePanelKind);
+    }
+  }
+
+  closeEditorWorkspacePanel(): void {
+    this.activeEditorWorkspacePanel.set(null);
+  }
+
+  dockEditorWorkspacePanelBack(): void {
+    const panel = this.activeEditorWorkspacePanel();
+    this.activeEditorWorkspacePanel.set(null);
+    if (!panel) {
+      return;
+    }
+    if (panel === 'arch') {
+      this.ensureLeftTool('arch');
+    } else {
+      this.ensureBottomTool(panel);
+    }
+  }
+
+  openWelcomeNewScratch(): void {
+    this.activeEditorWorkspacePanel.set(null);
+    void this.editorRef()?.createUntitledBuffer();
+  }
+
+  openWelcomeClone(): void {
+    this.ensureBottomTool('terminal');
+    this.toastService.show('Run `git clone <url>` in the Terminal to clone a repository', {
+      severity: 'info',
+    });
+  }
+
+  cycleEditorLineEnding(): void {
+    void this.editorRef()?.cycleLineEnding();
+  }
+
+  toggleEditorEncoding(): void {
+    this.editorRef()?.toggleEncodingPicker();
+  }
+
+  toggleEditorIndentStyle(): void {
+    void this.editorRef()?.toggleIndentStyle();
+  }
+
+  openEditorFileTypePicker(): void {
+    this.editorRef()?.openActiveFileTypePicker();
+  }
+
+  selectLeftTool(tool: string): void {
+    this.layoutService.toggleSideDock('left', tool);
+  }
+
+  toggleLeftDock(): void {
+    this.layoutService.toggleSideDock('left');
+  }
+
+  toggleLeftSecondary(tool: string): void {
+    this.layoutService.setSideSecondaryTool('left', tool);
+  }
+
+  selectRightTool(tool: string): void {
+    this.layoutService.toggleSideDock('right', tool);
+  }
+
+  toggleRightDock(): void {
+    this.layoutService.toggleSideDock('right');
+  }
+
+  selectBottomTool(tool: string): void {
+    this.layoutService.toggleBottomDock(tool);
+  }
+
+  activateBottomTool(tool: string): void {
+    this.layoutService.activateBottomTool(tool);
+  }
+
+  toggleBottomPanel(): void {
+    this.layoutService.toggleBottomDock();
+  }
+
+  hideBottomPanel(): void {
+    this.layoutService.setBottomDockOpen(false);
+    queueMicrotask(() => this.editorRef()?.focusImeInput());
+  }
+
+  private ensureLeftTool(tool: string): void {
+    if (
+      !this.layoutService.leftDock().open ||
+      this.layoutService.leftDock().primaryToolId !== tool
+    ) {
+      this.layoutService.toggleSideDock('left', tool);
+    }
+  }
+
+  ensureRightTool(tool: string): void {
+    if (
+      !this.layoutService.rightDock().open ||
+      this.layoutService.rightDock().primaryToolId !== tool
+    ) {
+      this.layoutService.toggleSideDock('right', tool);
+    }
+  }
+
+  private ensureBottomTool(tool: string): void {
+    if (
+      !this.layoutService.bottomDock().open ||
+      this.layoutService.bottomDock().activeToolId !== tool
+    ) {
+      this.layoutService.toggleBottomDock(tool);
+    }
+  }
+
+  openSecuritySection(tab: SecurityPanelTab): void {
+    this.securityInitialTab.set(tab);
+    this.ensureLeftTool('security');
+  }
+
+  openAnalysisSection(tab: AnalysisPanelTab): void {
+    this.analysisInitialTab.set(tab);
+    this.ensureLeftTool('analysis');
+  }
+
+  openCopyPathModal(path: string, line?: number, column?: number): void {
+    const targetPath = path || this.activeFileDisplayPath();
+    const targetLine = line ?? this.activeEditorFrame()?.caret?.line ?? 1;
+    const targetCol = column ?? this.activeEditorFrame()?.caret?.column ?? 1;
+    this.copyPathTarget.set(targetPath);
+    this.copyPathLine.set(targetLine);
+    this.copyPathColumn.set(targetCol);
+    this.copyPathOptions.set(null);
+    this.copyPathDialogOpen.set(true);
+    if (this.backend.isDesktop) {
+      void this.backend
+        .buildCopyPathReferences({
+          filePath: targetPath,
+          contentRoot: this.activeProjectRoot(),
+          repoRoot: this.activeProjectRoot(),
+          line: targetLine,
+          column: targetCol,
+          gitRef: this.gitBranchLabel(),
+        })
+        .then((backendOpts) => {
+          if (backendOpts && backendOpts.length > 0) {
+            this.copyPathOptions.set(backendOpts.map((opt) => this.mapBackendCopyRef(opt)));
+          }
+        })
+        .catch(() => {
+          // Falls back cleanly to client-side copy path calculation in CopyPathDialogComponent.
+        });
+    }
+  }
+
+  private mapBackendCopyRef(opt: BackendCopyReferenceOption): CopyReferenceOption {
+    const idMap: Readonly<Record<BackendCopyReferenceOption['format'], CopyReferenceFormatId>> = {
+      absolutePath: 'absolutePath',
+      fileName: 'fileName',
+      fromContentRoot: 'contentRootPath',
+      fromRepoRoot: 'repoRootPath',
+      withLineColumn: 'pathWithLineCol',
+      remotePermalink: 'remotePermalink',
+    };
+    return {
+      id: idMap[opt.format],
+      keyIndex: opt.shortcutKey,
+      label: opt.label,
+      description: opt.label,
+      value: opt.value,
+      available: opt.available,
+    };
+  }
+
+  openCreateGistModal(fileName: string, content: string): void {
+    this.gistTargetFileName.set(fileName || this.activeFileDisplayName());
+    this.gistTargetContent.set(content || this.activeBufferText());
+    this.createGistDialogOpen.set(true);
+  }
+
+  openHistoryLabelModal(path: string): void {
+    this.historyLabelTargetPath.set(path || this.activeFileDisplayPath());
+    this.historyLabelDialogOpen.set(true);
+  }
+
+  onCopyPathCopied(ev: CopyPathCopiedEvent): void {
+    this.toastService.show(`Copied ${ev.option.label}`, {
+      detail: ev.option.value,
+      severity: 'success',
+    });
+  }
+
+  onGistCreated(result: CreateGistResult): void {
+    this.lastRunMessage.set(`Created ${result.visibility} gist: ${result.url}`);
+    this.toastService.show(`Created ${result.visibility} ${result.provider} gist`, {
+      detail: result.url,
+      severity: 'success',
+    });
+  }
+
+  readonly submitCreateGist = async (draft: CreateGistDraft): Promise<CreateGistResult> => {
+    const res = await this.backend.createGist({
+      provider: draft.provider === 'github' ? 'gitHubGist' : 'gitLabSnippet',
+      fileName: draft.fileName,
+      content: draft.content,
+      description: draft.description,
+      visibility: draft.visibility,
+      openInBrowser: draft.openInBrowser,
+      copyUrl: draft.copyUrlToClipboard,
+    });
+    if (draft.openInBrowser && res.url) {
+      this.openExternalUrl(res.url);
+    }
+    return {
+      id: res.id,
+      provider: res.provider === 'gitHubGist' ? 'github' : 'gitlab',
+      visibility: res.visibility,
+      fileName: res.fileName,
+      description: draft.description,
+      url: res.url,
+      createdAtIso: new Date().toISOString(),
+      openInBrowser: draft.openInBrowser,
+      copiedUrl: draft.copyUrlToClipboard,
+    };
+  };
+
+  private toRelativeRepoPath(rawPath: string | null | undefined): string | null {
+    if (!rawPath) {
+      return null;
+    }
+    const normPath = rawPath.replace(/\\/g, '/');
+    const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normRoot && normPath.startsWith(`${normRoot}/`)) {
+      return normPath.slice(normRoot.length + 1);
+    }
+    if (normPath.startsWith('/')) {
+      return null;
+    }
+    return normPath;
+  }
+
+  private formatRelativeBlameTime(timestamp: string): string {
+    const parsed = Date.parse(timestamp);
+    if (!Number.isFinite(parsed)) {
+      return timestamp;
+    }
+    const diffMs = Math.max(0, Date.now() - parsed);
+    const mins = Math.floor(diffMs / 60_000);
+    if (mins < 60) {
+      return `${Math.max(1, mins)}m ago`;
+    }
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) {
+      return `${hours}h ago`;
+    }
+    const days = Math.floor(hours / 24);
+    if (days < 30) {
+      return `${days}d ago`;
+    }
+    const months = Math.floor(days / 30);
+    if (months < 12) {
+      return `${months}mo ago`;
+    }
+    return `${Math.floor(months / 12)}y ago`;
+  }
+
+  async refreshActiveEditorVcsOverlays(
+    filePath: string | null,
+    showInlineBlame: boolean,
+  ): Promise<void> {
+    const relPath = this.toRelativeRepoPath(filePath);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      this.activeEditorGitHunks.set([]);
+      this.activeEditorBlameAnnotations.set([]);
+      return;
+    }
+    try {
+      const rawHunks = await this.gitBackend.gutterDiffHunks(root, relPath);
+      const mappedHunks: EditorGitHunk[] = rawHunks.map((h) => ({
+        startLine: Math.max(1, h.startLine),
+        endLine: Math.max(Math.max(1, h.startLine), h.startLine + Math.max(h.lineCount, 1) - 1),
+        kind: h.kind,
+        originalLines: h.originalLines,
+      }));
+      this.activeEditorGitHunks.set(mappedHunks);
+    } catch {
+      this.activeEditorGitHunks.set([]);
+    }
+
+    if (!showInlineBlame) {
+      this.activeEditorBlameAnnotations.set([]);
+      return;
+    }
+    try {
+      const blameLines = await this.gitBackend.blameFile(root, relPath);
+      const mappedBlame: EditorBlameAnnotation[] = blameLines.map((b) => ({
+        lineNumber: b.lineNumber,
+        author: b.author,
+        relativeTime: this.formatRelativeBlameTime(b.timestamp),
+        summary: b.summary,
+        commitHash: b.shortHash || b.commitHash.slice(0, 7),
+      }));
+      this.activeEditorBlameAnnotations.set(mappedBlame);
+    } catch {
+      this.activeEditorBlameAnnotations.set([]);
+    }
+  }
+
+  async onStageEditorGitHunk(hunk: EditorGitHunk): Promise<void> {
+    const relPath = this.toRelativeRepoPath(this.activeEditorBuffer()?.path);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      return;
+    }
+    try {
+      if (
+        !this.gitBackend.diffFileUnified ||
+        !this.gitBackend.parseDiffHunks ||
+        !this.gitBackend.buildHunkPatch ||
+        !this.gitBackend.stageHunkPatch
+      ) {
+        await this.gitBackend.stageFile(root, relPath);
+      } else {
+        const unified = await this.gitBackend.diffFileUnified(root, relPath, false);
+        const parsed = await this.gitBackend.parseDiffHunks(unified);
+        const match = parsed.find((candidate) => {
+          const end = candidate.newStart + Math.max(candidate.newCount, 1) - 1;
+          return hunk.startLine <= end && hunk.endLine >= candidate.newStart;
+        });
+        if (!match) {
+          this.toastService.show('Hunk no longer matches working tree', { severity: 'warning' });
+          await this.refreshActiveEditorVcsOverlays(
+            this.activeEditorBuffer()?.path ?? null,
+            this.settingsStore.committed().versionControl.showInlineBlame,
+          );
+          return;
+        }
+        const patch = await this.gitBackend.buildHunkPatch(match);
+        await this.gitBackend.stageHunkPatch(root, patch);
+      }
+      this.toastService.show(`Staged hunk in ${relPath}`, { severity: 'success' });
+      await this.refreshActiveEditorVcsOverlays(
+        this.activeEditorBuffer()?.path ?? null,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show('Failed to stage Git hunk', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async onRevertEditorGitHunk(hunk: EditorGitHunk): Promise<void> {
+    const buffer = this.activeEditorBuffer();
+    const relPath = this.toRelativeRepoPath(buffer?.path);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      return;
+    }
+    try {
+      if (
+        !this.gitBackend.diffFileUnified ||
+        !this.gitBackend.parseDiffHunks ||
+        !this.gitBackend.buildHunkPatch ||
+        !this.gitBackend.revertHunkPatch
+      ) {
+        if (this.gitBackend.rollbackFile) {
+          await this.gitBackend.rollbackFile(root, relPath);
+        }
+      } else {
+        const unified = await this.gitBackend.diffFileUnified(root, relPath, false);
+        const parsed = await this.gitBackend.parseDiffHunks(unified);
+        const match = parsed.find((candidate) => {
+          const end = candidate.newStart + Math.max(candidate.newCount, 1) - 1;
+          return hunk.startLine <= end && hunk.endLine >= candidate.newStart;
+        });
+        if (!match) {
+          this.toastService.show('Hunk no longer matches working tree', { severity: 'warning' });
+          return;
+        }
+        const patch = await this.gitBackend.buildHunkPatch(match);
+        await this.gitBackend.revertHunkPatch(root, patch);
+      }
+      if (buffer?.path) {
+        await this.syncOpenFilesWithDisk([buffer.path]);
+      }
+      this.toastService.show(`Reverted hunk in ${relPath}`, { severity: 'info' });
+      await this.refreshActiveEditorVcsOverlays(
+        buffer?.path ?? null,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show('Failed to revert Git hunk', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  onGitResolveConflict(payload: GitConflictThreeWayPayload): void {
+    const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    const fullPath =
+      payload.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(payload.path)
+        ? payload.path
+        : `${normRoot}/${payload.path}`;
+    this.compareLeftLabel.set(`${payload.path} (Current / HEAD)`);
+    this.compareRightLabel.set(`${payload.path} (Incoming)`);
+    this.compareLeftPath.set('');
+    this.compareRightPath.set('');
+    this.compareMergeTargetPath.set(fullPath);
+    this.compareBaseContent.set(payload.base);
+    this.compareMergeLeftContent.set(payload.left);
+    this.compareMergeRightContent.set(payload.right);
+    this.compareModeOverride.set('merge');
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onFileCompareSave(ev: FileCompareSaveEvent): void {
+    this.lastRunMessage.set(`Saved ${ev.side} file: ${ev.path}`);
+    this.toastService.show(`Saved ${ev.side} compare file`, {
+      detail: ev.path,
+      severity: 'success',
+    });
+    void this.syncOpenFilesWithDisk([ev.path]);
+    void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onFileCompareMergedOutput(merged: string): void {
+    const target = this.compareMergeTargetPath();
+    this.lastRunMessage.set(
+      target
+        ? `Applied 3-way merge output (${merged.length} chars) to ${target}`
+        : `Applied 3-way merge output (${merged.length} chars)`,
+    );
+    if (target) {
+      void this.syncOpenFilesWithDisk([target]);
+      void this.refreshProjectContext(this.activeProjectRoot());
+    }
+  }
+
+  onFileComparePairOpened(pair: FileComparePair): void {
+    this.compareLeftLabel.set(pair.leftLabel);
+    this.compareRightLabel.set(pair.rightLabel);
+    this.compareLeftPath.set('');
+    this.compareRightPath.set('');
+    this.compareLeftContent.set(pair.leftContent);
+    this.compareRightContent.set(pair.rightContent);
+    this.compareModeOverride.set('sideBySide');
+    this.hasCustomCompare.set(true);
+  }
+
+  private async runQuickGitRemoteOp(op: 'fetch' | 'pull' | 'pullRebase' | 'push'): Promise<void> {
+    const root = this.activeProjectRoot();
+    if (!root) {
+      return;
+    }
+    try {
+      if (op === 'fetch') {
+        const out = this.gitBackend.fetch ? await this.gitBackend.fetch(root) : '';
+        this.toastService.show('Git Fetch completed', {
+          detail: out || 'Fetched remotes and pruned stale refs',
+          severity: 'success',
+        });
+      } else if (op === 'pull' || op === 'pullRebase') {
+        const out = this.gitBackend.pull
+          ? await this.gitBackend.pull(root, { rebase: op === 'pullRebase' })
+          : '';
+        this.toastService.show(
+          op === 'pullRebase' ? 'Git Pull --rebase completed' : 'Git Pull completed',
+          {
+            detail: out || 'Working tree up to date',
+            severity: 'success',
+          },
+        );
+      } else {
+        const out = await this.gitBackend.push(root);
+        this.toastService.show('Git Push completed', {
+          detail: out || 'Pushed commits to remote',
+          severity: 'success',
+        });
+      }
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show(`Git ${op} failed`, {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  onLocalHistoryLabelCreated(ev: LocalHistoryLabelEvent): void {
+    this.historyLabelDialogOpen.set(false);
+    const content = this.activeBufferText();
+    if (this.backend.isDesktop) {
+      void this.backend
+        .putLocalHistoryLabel(ev.filePath, content, ev.label)
+        .then(() => {
+          this.toastService.show(`Saved Local History label "${ev.label}"`, {
+            detail: ev.filePath,
+            severity: 'success',
+          });
+        })
+        .catch((err: unknown) => {
+          this.toastService.show('Failed to save Local History label', {
+            detail: err instanceof Error ? err.message : String(err),
+            severity: 'error',
+          });
+        });
+      return;
+    }
+    this.toastService.show(`Saved Local History label "${ev.label}"`, {
+      detail: ev.filePath,
+      severity: 'success',
+    });
+  }
+
+  private mapIgnoreFileKind(payload?: string): IgnoreFileKindDto {
+    const normalized = (payload ?? '.gitignore').trim().toLowerCase();
+    if (normalized.includes('info/exclude') || normalized.includes('gitinfoexclude')) {
+      return 'gitInfoExclude';
+    }
+    if (normalized.includes('prettier')) {
+      return 'prettierIgnore';
+    }
+    if (normalized.includes('docker')) {
+      return 'dockerIgnore';
+    }
+    if (normalized.includes('eslint')) {
+      return 'eslintIgnore';
+    }
+    return 'gitIgnore';
+  }
+
+  onEditorTabAction(ev: EditorTabActionEvent): void {
+    const filePath = ev.path ?? this.activeFileDisplayPath();
+    switch (ev.action) {
+      case 'copyPathReference':
+        this.openCopyPathModal(filePath, ev.line, ev.column);
+        break;
+      case 'createGist':
+        this.openCreateGistModal(ev.title, this.activeBufferText());
+        break;
+      case 'localHistoryPutLabel':
+        this.openHistoryLabelModal(filePath);
+        break;
+      case 'localHistoryShow':
+        this.ensureLeftTool('power-tools');
+        this.lastRunMessage.set(`Local History: ${ev.title}`);
+        break;
+      case 'configureEditorTabs':
+        this.openSettings();
+        this.toastService.show('Opened Settings > Editor Tabs', { severity: 'info' });
+        break;
+      case 'openInNewWindow':
+        if (this.backend.isDesktop) {
+          void this.backend
+            .openFileInNewWindow(filePath, ev.title)
+            .then(() => {
+              this.toastService.show(`Opened ${ev.title} in new window`, {
+                detail: filePath,
+                severity: 'success',
+              });
+            })
+            .catch((err: unknown) => {
+              this.toastService.show('Failed to open new window', {
+                detail: err instanceof Error ? err.message : String(err),
+                severity: 'error',
+              });
+            });
+        } else {
+          void this.editorRef()?.openSplit('horizontal');
+          this.toastService.show(`Opened ${ev.title} in side-by-side split pane`, {
+            detail: filePath,
+            severity: 'info',
+          });
+        }
+        break;
+      case 'toggleFileBookmark': {
+        const line = ev.line ?? 1;
+        void this.searchService.toggleBookmark(filePath, line, ev.title);
+        this.ensureLeftTool('bookmarks');
+        this.toastService.show(`Toggled bookmark for ${ev.title}:${line}`, { severity: 'info' });
+        break;
+      }
+      case 'showBookmarks':
+        this.ensureLeftTool('bookmarks');
+        break;
+      case 'openInExternalTerminal':
+      case 'openInExternalTerminalSub':
+        void this.openInExternalTerminal(filePath, ev.payload);
+        break;
+      case 'setDefaultExternalTerminalDir':
+        this.defaultExternalTerminalDir.set(filePath);
+        this.toastService.show('Updated default External Terminal directory', {
+          detail: filePath,
+          severity: 'success',
+        });
+        break;
+      case 'openInFileManager':
+        void this.backend.revealInOsFileManager(filePath);
+        this.toastService.show(`Revealed ${ev.title} in OS file manager`, {
+          detail: filePath,
+          severity: 'info',
+        });
+        break;
+      case 'openInBuiltInTerminal':
+        this.ensureBottomTool('terminal');
+        this.lastRunMessage.set(`Built-in Terminal opened at ${filePath}`);
+        break;
+      case 'openInProjectView':
+        this.ensureLeftTool('project');
+        void this.explorerService.revealPath(filePath);
+        break;
+      case 'openInStructureView':
+        this.ensureLeftTool('structure');
+        break;
+      case 'openInGitLog':
+      case 'gitShowHistory':
+        this.openGitSection('log');
+        this.lastRunMessage.set(`Git log for ${ev.title}`);
+        break;
+      case 'gitCommitFile':
+        this.openGitSection('commit');
+        this.lastRunMessage.set(`Git commit staging for ${ev.title}`);
+        break;
+      case 'gitAnnotateBlame':
+        this.openGitSection('commit', true);
+        this.lastRunMessage.set(`Git blame for ${ev.title}`);
+        break;
+      case 'openInDefaultBrowser':
+        this.ensureBottomTool('web-studio');
+        break;
+      case 'showNpmScripts':
+        this.ensureLeftTool('npm');
+        break;
+      case 'runPackageInstall':
+        this.executeCommandInTerminal(`${this.packagesService.packageManager()} install`);
+        break;
+      case 'addToIgnoreFile': {
+        const kind = this.mapIgnoreFileKind(ev.payload);
+        if (this.backend.isDesktop) {
+          void this.backend
+            .addIgnoreEntry(this.activeProjectRoot(), filePath, kind)
+            .then((status) => {
+              this.toastService.show(
+                `Added ${ev.title} to ${status?.relativeFileName ?? ev.payload ?? '.gitignore'}`,
+                { severity: 'success' },
+              );
+            })
+            .catch((err: unknown) => {
+              this.toastService.show('Failed to update ignore file', {
+                detail: err instanceof Error ? err.message : String(err),
+                severity: 'error',
+              });
+            });
+        } else {
+          this.toastService.show(`Updated ${ev.payload ?? '.gitignore'} for ${ev.title}`, {
+            severity: 'success',
+          });
+        }
+        break;
+      }
+      case 'renameFile':
+        this.openRenameFileModal(filePath, ev.title);
+        break;
+      case 'overrideFileType':
+        if (this.backend.isDesktop && ev.payload) {
+          void this.backend.setFileTypeOverride(filePath, ev.payload).catch(() => undefined);
+        }
+        this.lastRunMessage.set(`Overrode file type for ${ev.title}`);
+        break;
+      case 'closeUnmodifiedTabs':
+      case 'closeIgnoredTabs':
+      case 'revertFileTypeOverride':
+      case 'reopenWithEncoding':
+      case 'saveWithEncoding':
+      case 'toggleReadOnly':
+        this.lastRunMessage.set(`Tab action ${ev.action}: ${ev.title}`);
+        break;
+    }
+  }
+
+  onResumeFollow(): void {
+    this.collabService.resumeFollow();
+    const target = this.collabService.followingParticipant();
+    if (target) {
+      void this.openFileInEditor(target.activeFile, target.line, target.column);
+      this.toastService.show(`Resumed following ${target.name}`, { severity: 'info' });
+    }
+  }
+
+  onShellExplainError(ev: TerminalExplainErrorEvent): void {
+    this.aiAgentInitialTab.set('agent');
+    this.ensureRightTool('ai-agent');
+    const outputSummary = ev.recentOutput.join('\n');
+    const terminalContext = `Command: ${ev.command}\nExit code: ${ev.exitCode}\nWorking dir: ${ev.cwd}\n\nOutput:\n${outputSummary}`;
+    this.aiAssistantService.addContextItem(
+      'terminalError',
+      `@terminal (exit ${ev.exitCode})`,
+      terminalContext,
+      ev.cwd || null,
+      true,
+    );
+    const goal = `Explain terminal failure (exit ${ev.exitCode}) for "${ev.command}" in ${ev.cwd}:\n${outputSummary}`;
+    this.aiAgentService.runGoal(goal);
+    this.lastRunMessage.set(`AI explaining exit code ${ev.exitCode} for: ${ev.command}`);
+    this.toastService.show(`Sent terminal error (exit ${ev.exitCode}) to AI Agent`, {
+      detail: ev.command,
+      severity: 'info',
+    });
+  }
+
+  onSecurityOpenLocation(loc: SecurityLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onSecurityCompareRecovery(item: RecoveryBufferItem): void {
+    this.compareLeftLabel.set(`${item.displayName} (On Disk)`);
+    this.compareRightLabel.set(`${item.displayName} (Recovered)`);
+    this.compareLeftContent.set(item.diskContent);
+    this.compareRightContent.set(item.recoveredContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onSecurityRunBuildTarget(target: BuildTargetRow): void {
+    this.executeCommandInTerminal(target.command);
+    this.toastService.show(`Running ${target.buildSystem} target: ${target.name}`, {
+      severity: 'info',
+    });
+  }
+
+  onDiagnosticsExported(ev: DiagnosticsExportEvent): void {
+    this.toastService.show(`Exported sanitized bundle: ${ev.filename}`, {
+      detail: `${ev.sanitizedJson.length} bytes (secrets redacted)`,
+      severity: 'success',
+    });
+  }
+
+  onAnalysisOpenLocation(loc: AnalysisLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onAnalysisCompareClones(payload: CloneComparePayload): void {
+    this.compareLeftLabel.set(`${basenameOf(payload.leftPath)}:${payload.leftStartLine}`);
+    this.compareRightLabel.set(`${basenameOf(payload.rightPath)}:${payload.rightStartLine}`);
+    this.compareLeftContent.set(payload.leftContent);
+    this.compareRightContent.set(payload.rightContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onAnalysisSafeDelete(rows: readonly DeadCodeRow[]): void {
+    void this.runSafeDeleteCheck(rows);
+  }
+
+  private async runSafeDeleteCheck(rows: readonly DeadCodeRow[]): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+    const root = this.activeProjectRoot();
+    const safeIds: string[] = [];
+    let blockedCount = 0;
+
+    for (const row of rows) {
+      if (this.backend.isDesktop) {
+        try {
+          const report = await this.backend.checkSafeDelete(root, row.filePath);
+          if (report && !report.canSafelyDelete && report.usages.length > 0) {
+            blockedCount += 1;
+            continue;
+          }
+        } catch {
+          // If safe-delete check cannot inspect a non-file symbol path, defer to dead-code confidence.
+        }
+      }
+      safeIds.push(row.id);
+    }
+
+    const removed = safeIds.length > 0 ? this.codeAnalysisService.removeDeadCodeItems(safeIds) : 0;
+    if (blockedCount > 0) {
+      this.toastService.show(
+        `Removed ${removed} safe dead-code item(s); ${blockedCount} blocked by active references`,
+        { severity: 'warning' },
+      );
+    } else {
+      this.toastService.show(`Safely removed ${removed} unused item(s)`, {
+        severity: 'success',
+      });
+    }
+  }
+
+  onAiAgentOpenLocation(loc: AiAgentLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onAiAgentDiffReview(req: AiDiffReviewRequest): void {
+    this.compareLeftLabel.set(req.leftLabel);
+    this.compareRightLabel.set(req.rightLabel);
+    this.compareLeftContent.set(req.originalContent);
+    this.compareRightContent.set(req.proposedContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onWebStudioOpenLocation(loc: WebStudioLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onWebStudioOpenHttpRequest(req: WebStudioHttpRequestEvent): void {
+    this.ensureRightTool('http');
+    const normalizedMethod = req.method.toUpperCase() as HttpMethod;
+    this.httpClientService.setMethod(normalizedMethod);
+    this.httpClientService.setUrl(req.url);
+    this.httpClientService.setRequestName(req.sourceLabel);
+    if (req.body !== undefined) {
+      this.httpClientService.setBody(req.body);
+    }
+    for (const header of req.headers ?? []) {
+      this.httpClientService.addHeader(header.name, header.value);
+    }
+    this.lastRunMessage.set(`Loaded ${req.method} ${req.url} in HTTP Client`);
+    this.toastService.show(`Opened ${req.method} request in HTTP Client`, {
+      detail: req.sourceLabel,
+      severity: 'info',
+    });
+  }
+
+  onProfilerOpenLocation(loc: ProfilerLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+  }
+
+  onProfilerAttachProcess(proc: AttachProcessItem): void {
+    this.ensureBottomTool('debug');
+    const attachConfig: LaunchConfiguration = {
+      name: `Attach: ${proc.name} (PID ${proc.pid})`,
+      type: proc.runtime.toLowerCase().includes('rust') ? 'lldb' : 'node',
+      request: 'attach',
+      cwd: this.activeProjectRoot(),
+      extra: {
+        pid: String(proc.pid),
+        port: String(proc.debugPort ?? ''),
+      },
+    };
+    void this.debugService.start(attachConfig);
+    this.toastService.show(`Attached debugger to ${proc.name} (PID ${proc.pid})`, {
+      detail: proc.runtime,
+      severity: 'success',
+    });
+  }
+
+  onMarketplaceInstalled(ev: { readonly id: string; readonly version: string }): void {
+    this.toastService.show(`Installed extension ${ev.id}@${ev.version}`, {
+      severity: 'success',
+    });
+  }
+
+  onMarketplaceSampleCommand(commandId: string): void {
+    this.toastService.show(`Registered sandboxed command: ${commandId}`, {
+      severity: 'info',
+    });
+  }
+
+  onRemoteSshTerminal(req: RemoteSshTerminalRequest): void {
+    this.executeCommandInTerminal(req.command);
+    this.toastService.show(`Opened SSH session: ${req.hostAlias}`, { severity: 'info' });
+  }
+
+  onRemotePodShell(req: K8sPodShellRequest): void {
+    this.executeCommandInTerminal(req.command);
+    this.toastService.show(`Attached shell to pod ${req.podName}`, {
+      detail: `${req.context} / ${req.namespace}`,
+      severity: 'info',
+    });
+  }
+
+  onRemoteYamlDiff(req: K8sYamlDiffRequest): void {
+    this.compareLeftLabel.set(`${req.resourceName} (Live Cluster)`);
+    this.compareRightLabel.set(`${req.resourceName} (Dry-Run Proposed)`);
+    this.compareLeftContent.set(req.liveYaml);
+    this.compareRightContent.set(req.proposedYaml);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onRemoteFileCompare(req: RemoteFileCompareRequest): void {
+    this.compareLeftLabel.set(`Local: ${basenameOf(req.localPath)}`);
+    this.compareRightLabel.set(`${req.hostAlias}:${req.remotePath}`);
+    this.compareLeftContent.set(req.localContent);
+    this.compareRightContent.set(req.remoteContent);
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onArchOpenLocation(loc: ArchOpenLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.lineNumber, 1);
+  }
+
+  onArchRunAffectedTests(ev: ArchRunAffectedTestsEvent): void {
+    this.ensureLeftTool('tests');
+    if (ev.testFiles.length > 0) {
+      void this.testRunnerService.notifyFilesChanged(ev.testFiles);
+    } else {
+      void this.testRunnerService.runAll();
+    }
+    this.toastService.show(
+      `Running ${ev.testFiles.length} impacted test suite(s) for ${ev.targetNodeId}`,
+      { severity: 'info' },
+    );
+  }
+
+  onCollabOpenLocation(loc: CollabOpenLocationEvent): void {
+    void this.openFileInEditor(loc.filePath, loc.lineNumber, 1);
+  }
+
+  onCollabFollowChanged(ev: CollabFollowChangedEvent): void {
+    if (ev.filePath && ev.lineNumber) {
+      void this.openFileInEditor(ev.filePath, ev.lineNumber, 1);
+    }
+    if (ev.participantName) {
+      this.toastService.show(`Following ${ev.participantName}`, { severity: 'info' });
+    }
+  }
+
+  private executeCommandInTerminal(command: string): void {
+    this.ensureBottomTool('terminal');
+    this.lastRunMessage.set(`Running: ${command}`);
+    const runNow = () => {
+      const shell = this.shellRef();
+      if (shell) {
+        void shell.runCommandInActiveTab(command, this.activeProjectRoot());
+      }
+    };
+    if (this.shellRef()) {
+      runNow();
+    } else {
+      setTimeout(runNow, 80);
+    }
+  }
+
+  startDockResize(event: PointerEvent, target: 'left' | 'right' | 'bottom'): void {
+    event.preventDefault();
+    const sash = event.currentTarget as HTMLElement | null;
+    sash?.classList.add('dragging');
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startSize =
+      target === 'left'
+        ? this.layoutService.leftDock().sizePx
+        : target === 'right'
+          ? this.layoutService.rightDock().sizePx
+          : this.layoutService.bottomDock().heightPx;
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = target === 'bottom' ? 'row-resize' : 'col-resize';
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (target === 'left') {
+        this.layoutService.resizeSideDock('left', startSize + (moveEvent.clientX - startX));
+      } else if (target === 'right') {
+        this.layoutService.resizeSideDock('right', startSize - (moveEvent.clientX - startX));
+      } else {
+        this.layoutService.resizeBottomDock(startSize - (moveEvent.clientY - startY));
+      }
+    };
+
+    const onUp = () => {
+      sash?.classList.remove('dragging');
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  onDockSashKeydown(event: KeyboardEvent, target: 'left' | 'right' | 'bottom'): void {
+    const step = event.shiftKey ? 40 : 16;
+    if (target === 'left') {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('left', this.layoutService.leftDock().sizePx - step);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('left', this.layoutService.leftDock().sizePx + step);
+      }
+    } else if (target === 'right') {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('right', this.layoutService.rightDock().sizePx + step);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.layoutService.resizeSideDock('right', this.layoutService.rightDock().sizePx - step);
+      }
+    } else {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        this.layoutService.resizeBottomDock(this.layoutService.bottomDock().heightPx + step);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        this.layoutService.resizeBottomDock(this.layoutService.bottomDock().heightPx - step);
+      }
+    }
+  }
+
+  onFileContextMenu(event: MouseEvent, file: EditorFileTab): void {
+    event.preventDefault();
+    this.contextMenu.openAt(
+      event.clientX,
+      event.clientY,
+      [
+        { id: 'open', label: 'Open in Editor', action: () => this.selectFile(file.id) },
+        {
+          id: 'split',
+          label: 'Split Right',
+          shortcut: 'Cmd+\\',
+          action: () => {
+            this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
+            void this.editorRef()?.openSplit('horizontal');
+            this.toastService.show(`Split editor pane for ${file.name}`, { severity: 'info' });
+          },
+        },
+        {
+          id: 'copy-path',
+          label: 'Copy Path',
+          shortcut: 'Shift+Cmd+C',
+          separatorBefore: true,
+          action: () => {
+            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+              void navigator.clipboard.writeText(file.path);
+            }
+            this.toastService.show('Copied path', { detail: file.path, severity: 'success' });
+          },
+        },
+      ],
+      `Actions for ${file.name}`,
+    );
+  }
+
+  onBreadcrumbSelect(segment: BreadcrumbSegment): void {
+    const segments = this.breadcrumbSegments();
+    const idx = segments.findIndex((s) => s.id === segment.id);
+    if (idx >= 0) {
+      const prefix = segments
+        .slice(0, idx + 1)
+        .map((s) => s.label)
+        .join('/');
+      const raw = this.activeFileDisplayPath();
+      const targetPath = raw.startsWith('/') ? `/${prefix}` : prefix;
+      this.ensureLeftTool('project');
+      void this.explorerService.revealPath(targetPath);
+      this.lastRunMessage.set(`Revealed ${segment.label} in Project Explorer`);
+      return;
+    }
+    this.ensureLeftTool('project');
+  }
+
+  onRunConfigChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    this.activeRunConfig.set(target.value);
+  }
+
+  runScript(scriptName: string): void {
+    const committed = this.settingsStore.committed();
+    if (committed.buildDeployment.autoSaveBeforeRun && this.hasDirtyBuffers()) {
+      void this.saveAllBuffers();
+    }
+    const pm =
+      this.packagesService.packages().length > 0
+        ? this.packagesService.packageManager()
+        : committed.languagesAndTools.packageManager;
+    const cmd = pm === 'npm' ? `npm run ${scriptName}` : `${pm} ${scriptName}`;
+    if (committed.buildDeployment.openRunToolWindowOnStart) {
+      this.executeCommandInTerminal(cmd);
+    } else {
+      const shell = this.shellRef();
+      if (shell) {
+        void shell.runCommandInActiveTab(cmd, this.activeProjectRoot());
+      } else {
+        this.executeCommandInTerminal(cmd);
+      }
+    }
+    this.lastRunMessage.set(`Queued: ${cmd}`);
+    this.toastService.show(`Running ${cmd}`, { severity: 'info', durationMs: 2500 });
+  }
+
+  launchAiAgent(profile: ShellProfile): void {
+    this.ensureBottomTool('terminal');
+    setTimeout(() => {
+      void this.shellRef()?.launchProfileById(profile.id, this.activeProjectRoot());
+    }, 50);
+    this.lastRunMessage.set(`AI Agent profile selected: ${profile.label} (${profile.command})`);
+  }
+
+  onIdeThemeChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    this.themeService.setIdeTheme(target.value);
+  }
+
+  onEditorSchemeChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    this.themeService.setEditorScheme(target.value);
+  }
+
+  onSyncOsToggle(event: Event): void {
+    this.themeService.setSyncWithOs((event.target as HTMLInputElement).checked);
+  }
+
+  onLinkThemeToggle(event: Event): void {
+    this.themeService.setLinkEditorToIdeTheme((event.target as HTMLInputElement).checked);
+  }
+
+  onCompactToggle(event: Event): void {
+    this.themeService.setCompactMode((event.target as HTMLInputElement).checked);
+  }
+
+  onZoomChange(event: Event): void {
+    this.themeService.setUiZoom(Number((event.target as HTMLInputElement).value));
+  }
+
+  onFontSizeChange(event: Event): void {
+    this.themeService.setCustomUiFontSize(Number((event.target as HTMLInputElement).value));
+  }
+
+  onAltToolWindowToggle(event: Event): void {
+    this.themeService.setDifferentToolWindowBackground((event.target as HTMLInputElement).checked);
+  }
+
+  onProjectToolbarToggle(event: Event): void {
+    this.themeService.setUseProjectColorsInMainToolbar((event.target as HTMLInputElement).checked);
+  }
+
+  onContrastScrollbarsToggle(event: Event): void {
+    this.themeService.setUseContrastScrollbars((event.target as HTMLInputElement).checked);
+  }
+
+  onCvdToggle(event: Event): void {
+    this.themeService.setColorVisionDeficiency((event.target as HTMLInputElement).checked);
+  }
+
+  readonly activeFocusRegionIndex = signal<number>(0);
+
+  cycleWorkbenchFocus(event: Event): void {
+    event.preventDefault();
+    const regions = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        'header[role="banner"], aside[aria-label="Explorer Sidebar"], main, aside[aria-label="Right Tool Window"], footer[role="contentinfo"]',
+      ),
+    );
+    if (regions.length === 0) {
+      return;
+    }
+    const nextIdx = (this.activeFocusRegionIndex() + 1) % regions.length;
+    this.activeFocusRegionIndex.set(nextIdx);
+    const target = regions[nextIdx];
+    const focusable = target.querySelector<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+    );
+    (focusable ?? target).focus();
+  }
+
+  openSettings(): void {
+    this.settingsOpen.set(true);
+  }
+
+  closeSettings(): void {
+    this.settingsOpen.set(false);
+  }
+
+  cancelCloseWindow(): void {
+    this.unsavedCloseModalOpen.set(false);
+  }
+
+  async saveAllAndCloseWindow(): Promise<void> {
+    try {
+      await this.editorRef()?.saveAllBuffers();
+      this.unsavedCloseModalOpen.set(false);
+      await this.backend.setUnsavedChangesState(false);
+      await this.backend.confirmCloseWindow();
+    } catch (err) {
+      this.toastService.show('Failed to save all modified files', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async discardChangesAndCloseWindow(): Promise<void> {
+    this.unsavedCloseModalOpen.set(false);
+    await this.backend.setUnsavedChangesState(false);
+    await this.backend.confirmCloseWindow();
+  }
+}

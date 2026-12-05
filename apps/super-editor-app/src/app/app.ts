@@ -1,23 +1,17 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import {
   CreateBufferOptions,
   StructuredEditorComponent,
   StructuredMode,
   SuperEditorComponent,
 } from '@dev-commander/super-editor';
+import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
 import { ThemeService } from '@dev-commander/ui-kit';
-import { invoke } from '@tauri-apps/api/core';
 
 type EditorSurface = 'code' | 'structured';
 
-interface CliOpenFilePayload {
-  readonly path: string;
-  readonly title: string;
-  readonly text: string;
-}
-
 interface SuperEditorCliContext {
-  readonly files: readonly CliOpenFilePayload[];
+  readonly filePaths: readonly string[];
   readonly mode?: string | null;
 }
 
@@ -53,10 +47,6 @@ const DEFAULT_STRUCTURED_SAMPLE = JSON.stringify(
   2,
 );
 
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
 @Component({
   selector: 'dc-root',
   imports: [SuperEditorComponent, StructuredEditorComponent],
@@ -88,9 +78,15 @@ function isTauriRuntime(): boolean {
               Structured (JSON/XML/HTML/MD)
             </button>
           </div>
+          @if (statusMessage()) {
+            <span class="status-chip" role="status">{{ statusMessage() }}</span>
+          }
         </div>
 
         <div class="standalone-controls">
+          <button type="button" class="ctrl-btn" (click)="openFileFromDialog()">Open...</button>
+          <button type="button" class="ctrl-btn" (click)="saveCurrentFile()">Save</button>
+          <button type="button" class="ctrl-btn" (click)="saveCurrentFileAs()">Save As...</button>
           <button
             type="button"
             class="ctrl-btn"
@@ -115,9 +111,31 @@ function isTauriRuntime(): boolean {
         </div>
       </header>
 
+      @if (closePromptOpen()) {
+        <div class="close-guard-bar" role="alertdialog" aria-label="Unsaved changes">
+          <span>You have unsaved changes. Save before closing Super-Editor?</span>
+          <div class="close-guard-actions">
+            <button type="button" class="ctrl-btn" (click)="saveAndClose()">
+              Save &amp; Close
+            </button>
+            <button type="button" class="ctrl-btn danger" (click)="discardAndClose()">
+              Discard &amp; Close
+            </button>
+            <button type="button" class="ctrl-btn" (click)="closePromptOpen.set(false)">
+              Cancel
+            </button>
+          </div>
+        </div>
+      }
+
       <main class="standalone-main">
-        @if (surface() === 'code') {
-          <dc-super-editor [initialBuffers]="initialBuffers()" />
+        @if (!cliReady()) {
+          <div class="loading-shell" role="status">Loading workspace context...</div>
+        } @else if (surface() === 'code') {
+          <dc-super-editor
+            [initialBuffers]="initialBuffers()"
+            [initialFilePaths]="cliFilePaths()"
+          />
         } @else {
           <dc-structured-editor
             [(mode)]="structuredMode"
@@ -184,6 +202,19 @@ function isTauriRuntime(): boolean {
       white-space: nowrap;
     }
 
+    .status-chip {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text-muted);
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .mode-switch {
       display: inline-flex;
       align-items: center;
@@ -204,6 +235,17 @@ function isTauriRuntime(): boolean {
       cursor: pointer;
       font-size: 12px;
       line-height: 1.3;
+    }
+
+    .ctrl-btn {
+      border-color: var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+    }
+
+    .ctrl-btn.danger {
+      border-color: var(--dc-danger);
+      color: var(--dc-danger);
     }
 
     .mode-btn:hover,
@@ -234,6 +276,32 @@ function isTauriRuntime(): boolean {
       font-size: 12px;
     }
 
+    .close-guard-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-warning);
+      font-size: 12px;
+    }
+
+    .close-guard-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .loading-shell {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 1;
+      color: var(--dc-text-muted);
+      font-size: 13px;
+    }
+
     .standalone-main {
       flex: 1;
       min-height: 0;
@@ -257,11 +325,19 @@ function isTauriRuntime(): boolean {
 })
 export class App {
   readonly themeService = inject(ThemeService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly bridge = new StandaloneDesktopBridge();
+  private readonly editorComp = viewChild(SuperEditorComponent);
 
+  readonly cliReady = signal<boolean>(!this.bridge.isDesktop);
   readonly surface = signal<EditorSurface>('code');
   readonly initialBuffers = signal<readonly CreateBufferOptions[]>(DEFAULT_BUFFERS);
+  readonly cliFilePaths = signal<readonly string[]>([]);
   readonly structuredMode = signal<StructuredMode>('json');
   readonly structuredContent = signal<string>(DEFAULT_STRUCTURED_SAMPLE);
+  readonly statusMessage = signal<string | null>(null);
+  readonly closePromptOpen = signal<boolean>(false);
+
   readonly structuredFileName = computed(() => {
     const extMap: Record<StructuredMode, string> = {
       json: 'document.json',
@@ -274,7 +350,18 @@ export class App {
   readonly isDarkMode = computed(() => this.themeService.activeIdeTheme().mode === 'dark');
 
   constructor() {
+    effect(() => {
+      const editor = this.editorComp();
+      if (!editor) return;
+      const dirty = editor.hasUnsavedChanges();
+      const active = editor.buffers().find((b) => b.id === editor.activeBufferId());
+      const titleSuffix = active ? `${active.dirty ? '* ' : ''}${active.title} - ` : '';
+      void this.bridge.setUnsavedChanges(dirty);
+      void this.bridge.setWindowTitle(`${titleSuffix}Super-Editor - Dev Commander`);
+    });
+
     void this.hydrateCliContext();
+    void this.registerDesktopListeners();
   }
 
   onThemeChange(event: Event): void {
@@ -284,35 +371,138 @@ export class App {
     }
   }
 
-  private async hydrateCliContext(): Promise<void> {
-    if (!isTauriRuntime()) {
+  async openFileFromDialog(): Promise<void> {
+    const picked = await this.bridge.pickFile('Open File');
+    if (!picked) {
+      return;
+    }
+    await this.openPath(picked);
+  }
+
+  async openPath(filePath: string): Promise<void> {
+    this.surface.set('code');
+    const editor = this.editorComp();
+    if (editor) {
+      await editor.openFileAt(filePath, 1, 1);
+      this.statusMessage.set(`Opened ${filePath.split(/[\\/]/).pop() ?? filePath}`);
+    } else {
+      this.cliFilePaths.update((paths) => [...paths, filePath]);
+    }
+  }
+
+  async saveCurrentFile(): Promise<void> {
+    const editor = this.editorComp();
+    if (!editor) {
+      return;
+    }
+    const active = editor.buffers().find((b) => b.id === editor.activeBufferId());
+    if (!active) {
+      return;
+    }
+    if (!active.path) {
+      await this.saveCurrentFileAs();
       return;
     }
     try {
-      const ctx = await invoke<SuperEditorCliContext>('get_cli_launch_context');
-      if (ctx.files.length > 0) {
-        this.initialBuffers.set(
-          ctx.files.map((file) => ({
-            title: file.title,
-            path: file.path,
-            text: file.text,
-          })),
-        );
+      await editor.saveActiveBuffer();
+      this.statusMessage.set(`Saved ${active.title}`);
+    } catch (err) {
+      this.statusMessage.set(err instanceof Error ? err.message : 'Save failed');
+    }
+  }
+
+  async saveCurrentFileAs(): Promise<void> {
+    const editor = this.editorComp();
+    if (!editor) {
+      return;
+    }
+    const active = editor.buffers().find((b) => b.id === editor.activeBufferId());
+    const target = await this.bridge.saveFileDialog(
+      'Save File As',
+      active?.title ?? 'untitled.txt',
+    );
+    if (!target) {
+      return;
+    }
+    try {
+      await editor.saveActiveBuffer(target);
+      this.statusMessage.set(`Saved to ${target.split(/[\\/]/).pop() ?? target}`);
+    } catch (err) {
+      this.statusMessage.set(err instanceof Error ? err.message : 'Save As failed');
+    }
+  }
+
+  async saveAndClose(): Promise<void> {
+    const editor = this.editorComp();
+    if (editor) {
+      await editor.saveAllBuffers();
+    }
+    this.closePromptOpen.set(false);
+    await this.bridge.confirmCloseWindow();
+  }
+
+  async discardAndClose(): Promise<void> {
+    this.closePromptOpen.set(false);
+    await this.bridge.confirmCloseWindow();
+  }
+
+  private async registerDesktopListeners(): Promise<void> {
+    const unlistenMenu = await this.bridge.listenMenuAction((actionId) => {
+      if (actionId === 'file.open') void this.openFileFromDialog();
+      else if (actionId === 'file.save') void this.saveCurrentFile();
+      else if (actionId === 'file.saveAs') void this.saveCurrentFileAs();
+      else if (actionId === 'view.toggleCompact') {
+        this.themeService.setCompactMode(!this.themeService.compactMode());
       }
-      if (
-        ctx.mode === 'json' ||
-        ctx.mode === 'xml' ||
-        ctx.mode === 'html' ||
-        ctx.mode === 'markdown'
-      ) {
-        this.structuredMode.set(ctx.mode);
-        if (ctx.files[0]) {
-          this.structuredContent.set(ctx.files[0].text);
+    });
+    const unlistenClose = await this.bridge.listenCloseRequested(() => {
+      this.closePromptOpen.set(true);
+    });
+    const unlistenDrop = await this.bridge.listenDragDrop((payload) => {
+      if (payload.type === 'drop' && payload.paths.length > 0) {
+        for (const p of payload.paths) {
+          void this.openPath(p);
         }
-        this.surface.set('structured');
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      unlistenMenu();
+      unlistenClose();
+      unlistenDrop();
+    });
+  }
+
+  private async hydrateCliContext(): Promise<void> {
+    if (!this.bridge.isDesktop) {
+      this.cliReady.set(true);
+      return;
+    }
+    try {
+      const ctx = await this.bridge.getCliLaunchContext<SuperEditorCliContext>();
+      if (ctx) {
+        if (ctx.filePaths.length > 0) {
+          this.cliFilePaths.set(ctx.filePaths);
+        }
+        if (
+          ctx.mode === 'json' ||
+          ctx.mode === 'xml' ||
+          ctx.mode === 'html' ||
+          ctx.mode === 'markdown'
+        ) {
+          this.structuredMode.set(ctx.mode);
+          if (ctx.filePaths[0]) {
+            const text = await this.bridge.readTextFile(ctx.filePaths[0]).catch(() => null);
+            if (text !== null) {
+              this.structuredContent.set(text);
+            }
+          }
+          this.surface.set('structured');
+        }
       }
     } catch {
       // Retain default welcome buffer if CLI context command is unavailable.
+    } finally {
+      this.cliReady.set(true);
     }
   }
 }

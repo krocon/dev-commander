@@ -1,526 +1,48 @@
 <div
   class="workbench"
-  (dragover)="onWorkbenchDragOver($event)"
-  (dragleave)="onWorkbenchDragLeave($event)"
-  (drop)="onWorkbenchDrop($event)"
+  (dragover)="wb.onWorkbenchDragOver($event)"
+  (dragleave)="wb.onWorkbenchDragLeave($event)"
+  (drop)="wb.onWorkbenchDrop($event)"
 >
-  <!-- In-App Application Menu Bar (hidden on macOS desktop where native menu bar is active) -->
-  @if (showInAppMenuBar()) {
-    <dc-menu-bar />
-  }
+  <dc-workbench-toolbar />
 
-  <!-- Top Islands Toolbar -->
-  <header class="toolbar" role="banner">
-    <div class="toolbar-group toolbar-group-left">
-      <button
-        type="button"
-        class="project-badge-btn"
-        aria-label="Switch or open project folder"
-        dcTooltip="Active Workspace - Click to switch or open project"
-        (click)="openProjectMenu($event)"
-      >
-        <span class="monogram" aria-hidden="true">
-          {{ activeProjectMonogram() }}
-        </span>
-        <span class="project-name">{{ activeProjectName() }}</span>
-        <span class="badge-caret" aria-hidden="true">
-          <dc-icon name="chevron-down" [size]="12" tone="muted" />
-        </span>
-      </button>
-      <button
-        type="button"
-        class="icon-btn"
-        aria-label="Open Project Folder"
-        dcTooltip="Open Folder... (Cmd+O)"
-        (click)="openProjectFolder(false)"
-      >
-        <dc-icon name="folder-open" [size]="14" tone="accent" />
-        <span class="tb-btn-label">Open Folder</span>
-      </button>
-      <span class="pill branch-pill" dcTooltip="Current Git Branch">
-        <dc-icon name="git-branch" [size]="13" tone="accent" />
-        <span>{{ gitBranchLabel() }}</span>
-      </span>
-      @if (!showWelcomeScreen()) {
-        <span class="active-file-chip" [title]="activeFileDisplayPath()">
-          <dc-file-icon [path]="activeFileDisplayPath()" [size]="13" />
-          <span class="active-file-chip-text active-file-chip-full">{{
-            activeFileDisplayPath()
-          }}</span>
-          <span class="active-file-chip-text active-file-chip-short">{{
-            activeFileDisplayName()
-          }}</span>
-        </span>
-      }
-    </div>
-
-    <div class="toolbar-group toolbar-group-right">
-      <label class="sr-only" for="run-config-select">Run configuration</label>
-      <select
-        id="run-config-select"
-        class="toolbar-select"
-        [value]="activeRunConfig()"
-        (change)="onRunConfigChange($event)"
-      >
-        @for (script of availableScripts(); track script) {
-          <option [value]="script" [selected]="script === activeRunConfig()">
-            {{ packagesService.packageManager() }}: {{ script }}
-          </option>
-        }
-      </select>
-      <button
-        type="button"
-        class="icon-btn run-btn"
-        aria-label="Run selected script"
-        dcTooltip="Run Selected Script"
-        (click)="runScript(activeRunConfig())"
-      >
-        <dc-icon name="play" [size]="13" />
-        <span class="tb-btn-label">Run</span>
-      </button>
-      <button
-        type="button"
-        class="icon-btn"
-        aria-label="Debug selected configuration"
-        dcTooltip="Debug Selected Configuration (Ctrl+D / F5)"
-        (click)="startDebugSelected()"
-      >
-        <dc-icon name="debug" [size]="13" tone="success" />
-        <span class="tb-btn-label">Debug</span>
-      </button>
-
-      <label class="sr-only" for="quick-theme-select">IDE Theme</label>
-      <select
-        id="quick-theme-select"
-        class="toolbar-select toolbar-theme-select"
-        [value]="themeService.ideThemeId()"
-        (change)="onIdeThemeChange($event)"
-      >
-        @for (theme of themeService.themes(); track theme.id) {
-          <option [value]="theme.id" [selected]="theme.id === themeService.ideThemeId()">
-            {{ theme.name }}
-          </option>
-        }
-      </select>
-
-      <div class="layout-toggle-group" role="group" aria-label="Toggle workbench panels">
-        <button
-          type="button"
-          class="layout-toggle-btn"
-          [class.active]="layoutService.leftDock().open"
-          [attr.aria-pressed]="layoutService.leftDock().open"
-          aria-label="Toggle left sidebar"
-          dcTooltip="Toggle Left Sidebar (Cmd+1)"
-          (click)="toggleLeftDock()"
-        >
-          <dc-icon name="panel-left" [size]="16" />
-        </button>
-        <button
-          type="button"
-          class="layout-toggle-btn"
-          [class.active]="layoutService.bottomDock().open"
-          [attr.aria-pressed]="layoutService.bottomDock().open"
-          aria-label="Toggle bottom panel"
-          dcTooltip="Toggle Bottom Panel (Shift+Esc)"
-          (click)="toggleBottomPanel()"
-        >
-          <dc-icon name="panel-bottom" [size]="16" />
-        </button>
-        <button
-          type="button"
-          class="layout-toggle-btn"
-          [class.active]="layoutService.rightDock().open"
-          [attr.aria-pressed]="layoutService.rightDock().open"
-          aria-label="Toggle right sidebar"
-          dcTooltip="Toggle Right Sidebar"
-          (click)="toggleRightDock()"
-        >
-          <dc-icon name="panel-right" [size]="16" />
-        </button>
-      </div>
-
-      <button
-        type="button"
-        class="icon-btn"
-        aria-label="Open Search Everywhere / Command Palette"
-        dcTooltip="Search Everywhere (Double-Shift / Cmd+Shift+P)"
-        (click)="openCommandPalette()"
-      >
-        <dc-icon name="search" [size]="16" />
-        <span class="tb-btn-label">Search</span>
-      </button>
-
-      <button
-        type="button"
-        class="icon-btn"
-        aria-label="Open Appearance Settings"
-        dcTooltip="Settings (Cmd+,)"
-        (click)="openSettings()"
-      >
-        <dc-icon name="settings" [size]="16" />
-        <span class="tb-btn-label">Settings</span>
-      </button>
-    </div>
-  </header>
-
-  <!-- Main Islands Workbench -->
   <div class="workspace-body">
-    <!-- Left Tool Window Stripe (Max 6 Pinned Core Tools + More Overflow) -->
-    <nav class="tool-stripe" aria-label="Left Tool Windows">
-      @for (tool of pinnedLeftToolItems(); track tool.id) {
-        <button
-          type="button"
-          class="stripe-btn"
-          [attr.aria-label]="tool.ariaLabel"
-          [dcTooltip]="tool.tooltip + ' (Right-click to pin/unpin)'"
-          [class.active]="
-            layoutService.leftDock().open && layoutService.leftDock().primaryToolId === tool.id
-          "
-          (click)="selectLeftTool(tool.id)"
-          (contextmenu)="onLeftStripeContextMenu($event, tool)"
-        >
-          <dc-icon
-            [name]="
-              tool.id === 'security' && securityService.restrictedMode()
-                ? 'shield-alert'
-                : tool.icon
-            "
-            [size]="19"
-            [tone]="
-              tool.id === 'security' && securityService.restrictedMode() ? 'warning' : 'default'
-            "
-          />
-          <span class="stripe-label">{{ tool.label }}</span>
-        </button>
-      }
+    <dc-workbench-left-stripe />
 
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="More Tool Windows"
-        aria-haspopup="menu"
-        dcTooltip="More Tool Windows (Security, Analysis, Architecture, Marketplace, Power Tools, Extensions)"
-        [class.active]="isOverflowLeftToolActive()"
-        (click)="openLeftToolMoreMenu($event)"
-      >
-        <dc-icon name="more-horizontal" [size]="19" />
-        <span class="stripe-label">More</span>
-      </button>
-
-      <button
-        type="button"
-        class="stripe-btn stripe-btn-bottom"
-        aria-label="Collapse or expand bottom panel"
-        [attr.aria-expanded]="layoutService.bottomDock().open"
-        [dcTooltip]="
-          layoutService.bottomDock().open
-            ? 'Collapse Bottom Panel (Shift+Esc)'
-            : 'Expand Bottom Panel (Shift+Esc)'
-        "
-        [class.active]="layoutService.bottomDock().open"
-        (click)="toggleBottomPanel()"
-      >
-        <dc-icon
-          [name]="layoutService.bottomDock().open ? 'panel-bottom' : 'chevron-up'"
-          [size]="19"
-        />
-        <span class="stripe-label">{{ layoutService.bottomDock().open ? 'Panel' : 'Open' }}</span>
-      </button>
-    </nav>
-
-    <!-- Main Workbench Area: Upper (Left + Editor + Right) + Full-Width Bottom Panel -->
     <div
       class="center-column"
-      [class.bottom-closed]="!layoutService.bottomDock().open"
-      [style.--dc-bottom-h.px]="layoutService.bottomDock().heightPx"
+      [class.bottom-closed]="!wb.layoutService.bottomDock().open"
+      [style.--dc-bottom-h.px]="wb.layoutService.bottomDock().heightPx"
     >
       <div
         class="workspace-upper"
-        [class.left-closed]="!layoutService.leftDock().open"
-        [class.right-open]="layoutService.rightDock().open"
-        [style.--dc-left-w.px]="layoutService.leftDock().sizePx"
-        [style.--dc-right-w.px]="layoutService.rightDock().sizePx"
+        [class.left-closed]="!wb.layoutService.leftDock().open"
+        [class.right-open]="wb.layoutService.rightDock().open"
+        [style.--dc-left-w.px]="wb.layoutService.leftDock().sizePx"
+        [style.--dc-right-w.px]="wb.layoutService.rightDock().sizePx"
       >
-        <!-- Left Tool Window Island -->
-        @if (layoutService.leftDock().open) {
-          <aside class="island toolwindow-island left-panel" aria-label="Explorer Sidebar">
-            @if (layoutService.leftDock().secondaryToolId) {
-              <dc-split-pane
-                direction="vertical"
-                [ratio]="layoutService.leftDock().splitRatio"
-                (ratioChange)="layoutService.setSideSplitRatio('left', $event)"
-              >
-                <div dcSplitFirst class="dock-pane">
-                  <dc-project-explorer
-                    (fileOpened)="onExplorerFileOpened($event)"
-                    (openFolderRequested)="openProjectFolder(false)"
-                    (actionRequested)="onExplorerAction($event)"
-                  />
-                </div>
-                <div dcSplitSecond class="dock-pane">
-                  @if (layoutService.leftDock().secondaryToolId === 'npm') {
-                    <dc-npm-scripts-panel
-                      [workspaceRoot]="activeProjectRoot()"
-                      (scriptRunRequested)="onPackageScriptRun($event)"
-                      (manifestOpenRequested)="onNpmManifestOpen($event)"
-                      (generatorRequested)="generatorOpen.set(true)"
-                    />
-                  } @else {
-                    <dc-structure-panel
-                      [symbols]="activeOutlineSymbols()"
-                      [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
-                      [fileName]="activeFileDisplayName()"
-                      (symbolSelected)="onSymbolSelected($event)"
-                    />
-                  }
-                </div>
-              </dc-split-pane>
-            } @else {
-              @switch (layoutService.leftDock().primaryToolId) {
-                @case ('project') {
-                  <dc-project-explorer
-                    (fileOpened)="onExplorerFileOpened($event)"
-                    (openFolderRequested)="openProjectFolder(false)"
-                    (actionRequested)="onExplorerAction($event)"
-                  />
-                }
-                @case ('structure') {
-                  <dc-structure-panel
-                    [symbols]="activeOutlineSymbols()"
-                    [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
-                    [fileName]="activeFileDisplayName()"
-                    (symbolSelected)="onSymbolSelected($event)"
-                  />
-                }
-                @case ('npm') {
-                  <dc-npm-scripts-panel
-                    [workspaceRoot]="activeProjectRoot()"
-                    (scriptRunRequested)="onPackageScriptRun($event)"
-                    (manifestOpenRequested)="onNpmManifestOpen($event)"
-                    (generatorRequested)="generatorOpen.set(true)"
-                  />
-                }
-                @case ('docker') {
-                  @defer (on immediate) {
-                    <dc-docker-explorer
-                      [autoInitialize]="true"
-                      [workspaceRoot]="activeProjectRoot()"
-                      (execShellRequested)="onDockerExecShell($event)"
-                      (composeFileOpened)="onDockerComposeFileOpen($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Docker Explorer...</p>
-                  }
-                }
-                @case ('bookmarks') {
-                  <dc-bookmarks-panel
-                    [activeFilePath]="activeFileDisplayPath()"
-                    [activeLine]="activeEditorFrame()?.caret?.line ?? 1"
-                    (bookmarkSelected)="onBookmarkSelected($event)"
-                  />
-                }
-                @case ('tests') {
-                  @defer (on immediate) {
-                    <dc-test-explorer
-                      [workspaceRoot]="activeProjectRoot()"
-                      (openLocation)="onTestOpenLocation($event)"
-                      (openDiffRequested)="onTestOpenDiff($event)"
-                      (debugNodeRequested)="onDebugTestNode($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Test Explorer...</p>
-                  }
-                }
-                @case ('power-tools') {
-                  @defer (on immediate) {
-                    <dc-power-tools-panel
-                      [activeFilePath]="activeFileDisplayPath()"
-                      (navigate)="onPowerToolsNavigate($event)"
-                      (openTimelineDiff)="onTimelineDiffRequested($event)"
-                      (openScratchInEditor)="onScratchOpened($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Power Tools...</p>
-                  }
-                }
-                @case ('extensions') {
-                  @defer (on immediate) {
-                    <dc-extensions-panel />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Extensions Manager...</p>
-                  }
-                }
-                @case ('security') {
-                  @defer (on immediate) {
-                    <dc-security-diagnostics-panel
-                      [initialTab]="securityInitialTab()"
-                      (openLocation)="onSecurityOpenLocation($event)"
-                      (compareRecoveryWithDisk)="onSecurityCompareRecovery($event)"
-                      (runBuildTarget)="onSecurityRunBuildTarget($event)"
-                      (exportDiagnostics)="onDiagnosticsExported($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Security &amp; Diagnostics...</p>
-                  }
-                }
-                @case ('analysis') {
-                  @defer (on immediate) {
-                    <dc-code-analysis-panel
-                      [initialTab]="analysisInitialTab()"
-                      (openLocation)="onAnalysisOpenLocation($event)"
-                      (compareClonesRequested)="onAnalysisCompareClones($event)"
-                      (safeDeleteRequested)="onAnalysisSafeDelete($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Code Analysis &amp; Indexer...</p>
-                  }
-                }
-                @case ('arch') {
-                  @defer (on immediate) {
-                    <dc-architecture-panel
-                      (openLocation)="onArchOpenLocation($event)"
-                      (runAffectedTests)="onArchRunAffectedTests($event)"
-                      (openInEditorTab)="openPanelInEditorTab('arch')"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Architecture Graph...</p>
-                  }
-                }
-                @case ('marketplace') {
-                  @defer (on immediate) {
-                    <dc-marketplace-panel
-                      (extensionInstalled)="onMarketplaceInstalled($event)"
-                      (sampleCommandRegistered)="onMarketplaceSampleCommand($event)"
-                    />
-                  } @placeholder {
-                    <p class="panel-hint">Loading Plugin Marketplace...</p>
-                  }
-                }
-              }
-            }
-          </aside>
+        @if (wb.layoutService.leftDock().open) {
+          <dc-workbench-left-dock />
           <div
             class="dock-sash vertical"
             role="separator"
             tabindex="0"
             aria-label="Resize left tool window"
             aria-orientation="vertical"
-            [attr.aria-valuenow]="layoutService.leftDock().sizePx"
+            [attr.aria-valuenow]="wb.layoutService.leftDock().sizePx"
             aria-valuemin="160"
             aria-valuemax="800"
-            (pointerdown)="startDockResize($event, 'left')"
-            (dblclick)="layoutService.resizeSideDock('left', 260)"
-            (keydown)="onDockSashKeydown($event, 'left')"
+            (pointerdown)="wb.startDockResize($event, 'left')"
+            (dblclick)="wb.layoutService.resizeSideDock('left', 260)"
+            (keydown)="wb.onDockSashKeydown($event, 'left')"
           ></div>
         }
 
-        <!-- Center Editor Island -->
         <main class="editor-stage">
           <section class="island editor-island" aria-label="Super-Editor">
-            @if (activeEditorWorkspacePanel(); as expandedPanel) {
-              <div class="editor-panel-tab-shell">
-                <header class="editor-panel-tab-header">
-                  <div class="editor-panel-tab-title">
-                    <dc-icon
-                      [name]="activeEditorWorkspacePanelMeta()?.icon ?? 'layers'"
-                      [size]="14"
-                      tone="accent"
-                    />
-                    <span>{{ activeEditorWorkspacePanelMeta()?.title }}</span>
-                  </div>
-                  <div class="editor-panel-tab-actions">
-                    <button type="button" class="mini-btn" (click)="dockEditorWorkspacePanelBack()">
-                      Dock Back
-                    </button>
-                    <button
-                      type="button"
-                      class="mini-btn"
-                      aria-label="Return to Editor"
-                      (click)="closeEditorWorkspacePanel()"
-                    >
-                      <dc-icon name="close" [size]="12" />
-                      <span>Return to Editor</span>
-                    </button>
-                  </div>
-                </header>
-                <div class="editor-panel-tab-body">
-                  @switch (expandedPanel) {
-                    @case ('git') {
-                      <dc-git-browser
-                        [repoPath]="activeProjectRoot()"
-                        (branchChanged)="gitBranchLabel.set($event)"
-                        (openFileRequested)="
-                          onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
-                        "
-                        (resolveConflictRequested)="onGitResolveConflict($event)"
-                      />
-                    }
-                    @case ('compare') {
-                      @if (hasCustomCompare()) {
-                        <dc-file-compare
-                          [mode]="effectiveCompareMode()"
-                          (modeChange)="compareModeOverride.set($event)"
-                          [leftLabel]="compareLeftLabel()"
-                          [rightLabel]="compareRightLabel()"
-                          [leftPath]="compareLeftPath()"
-                          [rightPath]="compareRightPath()"
-                          [mergeTargetPath]="compareMergeTargetPath()"
-                          [leftContent]="compareLeftContent()"
-                          [rightContent]="compareRightContent()"
-                          [baseContent]="compareBaseContent()"
-                          [mergeLeftContent]="compareMergeLeftContent()"
-                          [mergeRightContent]="compareMergeRightContent()"
-                          [leftDir]="activeProjectRoot()"
-                          (leftContentChange)="compareLeftContent.set($event)"
-                          (rightContentChange)="compareRightContent.set($event)"
-                          (mergedOutput)="onFileCompareMergedOutput($event)"
-                          (fileOpened)="onFileComparePairOpened($event)"
-                          (saveFileRequested)="onFileCompareSave($event)"
-                        />
-                      } @else {
-                        <dc-file-compare
-                          [mode]="effectiveCompareMode()"
-                          (modeChange)="compareModeOverride.set($event)"
-                          [leftDir]="activeProjectRoot()"
-                          (mergedOutput)="onFileCompareMergedOutput($event)"
-                          (fileOpened)="onFileComparePairOpened($event)"
-                          (saveFileRequested)="onFileCompareSave($event)"
-                        />
-                      }
-                    }
-                    @case ('web-studio') {
-                      <dc-web-studio-panel
-                        (openLocation)="onWebStudioOpenLocation($event)"
-                        (openInHttpClient)="onWebStudioOpenHttpRequest($event)"
-                        (generatedHttpRequest)="onWebStudioOpenHttpRequest($event)"
-                      />
-                    }
-                    @case ('profiler') {
-                      <dc-profiler-panel
-                        (openLocation)="onProfilerOpenLocation($event)"
-                        (attachProcessRequested)="onProfilerAttachProcess($event)"
-                      />
-                    }
-                    @case ('remote') {
-                      <dc-remote-k8s-panel
-                        (openSshTerminal)="onRemoteSshTerminal($event)"
-                        (openPodShell)="onRemotePodShell($event)"
-                        (openYamlDiff)="onRemoteYamlDiff($event)"
-                        (compareRemoteFile)="onRemoteFileCompare($event)"
-                      />
-                    }
-                    @case ('arch') {
-                      <dc-architecture-panel
-                        (openLocation)="onArchOpenLocation($event)"
-                        (runAffectedTests)="onArchRunAffectedTests($event)"
-                      />
-                    }
-                  }
-                </div>
-              </div>
-            }
+            <dc-workbench-editor-panel-tab />
 
-            @if (showWelcomeScreen()) {
+            @if (wb.showWelcomeScreen()) {
               <div class="welcome-screen" aria-label="Welcome to Dev Commander">
                 <div class="welcome-card">
                   <div class="welcome-brand">
@@ -537,30 +59,30 @@
                     <button
                       type="button"
                       class="icon-btn run-btn"
-                      (click)="openProjectFolder(false)"
+                      (click)="wb.openProjectFolder(false)"
                     >
                       <dc-icon name="folder-open" [size]="14" />
                       <span>Open Folder...</span>
                     </button>
-                    <button type="button" class="icon-btn" (click)="openWelcomeClone()">
+                    <button type="button" class="icon-btn" (click)="wb.openWelcomeClone()">
                       <dc-icon name="git-branch" [size]="14" tone="accent" />
                       <span>Clone Repository...</span>
                     </button>
-                    <button type="button" class="icon-btn" (click)="openWelcomeNewScratch()">
+                    <button type="button" class="icon-btn" (click)="wb.openWelcomeNewScratch()">
                       <dc-icon name="file-plus" [size]="14" tone="accent" />
                       <span>New Scratch File</span>
                     </button>
                   </div>
-                  @if (recentWelcomeProjects().length > 0) {
+                  @if (wb.recentWelcomeProjects().length > 0) {
                     <div class="welcome-recent">
                       <h2 class="welcome-section-title">Recent Projects</h2>
                       <ul class="welcome-recent-list">
-                        @for (proj of recentWelcomeProjects(); track proj.rootPath) {
+                        @for (proj of wb.recentWelcomeProjects(); track proj.rootPath) {
                           <li>
                             <button
                               type="button"
                               class="welcome-recent-btn"
-                              (click)="loadProjectAtPath(proj.rootPath, false)"
+                              (click)="wb.loadProjectAtPath(proj.rootPath, false)"
                             >
                               <dc-icon name="folder" [size]="14" tone="accent" />
                               <span class="welcome-recent-name">{{ proj.name }}</span>
@@ -580,834 +102,94 @@
               </div>
             }
 
-            @if (inlineAiOpen()) {
-              <dc-inline-ai-prompt
-                [filePath]="activeFileDisplayPath()"
-                [language]="activeFileDisplayLanguage()"
-                [visible]="inlineAiOpen()"
-                (visibleChange)="inlineAiOpen.set($event)"
-                (accepted)="onInlineAiAccepted($event)"
-                (rejected)="inlineAiOpen.set(false)"
-              />
-            }
             <dc-super-editor
-              [hidden]="showWelcomeScreen() || activeEditorWorkspacePanel() !== null"
+              [hidden]="wb.showWelcomeScreen() || wb.activeEditorWorkspacePanel() !== null"
               [showStatusBar]="false"
-              [initialBuffers]="initialEditorBuffers"
-              [(fontSize)]="editorFontSize"
-              [wordWrap]="settingsStore.committed().editorGeneral.softWrapsEnabled"
-              [mouseWheelZoom]="settingsStore.committed().editorGeneral.mouseWheelZoom"
-              [dragAndDropCode]="settingsStore.committed().editorGeneral.dragAndDropCode"
-              [showLineNumbers]="settingsStore.committed().editorAppearance.showLineNumbers"
-              [lineNumberMode]="settingsStore.committed().editorAppearance.lineNumberMode"
+              [initialBuffers]="wb.initialEditorBuffers"
+              [(fontSize)]="wb.editorFontSize"
+              [wordWrap]="wb.settingsStore.committed().editorGeneral.softWrapsEnabled"
+              [mouseWheelZoom]="wb.settingsStore.committed().editorGeneral.mouseWheelZoom"
+              [dragAndDropCode]="wb.settingsStore.committed().editorGeneral.dragAndDropCode"
+              [showLineNumbers]="wb.settingsStore.committed().editorAppearance.showLineNumbers"
+              [lineNumberMode]="wb.settingsStore.committed().editorAppearance.lineNumberMode"
               [showWhitespace]="
-                settingsStore.committed().editorAppearance.showWhitespaces !== 'none'
+                wb.settingsStore.committed().editorAppearance.showWhitespaces !== 'none'
               "
-              [showVerticalRuler]="settingsStore.committed().editorAppearance.showHardWrapGuides"
-              [verticalRulerColumn]="settingsStore.committed().editorAppearance.hardWrapColumn"
-              [blockCaret]="settingsStore.committed().editorAppearance.blockCaret"
-              [caretBlinkEnabled]="settingsStore.committed().editorAppearance.caretBlinkEnabled"
-              [caretBlinkMs]="settingsStore.committed().editorAppearance.caretBlinkMs"
-              [fullLineHeightCaret]="settingsStore.committed().editorAppearance.fullLineHeightCaret"
-              [showColorPreviews]="settingsStore.committed().editorAppearance.cssColorPreview"
-              [showInlineBlame]="settingsStore.committed().versionControl.showInlineBlame"
-              [gitHunks]="activeEditorGitHunks()"
-              [blameAnnotations]="activeEditorBlameAnnotations()"
-              [breakpoints]="activeEditorBreakpoints()"
-              [inlineDebugValues]="activeEditorInlineDebugValues()"
-              [activeDebugLine]="activeEditorDebugLine()"
-              [coverageLines]="activeEditorCoverageLines()"
-              [inlineDiagnostics]="activeEditorInlineDiagnostics()"
-              [remotePresences]="collabService.editorRemotePresences()"
-              [followingUser]="followingUserName()"
-              (activeBufferChange)="onActiveEditorBufferChange($event)"
-              (activeFrameChange)="onActiveEditorFrameChange($event)"
-              (bufferSaved)="onEditorBufferSaved($event)"
-              (stageGitHunk)="onStageEditorGitHunk($event)"
-              (revertGitHunk)="onRevertEditorGitHunk($event)"
-              (runScript)="runScript($event)"
-              (breadcrumbSelected)="onBreadcrumbSelect($event)"
-              (breakpointToggled)="onEditorBreakpointToggled($event)"
-              (compareWithClipboardRequested)="onCompareWithClipboard($event)"
-              (tabActionRequested)="onEditorTabAction($event)"
-              (resumeFollow)="onResumeFollow()"
-              (workspaceEditRequested)="onEditorWorkspaceEdit($event)"
-              (aiCodeActionRequested)="onEditorAiCodeAction($event)"
+              [showVerticalRuler]="wb.settingsStore.committed().editorAppearance.showHardWrapGuides"
+              [verticalRulerColumn]="wb.settingsStore.committed().editorAppearance.hardWrapColumn"
+              [blockCaret]="wb.settingsStore.committed().editorAppearance.blockCaret"
+              [caretBlinkEnabled]="wb.settingsStore.committed().editorAppearance.caretBlinkEnabled"
+              [caretBlinkMs]="wb.settingsStore.committed().editorAppearance.caretBlinkMs"
+              [fullLineHeightCaret]="
+                wb.settingsStore.committed().editorAppearance.fullLineHeightCaret
+              "
+              [showColorPreviews]="wb.settingsStore.committed().editorAppearance.cssColorPreview"
+              [showInlineBlame]="wb.settingsStore.committed().versionControl.showInlineBlame"
+              [gitHunks]="wb.activeEditorGitHunks()"
+              [blameAnnotations]="wb.activeEditorBlameAnnotations()"
+              [breakpoints]="wb.activeEditorBreakpoints()"
+              [inlineDebugValues]="wb.activeEditorInlineDebugValues()"
+              [activeDebugLine]="wb.activeEditorDebugLine()"
+              [coverageLines]="wb.activeEditorCoverageLines()"
+              [inlineDiagnostics]="wb.activeEditorInlineDiagnostics()"
+              [remotePresences]="wb.collabService.editorRemotePresences()"
+              [followingUser]="wb.followingUserName()"
+              (activeBufferChange)="wb.onActiveEditorBufferChange($event)"
+              (activeFrameChange)="wb.onActiveEditorFrameChange($event)"
+              (bufferSaved)="wb.onEditorBufferSaved($event)"
+              (stageGitHunk)="wb.onStageEditorGitHunk($event)"
+              (revertGitHunk)="wb.onRevertEditorGitHunk($event)"
+              (runScript)="wb.runScript($event)"
+              (breadcrumbSelected)="wb.onBreadcrumbSelect($event)"
+              (breakpointToggled)="wb.onEditorBreakpointToggled($event)"
+              (compareWithClipboardRequested)="wb.onCompareWithClipboard($event)"
+              (tabActionRequested)="wb.onEditorTabAction($event)"
+              (resumeFollow)="wb.onResumeFollow()"
+              (workspaceEditRequested)="wb.onEditorWorkspaceEdit($event)"
+              (aiCodeActionRequested)="wb.onEditorAiCodeAction($event)"
             />
           </section>
         </main>
 
-        <!-- Optional Right Tool Window Island -->
-        @if (layoutService.rightDock().open) {
+        @if (wb.layoutService.rightDock().open) {
           <div
             class="dock-sash vertical"
             role="separator"
             tabindex="0"
             aria-label="Resize right tool window"
             aria-orientation="vertical"
-            [attr.aria-valuenow]="layoutService.rightDock().sizePx"
+            [attr.aria-valuenow]="wb.layoutService.rightDock().sizePx"
             aria-valuemin="160"
             aria-valuemax="800"
-            (pointerdown)="startDockResize($event, 'right')"
-            (dblclick)="layoutService.resizeSideDock('right', 300)"
-            (keydown)="onDockSashKeydown($event, 'right')"
+            (pointerdown)="wb.startDockResize($event, 'right')"
+            (dblclick)="wb.layoutService.resizeSideDock('right', 300)"
+            (keydown)="wb.onDockSashKeydown($event, 'right')"
           ></div>
-          <aside class="island toolwindow-island right-panel" aria-label="Right Tool Window">
-            @if (layoutService.rightDock().primaryToolId === 'sql') {
-              @defer (on immediate) {
-                <dc-database-studio />
-              } @placeholder {
-                <p class="panel-hint">Loading Database Studio...</p>
-              }
-            } @else if (layoutService.rightDock().primaryToolId === 'http') {
-              @defer (on immediate) {
-                <dc-http-client-panel
-                  (compareResponsesRequested)="onHttpCompareResponses($event)"
-                />
-              } @placeholder {
-                <p class="panel-hint">Loading HTTP / GraphQL Client...</p>
-              }
-            } @else if (layoutService.rightDock().primaryToolId === 'ai') {
-              @defer (on immediate) {
-                <dc-ai-assistant-panel
-                  [workspaceRoot]="activeProjectRoot()"
-                  [activeFilePath]="activeFileDisplayPath()"
-                  (launchCliAgent)="onAiLaunchCli($event)"
-                  (insertCodeAtCaret)="onAiInsertCodeAtCaret($event)"
-                  (applyCodeViaDiff)="onAiApplyDiff($event)"
-                />
-              } @placeholder {
-                <p class="panel-hint">Loading AI Assistant...</p>
-              }
-            } @else if (layoutService.rightDock().primaryToolId === 'ai-agent') {
-              @defer (on immediate) {
-                <dc-ai-agent-panel
-                  [initialTab]="aiAgentInitialTab()"
-                  [workspaceName]="activeProjectName()"
-                  [workspaceRoot]="activeProjectRoot()"
-                  (openLocation)="onAiAgentOpenLocation($event)"
-                  (openDiffReview)="onAiAgentDiffReview($event)"
-                  (openAiSetupRequested)="ensureRightTool('ai')"
-                />
-              } @placeholder {
-                <p class="panel-hint">Loading AI Agent Mode...</p>
-              }
-            } @else if (layoutService.rightDock().primaryToolId === 'collab') {
-              @defer (on immediate) {
-                <dc-collab-panel
-                  (openLocation)="onCollabOpenLocation($event)"
-                  (followParticipantChanged)="onCollabFollowChanged($event)"
-                />
-              } @placeholder {
-                <p class="panel-hint">Loading Live Share Collaboration...</p>
-              }
-            } @else {
-              <div class="island-header">
-                <span>{{ layoutService.rightDock().primaryToolId.toUpperCase() }}</span>
-                <button
-                  type="button"
-                  class="mini-btn"
-                  aria-label="Hide right tool window"
-                  title="Hide"
-                  (click)="selectRightTool(layoutService.rightDock().primaryToolId)"
-                >
-                  <dc-icon name="close" [size]="13" />
-                </button>
-              </div>
-              <p class="panel-hint">
-                Docked tool window ({{ layoutService.rightDock().primaryToolId }}).
-              </p>
-            }
-          </aside>
+          <dc-workbench-right-dock />
         }
       </div>
 
-      <!-- Full-Width Bottom Tool Window Island (spans from left icon stripe to right icon stripe) -->
-      @if (layoutService.bottomDock().open) {
+      @if (wb.layoutService.bottomDock().open) {
         <div
           class="dock-sash horizontal"
           role="separator"
           tabindex="0"
           aria-label="Resize bottom tool window"
           aria-orientation="horizontal"
-          [attr.aria-valuenow]="layoutService.bottomDock().heightPx"
+          [attr.aria-valuenow]="wb.layoutService.bottomDock().heightPx"
           aria-valuemin="120"
           aria-valuemax="900"
-          (pointerdown)="startDockResize($event, 'bottom')"
-          (dblclick)="layoutService.resizeBottomDock(230)"
-          (keydown)="onDockSashKeydown($event, 'bottom')"
+          (pointerdown)="wb.startDockResize($event, 'bottom')"
+          (dblclick)="wb.layoutService.resizeBottomDock(230)"
+          (keydown)="wb.onDockSashKeydown($event, 'bottom')"
         ></div>
-        <section class="island toolwindow-island bottom-island" aria-label="Bottom Tool Window">
-          <div class="bottom-header">
-            <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
-              @for (tool of bottomPrimaryTools; track tool.id) {
-                <button
-                  type="button"
-                  role="tab"
-                  class="bottom-tab"
-                  [class.active]="layoutService.bottomDock().activeToolId === tool.id"
-                  [attr.aria-selected]="layoutService.bottomDock().activeToolId === tool.id"
-                  (click)="activateBottomTool(tool.id)"
-                >
-                  <dc-icon [name]="tool.icon" [size]="13" />
-                  <span>
-                    {{ tool.label
-                    }}{{
-                      tool.id === 'problems' &&
-                      lspService.errorCount() + lspService.warningCount() > 0
-                        ? ' (' + (lspService.errorCount() + lspService.warningCount()) + ')'
-                        : ''
-                    }}
-                  </span>
-                </button>
-              }
-              @if (activeOverflowBottomTool(); as overflowActive) {
-                <button
-                  type="button"
-                  role="tab"
-                  class="bottom-tab active"
-                  [attr.aria-selected]="true"
-                  (click)="activateBottomTool(overflowActive.id)"
-                >
-                  <dc-icon [name]="overflowActive.icon" [size]="13" />
-                  <span>{{ overflowActive.label }}</span>
-                </button>
-              }
-            </div>
-            <button
-              type="button"
-              class="bottom-tab bottom-overflow-btn"
-              aria-label="More bottom tool windows"
-              aria-haspopup="menu"
-              dcTooltip="More Tool Windows (Web Studio, Profiler, Remote / K8s)"
-              (click)="openBottomOverflowMenu($event)"
-            >
-              <dc-icon name="more-horizontal" [size]="14" />
-            </button>
-            <div class="bottom-header-actions">
-              @if (canOpenActiveBottomInEditorTab()) {
-                <button
-                  type="button"
-                  class="bottom-hide-btn"
-                  aria-label="Open panel in Editor Tab"
-                  dcTooltip="Open in Editor Tab for full workspace height"
-                  (click)="openActiveBottomInEditorTab()"
-                >
-                  <dc-icon name="external-link" [size]="14" />
-                </button>
-              }
-              <button
-                type="button"
-                class="bottom-hide-btn"
-                aria-label="Hide bottom tool window"
-                dcTooltip="Collapse Bottom Panel (Shift+Esc)"
-                (click)="hideBottomPanel()"
-              >
-                <dc-icon name="chevron-down" [size]="16" />
-              </button>
-            </div>
-          </div>
-
-          <div class="bottom-content">
-            @switch (layoutService.bottomDock().activeToolId) {
-              @case ('git') {
-                @defer (on immediate) {
-                  <dc-git-browser
-                    [repoPath]="activeProjectRoot()"
-                    (branchChanged)="gitBranchLabel.set($event)"
-                    (openFileRequested)="
-                      onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
-                    "
-                    (resolveConflictRequested)="onGitResolveConflict($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Git Browser...</p>
-                }
-              }
-              @case ('terminal') {
-                <dc-shell-console
-                  [autoStart]="true"
-                  [initialCwd]="activeProjectRoot()"
-                  [consoleFontSize]="editorFontSize()"
-                  [cursorStyle]="settingsStore.committed().languagesAndTools.terminalCursorShape"
-                  [defaultProfileId]="settingsStore.committed().languagesAndTools.defaultShell"
-                  [sharedMode]="activeTerminalSharedMode()"
-                  [aiCommandGenerator]="terminalAiGenerator"
-                  (fileLinkClicked)="onTerminalFileLink($event)"
-                  (urlLinkClicked)="openExternalUrl($event)"
-                  (explainErrorRequested)="onShellExplainError($event)"
-                />
-              }
-              @case ('find') {
-                @defer (on immediate) {
-                  <dc-find-in-files
-                    [rootPath]="activeProjectRoot()"
-                    (hitOpened)="onSearchHitOpened($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Find in Files...</p>
-                }
-              }
-              @case ('compare') {
-                @defer (on immediate) {
-                  @if (hasCustomCompare()) {
-                    <dc-file-compare
-                      [mode]="effectiveCompareMode()"
-                      (modeChange)="compareModeOverride.set($event)"
-                      [leftLabel]="compareLeftLabel()"
-                      [rightLabel]="compareRightLabel()"
-                      [leftPath]="compareLeftPath()"
-                      [rightPath]="compareRightPath()"
-                      [mergeTargetPath]="compareMergeTargetPath()"
-                      [leftContent]="compareLeftContent()"
-                      [rightContent]="compareRightContent()"
-                      [baseContent]="compareBaseContent()"
-                      [mergeLeftContent]="compareMergeLeftContent()"
-                      [mergeRightContent]="compareMergeRightContent()"
-                      [leftDir]="activeProjectRoot()"
-                      (leftContentChange)="compareLeftContent.set($event)"
-                      (rightContentChange)="compareRightContent.set($event)"
-                      (mergedOutput)="onFileCompareMergedOutput($event)"
-                      (fileOpened)="onFileComparePairOpened($event)"
-                      (saveFileRequested)="onFileCompareSave($event)"
-                    />
-                  } @else {
-                    <dc-file-compare
-                      [mode]="effectiveCompareMode()"
-                      (modeChange)="compareModeOverride.set($event)"
-                      [leftDir]="activeProjectRoot()"
-                      (mergedOutput)="onFileCompareMergedOutput($event)"
-                      (fileOpened)="onFileComparePairOpened($event)"
-                      (saveFileRequested)="onFileCompareSave($event)"
-                    />
-                  }
-                } @placeholder {
-                  <p class="panel-hint">Loading File Compare...</p>
-                }
-              }
-              @case ('problems') {
-                @defer (on immediate) {
-                  <dc-problems-panel (diagnosticSelected)="onDiagnosticSelected($event)" />
-                } @placeholder {
-                  <p class="panel-hint">Loading Problems...</p>
-                }
-              }
-              @case ('debug') {
-                @defer (on immediate) {
-                  <dc-debug-panel
-                    [workspaceRoot]="activeProjectRoot()"
-                    [activeFilePath]="activeFileDisplayPath()"
-                    (openLocation)="onDebugOpenLocation($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Debugger...</p>
-                }
-              }
-              @case ('services') {
-                @defer (on immediate) {
-                  <dc-services-panel
-                    [initialTab]="servicesInitialTab()"
-                    (portOpenRequested)="onServicePortOpenRequested($event)"
-                    (notificationAction)="onServiceNotificationAction($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Services &amp; Ports...</p>
-                }
-              }
-              @case ('web-studio') {
-                @defer (on immediate) {
-                  <dc-web-studio-panel
-                    (openLocation)="onWebStudioOpenLocation($event)"
-                    (openInHttpClient)="onWebStudioOpenHttpRequest($event)"
-                    (generatedHttpRequest)="onWebStudioOpenHttpRequest($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Frontend Web Studio...</p>
-                }
-              }
-              @case ('profiler') {
-                @defer (on immediate) {
-                  <dc-profiler-panel
-                    (openLocation)="onProfilerOpenLocation($event)"
-                    (attachProcessRequested)="onProfilerAttachProcess($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Performance Profiler...</p>
-                }
-              }
-              @case ('remote') {
-                @defer (on immediate) {
-                  <dc-remote-k8s-panel
-                    (openSshTerminal)="onRemoteSshTerminal($event)"
-                    (openPodShell)="onRemotePodShell($event)"
-                    (openYamlDiff)="onRemoteYamlDiff($event)"
-                    (compareRemoteFile)="onRemoteFileCompare($event)"
-                  />
-                } @placeholder {
-                  <p class="panel-hint">Loading Remote SSH, Dev Containers &amp; Kubernetes...</p>
-                }
-              }
-            }
-          </div>
-        </section>
+        <dc-workbench-bottom-dock />
       }
     </div>
 
-    <!-- Right Tool Window Stripe -->
-    <aside class="tool-stripe right-stripe" aria-label="Right Tool Windows">
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="AI Assistant"
-        dcTooltip="AI Assistant (Claude / Gemini / Codex)"
-        [class.active]="
-          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'ai'
-        "
-        (click)="selectRightTool('ai')"
-      >
-        <dc-icon name="sparkles" [size]="20" />
-        <span class="stripe-label">AI</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="AI Agent Mode and Code Review"
-        dcTooltip="Autonomous AI Agent, Multi-File Diff & Code Review"
-        [class.active]="
-          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'ai-agent'
-        "
-        (click)="selectRightTool('ai-agent')"
-      >
-        <dc-icon name="bot" [size]="20" />
-        <span class="stripe-label">Agent</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Live Share Collaboration"
-        dcTooltip="Real-Time Collaborative Editing & Live Share"
-        [class.active]="
-          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'collab'
-        "
-        (click)="selectRightTool('collab')"
-      >
-        <dc-icon name="users" [size]="20" />
-        <span class="stripe-label">Live</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Database and SQL Studio"
-        dcTooltip="Database / SQL Studio"
-        [class.active]="
-          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'sql'
-        "
-        (click)="selectRightTool('sql')"
-      >
-        <dc-icon name="database" [size]="20" />
-        <span class="stripe-label">SQL</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="HTTP, REST and GraphQL Client"
-        dcTooltip="HTTP / REST / GraphQL Client"
-        [class.active]="
-          layoutService.rightDock().open && layoutService.rightDock().primaryToolId === 'http'
-        "
-        (click)="selectRightTool('http')"
-      >
-        <dc-icon name="globe" [size]="20" />
-        <span class="stripe-label">HTTP</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Notifications Center"
-        dcTooltip="Notifications & Activity Log"
-        [class.active]="
-          layoutService.bottomDock().open &&
-          layoutService.bottomDock().activeToolId === 'services' &&
-          servicesInitialTab() === 'notifications'
-        "
-        (click)="openNotificationsCenter()"
-      >
-        <dc-icon name="bell" [size]="20" />
-        <span class="stripe-label">
-          Alerts{{
-            servicesStore.unreadCount() > 0 ? ' (' + servicesStore.unreadCount() + ')' : ''
-          }}
-        </span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Themes and Appearance Settings"
-        dcTooltip="Themes & Appearance"
-        (click)="openSettings()"
-      >
-        <dc-icon name="palette" [size]="20" />
-        <span class="stripe-label">Themes</span>
-      </button>
-    </aside>
+    <dc-workbench-right-stripe />
   </div>
 
-  <!-- Bottom Status Bar -->
-  <footer class="status-bar" role="contentinfo">
-    <div class="status-left">
-      <button
-        type="button"
-        class="status-pill"
-        [class.status-pill-active]="layoutService.bottomDock().open"
-        [attr.aria-expanded]="layoutService.bottomDock().open"
-        aria-label="Toggle bottom tool window panel"
-        dcTooltip="Show or Hide Bottom Panel (Shift+Esc)"
-        (click)="toggleBottomPanel()"
-      >
-        <dc-icon
-          [name]="layoutService.bottomDock().open ? 'chevron-down' : 'chevron-up'"
-          [size]="11"
-        />
-        <span>Panel: {{ activeBottomToolLabel() }}</span>
-      </button>
-      <button
-        type="button"
-        class="status-pill"
-        [class.status-pill-remote]="remoteService.activeTransportLabel() !== 'Local'"
-        aria-label="Remote workspace transport"
-        dcTooltip="Active Remote Transport (SSH / Dev Container / Local)"
-        (click)="selectBottomTool('remote')"
-      >
-        <dc-icon name="cloud" [size]="11" />
-        <span>{{ remoteService.activeTransportLabel() }}</span>
-      </button>
-      <button
-        type="button"
-        class="status-pill"
-        [class.status-pill-warn]="securityService.restrictedMode()"
-        aria-label="Workspace Trust status"
-        dcTooltip="Workspace Trust & Security Center"
-        (click)="openSecuritySection('trust-security')"
-      >
-        <dc-icon
-          [name]="securityService.restrictedMode() ? 'shield-alert' : 'shield'"
-          [size]="11"
-        />
-        <span>{{ securityService.restrictedMode() ? 'Restricted Mode' : 'Trusted' }}</span>
-      </button>
-      <dc-breadcrumbs
-        [segments]="breadcrumbSegments()"
-        (segmentSelected)="onBreadcrumbSelect($event)"
-      />
-    </div>
-    <div class="status-right">
-      @if (securityService.hasLiveTelemetry()) {
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="IDE resource monitor"
-          dcTooltip="Open Process Monitor & Diagnostics"
-          (click)="openSecuritySection('processes-logs')"
-        >
-          <dc-icon name="cpu" [size]="11" />
-          <span>
-            CPU {{ securityService.totalCpuPct() }}% | RAM {{ securityService.totalRamMb() }} MB
-          </span>
-        </button>
-      }
-      @if (codeAnalysisService.hasLiveIndex()) {
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="Workspace indexer status"
-          dcTooltip="Open Background Indexer & Code Analysis"
-          (click)="openAnalysisSection('indexer')"
-        >
-          <dc-icon name="activity" [size]="11" />
-          <span>Indexed {{ codeAnalysisService.indexedFiles() }} files</span>
-        </button>
-      }
-      @if (collabService.sessionActive()) {
-        <button
-          type="button"
-          class="status-pill status-pill-collab"
-          aria-label="Live Share active session"
-          dcTooltip="Open Live Share Collaboration"
-          (click)="selectRightTool('collab')"
-        >
-          <dc-icon name="users" [size]="11" />
-          <span>Live: {{ collabService.participants().length }}</span>
-        </button>
-      }
-      <button
-        type="button"
-        class="status-pill"
-        [class.status-pill-active]="lspService.statusBarSummary().tone === 'ready'"
-        [class.status-pill-warn]="lspService.statusBarSummary().tone === 'error'"
-        aria-label="Language server status"
-        [dcTooltip]="lspService.statusBarSummary().tooltip"
-        (click)="onLspStatusPillClick()"
-      >
-        <dc-icon name="terminal" [size]="11" />
-        <span>{{ lspService.statusBarSummary().label }}</span>
-      </button>
-      @if (!showWelcomeScreen()) {
-        <span class="status-meta">{{ statusCaretLabel() }}</span>
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="Toggle line ending"
-          dcTooltip="Click to cycle LF / CRLF / CR"
-          (click)="cycleEditorLineEnding()"
-        >
-          {{ statusLineEndingLabel() }}
-        </button>
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="Change file encoding"
-          dcTooltip="Reopen or Save with Encoding"
-          (click)="toggleEditorEncoding()"
-        >
-          {{ statusEncodingLabel() }}
-        </button>
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="Toggle indentation style"
-          dcTooltip="Click to toggle spaces and tabs"
-          (click)="toggleEditorIndentStyle()"
-        >
-          {{ statusIndentLabel() }}
-        </button>
-        <button
-          type="button"
-          class="status-pill"
-          aria-label="Override file type"
-          dcTooltip="Click to override file type"
-          (click)="openEditorFileTypePicker()"
-        >
-          {{ activeFileDisplayLanguage() }}
-        </button>
-      }
-    </div>
-  </footer>
-
-  <!-- Unsaved Changes Window Close Guard (Prompt 046) -->
-  <dc-modal-dialog
-    [open]="unsavedCloseModalOpen()"
-    title="Unsaved Changes"
-    width="480px"
-    [lightDismiss]="false"
-    (closed)="cancelCloseWindow()"
-  >
-    <div class="conflict-modal-body">
-      <p class="conflict-modal-desc">
-        You have {{ dirtyBuffers().length }} unsaved file(s). Save your changes before closing Dev
-        Commander?
-      </p>
-      @if (dirtyBuffers().length > 0) {
-        <ul class="conflict-modal-path">
-          @for (buf of dirtyBuffers(); track buf.id) {
-            <li>{{ buf.path || buf.title }}</li>
-          }
-        </ul>
-      }
-    </div>
-    <div dcModalFooter class="folder-modal-actions">
-      <button #unsavedCancelBtn type="button" class="icon-btn" (click)="cancelCloseWindow()">
-        Cancel
-      </button>
-      <button type="button" class="icon-btn" (click)="discardChangesAndCloseWindow()">
-        Discard Changes
-      </button>
-      <button type="button" class="icon-btn run-btn" (click)="saveAllAndCloseWindow()">
-        Save All &amp; Close
-      </button>
-    </div>
-  </dc-modal-dialog>
-
-  <!-- External File Change Conflict Dialog -->
-  <dc-modal-dialog
-    [open]="externalFileConflict() !== null"
-    title="File Changed on Disk"
-    width="520px"
-    (closed)="resolveExternalFileConflict('keep')"
-  >
-    @if (externalFileConflict(); as conflict) {
-      <div class="conflict-modal-body">
-        <p class="conflict-modal-desc">
-          <strong>{{ conflict.title }}</strong> was modified externally on disk while you have
-          unsaved changes in the editor.
-        </p>
-        <div class="conflict-modal-path">{{ conflict.path }}</div>
-        <div class="folder-modal-actions">
-          <button type="button" class="icon-btn" (click)="resolveExternalFileConflict('keep')">
-            Keep My Changes
-          </button>
-          <button type="button" class="icon-btn" (click)="resolveExternalFileConflict('overwrite')">
-            Overwrite Disk
-          </button>
-          <button
-            type="button"
-            class="icon-btn run-btn"
-            (click)="resolveExternalFileConflict('reload')"
-          >
-            Load Disk Version
-          </button>
-        </div>
-      </div>
-    }
-  </dc-modal-dialog>
-
-  <!-- Browser Fallback Open Folder Dialog -->
-  <dc-modal-dialog
-    [open]="folderModalOpen()"
-    [title]="folderModalAttach() ? 'Attach Project Folder' : 'Open Project Folder'"
-    width="480px"
-    (closed)="folderModalOpen.set(false)"
-  >
-    <form class="settings-form" (submit)="submitFolderModal($event)">
-      <label class="setting-row" for="open-folder-path">
-        <span>Project Directory Path</span>
-      </label>
-      <input
-        id="open-folder-path"
-        type="text"
-        class="folder-path-input"
-        placeholder="/Users/you/projects/my-app"
-        [value]="folderPathDraft()"
-        (input)="onFolderPathInput($event)"
-      />
-      <div class="folder-modal-actions">
-        <button type="button" class="icon-btn" (click)="folderModalOpen.set(false)">Cancel</button>
-        <button type="submit" class="icon-btn run-btn">
-          {{ folderModalAttach() ? 'Attach Folder' : 'Open Folder' }}
-        </button>
-      </div>
-    </form>
-  </dc-modal-dialog>
-
-  <!-- Complete Searchable Settings Dialog (Prompt 017) -->
-  @if (settingsOpen()) {
-    @defer (on immediate) {
-      <dc-settings-dialog [open]="settingsOpen()" (closed)="closeSettings()" />
-    }
-  }
-
-  <!-- Framework Generator Dialog (Prompt 012) -->
-  <dc-framework-generator
-    [open]="generatorOpen()"
-    (closed)="generatorOpen.set(false)"
-    (filesGenerated)="onFilesGenerated($event)"
-  />
-
-  <dc-command-palette
-    [open]="commandPaletteOpen()"
-    [extraItems]="paletteExtraItems()"
-    (closed)="closeCommandPalette()"
-  />
-
-  <dc-quick-nav
-    [open]="quickNavOpen()"
-    [(mode)]="quickNavMode"
-    [activeFilePath]="activeFileDisplayPath()"
-    [activeRelPath]="activeFileDisplayPath()"
-    (navigate)="onQuickNavNavigate($event)"
-    (closed)="quickNavOpen.set(false)"
-  />
-
-  <dc-modal-dialog
-    [open]="renameFileModalOpen()"
-    title="Rename File"
-    width="440px"
-    (closed)="renameFileModalOpen.set(false)"
-  >
-    <form class="settings-form" (submit)="submitRenameFileModal($event)">
-      <label class="setting-row" for="rename-file-name-input">
-        <span>New File Name</span>
-      </label>
-      <input
-        id="rename-file-name-input"
-        type="text"
-        class="folder-path-input"
-        data-autofocus="true"
-        [value]="renameFileDraft()"
-        (input)="onRenameFileInput($event)"
-      />
-      <div class="folder-modal-actions">
-        <button type="button" class="icon-btn" (click)="renameFileModalOpen.set(false)">
-          Cancel
-        </button>
-        <button type="submit" class="icon-btn run-btn">Rename</button>
-      </div>
-    </form>
-  </dc-modal-dialog>
-
-  <dc-ide-switcher
-    [open]="switcherOpen()"
-    [openTabs]="switcherOpenTabs()"
-    [activeTabId]="activeFileId()"
-    (toolWindowSelected)="onSwitcherToolSelected($event)"
-    (tabSelected)="onSwitcherTabSelected($event)"
-    (closed)="switcherOpen.set(false)"
-  />
-
-  <dc-recent-locations
-    [open]="recentLocationsOpen()"
-    (locationSelected)="onRecentLocationSelected($event)"
-    (closed)="recentLocationsOpen.set(false)"
-  />
-
-  <!-- Prompt 034 Tab Action Dialogs -->
-  <dc-copy-path-dialog
-    [open]="copyPathDialogOpen()"
-    [filePath]="copyPathTarget() || activeFileDisplayPath()"
-    [workspaceRoot]="activeProjectRoot()"
-    [repoRoot]="activeProjectRoot()"
-    [line]="copyPathLine()"
-    [column]="copyPathColumn()"
-    [branchOrCommit]="gitBranchLabel()"
-    [options]="copyPathOptions()"
-    (copied)="onCopyPathCopied($event)"
-    (closed)="copyPathDialogOpen.set(false)"
-  />
-
-  <dc-create-gist-dialog
-    [open]="createGistDialogOpen()"
-    [initialFileName]="gistTargetFileName() || activeFileDisplayName()"
-    [initialContent]="gistTargetContent()"
-    [providerSubmit]="submitCreateGist"
-    (gistCreated)="onGistCreated($event)"
-    (closed)="createGistDialogOpen.set(false)"
-  />
-
-  <dc-local-history-label-dialog
-    [open]="historyLabelDialogOpen()"
-    [filePath]="historyLabelTargetPath() || activeFileDisplayPath()"
-    (labelCreated)="onLocalHistoryLabelCreated($event)"
-    (closed)="historyLabelDialogOpen.set(false)"
-  />
-
-  @if (
-    productivityService.viewModes().screencastMode && productivityService.screencastEvents()[0];
-    as hud
-  ) {
-    <div class="screencast-hud" role="status" aria-live="polite">
-      <kbd>{{ hud.keys }}</kbd>
-    </div>
-  }
-
-  @if (osFileDropActive()) {
-    <div class="workbench-drop-overlay" role="status" aria-live="polite">
-      <div class="workbench-drop-card">
-        <dc-icon name="folder-open" [size]="24" tone="accent" />
-        <span>Drop files or folders to open in Dev Commander</span>
-        <span class="workbench-drop-sub">Files open in Super-Editor; folders open in Explorer</span>
-      </div>
-    </div>
-  }
-
-  <dc-context-menu />
-  <dc-toast-host />
+  <dc-workbench-status-bar />
+  <dc-workbench-modals-host />
 </div>

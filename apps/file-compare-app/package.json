@@ -21,6 +21,7 @@
     "@angular/platform-browser": "^22.3.0",
     "@dev-commander/file-compare": "workspace:*",
     "@dev-commander/super-editor": "workspace:*",
+    "@dev-commander/tauri-adapters": "workspace:*",
     "@dev-commander/ui-kit": "workspace:*",
     "@guiexpert/angular-table": "22.1.121",
     "@guiexpert/table": "1.1.121",

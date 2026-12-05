@@ -2277,6 +2277,7 @@ export class SuperEditorComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly initialBuffers = input<readonly CreateBufferOptions[]>([]);
+  readonly initialFilePaths = input<readonly string[]>([]);
   readonly visibleRows = input<number>(40);
   readonly visibleCols = input<number>(160);
   readonly fontSize = model<number>(13);
@@ -2904,15 +2905,25 @@ export class SuperEditorComponent {
     return `${this.activeMatchIndex() + 1} / ${total}`;
   });
 
+  readonly hasUnsavedChanges = computed(() => this.buffers().some((b) => b.dirty));
+
   private initialized = false;
+  private defaultWelcomeOnly = false;
+  private readonly openedInitialPaths = new Set<string>();
   private destroyed = false;
 
   constructor() {
     effect(() => {
       const seeds = this.initialBuffers();
+      const filePaths = this.initialFilePaths();
       if (!this.initialized) {
         this.initialized = true;
-        void this.bootstrapBuffers(seeds);
+        void this.bootstrapBuffers(seeds, filePaths);
+        return;
+      }
+      const pendingPaths = filePaths.filter((p) => p.trim() && !this.openedInitialPaths.has(p));
+      if (pendingPaths.length > 0) {
+        void this.openDeferredInitialPaths(pendingPaths);
       }
     });
     effect(() => {
@@ -3465,14 +3476,14 @@ export class SuperEditorComponent {
     await this.syncActiveBufferText();
   }
 
-  async saveActiveBuffer(): Promise<void> {
+  async saveActiveBuffer(targetPath?: string): Promise<BufferSummary | null> {
     const id = this.activeBufferId();
-    if (!id) return;
-    await this.saveBufferById(id);
+    if (!id) return null;
+    return this.saveBufferById(id, targetPath);
   }
 
-  async saveBufferById(bufferId: string): Promise<BufferSummary | null> {
-    const saved = await this.backend.saveBuffer(bufferId);
+  async saveBufferById(bufferId: string, targetPath?: string): Promise<BufferSummary | null> {
+    const saved = await this.backend.saveBuffer(bufferId, targetPath);
     await this.refreshBufferList();
     if (this.activeBufferId() === bufferId) {
       await this.refreshPrimaryFrame();
@@ -5919,12 +5930,24 @@ export class SuperEditorComponent {
     }
   }
 
-  private async bootstrapBuffers(seeds: readonly CreateBufferOptions[]): Promise<void> {
+  private async bootstrapBuffers(
+    seeds: readonly CreateBufferOptions[],
+    filePaths: readonly string[] = [],
+  ): Promise<void> {
     const existing = await this.backend.listBuffers();
-    if (existing.length === 0 && seeds.length > 0) {
+    if (filePaths.length > 0) {
+      for (const filePath of filePaths) {
+        const trimmed = filePath.trim();
+        if (!trimmed || this.openedInitialPaths.has(trimmed)) continue;
+        this.openedInitialPaths.add(trimmed);
+        await this.backend.openBuffer(trimmed);
+      }
+      this.defaultWelcomeOnly = false;
+    } else if (existing.length === 0 && seeds.length > 0) {
       for (const seed of seeds) {
         await this.backend.createBuffer(seed);
       }
+      this.defaultWelcomeOnly = seeds.length === 1 && seeds[0]?.title === 'welcome.ts';
     } else if (existing.length === 0) {
       await this.backend.createBuffer({
         title: 'welcome.ts',
@@ -5932,6 +5955,7 @@ export class SuperEditorComponent {
         language: 'typeScript',
         text: '// Dev Commander Super-Editor\nexport const greeting: string = "Hello, Dev Commander!";\n',
       });
+      this.defaultWelcomeOnly = true;
     }
     const list = await this.backend.listBuffers();
     this.buffers.set(list);
@@ -5943,6 +5967,28 @@ export class SuperEditorComponent {
       (!document.activeElement || document.activeElement === document.body)
     ) {
       queueMicrotask(() => this.focusImeInput('primary'));
+    }
+  }
+
+  private async openDeferredInitialPaths(filePaths: readonly string[]): Promise<void> {
+    let lastOpened: BufferSummary | null = null;
+    const current = this.buffers();
+    const canReplaceWelcome = this.defaultWelcomeOnly && current.length === 1 && !current[0].dirty;
+    const welcomeId = canReplaceWelcome ? current[0].id : null;
+
+    for (const filePath of filePaths) {
+      const trimmed = filePath.trim();
+      if (!trimmed || this.openedInitialPaths.has(trimmed)) continue;
+      this.openedInitialPaths.add(trimmed);
+      lastOpened = await this.backend.openBuffer(trimmed);
+    }
+    if (lastOpened && welcomeId) {
+      await this.backend.closeBuffer(welcomeId);
+      this.defaultWelcomeOnly = false;
+    }
+    await this.refreshBufferList();
+    if (lastOpened) {
+      await this.selectBuffer(lastOpened.id);
     }
   }
 

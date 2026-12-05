@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./backend": "./src/git-backend.api.ts"
   },
   "dependencies": {
     "@dev-commander/file-compare": "workspace:*",

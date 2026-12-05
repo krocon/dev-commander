@@ -775,6 +775,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-cli"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-ext",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dc-collab"
 version = "0.1.0"
 dependencies = [
@@ -1012,6 +1023,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-tauri-bridge"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-diff",
+ "dc-editor-core",
+ "dc-git",
+ "dc-shell",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dc-test"
 version = "0.1.0"
 dependencies = [
@@ -1057,6 +1085,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-commander-file-compare"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-diff",
+ "dc-tauri-bridge",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dev-commander-git-browser"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-diff",
+ "dc-git",
+ "dc-tauri-bridge",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+]
+
+[[package]]
 name = "dev-commander-ide"
 version = "0.1.0"
 dependencies = [
@@ -1086,6 +1146,36 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "dev-commander-shell"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-shell",
+ "dc-tauri-bridge",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tokio",
+]
+
+[[package]]
+name = "dev-commander-super-editor"
+version = "0.1.0"
+dependencies = [
+ "dc-core",
+ "dc-editor-core",
+ "dc-tauri-bridge",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
  "tokio",
 ]
 

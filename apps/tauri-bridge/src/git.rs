@@ -1,0 +1,904 @@
+//! Thin async Tauri IPC commands for complete Git workflows, PR/MR actions, real Gist creation,
+//! and File-Compare / 3-way Merge persistence (`crates/dc-git`, `crates/dc-diff`).
+
+use std::path::PathBuf;
+
+use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_git::{
+    BlameLine, BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitStatusSummary,
+    GutterDiffHunk, PullRequestSummary, RemoteInfo, StashEntry, WorktreeInfo, list_pull_requests,
+    stage_hunk_patch, suggest_conventional_scopes,
+};
+use dc_git::{
+    ChangelistState, CreateGistRequest, CreateGistResult, GitRepo, HunkPatchRequest,
+    InteractiveRebaseResult, MergeBranchResult, PrMergeStrategy, PullRequestDetail, RebasePlanItem,
+    ResetMode, abort_rebase, approve_pull_request, assign_files_to_changelist, build_hunk_patch,
+    checkout_pull_request, comment_pull_request, continue_rebase, create_changelist,
+    delete_changelist, execute_create_gist, execute_interactive_rebase, get_pull_request_detail,
+    get_pull_request_diff, load_changelist_state, merge_pull_request, parse_unified_diff_hunks,
+    read_shelved_patch, revert_hunk_patch, save_changelist_state, shelve_changes, unshelve_patch,
+    unstage_hunk_patch,
+};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+
+use crate::resolve_config_dir;
+
+fn join_err(err: tokio::task::JoinError) -> DcError {
+    DcError::new(DcErrorCode::Internal, format!("worker task failed: {err}"))
+}
+
+fn changelist_storage_dir(repo_path: &std::path::Path) -> PathBuf {
+    let base = resolve_config_dir(None).join("git-changelists");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in repo_path.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    base.join(format!("repo-{hash:016x}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictThreeWayPayload {
+    pub path: String,
+    pub base: String,
+    pub left: String,
+    pub right: String,
+}
+
+// ---------------------------------------------------------------------------
+// Core Git Workflows
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn git_push(
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    set_upstream: Option<bool>,
+    force_with_lease: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).push(
+            remote.as_deref(),
+            branch.as_deref(),
+            set_upstream.unwrap_or(false),
+            force_with_lease.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pull(
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    rebase: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).pull(
+            remote.as_deref(),
+            branch.as_deref(),
+            rebase.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_fetch(
+    repo_path: String,
+    remote: Option<String>,
+    prune: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        GitRepo::new(root).fetch(remote.as_deref(), prune.unwrap_or(true))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_clone(
+    url: String,
+    destination: String,
+    on_progress: Channel<String>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let dest = PathBuf::from(&destination);
+        let repo = GitRepo::clone_repo(&url, &dest, |line| {
+            let _ = on_progress.send(line.to_string());
+        })?;
+        Ok(repo.root().to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_reset(repo_path: String, target: String, mode: ResetMode) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).reset(&target, mode)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_rebase(repo_path: String, upstream: String) -> DcResult<MergeBranchResult> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).rebase(&upstream)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_cherry_pick(repo_path: String, commit: String) -> DcResult<MergeBranchResult> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).cherry_pick(&commit)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_revert_commit(repo_path: String, commit: String) -> DcResult<MergeBranchResult> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).revert_commit(&commit)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_create_tag(
+    repo_path: String,
+    name: String,
+    target: Option<String>,
+    message: Option<String>,
+) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).create_tag(&name, target.as_deref(), message.as_deref())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_delete_tag(repo_path: String, name: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).delete_tag(&name)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_add_remote(repo_path: String, name: String, url: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).add_remote(&name, &url)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_remove_remote(repo_path: String, name: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).remove_remote(&name)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_rollback_file(repo_path: String, file_path: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).rollback_file(&file_path)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_apply_patch(
+    repo_path: String,
+    patch: String,
+    check_only: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).apply_patch(&patch, check_only.unwrap_or(false))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stash_apply(repo_path: String, index: usize) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).stash_apply(index)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stash_drop(repo_path: String, index: usize) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).stash_drop(index)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_rename_branch(
+    repo_path: String,
+    old_name: String,
+    new_name: String,
+) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        GitRepo::new(root).rename_branch(&old_name, &new_name)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_diff_file_unified(
+    repo_path: String,
+    file_path: String,
+    cached: Option<bool>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(repo_path).diff_file_unified(&file_path, cached.unwrap_or(false))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_conflict_versions(
+    repo_path: String,
+    file_path: String,
+) -> DcResult<ConflictThreeWayPayload> {
+    tokio::task::spawn_blocking(move || {
+        let repo = GitRepo::new(repo_path);
+        let base = repo
+            .file_content_at_revision(":1", &file_path)
+            .unwrap_or_default();
+        let left = repo
+            .file_content_at_revision(":2", &file_path)
+            .unwrap_or_default();
+        let right = repo
+            .file_content_at_revision(":3", &file_path)
+            .unwrap_or_default();
+        Ok(ConflictThreeWayPayload {
+            path: file_path,
+            base,
+            left,
+            right,
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+// ---------------------------------------------------------------------------
+// Advanced Git: Hunks, Changelists, Shelf & Interactive Rebase
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn git_parse_diff_hunks(unified_diff: String) -> DcResult<Vec<HunkPatchRequest>> {
+    tokio::task::spawn_blocking(move || Ok(parse_unified_diff_hunks(&unified_diff)))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_build_hunk_patch(request: HunkPatchRequest) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || build_hunk_patch(&request))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_unstage_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        unstage_hunk_patch(&root, &patch)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_revert_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        revert_hunk_patch(&root, &patch)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_load_changelists(repo_path: String) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        load_changelist_state(&dir)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_create_changelist(
+    repo_path: String,
+    name: String,
+    comment: Option<String>,
+) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let mut state = load_changelist_state(&dir)?;
+        let _ = create_changelist(&mut state, &name, comment.as_deref().unwrap_or(""))?;
+        save_changelist_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_delete_changelist(
+    repo_path: String,
+    changelist_id: String,
+) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let mut state = load_changelist_state(&dir)?;
+        delete_changelist(&mut state, &changelist_id)?;
+        save_changelist_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_assign_changelist_files(
+    repo_path: String,
+    changelist_id: String,
+    files: Vec<String>,
+) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let mut state = load_changelist_state(&dir)?;
+        assign_files_to_changelist(&mut state, &changelist_id, &files)?;
+        save_changelist_state(&dir, &state)?;
+        Ok(state)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_shelve_changes(
+    repo_path: String,
+    name: String,
+    files: Vec<String>,
+    revert_after_shelve: Option<bool>,
+) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&repo_path);
+        let _ = &root;
+        let dir = changelist_storage_dir(&root);
+        let _ = shelve_changes(
+            &root,
+            &dir,
+            &name,
+            &files,
+            revert_after_shelve.unwrap_or(true),
+        )?;
+        load_changelist_state(&dir)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_unshelve_patch(
+    repo_path: String,
+    shelf_id: String,
+    selected_files: Option<Vec<String>>,
+    remove_after_unshelve: Option<bool>,
+) -> DcResult<ChangelistState> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&repo_path);
+        let _ = &root;
+        let dir = changelist_storage_dir(&root);
+        unshelve_patch(
+            &root,
+            &dir,
+            &shelf_id,
+            selected_files.as_deref(),
+            remove_after_unshelve.unwrap_or(true),
+        )?;
+        load_changelist_state(&dir)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_read_shelved_patch(repo_path: String, shelf_id: String) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        read_shelved_patch(&dir, &shelf_id)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_execute_interactive_rebase(
+    repo_path: String,
+    base_commit: String,
+    plan: Vec<RebasePlanItem>,
+) -> DcResult<InteractiveRebaseResult> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        execute_interactive_rebase(&root, &base_commit, &plan)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_abort_rebase(repo_path: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        abort_rebase(&root)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_continue_rebase(repo_path: String) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        continue_rebase(&root)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+// ---------------------------------------------------------------------------
+// Pull Requests / Merge Requests & Real Gist
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn git_pr_detail(repo_path: String, number: u64) -> DcResult<Option<PullRequestDetail>> {
+    tokio::task::spawn_blocking(move || get_pull_request_detail(&PathBuf::from(repo_path), number))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pr_diff(repo_path: String, number: u64) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || get_pull_request_diff(&PathBuf::from(repo_path), number))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pr_checkout(repo_path: String, number: u64) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        checkout_pull_request(&root, number)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pr_comment(repo_path: String, number: u64, body: String) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        comment_pull_request(&root, number, &body)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pr_approve(
+    repo_path: String,
+    number: u64,
+    body: Option<String>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        approve_pull_request(&root, number, body.as_deref())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_pr_merge(
+    repo_path: String,
+    number: u64,
+    strategy: Option<PrMergeStrategy>,
+) -> DcResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        let _ = &root;
+        merge_pull_request(&root, number, strategy.unwrap_or_default())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_create_gist(request: CreateGistRequest) -> DcResult<CreateGistResult> {
+    tokio::task::spawn_blocking(move || execute_create_gist(&request))
+        .await
+        .map_err(join_err)?
+}
+
+// ---------------------------------------------------------------------------
+// File-Compare & 3-Way Merge IPC
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileDiffPairDto {
+    pub path: String,
+    pub left_label: String,
+    pub right_label: String,
+    pub left_content: String,
+    pub right_content: String,
+}
+
+#[tauri::command]
+pub async fn git_status(repo_path: String) -> DcResult<GitStatusSummary> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).status())
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_log_graph(
+    repo_path: String,
+    filter: Option<CommitFilter>,
+) -> DcResult<Vec<CommitGraphRow>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).log_commits(&filter.unwrap_or_default()))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_branches(repo_path: String) -> DcResult<Vec<BranchRef>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_branches_and_tags())
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_commit_detail(repo_path: String, hash: String) -> DcResult<CommitDetail> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).commit_detail(&hash))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_worktrees(repo_path: String) -> DcResult<Vec<WorktreeInfo>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_worktrees())
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_checkout_branch(repo_path: String, name: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).checkout_branch(&name))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_create_branch(
+    repo_path: String,
+    name: String,
+    start_point: Option<String>,
+    checkout: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).create_branch(&name, start_point.as_deref(), checkout.unwrap_or(true))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_delete_branch(
+    repo_path: String,
+    name: String,
+    force: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).delete_branch(&name, force.unwrap_or(false))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_merge_branch(repo_path: String, branch: String) -> DcResult<MergeBranchResult> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).merge_branch(&branch))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stage_file(&file_path))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_unstage_file(repo_path: String, file_path: String) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).unstage_file(&file_path))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    repo_path: String,
+    message: String,
+    amend: Option<bool>,
+) -> DcResult<String> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).commit(&message, amend.unwrap_or(false)))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_add_worktree(
+    repo_path: String,
+    worktree_path: String,
+    branch: String,
+    create_branch: bool,
+) -> DcResult<WorktreeInfo> {
+    let path = PathBuf::from(repo_path);
+    let wt = PathBuf::from(worktree_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).add_worktree(&wt, &branch, create_branch)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_remove_worktree(
+    repo_path: String,
+    worktree_path: String,
+    force: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    let wt = PathBuf::from(worktree_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).remove_worktree(&wt, force.unwrap_or(false))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stash_push(
+    repo_path: String,
+    message: Option<String>,
+    include_untracked: Option<bool>,
+) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).stash_push(message.as_deref(), include_untracked.unwrap_or(false))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stash_list(repo_path: String) -> DcResult<Vec<StashEntry>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stash_list())
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stash_pop(repo_path: String, index: usize) -> DcResult<()> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).stash_pop(index))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_create_patch(
+    repo_path: String,
+    commit_or_range: Option<String>,
+) -> DcResult<String> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).create_patch(commit_or_range.as_deref()))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_blame_file(
+    repo_path: String,
+    file_path: String,
+    revision: Option<String>,
+) -> DcResult<Vec<BlameLine>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).blame_file(&file_path, revision.as_deref())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_file_history(
+    repo_path: String,
+    file_path: String,
+    limit: Option<usize>,
+) -> DcResult<Vec<CommitGraphRow>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).file_history(&file_path, limit))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_gutter_diff_hunks(
+    repo_path: String,
+    file_path: String,
+) -> DcResult<Vec<GutterDiffHunk>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).gutter_diff_hunks(&file_path))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_list_remotes(repo_path: String) -> DcResult<Vec<RemoteInfo>> {
+    let path = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || GitRepo::new(path).list_remotes())
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_file_diff_pair(
+    repo_path: String,
+    file_path: String,
+    commit_hash: Option<String>,
+) -> DcResult<GitFileDiffPairDto> {
+    let root = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || {
+        let repo = GitRepo::new(&root);
+        if let Some(hash) = commit_hash {
+            let short: String = hash.chars().take(7).collect();
+            let left_content = repo
+                .file_content_at_revision(&format!("{hash}^"), &file_path)
+                .unwrap_or_default();
+            let right_content = repo
+                .file_content_at_revision(&hash, &file_path)
+                .unwrap_or_default();
+            Ok(GitFileDiffPairDto {
+                path: file_path.clone(),
+                left_label: format!("{file_path} ({short}^)"),
+                right_label: format!("{file_path} ({short})"),
+                left_content,
+                right_content,
+            })
+        } else {
+            let left_content = repo
+                .file_content_at_revision("HEAD", &file_path)
+                .unwrap_or_default();
+            let abs = root.join(&file_path);
+            let right_content = std::fs::read_to_string(&abs).unwrap_or_default();
+            Ok(GitFileDiffPairDto {
+                path: file_path.clone(),
+                left_label: format!("{file_path} (HEAD)"),
+                right_label: format!("{file_path} (Working Tree)"),
+                left_content,
+                right_content,
+            })
+        }
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_stage_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
+    let root = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || stage_hunk_patch(&root, &patch))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn git_suggest_conventional_scopes(changed_paths: Vec<String>) -> DcResult<Vec<String>> {
+    Ok(suggest_conventional_scopes(&changed_paths))
+}
+
+#[tauri::command]
+pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullRequestSummary>> {
+    let root = PathBuf::from(repo_path);
+    tokio::task::spawn_blocking(move || list_pull_requests(&root))
+        .await
+        .map_err(join_err)?
+}

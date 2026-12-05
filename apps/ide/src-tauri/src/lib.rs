@@ -19,6 +19,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::BackendState::default())
+        .manage(wave2_commands::IdeCliLaunchState::from_env())
         .setup(|app| {
             let boot_start = std::time::Instant::now();
             let native_menu = menu::build_native_menu(app.handle())?;
@@ -270,6 +271,7 @@ pub fn run() {
             wave2_commands::core_load_tasks,
             wave2_commands::core_detect_listening_ports,
             wave2_commands::core_parse_cli_args,
+            wave2_commands::get_ide_cli_launch_context,
             wave2_commands::git_stage_hunk_patch,
             wave2_commands::git_suggest_conventional_scopes,
             wave2_commands::git_list_pull_requests,

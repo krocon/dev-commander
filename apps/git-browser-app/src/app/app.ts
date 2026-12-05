@@ -1,14 +1,10 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
 import { ThemeService } from '@dev-commander/ui-kit';
-import { invoke } from '@tauri-apps/api/core';
 
 interface GitBrowserCliContext {
   readonly repoPath: string;
-}
-
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
 @Component({
@@ -32,6 +28,7 @@ function isTauriRuntime(): boolean {
             />
           </label>
           <button type="button" class="ctrl-btn" (click)="applyRepoPath()">Open</button>
+          <button type="button" class="ctrl-btn" (click)="browseRepository()">Browse...</button>
         </div>
 
         <div class="standalone-controls">
@@ -60,7 +57,11 @@ function isTauriRuntime(): boolean {
       </header>
 
       <main class="standalone-main">
-        <dc-git-browser [repoPath]="repoPath()" />
+        @if (!cliReady()) {
+          <div class="loading-shell" role="status">Loading repository...</div>
+        } @else {
+          <dc-git-browser [repoPath]="repoPath()" />
+        }
       </main>
     </div>
   `,
@@ -171,6 +172,15 @@ function isTauriRuntime(): boolean {
       font-size: 12px;
     }
 
+    .loading-shell {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 1;
+      color: var(--dc-text-muted);
+      font-size: 13px;
+    }
+
     .standalone-main {
       flex: 1;
       min-height: 0;
@@ -194,12 +204,21 @@ function isTauriRuntime(): boolean {
 })
 export class App {
   readonly themeService = inject(ThemeService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly bridge = new StandaloneDesktopBridge();
 
+  readonly cliReady = signal<boolean>(!this.bridge.isDesktop);
   readonly repoPath = signal<string>('/workspace/dev-commander');
   readonly repoDraft = signal<string>('/workspace/dev-commander');
 
   constructor() {
+    effect(() => {
+      const repoName = this.repoPath().split(/[\\/]/).filter(Boolean).pop() ?? 'Repository';
+      void this.bridge.setWindowTitle(`${repoName} - Git-Browser - Dev Commander`);
+    });
+
     void this.hydrateCliContext();
+    void this.registerDesktopListeners();
   }
 
   onThemeChange(event: Event): void {
@@ -223,18 +242,48 @@ export class App {
     }
   }
 
+  async browseRepository(): Promise<void> {
+    const folder = await this.bridge.pickFolder('Open Git Repository');
+    if (folder) {
+      this.repoDraft.set(folder);
+      this.repoPath.set(folder);
+    }
+  }
+
+  private async registerDesktopListeners(): Promise<void> {
+    const unlistenMenu = await this.bridge.listenMenuAction((actionId) => {
+      if (actionId === 'file.open') void this.browseRepository();
+      else if (actionId === 'view.toggleCompact') {
+        this.themeService.setCompactMode(!this.themeService.compactMode());
+      }
+    });
+    const unlistenDrop = await this.bridge.listenDragDrop((payload) => {
+      if (payload.type === 'drop' && payload.paths[0]) {
+        this.repoDraft.set(payload.paths[0]);
+        this.repoPath.set(payload.paths[0]);
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      unlistenMenu();
+      unlistenDrop();
+    });
+  }
+
   private async hydrateCliContext(): Promise<void> {
-    if (!isTauriRuntime()) {
+    if (!this.bridge.isDesktop) {
+      this.cliReady.set(true);
       return;
     }
     try {
-      const ctx = await invoke<GitBrowserCliContext>('get_cli_launch_context');
-      if (ctx.repoPath) {
+      const ctx = await this.bridge.getCliLaunchContext<GitBrowserCliContext>();
+      if (ctx?.repoPath) {
         this.repoPath.set(ctx.repoPath);
         this.repoDraft.set(ctx.repoPath);
       }
     } catch {
-      // Keep default sample repository in browser preview.
+      // Keep default repository path if CLI context is unavailable.
+    } finally {
+      this.cliReady.set(true);
     }
   }
 }

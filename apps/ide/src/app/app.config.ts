@@ -4,8 +4,8 @@ import {
   provideAppInitializer,
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
-import { DIFF_BACKEND_API } from '@dev-commander/file-compare';
-import { GIT_BACKEND_API } from '@dev-commander/git-browser';
+import { DIFF_BACKEND_API } from '@dev-commander/file-compare/backend';
+import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
 import {
   AI_AGENT_BACKEND_API,
   AI_BACKEND_API,
@@ -33,8 +33,8 @@ import {
   WORKSPACE_BACKEND_API,
   WORKSPACE_PACKAGES_API,
   WORKSPACE_SEARCH_API,
-} from '@dev-commander/ide-workbench';
-import { SHELL_BACKEND_API } from '@dev-commander/shell-console';
+} from '@dev-commander/ide-workbench/tokens';
+import { SHELL_BACKEND_API } from '@dev-commander/shell-console/backend';
 import { EDITOR_BACKEND_API, EDITOR_INTELLIGENCE_PROVIDER } from '@dev-commander/super-editor';
 import {
   APPEARANCE_PERSISTENCE,

@@ -1,0 +1,474 @@
+import {
+  BlameLine,
+  BranchRef,
+  CommitDetail,
+  CommitFilter,
+  CommitGraphRow,
+  GitBackendApi,
+  GitChangelistState,
+  GitConflictThreeWayPayload,
+  GitFileDiffPair,
+  GitHunkPatchRequest,
+  GitInteractiveRebaseResult,
+  GitPullRequestDetail,
+  GitPullRequestSummary,
+  GitRebasePlanItem,
+  GitStatusSummary,
+  GutterDiffHunk,
+  InMemoryGitBackend,
+  MergeBranchResult,
+  PrMergeStrategy,
+  RemoteInfo,
+  ResetMode,
+  StashEntry,
+  WorkingTreeFile,
+  WorktreeInfo,
+} from '@dev-commander/git-browser/backend';
+import { createIpcChannel, invokeCommand, isDesktopRuntime } from './ipc';
+
+export class TauriGitBackend implements GitBackendApi {
+  readonly isDesktopLive = true;
+
+  async getStatus(repoPath: string): Promise<GitStatusSummary> {
+    return invokeCommand<GitStatusSummary>('git_status', { repoPath });
+  }
+
+  async logCommits(repoPath: string, filter: CommitFilter): Promise<readonly CommitGraphRow[]> {
+    return invokeCommand<CommitGraphRow[]>('git_log_graph', { repoPath, filter });
+  }
+
+  async getCommitDetail(repoPath: string, hash: string): Promise<CommitDetail> {
+    return invokeCommand<CommitDetail>('git_commit_detail', { repoPath, hash });
+  }
+
+  async getCommitFileDiff(
+    repoPath: string,
+    hash: string,
+    filePath: string,
+  ): Promise<GitFileDiffPair> {
+    return invokeCommand<GitFileDiffPair>('git_file_diff_pair', {
+      repoPath,
+      filePath,
+      commitHash: hash,
+    });
+  }
+
+  async getWorkingTreeFileDiff(repoPath: string, filePath: string): Promise<GitFileDiffPair> {
+    return invokeCommand<GitFileDiffPair>('git_file_diff_pair', {
+      repoPath,
+      filePath,
+      commitHash: null,
+    });
+  }
+
+  async listBranchesAndTags(repoPath: string): Promise<readonly BranchRef[]> {
+    return invokeCommand<BranchRef[]>('git_branches', { repoPath });
+  }
+
+  async checkoutBranch(repoPath: string, name: string): Promise<void> {
+    await invokeCommand<void>('git_checkout_branch', { repoPath, name });
+  }
+
+  async createBranch(
+    repoPath: string,
+    name: string,
+    startPoint?: string,
+    checkout?: boolean,
+  ): Promise<void> {
+    await invokeCommand<void>('git_create_branch', {
+      repoPath,
+      name,
+      startPoint: startPoint ?? null,
+      checkout: checkout ?? true,
+    });
+  }
+
+  async renameBranch(repoPath: string, oldName: string, newName: string): Promise<void> {
+    await invokeCommand<void>('git_rename_branch', { repoPath, oldName, newName });
+  }
+
+  async deleteBranch(repoPath: string, name: string, force?: boolean): Promise<void> {
+    await invokeCommand<void>('git_delete_branch', { repoPath, name, force: force ?? false });
+  }
+
+  async mergeBranch(repoPath: string, branch: string): Promise<MergeBranchResult> {
+    return invokeCommand<MergeBranchResult>('git_merge_branch', { repoPath, branch });
+  }
+
+  async stageFile(repoPath: string, filePath: string): Promise<void> {
+    await invokeCommand<void>('git_stage_file', { repoPath, filePath });
+  }
+
+  async unstageFile(repoPath: string, filePath: string): Promise<void> {
+    await invokeCommand<void>('git_unstage_file', { repoPath, filePath });
+  }
+
+  async rollbackFile(repoPath: string, filePath: string): Promise<void> {
+    await invokeCommand<void>('git_rollback_file', { repoPath, filePath });
+  }
+
+  async commit(repoPath: string, message: string, amend?: boolean): Promise<string> {
+    return invokeCommand<string>('git_commit', { repoPath, message, amend: amend ?? false });
+  }
+
+  async push(
+    repoPath: string,
+    options?: {
+      readonly remote?: string;
+      readonly branch?: string;
+      readonly setUpstream?: boolean;
+      readonly forceWithLease?: boolean;
+    },
+  ): Promise<string> {
+    return invokeCommand<string>('git_push', {
+      repoPath,
+      remote: options?.remote ?? null,
+      branch: options?.branch ?? null,
+      setUpstream: options?.setUpstream ?? false,
+      forceWithLease: options?.forceWithLease ?? false,
+    });
+  }
+
+  async pull(
+    repoPath: string,
+    options?: { readonly remote?: string; readonly branch?: string; readonly rebase?: boolean },
+  ): Promise<string> {
+    return invokeCommand<string>('git_pull', {
+      repoPath,
+      remote: options?.remote ?? null,
+      branch: options?.branch ?? null,
+      rebase: options?.rebase ?? false,
+    });
+  }
+
+  async fetch(repoPath: string, remote?: string, prune = true): Promise<string> {
+    return invokeCommand<string>('git_fetch', {
+      repoPath,
+      remote: remote ?? null,
+      prune,
+    });
+  }
+
+  async cloneRepo(
+    url: string,
+    destination: string,
+    onProgress?: (line: string) => void,
+  ): Promise<string> {
+    const channel = createIpcChannel<string>((line) => onProgress?.(line));
+    return invokeCommand<string>('git_clone', { url, destination, onProgress: channel });
+  }
+
+  async reset(repoPath: string, target: string, mode: ResetMode): Promise<string> {
+    return invokeCommand<string>('git_reset', { repoPath, target, mode });
+  }
+
+  async rebase(repoPath: string, upstream: string): Promise<MergeBranchResult> {
+    return invokeCommand<MergeBranchResult>('git_rebase', { repoPath, upstream });
+  }
+
+  async cherryPick(repoPath: string, commit: string): Promise<MergeBranchResult> {
+    return invokeCommand<MergeBranchResult>('git_cherry_pick', { repoPath, commit });
+  }
+
+  async revertCommit(repoPath: string, commit: string): Promise<MergeBranchResult> {
+    return invokeCommand<MergeBranchResult>('git_revert_commit', { repoPath, commit });
+  }
+
+  async createTag(
+    repoPath: string,
+    name: string,
+    target?: string,
+    message?: string,
+  ): Promise<void> {
+    await invokeCommand<void>('git_create_tag', {
+      repoPath,
+      name,
+      target: target ?? null,
+      message: message ?? null,
+    });
+  }
+
+  async deleteTag(repoPath: string, name: string): Promise<void> {
+    await invokeCommand<void>('git_delete_tag', { repoPath, name });
+  }
+
+  async addRemote(repoPath: string, name: string, url: string): Promise<void> {
+    await invokeCommand<void>('git_add_remote', { repoPath, name, url });
+  }
+
+  async removeRemote(repoPath: string, name: string): Promise<void> {
+    await invokeCommand<void>('git_remove_remote', { repoPath, name });
+  }
+
+  async applyPatch(repoPath: string, patch: string, checkOnly = false): Promise<string> {
+    return invokeCommand<string>('git_apply_patch', { repoPath, patch, checkOnly });
+  }
+
+  async listWorktrees(repoPath: string): Promise<readonly WorktreeInfo[]> {
+    return invokeCommand<WorktreeInfo[]>('git_worktrees', { repoPath });
+  }
+
+  async addWorktree(
+    repoPath: string,
+    worktreePath: string,
+    branch: string,
+    createBranch: boolean,
+  ): Promise<WorktreeInfo> {
+    return invokeCommand<WorktreeInfo>('git_add_worktree', {
+      repoPath,
+      worktreePath,
+      branch,
+      createBranch,
+    });
+  }
+
+  async removeWorktree(repoPath: string, worktreePath: string, force?: boolean): Promise<void> {
+    await invokeCommand<void>('git_remove_worktree', {
+      repoPath,
+      worktreePath,
+      force: force ?? false,
+    });
+  }
+
+  async stashPush(repoPath: string, message?: string, includeUntracked?: boolean): Promise<void> {
+    await invokeCommand<void>('git_stash_push', {
+      repoPath,
+      message: message ?? null,
+      includeUntracked: includeUntracked ?? false,
+    });
+  }
+
+  async stashList(repoPath: string): Promise<readonly StashEntry[]> {
+    return invokeCommand<StashEntry[]>('git_stash_list', { repoPath });
+  }
+
+  async stashPop(repoPath: string, index: number): Promise<void> {
+    await invokeCommand<void>('git_stash_pop', { repoPath, index });
+  }
+
+  async stashApply(repoPath: string, index: number): Promise<void> {
+    await invokeCommand<void>('git_stash_apply', { repoPath, index });
+  }
+
+  async stashDrop(repoPath: string, index: number): Promise<void> {
+    await invokeCommand<void>('git_stash_drop', { repoPath, index });
+  }
+
+  async createPatch(repoPath: string, commitOrRange?: string): Promise<string> {
+    return invokeCommand<string>('git_create_patch', {
+      repoPath,
+      commitOrRange: commitOrRange ?? null,
+    });
+  }
+
+  async blameFile(
+    repoPath: string,
+    filePath: string,
+    revision?: string,
+  ): Promise<readonly BlameLine[]> {
+    return invokeCommand<BlameLine[]>('git_blame_file', {
+      repoPath,
+      filePath,
+      revision: revision ?? null,
+    });
+  }
+
+  async fileHistory(
+    repoPath: string,
+    filePath: string,
+    limit?: number,
+  ): Promise<readonly CommitGraphRow[]> {
+    return invokeCommand<CommitGraphRow[]>('git_file_history', {
+      repoPath,
+      filePath,
+      limit: limit ?? 100,
+    });
+  }
+
+  async gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]> {
+    return invokeCommand<GutterDiffHunk[]>('git_gutter_diff_hunks', { repoPath, filePath });
+  }
+
+  async listRemotes(repoPath: string): Promise<readonly RemoteInfo[]> {
+    return invokeCommand<RemoteInfo[]>('git_list_remotes', { repoPath });
+  }
+
+  async suggestCommitMessage(
+    _repoPath: string,
+    stagedFiles: readonly WorkingTreeFile[],
+  ): Promise<string> {
+    if (stagedFiles.length === 0) {
+      return 'chore: update workspace files';
+    }
+    const paths = stagedFiles.map((f) => f.path);
+    const scopes = await invokeCommand<string[]>('git_suggest_conventional_scopes', {
+      changedPaths: paths,
+    }).catch(() => []);
+    const scope = scopes[0] ?? (paths[0].includes('/') ? paths[0].split('/')[0] : 'core');
+    const allDocs = paths.every((p) => p.endsWith('.md') || p.startsWith('docs/'));
+    const allTests = paths.every((p) => p.includes('.spec.') || p.includes('test'));
+    const prefix = allDocs ? 'docs' : allTests ? 'test' : 'feat';
+    const summary =
+      stagedFiles.length === 1
+        ? `update ${paths[0].split('/').pop() ?? paths[0]}`
+        : `update ${stagedFiles.length} files`;
+    return `${prefix}(${scope}): ${summary}`;
+  }
+
+  async diffFileUnified(repoPath: string, filePath: string, cached = false): Promise<string> {
+    return invokeCommand<string>('git_diff_file_unified', { repoPath, filePath, cached });
+  }
+
+  async parseDiffHunks(unifiedDiff: string): Promise<readonly GitHunkPatchRequest[]> {
+    return invokeCommand<GitHunkPatchRequest[]>('git_parse_diff_hunks', { unifiedDiff });
+  }
+
+  async buildHunkPatch(request: GitHunkPatchRequest): Promise<string> {
+    return invokeCommand<string>('git_build_hunk_patch', { request });
+  }
+
+  async stageHunkPatch(repoPath: string, patch: string): Promise<void> {
+    await invokeCommand<void>('git_stage_hunk_patch', { repoPath, patch });
+  }
+
+  async unstageHunkPatch(repoPath: string, patch: string): Promise<void> {
+    await invokeCommand<void>('git_unstage_hunk_patch', { repoPath, patch });
+  }
+
+  async revertHunkPatch(repoPath: string, patch: string): Promise<void> {
+    await invokeCommand<void>('git_revert_hunk_patch', { repoPath, patch });
+  }
+
+  async getConflictVersions(
+    repoPath: string,
+    filePath: string,
+  ): Promise<GitConflictThreeWayPayload> {
+    return invokeCommand<GitConflictThreeWayPayload>('git_conflict_versions', {
+      repoPath,
+      filePath,
+    });
+  }
+
+  async loadChangelists(repoPath: string): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_load_changelists', { repoPath });
+  }
+
+  async createChangelist(
+    repoPath: string,
+    name: string,
+    comment?: string,
+  ): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_create_changelist', {
+      repoPath,
+      name,
+      comment: comment ?? null,
+    });
+  }
+
+  async deleteChangelist(repoPath: string, changelistId: string): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_delete_changelist', { repoPath, changelistId });
+  }
+
+  async assignChangelistFiles(
+    repoPath: string,
+    changelistId: string,
+    files: readonly string[],
+  ): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_assign_changelist_files', {
+      repoPath,
+      changelistId,
+      files: [...files],
+    });
+  }
+
+  async shelveChanges(
+    repoPath: string,
+    name: string,
+    files: readonly string[],
+    revertAfterShelve = true,
+  ): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_shelve_changes', {
+      repoPath,
+      name,
+      files: [...files],
+      revertAfterShelve,
+    });
+  }
+
+  async unshelvePatch(
+    repoPath: string,
+    shelfId: string,
+    selectedFiles?: readonly string[],
+    removeAfterUnshelve = true,
+  ): Promise<GitChangelistState> {
+    return invokeCommand<GitChangelistState>('git_unshelve_patch', {
+      repoPath,
+      shelfId,
+      selectedFiles: selectedFiles ? [...selectedFiles] : null,
+      removeAfterUnshelve,
+    });
+  }
+
+  async readShelvedPatch(repoPath: string, shelfId: string): Promise<string> {
+    return invokeCommand<string>('git_read_shelved_patch', { repoPath, shelfId });
+  }
+
+  async executeInteractiveRebase(
+    repoPath: string,
+    baseCommit: string,
+    plan: readonly GitRebasePlanItem[],
+  ): Promise<GitInteractiveRebaseResult> {
+    return invokeCommand<GitInteractiveRebaseResult>('git_execute_interactive_rebase', {
+      repoPath,
+      baseCommit,
+      plan: [...plan],
+    });
+  }
+
+  async abortRebase(repoPath: string): Promise<void> {
+    await invokeCommand<void>('git_abort_rebase', { repoPath });
+  }
+
+  async continueRebase(repoPath: string): Promise<string> {
+    return invokeCommand<string>('git_continue_rebase', { repoPath });
+  }
+
+  async listPullRequests(repoPath: string): Promise<readonly GitPullRequestSummary[]> {
+    return invokeCommand<GitPullRequestSummary[]>('git_list_pull_requests', { repoPath });
+  }
+
+  async getPullRequestDetail(
+    repoPath: string,
+    number: number,
+  ): Promise<GitPullRequestDetail | null> {
+    return invokeCommand<GitPullRequestDetail | null>('git_pr_detail', { repoPath, number });
+  }
+
+  async getPullRequestDiff(repoPath: string, number: number): Promise<string> {
+    return invokeCommand<string>('git_pr_diff', { repoPath, number });
+  }
+
+  async checkoutPullRequest(repoPath: string, number: number): Promise<string> {
+    return invokeCommand<string>('git_pr_checkout', { repoPath, number });
+  }
+
+  async commentPullRequest(repoPath: string, number: number, body: string): Promise<string> {
+    return invokeCommand<string>('git_pr_comment', { repoPath, number, body });
+  }
+
+  async approvePullRequest(repoPath: string, number: number, body?: string): Promise<string> {
+    return invokeCommand<string>('git_pr_approve', { repoPath, number, body: body ?? null });
+  }
+
+  async mergePullRequest(
+    repoPath: string,
+    number: number,
+    strategy: PrMergeStrategy = 'merge',
+  ): Promise<string> {
+    return invokeCommand<string>('git_pr_merge', { repoPath, number, strategy });
+  }
+}
+
+export function createGitBackend(): GitBackendApi {
+  return isDesktopRuntime() ? new TauriGitBackend() : new InMemoryGitBackend();
+}

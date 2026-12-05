@@ -22,7 +22,7 @@
   background: var(--dc-bg-canvas);
 }
 
-:host-context(:root[data-dc-project-toolbar='true']) .toolbar {
+:root[data-dc-project-toolbar='true'] .toolbar {
   background: color-mix(in oklab, var(--dc-project-accent) 4%, var(--dc-bg-canvas));
 }
 
@@ -166,11 +166,11 @@
   display: none;
 }
 
-:host-context(:root[data-dc-full-path-header='false']) .active-file-chip-full {
+:root[data-dc-full-path-header='false'] .active-file-chip-full {
   display: none;
 }
 
-:host-context(:root[data-dc-full-path-header='false']) .active-file-chip-short {
+:root[data-dc-full-path-header='false'] .active-file-chip-short {
   display: inline;
 }
 
@@ -627,7 +627,7 @@
     color 120ms ease;
 }
 
-:host-context(:root[data-dc-stripe-style='iconsOnly']) .stripe-label {
+:root[data-dc-stripe-style='iconsOnly'] .stripe-label {
   display: none;
 }
 
@@ -674,8 +674,8 @@
   border-radius: var(--dc-radius-md);
 }
 
-:host-context(:root[data-dc-alt-toolwindow='true']) .toolwindow-island.left-panel,
-:host-context(:root[data-dc-alt-toolwindow='true']) .toolwindow-island.right-panel {
+:root[data-dc-alt-toolwindow='true'] .toolwindow-island.left-panel,
+:root[data-dc-alt-toolwindow='true'] .toolwindow-island.right-panel {
   box-shadow: var(--dc-shadow);
   border: var(--dc-island-border);
 }
@@ -1160,25 +1160,25 @@
   pointer-events: none;
 }
 
-:host-context(:root[data-dc-view-mode='zen']) .tool-stripe,
-:host-context(:root[data-dc-view-mode='zen']) .left-panel,
-:host-context(:root[data-dc-view-mode='zen']) .right-panel,
-:host-context(:root[data-dc-view-mode='zen']) .bottom-island,
-:host-context(:root[data-dc-view-mode='zen']) .dock-sash,
-:host-context(:root[data-dc-view-mode='presentation']) .tool-stripe,
-:host-context(:root[data-dc-view-mode='presentation']) .left-panel,
-:host-context(:root[data-dc-view-mode='presentation']) .right-panel,
-:host-context(:root[data-dc-view-mode='presentation']) .bottom-island,
-:host-context(:root[data-dc-view-mode='presentation']) .dock-sash {
+:root[data-dc-view-mode='zen'] .tool-stripe,
+:root[data-dc-view-mode='zen'] .left-panel,
+:root[data-dc-view-mode='zen'] .right-panel,
+:root[data-dc-view-mode='zen'] .bottom-island,
+:root[data-dc-view-mode='zen'] .dock-sash,
+:root[data-dc-view-mode='presentation'] .tool-stripe,
+:root[data-dc-view-mode='presentation'] .left-panel,
+:root[data-dc-view-mode='presentation'] .right-panel,
+:root[data-dc-view-mode='presentation'] .bottom-island,
+:root[data-dc-view-mode='presentation'] .dock-sash {
   display: none;
 }
 
-:host-context(:root[data-dc-view-mode='zen']) .workspace-body,
-:host-context(:root[data-dc-view-mode='presentation']) .workspace-body {
+:root[data-dc-view-mode='zen'] .workspace-body,
+:root[data-dc-view-mode='presentation'] .workspace-body {
   grid-template-columns: minmax(0, 1fr);
 }
 
-:host-context(:root[data-dc-view-mode='zen']) .center-column,
-:host-context(:root[data-dc-view-mode='presentation']) .center-column {
+:root[data-dc-view-mode='zen'] .center-column,
+:root[data-dc-view-mode='presentation'] .center-column {
   grid-template-rows: minmax(0, 1fr);
 }

@@ -50,8 +50,8 @@ jobs:
       - name: Verify versions and third-party notices
         run: pnpm version:check && pnpm notices:check
 
-      - name: Run full verification gate
+      - name: Run full verification gate (all 5 apps + dc-cli + Rust workspace)
         run: pnpm check
 
-      - name: Build all 5 monorepo apps
-        run: pnpm build:all
+      - name: Smoke-test dc CLI binary
+        run: cargo run --bin dc -- --help && cargo run --bin dc -- --version

@@ -28,7 +28,10 @@ pub mod workspace_multi;
 
 pub use app_info::{AppInfo, current_app_info};
 pub use bookmarks::{BOOKMARKS_FILE_NAME, BookmarkEntry, BookmarkStore};
-pub use cli::{CliLaunchAction, parse_cli_args, parse_file_location};
+pub use cli::{
+    CliExtSubcommand, CliFileTarget, CliLaunchAction, ParsedCliInvocation, parse_cli_args,
+    parse_cli_args_strict, parse_file_location,
+};
 pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
     collect_process_snapshots, export_sanitized_diagnostics_bundle, mock_process_snapshots,

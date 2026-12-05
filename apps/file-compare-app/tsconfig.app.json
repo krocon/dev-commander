@@ -7,7 +7,11 @@
     "src/**/*.ts",
     "../../packages/ui-kit/src/**/*.ts",
     "../../packages/super-editor/src/**/*.ts",
-    "../../packages/file-compare/src/**/*.ts"
+    "../../packages/file-compare/src/**/*.ts",
+    "../../packages/tauri-adapters/src/ipc.ts",
+    "../../packages/tauri-adapters/src/appearance.ts",
+    "../../packages/tauri-adapters/src/standalone.ts",
+    "../../packages/tauri-adapters/src/diff.ts"
   ],
   "exclude": [
     "src/**/*.spec.ts",

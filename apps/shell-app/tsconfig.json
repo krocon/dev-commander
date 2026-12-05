@@ -3,7 +3,10 @@
   "compilerOptions": {
     "paths": {
       "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"],
-      "@dev-commander/shell-console": ["../../packages/shell-console/src/index.ts"]
+      "@dev-commander/shell-console": ["../../packages/shell-console/src/index.ts"],
+      "@dev-commander/shell-console/backend": ["../../packages/shell-console/src/shell-backend.api.ts"],
+      "@dev-commander/shell-console/ai-agent": ["../../packages/shell-console/src/shell-ai-agent.ts"],
+      "@dev-commander/tauri-adapters/*": ["../../packages/tauri-adapters/src/*.ts"]
     }
   },
   "files": [],

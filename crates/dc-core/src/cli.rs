@@ -1,4 +1,33 @@
+use crate::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
+
+/// A single positional file target with optional 1-based line and column coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliFileTarget {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+}
+
+/// Extension authoring CLI subcommand (`dc ext init` / `dc ext pack`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "subcommand", rename_all = "camelCase")]
+pub enum CliExtSubcommand {
+    Init {
+        name: String,
+        template: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
+    Pack {
+        source_dir: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
+    },
+}
 
 /// Parsed CLI launch mode for the `dc` launcher and Tauri single-instance forwarding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +42,9 @@ pub enum CliLaunchAction {
         line: usize,
         column: usize,
     },
+    OpenFiles {
+        targets: Vec<CliFileTarget>,
+    },
     LightEdit {
         path: String,
     },
@@ -26,24 +58,46 @@ pub enum CliLaunchAction {
         right: String,
         output: String,
     },
+    Ext(CliExtSubcommand),
+    ShowHelp,
+    ShowVersion,
 }
 
-/// Parses CLI arguments (excluding the executable name `argv[0]`) into a `CliLaunchAction`.
-///
-/// Supported forms:
-/// - `dc` / `dc <folder>` -> `OpenWorkspace`
-/// - `dc <file>:<line>` / `dc <file>:<line>:<column>` / `dc -g <file[:line[:col]]>` -> `OpenFileAt`
-/// - `dc -e <file>` / `dc --light-edit <file>` -> `LightEdit`
-/// - `dc --diff <left> <right>` -> `Diff`
-/// - `dc --merge <base> <left> <right> <output>` -> `Merge`
-pub fn parse_cli_args(args: &[String]) -> CliLaunchAction {
+/// Full structured CLI invocation returned by [`parse_cli_args_strict`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedCliInvocation {
+    pub action: CliLaunchAction,
+    pub wait: bool,
+    pub new_window: bool,
+    pub print_plan: bool,
+}
+
+/// Strictly parses CLI arguments (excluding `argv[0]`), rejecting unknown flags with a clear
+/// error and preserving multiple positional file targets (`dc file1.ts:42:5 file2.rs`).
+pub fn parse_cli_args_strict(args: &[String]) -> DcResult<ParsedCliInvocation> {
     if args.is_empty() {
-        return CliLaunchAction::OpenWorkspace { path: None };
+        return Ok(ParsedCliInvocation {
+            action: CliLaunchAction::OpenWorkspace { path: None },
+            wait: false,
+            new_window: false,
+            print_plan: false,
+        });
     }
 
-    let mut i = 0;
-    let mut force_positional = false;
+    // Handle `dc ext init|pack ...` subcommand first.
+    if args[0] == "ext" {
+        return parse_ext_subcommand(&args[1..]);
+    }
 
+    let mut wait = false;
+    let mut new_window = false;
+    let mut print_plan = false;
+    let mut force_positional = false;
+    let mut explicit_action: Option<CliLaunchAction> = None;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
         if !force_positional {
@@ -53,76 +107,369 @@ pub fn parse_cli_args(args: &[String]) -> CliLaunchAction {
                     i += 1;
                     continue;
                 }
-                "--diff" | "-d" => {
-                    if let (Some(left), Some(right)) = (args.get(i + 1), args.get(i + 2)) {
-                        return CliLaunchAction::Diff {
-                            left: left.clone(),
-                            right: right.clone(),
-                        };
-                    }
-                    return CliLaunchAction::OpenWorkspace { path: None };
+                "-h" | "--help" => {
+                    return Ok(ParsedCliInvocation {
+                        action: CliLaunchAction::ShowHelp,
+                        wait,
+                        new_window,
+                        print_plan,
+                    });
                 }
-                "--merge" | "-m" => {
-                    if let (Some(base), Some(left), Some(right)) =
+                "-v" | "--version" => {
+                    return Ok(ParsedCliInvocation {
+                        action: CliLaunchAction::ShowVersion,
+                        wait,
+                        new_window,
+                        print_plan,
+                    });
+                }
+                "-w" | "--wait" => {
+                    wait = true;
+                    i += 1;
+                    continue;
+                }
+                "-n" | "--new-window" => {
+                    new_window = true;
+                    i += 1;
+                    continue;
+                }
+                "--print-plan" => {
+                    print_plan = true;
+                    i += 1;
+                    continue;
+                }
+                "-d" | "--diff" => {
+                    let Some(left) = args.get(i + 1) else {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "--diff requires <left> <right> file or folder arguments",
+                        ));
+                    };
+                    let Some(right) = args.get(i + 2) else {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "--diff requires two paths: --diff <left> <right>",
+                        ));
+                    };
+                    explicit_action = Some(CliLaunchAction::Diff {
+                        left: left.clone(),
+                        right: right.clone(),
+                    });
+                    i += 3;
+                    continue;
+                }
+                "-m" | "--merge" => {
+                    let (Some(base), Some(left), Some(right)) =
                         (args.get(i + 1), args.get(i + 2), args.get(i + 3))
-                    {
-                        let output = args.get(i + 4).cloned().unwrap_or_else(|| left.clone());
-                        return CliLaunchAction::Merge {
-                            base: base.clone(),
-                            left: left.clone(),
-                            right: right.clone(),
-                            output,
-                        };
-                    }
-                    return CliLaunchAction::OpenWorkspace { path: None };
+                    else {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "--merge requires <base> <left> <right> [-o <output>]",
+                        ));
+                    };
+                    let mut next_idx = i + 4;
+                    let output = if let Some(opt) = args.get(next_idx) {
+                        if opt == "-o" || opt == "--output" {
+                            let Some(out) = args.get(next_idx + 1) else {
+                                return Err(DcError::new(
+                                    DcErrorCode::InvalidInput,
+                                    "--output requires a file path",
+                                ));
+                            };
+                            next_idx += 2;
+                            out.clone()
+                        } else if let Some(out) = opt.strip_prefix("--output=") {
+                            if out.is_empty() {
+                                return Err(DcError::new(
+                                    DcErrorCode::InvalidInput,
+                                    "--output= requires a non-empty file path",
+                                ));
+                            }
+                            next_idx += 1;
+                            out.to_string()
+                        } else if !opt.starts_with('-') {
+                            next_idx += 1;
+                            opt.clone()
+                        } else {
+                            left.clone()
+                        }
+                    } else {
+                        left.clone()
+                    };
+                    explicit_action = Some(CliLaunchAction::Merge {
+                        base: base.clone(),
+                        left: left.clone(),
+                        right: right.clone(),
+                        output,
+                    });
+                    i = next_idx;
+                    continue;
                 }
                 "-e" | "--light-edit" => {
-                    if let Some(path) = args.get(i + 1) {
-                        return CliLaunchAction::LightEdit { path: path.clone() };
-                    }
-                    return CliLaunchAction::OpenWorkspace { path: None };
+                    let Some(path) = args.get(i + 1) else {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "--light-edit requires a file path",
+                        ));
+                    };
+                    explicit_action = Some(CliLaunchAction::LightEdit { path: path.clone() });
+                    i += 2;
+                    continue;
                 }
                 "-g" | "--goto" => {
-                    if let Some(target) = args.get(i + 1) {
-                        let (path, line, column) =
-                            parse_file_location(target).unwrap_or_else(|| (target.clone(), 1, 1));
-                        return CliLaunchAction::OpenFileAt { path, line, column };
-                    }
-                    return CliLaunchAction::OpenWorkspace { path: None };
+                    let Some(target) = args.get(i + 1) else {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            "--goto requires <file[:line[:col]]>",
+                        ));
+                    };
+                    let (path, line, column) =
+                        parse_file_location(target).unwrap_or_else(|| (target.clone(), 1, 1));
+                    explicit_action = Some(CliLaunchAction::OpenFileAt { path, line, column });
+                    i += 2;
+                    continue;
                 }
                 _ => {
-                    if let Some(path) = arg.strip_prefix("--light-edit=")
-                        && !path.is_empty()
-                    {
-                        return CliLaunchAction::LightEdit {
+                    if let Some(path) = arg.strip_prefix("--light-edit=") {
+                        if path.is_empty() {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--light-edit= requires a non-empty file path",
+                            ));
+                        }
+                        explicit_action = Some(CliLaunchAction::LightEdit {
                             path: path.to_string(),
-                        };
-                    }
-                    if let Some(target) = arg.strip_prefix("--goto=")
-                        && !target.is_empty()
-                    {
-                        let (path, line, column) = parse_file_location(target)
-                            .unwrap_or_else(|| (target.to_string(), 1, 1));
-                        return CliLaunchAction::OpenFileAt { path, line, column };
-                    }
-                    if arg.starts_with('-') {
-                        // Skip unknown flags gracefully.
+                        });
                         i += 1;
                         continue;
+                    }
+                    if let Some(target) = arg.strip_prefix("--goto=") {
+                        if target.is_empty() {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--goto= requires a non-empty target",
+                            ));
+                        }
+                        let (path, line, column) = parse_file_location(target)
+                            .unwrap_or_else(|| (target.to_string(), 1, 1));
+                        explicit_action = Some(CliLaunchAction::OpenFileAt { path, line, column });
+                        i += 1;
+                        continue;
+                    }
+                    if arg.starts_with('-') {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            format!("Unknown CLI flag: '{arg}'. Run `dc --help` for usage."),
+                        ));
                     }
                 }
             }
         }
 
-        if let Some((path, line, column)) = parse_file_location(arg) {
-            return CliLaunchAction::OpenFileAt { path, line, column };
-        }
-        return CliLaunchAction::OpenWorkspace {
-            path: Some(arg.to_string()),
-        };
+        positionals.push(arg.to_string());
+        i += 1;
     }
 
-    CliLaunchAction::OpenWorkspace { path: None }
+    if let Some(action) = explicit_action {
+        if !positionals.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Unexpected extra positional argument(s): {}",
+                    positionals.join(", ")
+                ),
+            ));
+        }
+        return Ok(ParsedCliInvocation {
+            action,
+            wait,
+            new_window,
+            print_plan,
+        });
+    }
+
+    if positionals.is_empty() {
+        return Ok(ParsedCliInvocation {
+            action: CliLaunchAction::OpenWorkspace { path: None },
+            wait,
+            new_window,
+            print_plan,
+        });
+    }
+
+    if positionals.len() == 1 {
+        let single = &positionals[0];
+        if let Some((path, line, column)) = parse_file_location(single) {
+            return Ok(ParsedCliInvocation {
+                action: CliLaunchAction::OpenFileAt { path, line, column },
+                wait,
+                new_window,
+                print_plan,
+            });
+        }
+        return Ok(ParsedCliInvocation {
+            action: CliLaunchAction::OpenWorkspace {
+                path: Some(single.clone()),
+            },
+            wait,
+            new_window,
+            print_plan,
+        });
+    }
+
+    // Multiple positional targets: preserve EVERY file and optional :line[:col] coordinate!
+    let targets = positionals
+        .into_iter()
+        .map(|raw| match parse_file_location(&raw) {
+            Some((path, line, column)) => CliFileTarget {
+                path,
+                line: Some(line),
+                column: Some(column),
+            },
+            None => CliFileTarget {
+                path: raw,
+                line: None,
+                column: None,
+            },
+        })
+        .collect();
+
+    Ok(ParsedCliInvocation {
+        action: CliLaunchAction::OpenFiles { targets },
+        wait,
+        new_window,
+        print_plan,
+    })
+}
+
+fn parse_ext_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Usage: dc ext <init|pack> ...",
+        ));
+    };
+    match sub {
+        "init" => {
+            let mut name: Option<String> = None;
+            let mut template = "wasm-plugin".to_string();
+            let mut dir: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-t" | "--template" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--template requires one of: theme, language, wasm-plugin",
+                            ));
+                        };
+                        template = val.clone();
+                        i += 2;
+                    }
+                    "--dir" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--dir requires a target directory path",
+                            ));
+                        };
+                        dir = Some(val.clone());
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            format!("Unknown flag for `dc ext init`: '{flag}'"),
+                        ));
+                    }
+                    pos => {
+                        if name.is_none() {
+                            name = Some(pos.to_string());
+                        } else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                format!("Unexpected argument for `dc ext init`: '{pos}'"),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            let name = name.ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    "Usage: dc ext init <name> [--template theme|language|wasm-plugin] [--dir <path>]",
+                )
+            })?;
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(CliExtSubcommand::Init {
+                    name,
+                    template,
+                    dir,
+                }),
+                wait: false,
+                new_window: false,
+                print_plan: false,
+            })
+        }
+        "pack" => {
+            let mut source_dir: Option<String> = None;
+            let mut output_file: Option<String> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" | "--out" | "--output" => {
+                        let Some(val) = args.get(i + 1) else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                "--out requires an archive file path",
+                            ));
+                        };
+                        output_file = Some(val.clone());
+                        i += 2;
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(DcError::new(
+                            DcErrorCode::InvalidInput,
+                            format!("Unknown flag for `dc ext pack`: '{flag}'"),
+                        ));
+                    }
+                    pos => {
+                        if source_dir.is_none() {
+                            source_dir = Some(pos.to_string());
+                        } else {
+                            return Err(DcError::new(
+                                DcErrorCode::InvalidInput,
+                                format!("Unexpected argument for `dc ext pack`: '{pos}'"),
+                            ));
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            Ok(ParsedCliInvocation {
+                action: CliLaunchAction::Ext(CliExtSubcommand::Pack {
+                    source_dir: source_dir.unwrap_or_else(|| ".".to_string()),
+                    output_file,
+                }),
+                wait: false,
+                new_window: false,
+                print_plan: false,
+            })
+        }
+        other => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Unknown `dc ext` subcommand '{other}'; expected 'init' or 'pack'"),
+        )),
+    }
+}
+
+/// Backward-compatible lenient CLI argument parser for GUI launch wrappers.
+pub fn parse_cli_args(args: &[String]) -> CliLaunchAction {
+    parse_cli_args_strict(args)
+        .map(|inv| inv.action)
+        .unwrap_or(CliLaunchAction::OpenWorkspace { path: None })
 }
 
 /// Parses `<path>:<line>` or `<path>:<line>:<column>` safely (including Windows drive letters like
@@ -241,6 +588,51 @@ mod tests {
                 output: "out.rs".to_string()
             }
         );
+        assert_eq!(
+            parse_cli_args(&s(&[
+                "--merge",
+                "base.rs",
+                "left.rs",
+                "right.rs",
+                "-o",
+                "merged.rs"
+            ])),
+            CliLaunchAction::Merge {
+                base: "base.rs".to_string(),
+                left: "left.rs".to_string(),
+                right: "right.rs".to_string(),
+                output: "merged.rs".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn strict_parser_rejects_unknown_flags_and_preserves_multiple_files() {
+        let unknown = parse_cli_args_strict(&s(&["--bogus-flag", "some-value"]))
+            .expect_err("unknown flag must fail instead of misparsing its value as workspace");
+        assert_eq!(unknown.code, DcErrorCode::InvalidInput);
+        assert!(unknown.message.contains("--bogus-flag"));
+
+        let multi = parse_cli_args_strict(&s(&["--wait", "file1.ts:42:5", "file2.rs"]))
+            .expect("multi-file positional args");
+        assert!(multi.wait);
+        assert_eq!(
+            multi.action,
+            CliLaunchAction::OpenFiles {
+                targets: vec![
+                    CliFileTarget {
+                        path: "file1.ts".to_string(),
+                        line: Some(42),
+                        column: Some(5),
+                    },
+                    CliFileTarget {
+                        path: "file2.rs".to_string(),
+                        line: None,
+                        column: None,
+                    },
+                ]
+            }
+        );
     }
 
     #[test]
@@ -260,6 +652,38 @@ mod tests {
                 line: 1,
                 column: 1
             }
+        );
+    }
+
+    #[test]
+    fn parses_ext_init_and_pack_subcommands() {
+        let init = parse_cli_args_strict(&s(&[
+            "ext",
+            "init",
+            "My Theme",
+            "--template",
+            "theme",
+            "--dir",
+            "./out",
+        ]))
+        .expect("parse ext init");
+        assert_eq!(
+            init.action,
+            CliLaunchAction::Ext(CliExtSubcommand::Init {
+                name: "My Theme".to_string(),
+                template: "theme".to_string(),
+                dir: Some("./out".to_string()),
+            })
+        );
+
+        let pack = parse_cli_args_strict(&s(&["ext", "pack", "./my-ext", "-o", "pkg.dc-ext"]))
+            .expect("parse ext pack");
+        assert_eq!(
+            pack.action,
+            CliLaunchAction::Ext(CliExtSubcommand::Pack {
+                source_dir: "./my-ext".to_string(),
+                output_file: Some("pkg.dc-ext".to_string()),
+            })
         );
     }
 }

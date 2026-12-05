@@ -3,7 +3,8 @@
   "compilerOptions": {
     "paths": {
       "@dev-commander/ui-kit": ["../../packages/ui-kit/src/index.ts"],
-      "@dev-commander/super-editor": ["../../packages/super-editor/src/index.ts"]
+      "@dev-commander/super-editor": ["../../packages/super-editor/src/index.ts"],
+      "@dev-commander/tauri-adapters/*": ["../../packages/tauri-adapters/src/*.ts"]
     }
   },
   "files": [],

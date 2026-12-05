@@ -9,7 +9,9 @@
     "build": "tsc -p tsconfig.json --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./backend": "./src/shell-backend.api.ts",
+    "./ai-agent": "./src/shell-ai-agent.ts"
   },
   "dependencies": {
     "@dev-commander/ui-kit": "workspace:*",

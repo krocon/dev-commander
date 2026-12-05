@@ -1,0 +1,276 @@
+import { Component, computed, effect, inject, viewChild } from '@angular/core';
+import { FileCompareComponent } from '@dev-commander/file-compare';
+import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { DebugPanelComponent } from '@dev-commander/ide-workbench/debug';
+import { ProblemsPanelComponent } from '@dev-commander/ide-workbench/lsp';
+import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
+import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
+import { FindInFilesComponent } from '@dev-commander/ide-workbench/search';
+import { ServicesPanelComponent } from '@dev-commander/ide-workbench/services-panel';
+import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio';
+import { ShellConsoleComponent } from '@dev-commander/shell-console';
+import { DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
+import { IdeWorkbenchController } from './ide-workbench.controller';
+import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
+
+@Component({
+  selector: 'dc-workbench-bottom-dock',
+  imports: [
+    DcIconComponent,
+    DebugPanelComponent,
+    FileCompareComponent,
+    FindInFilesComponent,
+    GitBrowserComponent,
+    ProblemsPanelComponent,
+    ProfilerPanelComponent,
+    RemoteK8sPanelComponent,
+    ServicesPanelComponent,
+    ShellConsoleComponent,
+    TooltipDirective,
+    WebStudioPanelComponent,
+  ],
+  host: {
+    class: 'island toolwindow-island bottom-island',
+    role: 'region',
+    'aria-label': 'Bottom Tool Window',
+  },
+  template: `
+    <div class="bottom-header">
+      <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
+        @for (tool of wb.bottomPrimaryTools; track tool.id) {
+          <button
+            type="button"
+            role="tab"
+            class="bottom-tab"
+            [class.active]="activeTool() === tool.id"
+            [attr.aria-selected]="activeTool() === tool.id"
+            (click)="wb.activateBottomTool(tool.id)"
+          >
+            <dc-icon [name]="tool.icon" [size]="13" />
+            <span>
+              {{ tool.label
+              }}{{
+                tool.id === 'problems' &&
+                wb.lspService.errorCount() + wb.lspService.warningCount() > 0
+                  ? ' (' + (wb.lspService.errorCount() + wb.lspService.warningCount()) + ')'
+                  : ''
+              }}
+            </span>
+          </button>
+        }
+        @if (wb.activeOverflowBottomTool(); as overflowActive) {
+          <button
+            type="button"
+            role="tab"
+            class="bottom-tab active"
+            [attr.aria-selected]="true"
+            (click)="wb.activateBottomTool(overflowActive.id)"
+          >
+            <dc-icon [name]="overflowActive.icon" [size]="13" />
+            <span>{{ overflowActive.label }}</span>
+          </button>
+        }
+      </div>
+      <button
+        type="button"
+        class="bottom-tab bottom-overflow-btn"
+        aria-label="More bottom tool windows"
+        aria-haspopup="menu"
+        dcTooltip="More Tool Windows (Web Studio, Profiler, Remote / K8s)"
+        (click)="wb.openBottomOverflowMenu($event)"
+      >
+        <dc-icon name="more-horizontal" [size]="14" />
+      </button>
+      <div class="bottom-header-actions">
+        @if (wb.canOpenActiveBottomInEditorTab()) {
+          <button
+            type="button"
+            class="bottom-hide-btn"
+            aria-label="Open panel in Editor Tab"
+            dcTooltip="Open in Editor Tab for full workspace height"
+            (click)="wb.openActiveBottomInEditorTab()"
+          >
+            <dc-icon name="external-link" [size]="14" />
+          </button>
+        }
+        <button
+          type="button"
+          class="bottom-hide-btn"
+          aria-label="Hide bottom tool window"
+          dcTooltip="Collapse Bottom Panel (Shift+Esc)"
+          (click)="wb.hideBottomPanel()"
+        >
+          <dc-icon name="chevron-down" [size]="16" />
+        </button>
+      </div>
+    </div>
+
+    <div class="bottom-content">
+      @switch (activeTool()) {
+        @case ('git') {
+          @defer (when activeTool() === 'git') {
+            <dc-git-browser
+              #gitHost
+              [repoPath]="wb.activeProjectRoot()"
+              (branchChanged)="wb.gitBranchLabel.set($event)"
+              (openFileRequested)="
+                wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
+              "
+              (resolveConflictRequested)="wb.onGitResolveConflict($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Git Browser...</p>
+          }
+        }
+        @case ('terminal') {
+          @defer (when activeTool() === 'terminal') {
+            <dc-shell-console
+              #shellHost
+              [autoStart]="true"
+              [initialCwd]="wb.activeProjectRoot()"
+              [consoleFontSize]="wb.editorFontSize()"
+              [cursorStyle]="wb.settingsStore.committed().languagesAndTools.terminalCursorShape"
+              [defaultProfileId]="wb.settingsStore.committed().languagesAndTools.defaultShell"
+              [sharedMode]="wb.activeTerminalSharedMode()"
+              [aiCommandGenerator]="wb.terminalAiGenerator"
+              (fileLinkClicked)="wb.onTerminalFileLink($event)"
+              (urlLinkClicked)="wb.openExternalUrl($event)"
+              (explainErrorRequested)="wb.onShellExplainError($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Terminal...</p>
+          }
+        }
+        @case ('find') {
+          @defer (when activeTool() === 'find') {
+            <dc-find-in-files
+              [rootPath]="wb.activeProjectRoot()"
+              (hitOpened)="wb.onSearchHitOpened($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Find in Files...</p>
+          }
+        }
+        @case ('compare') {
+          @defer (when activeTool() === 'compare') {
+            @if (wb.hasCustomCompare()) {
+              <dc-file-compare
+                [mode]="wb.effectiveCompareMode()"
+                (modeChange)="wb.compareModeOverride.set($event)"
+                [leftLabel]="wb.compareLeftLabel()"
+                [rightLabel]="wb.compareRightLabel()"
+                [leftPath]="wb.compareLeftPath()"
+                [rightPath]="wb.compareRightPath()"
+                [mergeTargetPath]="wb.compareMergeTargetPath()"
+                [leftContent]="wb.compareLeftContent()"
+                [rightContent]="wb.compareRightContent()"
+                [baseContent]="wb.compareBaseContent()"
+                [mergeLeftContent]="wb.compareMergeLeftContent()"
+                [mergeRightContent]="wb.compareMergeRightContent()"
+                [leftDir]="wb.activeProjectRoot()"
+                (leftContentChange)="wb.compareLeftContent.set($event)"
+                (rightContentChange)="wb.compareRightContent.set($event)"
+                (mergedOutput)="wb.onFileCompareMergedOutput($event)"
+                (fileOpened)="wb.onFileComparePairOpened($event)"
+                (saveFileRequested)="wb.onFileCompareSave($event)"
+              />
+            } @else {
+              <dc-file-compare
+                [mode]="wb.effectiveCompareMode()"
+                (modeChange)="wb.compareModeOverride.set($event)"
+                [leftDir]="wb.activeProjectRoot()"
+                (mergedOutput)="wb.onFileCompareMergedOutput($event)"
+                (fileOpened)="wb.onFileComparePairOpened($event)"
+                (saveFileRequested)="wb.onFileCompareSave($event)"
+              />
+            }
+          } @placeholder {
+            <p class="panel-hint">Loading File Compare...</p>
+          }
+        }
+        @case ('problems') {
+          @defer (when activeTool() === 'problems') {
+            <dc-problems-panel (diagnosticSelected)="wb.onDiagnosticSelected($event)" />
+          } @placeholder {
+            <p class="panel-hint">Loading Problems...</p>
+          }
+        }
+        @case ('debug') {
+          @defer (when activeTool() === 'debug') {
+            <dc-debug-panel
+              [workspaceRoot]="wb.activeProjectRoot()"
+              [activeFilePath]="wb.activeFileDisplayPath()"
+              (openLocation)="wb.onDebugOpenLocation($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Debugger...</p>
+          }
+        }
+        @case ('services') {
+          @defer (when activeTool() === 'services') {
+            <dc-services-panel
+              [initialTab]="wb.servicesInitialTab()"
+              (portOpenRequested)="wb.onServicePortOpenRequested($event)"
+              (notificationAction)="wb.onServiceNotificationAction($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Services &amp; Ports...</p>
+          }
+        }
+        @case ('web-studio') {
+          @defer (when activeTool() === 'web-studio') {
+            <dc-web-studio-panel
+              (openLocation)="wb.onWebStudioOpenLocation($event)"
+              (openInHttpClient)="wb.onWebStudioOpenHttpRequest($event)"
+              (generatedHttpRequest)="wb.onWebStudioOpenHttpRequest($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Frontend Web Studio...</p>
+          }
+        }
+        @case ('profiler') {
+          @defer (when activeTool() === 'profiler') {
+            <dc-profiler-panel
+              (openLocation)="wb.onProfilerOpenLocation($event)"
+              (attachProcessRequested)="wb.onProfilerAttachProcess($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Performance Profiler...</p>
+          }
+        }
+        @case ('remote') {
+          @defer (when activeTool() === 'remote') {
+            <dc-remote-k8s-panel
+              (openSshTerminal)="wb.onRemoteSshTerminal($event)"
+              (openPodShell)="wb.onRemotePodShell($event)"
+              (openYamlDiff)="wb.onRemoteYamlDiff($event)"
+              (compareRemoteFile)="wb.onRemoteFileCompare($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading Remote SSH, Dev Containers &amp; Kubernetes...</p>
+          }
+        }
+      }
+    </div>
+  `,
+})
+export class WorkbenchBottomDockComponent {
+  readonly wb = inject(IdeWorkbenchController);
+  readonly activeTool = computed(() => this.wb.layoutService.bottomDock().activeToolId);
+  private readonly shellHost = viewChild<ShellConsoleHandle>('shellHost');
+  private readonly gitHost = viewChild<GitBrowserHandle>('gitHost');
+
+  constructor() {
+    effect(() => {
+      this.wb.shellRef.set(this.shellHost() ?? null);
+    });
+    effect(() => {
+      const git = this.gitHost();
+      if (git) {
+        this.wb.gitBrowserRef.set(git);
+      } else if (this.wb.activeEditorWorkspacePanel() !== 'git') {
+        this.wb.gitBrowserRef.set(null);
+      }
+    });
+  }
+}

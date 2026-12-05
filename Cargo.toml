@@ -20,7 +20,13 @@ members = [
     "crates/dc-k8s",
     "crates/dc-arch",
     "crates/dc-collab",
+    "crates/dc-cli",
+    "apps/tauri-bridge",
     "apps/ide/src-tauri",
+    "apps/super-editor-app/src-tauri",
+    "apps/file-compare-app/src-tauri",
+    "apps/git-browser-app/src-tauri",
+    "apps/shell-app/src-tauri",
 ]
 resolver = "2"
 
@@ -53,6 +59,7 @@ dc-remote = { path = "crates/dc-remote" }
 dc-k8s = { path = "crates/dc-k8s" }
 dc-arch = { path = "crates/dc-arch" }
 dc-collab = { path = "crates/dc-collab" }
+dc-tauri-bridge = { path = "apps/tauri-bridge" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2.13.0", features = [] }

@@ -1,0 +1,26 @@
+{
+  "name": "@dev-commander/tauri-adapters",
+  "version": "0.1.0",
+  "description": "Shared typed Tauri 2 IPC adapters for Dev Commander IDE and standalone apps",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ipc": "./src/ipc.ts",
+    "./appearance": "./src/appearance.ts",
+    "./standalone": "./src/standalone.ts",
+    "./editor": "./src/editor.ts",
+    "./diff": "./src/diff.ts",
+    "./git": "./src/git.ts",
+    "./shell": "./src/shell.ts"
+  },
+  "dependencies": {
+    "@dev-commander/file-compare": "workspace:*",
+    "@dev-commander/git-browser": "workspace:*",
+    "@dev-commander/shell-console": "workspace:*",
+    "@dev-commander/super-editor": "workspace:*",
+    "@dev-commander/ui-kit": "workspace:*",
+    "@tauri-apps/api": "^2.13.0"
+  }
+}

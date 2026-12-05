@@ -6,7 +6,11 @@
   "include": [
     "src/**/*.ts",
     "../../packages/ui-kit/src/**/*.ts",
-    "../../packages/super-editor/src/**/*.ts"
+    "../../packages/super-editor/src/**/*.ts",
+    "../../packages/tauri-adapters/src/ipc.ts",
+    "../../packages/tauri-adapters/src/appearance.ts",
+    "../../packages/tauri-adapters/src/standalone.ts",
+    "../../packages/tauri-adapters/src/editor.ts"
   ],
   "exclude": [
     "src/**/*.spec.ts",

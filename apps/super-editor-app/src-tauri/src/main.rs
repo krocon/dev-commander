@@ -2,42 +2,44 @@
 
 mod cli;
 
-use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use dc_core::DcError;
+use dc_tauri_bridge::{StandaloneBridgeState, build_standalone_menu, emit_menu_action};
 use serde::Serialize;
+use tauri::{Emitter, Manager};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CliOpenFilePayload {
-    path: String,
-    title: String,
-    text: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct SuperEditorCliContext {
-    files: Vec<CliOpenFilePayload>,
+    file_paths: Vec<String>,
     mode: Option<String>,
 }
 
 struct LaunchState(Arc<SuperEditorCliContext>);
 
-fn load_file_payload(path: &Path) -> Option<CliOpenFilePayload> {
-    let text = fs::read_to_string(path).ok()?;
-    let title = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-    Some(CliOpenFilePayload {
-        path: path.to_string_lossy().into_owned(),
-        title,
-        text,
-    })
+fn resolve_cli_path(path: &PathBuf) -> String {
+    if path.is_absolute() {
+        return path.to_string_lossy().into_owned();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.clone())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn build_cli_context(args: &cli::SuperEditorCliArgs) -> SuperEditorCliContext {
+    // Pass file paths directly so the frontend opens them via streaming
+    // `editor_open_file` backed by `dc-editor-core` (no eager `read_to_string` OOM
+    // and full non-UTF-8 encoding detection support).
+    let file_paths = args.files.iter().map(resolve_cli_path).collect();
+    SuperEditorCliContext {
+        file_paths,
+        mode: args.mode.map(|m| m.as_str().to_string()),
+    }
 }
 
 #[tauri::command]
@@ -68,20 +70,94 @@ fn main() {
         cli::CliAction::Run(args) => args,
     };
 
-    let files = args
-        .files
-        .iter()
-        .filter_map(|path| load_file_payload(path))
-        .collect();
-
-    let context = SuperEditorCliContext {
-        files,
-        mode: args.mode.map(|m| m.as_str().to_string()),
-    };
+    let context = build_cli_context(&args);
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(LaunchState(Arc::new(context)))
-        .invoke_handler(tauri::generate_handler![get_cli_launch_context])
+        .manage(StandaloneBridgeState::default())
+        .setup(|app| {
+            let native_menu = build_standalone_menu(app.handle(), "Super-Editor")?;
+            app.set_menu(native_menu)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<StandaloneBridgeState>();
+                if !state.allow_close.load(Ordering::SeqCst) && state.has_any_unsaved_changes() {
+                    api.prevent_close();
+                    let _ = window.emit("dc://close-requested", ());
+                }
+            }
+        })
+        .on_menu_event(|app, event| {
+            emit_menu_action(app, event.id().as_ref());
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_cli_launch_context,
+            dc_tauri_bridge::common::list_themes,
+            dc_tauri_bridge::common::load_appearance_settings,
+            dc_tauri_bridge::common::save_appearance_settings,
+            dc_tauri_bridge::common::set_unsaved_changes_state,
+            dc_tauri_bridge::common::confirm_close_window,
+            dc_tauri_bridge::common::set_window_title,
+            dc_tauri_bridge::common::pick_file_dialog,
+            dc_tauri_bridge::common::pick_folder_dialog,
+            dc_tauri_bridge::common::save_file_dialog,
+            dc_tauri_bridge::common::read_text_file,
+            dc_tauri_bridge::editor::editor_list_buffers,
+            dc_tauri_bridge::editor::editor_open_file,
+            dc_tauri_bridge::editor::editor_create_buffer,
+            dc_tauri_bridge::editor::editor_close_buffer,
+            dc_tauri_bridge::editor::editor_reload_buffer,
+            dc_tauri_bridge::editor::editor_save_file,
+            dc_tauri_bridge::editor::editor_get_frame,
+            dc_tauri_bridge::editor::editor_get_text,
+            dc_tauri_bridge::editor::editor_apply_edit,
+            dc_tauri_bridge::editor::editor_apply_multi_edit,
+            dc_tauri_bridge::editor::editor_undo,
+            dc_tauri_bridge::editor::editor_redo,
+            dc_tauri_bridge::editor::editor_set_caret,
+            dc_tauri_bridge::editor::editor_set_selections,
+            dc_tauri_bridge::editor::editor_get_selected_text,
+            dc_tauri_bridge::editor::editor_cut_selection,
+            dc_tauri_bridge::editor::editor_search,
+            dc_tauri_bridge::editor::editor_replace_matches,
+            dc_tauri_bridge::editor::editor_set_read_only,
+            dc_tauri_bridge::editor::editor_reopen_with_encoding,
+            dc_tauri_bridge::editor::editor_set_save_encoding,
+            dc_tauri_bridge::editor::editor_set_eol,
+            dc_tauri_bridge::editor::editor_set_indent_style,
+            dc_tauri_bridge::editor::editor_set_language,
+            dc_tauri_bridge::editor::editor_set_decorations,
+            dc_tauri_bridge::editor::editor_toggle_fold,
+            dc_tauri_bridge::editor::editor_get_minimap_slice,
+            dc_tauri_bridge::editor::editor_get_viewport_brackets,
+            dc_tauri_bridge::editor::editor_complete_words,
+            dc_tauri_bridge::editor::editor_get_buffer_outline,
+            dc_tauri_bridge::editor::editor_get_buffer_folds,
+            dc_tauri_bridge::editor::editor_get_buffer_sticky_lines,
+            dc_tauri_bridge::editor::editor_get_outline,
+            dc_tauri_bridge::editor::editor_get_folds,
+            dc_tauri_bridge::editor::editor_get_sticky_lines,
+        ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| eprintln!("error while running Super-Editor: {err}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_context_passes_file_paths_for_streaming_without_eager_reading() {
+        let missing = PathBuf::from("/tmp/dc-does-not-need-to-be-read-eagerly.ts");
+        let args = cli::SuperEditorCliArgs {
+            files: vec![missing.clone()],
+            mode: Some(cli::RequestedMode::Json),
+        };
+        let ctx = build_cli_context(&args);
+        assert_eq!(ctx.file_paths, vec![missing.to_string_lossy().into_owned()]);
+        assert_eq!(ctx.mode.as_deref(), Some("json"));
+    }
 }
