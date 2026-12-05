@@ -483,7 +483,8 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
     .ga-split {
       flex: 1 1 auto;
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       gap: 1px;
       background: var(--dc-border-subtle);
       min-height: 0;

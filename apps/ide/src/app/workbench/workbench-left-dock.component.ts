@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, computed, inject } from '@angular/core';
 import { CodeAnalysisPanelComponent } from '@dev-commander/ide-workbench/analysis';
 import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
@@ -23,6 +24,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     DockerExplorerComponent,
     ExtensionsPanelComponent,
     MarketplacePanelComponent,
+    NgTemplateOutlet,
     NpmScriptsPanelComponent,
     PowerToolsPanelComponent,
     ProjectExplorerComponent,
@@ -37,48 +39,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     'aria-label': 'Explorer Sidebar',
   },
   template: `
-    @if (wb.layoutService.leftDock().secondaryToolId) {
-      <dc-split-pane
-        direction="vertical"
-        [ratio]="wb.layoutService.leftDock().splitRatio"
-        (ratioChange)="wb.layoutService.setSideSplitRatio('left', $event)"
-      >
-        <div dcSplitFirst class="dock-pane">
-          <dc-project-explorer
-            (fileOpened)="wb.onExplorerFileOpened($event)"
-            (openFolderRequested)="wb.openProjectFolder(false)"
-            (actionRequested)="wb.onExplorerAction($event)"
-          />
-        </div>
-        <div dcSplitSecond class="dock-pane">
-          @if (wb.layoutService.leftDock().secondaryToolId === 'npm') {
-            @defer (when secondaryIsNpm()) {
-              <dc-npm-scripts-panel
-                [workspaceRoot]="wb.activeProjectRoot()"
-                (scriptRunRequested)="wb.onPackageScriptRun($event)"
-                (manifestOpenRequested)="wb.onNpmManifestOpen($event)"
-                (installRequested)="wb.onPackageInstallRequested($event)"
-                (runConfigRequested)="wb.onRunConfigRequested($event)"
-                (generatorRequested)="wb.generatorOpen.set(true)"
-              />
-            } @placeholder {
-              <p class="panel-hint">Loading npm / pnpm Scripts...</p>
-            }
-          } @else {
-            @defer (when secondaryIsStructure()) {
-              <dc-structure-panel
-                [symbols]="wb.activeOutlineSymbols()"
-                [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
-                [fileName]="wb.activeFileDisplayName()"
-                (symbolSelected)="wb.onSymbolSelected($event)"
-              />
-            } @placeholder {
-              <p class="panel-hint">Loading Structure Outline...</p>
-            }
-          }
-        </div>
-      </dc-split-pane>
-    } @else {
+    <ng-template #primaryToolView>
       @switch (primaryTool()) {
         @case ('project') {
           <dc-project-explorer
@@ -214,6 +175,47 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
       }
+    </ng-template>
+
+    @if (wb.layoutService.leftDock().secondaryToolId) {
+      <dc-split-pane
+        direction="vertical"
+        [ratio]="wb.layoutService.leftDock().splitRatio"
+        (ratioChange)="wb.layoutService.setSideSplitRatio('left', $event)"
+      >
+        <div dcSplitFirst class="dock-pane">
+          <ng-container [ngTemplateOutlet]="primaryToolView" />
+        </div>
+        <div dcSplitSecond class="dock-pane">
+          @if (wb.layoutService.leftDock().secondaryToolId === 'npm') {
+            @defer (when secondaryIsNpm()) {
+              <dc-npm-scripts-panel
+                [workspaceRoot]="wb.activeProjectRoot()"
+                (scriptRunRequested)="wb.onPackageScriptRun($event)"
+                (manifestOpenRequested)="wb.onNpmManifestOpen($event)"
+                (installRequested)="wb.onPackageInstallRequested($event)"
+                (runConfigRequested)="wb.onRunConfigRequested($event)"
+                (generatorRequested)="wb.generatorOpen.set(true)"
+              />
+            } @placeholder {
+              <p class="panel-hint">Loading npm / pnpm Scripts...</p>
+            }
+          } @else {
+            @defer (when secondaryIsStructure()) {
+              <dc-structure-panel
+                [symbols]="wb.activeOutlineSymbols()"
+                [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
+                [fileName]="wb.activeFileDisplayName()"
+                (symbolSelected)="wb.onSymbolSelected($event)"
+              />
+            } @placeholder {
+              <p class="panel-hint">Loading Structure Outline...</p>
+            }
+          }
+        </div>
+      </dc-split-pane>
+    } @else {
+      <ng-container [ngTemplateOutlet]="primaryToolView" />
     }
   `,
 })

@@ -698,7 +698,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
           </aside>
 
           <div
-            class="dc-gb-sash"
+            class="dc-gb-sash dc-gb-sash-branch"
             role="separator"
             tabindex="0"
             aria-label="Resize branches pane"
@@ -808,7 +808,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
           </div>
 
           <div
-            class="dc-gb-sash"
+            class="dc-gb-sash dc-gb-sash-detail"
             role="separator"
             tabindex="0"
             aria-label="Resize commit details pane"
@@ -1674,6 +1674,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-gb-topbar {
@@ -1895,9 +1896,43 @@ function statusBadgeLetter(status: FileStatusKind): string {
           --dc-gb-detail-w,
           360px
         );
+      grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (max-width: 860px) {
+      .dc-gb-log-layout {
+        grid-template-columns: minmax(150px, 28%) 6px minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) minmax(110px, 38%);
+      }
+
+      .dc-gb-sash-detail {
+        display: none;
+      }
+
+      .dc-gb-detail-pane {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        border-top: 1px solid var(--dc-border);
+      }
+    }
+
+    @container (max-width: 560px) {
+      .dc-gb-log-layout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(90px, 26%) minmax(0, 1fr) minmax(100px, 32%);
+      }
+
+      .dc-gb-sash-branch {
+        display: none;
+      }
+
+      .dc-gb-detail-pane {
+        grid-column: 1;
+        grid-row: 3;
+      }
     }
 
     .dc-gb-sash {
@@ -2061,15 +2096,18 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-tree-item {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       padding-right: 6px;
+      min-width: 0;
+      overflow: hidden;
     }
 
     .dc-gb-tree-row {
       display: flex;
       align-items: center;
       gap: 6px;
-      width: 100%;
+      flex: 1 1 auto;
+      min-width: 0;
       padding: 4px 8px;
       border: 0;
       border-radius: var(--dc-radius-sm);
@@ -2352,6 +2390,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-commit-layout {
       display: grid;
       grid-template-columns: var(--dc-gb-staging-w, 380px) 6px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
@@ -2363,11 +2402,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
       min-height: 0;
       min-width: 0;
       background: var(--dc-bg-surface-alt);
+      overflow-y: auto;
+      overflow-x: hidden;
     }
 
     .dc-gb-staging-list {
       flex: 1 1 auto;
-      min-height: 0;
+      min-height: 56px;
       overflow: auto;
       padding: 6px;
     }

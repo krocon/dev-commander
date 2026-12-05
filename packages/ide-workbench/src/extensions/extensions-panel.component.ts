@@ -949,6 +949,7 @@ function resolveExtensionIcon(iconName?: string | null): DcIconName {
       flex: 1;
       min-height: 0;
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-ext-header {
@@ -1271,10 +1272,35 @@ function resolveExtensionIcon(iconName?: string | null): DcIconName {
 
     .dc-ext-split {
       display: grid;
-      grid-template-columns: minmax(230px, 310px) 1fr;
+      grid-template-columns: minmax(230px, 310px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1;
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (max-width: 520px) {
+      .dc-ext-split {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(120px, 38%) minmax(0, 1fr);
+      }
+
+      .dc-ext-sidebar {
+        border-right: none;
+        border-bottom: 1px solid var(--dc-border);
+      }
+
+      .dc-detail-tabs {
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding: 0 6px;
+      }
+
+      .dc-tab-btn {
+        flex-shrink: 0;
+        padding: 6px 8px;
+        white-space: nowrap;
+      }
     }
 
     .dc-ext-sidebar {

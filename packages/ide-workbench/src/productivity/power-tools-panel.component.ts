@@ -748,6 +748,7 @@ const TODO_TAGS: readonly ('ALL' | TodoTag)[] = ['ALL', 'TODO', 'FIXME', 'HACK',
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-pt-header {
@@ -978,6 +979,20 @@ const TODO_TAGS: readonly ('ALL' | TodoTag)[] = ['ALL', 'TODO', 'FIXME', 'HACK',
       min-height: 0;
       display: grid;
       grid-template-columns: 220px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      overflow: hidden;
+    }
+
+    @container (max-width: 520px) {
+      .dc-pt-split {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(110px, 35%) minmax(0, 1fr);
+      }
+
+      .dc-pt-list-pane {
+        border-right: none;
+        border-bottom: 1px solid var(--dc-border-subtle);
+      }
     }
 
     .dc-pt-list-pane {

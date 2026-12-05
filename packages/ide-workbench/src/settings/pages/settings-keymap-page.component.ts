@@ -16,9 +16,9 @@ import {
   TableModelIf,
   TableOptions,
   px100,
-  px120,
-  px180,
-  px280,
+  px140,
+  px220,
+  px90,
 } from '@guiexpert/table';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
@@ -233,11 +233,6 @@ const KEYMAP_PROFILES: readonly { readonly id: KeymapProfileId; readonly label: 
         background: var(--dc-bg-surface);
       }
 
-      .dc-keymap-grid-wrap :is(.ge-table-col-div-0, .ge-table-header .ge-table-col-div-0) {
-        text-align: start;
-        padding-inline-start: 10px;
-      }
-
       .dc-keymap-editor {
         display: flex;
         flex-direction: column;
@@ -353,10 +348,10 @@ export class SettingsKeymapPageComponent {
     TableFactory.createTableModel({
       rows: [...this.filteredRows()],
       columnDefs: [
-        ColumnDef.create({ property: 'title', headerLabel: 'Action', width: px280 }),
-        ColumnDef.create({ property: 'category', headerLabel: 'Category', width: px120 }),
-        ColumnDef.create({ property: 'when', headerLabel: 'Context', width: px100 }),
-        ColumnDef.create({ property: 'shortcut', headerLabel: 'Shortcut', width: px180 }),
+        ColumnDef.create({ property: 'title', headerLabel: 'Action', width: px220 }),
+        ColumnDef.create({ property: 'category', headerLabel: 'Category', width: px100 }),
+        ColumnDef.create({ property: 'when', headerLabel: 'Context', width: px90 }),
+        ColumnDef.create({ property: 'shortcut', headerLabel: 'Shortcut', width: px140 }),
       ],
     }),
   );

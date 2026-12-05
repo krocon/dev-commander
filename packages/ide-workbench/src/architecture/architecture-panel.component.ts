@@ -368,9 +368,7 @@ function isJsdomEnvironment(): boolean {
       align-items: center;
       justify-content: space-between;
       gap: 4px;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      flex-wrap: wrap;
       padding: 4px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
@@ -388,11 +386,18 @@ function isJsdomEnvironment(): boolean {
     .dc-btn-row {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
+      flex-shrink: 0;
     }
 
     .dc-zoom-group {
       margin-left: auto;
+    }
+
+    @container (max-width: 520px) {
+      .dc-zoom-group {
+        margin-left: 0;
+      }
     }
 
     .dc-arch-title {
@@ -419,14 +424,17 @@ function isJsdomEnvironment(): boolean {
       gap: 4px;
       min-block-size: 24px;
       min-inline-size: 24px;
-      padding: 3px 8px;
+      max-inline-size: 100%;
+      padding: 3px 7px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       font: inherit;
-      font-size: 12px;
+      font-size: 11px;
       cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .dc-icon-btn {
@@ -510,13 +518,10 @@ function isJsdomEnvironment(): boolean {
     .dc-legend {
       display: flex;
       align-items: center;
-      gap: 8px;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      gap: 4px 8px;
+      flex-wrap: wrap;
       padding: 3px 6px;
       font-size: 10.5px;
-      white-space: nowrap;
       background: var(--dc-bg-surface-alt);
       border-top: 1px solid var(--dc-border-subtle);
       color: var(--dc-text-muted);

@@ -1123,6 +1123,7 @@ const API_PROTOCOLS: readonly {
       min-height: 0;
       display: grid;
       grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       overflow: hidden;
     }
 

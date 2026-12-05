@@ -850,13 +850,15 @@ function formatBytes(sizeBytes: number | null): string {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-docker-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 4px 8px;
       padding: 6px 10px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
@@ -865,9 +867,11 @@ function formatBytes(sizeBytes: number | null): string {
 
     .dc-docker-title-group {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 4px 6px;
       min-width: 0;
+      max-width: 100%;
     }
 
     .dc-docker-title {
@@ -879,6 +883,7 @@ function formatBytes(sizeBytes: number | null): string {
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      max-width: 100%;
       padding: 1px 7px;
       border-radius: var(--dc-radius-sm);
       font-size: 11px;
@@ -886,6 +891,9 @@ function formatBytes(sizeBytes: number | null): string {
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface-alt);
       color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .dc-runtime-badge[data-state='online'] {
@@ -906,9 +914,10 @@ function formatBytes(sizeBytes: number | null): string {
 
     .dc-header-actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
-      flex-shrink: 0;
+      gap: 4px 6px;
+      max-width: 100%;
     }
 
     .dc-icon-btn,
@@ -1005,12 +1014,12 @@ function formatBytes(sizeBytes: number | null): string {
 
     .dc-tab-strip {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 2px;
       padding: 4px 8px 0;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
-      overflow-x: auto;
       flex-shrink: 0;
     }
 
@@ -1165,10 +1174,32 @@ function formatBytes(sizeBytes: number | null): string {
 
     .dc-registry-split {
       display: grid;
-      grid-template-columns: minmax(170px, 240px) 1fr;
+      grid-template-columns: minmax(170px, 240px) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1;
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (max-width: 520px) {
+      .dc-runtime-version {
+        display: none;
+      }
+
+      .dc-registry-split {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(110px, 36%) minmax(0, 1fr);
+      }
+
+      .dc-registry-sidebar {
+        border-right: none;
+        border-bottom: 1px solid var(--dc-border-subtle);
+      }
+
+      .dc-tab-btn {
+        padding: 4px 6px;
+        font-size: 11px;
+      }
     }
 
     .dc-registry-sidebar {

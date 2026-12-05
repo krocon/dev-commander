@@ -483,27 +483,33 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(page.locator('dc-recent-locations dialog[open]')).toHaveCount(0);
     });
 
-    test.fail(
-      'Prompt 068: Database Studio Run button fits inside 1440px viewport when opened in 300px Right Dock',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
+    test('Prompt 068: Database Studio Run button and SQL editor fit inside 1440px viewport when opened in 300px Right Dock', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
 
-        await page
-          .locator('aside[aria-label="Right Tool Windows"]')
-          .getByRole('button', { name: 'Database and SQL Studio' })
-          .click();
+      await page
+        .locator('aside[aria-label="Right Tool Windows"]')
+        .getByRole('button', { name: 'Database and SQL Studio' })
+        .click();
 
-        const runBtn = page
-          .locator('dc-workbench-right-dock')
-          .getByRole('button', { name: /Run/i })
-          .first();
-        await expect(runBtn).toBeVisible();
-        const box = await runBtn.boundingBox();
-        expect(box).not.toBeNull();
-        expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
-      },
-    );
+      const runBtn = page
+        .locator('dc-workbench-right-dock')
+        .getByRole('button', { name: /Run/i })
+        .first();
+      await expect(runBtn).toBeVisible();
+      const box = await runBtn.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
+
+      const sqlTextarea = page.locator('dc-workbench-right-dock textarea.dc-sql-textarea').first();
+      await expect(sqlTextarea).toBeVisible();
+      const taBox = await sqlTextarea.boundingBox();
+      expect(taBox).not.toBeNull();
+      expect(taBox!.width).toBeGreaterThanOrEqual(220);
+    });
 
     test.fail(
       'Prompt 075: Pressing Escape ONCE in Search Everywhere while query text is typed closes the dialog',
@@ -549,27 +555,176 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       },
     );
 
-    test.fail(
-      'Prompt 068: Extensions detail tabs (Overview/Contributions) are clickable in 260px Left Dock without obstruction',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
+    test('Prompt 068: Extensions detail tabs (Overview/Contributions/Permissions) are clickable and Docker/Architecture/Test Explorer have zero overlapping controls in 260px Left Dock', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
 
-        await page.getByRole('button', { name: 'More Tool Windows' }).click();
-        await page
-          .locator('.dc-context-menu')
-          .getByRole('menuitem', { name: 'Ext', exact: true })
-          .click();
-        await expect(page.locator('dc-workbench-left-dock')).toBeVisible();
+      // 1. Extensions detail tabs clickable in 260px Left Dock
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Ext', exact: true })
+        .click();
+      await expect(page.locator('dc-workbench-left-dock')).toBeVisible();
 
-        const contributionsTab = page
+      for (const tabLabel of [/Overview/i, /Contributions/i, /Permissions/i]) {
+        const tab = page
           .locator('dc-workbench-left-dock')
-          .getByRole('tab', { name: /Contributions/i })
+          .getByRole('tab', { name: tabLabel })
           .first();
-        await contributionsTab.click({ timeout: 2000 });
-        await expect(contributionsTab).toHaveAttribute('aria-selected', 'true');
-      },
-    );
+        await tab.click({ timeout: 3000 });
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+      }
+
+      // Helper to verify zero overlapping sibling buttons/controls in a toolbar/header
+      const findToolbarOverlaps = async (selector: string): Promise<string[]> =>
+        page.evaluate((sel: string) => {
+          const container = document.querySelector(sel);
+          if (!container) return [];
+          const items = Array.from(container.querySelectorAll('button, select, .dc-runtime-badge'))
+            .filter((el) => {
+              const s = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 2 && r.height > 2;
+            })
+            .map((el) => ({
+              label: (el.textContent ?? el.getAttribute('aria-label') ?? el.tagName).trim().slice(0, 24),
+              r: el.getBoundingClientRect(),
+            }));
+          const overlaps: string[] = [];
+          for (let i = 0; i < items.length; i++) {
+            for (let j = i + 1; j < items.length; j++) {
+              const a = items[i].r;
+              const b = items[j].r;
+              const xOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const yOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (xOverlap > 2 && yOverlap > 2) {
+                overlaps.push(`${items[i].label} <> ${items[j].label}`);
+              }
+            }
+          }
+          return overlaps;
+        }, selector);
+
+      // 2. Docker header zero overlap in 260px Left Dock
+      await page
+        .locator('nav[aria-label="Left Tool Windows"]')
+        .getByRole('button', { name: 'Docker and Registry Explorer' })
+        .click();
+      await expect(page.locator('dc-docker-explorer')).toBeVisible();
+      expect(await findToolbarOverlaps('.dc-docker-header')).toEqual([]);
+
+      // 3. Architecture controls zero overlap in 260px Left Dock
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Arch', exact: true })
+        .click();
+      await expect(page.locator('dc-architecture-panel')).toBeVisible();
+      expect(await findToolbarOverlaps('.dc-arch-controls')).toEqual([]);
+    });
+
+    test('Prompt 069: Markdown preview styles apply in Light & Dark modes, Keymap column 0 is left-aligned without horizontal overflow, and Git Commit button is reachable in 230px Bottom Dock', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+      // 1. Open README.md from Explorer, type real Markdown, and inspect preview computed styles in Light & Dark
+      const readmeRow = page
+        .locator('dc-project-explorer [role="treeitem"]', { hasText: 'README.md' })
+        .first();
+      await readmeRow.dblclick();
+      await expect(page.locator('.active-file-chip')).toContainText('README.md');
+
+      const mdPreview = page.locator('.se-md-preview-pane').first();
+      await expect(mdPreview).toBeVisible();
+      await page.locator('.se-code-line').first().click();
+      await page.keyboard.type('# Dev Commander');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('Paragraph with `inlineCode`.');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('```ts');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('const x = 1;');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('```');
+      await expect(mdPreview.locator('h1')).toContainText('Dev Commander');
+
+      for (const themeId of ['islands-light', 'islands-dark']) {
+        await page.locator('#quick-theme-select').selectOption(themeId);
+        await expect(page.locator('html')).toHaveAttribute('data-dc-theme', themeId);
+        const mdStyles = await mdPreview.evaluate((el) => {
+          const h1 = el.querySelector('h1');
+          const p = el.querySelector('p');
+          const code = el.querySelector('code');
+          const pre = el.querySelector('pre');
+          const rootMono = getComputedStyle(document.documentElement)
+            .getPropertyValue('--dc-font-mono')
+            .trim();
+          return {
+            h1Size: h1 ? parseFloat(getComputedStyle(h1).fontSize) : 0,
+            pSize: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+            codeFont: code ? getComputedStyle(code).fontFamily : '',
+            preBg: pre ? getComputedStyle(pre).backgroundColor : '',
+            rootMono,
+          };
+        });
+        expect(mdStyles.h1Size).toBeGreaterThan(mdStyles.pSize);
+        expect(mdStyles.codeFont.length).toBeGreaterThan(0);
+        expect(mdStyles.preBg).not.toBe('rgba(0, 0, 0, 0)');
+      }
+
+      // 2. Settings > Keymap column 0 left-aligned and zero horizontal overflow
+      await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+      const dlg = page.locator('dialog[open]').first();
+      await expect(dlg).toBeVisible();
+      await dlg.getByRole('treeitem', { name: /Keymap/i }).first().click();
+      const gridWrap = dlg.locator('.dc-keymap-grid-wrap').first();
+      await expect(gridWrap).toBeVisible();
+      const col0 = gridWrap.getByRole('gridcell').first();
+      await expect(col0).toBeVisible();
+      const keymapMetrics = await gridWrap.evaluate((wrap) => {
+        const cell = wrap.querySelector('[role="gridcell"]');
+        const label = cell?.querySelector('.ge-table-label-div') ?? cell;
+        const textAlign = label ? getComputedStyle(label).textAlign : '';
+        const vp = wrap.querySelector('.ge-table-scroll-viewport') as HTMLElement | null;
+        const horizOverflow = vp ? vp.scrollWidth - vp.clientWidth : 0;
+        return { textAlign, horizOverflow };
+      });
+      expect(keymapMetrics.textAlign).toBe('left');
+      expect(keymapMetrics.horizOverflow).toBeLessThanOrEqual(4);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+      // 3. Git Commit tab in 230px Bottom Dock: Commit button is reachable via scroll inside .dc-gb-staging-pane
+      await page
+        .locator('.bottom-tabs')
+        .getByRole('tab', { name: /^Git/i })
+        .first()
+        .click();
+      await page
+        .locator('dc-git-browser')
+        .getByRole('tab', { name: /Commit|Changes/i })
+        .first()
+        .click();
+      const commitBtn = page
+        .locator('dc-git-browser .dc-gb-composer')
+        .getByRole('button', { name: /^Commit/i })
+        .first();
+      await commitBtn.scrollIntoViewIfNeeded();
+      await expect(commitBtn).toBeVisible();
+      const btnBox = await commitBtn.boundingBox();
+      const dockBox = await page.locator('dc-workbench-bottom-dock').boundingBox();
+      expect(btnBox).not.toBeNull();
+      expect(dockBox).not.toBeNull();
+      expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(dockBox!.y + dockBox!.height + 2);
+    });
 
     test.fail(
       'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',

@@ -33,6 +33,7 @@ import {
 } from '@dev-commander/ide-workbench/productivity';
 import { SearchReplaceService } from '@dev-commander/ide-workbench/search-service';
 import { SecurityCenterService } from '@dev-commander/ide-workbench/security-service';
+import { SettingsKeymapPageComponent } from '@dev-commander/ide-workbench/settings';
 import { StructurePanelComponent } from '@dev-commander/ide-workbench/structure';
 import {
   ProjectExplorerService,
@@ -44,8 +45,9 @@ import {
   SHELL_BACKEND_API,
   ShellBackendApi,
   ShellConsoleComponent,
+  TerminalPaneViewportComponent,
 } from '@dev-commander/shell-console';
-import { SuperEditorComponent } from '@dev-commander/super-editor';
+import { StructuredEditorComponent, SuperEditorComponent } from '@dev-commander/super-editor';
 import {
   ActionCatalogService,
   KeyboardDispatcherService,
@@ -918,29 +920,82 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(rlFixture.componentInstance.locations().length).toBe(1);
     });
 
-    it.fails(
-      'Prompt 068: Left dock renders activated primaryTool (docker) even while secondaryToolId split is active',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [App],
-        }).compileComponents();
+    it('Prompt 068: Left dock renders activated primaryTool (docker) even while secondaryToolId split is active', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
 
-        const fixture = TestBed.createComponent(App);
-        const layout = TestBed.inject(LayoutService);
-        layout.resetLayout();
-        layout.setSideSecondaryTool('left', 'npm');
-        expect(layout.leftDock().secondaryToolId).toBe('npm');
+      const fixture = TestBed.createComponent(App);
+      const layout = TestBed.inject(LayoutService);
+      layout.resetLayout();
+      layout.setSideSecondaryTool('left', 'npm');
+      expect(layout.leftDock().secondaryToolId).toBe('npm');
 
-        layout.toggleSideDock('left', 'docker');
-        fixture.detectChanges();
-        await fixture.whenStable();
-        fixture.detectChanges();
+      layout.toggleSideDock('left', 'docker');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
-        const host = fixture.nativeElement as HTMLElement;
-        expect(host.querySelector('dc-docker-explorer')).toBeTruthy();
-      },
-    );
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('dc-docker-explorer')).toBeTruthy();
+
+      layout.toggleSideDock('left', 'bookmarks');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(host.querySelector('dc-bookmarks-panel')).toBeTruthy();
+    });
+
+    it('Prompt 069: TerminalPaneViewportComponent, StructuredEditorComponent Markdown preview, and SettingsKeymapPageComponent render cleanly with compact non-overflowing keymap columns', async () => {
+      // 1. TerminalPaneViewportComponent mounts .tpv-xterm-host
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [TerminalPaneViewportComponent],
+      }).compileComponents();
+      const termFixture = TestBed.createComponent(TerminalPaneViewportComponent);
+      termFixture.componentRef.setInput('sessionId', 'sess-test-1');
+      termFixture.componentRef.setInput('cwd', '/workspace/demo');
+      termFixture.detectChanges();
+      expect(termFixture.nativeElement.querySelector('.tpv-xterm-host')).toBeTruthy();
+
+      // 2. StructuredEditorComponent renders sanitized Markdown preview in .se-md-preview
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [StructuredEditorComponent],
+      }).compileComponents();
+      const seFixture = TestBed.createComponent(StructuredEditorComponent);
+      seFixture.componentRef.setInput('mode', 'markdown');
+      seFixture.componentRef.setInput('layout', 'preview');
+      seFixture.componentRef.setInput('fileName', 'README.md');
+      seFixture.componentRef.setInput(
+        'content',
+        '# Heading\n\nParagraph with `code`.\n\n```ts\nconst x = 1;\n```',
+      );
+      seFixture.detectChanges();
+      await seFixture.whenStable();
+      const mdPreview = seFixture.nativeElement.querySelector(
+        '.se-md-preview',
+      ) as HTMLElement | null;
+      expect(mdPreview).toBeTruthy();
+      expect(mdPreview?.querySelector('h1')?.textContent).toContain('Heading');
+      expect(mdPreview?.querySelector('pre')).toBeTruthy();
+
+      // 3. SettingsKeymapPageComponent column widths fit without horizontal overflow (<= 560px)
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SettingsKeymapPageComponent],
+      }).compileComponents();
+      const kmFixture = TestBed.createComponent(SettingsKeymapPageComponent);
+      kmFixture.detectChanges();
+      const km = kmFixture.componentInstance;
+      const model = km.tableModel();
+      const totalWidth = Array.from({ length: model.getColumnCount() }, (_, i) =>
+        model.getColumnWidth(i),
+      ).reduce((acc, w) => acc + w, 0);
+      expect(totalWidth).toBeLessThanOrEqual(560);
+      expect(kmFixture.nativeElement.querySelector('.dc-keymap-grid-wrap')).toBeTruthy();
+    });
 
     it.fails(
       'Prompt 070: ShellConsoleComponent.runCommandInActiveTab uses provided newCwd when a tab is already open',

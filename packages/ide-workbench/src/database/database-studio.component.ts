@@ -772,6 +772,7 @@ function createEmptyConnectionForm(): NewConnectionFormState {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-db-header {
@@ -954,9 +955,42 @@ function createEmptyConnectionForm(): NewConnectionFormState {
     .dc-db-workspace {
       display: grid;
       grid-template-columns: var(--dc-db-schema-w, 240px) 6px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (max-width: 560px) {
+      .dc-db-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(110px, 34%) minmax(0, 1fr);
+      }
+
+      .dc-db-sash {
+        display: none;
+      }
+
+      .dc-schema-explorer {
+        border-bottom: 1px solid var(--dc-border);
+      }
+
+      .dc-console-meta,
+      .dc-console-actions {
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+
+      .dc-filter-input {
+        width: 100%;
+        min-width: 0;
+        flex: 1 1 120px;
+      }
+
+      .dc-select {
+        max-width: 100%;
+        min-width: 0;
+      }
     }
 
     .dc-db-sash {
@@ -1191,8 +1225,10 @@ function createEmptyConnectionForm(): NewConnectionFormState {
     .dc-console-meta,
     .dc-console-actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      min-width: 0;
     }
 
     .dc-shortcut-hint {
@@ -1269,7 +1305,8 @@ function createEmptyConnectionForm(): NewConnectionFormState {
     }
 
     .dc-filter-input {
-      width: 180px;
+      width: min(180px, 100%);
+      min-width: 0;
     }
 
     .dc-grid-wrapper {

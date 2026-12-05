@@ -206,37 +206,6 @@ export function classifyTerminalShortcut(
       background: var(--term-bg);
     }
 
-    .tpv-xterm-host :is(.xterm, .xterm-viewport, .xterm-screen) {
-      width: 100%;
-      height: 100%;
-    }
-
-    .tpv-xterm-host .xterm-viewport {
-      --scrollbar-thumb: var(--dc-scrollbar-thumb);
-      --scrollbar-track: var(--term-bg);
-      scrollbar-width: thin;
-      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-    }
-
-    @supports not (scrollbar-color: auto) {
-      .tpv-xterm-host .xterm-viewport {
-        scrollbar-width: auto;
-      }
-
-      .tpv-xterm-host .xterm-viewport::-webkit-scrollbar {
-        width: 8px;
-        height: 8px;
-      }
-
-      .tpv-xterm-host .xterm-viewport::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-      }
-
-      .tpv-xterm-host .xterm-viewport::-webkit-scrollbar-track {
-        background: var(--scrollbar-track);
-      }
-    }
-
     .tpv-fallback-log {
       flex: 1;
       margin: 0;

@@ -598,6 +598,7 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
+      container-type: inline-size;
     }
 
     .dc-tab-body,
@@ -875,7 +876,7 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
 
     .dc-tree-scroll {
       flex: 1;
-      min-height: 110px;
+      min-height: 80px;
       overflow-y: auto;
     }
 
@@ -989,12 +990,50 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
       display: flex;
       flex-direction: column;
       gap: 6px;
-      max-height: 45%;
+      min-height: 110px;
+      max-height: 55%;
       overflow-y: auto;
       padding: 8px 10px;
       background: var(--dc-bg-surface-alt);
       border-top: 2px solid var(--dc-danger);
       flex-shrink: 0;
+    }
+
+    @container (max-width: 360px) {
+      .dc-tree-row {
+        gap: 3px;
+        padding-inline-end: 4px;
+      }
+
+      .dc-chevron-btn,
+      .dc-chevron-spacer {
+        min-width: 18px;
+        width: 18px;
+      }
+
+      .dc-fw-badge,
+      .dc-duration-badge {
+        display: none;
+      }
+
+      .dc-tree-row .dc-row-actions {
+        display: none;
+      }
+
+      .dc-tree-row:hover .dc-row-actions,
+      .dc-tree-row:focus-within .dc-row-actions,
+      .dc-tree-row.selected .dc-row-actions {
+        display: inline-flex;
+        flex-wrap: nowrap;
+        flex-shrink: 0;
+      }
+
+      .dc-failure-actions .dc-action-btn {
+        white-space: normal;
+        text-align: left;
+        line-height: 1.25;
+        padding: 3px 6px;
+      }
     }
 
     .dc-failure-header {

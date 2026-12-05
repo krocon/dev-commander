@@ -467,13 +467,15 @@ const REGISTRY_OPTIONS: readonly {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-mp-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px 8px;
       padding: 6px 10px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
@@ -651,9 +653,34 @@ const REGISTRY_OPTIONS: readonly {
     .dc-split {
       flex: 1;
       display: grid;
-      grid-template-columns: minmax(220px, 38%) 1fr;
+      grid-template-columns: minmax(220px, 38%) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (max-width: 520px) {
+      .dc-split {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(120px, 38%) minmax(0, 1fr);
+      }
+
+      .dc-list {
+        border-right: none;
+        border-bottom: 1px solid var(--dc-border-subtle);
+      }
+
+      .dc-search-wrap {
+        min-width: 0;
+      }
+
+      .dc-log-line {
+        grid-template-columns: auto auto minmax(0, 1fr);
+      }
+
+      .dc-log-line .dc-log-msg {
+        grid-column: 1 / -1;
+      }
     }
 
     .dc-list {
