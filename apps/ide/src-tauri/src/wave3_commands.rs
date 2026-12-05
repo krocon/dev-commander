@@ -34,7 +34,7 @@ use dc_ext::{
     MarketplaceClient, MarketplaceSearchQuery, MarketplaceSearchResult, SandboxHostState,
     SandboxLimits, SandboxedExtensionHost, sample_wasm_extension_package,
 };
-use dc_git::{CreateGistRequest, CreateGistResult, create_gist_mock};
+use dc_git::{CreateGistRequest, CreateGistResult, execute_create_gist};
 use dc_http::{
     ApiExplorerTree, generate_http_request_for_endpoint, parse_graphql_schema, parse_openapi_json,
 };
@@ -271,7 +271,9 @@ pub async fn local_history_put_label(
 
 #[tauri::command]
 pub async fn git_create_gist_preview(request: CreateGistRequest) -> DcResult<CreateGistResult> {
-    create_gist_mock(&request)
+    tokio::task::spawn_blocking(move || execute_create_gist(&request))
+        .await
+        .map_err(join_err)?
 }
 
 // ---------------------------------------------------------------------------

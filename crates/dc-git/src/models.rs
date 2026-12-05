@@ -235,3 +235,32 @@ pub struct RemoteInfo {
     pub fetch_url: String,
     pub push_url: String,
 }
+
+/// Strategy for `git reset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+impl ResetMode {
+    pub fn as_git_flag(self) -> &'static str {
+        match self {
+            Self::Soft => "--soft",
+            Self::Mixed => "--mixed",
+            Self::Hard => "--hard",
+        }
+    }
+}
+
+/// Strategy for merging a pull/merge request via `gh`/`glab`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrMergeStrategy {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+}

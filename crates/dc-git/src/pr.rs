@@ -8,6 +8,8 @@ use std::process::Command;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 
+use crate::models::PrMergeStrategy;
+
 /// Hosting provider detected for a repository's pull/merge requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +88,8 @@ pub fn detect_pr_provider(repo: &Path) -> Option<PullRequestProvider> {
     let output = Command::new("git")
         .args(["remote", "-v"])
         .current_dir(repo)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()?;
     if !output.status.success() {
@@ -136,6 +140,8 @@ pub fn get_pull_request_detail(repo: &Path, number: u64) -> DcResult<Option<Pull
                     "number,title,body,author,headRefName,baseRefName,state,isDraft,reviewDecision,comments,files,statusCheckRollup,url,updatedAt",
                 ])
                 .current_dir(repo)
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .output()
             {
                 Ok(out) if out.status.success() => out,
@@ -145,7 +151,22 @@ pub fn get_pull_request_detail(repo: &Path, number: u64) -> DcResult<Option<Pull
             let detail = parse_gh_pr_detail_json(&raw)?;
             Ok(Some(detail))
         }
-        Some(PullRequestProvider::GitLab) => Ok(None),
+        Some(PullRequestProvider::GitLab) => {
+            let num_str = number.to_string();
+            let output = match Command::new("glab")
+                .args(["mr", "view", &num_str, "--comments", "--output", "json"])
+                .current_dir(repo)
+                .env("LC_ALL", "C")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+            {
+                Ok(out) if out.status.success() => out,
+                _ => return Ok(None),
+            };
+            let raw = String::from_utf8_lossy(&output.stdout);
+            let detail = parse_glab_mr_detail_json(&raw)?;
+            Ok(Some(detail))
+        }
         Some(PullRequestProvider::Mock) => Ok(mock_pull_request_details()
             .into_iter()
             .find(|d| d.summary.number == number)),
@@ -251,6 +272,245 @@ pub fn parse_gh_pr_detail_json(raw: &str) -> DcResult<PullRequestDetail> {
     })
 }
 
+/// Parses JSON produced by `glab mr view <n> --output json`.
+pub fn parse_glab_mr_detail_json(raw: &str) -> DcResult<PullRequestDetail> {
+    let item: serde_json::Value = serde_json::from_str(raw).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Failed to parse glab mr view JSON: {err}"),
+        )
+    })?;
+    let summary = parse_glab_summary_value(&item).ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            "GitLab MR detail payload is missing required iid/title fields",
+        )
+    })?;
+
+    let body = item
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let changed_files = item
+        .get("changes")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    c.get("new_path")
+                        .or_else(|| c.get("old_path"))
+                        .and_then(serde_json::Value::as_str)
+                })
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let comments = item
+        .get("Notes")
+        .or_else(|| item.get("notes"))
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter(|(_, n)| {
+                    !n.get("system")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                })
+                .map(|(idx, n)| PullRequestComment {
+                    id: n
+                        .get("id")
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| format!("glab-note-{idx}")),
+                    author: n
+                        .get("author")
+                        .and_then(|a| a.get("username"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    body: n
+                        .get("body")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    created_at: n
+                        .get("created_at")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    file_path: n
+                        .get("position")
+                        .and_then(|p| p.get("new_path"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    line: n
+                        .get("position")
+                        .and_then(|p| p.get("new_line"))
+                        .and_then(serde_json::Value::as_u64)
+                        .map(|l| l as usize),
+                    resolved: n
+                        .get("resolved")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(PullRequestDetail {
+        summary,
+        body,
+        changed_files,
+        comments,
+    })
+}
+
+/// Fetches unified diff for PR/MR `number` via `gh pr diff` or `glab mr diff`.
+pub fn get_pull_request_diff(repo: &Path, number: u64) -> DcResult<String> {
+    validate_repo_dir(repo)?;
+    let num_str = number.to_string();
+    match detect_pr_provider(repo) {
+        Some(PullRequestProvider::GitHub) => run_pr_cli(repo, "gh", &["pr", "diff", &num_str]),
+        Some(PullRequestProvider::GitLab) => run_pr_cli(repo, "glab", &["mr", "diff", &num_str]),
+        _ => Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR diff",
+            repo,
+        )),
+    }
+}
+
+/// Checks out PR/MR `number` locally via `gh pr checkout` or `glab mr checkout`.
+pub fn checkout_pull_request(repo: &Path, number: u64) -> DcResult<String> {
+    validate_repo_dir(repo)?;
+    let num_str = number.to_string();
+    match detect_pr_provider(repo) {
+        Some(PullRequestProvider::GitHub) => run_pr_cli(repo, "gh", &["pr", "checkout", &num_str]),
+        Some(PullRequestProvider::GitLab) => {
+            run_pr_cli(repo, "glab", &["mr", "checkout", &num_str])
+        }
+        _ => Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR checkout",
+            repo,
+        )),
+    }
+}
+
+/// Posts a review comment on PR/MR `number` via `gh pr comment` or `glab mr note`.
+pub fn comment_pull_request(repo: &Path, number: u64, body: &str) -> DcResult<String> {
+    validate_repo_dir(repo)?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Pull request comment body must not be empty",
+        ));
+    }
+    let num_str = number.to_string();
+    match detect_pr_provider(repo) {
+        Some(PullRequestProvider::GitHub) => {
+            run_pr_cli(repo, "gh", &["pr", "comment", &num_str, "--body", trimmed])
+        }
+        Some(PullRequestProvider::GitLab) => run_pr_cli(
+            repo,
+            "glab",
+            &["mr", "note", &num_str, "--message", trimmed],
+        ),
+        _ => Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR comments",
+            repo,
+        )),
+    }
+}
+
+/// Approves PR/MR `number` via `gh pr review --approve` or `glab mr approve`.
+pub fn approve_pull_request(repo: &Path, number: u64, body: Option<&str>) -> DcResult<String> {
+    validate_repo_dir(repo)?;
+    let num_str = number.to_string();
+    match detect_pr_provider(repo) {
+        Some(PullRequestProvider::GitHub) => {
+            let mut args = vec!["pr", "review", &num_str, "--approve"];
+            if let Some(msg) = body.map(str::trim).filter(|s| !s.is_empty()) {
+                args.push("--body");
+                args.push(msg);
+            }
+            run_pr_cli(repo, "gh", &args)
+        }
+        Some(PullRequestProvider::GitLab) => run_pr_cli(repo, "glab", &["mr", "approve", &num_str]),
+        _ => Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR approval",
+            repo,
+        )),
+    }
+}
+
+/// Merges PR/MR `number` via `gh pr merge` or `glab mr merge`.
+pub fn merge_pull_request(repo: &Path, number: u64, strategy: PrMergeStrategy) -> DcResult<String> {
+    validate_repo_dir(repo)?;
+    let num_str = number.to_string();
+    match detect_pr_provider(repo) {
+        Some(PullRequestProvider::GitHub) => {
+            let flag = match strategy {
+                PrMergeStrategy::Merge => "--merge",
+                PrMergeStrategy::Squash => "--squash",
+                PrMergeStrategy::Rebase => "--rebase",
+            };
+            run_pr_cli(repo, "gh", &["pr", "merge", &num_str, flag])
+        }
+        Some(PullRequestProvider::GitLab) => {
+            let mut args = vec!["mr", "merge", &num_str, "--yes"];
+            match strategy {
+                PrMergeStrategy::Squash => args.push("--squash"),
+                PrMergeStrategy::Rebase => args.push("--rebase"),
+                PrMergeStrategy::Merge => {}
+            }
+            run_pr_cli(repo, "glab", &args)
+        }
+        _ => Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "No GitHub or GitLab remote configured for PR merge",
+            repo,
+        )),
+    }
+}
+
+fn run_pr_cli(repo: &Path, program: &str, args: &[&str]) -> DcResult<String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(repo)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                DcError::with_path(
+                    DcErrorCode::NotFound,
+                    format!(
+                        "`{program}` CLI not found in PATH. Install `{program}` and authenticate."
+                    ),
+                    repo,
+                )
+            } else {
+                DcError::from_io(err, repo)
+            }
+        })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        Ok(if stdout.is_empty() { stderr } else { stdout })
+    } else {
+        let msg = if stderr.is_empty() { stdout } else { stderr };
+        Err(DcError::with_path(DcErrorCode::Internal, msg, repo))
+    }
+}
+
 /// Parses JSON produced by `glab mr list --output json`.
 pub fn parse_glab_mr_list_json(raw: &str) -> DcResult<Vec<PullRequestSummary>> {
     let items: Vec<serde_json::Value> = serde_json::from_str(raw).map_err(|err| {
@@ -260,92 +520,89 @@ pub fn parse_glab_mr_list_json(raw: &str) -> DcResult<Vec<PullRequestSummary>> {
         )
     })?;
 
-    let mut summaries = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(number) = item.get("iid").and_then(serde_json::Value::as_u64) else {
-            continue;
-        };
-        let is_draft = item
-            .get("draft")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let state_raw = item
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("opened");
-        let state = if is_draft {
-            PullRequestState::Draft
-        } else {
-            match state_raw.to_ascii_lowercase().as_str() {
-                "merged" => PullRequestState::Merged,
-                "closed" => PullRequestState::Closed,
-                _ => PullRequestState::Open,
-            }
-        };
+    Ok(items.iter().filter_map(parse_glab_summary_value).collect())
+}
 
-        let ci_status = match item
-            .get("head_pipeline")
-            .and_then(|p| p.get("status"))
+fn parse_glab_summary_value(item: &serde_json::Value) -> Option<PullRequestSummary> {
+    let number = item.get("iid").and_then(serde_json::Value::as_u64)?;
+    let is_draft = item
+        .get("draft")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let state_raw = item
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("opened");
+    let state = if is_draft {
+        PullRequestState::Draft
+    } else {
+        match state_raw.to_ascii_lowercase().as_str() {
+            "merged" => PullRequestState::Merged,
+            "closed" => PullRequestState::Closed,
+            _ => PullRequestState::Open,
+        }
+    };
+
+    let ci_status = match item
+        .get("head_pipeline")
+        .and_then(|p| p.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "success" => CiCheckStatus::Passed,
+        "failed" | "canceled" => CiCheckStatus::Failed,
+        "running" | "pending" | "created" => CiCheckStatus::Pending,
+        _ => CiCheckStatus::Unknown,
+    };
+
+    Some(PullRequestSummary {
+        number,
+        title: item
+            .get("title")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "success" => CiCheckStatus::Passed,
-            "failed" | "canceled" => CiCheckStatus::Failed,
-            "running" | "pending" | "created" => CiCheckStatus::Pending,
-            _ => CiCheckStatus::Unknown,
-        };
-
-        summaries.push(PullRequestSummary {
-            number,
-            title: item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            author: item
-                .get("author")
-                .and_then(|a| a.get("username"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("unknown")
-                .to_string(),
-            source_branch: item
-                .get("source_branch")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            target_branch: item
-                .get("target_branch")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("main")
-                .to_string(),
-            state,
-            ci_status,
-            review_decision: item
-                .get("merge_status")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("REVIEW_REQUIRED")
-                .to_string(),
-            comment_count: item
-                .get("user_notes_count")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0) as usize,
-            url: item
-                .get("web_url")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            updated_at: item
-                .get("updated_at")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            provider: PullRequestProvider::GitLab,
-        });
-    }
-
-    Ok(summaries)
+            .to_string(),
+        author: item
+            .get("author")
+            .and_then(|a| a.get("username"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        source_branch: item
+            .get("source_branch")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        target_branch: item
+            .get("target_branch")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("main")
+            .to_string(),
+        state,
+        ci_status,
+        review_decision: item
+            .get("merge_status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("REVIEW_REQUIRED")
+            .to_string(),
+        comment_count: item
+            .get("user_notes_count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize,
+        url: item
+            .get("web_url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        updated_at: item
+            .get("updated_at")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        provider: PullRequestProvider::GitLab,
+    })
 }
 
 /// Deterministic mock pull-request summaries for offline previews, browser mode, and tests.

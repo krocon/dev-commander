@@ -161,7 +161,7 @@ pub async fn confirm_close_window(app: AppHandle, state: State<'_, BackendState>
     Ok(())
 }
 
-fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
+pub(crate) fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
     config_dir
         .filter(|dir| !dir.trim().is_empty())
         .map(PathBuf::from)

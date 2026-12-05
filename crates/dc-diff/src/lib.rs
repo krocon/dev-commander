@@ -10,8 +10,10 @@ pub use diff::{
     compute_diff, compute_inline_segments, compute_line_diff,
 };
 pub use dir_diff::{
-    DirDiffEntry, DirDiffFilter, DirDiffStatus, compare_directories, sync_entry_left_to_right,
-    sync_entry_right_to_left,
+    DirCompareOptions, DirDiffEntry, DirDiffFilter, DirDiffStatus, compare_directories,
+    compare_directories_with_options, sync_entry_left_to_right,
+    sync_entry_left_to_right_with_options, sync_entry_right_to_left,
+    sync_entry_right_to_left_with_options,
 };
 pub use merge::{
     ConflictResolution, MergeChunk, MergeChunkKind, MergeResult, apply_non_conflicting,

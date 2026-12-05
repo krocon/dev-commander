@@ -97,6 +97,25 @@ export interface SafeDeleteReportDto {
   readonly usages: readonly SafeDeleteUsageDto[];
 }
 
+export interface CreateGistApiRequest {
+  readonly provider: 'gitHubGist' | 'gitLabSnippet';
+  readonly fileName: string;
+  readonly content: string;
+  readonly description: string;
+  readonly visibility: 'secret' | 'public';
+  readonly openInBrowser: boolean;
+  readonly copyUrl: boolean;
+}
+
+export interface CreateGistApiResult {
+  readonly id: string;
+  readonly url: string;
+  readonly provider: 'gitHubGist' | 'gitLabSnippet';
+  readonly visibility: 'secret' | 'public';
+  readonly fileName: string;
+  readonly isMock: boolean;
+}
+
 const BROWSER_FALLBACK_INFO: AppInfo = {
   name: 'Dev Commander',
   version: '0.1.0',
@@ -522,5 +541,14 @@ export class IdeBackendApi {
       workspaceRoot,
       targetPath,
     });
+  }
+
+  async createGist(request: CreateGistApiRequest): Promise<CreateGistApiResult> {
+    if (!this.isDesktop) {
+      throw new Error(
+        'Creating a real GitHub Gist or GitLab Snippet requires the Dev Commander desktop app with "gh" or "glab" CLI installed.',
+      );
+    }
+    return invokeCommand<CreateGistApiResult>('git_create_gist', { request });
   }
 }

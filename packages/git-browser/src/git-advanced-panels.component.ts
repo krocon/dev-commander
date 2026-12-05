@@ -1,5 +1,16 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import {
+  CommitGraphRow,
+  GIT_BACKEND_API,
+  GitChangelistRecord,
+  GitPullRequestDetail,
+  GitPullRequestSummary,
+  GitRebasePlanItem,
+  GitShelvedPatchRecord,
+  PrMergeStrategy,
+  WorkingTreeFile,
+} from './git-backend.api';
 
 export type RebaseActionKind = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
 
@@ -8,6 +19,7 @@ export interface InteractiveRebaseRow {
   readonly shortHash: string;
   readonly subject: string;
   readonly action: RebaseActionKind;
+  readonly newMessage?: string;
 }
 
 export interface GitChangelist {
@@ -23,25 +35,6 @@ export interface ShelvedPatchItem {
   readonly createdAt: string;
   readonly files: readonly string[];
   readonly preview: string;
-}
-
-export interface PullRequestReviewItem {
-  readonly number: number;
-  readonly title: string;
-  readonly author: string;
-  readonly sourceBranch: string;
-  readonly targetBranch: string;
-  readonly ciStatus: 'passed' | 'running' | 'failed';
-  readonly reviewState: 'approved' | 'changesRequested' | 'pending';
-  readonly changedFiles: readonly string[];
-  readonly comments: readonly {
-    readonly id: string;
-    readonly author: string;
-    readonly filePath: string;
-    readonly line: number;
-    readonly body: string;
-    readonly resolved: boolean;
-  }[];
 }
 
 const REBASE_ACTIONS: readonly RebaseActionKind[] = [
@@ -93,16 +86,33 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
                       type="button"
                       class="ga-btn"
                       (click)="shelveChangelist(cl)"
-                      [disabled]="cl.files.length === 0"
+                      [disabled]="cl.files.length === 0 || busy()"
                     >
                       <dc-icon name="stash" [size]="12" />
                       <span>Shelve</span>
                     </button>
+                    @if (!cl.active && cl.id !== 'default') {
+                      <button
+                        type="button"
+                        class="ga-btn"
+                        aria-label="Delete changelist"
+                        [disabled]="busy()"
+                        (click)="deleteChangelist(cl.id)"
+                      >
+                        <dc-icon name="trash" [size]="12" />
+                      </button>
+                    }
                   </div>
                   @for (file of cl.files; track file) {
                     <div class="ga-file-row">
                       <dc-file-icon [path]="file" [size]="13" />
-                      <span>{{ file }}</span>
+                      <button
+                        type="button"
+                        class="ga-file-link"
+                        (click)="openFileRequested.emit(file)"
+                      >
+                        {{ file }}
+                      </button>
                     </div>
                   } @empty {
                     <div class="ga-empty">No uncommitted files in this changelist.</div>
@@ -118,23 +128,50 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
                 <dc-icon name="stash" [size]="14" tone="warning" />
                 <span>Shelf ({{ shelf().length }})</span>
               </span>
+              <button
+                type="button"
+                class="ga-btn"
+                [disabled]="busy()"
+                (click)="refreshChangelists()"
+              >
+                <dc-icon name="refresh" [size]="12" />
+                <span>Refresh</span>
+              </button>
             </header>
+
             <div class="ga-list">
               @for (item of shelf(); track item.id) {
                 <div class="ga-card">
                   <div class="ga-card-head">
                     <strong>{{ item.name }}</strong>
-                    <span class="ga-muted">{{ item.createdAt }}</span>
-                    <button type="button" class="ga-btn primary" (click)="unshelve(item.id)">
+                    <span class="ga-meta">{{ item.createdAt }}</span>
+                    <button
+                      type="button"
+                      class="ga-btn"
+                      [disabled]="busy()"
+                      (click)="previewShelf(item.id)"
+                    >
+                      <span>Patch</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="ga-btn primary"
+                      [disabled]="busy()"
+                      (click)="unshelve(item.id)"
+                    >
                       <dc-icon name="undo" [size]="12" />
                       <span>Unshelve</span>
                     </button>
                   </div>
-                  <pre class="ga-diff-preview">{{ item.preview }}</pre>
+                  <div class="ga-meta">{{ item.files.join(', ') }}</div>
+                  @if (item.preview) {
+                    <pre class="ga-diff">{{ item.preview }}</pre>
+                  }
                 </div>
               } @empty {
                 <div class="ga-empty">
-                  Shelf is empty. Shelve a changelist to store patches safely.
+                  Shelf is empty. Shelve a changelist to store its patch safely outside the working
+                  tree.
                 </div>
               }
             </div>
@@ -143,64 +180,108 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
       }
 
       @if (panel() === 'rebase') {
-        <section class="ga-col" aria-label="Interactive Rebase Planner">
+        <section class="ga-col full" aria-label="Interactive Rebase">
           <header class="ga-head">
             <span class="ga-title">
               <dc-icon name="git-merge" [size]="14" tone="accent" />
-              <span>Interactive Rebase (Safety Recovery Ref Enabled)</span>
+              <span>Interactive Rebase</span>
+              <span class="ga-pill">Recovery ref automatic</span>
             </span>
             <div class="ga-head-actions">
               <button
                 type="button"
-                class="ga-btn primary"
-                [disabled]="rebasePlan().length === 0"
-                (click)="executeRebase()"
+                class="ga-btn"
+                [disabled]="busy()"
+                (click)="resetRebasePlanFromCommits()"
               >
-                <dc-icon name="play" [size]="12" />
-                <span>Start Rebase</span>
+                <dc-icon name="refresh" [size]="12" />
+                <span>Reset Plan</span>
               </button>
+              @if (rebasePaused()) {
+                <button
+                  type="button"
+                  class="ga-btn primary"
+                  [disabled]="busy()"
+                  (click)="continueActiveRebase()"
+                >
+                  <span>Continue Rebase</span>
+                </button>
+                <button
+                  type="button"
+                  class="ga-btn"
+                  [disabled]="busy()"
+                  (click)="abortActiveRebase()"
+                >
+                  <span>Abort Rebase</span>
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="ga-btn primary"
+                  [disabled]="rebasePlan().length === 0 || busy()"
+                  (click)="executeRebase()"
+                >
+                  <dc-icon name="play" [size]="12" />
+                  <span>Start Rebase</span>
+                </button>
+              }
             </div>
           </header>
 
           @if (rebaseStatus()) {
-            <div class="ga-status" role="status">{{ rebaseStatus() }}</div>
+            <div class="ga-status" role="status" aria-live="polite">{{ rebaseStatus() }}</div>
           }
 
           <div class="ga-list">
-            @for (row of rebasePlan(); track row.hash; let idx = $index) {
+            @for (row of rebasePlan(); track row.hash; let i = $index) {
               <div class="ga-rebase-row" [class.dropped]="row.action === 'drop'">
                 <select
                   class="ga-select"
-                  [attr.aria-label]="'Rebase action for ' + row.shortHash"
                   [value]="row.action"
-                  (change)="setRebaseAction(idx, $event)"
+                  [attr.aria-label]="'Rebase action for ' + row.shortHash"
+                  (change)="setRebaseAction(i, $event)"
                 >
                   @for (act of rebaseActions; track act) {
                     <option [value]="act">{{ act }}</option>
                   }
                 </select>
                 <code class="ga-hash">{{ row.shortHash }}</code>
-                <span class="ga-subject">{{ row.subject }}</span>
-                <div class="ga-reorder">
+                @if (row.action === 'reword' || row.action === 'squash') {
+                  <input
+                    type="text"
+                    class="ga-input ga-subject-input"
+                    [attr.aria-label]="'Commit message for ' + row.shortHash"
+                    [value]="row.newMessage ?? row.subject"
+                    (input)="setRebaseMessage(i, $event)"
+                  />
+                } @else {
+                  <span class="ga-subject">{{ row.subject }}</span>
+                }
+                <div class="ga-row-btns">
                   <button
                     type="button"
-                    class="ga-icon-btn"
+                    class="ga-btn"
+                    [disabled]="i === 0"
+                    (click)="moveRebaseRow(i, -1)"
                     aria-label="Move commit up"
-                    [disabled]="idx === 0"
-                    (click)="moveRebaseRow(idx, -1)"
                   >
-                    <dc-icon name="arrow-up" [size]="12" />
+                    <dc-icon name="chevron-up" [size]="12" />
                   </button>
                   <button
                     type="button"
-                    class="ga-icon-btn"
+                    class="ga-btn"
+                    [disabled]="i === rebasePlan().length - 1"
+                    (click)="moveRebaseRow(i, 1)"
                     aria-label="Move commit down"
-                    [disabled]="idx === rebasePlan().length - 1"
-                    (click)="moveRebaseRow(idx, 1)"
                   >
-                    <dc-icon name="arrow-down" [size]="12" />
+                    <dc-icon name="chevron-down" [size]="12" />
                   </button>
                 </div>
+              </div>
+            } @empty {
+              <div class="ga-empty">
+                At least 2 commits in the current history are required to build an interactive
+                rebase plan.
               </div>
             }
           </div>
@@ -213,42 +294,40 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
             <header class="ga-head">
               <span class="ga-title">
                 <dc-icon name="git-pull-request" [size]="14" tone="accent" />
-                <span>Pull Requests / Merge Requests</span>
+                <span>Pull Requests &amp; Merge Requests ({{ pullRequests().length }})</span>
               </span>
+              <button type="button" class="ga-btn" [disabled]="busy()" (click)="refreshPrs()">
+                <dc-icon name="refresh" [size]="12" />
+                <span>Refresh</span>
+              </button>
             </header>
+
+            @if (prStatus()) {
+              <div class="ga-status" role="status" aria-live="polite">{{ prStatus() }}</div>
+            }
+
             <div class="ga-list">
               @for (pr of pullRequests(); track pr.number) {
                 <button
                   type="button"
                   class="ga-pr-item"
-                  [class.active]="selectedPrNumber() === pr.number"
-                  (click)="selectedPrNumber.set(pr.number)"
+                  [class.selected]="selectedPrNumber() === pr.number"
+                  (click)="selectPr(pr.number)"
                 >
-                  <span class="ga-pr-top">
-                    <dc-icon
-                      [name]="
-                        pr.ciStatus === 'passed'
-                          ? 'check-circle'
-                          : pr.ciStatus === 'failed'
-                            ? 'error'
-                            : 'spinner'
-                      "
-                      [size]="13"
-                      [tone]="
-                        pr.ciStatus === 'passed'
-                          ? 'success'
-                          : pr.ciStatus === 'failed'
-                            ? 'danger'
-                            : 'warning'
-                      "
-                    />
+                  <div class="ga-pr-top">
                     <strong>#{{ pr.number }} {{ pr.title }}</strong>
-                  </span>
-                  <span class="ga-muted">
+                    <span class="ga-pill" [attr.data-ci]="pr.ciStatus">{{ pr.ciStatus }}</span>
+                  </div>
+                  <div class="ga-meta">
                     {{ pr.author }} | {{ pr.sourceBranch }} -> {{ pr.targetBranch }} |
-                    {{ pr.reviewState }}
-                  </span>
+                    {{ pr.reviewDecision }}
+                  </div>
                 </button>
+              } @empty {
+                <div class="ga-empty">
+                  No open Pull/Merge Requests found for this repository. Ensure a GitHub or GitLab
+                  remote is configured and <code>gh</code> / <code>glab</code> is authenticated.
+                </div>
               }
             </div>
           </section>
@@ -258,60 +337,126 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
               <header class="ga-head">
                 <span class="ga-title">#{{ pr.number }} {{ pr.title }}</span>
                 <div class="ga-head-actions">
-                  <button
-                    type="button"
-                    class="ga-btn"
-                    (click)="checkoutPrBranch.emit(pr.sourceBranch)"
-                  >
+                  <button type="button" class="ga-btn" [disabled]="busy()" (click)="checkoutPr(pr)">
                     <dc-icon name="git-branch" [size]="12" />
                     <span>Checkout</span>
                   </button>
-                  <button type="button" class="ga-btn primary" (click)="approvePr(pr.number)">
+                  <button
+                    type="button"
+                    class="ga-btn"
+                    [disabled]="busy()"
+                    (click)="loadPrDiff(pr.number)"
+                  >
+                    <dc-icon name="git-diff" [size]="12" />
+                    <span>Diff</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="ga-btn primary"
+                    [disabled]="busy()"
+                    (click)="approvePr(pr.number)"
+                  >
                     <dc-icon name="check" [size]="12" />
                     <span>Approve</span>
+                  </button>
+                  <select
+                    class="ga-select"
+                    aria-label="Merge strategy"
+                    [value]="mergeStrategy()"
+                    (change)="onMergeStrategyChange($event)"
+                  >
+                    <option value="merge">Merge</option>
+                    <option value="squash">Squash</option>
+                    <option value="rebase">Rebase</option>
+                  </select>
+                  <button
+                    type="button"
+                    class="ga-btn"
+                    [disabled]="busy()"
+                    (click)="mergePr(pr.number)"
+                  >
+                    <dc-icon name="git-merge" [size]="12" />
+                    <span>Merge</span>
                   </button>
                 </div>
               </header>
 
-              <div class="ga-list">
-                <div class="ga-subhead">Changed Files ({{ pr.changedFiles.length }})</div>
-                @for (file of pr.changedFiles; track file) {
-                  <button type="button" class="ga-file-btn" (click)="openFileRequested.emit(file)">
-                    <dc-file-icon [path]="file" [size]="13" />
-                    <span>{{ file }}</span>
-                  </button>
-                }
+              @if (selectedPrDetail(); as detail) {
+                <div class="ga-list">
+                  @if (detail.body) {
+                    <div class="ga-card">
+                      <p class="ga-comment-body">{{ detail.body }}</p>
+                    </div>
+                  }
 
-                <div class="ga-subhead">Inline Review Comments ({{ pr.comments.length }})</div>
-                @for (comment of pr.comments; track comment.id) {
-                  <div class="ga-card" [class.resolved]="comment.resolved">
+                  @if (prDiffText()) {
+                    <div class="ga-card">
+                      <div class="ga-card-head">
+                        <strong>PR Unified Diff</strong>
+                        <button type="button" class="ga-btn" (click)="prDiffText.set('')">
+                          Close Diff
+                        </button>
+                      </div>
+                      <pre class="ga-diff">{{ prDiffText() }}</pre>
+                    </div>
+                  }
+
+                  <div class="ga-card">
                     <div class="ga-card-head">
-                      <strong>{{ comment.author }}</strong>
-                      <code class="ga-muted">{{ comment.filePath }}:{{ comment.line }}</code>
+                      <strong>Changed Files ({{ detail.changedFiles.length }})</strong>
+                    </div>
+                    @for (file of detail.changedFiles; track file) {
                       <button
                         type="button"
-                        class="ga-btn"
-                        (click)="toggleCommentResolved(pr.number, comment.id)"
+                        class="ga-file-row clickable"
+                        (click)="openFileRequested.emit(file)"
                       >
-                        {{ comment.resolved ? 'Reopen' : 'Resolve' }}
+                        <dc-file-icon [path]="file" [size]="13" />
+                        <span>{{ file }}</span>
                       </button>
-                    </div>
-                    <p class="ga-comment-body">{{ comment.body }}</p>
+                    } @empty {
+                      <div class="ga-empty">No changed file metadata returned.</div>
+                    }
                   </div>
-                }
 
-                <form class="ga-comment-form" (submit)="addPrComment($event, pr.number)">
-                  <input
-                    type="text"
-                    class="ga-input"
-                    placeholder="Add inline review comment..."
-                    aria-label="Add review comment"
-                    [value]="commentDraft()"
-                    (input)="onCommentInput($event)"
-                  />
-                  <button type="submit" class="ga-btn primary">Comment</button>
-                </form>
-              </div>
+                  <div class="ga-card">
+                    <div class="ga-card-head">
+                      <strong>Review Comments ({{ detail.comments.length }})</strong>
+                    </div>
+                    @for (c of detail.comments; track c.id) {
+                      <div class="ga-comment" [class.resolved]="c.resolved">
+                        <div class="ga-card-head">
+                          <strong>{{ c.author }}</strong>
+                          @if (c.filePath) {
+                            <span class="ga-meta">{{ c.filePath }}:{{ c.line ?? 1 }}</span>
+                          }
+                        </div>
+                        <p class="ga-comment-body">{{ c.body }}</p>
+                      </div>
+                    } @empty {
+                      <div class="ga-empty">No review comments yet.</div>
+                    }
+
+                    <form class="ga-comment-form" (submit)="addPrComment($event, pr.number)">
+                      <input
+                        type="text"
+                        class="ga-input"
+                        placeholder="Add review comment..."
+                        aria-label="New PR review comment"
+                        [value]="commentDraft()"
+                        (input)="onCommentInput($event)"
+                      />
+                      <button type="submit" class="ga-btn primary" [disabled]="busy()">Post</button>
+                    </form>
+                  </div>
+                </div>
+              } @else {
+                <div class="ga-empty">
+                  Select a Pull/Merge Request to inspect details, diff, and review comments.
+                </div>
+              }
+            } @else {
+              <div class="ga-empty">No Pull/Merge Request selected.</div>
             }
           </section>
         </div>
@@ -319,31 +464,42 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
     </div>
   `,
   styles: `
-    .ga-shell {
-      display: flex;
-      flex-direction: column;
+    :host {
+      display: block;
       height: 100%;
       min-height: 0;
+    }
+
+    .ga-shell {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 12px;
       overflow: hidden;
     }
 
     .ga-split {
+      flex: 1 1 auto;
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      height: 100%;
+      gap: 1px;
+      background: var(--dc-border-subtle);
       min-height: 0;
-      padding: 6px;
+      overflow: hidden;
     }
 
     .ga-col {
       display: flex;
       flex-direction: column;
-      min-height: 0;
-      border: 1px solid var(--dc-border-subtle);
-      border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-surface);
+      min-height: 0;
       overflow: hidden;
+    }
+
+    .ga-col.full {
+      flex: 1 1 auto;
     }
 
     .ga-head {
@@ -351,165 +507,192 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 6px 8px;
-      background: var(--dc-bg-header);
+      padding: 6px 10px;
+      background: var(--dc-bg-tabwell);
       border-bottom: 1px solid var(--dc-border-subtle);
-      font-size: 12px;
-      font-weight: 600;
+      flex-wrap: wrap;
     }
 
     .ga-title {
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      font-weight: 600;
     }
 
     .ga-head-actions {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
+      flex-wrap: wrap;
     }
 
     .ga-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 6px;
+      flex: 1 1 auto;
+      overflow: auto;
+      padding: 8px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
     }
 
     .ga-card {
-      padding: 6px 8px;
       border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-sm);
+      padding: 8px;
       background: var(--dc-bg-surface-alt);
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
     }
 
     .ga-card.active {
       border-color: var(--dc-accent);
     }
 
-    .ga-card.resolved {
-      opacity: 0.65;
-    }
-
     .ga-card-head {
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 12px;
+      flex-wrap: wrap;
     }
 
-    .ga-card-head .ga-btn {
-      margin-left: auto;
+    .ga-card-head strong {
+      flex: 1 1 auto;
     }
 
-    .ga-file-row,
-    .ga-file-btn {
+    .ga-file-row {
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 11px;
       font-family: var(--dc-font-mono);
+      font-size: 11px;
       padding: 2px 4px;
-    }
-
-    .ga-file-btn {
+      border-radius: 3px;
       border: none;
       background: transparent;
       color: var(--dc-text);
-      cursor: pointer;
-      border-radius: var(--dc-radius-sm);
       text-align: left;
     }
 
-    .ga-file-btn:hover {
+    .ga-file-row.clickable {
+      cursor: pointer;
+    }
+
+    .ga-file-row.clickable:hover {
       background: var(--dc-bg-hover);
+    }
+
+    .ga-file-link {
+      border: none;
+      background: transparent;
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 0;
+      text-align: left;
+    }
+
+    .ga-file-link:hover {
+      color: var(--dc-accent);
+      text-decoration: underline;
     }
 
     .ga-rebase-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 5px 8px;
+      padding: 6px 8px;
       border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-surface-alt);
-      font-size: 12px;
     }
 
     .ga-rebase-row.dropped {
-      opacity: 0.55;
+      opacity: 0.5;
       text-decoration: line-through;
     }
 
     .ga-hash {
       font-family: var(--dc-font-mono);
-      color: var(--dc-accent);
       font-size: 11px;
+      color: var(--dc-accent);
     }
 
     .ga-subject {
-      flex: 1;
+      flex: 1 1 auto;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .ga-reorder {
+    .ga-subject-input {
+      flex: 1 1 auto;
+    }
+
+    .ga-row-btns {
       display: inline-flex;
-      gap: 2px;
+      gap: 4px;
     }
 
     .ga-pr-item {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      padding: 6px 8px;
       border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-sm);
-      background: transparent;
+      padding: 8px;
+      background: var(--dc-bg-surface-alt);
       color: var(--dc-text);
       text-align: left;
       cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
     }
 
-    .ga-pr-item.active,
-    .ga-pr-item:hover {
-      background: var(--dc-bg-selected);
+    .ga-pr-item.selected {
       border-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
     }
 
     .ga-pr-top {
-      display: inline-flex;
+      display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 12px;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .ga-comment {
+      border-left: 2px solid var(--dc-accent);
+      padding: 4px 8px;
+      background: var(--dc-bg-surface);
+      border-radius: 3px;
+    }
+
+    .ga-comment.resolved {
+      opacity: 0.65;
+      border-left-color: var(--dc-success);
     }
 
     .ga-input,
     .ga-select {
-      padding: 3px 6px;
-      border: 1px solid var(--dc-border);
+      height: 24px;
+      padding: 0 7px;
       border-radius: var(--dc-radius-sm);
-      background: var(--ed-bg);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font-size: 11px;
     }
 
-    .ga-btn,
-    .ga-icon-btn {
+    .ga-btn {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 3px 7px;
-      border: 1px solid var(--dc-border);
+      height: 24px;
+      padding: 0 8px;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font-size: 11px;
       cursor: pointer;
@@ -521,44 +704,54 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
       border-color: var(--dc-accent);
     }
 
+    .ga-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
     .ga-pill {
-      font-size: 10px;
-      padding: 1px 5px;
+      padding: 1px 6px;
       border-radius: 999px;
-      background: var(--dc-bg-hover);
+      background: var(--dc-bg-control);
+      font-size: 10px;
       color: var(--dc-text-muted);
     }
 
-    .ga-muted {
+    .ga-pill[data-ci='passed'] {
+      color: var(--dc-success);
+    }
+
+    .ga-pill[data-ci='failed'] {
+      color: var(--dc-danger);
+    }
+
+    .ga-meta {
       font-size: 11px;
       color: var(--dc-text-muted);
     }
 
-    .ga-subhead {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--dc-text-muted);
-      margin-top: 4px;
-    }
-
-    .ga-diff-preview {
+    .ga-diff {
       margin: 0;
-      padding: 5px;
+      padding: 6px;
+      border-radius: 3px;
       background: var(--ed-bg);
       font-family: var(--dc-font-mono);
       font-size: 11px;
       overflow-x: auto;
+      max-height: 240px;
     }
 
     .ga-status {
-      padding: 5px 8px;
+      padding: 5px 10px;
       background: var(--dc-bg-selected);
+      border-bottom: 1px solid var(--dc-border-subtle);
       font-size: 11px;
     }
 
     .ga-comment-body {
       margin: 0;
       font-size: 12px;
+      white-space: pre-wrap;
     }
 
     .ga-comment-form {
@@ -579,93 +772,35 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
   `,
 })
 export class GitAdvancedPanelsComponent {
+  private readonly backend = inject(GIT_BACKEND_API);
+
   readonly panel = input.required<'changelists' | 'rebase' | 'prs'>();
+  readonly repoPath = input<string>('.');
+  readonly recentCommits = input<readonly CommitGraphRow[]>([]);
+  readonly workingFiles = input<readonly WorkingTreeFile[]>([]);
+
   readonly checkoutPrBranch = output<string>();
   readonly openFileRequested = output<string>();
   readonly rebaseExecuted = output<readonly InteractiveRebaseRow[]>();
+  readonly stateChanged = output<void>();
 
   readonly rebaseActions = REBASE_ACTIONS;
+  readonly busy = signal<boolean>(false);
   readonly newChangelistName = signal<string>('');
   readonly rebaseStatus = signal<string | null>(null);
+  readonly rebasePaused = signal<boolean>(false);
+  readonly prStatus = signal<string | null>(null);
+  readonly prDiffText = signal<string>('');
   readonly commentDraft = signal<string>('');
+  readonly mergeStrategy = signal<PrMergeStrategy>('merge');
 
-  readonly changelists = signal<readonly GitChangelist[]>([
-    {
-      id: 'cl-default',
-      name: 'Default',
-      active: true,
-      files: [
-        'packages/super-editor/src/super-editor.component.ts',
-        'packages/ui-kit/src/icons/icon-registry.ts',
-      ],
-    },
-    {
-      id: 'cl-debug',
-      name: 'Do Not Commit (Local Debug)',
-      active: false,
-      files: [],
-    },
-  ]);
+  readonly changelists = signal<readonly GitChangelist[]>([]);
+  readonly shelf = signal<readonly ShelvedPatchItem[]>([]);
+  readonly rebasePlan = signal<readonly InteractiveRebaseRow[]>([]);
+  readonly pullRequests = signal<readonly GitPullRequestSummary[]>([]);
+  readonly selectedPrNumber = signal<number | null>(null);
+  readonly selectedPrDetail = signal<GitPullRequestDetail | null>(null);
 
-  readonly shelf = signal<readonly ShelvedPatchItem[]>([
-    {
-      id: 'shelf-1',
-      name: 'WIP: Minimap section headers',
-      createdAt: 'Today 21:40',
-      files: ['packages/super-editor/src/editor-minimap.component.ts'],
-      preview: '@@ -42,4 +42,7 @@\n+ // Highlight MARK/region headers in minimap',
-    },
-  ]);
-
-  readonly rebasePlan = signal<readonly InteractiveRebaseRow[]>([
-    {
-      hash: 'a1b2c3d4',
-      shortHash: 'a1b2c3d',
-      subject: 'feat(icons): add offline SVG icon registry',
-      action: 'pick',
-    },
-    {
-      hash: 'e5f6g7h8',
-      shortHash: 'e5f6g7h',
-      subject: 'fix(editor): pointer hit-testing and drag selection',
-      action: 'pick',
-    },
-    {
-      hash: 'i9j0k1l2',
-      shortHash: 'i9j0k1l',
-      subject: 'wip: adjust minimap canvas width',
-      action: 'fixup',
-    },
-  ]);
-
-  readonly pullRequests = signal<readonly PullRequestReviewItem[]>([
-    {
-      number: 42,
-      title: 'feat: Wave 2 SVG Icons & VS Code Super-Editor Parity',
-      author: 'marckronberg',
-      sourceBranch: 'feat/wave2-editor',
-      targetBranch: 'main',
-      ciStatus: 'passed',
-      reviewState: 'pending',
-      changedFiles: [
-        'packages/ui-kit/src/icons/icon-registry.ts',
-        'packages/super-editor/src/super-editor.component.ts',
-        'crates/dc-debug/src/client.rs',
-      ],
-      comments: [
-        {
-          id: 'c-1',
-          author: 'reviewer',
-          filePath: 'packages/super-editor/src/super-editor.component.ts',
-          line: 980,
-          body: 'Pointer capture handles cross-line drag selection cleanly.',
-          resolved: false,
-        },
-      ],
-    },
-  ]);
-
-  readonly selectedPrNumber = signal<number>(42);
   readonly selectedPr = computed(
     () =>
       this.pullRequests().find((p) => p.number === this.selectedPrNumber()) ??
@@ -673,47 +808,152 @@ export class GitAdvancedPanelsComponent {
       null,
   );
 
+  private readonly shelfPreviewCache = new Map<string, string>();
+  private lastCommitSignature: string | null = null;
+
+  constructor() {
+    effect(() => {
+      const repo = this.repoPath();
+      const mode = this.panel();
+      if (!repo) return;
+      if (mode === 'changelists') {
+        void this.refreshChangelists();
+      } else if (mode === 'prs') {
+        void this.refreshPrs();
+      }
+    });
+
+    effect(() => {
+      const rows = this.recentCommits();
+      const sig = `${rows.length}:${rows[0]?.commit.hash ?? ''}`;
+      if (sig !== this.lastCommitSignature) {
+        this.lastCommitSignature = sig;
+        this.resetRebasePlanFromCommits();
+      }
+    });
+  }
+
+  async refreshChangelists(): Promise<void> {
+    if (!this.backend.loadChangelists) return;
+    try {
+      const state = await this.backend.loadChangelists(this.repoPath());
+      this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Failed to load changelists');
+    }
+  }
+
+  private applyChangelistState(
+    activeId: string,
+    lists: readonly GitChangelistRecord[],
+    shelfList: readonly GitShelvedPatchRecord[],
+  ): void {
+    const workingPaths = this.workingFiles().map((f) => f.path);
+    const assigned = new Set(lists.flatMap((c) => c.files));
+    const unassigned = workingPaths.filter((p) => !assigned.has(p));
+
+    this.changelists.set(
+      lists.map((c) => ({
+        id: c.id,
+        name: c.name,
+        active: c.id === activeId,
+        files: c.isDefault ? Array.from(new Set([...c.files, ...unassigned])) : c.files,
+      })),
+    );
+    this.shelf.set(
+      shelfList.map((s) => ({
+        id: s.id,
+        name: s.name,
+        createdAt: s.createdAtMs ? new Date(s.createdAtMs).toLocaleString() : '',
+        files: s.files,
+        preview: this.shelfPreviewCache.get(s.id) ?? '',
+      })),
+    );
+  }
+
   onNewChangelistInput(event: Event): void {
     this.newChangelistName.set((event.target as HTMLInputElement).value);
   }
 
-  createChangelist(): void {
+  async createChangelist(): Promise<void> {
     const name = this.newChangelistName().trim();
-    if (!name) return;
-    this.changelists.update((prev) => [
-      ...prev,
-      { id: `cl-${Date.now()}`, name, active: false, files: [] },
-    ]);
-    this.newChangelistName.set('');
+    if (!name || !this.backend.createChangelist) return;
+    this.busy.set(true);
+    try {
+      const state = await this.backend.createChangelist(this.repoPath(), name);
+      this.newChangelistName.set('');
+      this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+    } finally {
+      this.busy.set(false);
+    }
   }
 
-  shelveChangelist(cl: GitChangelist): void {
-    if (cl.files.length === 0) return;
-    this.shelf.update((prev) => [
-      {
-        id: `shelf-${Date.now()}`,
-        name: `Shelved: ${cl.name}`,
-        createdAt: 'Just now',
-        files: [...cl.files],
-        preview: cl.files.map((f) => `diff --git a/${f} b/${f}`).join('\n'),
-      },
-      ...prev,
-    ]);
-    this.changelists.update((prev) =>
-      prev.map((item) => (item.id === cl.id ? { ...item, files: [] } : item)),
+  async deleteChangelist(id: string): Promise<void> {
+    if (!this.backend.deleteChangelist) return;
+    this.busy.set(true);
+    try {
+      const state = await this.backend.deleteChangelist(this.repoPath(), id);
+      this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async shelveChangelist(cl: GitChangelist): Promise<void> {
+    if (cl.files.length === 0 || !this.backend.shelveChanges) return;
+    this.busy.set(true);
+    try {
+      const state = await this.backend.shelveChanges(
+        this.repoPath(),
+        `Shelved: ${cl.name}`,
+        cl.files,
+        true,
+      );
+      this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.stateChanged.emit();
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Shelve failed');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async previewShelf(id: string): Promise<void> {
+    if (!this.backend.readShelvedPatch) return;
+    const text = await this.backend.readShelvedPatch(this.repoPath(), id);
+    this.shelfPreviewCache.set(id, text);
+    this.shelf.update((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, preview: text } : item)),
     );
   }
 
-  unshelve(id: string): void {
-    const target = this.shelf().find((s) => s.id === id);
-    if (!target) return;
-    this.shelf.update((prev) => prev.filter((s) => s.id !== id));
-    this.changelists.update((prev) =>
-      prev.map((item, idx) =>
-        idx === 0
-          ? { ...item, files: Array.from(new Set([...item.files, ...target.files])) }
-          : item,
-      ),
+  async unshelve(id: string): Promise<void> {
+    if (!this.backend.unshelvePatch) return;
+    this.busy.set(true);
+    try {
+      const state = await this.backend.unshelvePatch(this.repoPath(), id, undefined, true);
+      this.shelfPreviewCache.delete(id);
+      this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.stateChanged.emit();
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Unshelve failed');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  resetRebasePlanFromCommits(): void {
+    const rows = this.recentCommits();
+    // Interactive rebase applies commits oldest-first; leave the base parent below the window.
+    const windowSize = Math.min(Math.max(0, rows.length - 1), 12);
+    const slice = rows.slice(0, windowSize).reverse();
+    this.rebasePlan.set(
+      slice.map((r) => ({
+        hash: r.commit.hash,
+        shortHash: r.commit.shortHash,
+        subject: r.commit.subject,
+        action: 'pick',
+      })),
     );
   }
 
@@ -721,6 +961,13 @@ export class GitAdvancedPanelsComponent {
     const action = (event.target as HTMLSelectElement).value as RebaseActionKind;
     this.rebasePlan.update((prev) =>
       prev.map((row, idx) => (idx === index ? { ...row, action } : row)),
+    );
+  }
+
+  setRebaseMessage(index: number, event: Event): void {
+    const msg = (event.target as HTMLInputElement).value;
+    this.rebasePlan.update((prev) =>
+      prev.map((row, idx) => (idx === index ? { ...row, newMessage: msg } : row)),
     );
   }
 
@@ -735,64 +982,197 @@ export class GitAdvancedPanelsComponent {
     });
   }
 
-  executeRebase(): void {
+  async executeRebase(): Promise<void> {
     const plan = this.rebasePlan();
-    this.rebaseExecuted.emit(plan);
-    const active = plan.filter((p) => p.action !== 'drop').length;
-    this.rebaseStatus.set(
-      `Rebase plan verified (${active} kept, ${plan.length - active} dropped). Recovery ref created.`,
-    );
+    if (plan.length === 0) return;
+    const baseCommit = `${plan[0].hash}~1`;
+    if (!this.backend.executeInteractiveRebase) {
+      this.rebaseExecuted.emit(plan);
+      return;
+    }
+    this.busy.set(true);
+    try {
+      const payload: GitRebasePlanItem[] = plan.map((row) => ({
+        hash: row.hash,
+        action: row.action,
+        subject: row.subject,
+        newMessage:
+          row.action === 'reword' || row.action === 'squash'
+            ? (row.newMessage ?? row.subject)
+            : null,
+      }));
+      const res = await this.backend.executeInteractiveRebase(this.repoPath(), baseCommit, payload);
+      this.rebasePaused.set(!res.completed && (res.hasConflicts || res.pausedForEdit));
+      if (res.completed) {
+        this.rebaseStatus.set(
+          `Rebase completed. Recovery backup ref: ${res.recoveryRef} (${res.recoveryCommit.slice(0, 7)}).`,
+        );
+      } else if (res.pausedForEdit) {
+        this.rebaseStatus.set(
+          `Rebase paused for edit. Amend changes and click "Continue Rebase" (recovery: ${res.recoveryRef}).`,
+        );
+      } else if (res.hasConflicts) {
+        this.rebaseStatus.set(
+          `Rebase stopped due to merge conflicts. Resolve conflicts then click "Continue Rebase" or "Abort Rebase".`,
+        );
+      }
+      this.rebaseExecuted.emit(plan);
+      this.stateChanged.emit();
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Interactive rebase failed');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
-  approvePr(prNumber: number): void {
-    this.pullRequests.update((prev) =>
-      prev.map((pr) => (pr.number === prNumber ? { ...pr, reviewState: 'approved' } : pr)),
-    );
+  async continueActiveRebase(): Promise<void> {
+    if (!this.backend.continueRebase) return;
+    this.busy.set(true);
+    try {
+      const out = await this.backend.continueRebase(this.repoPath());
+      this.rebasePaused.set(false);
+      this.rebaseStatus.set(out || 'Rebase continued successfully.');
+      this.stateChanged.emit();
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Failed to continue rebase');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
-  toggleCommentResolved(prNumber: number, commentId: string): void {
-    this.pullRequests.update((prev) =>
-      prev.map((pr) =>
-        pr.number === prNumber
-          ? {
-              ...pr,
-              comments: pr.comments.map((c) =>
-                c.id === commentId ? { ...c, resolved: !c.resolved } : c,
-              ),
-            }
-          : pr,
-      ),
-    );
+  async abortActiveRebase(): Promise<void> {
+    if (!this.backend.abortRebase) return;
+    this.busy.set(true);
+    try {
+      await this.backend.abortRebase(this.repoPath());
+      this.rebasePaused.set(false);
+      this.rebaseStatus.set('Interactive rebase aborted and HEAD restored.');
+      this.stateChanged.emit();
+    } catch (err) {
+      this.rebaseStatus.set(err instanceof Error ? err.message : 'Failed to abort rebase');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async refreshPrs(): Promise<void> {
+    if (!this.backend.listPullRequests) return;
+    this.busy.set(true);
+    this.prStatus.set(null);
+    try {
+      const list = await this.backend.listPullRequests(this.repoPath());
+      this.pullRequests.set(list);
+      if (list.length > 0) {
+        const keep = list.find((p) => p.number === this.selectedPrNumber());
+        await this.selectPr((keep ?? list[0]).number);
+      } else {
+        this.selectedPrNumber.set(null);
+        this.selectedPrDetail.set(null);
+      }
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'Failed to list Pull Requests');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async selectPr(prNumber: number): Promise<void> {
+    this.selectedPrNumber.set(prNumber);
+    this.prDiffText.set('');
+    if (!this.backend.getPullRequestDetail) return;
+    try {
+      const detail = await this.backend.getPullRequestDetail(this.repoPath(), prNumber);
+      this.selectedPrDetail.set(detail);
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'Failed to load PR details');
+    }
+  }
+
+  async loadPrDiff(prNumber: number): Promise<void> {
+    if (!this.backend.getPullRequestDiff) return;
+    this.busy.set(true);
+    try {
+      const diff = await this.backend.getPullRequestDiff(this.repoPath(), prNumber);
+      this.prDiffText.set(diff || 'No diff returned.');
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'Failed to load PR diff');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async checkoutPr(pr: GitPullRequestSummary): Promise<void> {
+    if (this.backend.checkoutPullRequest) {
+      this.busy.set(true);
+      try {
+        const out = await this.backend.checkoutPullRequest(this.repoPath(), pr.number);
+        this.prStatus.set(out || `Checked out PR #${pr.number}`);
+        this.stateChanged.emit();
+        return;
+      } catch (err) {
+        this.prStatus.set(err instanceof Error ? err.message : 'PR checkout failed');
+      } finally {
+        this.busy.set(false);
+      }
+    }
+    this.checkoutPrBranch.emit(pr.sourceBranch);
+  }
+
+  async approvePr(prNumber: number): Promise<void> {
+    if (!this.backend.approvePullRequest) return;
+    this.busy.set(true);
+    try {
+      const out = await this.backend.approvePullRequest(this.repoPath(), prNumber);
+      this.prStatus.set(out || `Approved PR #${prNumber}`);
+      await this.refreshPrs();
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'PR approval failed');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  onMergeStrategyChange(event: Event): void {
+    this.mergeStrategy.set((event.target as HTMLSelectElement).value as PrMergeStrategy);
+  }
+
+  async mergePr(prNumber: number): Promise<void> {
+    if (!this.backend.mergePullRequest) return;
+    this.busy.set(true);
+    try {
+      const out = await this.backend.mergePullRequest(
+        this.repoPath(),
+        prNumber,
+        this.mergeStrategy(),
+      );
+      this.prStatus.set(out || `Merged PR #${prNumber}`);
+      await this.refreshPrs();
+      this.stateChanged.emit();
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'PR merge failed');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   onCommentInput(event: Event): void {
     this.commentDraft.set((event.target as HTMLInputElement).value);
   }
 
-  addPrComment(event: Event, prNumber: number): void {
+  async addPrComment(event: Event, prNumber: number): Promise<void> {
     event.preventDefault();
     const body = this.commentDraft().trim();
-    if (!body) return;
-    this.pullRequests.update((prev) =>
-      prev.map((pr) =>
-        pr.number === prNumber
-          ? {
-              ...pr,
-              comments: [
-                ...pr.comments,
-                {
-                  id: `c-${Date.now()}`,
-                  author: 'you',
-                  filePath: pr.changedFiles[0] ?? 'README.md',
-                  line: 1,
-                  body,
-                  resolved: false,
-                },
-              ],
-            }
-          : pr,
-      ),
-    );
-    this.commentDraft.set('');
+    if (!body || !this.backend.commentPullRequest) return;
+    this.busy.set(true);
+    try {
+      const out = await this.backend.commentPullRequest(this.repoPath(), prNumber, body);
+      this.commentDraft.set('');
+      this.prStatus.set(out || 'Posted review comment.');
+      await this.selectPr(prNumber);
+    } catch (err) {
+      this.prStatus.set(err instanceof Error ? err.message : 'Failed to post comment');
+    } finally {
+      this.busy.set(false);
+    }
   }
 }

@@ -34,6 +34,14 @@ pub enum ConflictResolution {
     Custom(Vec<String>),
 }
 
+fn default_lf() -> String {
+    "\n".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeResult {
@@ -41,6 +49,24 @@ pub struct MergeResult {
     pub conflict_count: usize,
     pub auto_merged_count: usize,
     pub has_conflicts: bool,
+    #[serde(default = "default_lf")]
+    pub line_ending: String,
+    #[serde(default = "default_true")]
+    pub trailing_newline: bool,
+}
+
+fn detect_eol_and_trailing(input: &str) -> (Option<&'static str>, bool) {
+    let eol = if input.contains("\r\n") {
+        Some("\r\n")
+    } else if input.contains('\n') {
+        Some("\n")
+    } else if input.contains('\r') {
+        Some("\r")
+    } else {
+        None
+    };
+    let trailing = input.ends_with("\r\n") || input.ends_with('\n') || input.ends_with('\r');
+    (eol, trailing)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -308,17 +334,36 @@ pub fn merge_three_way(base: &str, left: &str, right: &str) -> MergeResult {
         push_clean_chunk(&mut chunks, trailing);
     }
 
+    let (left_eol, left_trailing) = detect_eol_and_trailing(left);
+    let (base_eol, base_trailing) = detect_eol_and_trailing(base);
+    let (right_eol, right_trailing) = detect_eol_and_trailing(right);
+    let line_ending = left_eol
+        .or(base_eol)
+        .or(right_eol)
+        .unwrap_or("\n")
+        .to_string();
+    let trailing_newline = if !left.is_empty() {
+        left_trailing
+    } else if !base.is_empty() {
+        base_trailing
+    } else {
+        right_trailing
+    };
+
     let mut result = MergeResult {
         chunks,
         conflict_count: 0,
         auto_merged_count: 0,
         has_conflicts: false,
+        line_ending,
+        trailing_newline,
     };
     recompute_counts(&mut result);
     result
 }
 
-/// Renders the merged text, emitting Git-style conflict markers for unresolved conflict chunks.
+/// Renders the merged text, preserving original line endings and trailing newline status,
+/// and emitting Git-style conflict markers for unresolved conflict chunks.
 pub fn apply_non_conflicting(result: &MergeResult) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for chunk in &result.chunks {
@@ -335,8 +380,15 @@ pub fn apply_non_conflicting(result: &MergeResult) -> String {
     if lines.is_empty() {
         String::new()
     } else {
-        let mut out = lines.join("\n");
-        out.push('\n');
+        let eol = if result.line_ending.is_empty() {
+            "\n"
+        } else {
+            result.line_ending.as_str()
+        };
+        let mut out = lines.join(eol);
+        if result.trailing_newline {
+            out.push_str(eol);
+        }
         out
     }
 }
@@ -536,5 +588,18 @@ mod tests {
             9999,
             ConflictResolution::AcceptLeft
         ));
+    }
+
+    #[test]
+    fn preserves_crlf_and_missing_trailing_newline() {
+        let crlf_merged = merge_three_way("a\r\nb\r\nc\r\n", "A\r\nb\r\nc\r\n", "a\r\nb\r\nC\r\n");
+        assert_eq!(crlf_merged.line_ending, "\r\n");
+        assert!(crlf_merged.trailing_newline);
+        assert_eq!(apply_non_conflicting(&crlf_merged), "A\r\nb\r\nC\r\n");
+
+        let no_eof_nl = merge_three_way("one\ntwo", "ONE\ntwo", "one\nTWO");
+        assert_eq!(no_eof_nl.line_ending, "\n");
+        assert!(!no_eof_nl.trailing_newline);
+        assert_eq!(apply_non_conflicting(&no_eof_nl), "ONE\nTWO");
     }
 }

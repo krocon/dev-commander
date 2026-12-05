@@ -9,8 +9,18 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { FileCompareComponent } from '@dev-commander/file-compare';
-import { GIT_BACKEND_API, GitBrowserComponent, GitBrowserTab } from '@dev-commander/git-browser';
+import {
+  CompareViewMode,
+  FileCompareComponent,
+  FileComparePair,
+  FileCompareSaveEvent,
+} from '@dev-commander/file-compare';
+import {
+  GIT_BACKEND_API,
+  GitBrowserComponent,
+  GitBrowserTab,
+  GitConflictThreeWayPayload,
+} from '@dev-commander/git-browser';
 import {
   AiAgentLocationEvent,
   AiAgentPanelComponent,
@@ -42,6 +52,7 @@ import {
   CopyReferenceFormatId,
   CopyReferenceOption,
   CreateGistDialogComponent,
+  CreateGistDraft,
   CreateGistResult,
   DatabaseStudioComponent,
   DeadCodeRow,
@@ -137,8 +148,10 @@ import {
 import {
   BufferSummary,
   CreateBufferOptions,
+  EditorBlameAnnotation,
   EditorBreakpoint,
   EditorCoverageLine,
+  EditorGitHunk,
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
   EditorTabActionEvent,
@@ -580,14 +593,27 @@ export class App implements OnInit {
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
   readonly activeEditorFrame = signal<ViewportFrame | null>(null);
   readonly activeBufferText = signal<string>(INITIAL_FILES[0].lines.map((l) => l.text).join('\n'));
+  readonly activeEditorGitHunks = signal<readonly EditorGitHunk[]>([]);
+  readonly activeEditorBlameAnnotations = signal<readonly EditorBlameAnnotation[]>([]);
   readonly gitBranchLabel = signal<string>('main');
 
-  // Compare panel live override when comparing from Explorer or AI diff
+  // Compare panel live override when comparing from Explorer, Git conflicts, or AI diff
+  readonly compareModeOverride = signal<CompareViewMode | null>(null);
   readonly compareLeftLabel = signal<string>('Original');
   readonly compareRightLabel = signal<string>('Modified');
+  readonly compareLeftPath = signal<string>('');
+  readonly compareRightPath = signal<string>('');
+  readonly compareMergeTargetPath = signal<string>('');
   readonly compareLeftContent = signal<string>('');
   readonly compareRightContent = signal<string>('');
+  readonly compareBaseContent = signal<string>('');
+  readonly compareMergeLeftContent = signal<string>('');
+  readonly compareMergeRightContent = signal<string>('');
   readonly hasCustomCompare = signal<boolean>(false);
+  readonly effectiveCompareMode = computed<CompareViewMode>(
+    () =>
+      this.compareModeOverride() ?? this.settingsStore.committed().versionControl.defaultDiffMode,
+  );
 
   readonly activeProject = this.explorerService.activeProject;
   readonly activeProjectName = computed(() => this.activeProject()?.name ?? 'dev-commander');
@@ -998,6 +1024,18 @@ export class App implements OnInit {
       const sizePx = this.editorFontSize();
       if (typeof document !== 'undefined') {
         document.documentElement.style.setProperty('--dc-font-size-code', `${sizePx}px`);
+      }
+    });
+
+    effect(() => {
+      const bufferPath = this.activeEditorBuffer()?.path ?? null;
+      const root = this.activeProjectRoot();
+      const showBlame = this.settingsStore.committed().versionControl.showInlineBlame;
+      if (root && bufferPath) {
+        void this.refreshActiveEditorVcsOverlays(bufferPath, showBlame);
+      } else {
+        this.activeEditorGitHunks.set([]);
+        this.activeEditorBlameAnnotations.set([]);
       }
     });
   }
@@ -1508,20 +1546,16 @@ export class App implements OnInit {
     // --- Git ---
     this.actionCatalog.registerHandler('git.commit', () => this.openGitSection('commit'));
     this.actionCatalog.registerHandler('git.push', () => {
-      this.openGitSection('commit');
-      this.executeCommandInTerminal('git push');
+      void this.runQuickGitRemoteOp('push');
     });
     this.actionCatalog.registerHandler('git.updateProject', () => {
-      this.openGitSection('log');
-      this.executeCommandInTerminal('git pull --rebase');
+      void this.runQuickGitRemoteOp('pullRebase');
     });
     this.actionCatalog.registerHandler('git.pull', () => {
-      this.openGitSection('log');
-      this.executeCommandInTerminal('git pull');
+      void this.runQuickGitRemoteOp('pull');
     });
     this.actionCatalog.registerHandler('git.fetch', () => {
-      this.openGitSection('log');
-      this.executeCommandInTerminal('git fetch --all --prune');
+      void this.runQuickGitRemoteOp('fetch');
     });
     this.actionCatalog.registerHandler('git.merge', () => this.openGitSection('log'));
     this.actionCatalog.registerHandler('git.rebase', () => this.openGitSection('rebase'));
@@ -1582,7 +1616,7 @@ export class App implements OnInit {
       }
       git.setTab(tab);
       if (enableBlame) {
-        git.showBlame.set(true);
+        void git.setWorkingPreviewMode('blame');
       }
     };
     if (this.gitBrowserRef()) {
@@ -1999,6 +2033,10 @@ export class App implements OnInit {
           this.lastLspSyncedText.set(savedPath, text);
           return this.lspService.didSaveDocument(savedPath, text);
         });
+      void this.refreshActiveEditorVcsOverlays(
+        savedPath,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
     }
     void this.refreshProjectContext(this.activeProjectRoot());
   }
@@ -3087,6 +3125,301 @@ export class App implements OnInit {
       detail: result.url,
       severity: 'success',
     });
+  }
+
+  readonly submitCreateGist = async (draft: CreateGistDraft): Promise<CreateGistResult> => {
+    const res = await this.backend.createGist({
+      provider: draft.provider === 'github' ? 'gitHubGist' : 'gitLabSnippet',
+      fileName: draft.fileName,
+      content: draft.content,
+      description: draft.description,
+      visibility: draft.visibility,
+      openInBrowser: draft.openInBrowser,
+      copyUrl: draft.copyUrlToClipboard,
+    });
+    if (draft.openInBrowser && res.url) {
+      this.openExternalUrl(res.url);
+    }
+    return {
+      id: res.id,
+      provider: res.provider === 'gitHubGist' ? 'github' : 'gitlab',
+      visibility: res.visibility,
+      fileName: res.fileName,
+      description: draft.description,
+      url: res.url,
+      createdAtIso: new Date().toISOString(),
+      openInBrowser: draft.openInBrowser,
+      copiedUrl: draft.copyUrlToClipboard,
+    };
+  };
+
+  private toRelativeRepoPath(rawPath: string | null | undefined): string | null {
+    if (!rawPath) {
+      return null;
+    }
+    const normPath = rawPath.replace(/\\/g, '/');
+    const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normRoot && normPath.startsWith(`${normRoot}/`)) {
+      return normPath.slice(normRoot.length + 1);
+    }
+    if (normPath.startsWith('/')) {
+      return null;
+    }
+    return normPath;
+  }
+
+  private formatRelativeBlameTime(timestamp: string): string {
+    const parsed = Date.parse(timestamp);
+    if (!Number.isFinite(parsed)) {
+      return timestamp;
+    }
+    const diffMs = Math.max(0, Date.now() - parsed);
+    const mins = Math.floor(diffMs / 60_000);
+    if (mins < 60) {
+      return `${Math.max(1, mins)}m ago`;
+    }
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) {
+      return `${hours}h ago`;
+    }
+    const days = Math.floor(hours / 24);
+    if (days < 30) {
+      return `${days}d ago`;
+    }
+    const months = Math.floor(days / 30);
+    if (months < 12) {
+      return `${months}mo ago`;
+    }
+    return `${Math.floor(months / 12)}y ago`;
+  }
+
+  async refreshActiveEditorVcsOverlays(
+    filePath: string | null,
+    showInlineBlame: boolean,
+  ): Promise<void> {
+    const relPath = this.toRelativeRepoPath(filePath);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      this.activeEditorGitHunks.set([]);
+      this.activeEditorBlameAnnotations.set([]);
+      return;
+    }
+    try {
+      const rawHunks = await this.gitBackend.gutterDiffHunks(root, relPath);
+      const mappedHunks: EditorGitHunk[] = rawHunks.map((h) => ({
+        startLine: Math.max(1, h.startLine),
+        endLine: Math.max(Math.max(1, h.startLine), h.startLine + Math.max(h.lineCount, 1) - 1),
+        kind: h.kind,
+        originalLines: h.originalLines,
+      }));
+      this.activeEditorGitHunks.set(mappedHunks);
+    } catch {
+      this.activeEditorGitHunks.set([]);
+    }
+
+    if (!showInlineBlame) {
+      this.activeEditorBlameAnnotations.set([]);
+      return;
+    }
+    try {
+      const blameLines = await this.gitBackend.blameFile(root, relPath);
+      const mappedBlame: EditorBlameAnnotation[] = blameLines.map((b) => ({
+        lineNumber: b.lineNumber,
+        author: b.author,
+        relativeTime: this.formatRelativeBlameTime(b.timestamp),
+        summary: b.summary,
+        commitHash: b.shortHash || b.commitHash.slice(0, 7),
+      }));
+      this.activeEditorBlameAnnotations.set(mappedBlame);
+    } catch {
+      this.activeEditorBlameAnnotations.set([]);
+    }
+  }
+
+  async onStageEditorGitHunk(hunk: EditorGitHunk): Promise<void> {
+    const relPath = this.toRelativeRepoPath(this.activeEditorBuffer()?.path);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      return;
+    }
+    try {
+      if (
+        !this.gitBackend.diffFileUnified ||
+        !this.gitBackend.parseDiffHunks ||
+        !this.gitBackend.buildHunkPatch ||
+        !this.gitBackend.stageHunkPatch
+      ) {
+        await this.gitBackend.stageFile(root, relPath);
+      } else {
+        const unified = await this.gitBackend.diffFileUnified(root, relPath, false);
+        const parsed = await this.gitBackend.parseDiffHunks(unified);
+        const match = parsed.find((candidate) => {
+          const end = candidate.newStart + Math.max(candidate.newCount, 1) - 1;
+          return hunk.startLine <= end && hunk.endLine >= candidate.newStart;
+        });
+        if (!match) {
+          this.toastService.show('Hunk no longer matches working tree', { severity: 'warning' });
+          await this.refreshActiveEditorVcsOverlays(
+            this.activeEditorBuffer()?.path ?? null,
+            this.settingsStore.committed().versionControl.showInlineBlame,
+          );
+          return;
+        }
+        const patch = await this.gitBackend.buildHunkPatch(match);
+        await this.gitBackend.stageHunkPatch(root, patch);
+      }
+      this.toastService.show(`Staged hunk in ${relPath}`, { severity: 'success' });
+      await this.refreshActiveEditorVcsOverlays(
+        this.activeEditorBuffer()?.path ?? null,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show('Failed to stage Git hunk', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async onRevertEditorGitHunk(hunk: EditorGitHunk): Promise<void> {
+    const buffer = this.activeEditorBuffer();
+    const relPath = this.toRelativeRepoPath(buffer?.path);
+    const root = this.activeProjectRoot();
+    if (!relPath || !root) {
+      return;
+    }
+    try {
+      if (
+        !this.gitBackend.diffFileUnified ||
+        !this.gitBackend.parseDiffHunks ||
+        !this.gitBackend.buildHunkPatch ||
+        !this.gitBackend.revertHunkPatch
+      ) {
+        if (this.gitBackend.rollbackFile) {
+          await this.gitBackend.rollbackFile(root, relPath);
+        }
+      } else {
+        const unified = await this.gitBackend.diffFileUnified(root, relPath, false);
+        const parsed = await this.gitBackend.parseDiffHunks(unified);
+        const match = parsed.find((candidate) => {
+          const end = candidate.newStart + Math.max(candidate.newCount, 1) - 1;
+          return hunk.startLine <= end && hunk.endLine >= candidate.newStart;
+        });
+        if (!match) {
+          this.toastService.show('Hunk no longer matches working tree', { severity: 'warning' });
+          return;
+        }
+        const patch = await this.gitBackend.buildHunkPatch(match);
+        await this.gitBackend.revertHunkPatch(root, patch);
+      }
+      if (buffer?.path) {
+        await this.syncOpenFilesWithDisk([buffer.path]);
+      }
+      this.toastService.show(`Reverted hunk in ${relPath}`, { severity: 'info' });
+      await this.refreshActiveEditorVcsOverlays(
+        buffer?.path ?? null,
+        this.settingsStore.committed().versionControl.showInlineBlame,
+      );
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show('Failed to revert Git hunk', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  onGitResolveConflict(payload: GitConflictThreeWayPayload): void {
+    const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+    const fullPath =
+      payload.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(payload.path)
+        ? payload.path
+        : `${normRoot}/${payload.path}`;
+    this.compareLeftLabel.set(`${payload.path} (Current / HEAD)`);
+    this.compareRightLabel.set(`${payload.path} (Incoming)`);
+    this.compareLeftPath.set('');
+    this.compareRightPath.set('');
+    this.compareMergeTargetPath.set(fullPath);
+    this.compareBaseContent.set(payload.base);
+    this.compareMergeLeftContent.set(payload.left);
+    this.compareMergeRightContent.set(payload.right);
+    this.compareModeOverride.set('merge');
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
+  onFileCompareSave(ev: FileCompareSaveEvent): void {
+    this.lastRunMessage.set(`Saved ${ev.side} file: ${ev.path}`);
+    this.toastService.show(`Saved ${ev.side} compare file`, {
+      detail: ev.path,
+      severity: 'success',
+    });
+    void this.syncOpenFilesWithDisk([ev.path]);
+    void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onFileCompareMergedOutput(merged: string): void {
+    const target = this.compareMergeTargetPath();
+    this.lastRunMessage.set(
+      target
+        ? `Applied 3-way merge output (${merged.length} chars) to ${target}`
+        : `Applied 3-way merge output (${merged.length} chars)`,
+    );
+    if (target) {
+      void this.syncOpenFilesWithDisk([target]);
+      void this.refreshProjectContext(this.activeProjectRoot());
+    }
+  }
+
+  onFileComparePairOpened(pair: FileComparePair): void {
+    this.compareLeftLabel.set(pair.leftLabel);
+    this.compareRightLabel.set(pair.rightLabel);
+    this.compareLeftPath.set('');
+    this.compareRightPath.set('');
+    this.compareLeftContent.set(pair.leftContent);
+    this.compareRightContent.set(pair.rightContent);
+    this.compareModeOverride.set('sideBySide');
+    this.hasCustomCompare.set(true);
+  }
+
+  private async runQuickGitRemoteOp(op: 'fetch' | 'pull' | 'pullRebase' | 'push'): Promise<void> {
+    const root = this.activeProjectRoot();
+    if (!root) {
+      return;
+    }
+    try {
+      if (op === 'fetch') {
+        const out = this.gitBackend.fetch ? await this.gitBackend.fetch(root) : '';
+        this.toastService.show('Git Fetch completed', {
+          detail: out || 'Fetched remotes and pruned stale refs',
+          severity: 'success',
+        });
+      } else if (op === 'pull' || op === 'pullRebase') {
+        const out = this.gitBackend.pull
+          ? await this.gitBackend.pull(root, { rebase: op === 'pullRebase' })
+          : '';
+        this.toastService.show(
+          op === 'pullRebase' ? 'Git Pull --rebase completed' : 'Git Pull completed',
+          {
+            detail: out || 'Working tree up to date',
+            severity: 'success',
+          },
+        );
+      } else {
+        const out = await this.gitBackend.push(root);
+        this.toastService.show('Git Push completed', {
+          detail: out || 'Pushed commits to remote',
+          severity: 'success',
+        });
+      }
+      await this.refreshProjectContext(root);
+    } catch (err: unknown) {
+      this.toastService.show(`Git ${op} failed`, {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
   }
 
   onLocalHistoryLabelCreated(ev: LocalHistoryLabelEvent): void {

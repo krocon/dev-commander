@@ -132,6 +132,8 @@ pub struct RebasePlanItem {
 pub struct InteractiveRebaseResult {
     pub completed: bool,
     pub has_conflicts: bool,
+    #[serde(default)]
+    pub paused_for_edit: bool,
     pub recovery_ref: String,
     pub recovery_commit: String,
     pub output: String,
@@ -729,12 +731,11 @@ pub fn execute_interactive_rebase(
     );
     run_git_capture(repo, &["update-ref", &recovery_ref, &recovery_commit])?;
 
-    // Prepare isolated temporary workspace for todo file & optional reword/squash messages.
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "dc-rebase-{}-{}-{seq}",
-        std::process::id(),
-        current_epoch_ms()
-    ));
+    // Persist helper scripts inside `<git_dir>/dc-rebase-state` while rebase is active so
+    // `continue_rebase` after an `Edit` pause or conflict still applies remaining queued messages.
+    let git_dir = resolve_git_dir(repo);
+    let tmp_dir = git_dir.join("dc-rebase-state");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).map_err(|err| DcError::from_io(err, &tmp_dir))?;
 
     let result = run_rebase_in_temp_dir(
@@ -747,31 +748,138 @@ pub fn execute_interactive_rebase(
         recovery_commit,
     );
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if !matches!(
+        &result,
+        Ok(res) if !res.completed && (res.has_conflicts || res.paused_for_edit)
+    ) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
     result
 }
 
-/// Aborts an in-progress rebase (`git rebase --abort`).
+/// Aborts an in-progress rebase (`git rebase --abort`) and cleans up any persisted rebase state.
 pub fn abort_rebase(repo: &Path) -> DcResult<()> {
+    let git_dir = resolve_git_dir(repo);
+    let _ = std::fs::remove_dir_all(git_dir.join("dc-rebase-state"));
     run_git_capture(repo, &["rebase", "--abort"])?;
     Ok(())
 }
 
-/// Continues an in-progress rebase after conflicts are resolved (`GIT_EDITOR=true git rebase --continue`).
+/// Continues an in-progress rebase after conflicts or edit pauses are resolved,
+/// reusing any persisted `dc-rebase-state` message editor script for remaining `reword`/`squash` steps.
 pub fn continue_rebase(repo: &Path) -> DcResult<String> {
-    let output = Command::new("git")
-        .args(["rebase", "--continue"])
+    let git_dir = resolve_git_dir(repo);
+    let state_dir = git_dir.join("dc-rebase-state");
+    let idx_path = state_dir.join("msg_idx.txt");
+
+    let mut cmd = Command::new("git");
+    cmd.args(["rebase", "--continue"])
         .current_dir(repo)
-        .env("GIT_EDITOR", "true")
-        .output()
-        .map_err(|err| DcError::from_io(err, repo))?;
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    #[cfg(windows)]
+    {
+        let editor_script = state_dir.join("editor.cmd");
+        if editor_script.exists() && idx_path.exists() {
+            cmd.env("DC_REBASE_MSG_DIR", state_dir.to_string_lossy().as_ref())
+                .env("DC_REBASE_MSG_IDX", idx_path.to_string_lossy().as_ref())
+                .env(
+                    "GIT_EDITOR",
+                    format!("\"{}\"", editor_script.to_string_lossy()),
+                );
+        } else {
+            cmd.env("GIT_EDITOR", platform_noop_editor());
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let editor_script = state_dir.join("editor.sh");
+        if editor_script.exists() && idx_path.exists() {
+            cmd.env("DC_REBASE_MSG_DIR", to_posix_env_path(&state_dir))
+                .env("DC_REBASE_MSG_IDX", to_posix_env_path(&idx_path))
+                .env("DC_REBASE_EDITOR_SCRIPT", to_posix_env_path(&editor_script))
+                .env("GIT_EDITOR", r#"sh "$DC_REBASE_EDITOR_SCRIPT""#);
+        } else {
+            cmd.env("GIT_EDITOR", platform_noop_editor());
+        }
+    }
+
+    let output = cmd.output().map_err(|err| DcError::from_io(err, repo))?;
 
     let combined = combine_output(&output.stdout, &output.stderr);
+    let still_in_progress =
+        git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists();
+    if !still_in_progress {
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
     if output.status.success() {
         Ok(combined)
     } else {
         Err(DcError::with_path(DcErrorCode::Internal, combined, repo))
     }
+}
+
+fn platform_noop_editor() -> &'static str {
+    #[cfg(windows)]
+    {
+        "cmd /c exit 0"
+    }
+    #[cfg(not(windows))]
+    {
+        "true"
+    }
+}
+
+fn resolve_git_dir(repo: &Path) -> std::path::PathBuf {
+    if let Ok(out) = run_git_capture(repo, &["rev-parse", "--git-dir"]) {
+        let trimmed = out.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            return if p.is_absolute() { p } else { repo.join(p) };
+        }
+    }
+    repo.join(".git")
+}
+
+/// Computes one `Option<&str>` slot per expected `GIT_EDITOR` invocation during `git rebase -i`:
+/// - Every `Reword` invokes `GIT_EDITOR` once.
+/// - A contiguous run of `Squash` (with optional interleaved `Fixup`) invokes `GIT_EDITOR` once at the end of the run.
+fn build_rebase_editor_slots(plan: &[RebasePlanItem]) -> Vec<Option<&str>> {
+    let mut slots: Vec<Option<&str>> = Vec::new();
+    let mut idx = 0_usize;
+    while idx < plan.len() {
+        match plan[idx].action {
+            RebaseTodoAction::Reword => {
+                slots.push(plan[idx].new_message.as_deref());
+                idx += 1;
+            }
+            RebaseTodoAction::Squash => {
+                let mut msg = plan[idx].new_message.as_deref();
+                idx += 1;
+                while idx < plan.len()
+                    && matches!(
+                        plan[idx].action,
+                        RebaseTodoAction::Squash | RebaseTodoAction::Fixup
+                    )
+                {
+                    if plan[idx].action == RebaseTodoAction::Squash
+                        && plan[idx].new_message.is_some()
+                    {
+                        msg = plan[idx].new_message.as_deref();
+                    }
+                    idx += 1;
+                }
+                slots.push(msg);
+            }
+            _ => {
+                idx += 1;
+            }
+        }
+    }
+    slots
 }
 
 fn run_rebase_in_temp_dir(
@@ -786,77 +894,130 @@ fn run_rebase_in_temp_dir(
     let todo_path = tmp_dir.join("todo.txt");
     atomic_write_bytes(&todo_path, todo_content.as_bytes())?;
 
-    // Collect queued custom messages for `reword` and `squash` items.
-    let mut queued_messages: Vec<&str> = Vec::new();
-    for item in plan {
-        if matches!(
-            item.action,
-            RebaseTodoAction::Reword | RebaseTodoAction::Squash
-        ) && let Some(msg) = item.new_message.as_deref()
-        {
-            queued_messages.push(msg);
-        }
-    }
+    let editor_slots = build_rebase_editor_slots(plan);
+    let has_custom_messages = editor_slots.iter().any(Option::is_some);
 
     let mut cmd = Command::new("git");
     cmd.args(["rebase", "-i", base])
         .current_dir(repo)
-        .env("DC_REBASE_TODO", to_posix_env_path(&todo_path))
-        .env("GIT_SEQUENCE_EDITOR", r#"cp "$DC_REBASE_TODO""#);
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
 
-    if queued_messages.is_empty() {
-        cmd.env("GIT_EDITOR", "true");
-    } else {
-        for (idx, msg) in queued_messages.iter().enumerate() {
-            let msg_path = tmp_dir.join(format!("msg_{idx}.txt"));
-            let content = if msg.ends_with('\n') {
-                (*msg).to_string()
-            } else {
-                format!("{msg}\n")
-            };
-            atomic_write_bytes(&msg_path, content.as_bytes())?;
+    #[cfg(windows)]
+    {
+        let seq_script = tmp_dir.join("seq_editor.cmd");
+        let seq_body = "@echo off\r\ncopy /Y \"%DC_REBASE_TODO%\" \"%~1\" >NUL\r\n";
+        atomic_write_bytes(&seq_script, seq_body.as_bytes())?;
+        cmd.env("DC_REBASE_TODO", todo_path.to_string_lossy().as_ref())
+            .env(
+                "GIT_SEQUENCE_EDITOR",
+                format!("\"{}\"", seq_script.to_string_lossy()),
+            );
+
+        if !has_custom_messages {
+            cmd.env("GIT_EDITOR", platform_noop_editor());
+        } else {
+            for (idx, maybe_msg) in editor_slots.iter().enumerate() {
+                if let Some(msg) = maybe_msg {
+                    let msg_path = tmp_dir.join(format!("msg_{idx}.txt"));
+                    let content = if msg.ends_with('\n') {
+                        (*msg).to_string()
+                    } else {
+                        format!("{msg}\n")
+                    };
+                    atomic_write_bytes(&msg_path, content.as_bytes())?;
+                }
+            }
+            let idx_path = tmp_dir.join("msg_idx.txt");
+            atomic_write_bytes(&idx_path, b"0\r\n")?;
+
+            let editor_script = tmp_dir.join("editor.cmd");
+            let script_body = concat!(
+                "@echo off\r\n",
+                "set /p idx=<\"%DC_REBASE_MSG_IDX%\"\r\n",
+                "set \"next=%DC_REBASE_MSG_DIR%\\msg_%idx%.txt\"\r\n",
+                "if exist \"%next%\" copy /Y \"%next%\" \"%~1\" >NUL\r\n",
+                "set /a next_idx=idx+1\r\n",
+                ">\"%DC_REBASE_MSG_IDX%\" echo %next_idx%\r\n",
+            );
+            atomic_write_bytes(&editor_script, script_body.as_bytes())?;
+            cmd.env("DC_REBASE_MSG_DIR", tmp_dir.to_string_lossy().as_ref())
+                .env("DC_REBASE_MSG_IDX", idx_path.to_string_lossy().as_ref())
+                .env(
+                    "GIT_EDITOR",
+                    format!("\"{}\"", editor_script.to_string_lossy()),
+                );
         }
-        let idx_path = tmp_dir.join("msg_idx.txt");
-        atomic_write_bytes(&idx_path, b"0\n")?;
+    }
 
-        let editor_script = tmp_dir.join("editor.sh");
-        let script_body = concat!(
-            "idx=$(cat \"$DC_REBASE_MSG_IDX\")\n",
-            "next=\"$DC_REBASE_MSG_DIR/msg_${idx}.txt\"\n",
-            "if [ -f \"$next\" ]; then\n",
-            "  cp \"$next\" \"$1\"\n",
-            "  echo $((idx + 1)) > \"$DC_REBASE_MSG_IDX\"\n",
-            "fi\n",
-        );
-        atomic_write_bytes(&editor_script, script_body.as_bytes())?;
+    #[cfg(not(windows))]
+    {
+        cmd.env("DC_REBASE_TODO", to_posix_env_path(&todo_path))
+            .env("GIT_SEQUENCE_EDITOR", r#"cp "$DC_REBASE_TODO""#);
 
-        cmd.env("DC_REBASE_MSG_DIR", to_posix_env_path(tmp_dir))
-            .env("DC_REBASE_MSG_IDX", to_posix_env_path(&idx_path))
-            .env("DC_REBASE_EDITOR_SCRIPT", to_posix_env_path(&editor_script))
-            .env("GIT_EDITOR", r#"sh "$DC_REBASE_EDITOR_SCRIPT""#);
+        if !has_custom_messages {
+            cmd.env("GIT_EDITOR", platform_noop_editor());
+        } else {
+            for (idx, maybe_msg) in editor_slots.iter().enumerate() {
+                if let Some(msg) = maybe_msg {
+                    let msg_path = tmp_dir.join(format!("msg_{idx}.txt"));
+                    let content = if msg.ends_with('\n') {
+                        (*msg).to_string()
+                    } else {
+                        format!("{msg}\n")
+                    };
+                    atomic_write_bytes(&msg_path, content.as_bytes())?;
+                }
+            }
+            let idx_path = tmp_dir.join("msg_idx.txt");
+            atomic_write_bytes(&idx_path, b"0\n")?;
+
+            let editor_script = tmp_dir.join("editor.sh");
+            // Always increment msg_idx so skipped (None) Reword/Squash slots never shift subsequent messages.
+            let script_body = concat!(
+                "idx=$(cat \"$DC_REBASE_MSG_IDX\")\n",
+                "next=\"$DC_REBASE_MSG_DIR/msg_${idx}.txt\"\n",
+                "if [ -f \"$next\" ]; then\n",
+                "  cp \"$next\" \"$1\"\n",
+                "fi\n",
+                "echo $((idx + 1)) > \"$DC_REBASE_MSG_IDX\"\n",
+            );
+            atomic_write_bytes(&editor_script, script_body.as_bytes())?;
+
+            cmd.env("DC_REBASE_MSG_DIR", to_posix_env_path(tmp_dir))
+                .env("DC_REBASE_MSG_IDX", to_posix_env_path(&idx_path))
+                .env("DC_REBASE_EDITOR_SCRIPT", to_posix_env_path(&editor_script))
+                .env("GIT_EDITOR", r#"sh "$DC_REBASE_EDITOR_SCRIPT""#);
+        }
     }
 
     let output = cmd.output().map_err(|err| DcError::from_io(err, repo))?;
     let combined = combine_output(&output.stdout, &output.stderr);
 
-    if output.status.success() {
+    let git_dir = resolve_git_dir(repo);
+    let rebase_in_progress =
+        git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists();
+
+    if output.status.success() && !rebase_in_progress {
         return Ok(InteractiveRebaseResult {
             completed: true,
             has_conflicts: false,
+            paused_for_edit: false,
             recovery_ref,
             recovery_commit,
             output: combined,
         });
     }
 
-    let rebase_in_progress = repo.join(".git").join("rebase-merge").exists()
-        || repo.join(".git").join("rebase-apply").exists()
-        || combined.contains("CONFLICT");
+    let unmerged_files =
+        run_git_capture(repo, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let has_conflicts = !unmerged_files.trim().is_empty() || combined.contains("CONFLICT");
 
-    if rebase_in_progress {
+    if rebase_in_progress || has_conflicts {
         return Ok(InteractiveRebaseResult {
             completed: false,
-            has_conflicts: true,
+            has_conflicts,
+            paused_for_edit: rebase_in_progress && !has_conflicts,
             recovery_ref,
             recovery_commit,
             output: combined,
@@ -1048,6 +1209,8 @@ fn run_git_capture(repo: &Path, args: &[&str]) -> DcResult<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(repo)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|err| DcError::from_io(err, repo))?;
 
@@ -1063,6 +1226,8 @@ fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> DcResult<
     let mut child = Command::new("git")
         .args(args)
         .current_dir(repo)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1116,11 +1281,78 @@ fn combine_output(stdout: &[u8], stderr: &[u8]) -> String {
     }
 }
 
-fn extract_diff_git_path(rest: &str) -> Option<String> {
-    // Format: `a/path/to/file b/path/to/file`
-    let (_, b_part) = rest.split_once(" b/")?;
-    let trimmed = b_part.trim().trim_matches('"');
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+pub fn extract_diff_git_path(rest: &str) -> Option<String> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Handle C-quoted git diff header paths: `"a/foo \"b\"/bar.ts" "b/foo \"b\"/bar.ts"`
+    if trimmed.starts_with('"') {
+        let mut tokens = Vec::new();
+        let bytes = trimmed.as_bytes();
+        let mut idx = 0_usize;
+        while idx < bytes.len() {
+            while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                idx += 1;
+            }
+            if idx >= bytes.len() {
+                break;
+            }
+            if bytes[idx] == b'"' {
+                idx += 1;
+                let mut unescaped = String::new();
+                while idx < bytes.len() {
+                    if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+                        idx += 1;
+                        match bytes[idx] {
+                            b'n' => unescaped.push('\n'),
+                            b't' => unescaped.push('\t'),
+                            b'r' => unescaped.push('\r'),
+                            b'"' => unescaped.push('"'),
+                            b'\\' => unescaped.push('\\'),
+                            other => unescaped.push(other as char),
+                        }
+                        idx += 1;
+                    } else if bytes[idx] == b'"' {
+                        idx += 1;
+                        break;
+                    } else {
+                        let ch = trimmed[idx..].chars().next()?;
+                        unescaped.push(ch);
+                        idx += ch.len_utf8();
+                    }
+                }
+                tokens.push(unescaped);
+            } else {
+                let start = idx;
+                while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                    idx += 1;
+                }
+                tokens.push(trimmed[start..idx].to_string());
+            }
+        }
+        let b_tok = tokens.last()?;
+        let stripped = b_tok.strip_prefix("b/").unwrap_or(b_tok.as_str());
+        return (!stripped.is_empty()).then(|| stripped.to_string());
+    }
+
+    // Unquoted `a/<path> b/<path>`: prefer matching exact split where `a/<x>` == `<x>` of `b/<x>`
+    // so paths containing the literal substring `" b/"` never split prematurely.
+    if let Some(after_a) = trimmed.strip_prefix("a/") {
+        for (pos, _) in after_a.match_indices(" b/") {
+            let left = &after_a[..pos];
+            let right = &after_a[pos + 3..];
+            if left == right && !right.is_empty() {
+                return Some(right.to_string());
+            }
+        }
+    }
+
+    // Fallback (e.g., rename where left != right): use the last `" b/"` delimiter.
+    let (_, b_part) = trimmed.rsplit_once(" b/")?;
+    let clean = b_part.trim().trim_matches('"');
+    (!clean.is_empty()).then(|| clean.to_string())
 }
 
 fn parse_hunk_header_range(line: &str) -> Option<(usize, usize, usize, usize)> {

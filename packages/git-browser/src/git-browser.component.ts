@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import {
   DataGridComponent,
@@ -34,8 +43,11 @@ import {
   CommitGraphRow,
   FileStatusKind,
   GIT_BACKEND_API,
+  GitConflictThreeWayPayload,
   GitFileDiffPair,
+  GitHunkPatchRequest,
   GitStatusSummary,
+  ResetMode,
   StashEntry,
   WorkingTreeFile,
   WorktreeInfo,
@@ -45,6 +57,8 @@ import { GitAdvancedPanelsComponent } from './git-advanced-panels.component';
 
 export type GitBrowserTab =
   'log' | 'commit' | 'worktrees' | 'stash' | 'changelists' | 'rebase' | 'prs';
+
+export type WorkingPreviewMode = 'diff' | 'hunks' | 'blame';
 
 interface FlatBranchTreeItem {
   readonly node: BranchTreeNode;
@@ -59,6 +73,14 @@ interface CommitGridRow {
   readonly date: string;
   readonly shortHash: string;
   readonly graphRow: CommitGraphRow;
+  readonly incomingLanes: ReadonlySet<number>;
+}
+
+interface ConfirmActionState {
+  readonly title: string;
+  readonly message: string;
+  readonly confirmLabel: string;
+  readonly run: () => Promise<void>;
 }
 
 interface VcsOperationItem {
@@ -151,9 +173,10 @@ class MetroGraphCellRenderer implements CellRendererIf {
     svg.style.display = 'block';
     svg.style.overflow = 'visible';
 
-    // Top half incoming rails for active lanes (excluding newly started heads without upper rail).
+    // Top half incoming rails ONLY for lanes connected from the previous row's outgoing edges
+    // (prevents hanging top rails on branch heads below row 0).
     for (const activeLane of row.activeLanes) {
-      if (activeLane === row.lane && rowIndex === 0) {
+      if (!rawRow.incomingLanes.has(activeLane)) {
         continue;
       }
       const x = padX + activeLane * laneStep;
@@ -222,6 +245,11 @@ class MetroGraphCellRenderer implements CellRendererIf {
  * GuiExpert Table body cell renderer showing Branch/Tag pills inline alongside the commit subject.
  */
 class CommitSubjectCellRenderer implements CellRendererIf {
+  constructor(
+    private readonly getTagNames: () => ReadonlySet<string>,
+    private readonly getRemoteNames: () => ReadonlySet<string>,
+  ) {}
+
   render(
     cellDiv: HTMLDivElement,
     rowIndex: number,
@@ -239,6 +267,9 @@ class CommitSubjectCellRenderer implements CellRendererIf {
     wrap.style.overflow = 'hidden';
     wrap.style.whiteSpace = 'nowrap';
 
+    const tagNames = this.getTagNames();
+    const remoteNames = this.getRemoteNames();
+
     if (isCommitGridRow(rawRow) && rawRow.graphRow.commit.refs.length > 0) {
       for (const refName of rawRow.graphRow.commit.refs) {
         const pill = document.createElement('span');
@@ -255,10 +286,10 @@ class CommitSubjectCellRenderer implements CellRendererIf {
           pill.style.background = 'var(--dc-accent)';
           pill.style.color = 'var(--dc-accent-fg)';
           pill.style.borderColor = 'var(--dc-accent)';
-        } else if (refName.startsWith('origin/')) {
+        } else if (remoteNames.has(refName)) {
           pill.style.background = 'var(--ed-diff-modified)';
           pill.style.color = 'var(--dc-text)';
-        } else if (refName.startsWith('v')) {
+        } else if (tagNames.has(refName)) {
           pill.style.background = 'var(--ed-diff-added)';
           pill.style.color = 'var(--dc-text)';
         } else {
@@ -428,6 +459,36 @@ function statusBadgeLetter(status: FileStatusKind): string {
               <span>Conflicts</span>
             </span>
           }
+          <button
+            type="button"
+            class="dc-gb-btn"
+            (click)="fetchRemotes()"
+            aria-label="Fetch remotes"
+            title="Fetch --all --prune"
+          >
+            <dc-icon name="download" [size]="13" />
+            <span>Fetch</span>
+          </button>
+          <button
+            type="button"
+            class="dc-gb-btn"
+            (click)="pullChanges(false)"
+            aria-label="Pull changes"
+            title="Git Pull"
+          >
+            <dc-icon name="arrow-down" [size]="13" />
+            <span>Pull</span>
+          </button>
+          <button
+            type="button"
+            class="dc-gb-btn"
+            (click)="pushChanges(false)"
+            aria-label="Push commits"
+            title="Git Push"
+          >
+            <dc-icon name="upload" [size]="13" />
+            <span>Push</span>
+          </button>
           <button
             type="button"
             class="dc-gb-btn"
@@ -603,6 +664,32 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       >
                         Checkout
                       </button>
+                      <button
+                        type="button"
+                        class="dc-gb-tree-action"
+                        title="Merge {{ item.node.fullName }} into HEAD"
+                        (click)="mergeSelectedBranch(item.node.fullName)"
+                      >
+                        Merge
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-gb-tree-action"
+                        title="Delete branch {{ item.node.fullName }}"
+                        (click)="requestDeleteBranch(item.node.fullName)"
+                      >
+                        Del
+                      </button>
+                    }
+                    @if (item.node.kind === 'tag' && item.node.fullName) {
+                      <button
+                        type="button"
+                        class="dc-gb-tree-action"
+                        title="Delete tag {{ item.node.fullName }}"
+                        (click)="deleteTag(item.node.fullName)"
+                      >
+                        Del
+                      </button>
                     }
                   }
                 </div>
@@ -698,6 +785,16 @@ function statusBadgeLetter(status: FileStatusKind): string {
               }
 
               <span class="dc-gb-count">{{ commitRows().length }} commits</span>
+              @if (hasMoreCommits()) {
+                <button
+                  type="button"
+                  class="dc-gb-btn compact"
+                  title="Load 500 more commits"
+                  (click)="loadMoreCommits()"
+                >
+                  <span>Load More</span>
+                </button>
+              }
             </div>
 
             <div class="dc-gb-grid-host">
@@ -757,6 +854,39 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <dc-icon name="git-diff" [size]="12" />
                       <span>Patch</span>
                     </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      title="Cherry-pick commit onto HEAD"
+                      (click)="cherryPickCommit(detail.commit.hash)"
+                    >
+                      <span>Cherry-Pick</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      title="Revert commit"
+                      (click)="revertCommitAction(detail.commit.hash)"
+                    >
+                      <span>Revert</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      title="Reset branch to this commit (mixed)"
+                      (click)="requestResetToCommit(detail.commit.hash, 'mixed')"
+                    >
+                      <span>Reset</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-gb-btn compact"
+                      title="Create tag on this commit"
+                      (click)="openTagDialog(detail.commit.hash)"
+                    >
+                      <dc-icon name="tag" [size]="12" />
+                      <span>Tag</span>
+                    </button>
                   </div>
                   <div class="dc-gb-meta-row">
                     <span class="dc-gb-meta-key">Author</span>
@@ -815,16 +945,27 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <dc-icon name="git-diff" [size]="12" tone="accent" />
                       <span>Diff: {{ diffPair.path }}</span>
                     </span>
-                    <button
-                      type="button"
-                      class="dc-gb-btn compact"
-                      aria-label="Close file diff"
-                      title="Close Diff"
-                      (click)="closeCommitFileDiff()"
-                    >
-                      <dc-icon name="close" [size]="12" />
-                      <span>Close Diff</span>
-                    </button>
+                    <div class="dc-gb-inline-actions">
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact"
+                        title="Open file in Super-Editor"
+                        (click)="openFileRequested.emit(diffPair.path)"
+                      >
+                        <dc-icon name="file" [size]="12" />
+                        <span>Open File</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact"
+                        aria-label="Close file diff"
+                        title="Close Diff"
+                        (click)="closeCommitFileDiff()"
+                      >
+                        <dc-icon name="close" [size]="12" />
+                        <span>Close Diff</span>
+                      </button>
+                    </div>
                   </div>
                   <div class="dc-gb-compare-wrap">
                     <dc-file-compare
@@ -906,6 +1047,26 @@ function statusBadgeLetter(status: FileStatusKind): string {
                         {{ file.staged ? 'Staged' : 'Unstaged' }}
                       </span>
                     </button>
+                    @if (file.status === 'conflicted') {
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact primary"
+                        title="Resolve merge conflicts in 3-way merge"
+                        (click)="openConflictMerge(file.path)"
+                      >
+                        <span>Resolve</span>
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="dc-gb-icon-btn"
+                        [attr.aria-label]="'Discard changes in ' + file.path"
+                        title="Discard changes (Rollback)"
+                        (click)="requestRollbackFile(file.path)"
+                      >
+                        <dc-icon name="undo" [size]="12" tone="danger" />
+                      </button>
+                    }
                     <button
                       type="button"
                       class="dc-gb-icon-btn"
@@ -999,29 +1160,68 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (keydown)="onPaneSashKeydown($event, 'staging')"
           ></div>
 
-          <!-- Right Preview: Working Tree Diff or Blame -->
+          <!-- Right Preview: Working Tree Diff, Hunk/Line Staging, or Blame -->
           <div class="dc-gb-working-preview">
             <div class="dc-gb-section-bar">
               <span class="dc-gb-section-title">
-                <dc-icon [name]="showBlame() ? 'history' : 'git-diff'" [size]="12" tone="accent" />
+                <dc-icon
+                  [name]="workingPreviewMode() === 'blame' ? 'history' : 'git-diff'"
+                  [size]="12"
+                  tone="accent"
+                />
                 <span>
                   {{
                     activeWorkingDiff()
-                      ? (showBlame() ? 'Blame: ' : 'Diff: ') + activeWorkingDiff()?.path
-                      : 'Select a modified file to preview diff or blame'
+                      ? (workingPreviewMode() === 'blame'
+                          ? 'Blame: '
+                          : workingPreviewMode() === 'hunks'
+                            ? 'Hunks: '
+                            : 'Diff: ') + activeWorkingDiff()?.path
+                      : 'Select a modified file to preview diff, stage hunks, or blame'
                   }}
                 </span>
               </span>
-              @if (activeWorkingDiff()) {
-                <button type="button" class="dc-gb-btn compact" (click)="toggleBlameView()">
-                  <dc-icon [name]="showBlame() ? 'git-diff' : 'history'" [size]="12" />
-                  <span>{{ showBlame() ? 'Show Diff' : 'Annotate / Blame' }}</span>
-                </button>
+              @if (activeWorkingDiff(); as pair) {
+                <div class="dc-gb-inline-actions">
+                  <button
+                    type="button"
+                    class="dc-gb-btn compact"
+                    [class.primary]="workingPreviewMode() === 'diff'"
+                    (click)="setWorkingPreviewMode('diff')"
+                  >
+                    <span>Diff</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-gb-btn compact"
+                    [class.primary]="workingPreviewMode() === 'hunks'"
+                    (click)="setWorkingPreviewMode('hunks')"
+                  >
+                    <span>Hunks &amp; Lines</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-gb-btn compact"
+                    [class.primary]="workingPreviewMode() === 'blame'"
+                    (click)="setWorkingPreviewMode('blame')"
+                  >
+                    <span>Blame</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="dc-gb-btn compact"
+                    title="Open file in Super-Editor"
+                    (click)="openFileRequested.emit(pair.path)"
+                  >
+                    <dc-icon name="file" [size]="12" />
+                    <span>Open</span>
+                  </button>
+                </div>
               }
             </div>
 
             @if (activeWorkingDiff(); as pair) {
-              @if (showBlame()) {
+              @if (workingPreviewMode() === 'blame') {
                 <div class="dc-gb-blame-table" role="region" aria-label="Git blame annotations">
                   @for (line of blameLines(); track line.lineNumber) {
                     <div class="dc-gb-blame-row">
@@ -1033,6 +1233,78 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     </div>
                   }
                 </div>
+              } @else if (workingPreviewMode() === 'hunks') {
+                <div class="dc-gb-hunk-panel" role="region" aria-label="Hunk and line staging">
+                  @for (hunk of activeWorkingHunks(); track $index; let hIdx = $index) {
+                    <div class="dc-gb-hunk-card">
+                      <div class="dc-gb-hunk-header">
+                        <code class="dc-gb-hash">
+                          @@ -{{ hunk.oldStart }},{{ hunk.oldCount }} +{{ hunk.newStart }},{{
+                            hunk.newCount
+                          }}
+                          @@
+                        </code>
+                        <div class="dc-gb-inline-actions">
+                          <button
+                            type="button"
+                            class="dc-gb-btn compact primary"
+                            (click)="stageHunk(hunk, false)"
+                          >
+                            <span>Stage Hunk</span>
+                          </button>
+                          @if (selectedLineCountForHunk(hIdx) > 0) {
+                            <button
+                              type="button"
+                              class="dc-gb-btn compact"
+                              (click)="stageHunk(hunk, true, hIdx)"
+                            >
+                              <span>Stage {{ selectedLineCountForHunk(hIdx) }} Line(s)</span>
+                            </button>
+                          }
+                          <button
+                            type="button"
+                            class="dc-gb-btn compact"
+                            (click)="unstageHunk(hunk)"
+                          >
+                            <span>Unstage Hunk</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="dc-gb-btn compact danger"
+                            (click)="revertHunk(hunk)"
+                          >
+                            <span>Revert Hunk</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="dc-gb-hunk-lines">
+                        @for (line of hunk.lines; track $index; let lIdx = $index) {
+                          <div
+                            class="dc-gb-hunk-line"
+                            [class.add]="line.startsWith('+')"
+                            [class.del]="line.startsWith('-')"
+                          >
+                            @if (line.startsWith('+') || line.startsWith('-')) {
+                              <input
+                                type="checkbox"
+                                [checked]="isHunkLineSelected(hIdx, lIdx)"
+                                [attr.aria-label]="'Select diff line ' + (lIdx + 1)"
+                                (change)="toggleHunkLineSelection(hIdx, lIdx)"
+                              />
+                            } @else {
+                              <span class="dc-gb-hunk-spacer"></span>
+                            }
+                            <code>{{ line }}</code>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  } @empty {
+                    <div class="dc-gb-empty">
+                      No unstaged unified hunks for this file (it may be untracked or fully staged).
+                    </div>
+                  }
+                </div>
               } @else {
                 <div class="dc-gb-compare-wrap full">
                   <dc-file-compare
@@ -1041,12 +1313,15 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [rightLabel]="pair.rightLabel"
                     [leftContent]="pair.leftContent"
                     [rightContent]="pair.rightContent"
+                    (leftContentChange)="onWorkingCompareLeftChange($event)"
+                    (rightContentChange)="onWorkingCompareRightChange($event)"
                   />
                 </div>
               }
             } @else {
               <div class="dc-gb-empty">
-                Click any changed file on the left to inspect its inline diff or blame annotations.
+                Click any changed file on the left to inspect its inline diff, stage hunks/lines, or
+                view blame annotations.
               </div>
             }
           </div>
@@ -1196,10 +1471,34 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       </div>
                       <div class="dc-gb-list-sub">{{ formatTimestamp(entry.timestamp) }}</div>
                     </div>
-                    <button type="button" class="dc-gb-btn compact" (click)="popStash(entry.index)">
-                      <dc-icon name="undo" [size]="12" />
-                      <span>Pop</span>
-                    </button>
+                    <div class="dc-gb-inline-actions">
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact"
+                        title="Apply stash without dropping"
+                        (click)="applyStash(entry.index)"
+                      >
+                        <span>Apply</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact"
+                        title="Pop stash"
+                        (click)="popStash(entry.index)"
+                      >
+                        <dc-icon name="undo" [size]="12" />
+                        <span>Pop</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-gb-btn compact danger"
+                        title="Drop stash"
+                        (click)="dropStash(entry.index)"
+                      >
+                        <dc-icon name="trash" [size]="12" />
+                        <span>Drop</span>
+                      </button>
+                    </div>
                   </div>
                 }
               </div>
@@ -1229,7 +1528,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
         </div>
       }
 
-      <!-- TAB 5-7: CHANGELISTS/SHELF, INTERACTIVE REBASE & PULL REQUESTS (Prompt 031) -->
+      <!-- TAB 5-7: CHANGELISTS/SHELF, INTERACTIVE REBASE & PULL REQUESTS (Prompts 031 & 052) -->
       @if (activeTab() === 'changelists' || activeTab() === 'rebase' || activeTab() === 'prs') {
         <dc-git-advanced-panels
           [panel]="
@@ -1239,10 +1538,77 @@ function statusBadgeLetter(status: FileStatusKind): string {
                 ? 'rebase'
                 : 'prs'
           "
+          [repoPath]="repoPath()"
+          [recentCommits]="commitRows()"
+          [workingFiles]="status().files"
           (checkoutPrBranch)="checkoutBranch($event)"
           (openFileRequested)="openFileRequested.emit($event)"
+          (rebaseExecuted)="onRebaseExecuted()"
+          (stateChanged)="refreshAll()"
         />
       }
+
+      <!-- Destructive Confirmation Modal (Discard / Reset / Delete Branch) -->
+      <dc-modal-dialog
+        [open]="pendingConfirm() !== null"
+        [title]="pendingConfirm()?.title ?? 'Confirm Action'"
+        width="440px"
+        (closed)="pendingConfirm.set(null)"
+      >
+        @if (pendingConfirm(); as confirm) {
+          <div class="dc-gb-confirm-body">
+            <p>{{ confirm.message }}</p>
+            <div class="dc-gb-inline-actions">
+              <button type="button" class="dc-gb-btn" (click)="pendingConfirm.set(null)">
+                Cancel
+              </button>
+              <button type="button" class="dc-gb-btn danger" (click)="runConfirmedAction()">
+                {{ confirm.confirmLabel }}
+              </button>
+            </div>
+          </div>
+        }
+      </dc-modal-dialog>
+
+      <!-- Create Tag Modal -->
+      <dc-modal-dialog
+        [open]="tagModalTarget() !== null"
+        title="Create Git Tag"
+        width="420px"
+        (closed)="tagModalTarget.set(null)"
+      >
+        <div class="dc-gb-confirm-body">
+          <label class="dc-gb-field">
+            <span>Tag Name</span>
+            <input
+              type="text"
+              class="dc-gb-input"
+              placeholder="v1.0.0"
+              [value]="newTagName()"
+              (input)="onNewTagNameInput($event)"
+              (keydown.enter)="submitCreateTag()"
+            />
+          </label>
+          <label class="dc-gb-field">
+            <span>Annotation Message (optional)</span>
+            <input
+              type="text"
+              class="dc-gb-input"
+              placeholder="Release notes..."
+              [value]="newTagMessage()"
+              (input)="onNewTagMessageInput($event)"
+            />
+          </label>
+          <div class="dc-gb-inline-actions">
+            <button type="button" class="dc-gb-btn" (click)="tagModalTarget.set(null)">
+              Cancel
+            </button>
+            <button type="button" class="dc-gb-btn primary" (click)="submitCreateTag()">
+              Create Tag
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
 
       <!-- VCS OPERATIONS POPUP (Ctrl+V) -->
       <dc-modal-dialog
@@ -2343,24 +2709,93 @@ function statusBadgeLetter(status: FileStatusKind): string {
       color: var(--dc-text-muted);
       flex-shrink: 0;
     }
+
+    .dc-gb-hunk-panel {
+      flex: 1 1 auto;
+      overflow: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dc-gb-hunk-card {
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      overflow: hidden;
+    }
+
+    .dc-gb-hunk-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      background: var(--dc-bg-tabwell);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-wrap: wrap;
+    }
+
+    .dc-gb-hunk-lines {
+      font-family: var(--dc-font-mono);
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-x: auto;
+    }
+
+    .dc-gb-hunk-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 8px;
+      white-space: pre;
+    }
+
+    .dc-gb-hunk-line.add {
+      background: var(--ed-diff-added);
+    }
+
+    .dc-gb-hunk-line.del {
+      background: var(--ed-diff-removed);
+    }
+
+    .dc-gb-hunk-spacer {
+      display: inline-block;
+      width: 14px;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-confirm-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--dc-text);
+    }
   `,
 })
 export class GitBrowserComponent {
   private readonly backend = inject(GIT_BACKEND_API);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly repoPath = input<string>('/workspace/dev-commander');
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
   readonly openFileRequested = output<string>();
+  readonly resolveConflictRequested = output<GitConflictThreeWayPayload>();
 
   readonly activeTab = signal<GitBrowserTab>('log');
   readonly branchPaneWidth = signal<number>(185);
   readonly detailPaneWidth = signal<number>(280);
   readonly stagingPaneWidth = signal<number>(340);
 
+  private activeResizeCleanup: (() => void) | null = null;
+
   startPaneResize(event: PointerEvent, pane: 'branch' | 'detail' | 'staging'): void {
     event.preventDefault();
+    this.activeResizeCleanup?.();
     const sash = event.currentTarget as HTMLElement | null;
     sash?.classList.add('dragging');
     const startX = event.clientX;
@@ -2387,19 +2822,21 @@ export class GitBrowserComponent {
       this.commitTableApi()?.repaintHard();
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       sash?.classList.remove('dragging');
       document.body.style.userSelect = prevUserSelect;
       document.body.style.cursor = prevCursor;
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      this.activeResizeCleanup = null;
       this.commitTableApi()?.repaintHard();
     };
 
+    this.activeResizeCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   }
 
   onPaneSashKeydown(event: KeyboardEvent, pane: 'branch' | 'detail' | 'staging'): void {
@@ -2448,8 +2885,17 @@ export class GitBrowserComponent {
   readonly commitMessage = signal<string>('');
   readonly amendCommit = signal<boolean>(false);
   readonly activeWorkingDiff = signal<GitFileDiffPair | null>(null);
-  readonly showBlame = signal<boolean>(false);
+  readonly workingPreviewMode = signal<WorkingPreviewMode>('diff');
+  readonly showBlame = computed(() => this.workingPreviewMode() === 'blame');
   readonly blameLines = signal<readonly BlameLine[]>([]);
+  readonly activeWorkingHunks = signal<readonly GitHunkPatchRequest[]>([]);
+  readonly selectedHunkLines = signal<Readonly<Record<number, ReadonlySet<number>>>>({});
+  readonly logLimit = signal<number>(500);
+  readonly knownAuthors = signal<readonly string[]>([]);
+  readonly pendingConfirm = signal<ConfirmActionState | null>(null);
+  readonly tagModalTarget = signal<string | null>(null);
+  readonly newTagName = signal<string>('');
+  readonly newTagMessage = signal<string>('');
 
   // Worktrees & Stash state
   readonly worktrees = signal<readonly WorktreeInfo[]>([]);
@@ -2479,14 +2925,36 @@ export class GitBrowserComponent {
     },
   };
 
+  readonly tagNameSet = computed(
+    () =>
+      new Set(
+        this.branches()
+          .filter((b) => b.kind === 'tag')
+          .map((b) => b.name),
+      ),
+  );
+
+  readonly remoteNameSet = computed(
+    () =>
+      new Set(
+        this.branches()
+          .filter((b) => b.kind === 'remote')
+          .map((b) => b.name),
+      ),
+  );
+
   private readonly metroGraphRenderer = new MetroGraphCellRenderer();
-  private readonly subjectRenderer = new CommitSubjectCellRenderer();
+  private readonly subjectRenderer = new CommitSubjectCellRenderer(
+    () => this.tagNameSet(),
+    () => this.remoteNameSet(),
+  );
 
   readonly dirtyCount = computed(() => this.status().files.length);
   readonly stagedCount = computed(() => this.status().files.filter((f) => f.staged).length);
   readonly canCommit = computed(
     () => this.commitMessage().trim().length > 0 && (this.stagedCount() > 0 || this.amendCommit()),
   );
+  readonly hasMoreCommits = computed(() => this.commitRows().length >= this.logLimit());
 
   readonly hasActiveFilters = computed(
     () =>
@@ -2496,7 +2964,7 @@ export class GitBrowserComponent {
   );
 
   readonly uniqueAuthors = computed<readonly string[]>(() => {
-    const names = new Set<string>();
+    const names = new Set<string>(this.knownAuthors());
     for (const row of this.commitRows()) {
       names.add(row.commit.author);
     }
@@ -2526,16 +2994,26 @@ export class GitBrowserComponent {
     return items;
   });
 
-  readonly commitGridRows = computed<readonly CommitGridRow[]>(() =>
-    this.commitRows().map((graphRow) => ({
-      graph: '',
-      subject: graphRow.commit.subject,
-      author: graphRow.commit.author,
-      date: formatCompactTimestamp(graphRow.commit.timestamp),
-      shortHash: graphRow.commit.shortHash,
-      graphRow,
-    })),
-  );
+  readonly commitGridRows = computed<readonly CommitGridRow[]>(() => {
+    const rows = this.commitRows();
+    return rows.map((graphRow, idx) => {
+      const incoming = new Set<number>();
+      if (idx > 0) {
+        for (const edge of rows[idx - 1].edges) {
+          incoming.add(edge.toLane);
+        }
+      }
+      return {
+        graph: '',
+        subject: graphRow.commit.subject,
+        author: graphRow.commit.author,
+        date: formatCompactTimestamp(graphRow.commit.timestamp),
+        shortHash: graphRow.commit.shortHash,
+        graphRow,
+        incomingLanes: incoming,
+      };
+    });
+  });
 
   readonly commitTableModel = computed<TableModelIf>(() =>
     TableFactory.createTableModel({
@@ -2573,6 +3051,46 @@ export class GitBrowserComponent {
   );
 
   readonly vcsOperations = computed<readonly VcsOperationItem[]>(() => [
+    {
+      id: 'fetch',
+      icon: 'download',
+      label: 'Fetch All Remotes (--prune)',
+      shortcut: '',
+      description: 'Fetch latest refs from all remotes and prune deleted branches',
+      run: () => void this.fetchRemotes(),
+    },
+    {
+      id: 'pull-merge',
+      icon: 'arrow-down',
+      label: 'Pull (Merge)',
+      shortcut: '',
+      description: 'Pull upstream commits into the current branch',
+      run: () => void this.pullChanges(false),
+    },
+    {
+      id: 'pull-rebase',
+      icon: 'git-merge',
+      label: 'Pull (--rebase)',
+      shortcut: '',
+      description: 'Pull upstream commits and rebase local branch onto upstream',
+      run: () => void this.pullChanges(true),
+    },
+    {
+      id: 'push',
+      icon: 'upload',
+      label: 'Push Current Branch',
+      shortcut: '',
+      description: 'Push committed changes to remote',
+      run: () => void this.pushChanges(false),
+    },
+    {
+      id: 'push-lease',
+      icon: 'upload',
+      label: 'Push (--force-with-lease)',
+      shortcut: '',
+      description: 'Safely force-push rewritten history after interactive rebase',
+      run: () => void this.pushChanges(true),
+    },
     {
       id: 'commit',
       icon: 'git-commit',
@@ -2660,22 +3178,19 @@ export class GitBrowserComponent {
   });
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.activeResizeCleanup?.();
+    });
+
     effect(() => {
       const repo = this.repoPath();
+      this.logLimit.set(500);
       void this.loadRepositoryState(repo);
     });
 
     effect(() => {
       const repo = this.repoPath();
-      const filter: CommitFilter = {
-        text: this.filterText().trim() || undefined,
-        regex: this.filterRegex(),
-        caseSensitive: this.filterCaseSensitive(),
-        branch: this.selectedBranchFilter() || undefined,
-        author: this.filterAuthor() || undefined,
-        limit: 500,
-      };
-      void this.loadCommitLog(repo, filter);
+      void this.loadCommitLog(repo, this.currentCommitFilter());
     });
 
     effect((onCleanup) => {
@@ -2762,13 +3277,24 @@ export class GitBrowserComponent {
   }
 
   refIcon(refName: string): DcIconName {
-    if (refName.startsWith('origin/')) {
+    if (this.remoteNameSet().has(refName)) {
       return 'globe';
     }
-    if (/^v\d/.test(refName)) {
+    if (this.tagNameSet().has(refName)) {
       return 'tag';
     }
     return 'git-branch';
+  }
+
+  private currentCommitFilter(): CommitFilter {
+    return {
+      text: this.filterText().trim() || undefined,
+      regex: this.filterRegex(),
+      caseSensitive: this.filterCaseSensitive(),
+      branch: this.selectedBranchFilter() || undefined,
+      author: this.filterAuthor() || undefined,
+      limit: this.logLimit(),
+    };
   }
 
   clearFeedback(): void {
@@ -2778,15 +3304,197 @@ export class GitBrowserComponent {
 
   async refreshAll(): Promise<void> {
     await this.loadRepositoryState(this.repoPath());
-    await this.loadCommitLog(this.repoPath(), {
-      text: this.filterText().trim() || undefined,
-      regex: this.filterRegex(),
-      caseSensitive: this.filterCaseSensitive(),
-      branch: this.selectedBranchFilter() || undefined,
-      author: this.filterAuthor() || undefined,
-      limit: 500,
-    });
+    await this.loadCommitLog(this.repoPath(), this.currentCommitFilter());
     this.notify('Repository refreshed.', false);
+  }
+
+  loadMoreCommits(): void {
+    this.logLimit.update((cur) => cur + 500);
+  }
+
+  async fetchRemotes(): Promise<void> {
+    if (!this.backend.fetch) return;
+    try {
+      const out = await this.backend.fetch(this.repoPath(), undefined, true);
+      await this.refreshAll();
+      this.notify(out || 'Fetched all remotes.', false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Fetch failed', true);
+    }
+  }
+
+  async pullChanges(rebase: boolean): Promise<void> {
+    if (!this.backend.pull) return;
+    try {
+      const out = await this.backend.pull(this.repoPath(), { rebase });
+      await this.refreshAll();
+      this.notify(out || (rebase ? 'Pulled with rebase.' : 'Pulled upstream changes.'), false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Pull failed', true);
+    }
+  }
+
+  async pushChanges(forceWithLease: boolean): Promise<void> {
+    try {
+      const branch = this.status().branch ?? undefined;
+      const out = await this.backend.push(this.repoPath(), {
+        branch,
+        forceWithLease,
+      });
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(out || 'Pushed successfully.', false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Push failed', true);
+    }
+  }
+
+  requestDeleteBranch(name: string): void {
+    this.pendingConfirm.set({
+      title: 'Delete Branch',
+      message: `Delete local branch "${name}"?`,
+      confirmLabel: 'Delete Branch',
+      run: async () => {
+        await this.backend.deleteBranch(this.repoPath(), name, false);
+        await this.refreshAll();
+        this.notify(`Deleted branch '${name}'.`, false);
+      },
+    });
+  }
+
+  async deleteTag(name: string): Promise<void> {
+    if (!this.backend.deleteTag) return;
+    try {
+      await this.backend.deleteTag(this.repoPath(), name);
+      await this.refreshAll();
+      this.notify(`Deleted tag '${name}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to delete tag', true);
+    }
+  }
+
+  openTagDialog(commitHash: string): void {
+    this.newTagName.set('');
+    this.newTagMessage.set('');
+    this.tagModalTarget.set(commitHash);
+  }
+
+  onNewTagNameInput(event: Event): void {
+    this.newTagName.set((event.target as HTMLInputElement).value);
+  }
+
+  onNewTagMessageInput(event: Event): void {
+    this.newTagMessage.set((event.target as HTMLInputElement).value);
+  }
+
+  async submitCreateTag(): Promise<void> {
+    const target = this.tagModalTarget();
+    const name = this.newTagName().trim();
+    if (!target || !name || !this.backend.createTag) return;
+    try {
+      await this.backend.createTag(
+        this.repoPath(),
+        name,
+        target,
+        this.newTagMessage().trim() || undefined,
+      );
+      this.tagModalTarget.set(null);
+      await this.refreshAll();
+      this.notify(`Created tag '${name}' at ${target.slice(0, 7)}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to create tag', true);
+    }
+  }
+
+  async cherryPickCommit(hash: string): Promise<void> {
+    if (!this.backend.cherryPick) return;
+    try {
+      const res = await this.backend.cherryPick(this.repoPath(), hash);
+      await this.refreshAll();
+      this.notify(
+        res.hasConflicts
+          ? `Cherry-pick conflicts in: ${res.conflictingFiles.join(', ')}`
+          : res.output || `Cherry-picked ${hash.slice(0, 7)}.`,
+        res.hasConflicts,
+      );
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Cherry-pick failed', true);
+    }
+  }
+
+  async revertCommitAction(hash: string): Promise<void> {
+    if (!this.backend.revertCommit) return;
+    try {
+      const res = await this.backend.revertCommit(this.repoPath(), hash);
+      await this.refreshAll();
+      this.notify(
+        res.hasConflicts
+          ? `Revert conflicts in: ${res.conflictingFiles.join(', ')}`
+          : res.output || `Reverted ${hash.slice(0, 7)}.`,
+        res.hasConflicts,
+      );
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Revert failed', true);
+    }
+  }
+
+  requestResetToCommit(hash: string, mode: ResetMode): void {
+    this.pendingConfirm.set({
+      title: `Git Reset (--${mode})`,
+      message: `Reset current branch to commit ${hash.slice(0, 7)} using --${mode} mode?`,
+      confirmLabel: `Reset --${mode}`,
+      run: async () => {
+        if (!this.backend.reset) return;
+        const out = await this.backend.reset(this.repoPath(), hash, mode);
+        await this.refreshAll();
+        this.notify(out || `Reset HEAD to ${hash.slice(0, 7)} (--${mode}).`, false);
+      },
+    });
+  }
+
+  requestRollbackFile(filePath: string): void {
+    this.pendingConfirm.set({
+      title: 'Discard Changes',
+      message: `Discard all uncommitted changes in "${filePath}"? This cannot be undone.`,
+      confirmLabel: 'Discard Changes',
+      run: async () => {
+        if (!this.backend.rollbackFile) return;
+        await this.backend.rollbackFile(this.repoPath(), filePath);
+        if (this.activeWorkingDiff()?.path === filePath) {
+          this.activeWorkingDiff.set(null);
+          this.activeWorkingHunks.set([]);
+        }
+        await this.reloadStatus();
+        this.notify(`Discarded changes in '${filePath}'.`, false);
+      },
+    });
+  }
+
+  async runConfirmedAction(): Promise<void> {
+    const action = this.pendingConfirm();
+    this.pendingConfirm.set(null);
+    if (!action) return;
+    try {
+      await action.run();
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Operation failed', true);
+    }
+  }
+
+  async openConflictMerge(filePath: string): Promise<void> {
+    if (!this.backend.getConflictVersions) {
+      this.openFileRequested.emit(filePath);
+      return;
+    }
+    try {
+      const payload = await this.backend.getConflictVersions(this.repoPath(), filePath);
+      this.resolveConflictRequested.emit(payload);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to load conflict versions', true);
+    }
+  }
+
+  onRebaseExecuted(): void {
+    void this.refreshAll();
   }
 
   // Branch tree handlers
@@ -2909,7 +3617,6 @@ export class GitBrowserComponent {
     try {
       const pair = await this.backend.getCommitFileDiff(this.repoPath(), hash, file.path);
       this.activeLogDiff.set(pair);
-      this.openFileRequested.emit(file.path);
     } catch (err) {
       this.notify(err instanceof Error ? err.message : 'Failed to load file diff', true);
     }
@@ -2953,44 +3660,157 @@ export class GitBrowserComponent {
   }
 
   async stageAll(): Promise<void> {
-    for (const file of this.status().files) {
-      if (!file.staged) {
-        await this.backend.stageFile(this.repoPath(), file.path);
+    try {
+      for (const file of this.status().files) {
+        if (!file.staged) {
+          await this.backend.stageFile(this.repoPath(), file.path);
+        }
       }
+      await this.reloadStatus();
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Stage all failed', true);
     }
-    await this.reloadStatus();
   }
 
   async unstageAll(): Promise<void> {
-    for (const file of this.status().files) {
-      if (file.staged) {
-        await this.backend.unstageFile(this.repoPath(), file.path);
+    try {
+      for (const file of this.status().files) {
+        if (file.staged) {
+          await this.backend.unstageFile(this.repoPath(), file.path);
+        }
       }
+      await this.reloadStatus();
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Unstage all failed', true);
     }
-    await this.reloadStatus();
   }
 
   async inspectWorkingFile(filePath: string): Promise<void> {
     try {
       const pair = await this.backend.getWorkingTreeFileDiff(this.repoPath(), filePath);
       this.activeWorkingDiff.set(pair);
-      if (this.showBlame()) {
+      this.selectedHunkLines.set({});
+      if (this.workingPreviewMode() === 'blame') {
         const blame = await this.backend.blameFile(this.repoPath(), filePath);
         this.blameLines.set(blame);
+      } else if (this.workingPreviewMode() === 'hunks') {
+        await this.reloadWorkingHunks(filePath);
       }
     } catch (err) {
       this.notify(err instanceof Error ? err.message : 'Failed to load diff', true);
     }
   }
 
-  async toggleBlameView(): Promise<void> {
-    const next = !this.showBlame();
-    this.showBlame.set(next);
+  async setWorkingPreviewMode(mode: WorkingPreviewMode): Promise<void> {
+    this.workingPreviewMode.set(mode);
     const current = this.activeWorkingDiff();
-    if (next && current) {
-      const blame = await this.backend.blameFile(this.repoPath(), current.path);
-      this.blameLines.set(blame);
+    if (!current) return;
+    try {
+      if (mode === 'blame') {
+        const blame = await this.backend.blameFile(this.repoPath(), current.path);
+        this.blameLines.set(blame);
+      } else if (mode === 'hunks') {
+        await this.reloadWorkingHunks(current.path);
+      }
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to switch preview mode', true);
     }
+  }
+
+  async toggleBlameView(): Promise<void> {
+    await this.setWorkingPreviewMode(this.showBlame() ? 'diff' : 'blame');
+  }
+
+  private async reloadWorkingHunks(filePath: string): Promise<void> {
+    if (!this.backend.diffFileUnified || !this.backend.parseDiffHunks) {
+      this.activeWorkingHunks.set([]);
+      return;
+    }
+    const rawDiff = await this.backend.diffFileUnified(this.repoPath(), filePath, false);
+    const parsed = rawDiff.trim() ? await this.backend.parseDiffHunks(rawDiff) : [];
+    this.activeWorkingHunks.set(parsed);
+    this.selectedHunkLines.set({});
+  }
+
+  isHunkLineSelected(hunkIndex: number, lineIndex: number): boolean {
+    return this.selectedHunkLines()[hunkIndex]?.has(lineIndex) ?? false;
+  }
+
+  selectedLineCountForHunk(hunkIndex: number): number {
+    return this.selectedHunkLines()[hunkIndex]?.size ?? 0;
+  }
+
+  toggleHunkLineSelection(hunkIndex: number, lineIndex: number): void {
+    this.selectedHunkLines.update((prev) => {
+      const nextSet = new Set(prev[hunkIndex] ?? []);
+      if (nextSet.has(lineIndex)) nextSet.delete(lineIndex);
+      else nextSet.add(lineIndex);
+      return { ...prev, [hunkIndex]: nextSet };
+    });
+  }
+
+  async stageHunk(
+    hunk: GitHunkPatchRequest,
+    selectedOnly: boolean,
+    hunkIndex?: number,
+  ): Promise<void> {
+    if (!this.backend.buildHunkPatch || !this.backend.stageHunkPatch) return;
+    try {
+      const indices =
+        selectedOnly && hunkIndex !== undefined
+          ? Array.from(this.selectedHunkLines()[hunkIndex] ?? [])
+          : undefined;
+      const patch = await this.backend.buildHunkPatch({
+        ...hunk,
+        selectedLineIndices: indices,
+        reverse: false,
+      });
+      await this.backend.stageHunkPatch(this.repoPath(), patch);
+      await this.reloadStatus();
+      await this.reloadWorkingHunks(hunk.filePath);
+      this.notify(
+        selectedOnly ? 'Staged selected diff lines.' : `Staged hunk in ${hunk.filePath}.`,
+        false,
+      );
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to stage hunk', true);
+    }
+  }
+
+  async unstageHunk(hunk: GitHunkPatchRequest): Promise<void> {
+    if (!this.backend.buildHunkPatch || !this.backend.unstageHunkPatch) return;
+    try {
+      const patch = await this.backend.buildHunkPatch({ ...hunk, reverse: true });
+      await this.backend.unstageHunkPatch(this.repoPath(), patch);
+      await this.reloadStatus();
+      await this.reloadWorkingHunks(hunk.filePath);
+      this.notify(`Unstaged hunk in ${hunk.filePath}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to unstage hunk', true);
+    }
+  }
+
+  async revertHunk(hunk: GitHunkPatchRequest): Promise<void> {
+    if (!this.backend.buildHunkPatch || !this.backend.revertHunkPatch) return;
+    try {
+      const patch = await this.backend.buildHunkPatch(hunk);
+      await this.backend.revertHunkPatch(this.repoPath(), patch);
+      await this.reloadStatus();
+      await this.reloadWorkingHunks(hunk.filePath);
+      this.notify(`Reverted hunk in ${hunk.filePath}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to revert hunk', true);
+    }
+  }
+
+  onWorkingCompareLeftChange(nextLeft: string): void {
+    const cur = this.activeWorkingDiff();
+    if (cur) this.activeWorkingDiff.set({ ...cur, leftContent: nextLeft });
+  }
+
+  onWorkingCompareRightChange(nextRight: string): void {
+    const cur = this.activeWorkingDiff();
+    if (cur) this.activeWorkingDiff.set({ ...cur, rightContent: nextRight });
   }
 
   applyConventionalTemplate(prefix: string): void {
@@ -3031,7 +3851,7 @@ export class GitBrowserComponent {
         extra = ` ${pushResult}`;
       }
       await this.loadRepositoryState(this.repoPath());
-      await this.loadCommitLog(this.repoPath(), { limit: 500 });
+      await this.loadCommitLog(this.repoPath(), this.currentCommitFilter());
       this.notify(`Committed ${hash.slice(0, 7)}.${extra}`, false);
     } catch (err) {
       this.notify(err instanceof Error ? err.message : 'Commit failed', true);
@@ -3113,6 +3933,28 @@ export class GitBrowserComponent {
     }
   }
 
+  async applyStash(index: number): Promise<void> {
+    if (!this.backend.stashApply) return;
+    try {
+      await this.backend.stashApply(this.repoPath(), index);
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(`Applied stash@{${index}}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to apply stash', true);
+    }
+  }
+
+  async dropStash(index: number): Promise<void> {
+    if (!this.backend.stashDrop) return;
+    try {
+      await this.backend.stashDrop(this.repoPath(), index);
+      await this.loadRepositoryState(this.repoPath());
+      this.notify(`Dropped stash@{${index}}.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to drop stash', true);
+    }
+  }
+
   async createWorkingTreePatch(): Promise<void> {
     try {
       const patch = await this.backend.createPatch(this.repoPath());
@@ -3167,6 +4009,13 @@ export class GitBrowserComponent {
   private async loadCommitLog(repo: string, filter: CommitFilter): Promise<void> {
     const rows = await this.backend.logCommits(repo, filter);
     this.commitRows.set(rows);
+    if (!filter.author) {
+      const nextAuthors = new Set<string>(this.knownAuthors());
+      for (const r of rows) {
+        nextAuthors.add(r.commit.author);
+      }
+      this.knownAuthors.set([...nextAuthors].sort((a, b) => a.localeCompare(b)));
+    }
     if (rows.length > 0) {
       const current = this.selectedDetail();
       const stillPresent = current && rows.some((r) => r.commit.hash === current.commit.hash);

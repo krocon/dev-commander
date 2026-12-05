@@ -85,11 +85,25 @@ export interface MergeResult {
   readonly conflictCount: number;
   readonly autoMergedCount: number;
   readonly hasConflicts: boolean;
+  readonly lineEnding?: string;
+  readonly trailingNewline?: boolean;
 }
 
 export type DirDiffStatus = 'identical' | 'modified' | 'leftOnly' | 'rightOnly';
 
 export type DirDiffFilter = 'all' | 'differencesOnly' | 'leftOnly' | 'rightOnly' | 'identical';
+
+export interface DirCompareOptions {
+  readonly ignorePatterns: readonly string[];
+  readonly respectGitignore: boolean;
+  readonly detectBinary: boolean;
+}
+
+export const DEFAULT_DIR_COMPARE_OPTIONS: DirCompareOptions = {
+  ignorePatterns: ['.git', 'node_modules', 'target', '.DS_Store', 'dist', '.angular'],
+  respectGitignore: true,
+  detectBinary: true,
+};
 
 export interface DirDiffEntry {
   readonly relPath: string;
@@ -101,6 +115,7 @@ export interface DirDiffEntry {
   readonly rightModifiedMs: number | null;
   readonly leftSha256: string | null;
   readonly rightSha256: string | null;
+  readonly isBinary?: boolean;
 }
 
 export interface FileComparePair {
@@ -112,6 +127,7 @@ export interface FileComparePair {
 }
 
 export interface DiffBackendApi {
+  readonly isDesktopLive?: boolean;
   computeDiff(left: string, right: string, options: DiffOptions): Promise<FullDiffResult>;
   applyHunkToLeft(left: string, right: string, hunk: DiffHunk): Promise<string>;
   applyHunkToRight(left: string, right: string, hunk: DiffHunk): Promise<string>;
@@ -127,10 +143,23 @@ export interface DiffBackendApi {
     rightDir: string,
     useSha256: boolean,
     filter: DirDiffFilter,
+    options?: DirCompareOptions,
   ): Promise<DirDiffEntry[]>;
-  syncEntryLeftToRight(leftDir: string, rightDir: string, relPath: string): Promise<void>;
-  syncEntryRightToLeft(leftDir: string, rightDir: string, relPath: string): Promise<void>;
+  syncEntryLeftToRight(
+    leftDir: string,
+    rightDir: string,
+    relPath: string,
+    deleteStale?: boolean,
+  ): Promise<void>;
+  syncEntryRightToLeft(
+    leftDir: string,
+    rightDir: string,
+    relPath: string,
+    deleteStale?: boolean,
+  ): Promise<void>;
   readFilePair(leftDir: string, rightDir: string, relPath: string): Promise<FileComparePair>;
+  readTextFile?(path: string): Promise<string>;
+  saveTextFile?(path: string, content: string): Promise<void>;
 }
 
 export const DIFF_BACKEND_API = new InjectionToken<DiffBackendApi>('DC_DIFF_BACKEND_API', {
@@ -1130,5 +1159,19 @@ export class InMemoryDiffBackend implements DiffBackendApi {
       leftContent: left?.content ?? '',
       rightContent: right?.content ?? '',
     };
+  }
+
+  async readTextFile(path: string): Promise<string> {
+    const norm = path.replace(/^[^/]+\//, '');
+    return this.leftTree.get(norm)?.content ?? this.rightTree.get(norm)?.content ?? '';
+  }
+
+  async saveTextFile(path: string, content: string): Promise<void> {
+    const norm = path.replace(/^[^/]+\//, '');
+    if (this.leftTree.has(norm)) {
+      this.leftTree.set(norm, { content, modifiedMs: Date.now() });
+    } else {
+      this.rightTree.set(norm, { content, modifiedMs: Date.now() });
+    }
   }
 }

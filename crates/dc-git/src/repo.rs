@@ -5,17 +5,19 @@
 //! worktrees across macOS, Linux, and Windows.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_relative_path};
 use regex::RegexBuilder;
 
 use crate::graph::build_commit_graph_rows;
 use crate::models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, StashEntry, WorkingTreeFile, WorktreeInfo,
+    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, ResetMode, StashEntry, WorkingTreeFile,
+    WorktreeInfo,
 };
 
 const FIELD_SEP: char = '\x1f';
@@ -72,6 +74,7 @@ impl GitRepo {
             validate_ref_arg(branch)?;
             args.push(branch.to_string());
         } else {
+            args.push("--exclude=refs/dev-commander/*".to_string());
             args.push("--all".to_string());
         }
 
@@ -130,6 +133,25 @@ impl GitRepo {
         }
 
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        if let Some(query) = filter
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            let mut commits = self.stream_filtered_log_commits(
+                &arg_refs,
+                query,
+                filter.regex,
+                filter.case_sensitive,
+                filter.offset.unwrap_or(0),
+                filter.limit,
+                filter.branch.is_none(),
+            )?;
+            return Ok(build_commit_graph_rows(&mut commits));
+        }
+
         let output = match self.run_git_raw(&arg_refs)? {
             GitOutput {
                 success: true,
@@ -157,26 +179,105 @@ impl GitRepo {
         };
 
         let mut commits = parse_log_records(&output);
+        Ok(build_commit_graph_rows(&mut commits))
+    }
 
-        if let Some(query) = filter
-            .text
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-        {
-            commits = filter_commits_by_text(commits, query, filter.regex, filter.case_sensitive)?;
-            let offset = filter.offset.unwrap_or(0);
-            if offset >= commits.len() {
-                commits.clear();
-            } else if offset > 0 {
-                commits.drain(0..offset);
-            }
-            if let Some(limit) = filter.limit {
-                commits.truncate(limit);
+    #[allow(clippy::too_many_arguments)]
+    fn stream_filtered_log_commits(
+        &self,
+        args: &[&str],
+        query: &str,
+        use_regex: bool,
+        case_sensitive: bool,
+        offset: usize,
+        limit: Option<usize>,
+        allow_empty_unborn: bool,
+    ) -> DcResult<Vec<CommitEntry>> {
+        let matcher = CommitTextMatcher::new(query, use_regex, case_sensitive)?;
+        let target_matches = limit.map(|l| offset.saturating_add(l));
+
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| DcError::from_io(err, &self.root))?;
+
+        let stderr_handle = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf);
+                buf
+            })
+        });
+
+        let mut commits = Vec::new();
+        let mut matched_seen = 0_usize;
+        let mut stopped_early = false;
+
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = BufReader::new(stdout);
+            let mut raw_record = Vec::with_capacity(512);
+            loop {
+                raw_record.clear();
+                let bytes_read = reader
+                    .read_until(RECORD_SEP as u8, &mut raw_record)
+                    .map_err(|err| DcError::from_io(err, &self.root))?;
+                if bytes_read == 0 {
+                    break;
+                }
+                if raw_record.last() == Some(&(RECORD_SEP as u8)) {
+                    raw_record.pop();
+                }
+                let text = String::from_utf8_lossy(&raw_record);
+                let Some(entry) = parse_single_log_record(&text) else {
+                    continue;
+                };
+                if !matcher.matches(&entry) {
+                    continue;
+                }
+                if matched_seen >= offset {
+                    commits.push(entry);
+                }
+                matched_seen += 1;
+                if let Some(target) = target_matches
+                    && matched_seen >= target
+                {
+                    stopped_early = true;
+                    break;
+                }
             }
         }
 
-        Ok(build_commit_graph_rows(&mut commits))
+        if stopped_early {
+            let _ = child.kill();
+        }
+        let status = child
+            .wait()
+            .map_err(|err| DcError::from_io(err, &self.root))?;
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        if !stopped_early && !status.success() {
+            let err_text = String::from_utf8_lossy(&stderr_bytes);
+            if allow_empty_unborn
+                && (err_text.contains("does not have any commits yet")
+                    || err_text.contains("bad default revision"))
+            {
+                return Ok(Vec::new());
+            }
+            return Err(DcError::with_path(
+                DcErrorCode::Internal,
+                err_text.trim().to_string(),
+                &self.root,
+            ));
+        }
+
+        Ok(commits)
     }
 
     /// Fetches full commit metadata, body, and changed file statistics for `hash`.
@@ -348,16 +449,342 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Merges `branch` into the current HEAD, surfacing merge conflicts in [`MergeBranchResult`].
-    pub fn merge_branch(&self, branch: &str) -> DcResult<MergeBranchResult> {
-        let trimmed = branch.trim();
-        validate_ref_arg(trimmed)?;
+    /// Resolves the actual `.git` directory (supporting both standard repos and linked worktrees).
+    pub fn git_dir(&self) -> DcResult<PathBuf> {
+        let out = self.run_git(&["rev-parse", "--git-dir"])?;
+        let trimmed = out.trim();
+        let path = PathBuf::from(trimmed);
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            Ok(self.root.join(path))
+        }
+    }
 
-        let out = self.run_git_raw(&["merge", "--no-edit", trimmed])?;
+    /// Renames a local branch from `old_name` to `new_name` (`git branch -m`).
+    pub fn rename_branch(&self, old_name: &str, new_name: &str) -> DcResult<()> {
+        let old_trimmed = old_name.trim();
+        let new_trimmed = new_name.trim();
+        validate_branch_name(old_trimmed)?;
+        validate_branch_name(new_trimmed)?;
+        self.run_git(&["branch", "-m", old_trimmed, new_trimmed])?;
+        Ok(())
+    }
+
+    /// Pushes local commits to a remote (optionally setting upstream or using `--force-with-lease`).
+    pub fn push(
+        &self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+        set_upstream: bool,
+        force_with_lease: bool,
+    ) -> DcResult<String> {
+        let mut args = vec!["push"];
+        if set_upstream {
+            args.push("--set-upstream");
+        }
+        if force_with_lease {
+            args.push("--force-with-lease");
+        }
+        let remote_val = remote.map(str::trim).filter(|s| !s.is_empty());
+        let branch_val = branch.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(r) = remote_val {
+            validate_ref_arg(r)?;
+            args.push(r);
+        } else if set_upstream || branch_val.is_some() {
+            args.push("origin");
+        }
+        if let Some(b) = branch_val {
+            validate_ref_arg(b)?;
+            args.push(b);
+        }
+        self.run_git_combined(&args)
+    }
+
+    /// Pulls commits from a remote using merge or rebase (`--rebase`).
+    pub fn pull(
+        &self,
+        remote: Option<&str>,
+        branch: Option<&str>,
+        rebase: bool,
+    ) -> DcResult<String> {
+        let mut args = vec!["pull"];
+        if rebase {
+            args.push("--rebase");
+        }
+        if let Some(r) = remote.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_ref_arg(r)?;
+            args.push(r);
+            if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+                validate_ref_arg(b)?;
+                args.push(b);
+            }
+        }
+        self.run_git_combined(&args)
+    }
+
+    /// Fetches remote references (`--all` when `remote` is `None`, optionally `--prune`).
+    pub fn fetch(&self, remote: Option<&str>, prune: bool) -> DcResult<String> {
+        let mut args = vec!["fetch"];
+        if prune {
+            args.push("--prune");
+        }
+        if let Some(r) = remote.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_ref_arg(r)?;
+            args.push(r);
+        } else {
+            args.push("--all");
+        }
+        self.run_git_combined(&args)
+    }
+
+    /// Clones a repository from `url` into `destination`, streaming `--progress` lines to `on_progress`.
+    pub fn clone_repo<F>(
+        url: &str,
+        destination: impl AsRef<Path>,
+        mut on_progress: F,
+    ) -> DcResult<Self>
+    where
+        F: FnMut(&str),
+    {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() || trimmed_url.starts_with('-') || trimmed_url.contains('\0') {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Clone URL must not be empty or start with '-'",
+            ));
+        }
+        let dest = destination.as_ref().to_path_buf();
+        let dest_str = dest.to_string_lossy().into_owned();
+        if dest_str.trim().is_empty() || dest_str.starts_with('-') {
+            return Err(DcError::new(
+                DcErrorCode::InvalidPath,
+                "Clone destination path is invalid",
+            ));
+        }
+
+        let mut child = Command::new("git")
+            .args(["clone", "--progress", "--", trimmed_url, &dest_str])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| DcError::from_io(err, &dest))?;
+
+        let mut stderr_lines = Vec::new();
+        if let Some(stderr) = child.stderr.take() {
+            let mut reader = BufReader::new(stderr);
+            let mut chunk = Vec::new();
+            loop {
+                chunk.clear();
+                let mut byte = [0_u8; 1];
+                let mut eof = false;
+                loop {
+                    match reader.read(&mut byte) {
+                        Ok(0) => {
+                            eof = true;
+                            break;
+                        }
+                        Ok(_) => {
+                            if byte[0] == b'\r' || byte[0] == b'\n' {
+                                break;
+                            }
+                            chunk.push(byte[0]);
+                        }
+                        Err(err) => return Err(DcError::from_io(err, &dest)),
+                    }
+                }
+                if !chunk.is_empty() {
+                    let line = String::from_utf8_lossy(&chunk).trim().to_string();
+                    if !line.is_empty() {
+                        on_progress(&line);
+                        stderr_lines.push(line);
+                    }
+                }
+                if eof {
+                    break;
+                }
+            }
+        }
+
+        let status = child.wait().map_err(|err| DcError::from_io(err, &dest))?;
+        if status.success() {
+            Ok(Self { root: dest })
+        } else {
+            let msg = if stderr_lines.is_empty() {
+                "git clone failed".to_string()
+            } else {
+                stderr_lines.join("\n")
+            };
+            Err(DcError::with_path(DcErrorCode::Internal, msg, &dest))
+        }
+    }
+
+    /// Resets the current branch to `target` using `Soft`, `Mixed`, or `Hard` mode.
+    pub fn reset(&self, target: &str, mode: ResetMode) -> DcResult<String> {
+        let trimmed = target.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_git_combined(&["reset", mode.as_git_flag(), trimmed])
+    }
+
+    /// Rebases the current branch onto `upstream`, reporting conflicts cleanly.
+    pub fn rebase(&self, upstream: &str) -> DcResult<MergeBranchResult> {
+        let trimmed = upstream.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_conflict_aware_op(&["rebase", trimmed])
+    }
+
+    /// Applies commit `commit` onto HEAD (`git cherry-pick`), reporting conflicts cleanly.
+    pub fn cherry_pick(&self, commit: &str) -> DcResult<MergeBranchResult> {
+        let trimmed = commit.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_conflict_aware_op(&["cherry-pick", trimmed])
+    }
+
+    /// Creates a new commit reverting `commit` (`git revert --no-edit`), reporting conflicts cleanly.
+    pub fn revert_commit(&self, commit: &str) -> DcResult<MergeBranchResult> {
+        let trimmed = commit.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_conflict_aware_op(&["revert", "--no-edit", trimmed])
+    }
+
+    /// Creates a lightweight or annotated tag.
+    pub fn create_tag(
+        &self,
+        name: &str,
+        target: Option<&str>,
+        message: Option<&str>,
+    ) -> DcResult<()> {
+        let trimmed = name.trim();
+        validate_branch_name(trimmed)?;
+        let mut args = vec!["tag"];
+        if let Some(msg) = message.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("-a");
+            args.push(trimmed);
+            args.push("-m");
+            args.push(msg);
+        } else {
+            args.push(trimmed);
+        }
+        if let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) {
+            validate_ref_arg(t)?;
+            args.push(t);
+        }
+        self.run_git(&args)?;
+        Ok(())
+    }
+
+    /// Deletes a local tag (`git tag -d`).
+    pub fn delete_tag(&self, name: &str) -> DcResult<()> {
+        let trimmed = name.trim();
+        validate_branch_name(trimmed)?;
+        self.run_git(&["tag", "-d", trimmed])?;
+        Ok(())
+    }
+
+    /// Adds a new remote (`git remote add <name> <url>`).
+    pub fn add_remote(&self, name: &str, url: &str) -> DcResult<()> {
+        let trimmed_name = name.trim();
+        let trimmed_url = url.trim();
+        validate_branch_name(trimmed_name)?;
+        if trimmed_url.is_empty() || trimmed_url.starts_with('-') || trimmed_url.contains('\0') {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Remote URL must not be empty or start with '-'",
+            ));
+        }
+        self.run_git(&["remote", "add", trimmed_name, trimmed_url])?;
+        Ok(())
+    }
+
+    /// Removes a configured remote (`git remote remove <name>`).
+    pub fn remove_remote(&self, name: &str) -> DcResult<()> {
+        let trimmed_name = name.trim();
+        validate_branch_name(trimmed_name)?;
+        self.run_git(&["remote", "remove", trimmed_name])?;
+        Ok(())
+    }
+
+    /// Discards uncommitted working-tree changes for `path` (or removes an untracked file safely).
+    pub fn rollback_file(&self, path: &str) -> DcResult<()> {
+        validate_path_arg(path)?;
+        let normalized = path.trim().replace('\\', "/");
+        let is_tracked = self
+            .run_git_raw(&["ls-files", "--error-unmatch", "--", &normalized])?
+            .success;
+        if is_tracked {
+            let has_head = self
+                .run_git_raw(&["rev-parse", "--verify", "HEAD"])?
+                .success;
+            if has_head {
+                self.run_git(&["checkout", "HEAD", "--", &normalized])?;
+            } else {
+                self.run_git(&["checkout", "--", &normalized])?;
+            }
+            return Ok(());
+        }
+
+        // Untracked file: remove only inside confined repository root.
+        let abs = resolve_confined_relative_path(&self.root, Path::new(&normalized))?;
+        if abs.exists() {
+            let meta = std::fs::symlink_metadata(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            } else {
+                std::fs::remove_file(&abs).map_err(|e| DcError::from_io(e, &abs))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a unified diff patch to the working tree (`git apply`, or `--check` when `check_only`).
+    pub fn apply_patch(&self, patch: &str, check_only: bool) -> DcResult<String> {
+        if patch.trim().is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Patch must not be empty",
+            ));
+        }
+        let args: &[&str] = if check_only {
+            &["apply", "--check", "--whitespace=nowarn", "-"]
+        } else {
+            &["apply", "--whitespace=nowarn", "-"]
+        };
+        self.run_git_with_stdin(args, patch)
+    }
+
+    /// Applies stash entry `stash@{index}` without removing it from the stash stack.
+    pub fn stash_apply(&self, index: usize) -> DcResult<()> {
+        let spec = format!("stash@{{{index}}}");
+        self.run_git(&["stash", "apply", &spec])?;
+        Ok(())
+    }
+
+    /// Drops stash entry `stash@{index}` from the stash stack.
+    pub fn stash_drop(&self, index: usize) -> DcResult<()> {
+        let spec = format!("stash@{{{index}}}");
+        self.run_git(&["stash", "drop", &spec])?;
+        Ok(())
+    }
+
+    /// Returns the raw unified diff for `path` (staged when `cached` is true, working tree otherwise).
+    pub fn diff_file_unified(&self, path: &str, cached: bool) -> DcResult<String> {
+        validate_path_arg(path)?;
+        let normalized = path.trim().replace('\\', "/");
+        if cached {
+            self.run_git(&["diff", "--cached", "--no-color", "--", &normalized])
+        } else {
+            self.run_git(&["diff", "--no-color", "--", &normalized])
+        }
+    }
+
+    fn run_conflict_aware_op(&self, args: &[&str]) -> DcResult<MergeBranchResult> {
+        let out = self.run_git_raw(args)?;
         let combined = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
         )
         .trim()
         .to_string();
@@ -392,6 +819,13 @@ impl GitRepo {
             combined,
             &self.root,
         ))
+    }
+
+    /// Merges `branch` into the current HEAD, surfacing merge conflicts in [`MergeBranchResult`].
+    pub fn merge_branch(&self, branch: &str) -> DcResult<MergeBranchResult> {
+        let trimmed = branch.trim();
+        validate_ref_arg(trimmed)?;
+        self.run_conflict_aware_op(&["merge", "--no-edit", trimmed])
     }
 
     /// Stages a file path into the Git index.
@@ -656,8 +1090,81 @@ impl GitRepo {
         let trimmed_rev = revision.trim();
         validate_ref_arg(trimmed_rev)?;
         validate_path_arg(path)?;
-        let spec = format!("{trimmed_rev}:{path}");
+        // Git object specs always require forward slashes even on Windows.
+        let normalized_path = path.trim().replace('\\', "/");
+        let spec = format!("{trimmed_rev}:{normalized_path}");
         self.run_git(&["show", &spec])
+    }
+
+    fn run_git_combined(&self, args: &[&str]) -> DcResult<String> {
+        let out = self.run_git_raw(args)?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let combined = match (stdout.is_empty(), stderr.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => stdout,
+            (true, false) => stderr,
+            (false, false) => format!("{stdout}\n{stderr}"),
+        };
+        if out.success {
+            Ok(combined)
+        } else {
+            let message = if combined.is_empty() {
+                format!("git {} failed", args.first().copied().unwrap_or_default())
+            } else {
+                combined
+            };
+            Err(DcError::with_path(
+                DcErrorCode::Internal,
+                message,
+                &self.root,
+            ))
+        }
+    }
+
+    fn run_git_with_stdin(&self, args: &[&str], stdin_data: &str) -> DcResult<String> {
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| DcError::from_io(err, &self.root))?;
+
+        let writer = child.stdin.take().map(|mut stdin| {
+            let payload = stdin_data.as_bytes().to_vec();
+            std::thread::spawn(move || stdin.write_all(&payload))
+        });
+
+        let output = child
+            .wait_with_output()
+            .map_err(|err| DcError::from_io(err, &self.root))?;
+
+        if let Some(handle) = writer {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) if !output.status.success() => {}
+                Ok(Err(err)) => return Err(DcError::from_io(err, &self.root)),
+                Err(_) => {
+                    return Err(DcError::new(
+                        DcErrorCode::Internal,
+                        "git stdin writer thread panicked",
+                    ));
+                }
+            }
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.status.success() {
+            Ok(if stdout.is_empty() { stderr } else { stdout })
+        } else {
+            let msg = if stderr.is_empty() { stdout } else { stderr };
+            Err(DcError::with_path(DcErrorCode::Internal, msg, &self.root))
+        }
     }
 
     fn run_git(&self, args: &[&str]) -> DcResult<String> {
@@ -840,7 +1347,9 @@ fn build_prefix_tree(prefix: &str, refs: &[&BranchRef]) -> Vec<BranchTreeNode> {
 fn validate_ref_arg(value: &str) -> DcResult<()> {
     if value.is_empty()
         || value.starts_with('-')
-        || value.chars().any(|c| c.is_control() || c == '\0')
+        || value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\0')
     {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
@@ -895,75 +1404,81 @@ fn parse_refs(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn parse_log_records(output: &str) -> Vec<CommitEntry> {
-    let mut commits = Vec::new();
-    for record in output.split(RECORD_SEP) {
-        let trimmed = record.trim_matches(|c| c == '\n' || c == '\r');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = trimmed.split(FIELD_SEP).collect();
-        if parts.len() < 7 {
-            continue;
-        }
-        commits.push(CommitEntry {
-            hash: parts[0].to_string(),
-            short_hash: parts[1].to_string(),
-            author: parts[2].to_string(),
-            timestamp: parts[3].to_string(),
-            subject: parts[4].to_string(),
-            parents: parse_parents(parts[5]),
-            refs: parse_refs(parts[6]),
-            lane: 0,
-        });
+fn parse_single_log_record(record: &str) -> Option<CommitEntry> {
+    let trimmed = record.trim_matches(|c| c == '\n' || c == '\r');
+    if trimmed.is_empty() {
+        return None;
     }
-    commits
+    let parts: Vec<&str> = trimmed.split(FIELD_SEP).collect();
+    if parts.len() < 7 {
+        return None;
+    }
+    Some(CommitEntry {
+        hash: parts[0].to_string(),
+        short_hash: parts[1].to_string(),
+        author: parts[2].to_string(),
+        timestamp: parts[3].to_string(),
+        subject: parts[4].to_string(),
+        parents: parse_parents(parts[5]),
+        refs: parse_refs(parts[6]),
+        lane: 0,
+    })
 }
 
-fn filter_commits_by_text(
-    commits: Vec<CommitEntry>,
-    query: &str,
-    use_regex: bool,
-    case_sensitive: bool,
-) -> DcResult<Vec<CommitEntry>> {
-    if use_regex {
-        let re = RegexBuilder::new(query)
-            .case_insensitive(!case_sensitive)
-            .build()
-            .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
-        Ok(commits
-            .into_iter()
-            .filter(|c| {
+fn parse_log_records(output: &str) -> Vec<CommitEntry> {
+    output
+        .split(RECORD_SEP)
+        .filter_map(parse_single_log_record)
+        .collect()
+}
+
+enum CommitTextMatcher {
+    Regex(regex::Regex),
+    CaseSensitive(String),
+    CaseInsensitive(String),
+}
+
+impl CommitTextMatcher {
+    fn new(query: &str, use_regex: bool, case_sensitive: bool) -> DcResult<Self> {
+        if use_regex {
+            let re = RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.to_string()))?;
+            Ok(Self::Regex(re))
+        } else if case_sensitive {
+            Ok(Self::CaseSensitive(query.to_string()))
+        } else {
+            Ok(Self::CaseInsensitive(query.to_lowercase()))
+        }
+    }
+
+    fn matches(&self, c: &CommitEntry) -> bool {
+        match self {
+            Self::Regex(re) => {
                 re.is_match(&c.subject)
                     || re.is_match(&c.hash)
                     || re.is_match(&c.short_hash)
                     || re.is_match(&c.author)
                     || c.refs.iter().any(|r| re.is_match(r))
-            })
-            .collect())
-    } else if case_sensitive {
-        Ok(commits
-            .into_iter()
-            .filter(|c| {
-                c.subject.contains(query)
-                    || c.hash.contains(query)
-                    || c.short_hash.contains(query)
-                    || c.author.contains(query)
-                    || c.refs.iter().any(|r| r.contains(query))
-            })
-            .collect())
-    } else {
-        let needle = query.to_lowercase();
-        Ok(commits
-            .into_iter()
-            .filter(|c| {
-                c.subject.to_lowercase().contains(&needle)
-                    || c.hash.to_lowercase().contains(&needle)
-                    || c.short_hash.to_lowercase().contains(&needle)
-                    || c.author.to_lowercase().contains(&needle)
-                    || c.refs.iter().any(|r| r.to_lowercase().contains(&needle))
-            })
-            .collect())
+            }
+            Self::CaseSensitive(q) => {
+                c.subject.contains(q.as_str())
+                    || c.hash.contains(q.as_str())
+                    || c.short_hash.contains(q.as_str())
+                    || c.author.contains(q.as_str())
+                    || c.refs.iter().any(|r| r.contains(q.as_str()))
+            }
+            Self::CaseInsensitive(needle) => {
+                c.subject.to_lowercase().contains(needle.as_str())
+                    || c.hash.to_lowercase().contains(needle.as_str())
+                    || c.short_hash.to_lowercase().contains(needle.as_str())
+                    || c.author.to_lowercase().contains(needle.as_str())
+                    || c.refs
+                        .iter()
+                        .any(|r| r.to_lowercase().contains(needle.as_str()))
+            }
+        }
     }
 }
 

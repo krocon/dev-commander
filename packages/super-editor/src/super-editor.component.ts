@@ -1991,7 +1991,7 @@ const IS_MAC =
 
     .se-blame-inline {
       margin-left: 18px;
-      color: var(--ed-ghost-fg);
+      color: var(--dc-text-secondary);
       font-family: var(--dc-font-ui);
       font-size: 11px;
     }

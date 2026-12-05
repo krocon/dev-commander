@@ -153,7 +153,101 @@ export interface GitFileDiffPair {
   readonly rightContent: string;
 }
 
+export type ResetMode = 'soft' | 'mixed' | 'hard';
+export type PrMergeStrategy = 'merge' | 'squash' | 'rebase';
+export type RebaseTodoAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
+
+export interface GitHunkPatchRequest {
+  readonly filePath: string;
+  readonly oldStart: number;
+  readonly oldCount: number;
+  readonly newStart: number;
+  readonly newCount: number;
+  readonly lines: readonly string[];
+  readonly selectedLineIndices?: readonly number[];
+  readonly reverse?: boolean;
+}
+
+export interface GitChangelistRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly comment: string;
+  readonly isDefault: boolean;
+  readonly files: readonly string[];
+}
+
+export interface GitShelvedPatchRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly createdAtMs: number;
+  readonly files: readonly string[];
+  readonly patchFile: string;
+  readonly baseCommit?: string | null;
+}
+
+export interface GitChangelistState {
+  readonly activeChangelistId: string;
+  readonly changelists: readonly GitChangelistRecord[];
+  readonly shelf: readonly GitShelvedPatchRecord[];
+}
+
+export interface GitRebasePlanItem {
+  readonly hash: string;
+  readonly action: RebaseTodoAction;
+  readonly subject: string;
+  readonly newMessage?: string | null;
+}
+
+export interface GitInteractiveRebaseResult {
+  readonly completed: boolean;
+  readonly hasConflicts: boolean;
+  readonly pausedForEdit: boolean;
+  readonly recoveryRef: string;
+  readonly recoveryCommit: string;
+  readonly output: string;
+}
+
+export interface GitPullRequestSummary {
+  readonly number: number;
+  readonly title: string;
+  readonly author: string;
+  readonly sourceBranch: string;
+  readonly targetBranch: string;
+  readonly state: 'open' | 'merged' | 'closed' | 'draft';
+  readonly ciStatus: 'passed' | 'failed' | 'pending' | 'unknown';
+  readonly reviewDecision: string;
+  readonly commentCount: number;
+  readonly url: string;
+  readonly updatedAt: string;
+  readonly provider: 'gitHub' | 'gitLab' | 'mock';
+}
+
+export interface GitPullRequestComment {
+  readonly id: string;
+  readonly author: string;
+  readonly body: string;
+  readonly createdAt: string;
+  readonly filePath?: string | null;
+  readonly line?: number | null;
+  readonly resolved: boolean;
+}
+
+export interface GitPullRequestDetail {
+  readonly summary: GitPullRequestSummary;
+  readonly body: string;
+  readonly changedFiles: readonly string[];
+  readonly comments: readonly GitPullRequestComment[];
+}
+
+export interface GitConflictThreeWayPayload {
+  readonly path: string;
+  readonly base: string;
+  readonly left: string;
+  readonly right: string;
+}
+
 export interface GitBackendApi {
+  readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
   logCommits(repoPath: string, filter: CommitFilter): Promise<readonly CommitGraphRow[]>;
   getCommitDetail(repoPath: string, hash: string): Promise<CommitDetail>;
@@ -167,12 +261,41 @@ export interface GitBackendApi {
     startPoint?: string,
     checkout?: boolean,
   ): Promise<void>;
+  renameBranch?(repoPath: string, oldName: string, newName: string): Promise<void>;
   deleteBranch(repoPath: string, name: string, force?: boolean): Promise<void>;
   mergeBranch(repoPath: string, branch: string): Promise<MergeBranchResult>;
   stageFile(repoPath: string, filePath: string): Promise<void>;
   unstageFile(repoPath: string, filePath: string): Promise<void>;
+  rollbackFile?(repoPath: string, filePath: string): Promise<void>;
   commit(repoPath: string, message: string, amend?: boolean): Promise<string>;
-  push(repoPath: string): Promise<string>;
+  push(
+    repoPath: string,
+    options?: {
+      readonly remote?: string;
+      readonly branch?: string;
+      readonly setUpstream?: boolean;
+      readonly forceWithLease?: boolean;
+    },
+  ): Promise<string>;
+  pull?(
+    repoPath: string,
+    options?: { readonly remote?: string; readonly branch?: string; readonly rebase?: boolean },
+  ): Promise<string>;
+  fetch?(repoPath: string, remote?: string, prune?: boolean): Promise<string>;
+  cloneRepo?(
+    url: string,
+    destination: string,
+    onProgress?: (line: string) => void,
+  ): Promise<string>;
+  reset?(repoPath: string, target: string, mode: ResetMode): Promise<string>;
+  rebase?(repoPath: string, upstream: string): Promise<MergeBranchResult>;
+  cherryPick?(repoPath: string, commit: string): Promise<MergeBranchResult>;
+  revertCommit?(repoPath: string, commit: string): Promise<MergeBranchResult>;
+  createTag?(repoPath: string, name: string, target?: string, message?: string): Promise<void>;
+  deleteTag?(repoPath: string, name: string): Promise<void>;
+  addRemote?(repoPath: string, name: string, url: string): Promise<void>;
+  removeRemote?(repoPath: string, name: string): Promise<void>;
+  applyPatch?(repoPath: string, patch: string, checkOnly?: boolean): Promise<string>;
   listWorktrees(repoPath: string): Promise<readonly WorktreeInfo[]>;
   addWorktree(
     repoPath: string,
@@ -184,6 +307,8 @@ export interface GitBackendApi {
   stashPush(repoPath: string, message?: string, includeUntracked?: boolean): Promise<void>;
   stashList(repoPath: string): Promise<readonly StashEntry[]>;
   stashPop(repoPath: string, index: number): Promise<void>;
+  stashApply?(repoPath: string, index: number): Promise<void>;
+  stashDrop?(repoPath: string, index: number): Promise<void>;
   createPatch(repoPath: string, commitOrRange?: string): Promise<string>;
   blameFile(repoPath: string, filePath: string, revision?: string): Promise<readonly BlameLine[]>;
   fileHistory(
@@ -194,6 +319,52 @@ export interface GitBackendApi {
   gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]>;
   listRemotes(repoPath: string): Promise<readonly RemoteInfo[]>;
   suggestCommitMessage(repoPath: string, stagedFiles: readonly WorkingTreeFile[]): Promise<string>;
+  // Hunk / Line Staging & Conflict 3-Way
+  diffFileUnified?(repoPath: string, filePath: string, cached?: boolean): Promise<string>;
+  parseDiffHunks?(unifiedDiff: string): Promise<readonly GitHunkPatchRequest[]>;
+  buildHunkPatch?(request: GitHunkPatchRequest): Promise<string>;
+  stageHunkPatch?(repoPath: string, patch: string): Promise<void>;
+  unstageHunkPatch?(repoPath: string, patch: string): Promise<void>;
+  revertHunkPatch?(repoPath: string, patch: string): Promise<void>;
+  getConflictVersions?(repoPath: string, filePath: string): Promise<GitConflictThreeWayPayload>;
+  // Changelists & Shelf
+  loadChangelists?(repoPath: string): Promise<GitChangelistState>;
+  createChangelist?(repoPath: string, name: string, comment?: string): Promise<GitChangelistState>;
+  deleteChangelist?(repoPath: string, changelistId: string): Promise<GitChangelistState>;
+  assignChangelistFiles?(
+    repoPath: string,
+    changelistId: string,
+    files: readonly string[],
+  ): Promise<GitChangelistState>;
+  shelveChanges?(
+    repoPath: string,
+    name: string,
+    files: readonly string[],
+    revertAfterShelve?: boolean,
+  ): Promise<GitChangelistState>;
+  unshelvePatch?(
+    repoPath: string,
+    shelfId: string,
+    selectedFiles?: readonly string[],
+    removeAfterUnshelve?: boolean,
+  ): Promise<GitChangelistState>;
+  readShelvedPatch?(repoPath: string, shelfId: string): Promise<string>;
+  // Interactive Rebase
+  executeInteractiveRebase?(
+    repoPath: string,
+    baseCommit: string,
+    plan: readonly GitRebasePlanItem[],
+  ): Promise<GitInteractiveRebaseResult>;
+  abortRebase?(repoPath: string): Promise<void>;
+  continueRebase?(repoPath: string): Promise<string>;
+  // Pull Requests / Merge Requests
+  listPullRequests?(repoPath: string): Promise<readonly GitPullRequestSummary[]>;
+  getPullRequestDetail?(repoPath: string, number: number): Promise<GitPullRequestDetail | null>;
+  getPullRequestDiff?(repoPath: string, number: number): Promise<string>;
+  checkoutPullRequest?(repoPath: string, number: number): Promise<string>;
+  commentPullRequest?(repoPath: string, number: number, body: string): Promise<string>;
+  approvePullRequest?(repoPath: string, number: number, body?: string): Promise<string>;
+  mergePullRequest?(repoPath: string, number: number, strategy?: PrMergeStrategy): Promise<string>;
 }
 
 export const GIT_BACKEND_API = new InjectionToken<GitBackendApi>('DC_GIT_BACKEND_API', {
@@ -1598,6 +1769,378 @@ export class InMemoryGitBackend implements GitBackendApi {
 
   async listRemotes(): Promise<readonly RemoteInfo[]> {
     return [...this.remotes];
+  }
+
+  async pull(): Promise<string> {
+    this.behind = 0;
+    return 'Already up to date.';
+  }
+
+  async fetch(): Promise<string> {
+    return 'Fetched all remotes.';
+  }
+
+  async renameBranch(_repoPath: string, oldName: string, newName: string): Promise<void> {
+    const idx = this.branches.findIndex((b) => b.name === oldName && b.kind === 'local');
+    if (idx < 0) throw new Error(`Branch '${oldName}' not found`);
+    const prev = this.branches[idx];
+    this.branches[idx] = { ...prev, name: newName };
+  }
+
+  async rollbackFile(_repoPath: string, filePath: string): Promise<void> {
+    this.workingFiles = this.workingFiles.filter((f) => f.path !== filePath);
+  }
+
+  async reset(_repoPath: string, target: string, mode: ResetMode): Promise<string> {
+    return `HEAD is now at ${target} (${mode})`;
+  }
+
+  async rebase(_repoPath: string, upstream: string): Promise<MergeBranchResult> {
+    return {
+      merged: true,
+      hasConflicts: false,
+      conflictingFiles: [],
+      output: `Rebased onto ${upstream}`,
+    };
+  }
+
+  async cherryPick(_repoPath: string, commit: string): Promise<MergeBranchResult> {
+    return {
+      merged: true,
+      hasConflicts: false,
+      conflictingFiles: [],
+      output: `Cherry-picked ${commit.slice(0, 7)}`,
+    };
+  }
+
+  async revertCommit(_repoPath: string, commit: string): Promise<MergeBranchResult> {
+    return {
+      merged: true,
+      hasConflicts: false,
+      conflictingFiles: [],
+      output: `Reverted ${commit.slice(0, 7)}`,
+    };
+  }
+
+  async createTag(_repoPath: string, name: string, target?: string): Promise<void> {
+    const hash = target || this.commits[0]?.commit.hash || '0000000';
+    this.branches.push({ name, kind: 'tag', isHead: false, targetHash: hash });
+  }
+
+  async deleteTag(_repoPath: string, name: string): Promise<void> {
+    this.branches = this.branches.filter((b) => !(b.kind === 'tag' && b.name === name));
+  }
+
+  async stashApply(_repoPath: string, index: number): Promise<void> {
+    if (!this.stashes[index]) throw new Error(`stash@{${index}} not found`);
+  }
+
+  async stashDrop(_repoPath: string, index: number): Promise<void> {
+    this.stashes = this.stashes.filter((_, idx) => idx !== index);
+  }
+
+  async diffFileUnified(_repoPath: string, filePath: string): Promise<string> {
+    const file = this.workingFiles.find((f) => f.path === filePath);
+    if (!file) return '';
+    const oldLines = file.headContent.split('\n');
+    const newLines = file.workContent.split('\n');
+    const body: string[] = [];
+    const maxLen = Math.max(oldLines.length, newLines.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (oldLines[i] === newLines[i]) {
+        if (oldLines[i] !== undefined) body.push(` ${oldLines[i]}`);
+      } else {
+        if (oldLines[i] !== undefined) body.push(`-${oldLines[i]}`);
+        if (newLines[i] !== undefined) body.push(`+${newLines[i]}`);
+      }
+    }
+    return `diff --git a/${file.path} b/${file.path}\n--- a/${file.path}\n+++ b/${file.path}\n@@ -1,${oldLines.length} +1,${newLines.length} @@\n${body.join('\n')}\n`;
+  }
+
+  async parseDiffHunks(unifiedDiff: string): Promise<readonly GitHunkPatchRequest[]> {
+    const hunks: GitHunkPatchRequest[] = [];
+    let currentFile = '';
+    let cur: {
+      filePath: string;
+      oldStart: number;
+      oldCount: number;
+      newStart: number;
+      newCount: number;
+      lines: string[];
+    } | null = null;
+    for (const line of unifiedDiff.split('\n')) {
+      if (line.startsWith('diff --git ')) {
+        if (cur) {
+          hunks.push(cur);
+          cur = null;
+        }
+        const m = /\sb\/(.+)$/.exec(line);
+        currentFile = m ? m[1].replace(/^"|"$/g, '') : '';
+      } else if (line.startsWith('@@ ')) {
+        if (cur) hunks.push(cur);
+        const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+        if (m && currentFile) {
+          cur = {
+            filePath: currentFile,
+            oldStart: Number(m[1]),
+            oldCount: m[2] ? Number(m[2]) : 1,
+            newStart: Number(m[3]),
+            newCount: m[4] ? Number(m[4]) : 1,
+            lines: [],
+          };
+        }
+      } else if (cur && (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-'))) {
+        cur.lines.push(line);
+      }
+    }
+    if (cur) hunks.push(cur);
+    return hunks;
+  }
+
+  async buildHunkPatch(req: GitHunkPatchRequest): Promise<string> {
+    const selected = req.selectedLineIndices ? new Set(req.selectedLineIndices) : null;
+    const filtered: string[] = [];
+    let oldCount = 0;
+    let newCount = 0;
+    req.lines.forEach((line, idx) => {
+      if (line.startsWith('+')) {
+        if (!selected || selected.has(idx)) {
+          filtered.push(line);
+          newCount += 1;
+        }
+      } else if (line.startsWith('-')) {
+        if (!selected || selected.has(idx)) {
+          filtered.push(line);
+          oldCount += 1;
+        } else {
+          filtered.push(` ${line.slice(1)}`);
+          oldCount += 1;
+          newCount += 1;
+        }
+      } else {
+        filtered.push(line);
+        oldCount += 1;
+        newCount += 1;
+      }
+    });
+    return `diff --git a/${req.filePath} b/${req.filePath}\n--- a/${req.filePath}\n+++ b/${req.filePath}\n@@ -${req.oldStart},${oldCount} +${req.newStart},${newCount} @@\n${filtered.join('\n')}\n`;
+  }
+
+  async stageHunkPatch(_repoPath: string, patch: string): Promise<void> {
+    const m = /^diff --git a\/.+ b\/(.+)$/m.exec(patch);
+    const file = m?.[1];
+    if (file) {
+      await this.stageFile(_repoPath, file);
+    }
+  }
+
+  async unstageHunkPatch(_repoPath: string, patch: string): Promise<void> {
+    const m = /^diff --git a\/.+ b\/(.+)$/m.exec(patch);
+    const file = m?.[1];
+    if (file) {
+      await this.unstageFile(_repoPath, file);
+    }
+  }
+
+  async revertHunkPatch(_repoPath: string, patch: string): Promise<void> {
+    const m = /^diff --git a\/.+ b\/(.+)$/m.exec(patch);
+    const file = m?.[1];
+    if (file) {
+      await this.rollbackFile(_repoPath, file);
+    }
+  }
+
+  async getConflictVersions(
+    _repoPath: string,
+    filePath: string,
+  ): Promise<GitConflictThreeWayPayload> {
+    const file = this.workingFiles.find((f) => f.path === filePath);
+    return {
+      path: filePath,
+      base: file?.headContent ?? '',
+      left: file?.workContent ?? '',
+      right: file?.headContent ?? '',
+    };
+  }
+
+  private changelistState: GitChangelistState = {
+    activeChangelistId: 'default',
+    changelists: [
+      {
+        id: 'default',
+        name: 'Changes',
+        comment: '',
+        isDefault: true,
+        files: [],
+      },
+    ],
+    shelf: [],
+  };
+  private readonly shelfPatches = new Map<string, string>();
+
+  async loadChangelists(): Promise<GitChangelistState> {
+    const known = new Set(this.changelistState.changelists.flatMap((c) => c.files));
+    const missing = this.workingFiles.map((f) => f.path).filter((p) => !known.has(p));
+    if (missing.length > 0) {
+      this.changelistState = {
+        ...this.changelistState,
+        changelists: this.changelistState.changelists.map((c) =>
+          c.isDefault ? { ...c, files: [...c.files, ...missing] } : c,
+        ),
+      };
+    }
+    return this.changelistState;
+  }
+
+  async createChangelist(
+    _repoPath: string,
+    name: string,
+    comment = '',
+  ): Promise<GitChangelistState> {
+    const id = `cl-${Date.now()}`;
+    this.changelistState = {
+      ...this.changelistState,
+      changelists: [
+        ...this.changelistState.changelists,
+        { id, name, comment, isDefault: false, files: [] },
+      ],
+    };
+    return this.changelistState;
+  }
+
+  async deleteChangelist(_repoPath: string, changelistId: string): Promise<GitChangelistState> {
+    this.changelistState = {
+      ...this.changelistState,
+      changelists: this.changelistState.changelists.filter(
+        (c) => c.isDefault || c.id !== changelistId,
+      ),
+    };
+    return this.changelistState;
+  }
+
+  async assignChangelistFiles(
+    _repoPath: string,
+    changelistId: string,
+    files: readonly string[],
+  ): Promise<GitChangelistState> {
+    const moving = new Set(files);
+    this.changelistState = {
+      ...this.changelistState,
+      changelists: this.changelistState.changelists.map((c) => {
+        const remaining = c.files.filter((f) => !moving.has(f));
+        return c.id === changelistId
+          ? { ...c, files: Array.from(new Set([...remaining, ...files])) }
+          : { ...c, files: remaining };
+      }),
+    };
+    return this.changelistState;
+  }
+
+  async shelveChanges(
+    _repoPath: string,
+    name: string,
+    files: readonly string[],
+  ): Promise<GitChangelistState> {
+    const id = `shelf-${Date.now()}`;
+    const patch = files.map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}`).join('\n');
+    this.shelfPatches.set(id, patch);
+    const moving = new Set(files);
+    this.changelistState = {
+      ...this.changelistState,
+      changelists: this.changelistState.changelists.map((c) => ({
+        ...c,
+        files: c.files.filter((f) => !moving.has(f)),
+      })),
+      shelf: [
+        {
+          id,
+          name,
+          createdAtMs: Date.now(),
+          files: [...files],
+          patchFile: `${id}.patch`,
+          baseCommit: this.commits[0]?.commit.hash ?? null,
+        },
+        ...this.changelistState.shelf,
+      ],
+    };
+    return this.changelistState;
+  }
+
+  async unshelvePatch(
+    _repoPath: string,
+    shelfId: string,
+    selectedFiles?: readonly string[],
+    removeAfterUnshelve = true,
+  ): Promise<GitChangelistState> {
+    const target = this.changelistState.shelf.find((s) => s.id === shelfId);
+    if (!target) return this.changelistState;
+    const restored = selectedFiles?.length ? selectedFiles : target.files;
+    this.changelistState = {
+      ...this.changelistState,
+      changelists: this.changelistState.changelists.map((c) =>
+        c.isDefault ? { ...c, files: Array.from(new Set([...c.files, ...restored])) } : c,
+      ),
+      shelf: removeAfterUnshelve
+        ? this.changelistState.shelf.filter((s) => s.id !== shelfId)
+        : this.changelistState.shelf,
+    };
+    return this.changelistState;
+  }
+
+  async readShelvedPatch(_repoPath: string, shelfId: string): Promise<string> {
+    return this.shelfPatches.get(shelfId) ?? '';
+  }
+
+  async executeInteractiveRebase(
+    _repoPath: string,
+    _baseCommit: string,
+    plan: readonly GitRebasePlanItem[],
+  ): Promise<GitInteractiveRebaseResult> {
+    const kept = plan.filter((p) => p.action !== 'drop').length;
+    return {
+      completed: true,
+      hasConflicts: false,
+      pausedForEdit: false,
+      recoveryRef: `refs/dev-commander/rebase-backup/${Date.now()}`,
+      recoveryCommit: this.commits[0]?.commit.hash ?? '0000000',
+      output: `Rebased ${kept} commit(s) (${plan.length - kept} dropped).`,
+    };
+  }
+
+  async abortRebase(): Promise<void> {
+    return;
+  }
+
+  async continueRebase(): Promise<string> {
+    return 'Rebase continued.';
+  }
+
+  async listPullRequests(): Promise<readonly GitPullRequestSummary[]> {
+    return [];
+  }
+
+  async getPullRequestDetail(): Promise<GitPullRequestDetail | null> {
+    return null;
+  }
+
+  async getPullRequestDiff(): Promise<string> {
+    return '';
+  }
+
+  async checkoutPullRequest(_repoPath: string, number: number): Promise<string> {
+    return `Checked out PR #${number}`;
+  }
+
+  async commentPullRequest(_repoPath: string, number: number): Promise<string> {
+    return `Commented on PR #${number}`;
+  }
+
+  async approvePullRequest(_repoPath: string, number: number): Promise<string> {
+    return `Approved PR #${number}`;
+  }
+
+  async mergePullRequest(_repoPath: string, number: number): Promise<string> {
+    return `Merged PR #${number}`;
   }
 
   async suggestCommitMessage(

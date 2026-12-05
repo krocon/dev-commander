@@ -19,19 +19,21 @@ pub use advanced::{
 };
 pub use gist::{
     CreateGistRequest, CreateGistResult, GistCommandSpec, GistProvider, GistVisibility,
-    build_gist_cli_command, create_gist_mock, validate_gist_request,
+    build_gist_cli_command, create_gist_mock, execute_create_gist, validate_gist_request,
 };
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
     BlameLine, BranchKind, BranchRef, BranchTreeNode, ChangedFileEntry, CommitDetail, CommitEntry,
     CommitFilter, CommitGraphRow, FileStatusKind, GitStatusSummary, GraphEdge, GutterDiffHunk,
-    GutterDiffHunkKind, MergeBranchResult, RemoteInfo, StashEntry, WorkingTreeFile, WorktreeInfo,
+    GutterDiffHunkKind, MergeBranchResult, PrMergeStrategy, RemoteInfo, ResetMode, StashEntry,
+    WorkingTreeFile, WorktreeInfo,
 };
 pub use pr::{
     CiCheckStatus, PullRequestComment, PullRequestDetail, PullRequestProvider, PullRequestState,
-    PullRequestSummary, detect_pr_provider, get_pull_request_detail, list_pull_requests,
-    mock_pull_request_details, mock_pull_requests, parse_gh_pr_detail_json, parse_gh_pr_list_json,
-    parse_glab_mr_list_json,
+    PullRequestSummary, approve_pull_request, checkout_pull_request, comment_pull_request,
+    detect_pr_provider, get_pull_request_detail, get_pull_request_diff, list_pull_requests,
+    merge_pull_request, mock_pull_request_details, mock_pull_requests, parse_gh_pr_detail_json,
+    parse_gh_pr_list_json, parse_glab_mr_detail_json, parse_glab_mr_list_json,
 };
 pub use repo::{GitRepo, group_branches_tree};
 
@@ -371,5 +373,249 @@ mod tests {
             "50,000-commit graph layout took {}ms (limit: 300ms)",
             elapsed.as_millis()
         );
+    }
+
+    #[test]
+    fn daily_git_workflows_push_pull_fetch_clone_reset_rebase_cherry_pick_revert_tags_rollback_and_worktree_edit_rebase()
+     {
+        // Create a local bare remote repository for real push/fetch/pull/clone verification.
+        let bare_dir = TempDir::new().expect("bare remote dir");
+        let bare_init = Command::new("git")
+            .args(["init", "--bare", "--initial-branch=main"])
+            .current_dir(bare_dir.path())
+            .status()
+            .expect("git init --bare");
+        assert!(bare_init.success());
+
+        let (dir, repo) = init_configured_repo();
+        let remote_url = bare_dir.path().to_string_lossy().into_owned();
+        repo.add_remote("origin", &remote_url).expect("add origin");
+        assert_eq!(repo.list_remotes().expect("remotes").len(), 1);
+
+        fs::write(dir.path().join("README.md"), "hello v1\n").expect("write readme");
+        repo.stage_file("README.md").expect("stage");
+        let c1 = repo.commit("feat: init readme", false).expect("c1");
+
+        // Push with --set-upstream
+        repo.push(Some("origin"), Some("main"), true, false)
+            .expect("push to bare remote");
+
+        // Clone from bare remote with progress callback
+        let clone_parent = TempDir::new().expect("clone parent");
+        let clone_dest = clone_parent.path().join("cloned-repo");
+        let mut progress_lines = Vec::new();
+        let cloned = GitRepo::clone_repo(&remote_url, &clone_dest, |line| {
+            progress_lines.push(line.to_string());
+        })
+        .expect("clone bare remote");
+        configure_test_repo(cloned.root());
+        assert_eq!(
+            fs::read_to_string(cloned.root().join("README.md")).expect("read cloned"),
+            "hello v1\n"
+        );
+
+        // Make a second commit in clone and push, then fetch & pull in primary repo
+        fs::write(cloned.root().join("README.md"), "hello v1\nfrom clone\n").expect("write v2");
+        cloned.stage_file("README.md").expect("stage v2");
+        let c2 = cloned.commit("feat: clone update", false).expect("c2");
+        cloned
+            .push(Some("origin"), Some("main"), false, false)
+            .expect("push clone");
+
+        repo.fetch(Some("origin"), true).expect("fetch origin");
+        repo.pull(Some("origin"), Some("main"), true)
+            .expect("pull --rebase");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("README.md")).expect("read pulled"),
+            "hello v1\nfrom clone\n"
+        );
+
+        // Tags, Branch rename, Cherry-pick, Revert, Reset
+        repo.create_tag("v1.0.0", Some(&c1), Some("Initial release"))
+            .expect("create tag");
+        let refs = repo.list_branches_and_tags().expect("list tags");
+        assert!(
+            refs.iter()
+                .any(|r| r.name == "v1.0.0" && r.kind == BranchKind::Tag)
+        );
+        repo.delete_tag("v1.0.0").expect("delete tag");
+
+        repo.create_branch("feat/old-name", None, true)
+            .expect("create branch");
+        repo.rename_branch("feat/old-name", "feat/new-name")
+            .expect("rename branch");
+        fs::write(dir.path().join("pick.txt"), "picked\n").expect("write pick");
+        repo.stage_file("pick.txt").expect("stage pick");
+        let pick_hash = repo
+            .commit("feat: add pick.txt", false)
+            .expect("pick commit");
+
+        repo.checkout_branch("main").expect("checkout main");
+        let cp = repo.cherry_pick(&pick_hash).expect("cherry pick");
+        assert!(cp.merged && !cp.has_conflicts);
+        assert!(dir.path().join("pick.txt").exists());
+
+        let rev = repo.revert_commit("HEAD").expect("revert HEAD");
+        assert!(rev.merged && !rev.has_conflicts);
+        assert!(!dir.path().join("pick.txt").exists());
+
+        // Reset back to c2
+        repo.reset(&c2, ResetMode::Hard).expect("reset hard to c2");
+        assert_eq!(
+            repo.status().expect("status").head_hash.as_deref(),
+            Some(c2.as_str())
+        );
+
+        // Rollback tracked + untracked files, stash apply/drop, unified diff, apply_patch
+        fs::write(dir.path().join("README.md"), "dirty edit\n").expect("dirty");
+        assert!(
+            repo.diff_file_unified("README.md", false)
+                .expect("diff unified")
+                .contains("+dirty edit")
+        );
+        repo.stash_push(Some("test stash"), false)
+            .expect("stash push");
+        repo.stash_apply(0).expect("stash apply");
+        repo.stash_drop(0).expect("stash drop");
+        repo.rollback_file("README.md").expect("rollback tracked");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("README.md")).expect("restored"),
+            "hello v1\nfrom clone\n"
+        );
+        fs::write(dir.path().join("temp_untracked.txt"), "tmp").expect("untracked");
+        repo.rollback_file("temp_untracked.txt")
+            .expect("rollback untracked");
+        assert!(!dir.path().join("temp_untracked.txt").exists());
+
+        // Windows backslash path normalization in file_content_at_revision
+        fs::create_dir_all(dir.path().join("sub")).expect("mkdir sub");
+        fs::write(dir.path().join("sub/file.txt"), "nested\n").expect("write nested");
+        repo.stage_file("sub/file.txt").expect("stage nested");
+        repo.commit("feat: nested", false).expect("commit nested");
+        assert_eq!(
+            repo.file_content_at_revision("HEAD", r"sub\file.txt")
+                .expect("rev backslash path"),
+            "nested\n"
+        );
+
+        // Interactive rebase in a linked worktree with Edit pause (must NOT misclassify as conflict!)
+        let wt_parent = TempDir::new().expect("wt dir");
+        let wt_path = wt_parent.path().join("wt-rebase");
+        repo.add_worktree(&wt_path, "feat/wt-rebase", true)
+            .expect("add wt");
+        let wt_repo = GitRepo::new(&wt_path);
+        fs::write(wt_path.join("a.txt"), "a\n").expect("a");
+        wt_repo.stage_file("a.txt").expect("stage a");
+        let wa = wt_repo.commit("feat: commit a", false).expect("wa");
+        fs::write(wt_path.join("b.txt"), "b\n").expect("b");
+        wt_repo.stage_file("b.txt").expect("stage b");
+        let wb = wt_repo.commit("feat: commit b", false).expect("wb");
+
+        let edit_plan = vec![
+            RebasePlanItem {
+                hash: wa.clone(),
+                action: RebaseTodoAction::Edit,
+                subject: "feat: commit a".into(),
+                new_message: None,
+            },
+            RebasePlanItem {
+                hash: wb.clone(),
+                action: RebaseTodoAction::Reword,
+                subject: "feat: commit b".into(),
+                new_message: Some("feat: reworded b".into()),
+            },
+        ];
+        let rebase_res = execute_interactive_rebase(&wt_path, &format!("{wa}~1"), &edit_plan)
+            .expect("execute edit rebase in worktree");
+        assert!(!rebase_res.completed);
+        assert!(
+            !rebase_res.has_conflicts,
+            "Edit pause must not be classified as conflict"
+        );
+        assert!(
+            rebase_res.paused_for_edit,
+            "Worktree edit pause must be detected"
+        );
+        continue_rebase(&wt_path).expect("continue edit rebase");
+        let wt_log = wt_repo
+            .log_commits(&CommitFilter {
+                branch: Some("HEAD".into()),
+                limit: Some(2),
+                ..CommitFilter::default()
+            })
+            .expect("wt log");
+        assert_eq!(wt_log[0].commit.subject, "feat: reworded b");
+
+        // Mixed Reword(None) + Reword(Some("...")) must NOT shift the message onto the first commit!
+        let mixed_plan = vec![
+            RebasePlanItem {
+                hash: wt_log[1].commit.hash.clone(),
+                action: RebaseTodoAction::Reword,
+                subject: wt_log[1].commit.subject.clone(),
+                new_message: None,
+            },
+            RebasePlanItem {
+                hash: wt_log[0].commit.hash.clone(),
+                action: RebaseTodoAction::Reword,
+                subject: wt_log[0].commit.subject.clone(),
+                new_message: Some("feat: second reword aligned".into()),
+            },
+        ];
+        let mixed_res = execute_interactive_rebase(
+            &wt_path,
+            &format!("{}~1", wt_log[1].commit.hash),
+            &mixed_plan,
+        )
+        .expect("mixed reword rebase");
+        assert!(mixed_res.completed);
+        let wt_log_after = wt_repo
+            .log_commits(&CommitFilter {
+                branch: Some("HEAD".into()),
+                limit: Some(2),
+                ..CommitFilter::default()
+            })
+            .expect("wt log after mixed");
+        assert_eq!(wt_log_after[1].commit.subject, "feat: commit a");
+        assert_eq!(
+            wt_log_after[0].commit.subject,
+            "feat: second reword aligned"
+        );
+
+        // Quoted diff paths & paths containing `" b/"`
+        assert_eq!(
+            advanced::extract_diff_git_path(r#""a/dir \"b\"/file.ts" "b/dir \"b\"/file.ts""#),
+            Some(r#"dir "b"/file.ts"#.to_string())
+        );
+        assert_eq!(
+            advanced::extract_diff_git_path("a/foo b/bar.txt b/foo b/bar.txt"),
+            Some("foo b/bar.txt".to_string())
+        );
+
+        // GitLab MR detail parser
+        let glab_detail = parse_glab_mr_detail_json(
+            r#"{
+                "iid": 77,
+                "title": "feat: gitlab mr",
+                "description": "Adds GitLab MR support",
+                "state": "opened",
+                "draft": false,
+                "source_branch": "feat/gl",
+                "target_branch": "main",
+                "author": { "username": "alice" },
+                "web_url": "https://gitlab.com/org/repo/-/merge_requests/77",
+                "updated_at": "2026-12-05T12:00:00Z",
+                "changes": [{ "new_path": "crates/dc-git/src/pr.rs" }],
+                "notes": [{ "id": 9, "body": "LGTM", "author": { "username": "bob" }, "created_at": "2026-12-05T12:01:00Z", "system": false }]
+            }"#,
+        )
+        .expect("parse glab detail");
+        assert_eq!(glab_detail.summary.number, 77);
+        assert_eq!(glab_detail.changed_files, vec!["crates/dc-git/src/pr.rs"]);
+        assert_eq!(glab_detail.comments.len(), 1);
+        assert_eq!(glab_detail.comments[0].body, "LGTM");
+
+        // Remove remote
+        repo.remove_remote("origin").expect("remove origin");
+        assert!(repo.list_remotes().expect("empty remotes").is_empty());
     }
 }

@@ -452,20 +452,39 @@
                         (openFileRequested)="
                           onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
                         "
+                        (resolveConflictRequested)="onGitResolveConflict($event)"
                       />
                     }
                     @case ('compare') {
                       @if (hasCustomCompare()) {
                         <dc-file-compare
-                          [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                          [mode]="effectiveCompareMode()"
+                          (modeChange)="compareModeOverride.set($event)"
                           [leftLabel]="compareLeftLabel()"
                           [rightLabel]="compareRightLabel()"
+                          [leftPath]="compareLeftPath()"
+                          [rightPath]="compareRightPath()"
+                          [mergeTargetPath]="compareMergeTargetPath()"
                           [leftContent]="compareLeftContent()"
                           [rightContent]="compareRightContent()"
+                          [baseContent]="compareBaseContent()"
+                          [mergeLeftContent]="compareMergeLeftContent()"
+                          [mergeRightContent]="compareMergeRightContent()"
+                          [leftDir]="activeProjectRoot()"
+                          (leftContentChange)="compareLeftContent.set($event)"
+                          (rightContentChange)="compareRightContent.set($event)"
+                          (mergedOutput)="onFileCompareMergedOutput($event)"
+                          (fileOpened)="onFileComparePairOpened($event)"
+                          (saveFileRequested)="onFileCompareSave($event)"
                         />
                       } @else {
                         <dc-file-compare
-                          [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                          [mode]="effectiveCompareMode()"
+                          (modeChange)="compareModeOverride.set($event)"
+                          [leftDir]="activeProjectRoot()"
+                          (mergedOutput)="onFileCompareMergedOutput($event)"
+                          (fileOpened)="onFileComparePairOpened($event)"
+                          (saveFileRequested)="onFileCompareSave($event)"
                         />
                       }
                     }
@@ -592,6 +611,8 @@
               [fullLineHeightCaret]="settingsStore.committed().editorAppearance.fullLineHeightCaret"
               [showColorPreviews]="settingsStore.committed().editorAppearance.cssColorPreview"
               [showInlineBlame]="settingsStore.committed().versionControl.showInlineBlame"
+              [gitHunks]="activeEditorGitHunks()"
+              [blameAnnotations]="activeEditorBlameAnnotations()"
               [breakpoints]="activeEditorBreakpoints()"
               [inlineDebugValues]="activeEditorInlineDebugValues()"
               [activeDebugLine]="activeEditorDebugLine()"
@@ -602,6 +623,8 @@
               (activeBufferChange)="onActiveEditorBufferChange($event)"
               (activeFrameChange)="onActiveEditorFrameChange($event)"
               (bufferSaved)="onEditorBufferSaved($event)"
+              (stageGitHunk)="onStageEditorGitHunk($event)"
+              (revertGitHunk)="onRevertEditorGitHunk($event)"
               (runScript)="runScript($event)"
               (breadcrumbSelected)="onBreadcrumbSelect($event)"
               (breakpointToggled)="onEditorBreakpointToggled($event)"
@@ -791,6 +814,7 @@
                     (openFileRequested)="
                       onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
                     "
+                    (resolveConflictRequested)="onGitResolveConflict($event)"
                   />
                 } @placeholder {
                   <p class="panel-hint">Loading Git Browser...</p>
@@ -824,15 +848,33 @@
                 @defer (on immediate) {
                   @if (hasCustomCompare()) {
                     <dc-file-compare
-                      [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                      [mode]="effectiveCompareMode()"
+                      (modeChange)="compareModeOverride.set($event)"
                       [leftLabel]="compareLeftLabel()"
                       [rightLabel]="compareRightLabel()"
+                      [leftPath]="compareLeftPath()"
+                      [rightPath]="compareRightPath()"
+                      [mergeTargetPath]="compareMergeTargetPath()"
                       [leftContent]="compareLeftContent()"
                       [rightContent]="compareRightContent()"
+                      [baseContent]="compareBaseContent()"
+                      [mergeLeftContent]="compareMergeLeftContent()"
+                      [mergeRightContent]="compareMergeRightContent()"
+                      [leftDir]="activeProjectRoot()"
+                      (leftContentChange)="compareLeftContent.set($event)"
+                      (rightContentChange)="compareRightContent.set($event)"
+                      (mergedOutput)="onFileCompareMergedOutput($event)"
+                      (fileOpened)="onFileComparePairOpened($event)"
+                      (saveFileRequested)="onFileCompareSave($event)"
                     />
                   } @else {
                     <dc-file-compare
-                      [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                      [mode]="effectiveCompareMode()"
+                      (modeChange)="compareModeOverride.set($event)"
+                      [leftDir]="activeProjectRoot()"
+                      (mergedOutput)="onFileCompareMergedOutput($event)"
+                      (fileOpened)="onFileComparePairOpened($event)"
+                      (saveFileRequested)="onFileCompareSave($event)"
                     />
                   }
                 } @placeholder {
@@ -1331,6 +1373,7 @@
     [open]="createGistDialogOpen()"
     [initialFileName]="gistTargetFileName() || activeFileDisplayName()"
     [initialContent]="gistTargetContent()"
+    [providerSubmit]="submitCreateGist"
     (gistCreated)="onGistCreated($event)"
     (closed)="createGistDialogOpen.set(false)"
   />

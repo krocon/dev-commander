@@ -1,6 +1,9 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -39,6 +42,7 @@ import {
   DIFF_BACKEND_API,
   DiffAlgorithm,
   DiffHunk,
+  DiffLine,
   DiffLineKind,
   DiffOptions,
   DirDiffEntry,
@@ -46,8 +50,44 @@ import {
   FileComparePair,
   FullDiffResult,
   MergeResult,
+  SideBySideRow,
   WhitespaceMode,
 } from './diff-backend.api';
+import {
+  DiffSyntaxToken,
+  patchMergeOutputForChunk,
+  tokenizeDiffSyntaxLine,
+} from './diff-syntax.helper';
+
+export interface FileCompareSaveEvent {
+  readonly side: 'left' | 'right' | 'merged';
+  readonly path: string;
+  readonly content: string;
+}
+
+interface CompareUndoSnapshot {
+  readonly leftContent: string;
+  readonly rightContent: string;
+  readonly mergeResult: MergeResult;
+  readonly mergeOutputText: string;
+  readonly conflictSideState: Readonly<
+    Record<number, { readonly left: boolean; readonly right: boolean }>
+  >;
+  readonly manualMergeEdited: boolean;
+}
+
+interface IndexedSideBySideRow {
+  readonly index: number;
+  readonly row: SideBySideRow;
+  readonly leftSyntax: readonly DiffSyntaxToken[];
+  readonly rightSyntax: readonly DiffSyntaxToken[];
+}
+
+interface IndexedUnifiedLine {
+  readonly index: number;
+  readonly line: DiffLine;
+  readonly syntax: readonly DiffSyntaxToken[];
+}
 
 export type CompareViewMode = 'sideBySide' | 'unified' | 'merge' | 'folder';
 
@@ -479,6 +519,30 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             <button
               type="button"
               class="dc-fc-btn"
+              aria-label="Undo last compare change"
+              title="Undo (Cmd/Ctrl+Z)"
+              [disabled]="undoStack().length === 0"
+              (click)="undoChange()"
+            >
+              <dc-icon name="undo" [size]="13" />
+              <span>Undo</span>
+            </button>
+
+            <button
+              type="button"
+              class="dc-fc-btn"
+              aria-label="Redo compare change"
+              title="Redo (Cmd/Ctrl+Shift+Z)"
+              [disabled]="redoStack().length === 0"
+              (click)="redoChange()"
+            >
+              <dc-icon name="redo" [size]="13" />
+              <span>Redo</span>
+            </button>
+
+            <button
+              type="button"
+              class="dc-fc-btn"
               aria-label="Swap left and right sides"
               title="Swap left and right sides"
               (click)="swapSides()"
@@ -503,15 +567,18 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
         }
       </header>
 
-      <!-- Stats Sub-Bar for 2-Way Diff -->
+      <!-- Stats & Status Sub-Bar for 2-Way Diff -->
       @if (mode() === 'sideBySide' || mode() === 'unified') {
         <div class="dc-fc-stats" aria-live="polite">
           <span class="dc-fc-badge added">+{{ diffResult().added }} added</span>
           <span class="dc-fc-badge removed">-{{ diffResult().removed }} removed</span>
           <span class="dc-fc-badge modified">~{{ diffResult().modified }} modified</span>
           <span class="dc-fc-badge neutral">{{ diffResult().unchanged }} equal</span>
+          @if (statusBanner()) {
+            <span class="dc-fc-badge modified">{{ statusBanner() }}</span>
+          }
           <span class="dc-fc-hint">
-            Click any line in Side-by-Side to edit inline; use F7 / Shift+F7 to jump differences.
+            Click any line in Side-by-Side to edit inline; F7 / Shift+F7 jumps differences.
           </span>
         </div>
       }
@@ -549,73 +616,139 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
           <div class="dc-fc-sbs-headers">
             <div class="dc-fc-pane-header">
               <dc-file-icon [path]="activeLeftLabel()" [size]="14" />
-              <span class="dc-fc-pane-title">{{ activeLeftLabel() }}</span>
+              <input
+                type="text"
+                class="dc-fc-path-input"
+                aria-label="Left file path"
+                [placeholder]="activeLeftLabel()"
+                [value]="leftPath()"
+                (input)="onSidePathInput('left', $event)"
+                (keydown.enter)="loadSideFromDisk('left')"
+              />
+              <button
+                type="button"
+                class="dc-fc-mini-btn"
+                title="Load left file from disk"
+                [disabled]="!leftPath().trim()"
+                (click)="loadSideFromDisk('left')"
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                class="dc-fc-mini-btn"
+                title="Save left file to disk"
+                [disabled]="!effectivePathForSide('left')"
+                (click)="saveSideToDisk('left')"
+              >
+                Save{{ leftDirty() ? '*' : '' }}
+              </button>
             </div>
             <div class="dc-fc-gutter-header" aria-hidden="true">Hunks</div>
             <div class="dc-fc-pane-header">
               <dc-file-icon [path]="activeRightLabel()" [size]="14" />
-              <span class="dc-fc-pane-title">{{ activeRightLabel() }}</span>
+              <input
+                type="text"
+                class="dc-fc-path-input"
+                aria-label="Right file path"
+                [placeholder]="activeRightLabel()"
+                [value]="rightPath()"
+                (input)="onSidePathInput('right', $event)"
+                (keydown.enter)="loadSideFromDisk('right')"
+              />
+              <button
+                type="button"
+                class="dc-fc-mini-btn"
+                title="Load right file from disk"
+                [disabled]="!rightPath().trim()"
+                (click)="loadSideFromDisk('right')"
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                class="dc-fc-mini-btn"
+                title="Save right file to disk"
+                [disabled]="!effectivePathForSide('right')"
+                (click)="saveSideToDisk('right')"
+              >
+                Save{{ rightDirty() ? '*' : '' }}
+              </button>
             </div>
           </div>
 
           <div class="dc-fc-sbs-body">
-            <!-- Left Pane -->
+            <!-- Left Pane (Virtualized Viewport Windowing for 50k+ Lines) -->
             <div
               #leftPane
               class="dc-fc-pane"
               aria-label="Left diff pane"
               (scroll)="onPaneScroll('left', $event)"
             >
-              <div class="dc-fc-rows" [style.minHeight.px]="totalContentHeightPx()">
-                @for (row of diffResult().rows; track $index) {
-                  <div
-                    class="dc-fc-row"
-                    [class.kind-added]="row.kind === 'added'"
-                    [class.kind-removed]="row.kind === 'removed'"
-                    [class.kind-modified]="row.kind === 'modified'"
-                    [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
-                    [style.height.px]="rowHeightPx"
-                  >
-                    <span class="dc-fc-lnum">{{ row.leftLine ?? '' }}</span>
-                    <div class="dc-fc-code">
-                      @if (row.leftLine !== null) {
-                        @if (isEditing('left', row.leftLine)) {
-                          <input
-                            type="text"
-                            class="dc-fc-inline-input"
-                            aria-label="Edit left line"
-                            [value]="editingCell()?.draft ?? ''"
-                            (input)="updateInlineDraft($event)"
-                            (keydown.enter)="commitInlineEdit()"
-                            (keydown.escape)="cancelInlineEdit()"
-                            (blur)="commitInlineEdit()"
-                          />
-                        } @else {
-                          <button
-                            type="button"
-                            class="dc-fc-line-btn"
-                            [attr.aria-label]="'Edit left line ' + row.leftLine"
-                            (click)="beginInlineEdit('left', row.leftLine, row.leftText ?? '')"
-                          >
-                            @if (row.leftSegments.length > 0) {
-                              @for (seg of row.leftSegments; track $index) {
-                                <span [class.dc-fc-seg-emph]="seg.emphasized">{{ seg.text }}</span>
+              <div class="dc-fc-rows" [style.height.px]="totalContentHeightPx()">
+                <div
+                  class="dc-fc-vslice"
+                  [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
+                >
+                  @for (item of visibleSideBySideRows(); track item.index) {
+                    <div
+                      class="dc-fc-row"
+                      [class.kind-added]="item.row.kind === 'added'"
+                      [class.kind-removed]="item.row.kind === 'removed'"
+                      [class.kind-modified]="item.row.kind === 'modified'"
+                      [class.active-hunk]="
+                        item.row.hunkId !== null && item.row.hunkId === activeHunkId()
+                      "
+                      [style.height.px]="rowHeightPx"
+                    >
+                      <span class="dc-fc-lnum">{{ item.row.leftLine ?? '' }}</span>
+                      <div class="dc-fc-code">
+                        @if (item.row.leftLine !== null) {
+                          @if (isEditing('left', item.row.leftLine)) {
+                            <input
+                              #inlineEditInput
+                              type="text"
+                              class="dc-fc-inline-input"
+                              aria-label="Edit left line"
+                              [value]="editingCell()?.draft ?? ''"
+                              (input)="updateInlineDraft($event)"
+                              (keydown.enter)="commitInlineEdit()"
+                              (keydown.escape)="cancelInlineEdit()"
+                              (blur)="commitInlineEdit()"
+                            />
+                          } @else {
+                            <button
+                              type="button"
+                              class="dc-fc-line-btn"
+                              [attr.aria-label]="'Edit left line ' + item.row.leftLine"
+                              (click)="
+                                beginInlineEdit('left', item.row.leftLine, item.row.leftText ?? '')
+                              "
+                            >
+                              @if (item.row.leftSegments.length > 0) {
+                                @for (seg of item.row.leftSegments; track $index) {
+                                  <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                    seg.text
+                                  }}</span>
+                                }
+                              } @else {
+                                @for (tok of item.leftSyntax; track $index) {
+                                  <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                }
                               }
-                            } @else {
-                              <span>{{ row.leftText ?? '' }}</span>
-                            }
-                          </button>
+                            </button>
+                          }
+                        } @else {
+                          <span class="dc-fc-filler" aria-hidden="true"></span>
                         }
-                      } @else {
-                        <span class="dc-fc-filler" aria-hidden="true"></span>
-                      }
+                      </div>
                     </div>
-                  </div>
-                }
+                  }
+                </div>
               </div>
             </div>
 
-            <!-- Center SVG Bezier Connector Gutter & One-Click Hunk Apply -->
+            <!-- Center SVG Bezier Connector Gutter & One-Click Hunk Apply (Windowed) -->
             <div #gutterPane class="dc-fc-center-gutter" aria-label="Diff hunk connectors">
               <div class="dc-fc-gutter-canvas" [style.height.px]="totalContentHeightPx()">
                 <svg
@@ -624,7 +757,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                   [attr.height]="totalContentHeightPx()"
                   aria-hidden="true"
                 >
-                  @for (conn of hunkConnectors(); track conn.hunk.id) {
+                  @for (conn of visibleHunkConnectors(); track conn.hunk.id) {
                     <path
                       [attr.d]="conn.pathData"
                       class="dc-fc-connector"
@@ -636,7 +769,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                   }
                 </svg>
 
-                @for (conn of hunkConnectors(); track conn.hunk.id) {
+                @for (conn of visibleHunkConnectors(); track conn.hunk.id) {
                   <div class="dc-fc-hunk-actions" [style.top.px]="conn.buttonTopPx">
                     <button
                       type="button"
@@ -661,83 +794,119 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               </div>
             </div>
 
-            <!-- Right Pane -->
+            <!-- Right Pane (Virtualized Viewport Windowing for 50k+ Lines) -->
             <div
               #rightPane
               class="dc-fc-pane"
               aria-label="Right diff pane"
               (scroll)="onPaneScroll('right', $event)"
             >
-              <div class="dc-fc-rows" [style.minHeight.px]="totalContentHeightPx()">
-                @for (row of diffResult().rows; track $index) {
-                  <div
-                    class="dc-fc-row"
-                    [class.kind-added]="row.kind === 'added'"
-                    [class.kind-removed]="row.kind === 'removed'"
-                    [class.kind-modified]="row.kind === 'modified'"
-                    [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
-                    [style.height.px]="rowHeightPx"
-                  >
-                    <span class="dc-fc-lnum">{{ row.rightLine ?? '' }}</span>
-                    <div class="dc-fc-code">
-                      @if (row.rightLine !== null) {
-                        @if (isEditing('right', row.rightLine)) {
-                          <input
-                            type="text"
-                            class="dc-fc-inline-input"
-                            aria-label="Edit right line"
-                            [value]="editingCell()?.draft ?? ''"
-                            (input)="updateInlineDraft($event)"
-                            (keydown.enter)="commitInlineEdit()"
-                            (keydown.escape)="cancelInlineEdit()"
-                            (blur)="commitInlineEdit()"
-                          />
-                        } @else {
-                          <button
-                            type="button"
-                            class="dc-fc-line-btn"
-                            [attr.aria-label]="'Edit right line ' + row.rightLine"
-                            (click)="beginInlineEdit('right', row.rightLine, row.rightText ?? '')"
-                          >
-                            @if (row.rightSegments.length > 0) {
-                              @for (seg of row.rightSegments; track $index) {
-                                <span [class.dc-fc-seg-emph]="seg.emphasized">{{ seg.text }}</span>
+              <div class="dc-fc-rows" [style.height.px]="totalContentHeightPx()">
+                <div
+                  class="dc-fc-vslice"
+                  [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
+                >
+                  @for (item of visibleSideBySideRows(); track item.index) {
+                    <div
+                      class="dc-fc-row"
+                      [class.kind-added]="item.row.kind === 'added'"
+                      [class.kind-removed]="item.row.kind === 'removed'"
+                      [class.kind-modified]="item.row.kind === 'modified'"
+                      [class.active-hunk]="
+                        item.row.hunkId !== null && item.row.hunkId === activeHunkId()
+                      "
+                      [style.height.px]="rowHeightPx"
+                    >
+                      <span class="dc-fc-lnum">{{ item.row.rightLine ?? '' }}</span>
+                      <div class="dc-fc-code">
+                        @if (item.row.rightLine !== null) {
+                          @if (isEditing('right', item.row.rightLine)) {
+                            <input
+                              #inlineEditInput
+                              type="text"
+                              class="dc-fc-inline-input"
+                              aria-label="Edit right line"
+                              [value]="editingCell()?.draft ?? ''"
+                              (input)="updateInlineDraft($event)"
+                              (keydown.enter)="commitInlineEdit()"
+                              (keydown.escape)="cancelInlineEdit()"
+                              (blur)="commitInlineEdit()"
+                            />
+                          } @else {
+                            <button
+                              type="button"
+                              class="dc-fc-line-btn"
+                              [attr.aria-label]="'Edit right line ' + item.row.rightLine"
+                              (click)="
+                                beginInlineEdit(
+                                  'right',
+                                  item.row.rightLine,
+                                  item.row.rightText ?? ''
+                                )
+                              "
+                            >
+                              @if (item.row.rightSegments.length > 0) {
+                                @for (seg of item.row.rightSegments; track $index) {
+                                  <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                    seg.text
+                                  }}</span>
+                                }
+                              } @else {
+                                @for (tok of item.rightSyntax; track $index) {
+                                  <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                }
                               }
-                            } @else {
-                              <span>{{ row.rightText ?? '' }}</span>
-                            }
-                          </button>
+                            </button>
+                          }
+                        } @else {
+                          <span class="dc-fc-filler" aria-hidden="true"></span>
                         }
-                      } @else {
-                        <span class="dc-fc-filler" aria-hidden="true"></span>
-                      }
+                      </div>
                     </div>
-                  </div>
-                }
+                  }
+                </div>
               </div>
             </div>
           </div>
         }
       }
 
-      <!-- UNIFIED DIFF VIEW -->
+      <!-- UNIFIED DIFF VIEW (Virtualized) -->
       @if (mode() === 'unified') {
-        <div #unifiedPane class="dc-fc-unified" aria-label="Unified diff view">
-          @for (line of diffResult().unifiedLines; track $index) {
+        <div
+          #unifiedPane
+          class="dc-fc-unified"
+          aria-label="Unified diff view"
+          (scroll)="onUnifiedScroll($event)"
+        >
+          <div class="dc-fc-rows" [style.height.px]="totalUnifiedHeightPx()">
             <div
-              class="dc-fc-row unified"
-              [class.kind-added]="line.kind === 'added'"
-              [class.kind-removed]="line.kind === 'removed'"
-              [style.height.px]="rowHeightPx"
+              class="dc-fc-vslice"
+              [style.transform]="'translateY(' + unifiedVirtualOffsetTopPx() + 'px)'"
             >
-              <span class="dc-fc-lnum">{{ line.leftLine ?? '' }}</span>
-              <span class="dc-fc-lnum">{{ line.rightLine ?? '' }}</span>
-              <span class="dc-fc-prefix">
-                {{ line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' ' }}
-              </span>
-              <span class="dc-fc-unified-text">{{ line.text }}</span>
+              @for (item of visibleUnifiedLines(); track item.index) {
+                <div
+                  class="dc-fc-row unified"
+                  [class.kind-added]="item.line.kind === 'added'"
+                  [class.kind-removed]="item.line.kind === 'removed'"
+                  [style.height.px]="rowHeightPx"
+                >
+                  <span class="dc-fc-lnum">{{ item.line.leftLine ?? '' }}</span>
+                  <span class="dc-fc-lnum">{{ item.line.rightLine ?? '' }}</span>
+                  <span class="dc-fc-prefix">
+                    {{
+                      item.line.kind === 'added' ? '+' : item.line.kind === 'removed' ? '-' : ' '
+                    }}
+                  </span>
+                  <span class="dc-fc-unified-text">
+                    @for (tok of item.syntax; track $index) {
+                      <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                    }
+                  </span>
+                </div>
+              }
             </div>
-          }
+          </div>
         </div>
       }
 
@@ -762,6 +931,32 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             </span>
           </div>
           <div class="dc-fc-merge-actions">
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [class.active]="showBasePane()"
+              (click)="toggleBasePane()"
+            >
+              <span>{{ showBasePane() ? 'Hide Base' : 'Show Base' }}</span>
+            </button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [disabled]="undoStack().length === 0"
+              (click)="undoChange()"
+            >
+              <dc-icon name="undo" [size]="12" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [disabled]="redoStack().length === 0"
+              (click)="redoChange()"
+            >
+              <dc-icon name="redo" [size]="12" />
+              <span>Redo</span>
+            </button>
             <button type="button" class="dc-fc-btn" (click)="resolveAllConflicts('acceptLeft')">
               <dc-icon name="arrow-right" [size]="12" />
               <span>Accept All Left</span>
@@ -790,12 +985,56 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               (click)="emitMergedOutput()"
             >
               <dc-icon name="git-merge" [size]="13" />
-              <span>Mark Resolved &amp; Finish</span>
+              <span>Save &amp; Finish Merge</span>
             </button>
           </div>
         </div>
 
-        <div class="dc-fc-merge-grid">
+        @if (mergeOverwriteWarning(); as warn) {
+          <div class="dc-fc-merge-warning" role="alert">
+            <span>
+              Manual edits in Merged Output overlap Conflict #{{ warn.chunkId + 1 }}. Replace merged
+              output with this resolution?
+            </span>
+            <div class="dc-fc-merge-actions">
+              <button type="button" class="dc-fc-mini-btn" (click)="confirmOverwriteMergeWarning()">
+                Replace Output
+              </button>
+              <button
+                type="button"
+                class="dc-fc-mini-btn"
+                (click)="mergeOverwriteWarning.set(null)"
+              >
+                Keep My Edits
+              </button>
+            </div>
+          </div>
+        }
+
+        <div class="dc-fc-merge-grid" [class.with-base]="showBasePane()">
+          @if (showBasePane()) {
+            <div class="dc-fc-merge-col">
+              <div class="dc-fc-pane-header">
+                <dc-icon name="history" [size]="12" tone="muted" />
+                <span class="dc-fc-pane-title">Base ({{ baseLabel() }})</span>
+              </div>
+              <div class="dc-fc-merge-chunks">
+                @for (chunk of mergeResult().chunks; track chunk.id) {
+                  <div
+                    class="dc-fc-chunk"
+                    [class.conflict]="chunk.kind === 'conflict' && chunk.resolvedLines === null"
+                  >
+                    @for (line of chunk.baseLines; track $index) {
+                      <div class="dc-fc-chunk-line">{{ line }}</div>
+                    }
+                    @if (chunk.baseLines.length === 0) {
+                      <div class="dc-fc-chunk-line empty">(empty in base)</div>
+                    }
+                  </div>
+                }
+              </div>
+            </div>
+          }
           <!-- Left Input -->
           <div class="dc-fc-merge-col">
             <div class="dc-fc-pane-header">
@@ -1689,6 +1928,73 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       background: var(--dc-bg-header);
     }
 
+    .dc-fc-rows {
+      position: relative;
+      min-width: 100%;
+    }
+
+    .dc-fc-vslice {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      will-change: transform;
+    }
+
+    .dc-fc-path-input {
+      flex: 1 1 auto;
+      min-width: 80px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-control);
+      color: var(--dc-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+    }
+
+    .fc-syn-keyword {
+      color: var(--syn-keyword);
+      font-weight: 500;
+    }
+
+    .fc-syn-string {
+      color: var(--syn-string);
+    }
+
+    .fc-syn-comment {
+      color: var(--syn-comment);
+      font-style: italic;
+    }
+
+    .fc-syn-number {
+      color: var(--syn-number);
+    }
+
+    .fc-syn-type {
+      color: var(--syn-type);
+    }
+
+    .fc-syn-plain {
+      color: inherit;
+    }
+
+    .dc-fc-merge-grid.with-base {
+      grid-template-columns: 1fr 1fr 1.3fr 1fr;
+    }
+
+    .dc-fc-merge-warning {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 12px;
+      background: var(--ed-diff-modified);
+      border-bottom: 1px solid var(--dc-warning);
+      font-size: 12px;
+    }
+
     .dc-fc-grid-wrap {
       flex: 1 1 auto;
       min-height: 0;
@@ -1698,11 +2004,16 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 })
 export class FileCompareComponent {
   private readonly backend = inject(DIFF_BACKEND_API);
+  private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly mode = model<CompareViewMode>('sideBySide');
   readonly leftLabel = input<string>('Left (Original)');
   readonly rightLabel = input<string>('Right (Modified)');
   readonly baseLabel = input<string>('Base (Ancestor)');
+  readonly leftPath = model<string>('');
+  readonly rightPath = model<string>('');
+  readonly mergeTargetPath = model<string>('');
 
   readonly leftContent = model<string>(DEFAULT_LEFT_SAMPLE);
   readonly rightContent = model<string>(DEFAULT_RIGHT_SAMPLE);
@@ -1715,6 +2026,7 @@ export class FileCompareComponent {
 
   readonly mergedOutput = output<string>();
   readonly fileOpened = output<FileComparePair>();
+  readonly saveFileRequested = output<FileCompareSaveEvent>();
 
   readonly rowHeightPx = ROW_HEIGHT_PX;
   readonly gutterWidthPx = GUTTER_WIDTH_PX;
@@ -1752,6 +2064,21 @@ export class FileCompareComponent {
     hasConflicts: false,
   });
   readonly mergeOutputText = signal<string>('');
+  readonly showBasePane = signal<boolean>(false);
+  readonly manualMergeEdited = signal<boolean>(false);
+  readonly mergeOverwriteWarning = signal<{
+    readonly chunkId: number;
+    readonly resolution: ConflictResolution;
+  } | null>(null);
+  readonly leftDirty = signal<boolean>(false);
+  readonly rightDirty = signal<boolean>(false);
+  readonly statusBanner = signal<string | null>(null);
+  readonly undoStack = signal<readonly CompareUndoSnapshot[]>([]);
+  readonly redoStack = signal<readonly CompareUndoSnapshot[]>([]);
+
+  readonly scrollTopPx = signal<number>(0);
+  readonly unifiedScrollTopPx = signal<number>(0);
+  readonly viewportHeightPx = signal<number>(640);
 
   readonly folderUseSha256 = signal<boolean>(true);
   readonly folderFilter = signal<DirDiffFilter>('all');
@@ -1763,8 +2090,10 @@ export class FileCompareComponent {
   private readonly rightPaneRef = viewChild<ElementRef<HTMLDivElement>>('rightPane');
   private readonly gutterPaneRef = viewChild<ElementRef<HTMLDivElement>>('gutterPane');
   private readonly unifiedPaneRef = viewChild<ElementRef<HTMLDivElement>>('unifiedPane');
+  private readonly inlineEditInputRef = viewChild<ElementRef<HTMLInputElement>>('inlineEditInput');
 
   private syncingScroll = false;
+  private scrollUnlockFrame: number | null = null;
   private diffRequestSeq = 0;
   private readonly folderPathRenderer = new FolderPathCellRenderer();
 
@@ -1784,48 +2113,113 @@ export class FileCompareComponent {
     Math.max(ROW_HEIGHT_PX, this.diffResult().rows.length * ROW_HEIGHT_PX),
   );
 
+  readonly totalUnifiedHeightPx = computed(() =>
+    Math.max(ROW_HEIGHT_PX, this.diffResult().unifiedLines.length * ROW_HEIGHT_PX),
+  );
+
+  readonly virtualWindow = computed(() => {
+    const total = this.diffResult().rows.length;
+    const overscan = 24;
+    const start = Math.max(0, Math.floor(this.scrollTopPx() / ROW_HEIGHT_PX) - overscan);
+    const visibleCount = Math.ceil(this.viewportHeightPx() / ROW_HEIGHT_PX) + overscan * 2;
+    const end = Math.min(total, start + visibleCount);
+    return { start, end };
+  });
+
+  readonly virtualOffsetTopPx = computed(() => this.virtualWindow().start * ROW_HEIGHT_PX);
+
+  readonly visibleSideBySideRows = computed<readonly IndexedSideBySideRow[]>(() => {
+    const { start, end } = this.virtualWindow();
+    const rows = this.diffResult().rows;
+    const out: IndexedSideBySideRow[] = [];
+    for (let i = start; i < end; i += 1) {
+      const row = rows[i];
+      if (!row) continue;
+      out.push({
+        index: i,
+        row,
+        leftSyntax:
+          row.leftSegments.length === 0 && row.leftText ? tokenizeDiffSyntaxLine(row.leftText) : [],
+        rightSyntax:
+          row.rightSegments.length === 0 && row.rightText
+            ? tokenizeDiffSyntaxLine(row.rightText)
+            : [],
+      });
+    }
+    return out;
+  });
+
+  readonly unifiedVirtualWindow = computed(() => {
+    const total = this.diffResult().unifiedLines.length;
+    const overscan = 24;
+    const start = Math.max(0, Math.floor(this.unifiedScrollTopPx() / ROW_HEIGHT_PX) - overscan);
+    const visibleCount = Math.ceil(this.viewportHeightPx() / ROW_HEIGHT_PX) + overscan * 2;
+    const end = Math.min(total, start + visibleCount);
+    return { start, end };
+  });
+
+  readonly unifiedVirtualOffsetTopPx = computed(
+    () => this.unifiedVirtualWindow().start * ROW_HEIGHT_PX,
+  );
+
+  readonly visibleUnifiedLines = computed<readonly IndexedUnifiedLine[]>(() => {
+    const { start, end } = this.unifiedVirtualWindow();
+    const lines = this.diffResult().unifiedLines;
+    const out: IndexedUnifiedLine[] = [];
+    for (let i = start; i < end; i += 1) {
+      const line = lines[i];
+      if (!line) continue;
+      out.push({
+        index: i,
+        line,
+        syntax: tokenizeDiffSyntaxLine(line.text),
+      });
+    }
+    return out;
+  });
+
+  // Single-pass O(N) connector builder (fixes previous O(hunks * rows) quadratic bottleneck on 50k lines).
   readonly hunkConnectors = computed<readonly HunkConnectorGeometry[]>(() => {
     const result = this.diffResult();
-    const connectors: HunkConnectorGeometry[] = [];
+    if (result.hunks.length === 0) return [];
+    const bounds = new Map<
+      number,
+      {
+        firstRow: number;
+        leftFirst: number;
+        leftLast: number;
+        rightFirst: number;
+        rightLast: number;
+      }
+    >();
+
+    for (let i = 0; i < result.rows.length; i += 1) {
+      const row = result.rows[i];
+      if (row.hunkId === null) continue;
+      let entry = bounds.get(row.hunkId);
+      if (!entry) {
+        entry = { firstRow: i, leftFirst: -1, leftLast: -1, rightFirst: -1, rightLast: -1 };
+        bounds.set(row.hunkId, entry);
+      }
+      if (row.leftLine !== null) {
+        if (entry.leftFirst === -1) entry.leftFirst = i;
+        entry.leftLast = i;
+      }
+      if (row.rightLine !== null) {
+        if (entry.rightFirst === -1) entry.rightFirst = i;
+        entry.rightLast = i;
+      }
+    }
+
     const half = GUTTER_WIDTH_PX / 2;
-
+    const connectors: HunkConnectorGeometry[] = [];
     for (const hunk of result.hunks) {
-      let firstRow = -1;
-      let leftFirst = -1;
-      let leftLast = -1;
-      let rightFirst = -1;
-      let rightLast = -1;
-
-      for (let i = 0; i < result.rows.length; i += 1) {
-        const row = result.rows[i];
-        if (row.hunkId !== hunk.id) {
-          continue;
-        }
-        if (firstRow === -1) {
-          firstRow = i;
-        }
-        if (row.leftLine !== null) {
-          if (leftFirst === -1) {
-            leftFirst = i;
-          }
-          leftLast = i;
-        }
-        if (row.rightLine !== null) {
-          if (rightFirst === -1) {
-            rightFirst = i;
-          }
-          rightLast = i;
-        }
-      }
-
-      if (firstRow === -1) {
-        continue;
-      }
-
-      const ly1 = (leftFirst === -1 ? firstRow : leftFirst) * ROW_HEIGHT_PX;
-      const ly2 = leftLast === -1 ? ly1 + 3 : (leftLast + 1) * ROW_HEIGHT_PX;
-      const ry1 = (rightFirst === -1 ? firstRow : rightFirst) * ROW_HEIGHT_PX;
-      const ry2 = rightLast === -1 ? ry1 + 3 : (rightLast + 1) * ROW_HEIGHT_PX;
+      const b = bounds.get(hunk.id);
+      if (!b) continue;
+      const ly1 = (b.leftFirst === -1 ? b.firstRow : b.leftFirst) * ROW_HEIGHT_PX;
+      const ly2 = b.leftLast === -1 ? ly1 + 3 : (b.leftLast + 1) * ROW_HEIGHT_PX;
+      const ry1 = (b.rightFirst === -1 ? b.firstRow : b.rightFirst) * ROW_HEIGHT_PX;
+      const ry2 = b.rightLast === -1 ? ry1 + 3 : (b.rightLast + 1) * ROW_HEIGHT_PX;
 
       const pathData =
         `M 0 ${ly1} ` +
@@ -1837,12 +2231,18 @@ export class FileCompareComponent {
         hunk,
         pathData,
         buttonTopPx: Math.min(ly1, ry1) + 2,
-        startRowIndex: firstRow,
+        startRowIndex: b.firstRow,
         kind: hunk.kind,
       });
     }
-
     return connectors;
+  });
+
+  readonly visibleHunkConnectors = computed<readonly HunkConnectorGeometry[]>(() => {
+    const { start, end } = this.virtualWindow();
+    const minPx = Math.max(0, (start - 10) * ROW_HEIGHT_PX);
+    const maxPx = (end + 10) * ROW_HEIGHT_PX;
+    return this.hunkConnectors().filter((c) => c.buttonTopPx >= minPx && c.buttonTopPx <= maxPx);
   });
 
   readonly folderRows = computed<readonly FolderGridRow[]>(() =>
@@ -1882,6 +2282,13 @@ export class FileCompareComponent {
   );
 
   constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.scrollUnlockFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.scrollUnlockFrame);
+        this.scrollUnlockFrame = null;
+      }
+    });
+
     effect(() => {
       const left = this.leftContent();
       const right = this.rightContent();
@@ -1934,6 +2341,16 @@ export class FileCompareComponent {
   }
 
   onHostKeydown(event: KeyboardEvent): void {
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && event.key.toLowerCase() === 'z' && !this.isTargetEditable(event.target)) {
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.redoChange();
+      } else {
+        this.undoChange();
+      }
+      return;
+    }
     if (event.key === 'F7') {
       event.preventDefault();
       if (event.shiftKey) {
@@ -1942,6 +2359,127 @@ export class FileCompareComponent {
         this.nextDifference();
       }
     }
+  }
+
+  private isTargetEditable(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target.isContentEditable
+    );
+  }
+
+  onSidePathInput(side: 'left' | 'right', event: Event): void {
+    const val = (event.target as HTMLInputElement).value;
+    if (side === 'left') this.leftPath.set(val);
+    else this.rightPath.set(val);
+  }
+
+  effectivePathForSide(side: 'left' | 'right'): string {
+    const explicit = (side === 'left' ? this.leftPath() : this.rightPath()).trim();
+    if (explicit) return explicit;
+    const opened = this.openedPairLabels();
+    if (opened) return side === 'left' ? opened.left : opened.right;
+    return '';
+  }
+
+  async loadSideFromDisk(side: 'left' | 'right'): Promise<void> {
+    const targetPath = (side === 'left' ? this.leftPath() : this.rightPath()).trim();
+    if (!targetPath || !this.backend.readTextFile) return;
+    try {
+      const text = await this.backend.readTextFile(targetPath);
+      if (side === 'left') {
+        this.leftContent.set(text);
+        this.leftDirty.set(false);
+      } else {
+        this.rightContent.set(text);
+        this.rightDirty.set(false);
+      }
+      this.statusBanner.set(`Loaded ${targetPath}`);
+    } catch (err) {
+      this.statusBanner.set(err instanceof Error ? err.message : `Failed to open ${targetPath}`);
+    }
+  }
+
+  async saveSideToDisk(side: 'left' | 'right'): Promise<void> {
+    const path = this.effectivePathForSide(side);
+    if (!path) return;
+    const content = side === 'left' ? this.leftContent() : this.rightContent();
+    try {
+      if (this.backend.saveTextFile) {
+        await this.backend.saveTextFile(path, content);
+      }
+      this.saveFileRequested.emit({ side, path, content });
+      if (side === 'left') this.leftDirty.set(false);
+      else this.rightDirty.set(false);
+      this.statusBanner.set(`Saved ${path}`);
+    } catch (err) {
+      this.statusBanner.set(err instanceof Error ? err.message : `Failed to save ${path}`);
+    }
+  }
+
+  private pushUndoSnapshot(): void {
+    const snap: CompareUndoSnapshot = {
+      leftContent: this.leftContent(),
+      rightContent: this.rightContent(),
+      mergeResult: this.mergeResult(),
+      mergeOutputText: this.mergeOutputText(),
+      conflictSideState: this.conflictSideState(),
+      manualMergeEdited: this.manualMergeEdited(),
+    };
+    this.undoStack.update((prev) => [...prev.slice(-49), snap]);
+    this.redoStack.set([]);
+  }
+
+  undoChange(): void {
+    const stack = this.undoStack();
+    if (stack.length === 0) return;
+    const prev = stack[stack.length - 1];
+    const current: CompareUndoSnapshot = {
+      leftContent: this.leftContent(),
+      rightContent: this.rightContent(),
+      mergeResult: this.mergeResult(),
+      mergeOutputText: this.mergeOutputText(),
+      conflictSideState: this.conflictSideState(),
+      manualMergeEdited: this.manualMergeEdited(),
+    };
+    this.undoStack.set(stack.slice(0, -1));
+    this.redoStack.update((r) => [...r, current]);
+    this.leftContent.set(prev.leftContent);
+    this.rightContent.set(prev.rightContent);
+    this.mergeResult.set(prev.mergeResult);
+    this.mergeOutputText.set(prev.mergeOutputText);
+    this.conflictSideState.set(prev.conflictSideState);
+    this.manualMergeEdited.set(prev.manualMergeEdited);
+    this.mergeOverwriteWarning.set(null);
+  }
+
+  redoChange(): void {
+    const stack = this.redoStack();
+    if (stack.length === 0) return;
+    const next = stack[stack.length - 1];
+    const current: CompareUndoSnapshot = {
+      leftContent: this.leftContent(),
+      rightContent: this.rightContent(),
+      mergeResult: this.mergeResult(),
+      mergeOutputText: this.mergeOutputText(),
+      conflictSideState: this.conflictSideState(),
+      manualMergeEdited: this.manualMergeEdited(),
+    };
+    this.redoStack.set(stack.slice(0, -1));
+    this.undoStack.update((u) => [...u, current]);
+    this.leftContent.set(next.leftContent);
+    this.rightContent.set(next.rightContent);
+    this.mergeResult.set(next.mergeResult);
+    this.mergeOutputText.set(next.mergeOutputText);
+    this.conflictSideState.set(next.conflictSideState);
+    this.manualMergeEdited.set(next.manualMergeEdited);
+    this.mergeOverwriteWarning.set(null);
+  }
+
+  toggleBasePane(): void {
+    this.showBasePane.update((v) => !v);
   }
 
   nextDifference(): void {
@@ -2003,31 +2541,53 @@ export class FileCompareComponent {
     const value = (event.target as HTMLTextAreaElement).value;
     if (side === 'left') {
       this.leftContent.set(value);
+      this.leftDirty.set(true);
     } else {
       this.rightContent.set(value);
+      this.rightDirty.set(true);
     }
   }
 
   onPaneScroll(source: 'left' | 'right', event: Event): void {
+    const el = event.target as HTMLDivElement;
+    if (el.clientHeight > 0 && el.clientHeight !== this.viewportHeightPx()) {
+      this.viewportHeightPx.set(el.clientHeight);
+    }
+    this.scrollTopPx.set(el.scrollTop);
     if (this.syncingScroll) {
       return;
     }
-    const el = event.target as HTMLDivElement;
     this.syncingScroll = true;
-    try {
-      const other =
-        source === 'left' ? this.rightPaneRef()?.nativeElement : this.leftPaneRef()?.nativeElement;
-      if (other) {
-        other.scrollTop = el.scrollTop;
-        other.scrollLeft = el.scrollLeft;
-      }
-      const gutter = this.gutterPaneRef()?.nativeElement;
-      if (gutter) {
-        gutter.scrollTop = el.scrollTop;
-      }
-    } finally {
-      this.syncingScroll = false;
+    const other =
+      source === 'left' ? this.rightPaneRef()?.nativeElement : this.leftPaneRef()?.nativeElement;
+    if (other) {
+      other.scrollTop = el.scrollTop;
+      other.scrollLeft = el.scrollLeft;
     }
+    const gutter = this.gutterPaneRef()?.nativeElement;
+    if (gutter) {
+      gutter.scrollTop = el.scrollTop;
+    }
+    const release = () => {
+      this.syncingScroll = false;
+      this.scrollUnlockFrame = null;
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      if (this.scrollUnlockFrame !== null) {
+        cancelAnimationFrame(this.scrollUnlockFrame);
+      }
+      this.scrollUnlockFrame = requestAnimationFrame(release);
+    } else {
+      setTimeout(release, 0);
+    }
+  }
+
+  onUnifiedScroll(event: Event): void {
+    const el = event.target as HTMLDivElement;
+    if (el.clientHeight > 0 && el.clientHeight !== this.viewportHeightPx()) {
+      this.viewportHeightPx.set(el.clientHeight);
+    }
+    this.unifiedScrollTopPx.set(el.scrollTop);
   }
 
   isEditing(side: 'left' | 'right', lineNumber: number): boolean {
@@ -2037,6 +2597,16 @@ export class FileCompareComponent {
 
   beginInlineEdit(side: 'left' | 'right', lineNumber: number, text: string): void {
     this.editingCell.set({ side, lineNumber, draft: text });
+    afterNextRender(
+      () => {
+        const inputEl = this.inlineEditInputRef()?.nativeElement;
+        if (inputEl) {
+          inputEl.focus();
+          inputEl.select();
+        }
+      },
+      { injector: this.injector },
+    );
   }
 
   updateInlineDraft(event: Event): void {
@@ -2068,43 +2638,101 @@ export class FileCompareComponent {
     if (rawLines[idx] === active.draft) {
       return;
     }
+    this.pushUndoSnapshot();
     rawLines[idx] = active.draft;
     const next = `${rawLines.join(eol)}${hasTrailingNewline ? eol : ''}`;
     if (active.side === 'left') {
       this.leftContent.set(next);
+      this.leftDirty.set(true);
     } else {
       this.rightContent.set(next);
+      this.rightDirty.set(true);
     }
   }
 
   async applyHunkToRight(hunk: DiffHunk): Promise<void> {
+    this.pushUndoSnapshot();
     const updated = await this.backend.applyHunkToRight(
       this.leftContent(),
       this.rightContent(),
       hunk,
     );
     this.rightContent.set(updated);
+    this.rightDirty.set(true);
   }
 
   async applyHunkToLeft(hunk: DiffHunk): Promise<void> {
+    this.pushUndoSnapshot();
     const updated = await this.backend.applyHunkToLeft(
       this.leftContent(),
       this.rightContent(),
       hunk,
     );
     this.leftContent.set(updated);
+    this.leftDirty.set(true);
   }
 
-  async resolveMergeChunk(chunkId: number, resolution: ConflictResolution): Promise<void> {
-    const updated = await this.backend.resolveConflict(this.mergeResult(), chunkId, resolution);
+  async resolveMergeChunk(
+    chunkId: number,
+    resolution: ConflictResolution,
+    forceReplaceManual = false,
+  ): Promise<void> {
+    const prevResult = this.mergeResult();
+    const prevChunk = prevResult.chunks.find((c) => c.id === chunkId);
+    const updated = await this.backend.resolveConflict(prevResult, chunkId, resolution);
+    const nextChunk = updated.chunks.find((c) => c.id === chunkId);
+
+    const nextCheckboxState =
+      resolution.kind === 'acceptLeft'
+        ? { left: true, right: false }
+        : resolution.kind === 'acceptRight'
+          ? { left: false, right: true }
+          : resolution.kind === 'acceptBoth'
+            ? { left: true, right: true }
+            : { left: false, right: false };
+
+    if (this.manualMergeEdited() && !forceReplaceManual && prevChunk && nextChunk) {
+      const patched = patchMergeOutputForChunk(
+        this.mergeOutputText(),
+        prevChunk,
+        nextChunk,
+        updated,
+      );
+      if (patched === null) {
+        this.mergeOverwriteWarning.set({ chunkId, resolution });
+        return;
+      }
+      this.pushUndoSnapshot();
+      this.mergeResult.set(updated);
+      this.conflictSideState.update((all) => ({ ...all, [chunkId]: nextCheckboxState }));
+      this.mergeOutputText.set(patched);
+      this.mergeOverwriteWarning.set(null);
+      return;
+    }
+
+    this.pushUndoSnapshot();
     this.mergeResult.set(updated);
+    this.conflictSideState.update((all) => ({ ...all, [chunkId]: nextCheckboxState }));
     const rendered = await this.backend.applyNonConflicting(updated);
     this.mergeOutputText.set(rendered);
+    if (forceReplaceManual) {
+      this.manualMergeEdited.set(false);
+    }
+    this.mergeOverwriteWarning.set(null);
+  }
+
+  async confirmOverwriteMergeWarning(): Promise<void> {
+    const warn = this.mergeOverwriteWarning();
+    if (!warn) return;
+    await this.resolveMergeChunk(warn.chunkId, warn.resolution, true);
   }
 
   async applyAllNonConflicting(): Promise<void> {
+    this.pushUndoSnapshot();
     const rendered = await this.backend.applyNonConflicting(this.mergeResult());
     this.mergeOutputText.set(rendered);
+    this.manualMergeEdited.set(false);
+    this.mergeOverwriteWarning.set(null);
   }
 
   private readonly conflictSideState = signal<
@@ -2122,16 +2750,15 @@ export class FileCompareComponent {
       left: side === 'left' ? !prev.left : prev.left,
       right: side === 'right' ? !prev.right : prev.right,
     };
-    this.conflictSideState.update((all) => ({ ...all, [chunkId]: next }));
-    if (next.left && next.right) {
-      void this.resolveMergeChunk(chunkId, { kind: 'acceptBoth' });
-    } else if (next.left) {
-      void this.resolveMergeChunk(chunkId, { kind: 'acceptLeft' });
-    } else if (next.right) {
-      void this.resolveMergeChunk(chunkId, { kind: 'acceptRight' });
-    } else {
-      void this.resolveMergeChunk(chunkId, { kind: 'acceptBase' });
-    }
+    const resolution: ConflictResolution =
+      next.left && next.right
+        ? { kind: 'acceptBoth' }
+        : next.left
+          ? { kind: 'acceptLeft' }
+          : next.right
+            ? { kind: 'acceptRight' }
+            : { kind: 'acceptBase' };
+    void this.resolveMergeChunk(chunkId, resolution);
   }
 
   async resolveAllConflicts(kind: 'acceptLeft' | 'acceptRight'): Promise<void> {
@@ -2144,15 +2771,28 @@ export class FileCompareComponent {
   }
 
   recomputeMerge(): void {
+    this.manualMergeEdited.set(false);
+    this.mergeOverwriteWarning.set(null);
+    this.conflictSideState.set({});
     void this.computeMerge(this.baseContent(), this.mergeLeftContent(), this.mergeRightContent());
   }
 
   onMergeOutputInput(event: Event): void {
+    this.manualMergeEdited.set(true);
     this.mergeOutputText.set((event.target as HTMLTextAreaElement).value);
   }
 
-  emitMergedOutput(): void {
-    this.mergedOutput.emit(this.mergeOutputText());
+  async emitMergedOutput(): Promise<void> {
+    const text = this.mergeOutputText();
+    const targetPath = this.mergeTargetPath().trim();
+    if (targetPath) {
+      if (this.backend.saveTextFile) {
+        await this.backend.saveTextFile(targetPath, text);
+      }
+      this.saveFileRequested.emit({ side: 'merged', path: targetPath, content: text });
+      this.statusBanner.set(`Saved merged output to ${targetPath}`);
+    }
+    this.mergedOutput.emit(text);
   }
 
   onDirInput(side: 'left' | 'right', event: Event): void {
@@ -2192,8 +2832,12 @@ export class FileCompareComponent {
   async openFolderEntryInSideBySide(entry: DirDiffEntry): Promise<void> {
     const pair = await this.backend.readFilePair(this.leftDir(), this.rightDir(), entry.relPath);
     this.openedPairLabels.set({ left: pair.leftLabel, right: pair.rightLabel });
+    this.leftPath.set(pair.leftLabel);
+    this.rightPath.set(pair.rightLabel);
     this.leftContent.set(pair.leftContent);
     this.rightContent.set(pair.rightContent);
+    this.leftDirty.set(false);
+    this.rightDirty.set(false);
     this.activeHunkIndex.set(0);
     this.mode.set('sideBySide');
     this.fileOpened.emit(pair);
@@ -2234,6 +2878,9 @@ export class FileCompareComponent {
   private async computeMerge(base: string, left: string, right: string): Promise<void> {
     const merged = await this.backend.mergeThreeWay(base, left, right);
     this.mergeResult.set(merged);
+    this.manualMergeEdited.set(false);
+    this.mergeOverwriteWarning.set(null);
+    this.conflictSideState.set({});
     const rendered = await this.backend.applyNonConflicting(merged);
     this.mergeOutputText.set(rendered);
   }
@@ -2261,6 +2908,8 @@ export class FileCompareComponent {
       return;
     }
     const targetTop = Math.max(0, (target.startRowIndex - 2) * ROW_HEIGHT_PX);
+    this.scrollTopPx.set(targetTop);
+    this.unifiedScrollTopPx.set(targetTop);
     const left = this.leftPaneRef()?.nativeElement;
     const right = this.rightPaneRef()?.nativeElement;
     const gutter = this.gutterPaneRef()?.nativeElement;

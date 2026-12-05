@@ -2,6 +2,9 @@
 //! specification (`gh gist create` / `glab snippet create` with stdin streaming and zero token
 //! exposure), and deterministic mock creation for browser mode and tests.
 
+use std::io::Write;
+use std::process::{Command, Stdio};
+
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +187,135 @@ pub fn build_gist_cli_command(req: &CreateGistRequest) -> DcResult<GistCommandSp
             })
         }
     }
+}
+
+/// Executes the real provider CLI (`gh gist create` or `glab snippet create`), streaming content
+/// over stdin without exposing tokens on argv and returning actionable errors when the CLI is
+/// missing or unauthenticated. Never silently falls back to mock URLs.
+pub fn execute_create_gist(req: &CreateGistRequest) -> DcResult<CreateGistResult> {
+    let spec = build_gist_cli_command(req)?;
+    let file_name = req.file_name.trim().to_string();
+
+    let mut child = Command::new(&spec.program)
+        .args(&spec.args)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                let install_hint = match req.provider {
+                    GistProvider::GitHubGist => {
+                        "GitHub CLI (`gh`) not found in PATH. Install `gh` and run `gh auth login`."
+                    }
+                    GistProvider::GitLabSnippet => {
+                        "GitLab CLI (`glab`) not found in PATH. Install `glab` and run `glab auth login`."
+                    }
+                };
+                DcError::new(DcErrorCode::NotFound, install_hint)
+            } else {
+                DcError::new(
+                    DcErrorCode::Internal,
+                    format!("Failed to launch `{}`: {err}", spec.program),
+                )
+            }
+        })?;
+
+    let writer_handle = child.stdin.take().map(|mut stdin| {
+        let payload = spec.stdin_content.into_bytes();
+        std::thread::spawn(move || stdin.write_all(&payload))
+    });
+
+    let output = child.wait_with_output().map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Failed waiting for `{}`: {err}", spec.program),
+        )
+    })?;
+
+    if let Some(handle) = writer_handle {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) if !output.status.success() => {}
+            Ok(Err(err)) => {
+                return Err(DcError::new(
+                    DcErrorCode::Internal,
+                    format!("Failed writing gist content to `{}`: {err}", spec.program),
+                ));
+            }
+            Err(_) => {
+                return Err(DcError::new(
+                    DcErrorCode::Internal,
+                    "Gist stdin writer thread panicked",
+                ));
+            }
+        }
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if !output.status.success() {
+        let combined = if stderr.is_empty() { stdout } else { stderr };
+        let lower = combined.to_ascii_lowercase();
+        let code = if lower.contains("auth") || lower.contains("login") || lower.contains("401") {
+            DcErrorCode::PermissionDenied
+        } else {
+            DcErrorCode::Internal
+        };
+        let hint = if code == DcErrorCode::PermissionDenied {
+            match req.provider {
+                GistProvider::GitHubGist => {
+                    format!("GitHub CLI is not authenticated (run `gh auth login`): {combined}")
+                }
+                GistProvider::GitLabSnippet => {
+                    format!("GitLab CLI is not authenticated (run `glab auth login`): {combined}")
+                }
+            }
+        } else {
+            combined
+        };
+        return Err(DcError::new(code, hint));
+    }
+
+    let url = extract_first_https_url(&stdout)
+        .or_else(|| extract_first_https_url(&stderr))
+        .ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!(
+                    "`{}` succeeded but did not return a gist URL: {stdout}",
+                    spec.program
+                ),
+            )
+        })?;
+    let id = url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("gist")
+        .to_string();
+
+    Ok(CreateGistResult {
+        id,
+        url,
+        provider: req.provider,
+        visibility: req.visibility,
+        file_name,
+        is_mock: false,
+    })
+}
+
+fn extract_first_https_url(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let clean = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | ',' | '.'));
+        if clean.starts_with("https://") || clean.starts_with("http://") {
+            return Some(clean.to_string());
+        }
+    }
+    None
 }
 
 /// Deterministic mock gist/snippet creator for browser previews, Vitest, and Playwright E2E tests.
