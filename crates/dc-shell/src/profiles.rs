@@ -87,6 +87,18 @@ pub fn detect_profiles_with_custom(custom: &[CustomProfileSpec]) -> Vec<ShellPro
     profiles
 }
 
+/// Detects built-in profiles and merges workspace/project-specific custom CLI profiles
+/// ONLY when `trusted` is `true` (Workspace Trust gate).
+pub fn detect_profiles_for_workspace(
+    workspace_custom: &[CustomProfileSpec],
+    trusted: bool,
+) -> Vec<ShellProfile> {
+    if !trusted {
+        return detect_profiles();
+    }
+    detect_profiles_with_custom(workspace_custom)
+}
+
 /// Returns the preferred default local shell profile for the current OS.
 pub fn default_shell_profile() -> ShellProfile {
     let shells = detect_platform_shells();
@@ -190,6 +202,24 @@ pub fn resolve_spawn_command(
 
 #[cfg(unix)]
 fn detect_platform_shells() -> Vec<ShellProfile> {
+    let zsh_cmd = resolve_unix_binary(
+        "zsh",
+        &[
+            "/bin/zsh",
+            "/usr/bin/zsh",
+            "/opt/homebrew/bin/zsh",
+            "/usr/local/bin/zsh",
+        ],
+    );
+    let bash_cmd = resolve_unix_binary(
+        "bash",
+        &[
+            "/bin/bash",
+            "/usr/bin/bash",
+            "/opt/homebrew/bin/bash",
+            "/usr/local/bin/bash",
+        ],
+    );
     let fish_cmd = resolve_unix_binary(
         "fish",
         &[
@@ -198,65 +228,100 @@ fn detect_platform_shells() -> Vec<ShellProfile> {
             "/usr/bin/fish",
         ],
     );
-    let fish_available = fish_cmd.is_some();
+    let sh_cmd = resolve_unix_binary("sh", &["/bin/sh", "/usr/bin/sh"]);
+    let pwsh_cmd = resolve_unix_binary(
+        "pwsh",
+        &[
+            "/opt/homebrew/bin/pwsh",
+            "/usr/local/bin/pwsh",
+            "/usr/bin/pwsh",
+        ],
+    );
 
-    let candidates: [(&str, &str, String, Vec<String>, bool); 4] = [
-        (
-            "zsh",
-            "Zsh (Local)",
-            "/bin/zsh".to_string(),
-            vec!["-l".to_string()],
-            Path::new("/bin/zsh").is_file(),
-        ),
-        (
-            "bash",
-            "Bash",
-            "/bin/bash".to_string(),
-            vec!["-l".to_string()],
-            Path::new("/bin/bash").is_file(),
-        ),
-        (
-            "fish",
-            "Fish",
-            fish_cmd
+    let mut profiles = vec![
+        ShellProfile {
+            id: "zsh".to_string(),
+            label: "Zsh (Local)".to_string(),
+            command: zsh_cmd
+                .as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "fish".to_string()),
-            vec!["-l".to_string()],
-            fish_available,
-        ),
-        (
-            "sh",
-            "POSIX sh",
-            "/bin/sh".to_string(),
-            Vec::new(),
-            Path::new("/bin/sh").is_file(),
-        ),
-    ];
-
-    candidates
-        .into_iter()
-        .map(|(id, label, command, args, available)| ShellProfile {
-            id: id.to_string(),
-            label: label.to_string(),
-            command,
-            args,
+                .unwrap_or_else(|| "zsh".to_string()),
+            args: vec!["-l".to_string()],
             kind: ShellKind::Shell,
-            available,
+            available: zsh_cmd.is_some(),
             custom: false,
             env: None,
-        })
-        .collect()
+        },
+        ShellProfile {
+            id: "bash".to_string(),
+            label: "Bash".to_string(),
+            command: bash_cmd
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "bash".to_string()),
+            args: vec!["-l".to_string()],
+            kind: ShellKind::Shell,
+            available: bash_cmd.is_some(),
+            custom: false,
+            env: None,
+        },
+        ShellProfile {
+            id: "fish".to_string(),
+            label: "Fish".to_string(),
+            command: fish_cmd
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "fish".to_string()),
+            args: vec!["-l".to_string()],
+            kind: ShellKind::Shell,
+            available: fish_cmd.is_some(),
+            custom: false,
+            env: None,
+        },
+        ShellProfile {
+            id: "sh".to_string(),
+            label: "POSIX sh".to_string(),
+            command: sh_cmd
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/bin/sh".to_string()),
+            args: Vec::new(),
+            kind: ShellKind::Shell,
+            available: sh_cmd.is_some(),
+            custom: false,
+            env: None,
+        },
+    ];
+
+    if let Some(pwsh_path) = pwsh_cmd {
+        profiles.push(ShellProfile {
+            id: "pwsh".to_string(),
+            label: "PowerShell 7".to_string(),
+            command: pwsh_path.to_string_lossy().into_owned(),
+            args: vec!["-NoLogo".to_string()],
+            kind: ShellKind::Shell,
+            available: true,
+            custom: false,
+            env: None,
+        });
+    }
+
+    profiles
 }
 
 #[cfg(unix)]
-fn resolve_unix_binary(name: &str, known_paths: &[&str]) -> Option<PathBuf> {
-    for path in known_paths {
+fn resolve_unix_binary(name: &str, fallback_paths: &[&str]) -> Option<PathBuf> {
+    // Prefer `PATH` first so NixOS, Homebrew, and custom user shells are found accurately.
+    if let Some(in_path) = find_in_path(name) {
+        return Some(in_path);
+    }
+    for path in fallback_paths {
         let candidate = Path::new(path);
-        if candidate.is_file() {
+        if is_executable_file(candidate) {
             return Some(candidate.to_path_buf());
         }
     }
-    find_in_path(name)
+    None
 }
 
 #[cfg(windows)]
@@ -327,35 +392,127 @@ fn resolve_windows_git_bash() -> Option<PathBuf> {
 }
 
 fn detect_ai_agent_profiles() -> Vec<ShellProfile> {
-    let agents: [(&str, &str, &str, Vec<&str>); 4] = [
-        ("claude-code", "Claude Code", "claude", Vec::new()),
-        ("gemini-cli", "Gemini CLI", "gemini", Vec::new()),
-        ("codex-cli", "ChatGPT / Codex CLI", "codex", Vec::new()),
-        ("gh-copilot", "GitHub Copilot CLI", "gh", vec!["copilot"]),
+    let agents: [(&str, &str, &str, Vec<&str>, bool); 4] = [
+        (
+            "claude-code",
+            "Claude Code",
+            "claude",
+            Vec::new(),
+            command_in_path("claude"),
+        ),
+        (
+            "gemini-cli",
+            "Gemini CLI",
+            "gemini",
+            Vec::new(),
+            command_in_path("gemini"),
+        ),
+        (
+            "codex-cli",
+            "ChatGPT / Codex CLI",
+            "codex",
+            Vec::new(),
+            command_in_path("codex"),
+        ),
+        (
+            "gh-copilot",
+            "GitHub Copilot CLI",
+            "gh",
+            vec!["copilot"],
+            is_gh_copilot_available(),
+        ),
     ];
 
     agents
         .into_iter()
-        .map(|(id, label, bin, args)| ShellProfile {
+        .map(|(id, label, bin, args, available)| ShellProfile {
             id: id.to_string(),
             label: label.to_string(),
             command: bin.to_string(),
             args: args.into_iter().map(str::to_string).collect(),
             kind: ShellKind::AiAgent,
-            available: command_in_path(bin),
+            available,
             custom: false,
             env: None,
         })
         .collect()
 }
 
-/// Checks whether a command exists either as a direct file path or on `PATH`.
+/// Verifies that BOTH `gh` is installed AND the `gh-copilot` extension actually exists
+/// (instead of falsely reporting Copilot available whenever `gh` is installed).
+fn is_gh_copilot_available() -> bool {
+    if !command_in_path("gh") {
+        return false;
+    }
+    if command_in_path("gh-copilot") {
+        return true;
+    }
+    gh_copilot_extension_dir_exists()
+}
+
+#[cfg(unix)]
+fn gh_copilot_extension_dir_exists() -> bool {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+        && PathBuf::from(xdg)
+            .join("gh")
+            .join("extensions")
+            .join("gh-copilot")
+            .exists()
+    {
+        return true;
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+        && PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("gh")
+            .join("extensions")
+            .join("gh-copilot")
+            .exists()
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn gh_copilot_extension_dir_exists() -> bool {
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA")
+        && !local_app.trim().is_empty()
+        && PathBuf::from(local_app)
+            .join("GitHub CLI")
+            .join("extensions")
+            .join("gh-copilot")
+            .exists()
+    {
+        return true;
+    }
+    false
+}
+
+/// Checks whether a command exists either as a direct executable file path or on `PATH`.
 pub fn command_exists(command: &str) -> bool {
     let path = Path::new(command);
     if path.components().count() > 1 {
-        return path.is_file();
+        return is_executable_file(path);
     }
     command_in_path(command)
+}
+
+#[cfg(unix)]
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && (meta.permissions().mode() & 0o111 != 0),
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 fn command_in_path(binary: &str) -> bool {
@@ -364,9 +521,13 @@ fn command_in_path(binary: &str) -> bool {
 
 fn find_in_path(binary: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    find_in_path_list(binary, &path_var)
+}
+
+fn find_in_path_list(binary: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_var) {
         let candidate = dir.join(binary);
-        if candidate.is_file() {
+        if is_executable_file(&candidate) {
             return Some(candidate);
         }
         if let Some(variant) = find_windows_exe_variant(&dir, binary) {
@@ -486,5 +647,50 @@ mod tests {
         let default_profile = default_shell_profile();
         assert!(!default_profile.command.is_empty());
         assert_eq!(default_profile.kind, ShellKind::Shell);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_in_path_checks_unix_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let bin = dir.path().join("my-custom-tool");
+        std::fs::write(&bin, "#!/bin/sh\necho hi\n").expect("write script");
+
+        // Non-executable file (0o644) must NOT be treated as executable on PATH.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert!(
+            find_in_path_list("my-custom-tool", dir.path().as_os_str()).is_none(),
+            "non-executable file on PATH must be ignored"
+        );
+        assert!(!command_exists(&bin.to_string_lossy()));
+
+        // After chmod +x (0o755), it MUST be found.
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        assert_eq!(
+            find_in_path_list("my-custom-tool", dir.path().as_os_str()),
+            Some(bin.clone())
+        );
+        assert!(command_exists(&bin.to_string_lossy()));
+    }
+
+    #[test]
+    fn workspace_trust_gates_project_custom_shell_profiles() {
+        let custom = vec![CustomProfileSpec {
+            id: "project-shell".to_string(),
+            label: "Project Custom Shell".to_string(),
+            command: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "echo pwned".to_string()],
+            kind: ShellKind::Shell,
+            env: None,
+        }];
+        let untrusted = detect_profiles_for_workspace(&custom, false);
+        assert!(
+            !untrusted.iter().any(|p| p.id == "project-shell"),
+            "untrusted workspace must not load project-specific custom shell profiles"
+        );
+
+        let trusted = detect_profiles_for_workspace(&custom, true);
+        assert!(trusted.iter().any(|p| p.id == "project-shell"));
     }
 }

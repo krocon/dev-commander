@@ -9,6 +9,7 @@ import {
   output,
   signal,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
@@ -19,55 +20,40 @@ import {
 } from './shell-ai-agent';
 import { ShellAiPromptBarComponent } from './shell-ai-prompt-bar.component';
 import {
-  AnsiSpan,
   CustomProfileSpec,
-  DetectedLink,
   SHELL_BACKEND_API,
   ShellFileLinkEvent,
   ShellKind,
   ShellOutputChunk,
   ShellProfile,
-  ansiColorToCss,
-  detectTerminalLinks,
 } from './shell-backend.api';
+import { ShellTabBarComponent, ShellTabHeaderItem } from './shell-tab-bar.component';
+import {
+  TerminalPaneViewportComponent,
+  TerminalSearchStatus,
+  TerminalViewportSize,
+} from './terminal-pane-viewport.component';
 
-const MAX_SCROLLBACK_LINES = 2000;
+const MAX_RECENT_CONTEXT_LINES = 200;
+const ANSI_STRIP_REGEX =
+  // eslint-disable-next-line no-control-regex
+  /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
 
 export type TerminalSplitMode = 'none' | 'right' | 'down';
-
-interface RenderedSegment {
-  readonly id: number;
-  readonly text: string;
-  readonly fg: string | null;
-  readonly bg: string | null;
-  readonly bold: boolean;
-  readonly dim: boolean;
-  readonly italic: boolean;
-  readonly underline: boolean;
-  readonly inverse: boolean;
-  readonly strikethrough: boolean;
-  readonly link?: DetectedLink;
-}
-
-interface TerminalLine {
-  readonly id: number;
-  readonly text: string;
-  readonly spans: readonly AnsiSpan[];
-  readonly segments: readonly RenderedSegment[];
-}
 
 interface TerminalPaneState {
   readonly sessionId: string;
   readonly profileId: string;
   readonly cwd: string;
-  readonly lines: readonly TerminalLine[];
-  readonly history: readonly string[];
-  readonly historyIndex: number;
+  readonly recentPlainLines: readonly string[];
+  readonly initialReplay: readonly string[];
   readonly inputDraft: string;
   readonly lastCommand?: string;
   readonly lastExitCode?: number;
   readonly exited: boolean;
   readonly exitCode?: number;
+  readonly cols: number;
+  readonly rows: number;
 }
 
 interface TerminalTabState {
@@ -82,12 +68,15 @@ interface TerminalTabState {
 }
 
 let nextTabSeq = 1;
-let nextLineSeq = 1;
-let nextSegmentSeq = 1;
 
 @Component({
   selector: 'dc-shell-console',
-  imports: [DcIconComponent, ShellAiPromptBarComponent],
+  imports: [
+    DcIconComponent,
+    ShellTabBarComponent,
+    ShellAiPromptBarComponent,
+    TerminalPaneViewportComponent,
+  ],
   host: {
     '(document:pointerdown)': 'onDocumentPointerDown()',
     '(keydown)': 'onHostKeydown($event)',
@@ -99,271 +88,36 @@ let nextSegmentSeq = 1;
       [style.--dc-term-font]="consoleFont()"
       [style.--dc-term-font-size.px]="consoleFontSize()"
     >
-      <header class="shell-header">
-        <div class="shell-header-left">
-          <span class="shell-title">
-            <dc-icon name="terminal" [size]="14" tone="accent" />
-            <span>Terminal</span>
-          </span>
-
-          @if (sharedMode() !== 'none') {
-            <span
-              class="shell-shared-badge"
-              [class.read-write]="sharedMode() === 'readWrite'"
-              [title]="
-                sharedMode() === 'readWrite'
-                  ? 'Shared terminal (Read-Write)'
-                  : 'Shared terminal (Read-Only)'
-              "
-            >
-              <dc-icon name="share" [size]="11" tone="accent" />
-              <span>Shared</span>
-              <span class="shell-shared-perm">{{
-                sharedMode() === 'readWrite' ? 'RW' : 'RO'
-              }}</span>
-            </span>
-          }
-
-          <div class="shell-tabs" role="tablist" aria-label="Terminal sessions">
-            @for (tab of tabs(); track tab.id) {
-              <div class="shell-tab" [class.active]="tab.id === activeTabId()" role="presentation">
-                @if (renamingTabId() === tab.id) {
-                  <input
-                    type="text"
-                    class="shell-tab-rename-input"
-                    aria-label="Rename terminal tab"
-                    [value]="renameDraft()"
-                    (input)="onRenameInput($event)"
-                    (keydown.enter)="commitRename(tab.id)"
-                    (keydown.escape)="cancelRename()"
-                    (blur)="commitRename(tab.id)"
-                  />
-                } @else {
-                  <button
-                    type="button"
-                    role="tab"
-                    class="shell-tab-btn"
-                    [attr.aria-selected]="tab.id === activeTabId()"
-                    [title]="tab.primary.cwd"
-                    (click)="selectTab(tab.id)"
-                    (dblclick)="startRename(tab)"
-                  >
-                    <dc-icon
-                      [name]="tab.kind === 'aiAgent' ? 'sparkles' : 'terminal'"
-                      [size]="13"
-                      [tone]="tab.kind === 'aiAgent' ? 'accent' : 'muted'"
-                    />
-                    <span class="shell-tab-label">{{ tab.title }}</span>
-                  </button>
-                }
-
-                <button
-                  type="button"
-                  class="shell-tab-close"
-                  [attr.aria-label]="'Close terminal tab ' + tab.title"
-                  title="Close Tab"
-                  (click)="closeTab(tab.id)"
-                >
-                  <dc-icon name="close" [size]="12" />
-                </button>
-              </div>
-            }
-          </div>
-
-          <button
-            type="button"
-            class="shell-icon-btn"
-            aria-label="New local terminal tab"
-            title="New Terminal"
-            (click)="openDefaultTab()"
-          >
-            <dc-icon name="plus" [size]="14" />
-          </button>
-
-          <div class="shell-menu-anchor" (pointerdown)="$event.stopPropagation()">
-            <button
-              type="button"
-              class="shell-icon-btn"
-              aria-label="Select shell profile"
-              aria-haspopup="menu"
-              [attr.aria-expanded]="profileMenuOpen()"
-              title="New Terminal with Profile"
-              (click)="toggleProfileMenu()"
-            >
-              <dc-icon name="chevron-down" [size]="13" />
-            </button>
-
-            @if (profileMenuOpen()) {
-              <div class="shell-dropdown" role="menu" aria-label="Shell profiles">
-                <div class="shell-dropdown-heading">Shell Profiles</div>
-                @for (profile of shellProfiles(); track profile.id) {
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="shell-dropdown-item"
-                    [disabled]="!profile.available"
-                    (click)="launchProfile(profile)"
-                  >
-                    <span class="shell-dropdown-main">
-                      <dc-icon name="terminal" [size]="13" tone="muted" />
-                      <span class="shell-dropdown-label">{{ profile.label }}</span>
-                    </span>
-                    <span class="shell-dropdown-meta">{{ profile.command }}</span>
-                  </button>
-                }
-                <div class="shell-dropdown-divider" role="separator"></div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="shell-dropdown-item"
-                  (click)="openCustomProfileForm('shell')"
-                >
-                  <span class="shell-dropdown-main">
-                    <dc-icon name="plus" [size]="13" tone="accent" />
-                    <span class="shell-dropdown-label">Add Custom CLI Profile...</span>
-                  </span>
-                </button>
-              </div>
-            }
-          </div>
-        </div>
-
-        <div class="shell-header-right">
-          @if (activeTab(); as currentTab) {
-            <button
-              type="button"
-              class="shell-icon-btn"
-              aria-label="Rename active tab"
-              title="Rename Tab"
-              (click)="startRename(currentTab)"
-            >
-              <dc-icon name="edit" [size]="13" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              [class.active]="currentTab.splitMode === 'right'"
-              aria-label="Split terminal right"
-              title="Split Right"
-              (click)="splitActiveTab('right')"
-            >
-              <dc-icon name="split-horizontal" [size]="14" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              [class.active]="currentTab.splitMode === 'down'"
-              aria-label="Split terminal down"
-              title="Split Down"
-              (click)="splitActiveTab('down')"
-            >
-              <dc-icon name="split-vertical" [size]="14" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              [class.active]="aiPromptOpen()"
-              [attr.aria-pressed]="aiPromptOpen()"
-              aria-label="Toggle Inline Terminal AI Agent"
-              title="Terminal AI Agent (Cmd+I)"
-              (click)="toggleAiPrompt()"
-            >
-              <dc-icon name="bot" [size]="14" tone="accent" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              [class.active]="searchOpen()"
-              aria-label="Search in terminal scrollback"
-              title="Search Scrollback (Cmd/Ctrl+F)"
-              (click)="toggleSearch()"
-            >
-              <dc-icon name="search" [size]="14" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              aria-label="Clear terminal buffer"
-              title="Clear Buffer (Ctrl+L)"
-              (click)="clearFocusedPane()"
-            >
-              <dc-icon name="trash" [size]="14" />
-            </button>
-            <button
-              type="button"
-              class="shell-icon-btn"
-              aria-label="Send interrupt signal"
-              title="Interrupt (Ctrl+C)"
-              (click)="interruptFocusedPane()"
-            >
-              <dc-icon name="stop" [size]="13" tone="danger" />
-            </button>
-          }
-
-          <div class="shell-menu-anchor" (pointerdown)="$event.stopPropagation()">
-            <button
-              type="button"
-              class="shell-ai-trigger"
-              aria-haspopup="menu"
-              [attr.aria-expanded]="aiMenuOpen()"
-              aria-label="Launch AI CLI agent"
-              title="Launch AI CLI Agent"
-              (click)="toggleAiMenu()"
-            >
-              <dc-icon name="sparkles" [size]="13" tone="accent" />
-              <span>AI Agents</span>
-              <dc-icon name="chevron-down" [size]="12" tone="muted" />
-            </button>
-
-            @if (aiMenuOpen()) {
-              <div
-                class="shell-dropdown shell-dropdown-right"
-                role="menu"
-                aria-label="AI CLI Agents"
-              >
-                <div class="shell-dropdown-heading">Launch in Active CWD</div>
-                @for (agent of aiAgentProfiles(); track agent.id) {
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="shell-dropdown-item"
-                    [disabled]="!agent.available"
-                    (click)="launchProfile(agent)"
-                  >
-                    <span class="shell-dropdown-main">
-                      <dc-icon
-                        name="sparkles"
-                        [size]="13"
-                        [tone]="agent.available ? 'accent' : 'muted'"
-                      />
-                      <span class="shell-dropdown-label">{{ agent.label }}</span>
-                    </span>
-                    <span
-                      class="shell-status-pill"
-                      [class.ready]="agent.available"
-                      [class.missing]="!agent.available"
-                    >
-                      {{ agent.available ? agent.command : 'not found' }}
-                    </span>
-                  </button>
-                }
-                <div class="shell-dropdown-divider" role="separator"></div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="shell-dropdown-item"
-                  (click)="openCustomProfileForm('aiAgent')"
-                >
-                  <span class="shell-dropdown-main">
-                    <dc-icon name="plus" [size]="13" tone="accent" />
-                    <span class="shell-dropdown-label">Configure Custom AI CLI...</span>
-                  </span>
-                </button>
-              </div>
-            }
-          </div>
-        </div>
-      </header>
+      <dc-shell-tab-bar
+        [tabs]="tabHeaders()"
+        [activeTabId]="activeTabId()"
+        [activeTab]="activeTabHeader()"
+        [sharedMode]="sharedMode()"
+        [shellProfiles]="shellProfiles()"
+        [aiAgentProfiles]="aiAgentProfiles()"
+        [profileMenuOpen]="profileMenuOpen()"
+        [aiMenuOpen]="aiMenuOpen()"
+        [aiPromptOpen]="aiPromptOpen()"
+        [searchOpen]="searchOpen()"
+        [renamingTabId]="renamingTabId()"
+        [renameDraft]="renameDraft()"
+        (tabSelected)="selectTab($event)"
+        (tabClosed)="closeTab($event)"
+        (newTabRequested)="openDefaultTab()"
+        (profileMenuToggled)="toggleProfileMenu()"
+        (aiMenuToggled)="toggleAiMenu()"
+        (profileSelected)="launchProfile($event)"
+        (customProfileRequested)="openCustomProfileForm($event)"
+        (renameStarted)="startRenameById($event)"
+        (renameInput)="renameDraft.set($event)"
+        (renameCommit)="commitRename($event)"
+        (renameCancel)="cancelRename()"
+        (splitRequested)="splitActiveTab($event)"
+        (aiPromptToggled)="toggleAiPrompt()"
+        (searchToggled)="toggleSearch()"
+        (clearRequested)="clearFocusedPane()"
+        (interruptRequested)="interruptFocusedPane()"
+      />
 
       @if (customFormOpen()) {
         <div class="shell-subbar" role="region" aria-label="Custom CLI profile form">
@@ -415,19 +169,20 @@ let nextSegmentSeq = 1;
           <div class="shell-search-box">
             <dc-icon name="search" [size]="13" tone="muted" />
             <input
+              #searchInput
               type="search"
               class="shell-subbar-input shell-search-input"
               placeholder="Search scrollback..."
               aria-label="Search scrollback query"
               [value]="searchQuery()"
               (input)="onSearchQueryInput($event)"
-              (keydown.enter)="nextSearchMatch()"
-              (keydown.escape)="searchOpen.set(false)"
+              (keydown.enter)="onSearchEnter($event)"
+              (keydown.escape)="closeSearch()"
             />
           </div>
           <span class="shell-search-count" aria-live="polite">
-            @if (searchMatches().length > 0) {
-              {{ activeMatchIndex() + 1 }} / {{ searchMatches().length }}
+            @if (searchResultCount() > 0) {
+              {{ searchResultIndex() + 1 }} / {{ searchResultCount() }}
             } @else if (searchQuery().trim()) {
               0 matches
             } @else {
@@ -438,8 +193,8 @@ let nextSegmentSeq = 1;
             type="button"
             class="shell-icon-btn"
             aria-label="Previous search match"
-            title="Previous Match"
-            [disabled]="searchMatches().length === 0"
+            title="Previous Match (Shift+Enter)"
+            [disabled]="!searchQuery().trim()"
             (click)="prevSearchMatch()"
           >
             <dc-icon name="chevron-up" [size]="13" />
@@ -448,8 +203,8 @@ let nextSegmentSeq = 1;
             type="button"
             class="shell-icon-btn"
             aria-label="Next search match"
-            title="Next Match"
-            [disabled]="searchMatches().length === 0"
+            title="Next Match (Enter)"
+            [disabled]="!searchQuery().trim()"
             (click)="nextSearchMatch()"
           >
             <dc-icon name="chevron-down" [size]="13" />
@@ -458,8 +213,8 @@ let nextSegmentSeq = 1;
             type="button"
             class="shell-icon-btn"
             aria-label="Close scrollback search"
-            title="Close Search"
-            (click)="searchOpen.set(false)"
+            title="Close Search (Esc)"
+            (click)="closeSearch()"
           >
             <dc-icon name="close" [size]="13" />
           </button>
@@ -496,210 +251,99 @@ let nextSegmentSeq = 1;
         </div>
       }
 
-      @if (activeTab(); as currentTab) {
-        <div
-          #viewportHost
-          class="shell-panes"
-          role="tabpanel"
-          [class.split-right]="currentTab.splitMode === 'right'"
-          [class.split-down]="currentTab.splitMode === 'down'"
-        >
-          <div class="shell-pane" [class.focused]="currentTab.focusedPane === 'primary'">
-            @if (currentTab.secondary) {
-              <div class="shell-pane-header">
-                <button type="button" class="shell-pane-focus-btn" (click)="focusPane('primary')">
-                  <dc-icon name="terminal" [size]="11" tone="muted" />
-                  <span>Pane 1 - {{ currentTab.primary.cwd }}</span>
-                </button>
-              </div>
-            }
-
-            <div class="shell-output" role="log" aria-live="off">
-              @for (line of currentTab.primary.lines; track line.id) {
-                <div
-                  class="term-line"
-                  [class.search-hit]="isSearchHit(line.id)"
-                  [class.search-current]="isActiveSearchMatch(line.id)"
-                >
-                  @for (seg of line.segments; track seg.id) {
-                    @if (seg.link && seg.link.kind === 'file') {
-                      <button
-                        type="button"
-                        class="term-span term-link term-file-link"
-                        [class.bold]="seg.bold"
-                        [class.dim]="seg.dim"
-                        [class.italic]="seg.italic"
-                        [class.underline]="seg.underline"
-                        [class.inverse]="seg.inverse"
-                        [class.strikethrough]="seg.strikethrough"
-                        [style.color]="seg.fg"
-                        [style.background-color]="seg.bg"
-                        [title]="'Open ' + seg.link.target + ':' + (seg.link.line ?? 1)"
-                        (click)="onFileLinkClick(seg.link, currentTab.primary.cwd)"
-                      >
-                        {{ seg.text }}
-                      </button>
-                    } @else if (seg.link && seg.link.kind === 'url') {
-                      <a
-                        class="term-span term-link term-url-link"
-                        [href]="seg.link.target"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        [class.bold]="seg.bold"
-                        [class.dim]="seg.dim"
-                        [class.italic]="seg.italic"
-                        [class.underline]="seg.underline"
-                        [class.inverse]="seg.inverse"
-                        [class.strikethrough]="seg.strikethrough"
-                        [style.color]="seg.fg"
-                        [style.background-color]="seg.bg"
-                        (click)="onUrlLinkClick(seg.link.target)"
-                      >
-                        {{ seg.text }}
-                      </a>
-                    } @else {
-                      <span
-                        class="term-span"
-                        [class.bold]="seg.bold"
-                        [class.dim]="seg.dim"
-                        [class.italic]="seg.italic"
-                        [class.underline]="seg.underline"
-                        [class.inverse]="seg.inverse"
-                        [class.strikethrough]="seg.strikethrough"
-                        [style.color]="seg.fg"
-                        [style.background-color]="seg.bg"
-                        >{{ seg.text }}</span
-                      >
-                    }
-                  }
-                </div>
-              }
-            </div>
-
-            <div class="shell-prompt-bar">
-              <span class="shell-prompt-cwd" [title]="currentTab.primary.cwd">
-                {{ shortCwd(currentTab.primary.cwd) }} %
-              </span>
-              <input
-                type="text"
-                class="shell-prompt-input"
-                [attr.aria-label]="'Terminal input for ' + currentTab.title"
-                [disabled]="currentTab.primary.exited"
-                [placeholder]="
-                  currentTab.primary.exited
-                    ? 'Session exited (code ' + (currentTab.primary.exitCode ?? 0) + ')'
-                    : 'Enter command...'
-                "
-                [value]="currentTab.primary.inputDraft"
-                (focus)="focusPane('primary')"
-                (input)="onPaneInputDraft('primary', $event)"
-                (keydown)="onPaneInputKeydown('primary', $event)"
-              />
-              <span class="shell-cursor-indicator" aria-hidden="true"></span>
-            </div>
-          </div>
-
-          @if (currentTab.secondary; as secondPane) {
-            <div class="shell-pane" [class.focused]="currentTab.focusedPane === 'secondary'">
-              <div class="shell-pane-header">
-                <button type="button" class="shell-pane-focus-btn" (click)="focusPane('secondary')">
-                  <dc-icon name="terminal" [size]="11" tone="muted" />
-                  <span>Pane 2 - {{ secondPane.cwd }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="shell-tab-close"
-                  aria-label="Close split terminal pane"
-                  title="Close Split Pane"
-                  (click)="closeSplitPane()"
-                >
-                  <dc-icon name="close" [size]="12" />
-                </button>
-              </div>
-
-              <div class="shell-output" role="log" aria-live="off">
-                @for (line of secondPane.lines; track line.id) {
-                  <div
-                    class="term-line"
-                    [class.search-hit]="isSearchHit(line.id)"
-                    [class.search-current]="isActiveSearchMatch(line.id)"
-                  >
-                    @for (seg of line.segments; track seg.id) {
-                      @if (seg.link && seg.link.kind === 'file') {
-                        <button
-                          type="button"
-                          class="term-span term-link term-file-link"
-                          [class.bold]="seg.bold"
-                          [class.dim]="seg.dim"
-                          [class.italic]="seg.italic"
-                          [class.underline]="seg.underline"
-                          [class.inverse]="seg.inverse"
-                          [class.strikethrough]="seg.strikethrough"
-                          [style.color]="seg.fg"
-                          [style.background-color]="seg.bg"
-                          [title]="'Open ' + seg.link.target + ':' + (seg.link.line ?? 1)"
-                          (click)="onFileLinkClick(seg.link, secondPane.cwd)"
-                        >
-                          {{ seg.text }}
-                        </button>
-                      } @else if (seg.link && seg.link.kind === 'url') {
-                        <a
-                          class="term-span term-link term-url-link"
-                          [href]="seg.link.target"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          [class.bold]="seg.bold"
-                          [class.dim]="seg.dim"
-                          [class.italic]="seg.italic"
-                          [class.underline]="seg.underline"
-                          [class.inverse]="seg.inverse"
-                          [class.strikethrough]="seg.strikethrough"
-                          [style.color]="seg.fg"
-                          [style.background-color]="seg.bg"
-                          (click)="onUrlLinkClick(seg.link.target)"
-                        >
-                          {{ seg.text }}
-                        </a>
-                      } @else {
-                        <span
-                          class="term-span"
-                          [class.bold]="seg.bold"
-                          [class.dim]="seg.dim"
-                          [class.italic]="seg.italic"
-                          [class.underline]="seg.underline"
-                          [class.inverse]="seg.inverse"
-                          [class.strikethrough]="seg.strikethrough"
-                          [style.color]="seg.fg"
-                          [style.background-color]="seg.bg"
-                          >{{ seg.text }}</span
-                        >
-                      }
-                    }
+      @if (tabs().length > 0) {
+        <div class="shell-tabs-stage">
+          @for (tab of tabs(); track tab.id) {
+            <div
+              class="shell-panes"
+              role="tabpanel"
+              [hidden]="tab.id !== activeTabId()"
+              [class.hidden-tab]="tab.id !== activeTabId()"
+              [class.split-right]="tab.splitMode === 'right'"
+              [class.split-down]="tab.splitMode === 'down'"
+            >
+              <div class="shell-pane" [class.focused]="tab.focusedPane === 'primary'">
+                @if (tab.secondary) {
+                  <div class="shell-pane-header">
+                    <button
+                      type="button"
+                      class="shell-pane-focus-btn"
+                      (click)="focusPane('primary')"
+                    >
+                      <dc-icon name="terminal" [size]="11" tone="muted" />
+                      <span>Pane 1 - {{ tab.primary.cwd }}</span>
+                    </button>
                   </div>
                 }
+
+                <dc-terminal-pane-viewport
+                  [sessionId]="tab.primary.sessionId"
+                  [cwd]="tab.primary.cwd"
+                  [consoleFont]="consoleFont()"
+                  [consoleFontSize]="consoleFontSize()"
+                  [cursorStyle]="cursorStyle()"
+                  [focused]="tab.id === activeTabId() && tab.focusedPane === 'primary'"
+                  [exited]="tab.primary.exited"
+                  [exitCode]="tab.primary.exitCode"
+                  [ariaLabel]="'Interactive terminal for ' + tab.title"
+                  [initialReplay]="tab.primary.initialReplay"
+                  (dataInput)="onPaneTerminalData(tab.id, 'primary', tab.primary.sessionId, $event)"
+                  (resized)="onPaneResized(tab.id, 'primary', tab.primary.sessionId, $event)"
+                  (fileLinkClicked)="fileLinkClicked.emit($event)"
+                  (urlLinkClicked)="urlLinkClicked.emit($event)"
+                  (paneFocused)="focusPane('primary')"
+                  (clearRequested)="clearPaneContext(tab.id, 'primary')"
+                  (searchResultsChanged)="onViewportSearchResults(tab.primary.sessionId, $event)"
+                  (copyNotice)="liveStatusMessage.set($event)"
+                />
               </div>
 
-              <div class="shell-prompt-bar">
-                <span class="shell-prompt-cwd" [title]="secondPane.cwd">
-                  {{ shortCwd(secondPane.cwd) }} %
-                </span>
-                <input
-                  type="text"
-                  class="shell-prompt-input"
-                  [attr.aria-label]="'Split terminal input for ' + currentTab.title"
-                  [disabled]="secondPane.exited"
-                  [placeholder]="
-                    secondPane.exited
-                      ? 'Session exited (code ' + (secondPane.exitCode ?? 0) + ')'
-                      : 'Enter command...'
-                  "
-                  [value]="secondPane.inputDraft"
-                  (focus)="focusPane('secondary')"
-                  (input)="onPaneInputDraft('secondary', $event)"
-                  (keydown)="onPaneInputKeydown('secondary', $event)"
-                />
-                <span class="shell-cursor-indicator" aria-hidden="true"></span>
-              </div>
+              @if (tab.secondary; as secondPane) {
+                <div class="shell-pane" [class.focused]="tab.focusedPane === 'secondary'">
+                  <div class="shell-pane-header">
+                    <button
+                      type="button"
+                      class="shell-pane-focus-btn"
+                      (click)="focusPane('secondary')"
+                    >
+                      <dc-icon name="terminal" [size]="11" tone="muted" />
+                      <span>Pane 2 - {{ secondPane.cwd }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="shell-tab-close"
+                      aria-label="Close split terminal pane"
+                      title="Close Split Pane"
+                      (click)="closeSplitPane()"
+                    >
+                      <dc-icon name="close" [size]="12" />
+                    </button>
+                  </div>
+
+                  <dc-terminal-pane-viewport
+                    [sessionId]="secondPane.sessionId"
+                    [cwd]="secondPane.cwd"
+                    [consoleFont]="consoleFont()"
+                    [consoleFontSize]="consoleFontSize()"
+                    [cursorStyle]="cursorStyle()"
+                    [focused]="tab.id === activeTabId() && tab.focusedPane === 'secondary'"
+                    [exited]="secondPane.exited"
+                    [exitCode]="secondPane.exitCode"
+                    [ariaLabel]="'Split interactive terminal for ' + tab.title"
+                    [initialReplay]="secondPane.initialReplay"
+                    (dataInput)="
+                      onPaneTerminalData(tab.id, 'secondary', secondPane.sessionId, $event)
+                    "
+                    (resized)="onPaneResized(tab.id, 'secondary', secondPane.sessionId, $event)"
+                    (fileLinkClicked)="fileLinkClicked.emit($event)"
+                    (urlLinkClicked)="urlLinkClicked.emit($event)"
+                    (paneFocused)="focusPane('secondary')"
+                    (clearRequested)="clearPaneContext(tab.id, 'secondary')"
+                    (searchResultsChanged)="onViewportSearchResults(secondPane.sessionId, $event)"
+                    (copyNotice)="liveStatusMessage.set($event)"
+                  />
+                </div>
+              }
             </div>
           }
         </div>
@@ -713,6 +357,8 @@ let nextSegmentSeq = 1;
           </button>
         </div>
       }
+
+      <p class="sr-only" role="status" aria-live="polite">{{ liveStatusMessage() }}</p>
     </section>
   `,
   styles: `
@@ -737,66 +383,6 @@ let nextSegmentSeq = 1;
       border: none;
       border-radius: 0;
       overflow: hidden;
-    }
-
-    .shell-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-height: 34px;
-      padding: 0 10px;
-      background: var(--dc-bg-surface);
-      color: var(--dc-text);
-      flex-shrink: 0;
-    }
-
-    .shell-header-left,
-    .shell-header-right {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .shell-header-left {
-      flex: 1;
-      overflow: visible;
-    }
-
-    .shell-title {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-weight: 600;
-      font-size: var(--dc-font-size-ui);
-      margin-right: 4px;
-      white-space: nowrap;
-    }
-
-    .shell-shared-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: none;
-      background: color-mix(in oklab, var(--dc-accent) 13%, transparent);
-      color: var(--dc-accent);
-      font-size: 11px;
-      font-weight: 600;
-      white-space: nowrap;
-    }
-
-    .shell-shared-badge.read-write {
-      background: color-mix(in oklab, var(--dc-success) 14%, transparent);
-      color: var(--dc-success);
-    }
-
-    .shell-shared-perm {
-      font-family: var(--dc-font-mono);
-      font-size: 10px;
-      color: var(--dc-text-muted);
     }
 
     .shell-error-chip-bar {
@@ -835,62 +421,9 @@ let nextSegmentSeq = 1;
       background: var(--dc-bg-selected);
     }
 
-    .shell-tabs {
-      display: flex;
-      align-items: center;
-      gap: 3px;
-      overflow-x: auto;
-      min-width: 0;
-    }
-
-    .shell-tab {
-      display: inline-flex;
-      align-items: center;
-      border-radius: var(--dc-radius-sm);
-      border: 1px solid transparent;
-      background: transparent;
-      height: 24px;
-      padding: 0 4px 0 6px;
-      gap: 3px;
-    }
-
-    .shell-tab:hover {
-      background: var(--dc-bg-hover);
-    }
-
-    .shell-tab.active {
-      background: var(--dc-bg-selected);
-      border-color: transparent;
-    }
-
-    .shell-tab-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      border: none;
-      background: transparent;
-      color: var(--dc-text);
-      font-size: var(--dc-font-size-ui);
-      cursor: pointer;
-      padding: 0;
-      white-space: nowrap;
-    }
-
-    .shell-tab-rename-input {
-      width: 110px;
-      height: 20px;
-      padding: 0 4px;
-      border: 1px solid var(--dc-accent);
-      border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
-      color: var(--dc-text);
-      font-size: var(--dc-font-size-ui);
-    }
-
     .shell-tab-close,
     .shell-icon-btn,
-    .shell-action-btn,
-    .shell-ai-trigger {
+    .shell-action-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -901,27 +434,26 @@ let nextSegmentSeq = 1;
       color: var(--dc-text);
       cursor: pointer;
       font-size: 12px;
-      height: 22px;
+      min-block-size: 24px;
       padding: 0 6px;
       white-space: nowrap;
     }
 
     .shell-icon-btn {
-      width: 24px;
+      min-inline-size: 24px;
       padding: 0;
     }
 
     .shell-tab-close {
-      width: 18px;
-      height: 18px;
+      min-inline-size: 18px;
+      min-block-size: 18px;
       padding: 0;
       color: var(--dc-text-muted);
     }
 
     .shell-icon-btn:hover:not(:disabled),
     .shell-action-btn:hover:not(:disabled),
-    .shell-tab-close:hover:not(:disabled),
-    .shell-ai-trigger:hover:not(:disabled) {
+    .shell-tab-close:hover:not(:disabled) {
       background: var(--dc-bg-hover);
     }
 
@@ -934,121 +466,15 @@ let nextSegmentSeq = 1;
     .shell-icon-btn:focus-visible,
     .shell-action-btn:focus-visible,
     .shell-tab-close:focus-visible,
-    .shell-ai-trigger:focus-visible,
-    .shell-tab-btn:focus-visible {
+    .shell-ai-fix-chip:focus-visible {
       outline: none;
       box-shadow: var(--dc-focus-ring);
     }
 
-    .shell-icon-btn.active,
     .shell-action-btn.active {
       background: var(--dc-bg-selected);
       border-color: transparent;
       color: var(--dc-accent);
-    }
-
-    .shell-ai-trigger {
-      font-weight: 600;
-      border-color: transparent;
-      background: var(--dc-bg-control);
-    }
-
-    .shell-ai-trigger:hover:not(:disabled) {
-      background: var(--dc-bg-control-hover);
-    }
-
-    .shell-menu-anchor {
-      position: relative;
-      display: inline-flex;
-    }
-
-    .shell-dropdown {
-      position: absolute;
-      top: calc(100% + 4px);
-      left: 0;
-      min-width: 220px;
-      padding: 4px;
-      z-index: 40;
-      background: var(--dc-bg-surface);
-      border: 1px solid var(--dc-border);
-      border-radius: var(--dc-radius-md);
-      box-shadow: var(--dc-shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .shell-dropdown-right {
-      left: auto;
-      right: 0;
-    }
-
-    .shell-dropdown-heading {
-      padding: 4px 8px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--dc-text-muted);
-    }
-
-    .shell-dropdown-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
-      padding: 6px 8px;
-      border: none;
-      border-radius: var(--dc-radius-sm);
-      background: transparent;
-      color: var(--dc-text);
-      cursor: pointer;
-      text-align: left;
-      font-size: var(--dc-font-size-ui);
-    }
-
-    .shell-dropdown-item:hover:not(:disabled) {
-      background: var(--dc-bg-hover);
-    }
-
-    .shell-dropdown-item:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    .shell-dropdown-main {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .shell-dropdown-meta {
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      color: var(--dc-text-muted);
-    }
-
-    .shell-status-pill {
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      padding: 1px 6px;
-      border-radius: var(--dc-radius-sm);
-    }
-
-    .shell-status-pill.ready {
-      background: var(--dc-bg-selected);
-      color: var(--dc-accent);
-    }
-
-    .shell-status-pill.missing {
-      background: var(--dc-bg-surface-alt);
-      color: var(--dc-text-muted);
-    }
-
-    .shell-dropdown-divider {
-      height: 1px;
-      margin: 4px 0;
-      background: var(--dc-border-subtle);
     }
 
     .shell-subbar {
@@ -1110,12 +536,25 @@ let nextSegmentSeq = 1;
       box-shadow: none;
     }
 
+    .shell-tabs-stage {
+      position: relative;
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      background: var(--term-bg);
+    }
+
     .shell-panes {
       display: flex;
       flex: 1;
       min-width: 0;
       min-height: 0;
       background: var(--term-bg);
+    }
+
+    .shell-panes.hidden-tab {
+      display: none;
     }
 
     .shell-panes.split-right {
@@ -1143,10 +582,6 @@ let nextSegmentSeq = 1;
       border-top: 1px solid var(--dc-border);
     }
 
-    .shell-pane.focused {
-      border-color: transparent;
-    }
-
     .shell-pane-header {
       display: flex;
       align-items: center;
@@ -1171,113 +606,6 @@ let nextSegmentSeq = 1;
       text-align: left;
     }
 
-    .shell-output {
-      flex: 1;
-      overflow-y: auto;
-      padding: 8px 10px;
-      font-family: var(--dc-term-font, var(--dc-font-mono));
-      font-size: var(--dc-term-font-size, var(--dc-font-size-code));
-      line-height: 1.45;
-      white-space: pre-wrap;
-      word-break: break-word;
-      user-select: text;
-    }
-
-    .term-line {
-      min-height: 1.45em;
-    }
-
-    .term-line.search-hit {
-      background: var(--dc-bg-hover);
-    }
-
-    .term-line.search-current {
-      background: var(--dc-bg-selected);
-    }
-
-    .term-span.bold {
-      font-weight: 700;
-    }
-
-    .term-span.dim {
-      opacity: 0.68;
-    }
-
-    .term-span.italic {
-      font-style: italic;
-    }
-
-    .term-span.underline {
-      text-decoration: underline;
-    }
-
-    .term-span.strikethrough {
-      text-decoration: line-through;
-    }
-
-    .term-span.inverse {
-      background: var(--term-fg);
-      color: var(--term-bg);
-    }
-
-    .term-link {
-      border: none;
-      background: transparent;
-      padding: 0;
-      font: inherit;
-      color: var(--term-ansi-4);
-      text-decoration: underline;
-      text-underline-offset: 2px;
-      cursor: pointer;
-    }
-
-    .term-link:hover {
-      color: var(--dc-accent);
-    }
-
-    .shell-prompt-bar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
-      border-top: 1px solid var(--dc-border-subtle);
-      background: var(--term-bg);
-      font-family: var(--dc-term-font, var(--dc-font-mono));
-      font-size: var(--dc-term-font-size, var(--dc-font-size-code));
-      flex-shrink: 0;
-    }
-
-    .shell-prompt-cwd {
-      color: var(--term-ansi-6);
-      font-weight: 600;
-      white-space: nowrap;
-    }
-
-    .shell-prompt-input {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      outline: none;
-      background: transparent;
-      color: var(--term-fg);
-      caret-color: var(--term-cursor);
-      font-family: inherit;
-      font-size: inherit;
-    }
-
-    .shell-prompt-input:focus-visible {
-      box-shadow: none;
-    }
-
-    .shell-cursor-indicator {
-      width: 6px;
-      height: 14px;
-      background: var(--term-cursor);
-      opacity: 0.75;
-      border-radius: 1px;
-      flex-shrink: 0;
-    }
-
     .shell-empty {
       flex: 1;
       display: flex;
@@ -1287,17 +615,32 @@ let nextSegmentSeq = 1;
       gap: 8px;
       color: var(--dc-text-muted);
     }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
   `,
 })
 export class ShellConsoleComponent {
   private readonly backend = inject(SHELL_BACKEND_API);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly viewportHost = viewChild<ElementRef<HTMLElement>>('viewportHost');
   private readonly aiPromptBar = viewChild(ShellAiPromptBarComponent);
+  private readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+  private readonly paneViewports = viewChildren(TerminalPaneViewportComponent);
 
   readonly initialCwd = input<string>('/workspace/dev-commander');
   readonly consoleFont = input<string>('var(--dc-font-mono)');
   readonly consoleFontSize = input<number>(13);
+  readonly cursorStyle = input<'block' | 'bar' | 'underline'>('bar');
+  readonly defaultProfileId = input<string>('');
   readonly autoStart = input<boolean>(true);
   readonly sharedMode = input<TerminalSharedMode>('none');
   readonly aiCommandGenerator = input<TerminalAiCommandGenerator | null>(null);
@@ -1321,7 +664,9 @@ export class ShellConsoleComponent {
 
   readonly searchOpen = signal<boolean>(false);
   readonly searchQuery = signal<string>('');
-  readonly activeMatchIndex = signal<number>(0);
+  readonly searchResultIndex = signal<number>(0);
+  readonly searchResultCount = signal<number>(0);
+  readonly liveStatusMessage = signal<string>('');
 
   readonly customFormOpen = signal<boolean>(false);
   readonly customKind = signal<ShellKind>('shell');
@@ -1332,9 +677,33 @@ export class ShellConsoleComponent {
   readonly shellProfiles = computed(() => this.profiles().filter((p) => p.kind === 'shell'));
   readonly aiAgentProfiles = computed(() => this.profiles().filter((p) => p.kind === 'aiAgent'));
 
+  readonly tabHeaders = computed<readonly ShellTabHeaderItem[]>(() =>
+    this.tabs().map((tab) => ({
+      id: tab.id,
+      title: tab.title,
+      kind: tab.kind,
+      cwd: tab.primary.cwd,
+      splitMode: tab.splitMode,
+    })),
+  );
+
   readonly activeTab = computed(() => {
     const id = this.activeTabId();
     return this.tabs().find((tab) => tab.id === id) ?? null;
+  });
+
+  readonly activeTabHeader = computed<ShellTabHeaderItem | null>(() => {
+    const tab = this.activeTab();
+    if (!tab) {
+      return null;
+    }
+    return {
+      id: tab.id,
+      title: tab.title,
+      kind: tab.kind,
+      cwd: tab.primary.cwd,
+      splitMode: tab.splitMode,
+    };
   });
 
   readonly activeCwd = computed(() => {
@@ -1371,29 +740,20 @@ export class ShellConsoleComponent {
     if (code === undefined || code === 0) {
       return null;
     }
-    const recent = pane.lines.slice(-20).map((line) => line.text);
+    const recent = pane.recentPlainLines.slice(-20);
     return {
       sessionId: pane.sessionId,
       cwd: pane.cwd,
       exitCode: code,
-      command: pane.lastCommand ?? pane.history[pane.history.length - 1] ?? '',
+      command: pane.lastCommand ?? '',
       recentOutput: redactTerminalSecrets(recent),
     };
   });
 
-  readonly searchMatches = computed<readonly number[]>(() => {
-    const query = this.searchQuery().trim().toLowerCase();
-    const pane = this.focusedPaneState();
-    if (!query || !pane) {
-      return [];
-    }
-    return pane.lines
-      .filter((line) => line.text.toLowerCase().includes(query))
-      .map((line) => line.id);
-  });
-
-  private lastCols = 120;
-  private lastRows = 32;
+  private readonly pendingRawBySession = new Map<string, string[]>();
+  private readonly lineInputTrackers = new Map<string, string>();
+  private defaultCols = 120;
+  private defaultRows = 32;
 
   constructor() {
     void this.initialize();
@@ -1402,30 +762,24 @@ export class ShellConsoleComponent {
       this.activeCwdChanged.emit(this.activeCwd());
     });
 
-    effect((onCleanup) => {
-      const hostEl = this.viewportHost()?.nativeElement;
-      if (!hostEl || typeof ResizeObserver === 'undefined') {
-        return;
+    effect(() => {
+      // Flush any raw chunks that arrived while a viewport component was initializing.
+      const viewports = this.paneViewports();
+      for (const viewport of viewports) {
+        const sid = viewport.sessionId();
+        const pending = this.pendingRawBySession.get(sid);
+        if (pending && pending.length > 0) {
+          this.pendingRawBySession.delete(sid);
+          for (const raw of pending) {
+            viewport.writeRaw(raw);
+          }
+        }
       }
-      const observer = new ResizeObserver((entries) => {
-        const rect = entries[0]?.contentRect;
-        if (!rect || rect.width <= 0 || rect.height <= 0) {
-          return;
-        }
-        const cols = Math.max(20, Math.floor((rect.width - 20) / 8));
-        const rows = Math.max(6, Math.floor((rect.height - 40) / 19));
-        if (cols === this.lastCols && rows === this.lastRows) {
-          return;
-        }
-        this.lastCols = cols;
-        this.lastRows = rows;
-        void this.resizeAllSessions(cols, rows);
-      });
-      observer.observe(hostEl);
-      onCleanup(() => observer.disconnect());
     });
 
     this.destroyRef.onDestroy(() => {
+      this.pendingRawBySession.clear();
+      this.lineInputTrackers.clear();
       for (const tab of this.tabs()) {
         void this.backend.closeSession(tab.primary.sessionId);
         if (tab.secondary) {
@@ -1436,8 +790,13 @@ export class ShellConsoleComponent {
   }
 
   async openDefaultTab(): Promise<void> {
+    const preferredId = this.defaultProfileId().trim();
+    const shells = this.shellProfiles();
     const defaultShell =
-      this.shellProfiles().find((p) => p.available) ?? this.shellProfiles()[0] ?? null;
+      (preferredId ? shells.find((p) => p.id === preferredId && p.available) : undefined) ??
+      shells.find((p) => p.available) ??
+      shells[0] ??
+      null;
     await this.spawnNewTab(defaultShell ?? undefined);
   }
 
@@ -1494,11 +853,19 @@ export class ShellConsoleComponent {
     if (!current) {
       return;
     }
-    this.updatePane(current.id, current.focusedPane, (pane) => ({
-      ...pane,
+    const pane =
+      current.focusedPane === 'secondary' && current.secondary
+        ? current.secondary
+        : current.primary;
+    this.updatePane(current.id, current.focusedPane, (p) => ({
+      ...p,
       inputDraft: command,
     }));
     this.aiPromptOpen.set(false);
+    if (!pane.exited && command.length > 0) {
+      void this.backend.writeInput(pane.sessionId, command);
+      this.findViewport(pane.sessionId)?.focus();
+    }
   }
 
   reportCommandExit(exitCode: number, command?: string): void {
@@ -1530,6 +897,7 @@ export class ShellConsoleComponent {
 
     if (current.secondary) {
       this.updateTab(current.id, (tab) => ({ ...tab, splitMode: mode }));
+      queueMicrotask(() => this.refitActiveTabViewports());
       return;
     }
 
@@ -1542,6 +910,10 @@ export class ShellConsoleComponent {
       secondary: pane,
       focusedPane: 'secondary',
     }));
+    queueMicrotask(() => {
+      this.refitActiveTabViewports();
+      this.findViewport(pane.sessionId)?.focus();
+    });
   }
 
   async closeSplitPane(): Promise<void> {
@@ -1550,6 +922,8 @@ export class ShellConsoleComponent {
       return;
     }
     const closingSessionId = current.secondary.sessionId;
+    this.pendingRawBySession.delete(closingSessionId);
+    this.lineInputTrackers.delete(closingSessionId);
     this.updateTab(current.id, (tab) => ({
       ...tab,
       splitMode: 'none',
@@ -1557,11 +931,23 @@ export class ShellConsoleComponent {
       focusedPane: 'primary',
     }));
     await this.backend.closeSession(closingSessionId);
+    queueMicrotask(() => {
+      this.refitActiveTabViewports();
+      this.findViewport(current.primary.sessionId)?.focus();
+    });
   }
 
   selectTab(tabId: string): void {
     this.activeTabId.set(tabId);
-    this.activeMatchIndex.set(0);
+    this.searchResultIndex.set(0);
+    this.searchResultCount.set(0);
+    queueMicrotask(() => {
+      this.refitActiveTabViewports();
+      const pane = this.focusedPaneState();
+      if (pane) {
+        this.findViewport(pane.sessionId)?.focus();
+      }
+    });
   }
 
   focusPane(which: 'primary' | 'secondary'): void {
@@ -1576,6 +962,13 @@ export class ShellConsoleComponent {
     const existing = this.tabs().find((t) => t.id === tabId);
     if (!existing) {
       return;
+    }
+
+    this.pendingRawBySession.delete(existing.primary.sessionId);
+    this.lineInputTrackers.delete(existing.primary.sessionId);
+    if (existing.secondary) {
+      this.pendingRawBySession.delete(existing.secondary.sessionId);
+      this.lineInputTrackers.delete(existing.secondary.sessionId);
     }
 
     this.tabs.update((list) => list.filter((t) => t.id !== tabId));
@@ -1595,8 +988,11 @@ export class ShellConsoleComponent {
     this.renameDraft.set(tab.title);
   }
 
-  onRenameInput(event: Event): void {
-    this.renameDraft.set(this.inputValue(event));
+  startRenameById(tabId: string): void {
+    const found = this.tabs().find((t) => t.id === tabId);
+    if (found) {
+      this.startRename(found);
+    }
   }
 
   commitRename(tabId: string): void {
@@ -1656,7 +1052,7 @@ export class ShellConsoleComponent {
 
     const nextCustom = [...this.customProfiles().filter((c) => c.id !== spec.id), spec];
     this.customProfiles.set(nextCustom);
-    const updated = await this.backend.detectProfiles(nextCustom);
+    const updated = await this.backend.detectProfiles(nextCustom, this.initialCwd());
     this.profiles.set(updated);
     this.customFormOpen.set(false);
 
@@ -1667,41 +1063,60 @@ export class ShellConsoleComponent {
   }
 
   toggleSearch(): void {
-    this.searchOpen.update((open) => !open);
-    this.activeMatchIndex.set(0);
+    const next = !this.searchOpen();
+    if (!next) {
+      this.closeSearch();
+      return;
+    }
+    this.searchOpen.set(true);
+    queueMicrotask(() => {
+      const inputEl = this.searchInput()?.nativeElement;
+      inputEl?.focus();
+      inputEl?.select();
+    });
+  }
+
+  closeSearch(): void {
+    this.searchOpen.set(false);
+    this.searchResultIndex.set(0);
+    this.searchResultCount.set(0);
+    const pane = this.focusedPaneState();
+    if (pane) {
+      const viewport = this.findViewport(pane.sessionId);
+      viewport?.clearSearch();
+      viewport?.focus();
+    }
   }
 
   onSearchQueryInput(event: Event): void {
-    this.searchQuery.set(this.inputValue(event));
-    this.activeMatchIndex.set(0);
+    const query = this.inputValue(event);
+    this.searchQuery.set(query);
+    this.executeViewportSearch(query, 'next');
+  }
+
+  onSearchEnter(event: Event): void {
+    const kb = event as KeyboardEvent;
+    if (kb.shiftKey) {
+      this.prevSearchMatch();
+    } else {
+      this.nextSearchMatch();
+    }
   }
 
   nextSearchMatch(): void {
-    const matches = this.searchMatches();
-    if (matches.length === 0) {
-      return;
-    }
-    this.activeMatchIndex.set((this.activeMatchIndex() + 1) % matches.length);
+    this.executeViewportSearch(this.searchQuery(), 'next');
   }
 
   prevSearchMatch(): void {
-    const matches = this.searchMatches();
-    if (matches.length === 0) {
+    this.executeViewportSearch(this.searchQuery(), 'prev');
+  }
+
+  onViewportSearchResults(sessionId: string, status: TerminalSearchStatus): void {
+    if (this.focusedPaneState()?.sessionId !== sessionId) {
       return;
     }
-    this.activeMatchIndex.set((this.activeMatchIndex() - 1 + matches.length) % matches.length);
-  }
-
-  isSearchHit(lineId: number): boolean {
-    return this.searchOpen() && this.searchMatches().includes(lineId);
-  }
-
-  isActiveSearchMatch(lineId: number): boolean {
-    if (!this.searchOpen()) {
-      return false;
-    }
-    const matches = this.searchMatches();
-    return matches.length > 0 && matches[this.activeMatchIndex()] === lineId;
+    this.searchResultCount.set(Math.max(0, status.resultCount));
+    this.searchResultIndex.set(Math.max(0, status.resultIndex));
   }
 
   clearFocusedPane(): void {
@@ -1709,9 +1124,18 @@ export class ShellConsoleComponent {
     if (!current) {
       return;
     }
-    this.updatePane(current.id, current.focusedPane, (pane) => ({
+    const pane =
+      current.focusedPane === 'secondary' && current.secondary
+        ? current.secondary
+        : current.primary;
+    this.findViewport(pane.sessionId)?.clear();
+    this.clearPaneContext(current.id, current.focusedPane);
+  }
+
+  clearPaneContext(tabId: string, which: 'primary' | 'secondary'): void {
+    this.updatePane(tabId, which, (pane) => ({
       ...pane,
-      lines: [],
+      recentPlainLines: [],
     }));
   }
 
@@ -1723,94 +1147,51 @@ export class ShellConsoleComponent {
     await this.backend.sendSignal(pane.sessionId, 'interrupt');
   }
 
-  onPaneInputDraft(which: 'primary' | 'secondary', event: Event): void {
-    const current = this.activeTab();
-    if (!current) {
-      return;
-    }
-    const value = this.inputValue(event);
-    this.updatePane(current.id, which, (pane) => ({ ...pane, inputDraft: value }));
-  }
-
-  async onPaneInputKeydown(which: 'primary' | 'secondary', event: KeyboardEvent): Promise<void> {
-    const current = this.activeTab();
-    if (!current) {
-      return;
-    }
-    const pane = which === 'secondary' ? current.secondary : current.primary;
-    if (!pane) {
-      return;
-    }
-
-    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'c') {
-      event.preventDefault();
-      await this.backend.sendSignal(pane.sessionId, 'interrupt');
-      return;
-    }
-
-    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'l') {
-      event.preventDefault();
-      this.clearFocusedPane();
-      return;
-    }
-
-    if (event.key === 'ArrowUp') {
-      if (pane.history.length === 0) {
-        return;
+  onPaneTerminalData(
+    tabId: string,
+    which: 'primary' | 'secondary',
+    sessionId: string,
+    data: string,
+  ): void {
+    // Lightweight tracker for lastCommand context on Enter (never echoes or stores secrets in DOM).
+    if (data.includes('\r') || data.includes('\n')) {
+      const tracked = (this.lineInputTrackers.get(sessionId) ?? '').trim();
+      this.lineInputTrackers.set(sessionId, '');
+      if (tracked.length > 0) {
+        this.errorBannerDismissed.set(false);
+        this.updatePane(tabId, which, (p) => ({
+          ...p,
+          lastCommand: tracked,
+          lastExitCode: undefined,
+        }));
       }
-      event.preventDefault();
-      const nextIdx = Math.max(0, pane.historyIndex - 1);
-      this.updatePane(current.id, which, (p) => ({
-        ...p,
-        historyIndex: nextIdx,
-        inputDraft: p.history[nextIdx] ?? '',
-      }));
-      return;
+    } else if (data === '\x7f' || data === '\x08') {
+      const prev = this.lineInputTrackers.get(sessionId) ?? '';
+      this.lineInputTrackers.set(sessionId, prev.slice(0, -1));
+    } else if (data === '\x03') {
+      this.lineInputTrackers.set(sessionId, '');
+    } else if (data.length > 0 && !data.startsWith('\x1b')) {
+      const prev = this.lineInputTrackers.get(sessionId) ?? '';
+      this.lineInputTrackers.set(sessionId, (prev + data).slice(-512));
     }
 
-    if (event.key === 'ArrowDown') {
-      if (pane.history.length === 0) {
-        return;
-      }
-      event.preventDefault();
-      const nextIdx = Math.min(pane.history.length, pane.historyIndex + 1);
-      this.updatePane(current.id, which, (p) => ({
-        ...p,
-        historyIndex: nextIdx,
-        inputDraft: p.history[nextIdx] ?? '',
-      }));
-      return;
-    }
-
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      const commandText = pane.inputDraft;
-      const nextHistory =
-        commandText.trim().length > 0 ? [...pane.history, commandText] : [...pane.history];
-      this.errorBannerDismissed.set(false);
-      this.updatePane(current.id, which, (p) => ({
-        ...p,
-        inputDraft: '',
-        lastCommand: commandText.trim() ? commandText : p.lastCommand,
-        lastExitCode: undefined,
-        history: nextHistory,
-        historyIndex: nextHistory.length,
-      }));
-      await this.backend.writeInput(pane.sessionId, `${commandText}\r`);
-    }
+    void this.backend.writeInput(sessionId, data);
   }
 
-  onFileLinkClick(link: DetectedLink, cwd: string): void {
-    this.fileLinkClicked.emit({
-      target: link.target,
-      line: link.line,
-      column: link.column,
-      cwd,
-    });
-  }
-
-  onUrlLinkClick(url: string): void {
-    this.urlLinkClicked.emit(url);
+  onPaneResized(
+    tabId: string,
+    which: 'primary' | 'secondary',
+    sessionId: string,
+    size: TerminalViewportSize,
+  ): void {
+    this.defaultCols = size.cols;
+    this.defaultRows = size.rows;
+    this.updatePane(tabId, which, (pane) => ({
+      ...pane,
+      cols: size.cols,
+      rows: size.rows,
+    }));
+    void this.backend.resizeSession(sessionId, size.cols, size.rows);
   }
 
   onDocumentPointerDown(): void {
@@ -1823,14 +1204,23 @@ export class ShellConsoleComponent {
   }
 
   onHostKeydown(event: KeyboardEvent): void {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'i') {
+    const key = event.key.toLowerCase();
+    if (
+      (event.metaKey && !event.ctrlKey && !event.altKey && key === 'i') ||
+      (event.ctrlKey && event.shiftKey && !event.altKey && key === 'i')
+    ) {
       event.preventDefault();
       this.toggleAiPrompt();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && key === 'f') {
       event.preventDefault();
       this.searchOpen.set(true);
+      queueMicrotask(() => {
+        const inputEl = this.searchInput()?.nativeElement;
+        inputEl?.focus();
+        inputEl?.select();
+      });
       return;
     }
     if (event.key === 'Escape') {
@@ -1838,13 +1228,10 @@ export class ShellConsoleComponent {
       this.aiMenuOpen.set(false);
       this.customFormOpen.set(false);
       this.aiPromptOpen.set(false);
+      if (this.searchOpen()) {
+        this.closeSearch();
+      }
     }
-  }
-
-  shortCwd(cwd: string): string {
-    const clean = cwd.replace(/[/\\]+$/, '');
-    const parts = clean.split(/[/\\]/);
-    return parts[parts.length - 1] || cwd || '~';
   }
 
   inputValue(event: Event): string {
@@ -1852,7 +1239,7 @@ export class ShellConsoleComponent {
   }
 
   private async initialize(): Promise<void> {
-    const detected = await this.backend.detectProfiles(this.customProfiles());
+    const detected = await this.backend.detectProfiles(this.customProfiles(), this.initialCwd());
     this.profiles.set(detected);
     if (this.autoStart() && this.tabs().length === 0) {
       await this.openDefaultTab();
@@ -1883,6 +1270,9 @@ export class ShellConsoleComponent {
 
     this.tabs.update((list) => [...list, tab]);
     this.activeTabId.set(id);
+    queueMicrotask(() => {
+      this.findViewport(pane.sessionId)?.focus();
+    });
   }
 
   private async createPaneSession(
@@ -1898,8 +1288,8 @@ export class ShellConsoleComponent {
         command: profile?.command,
         args: profile?.args,
         cwd,
-        cols: this.lastCols,
-        rows: this.lastRows,
+        cols: this.defaultCols,
+        rows: this.defaultRows,
         env: profile?.env,
       },
       (chunk) => {
@@ -1916,27 +1306,47 @@ export class ShellConsoleComponent {
       sessionId: info.sessionId,
       profileId: info.profileId,
       cwd: info.cwd,
-      lines: [],
-      history: [],
-      historyIndex: 0,
+      recentPlainLines: [],
+      initialReplay: [],
       inputDraft: '',
       exited: false,
+      cols: info.cols,
+      rows: info.rows,
     };
 
+    const replayChunks: string[] = [];
     for (const chunk of bufferedChunks) {
-      pane = applyChunkToPane(pane, chunk);
+      pane = applyChunkMetadataToPane(pane, chunk);
+      if (chunk.raw.length > 0) {
+        replayChunks.push(chunk.raw);
+      }
     }
-    return pane;
+    return {
+      ...pane,
+      initialReplay: replayChunks,
+    };
   }
 
   private applyChunkToSession(chunk: ShellOutputChunk): void {
     if (chunk.exitCode !== undefined && chunk.exitCode !== 0) {
       this.errorBannerDismissed.set(false);
     }
+
+    if (chunk.raw.length > 0) {
+      const viewport = this.findViewport(chunk.sessionId);
+      if (viewport) {
+        viewport.writeRaw(chunk.raw);
+      } else {
+        const queued = this.pendingRawBySession.get(chunk.sessionId) ?? [];
+        queued.push(chunk.raw);
+        this.pendingRawBySession.set(chunk.sessionId, queued);
+      }
+    }
+
     this.tabs.update((list) =>
       list.map((tab) => {
         if (tab.primary.sessionId === chunk.sessionId) {
-          const updatedPrimary = applyChunkToPane(tab.primary, chunk);
+          const updatedPrimary = applyChunkMetadataToPane(tab.primary, chunk);
           const nextTitle =
             !tab.customTitle && chunk.detectedTitle && tab.kind === 'aiAgent'
               ? chunk.detectedTitle
@@ -1944,19 +1354,61 @@ export class ShellConsoleComponent {
           return { ...tab, title: nextTitle, primary: updatedPrimary };
         }
         if (tab.secondary?.sessionId === chunk.sessionId) {
-          return { ...tab, secondary: applyChunkToPane(tab.secondary, chunk) };
+          return { ...tab, secondary: applyChunkMetadataToPane(tab.secondary, chunk) };
         }
         return tab;
       }),
     );
   }
 
-  private async resizeAllSessions(cols: number, rows: number): Promise<void> {
-    for (const tab of this.tabs()) {
-      await this.backend.resizeSession(tab.primary.sessionId, cols, rows);
-      if (tab.secondary) {
-        await this.backend.resizeSession(tab.secondary.sessionId, cols, rows);
+  private executeViewportSearch(query: string, direction: 'next' | 'prev'): void {
+    const pane = this.focusedPaneState();
+    if (!pane) {
+      return;
+    }
+    const trimmed = query.trim();
+    const viewport = this.findViewport(pane.sessionId);
+    if (!trimmed) {
+      viewport?.clearSearch();
+      this.searchResultIndex.set(0);
+      this.searchResultCount.set(0);
+      return;
+    }
+
+    if (viewport) {
+      if (direction === 'next') {
+        viewport.findNext(trimmed);
+      } else {
+        viewport.findPrevious(trimmed);
       }
+      if (viewport.fallbackMode()) {
+        const lower = trimmed.toLowerCase();
+        const matches = pane.recentPlainLines.filter((line) => line.toLowerCase().includes(lower));
+        this.searchResultCount.set(matches.length);
+        if (matches.length === 0) {
+          this.searchResultIndex.set(0);
+        } else {
+          const delta = direction === 'next' ? 1 : -1;
+          this.searchResultIndex.set(
+            (this.searchResultIndex() + delta + matches.length) % matches.length,
+          );
+        }
+      }
+    }
+  }
+
+  private findViewport(sessionId: string): TerminalPaneViewportComponent | undefined {
+    return this.paneViewports().find((vp) => vp.sessionId() === sessionId);
+  }
+
+  private refitActiveTabViewports(): void {
+    const current = this.activeTab();
+    if (!current) {
+      return;
+    }
+    this.findViewport(current.primary.sessionId)?.fitAndSyncSize();
+    if (current.secondary) {
+      this.findViewport(current.secondary.sessionId)?.fitAndSyncSize();
     }
   }
 
@@ -1978,115 +1430,39 @@ export class ShellConsoleComponent {
   }
 }
 
-function applyChunkToPane(pane: TerminalPaneState, chunk: ShellOutputChunk): TerminalPaneState {
+function applyChunkMetadataToPane(
+  pane: TerminalPaneState,
+  chunk: ShellOutputChunk,
+): TerminalPaneState {
   const clearRequested = chunk.raw.includes('\x1b[2J');
-  const nextLines = clearRequested ? [] : [...pane.lines];
+  let nextPlain = clearRequested ? [] : [...pane.recentPlainLines];
 
-  if (chunk.spans.length > 0) {
-    appendSpansToLines(nextLines, chunk.spans);
+  const plainSource =
+    chunk.spans.length > 0
+      ? chunk.spans.map((s) => s.text).join('')
+      : chunk.raw.replace(ANSI_STRIP_REGEX, '');
+
+  if (plainSource.length > 0) {
+    const parts = plainSource
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .filter((line) => line.length > 0);
+    if (parts.length > 0) {
+      nextPlain = [...nextPlain, ...parts];
+      if (nextPlain.length > MAX_RECENT_CONTEXT_LINES) {
+        nextPlain = nextPlain.slice(nextPlain.length - MAX_RECENT_CONTEXT_LINES);
+      }
+    }
   }
-
-  const trimmedLines =
-    nextLines.length > MAX_SCROLLBACK_LINES
-      ? nextLines.slice(nextLines.length - MAX_SCROLLBACK_LINES)
-      : nextLines;
 
   return {
     ...pane,
     cwd: chunk.detectedCwd ?? pane.cwd,
-    lines: trimmedLines,
+    recentPlainLines: nextPlain,
     exited: pane.exited || chunk.exited,
     exitCode: chunk.exitCode ?? pane.exitCode,
     lastExitCode: chunk.exitCode !== undefined ? chunk.exitCode : pane.lastExitCode,
-  };
-}
-
-function appendSpansToLines(lines: TerminalLine[], spans: readonly AnsiSpan[]): void {
-  if (lines.length === 0) {
-    lines.push(buildTerminalLine([]));
-  }
-
-  for (const span of spans) {
-    const parts = span.text.split('\n');
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (part.length > 0) {
-        const lastIdx = lines.length - 1;
-        const nextSpans: AnsiSpan[] = [...lines[lastIdx].spans, { ...span, text: part }];
-        lines[lastIdx] = buildTerminalLine(nextSpans, lines[lastIdx].id);
-      }
-      if (i < parts.length - 1) {
-        lines.push(buildTerminalLine([]));
-      }
-    }
-  }
-}
-
-function buildTerminalLine(spans: readonly AnsiSpan[], existingId?: number): TerminalLine {
-  const text = spans.map((s) => s.text).join('');
-  const links = detectTerminalLinks(text);
-  const segments = buildRenderedSegments(spans, links);
-  return {
-    id: existingId ?? nextLineSeq++,
-    text,
-    spans,
-    segments,
-  };
-}
-
-function buildRenderedSegments(
-  spans: readonly AnsiSpan[],
-  links: readonly DetectedLink[],
-): RenderedSegment[] {
-  const segments: RenderedSegment[] = [];
-  let cursor = 0;
-
-  for (const span of spans) {
-    const spanStart = cursor;
-    const spanEnd = spanStart + span.text.length;
-    cursor = spanEnd;
-
-    const overlapping = links.filter((link) => link.start < spanEnd && link.end > spanStart);
-    if (overlapping.length === 0) {
-      segments.push(makeRenderedSegment(span, span.text));
-      continue;
-    }
-
-    let localPos = spanStart;
-    for (const link of overlapping) {
-      const segStart = Math.max(localPos, link.start);
-      const segEnd = Math.min(spanEnd, link.end);
-      if (segStart > localPos) {
-        const before = span.text.slice(localPos - spanStart, segStart - spanStart);
-        segments.push(makeRenderedSegment(span, before));
-      }
-      if (segEnd > segStart) {
-        const linkText = span.text.slice(segStart - spanStart, segEnd - spanStart);
-        segments.push(makeRenderedSegment(span, linkText, link));
-      }
-      localPos = Math.max(localPos, segEnd);
-    }
-    if (localPos < spanEnd) {
-      const after = span.text.slice(localPos - spanStart);
-      segments.push(makeRenderedSegment(span, after));
-    }
-  }
-
-  return segments;
-}
-
-function makeRenderedSegment(span: AnsiSpan, text: string, link?: DetectedLink): RenderedSegment {
-  return {
-    id: nextSegmentSeq++,
-    text,
-    fg: ansiColorToCss(span.fg),
-    bg: ansiColorToCss(span.bg),
-    bold: Boolean(span.bold),
-    dim: Boolean(span.dim),
-    italic: Boolean(span.italic),
-    underline: Boolean(span.underline),
-    inverse: Boolean(span.inverse),
-    strikethrough: Boolean(span.strikethrough),
-    link,
   };
 }

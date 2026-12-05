@@ -33,6 +33,7 @@
             ],
             "styles": [
               "node_modules/@guiexpert/table/css/main.css",
+              "node_modules/@xterm/xterm/css/xterm.css",
               "../../packages/ui-kit/styles/themes.css",
               "src/styles.css"
             ]

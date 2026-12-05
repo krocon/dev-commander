@@ -128,6 +128,7 @@ import {
 import {
   ShellConsoleComponent,
   ShellFileLinkEvent,
+  TerminalAiCommandGenerator,
   TerminalExplainErrorEvent,
   TerminalSharedMode,
 } from '@dev-commander/shell-console';
@@ -2634,6 +2635,9 @@ export class App implements OnInit {
   onActiveEditorFrameChange(frame: ViewportFrame | null): void {
     this.activeEditorFrame.set(frame);
   }
+
+  readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
+    this.backend.suggestTerminalCommand(goal, shellId, cwd);
 
   onTerminalFileLink(link: ShellFileLinkEvent): void {
     const resolved = resolvePath(link.cwd || this.activeProjectRoot(), link.target);

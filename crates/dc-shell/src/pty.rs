@@ -127,12 +127,18 @@ impl PtySession {
             Ok(Some(done)) => Some(done),
             Ok(None) => {
                 if force_kill {
+                    if let Some(pid) = self.child_pid {
+                        signal_process_group_force_kill(pid);
+                    }
                     let _ = child.kill();
                 }
                 child.wait().ok()
             }
             Err(_) => {
                 if force_kill {
+                    if let Some(pid) = self.child_pid {
+                        signal_process_group_force_kill(pid);
+                    }
                     let _ = child.kill();
                 }
                 child.wait().ok()
@@ -243,7 +249,7 @@ impl PtyManager {
             cmd.env(key, value);
         }
 
-        let child = pair.slave.spawn_command(cmd).map_err(|err| {
+        let mut child = pair.slave.spawn_command(cmd).map_err(|err| {
             DcError::with_path(
                 DcErrorCode::IoError,
                 format!("failed to spawn shell command '{command}': {err}"),
@@ -256,18 +262,26 @@ impl PtyManager {
         drop(pair.slave);
 
         let child_pid = child.process_id();
-        let reader = pair.master.try_clone_reader().map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("failed to clone PTY reader: {err}"),
-            )
-        })?;
-        let writer = pair.master.take_writer().map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("failed to obtain PTY writer: {err}"),
-            )
-        })?;
+        let reader = match pair.master.try_clone_reader() {
+            Ok(r) => r,
+            Err(err) => {
+                cleanup_untracked_child(&mut child, child_pid);
+                return Err(DcError::new(
+                    DcErrorCode::IoError,
+                    format!("failed to clone PTY reader: {err}"),
+                ));
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(w) => w,
+            Err(err) => {
+                cleanup_untracked_child(&mut child, child_pid);
+                return Err(DcError::new(
+                    DcErrorCode::IoError,
+                    format!("failed to obtain PTY writer: {err}"),
+                ));
+            }
+        };
 
         let seq_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("pty-{seq_num}");
@@ -450,15 +464,46 @@ impl Drop for PtyManager {
     }
 }
 
+fn cleanup_untracked_child(child: &mut Box<dyn Child + Send + Sync>, pid: Option<u32>) {
+    if let Some(p) = pid {
+        signal_process_group_force_kill(p);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+fn signal_unix_process_group(pid: u32, sig: libc::c_int) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let raw_pid = pid as libc::pid_t;
+    // PTY child is session leader & process group leader (pgid == pid): signal the whole group.
+    // SAFETY: `raw_pid` is strictly positive and fits in `libc::pid_t`; `-raw_pid` targets the
+    // child's process group directly without spawning an external `kill` process.
+    let pg_rc = unsafe { libc::kill(-raw_pid, sig) };
+    if pg_rc == 0 {
+        return true;
+    }
+    // Fallback to direct PID if process group already dissolved.
+    // SAFETY: `raw_pid` is a validated positive PID.
+    unsafe { libc::kill(raw_pid, sig) == 0 }
+}
+
+#[cfg(unix)]
+fn signal_process_group_force_kill(pid: u32) {
+    let _ = signal_unix_process_group(pid, libc::SIGKILL);
+}
+
+#[cfg(not(unix))]
+fn signal_process_group_force_kill(_pid: u32) {}
+
 #[cfg(unix)]
 fn terminate_session_process(session: &PtySession) -> DcResult<()> {
-    if let Some(pid) = session.child_pid {
-        let status = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
-        if matches!(status, Ok(exit) if exit.success()) {
-            return Ok(());
-        }
+    if let Some(pid) = session.child_pid
+        && signal_unix_process_group(pid, libc::SIGTERM)
+    {
+        return Ok(());
     }
 
     let mut child_guard = session.child.lock().unwrap_or_else(|e| e.into_inner());
@@ -885,6 +930,57 @@ mod tests {
         if let Some(pid) = info.pid {
             assert_unix_process_reaped(pid);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_pty_kills_entire_unix_process_group_without_orphans() {
+        let manager = PtyManager::new();
+        let (tx, rx) = mpsc::channel::<ShellOutputChunk>();
+
+        let info = manager
+            .spawn_session(
+                SpawnShellRequest {
+                    command: Some("/bin/sh".to_string()),
+                    args: vec![
+                        "-c".to_string(),
+                        "sleep 60 & echo CHILD_PID=$!; wait".to_string(),
+                    ],
+                    ..SpawnShellRequest::default()
+                },
+                move |chunk| {
+                    let _ = tx.send(chunk);
+                },
+            )
+            .expect("spawn shell with background child");
+
+        let mut output = String::new();
+        let mut grandchild_pid: Option<u32> = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        while Instant::now() < deadline && grandchild_pid.is_none() {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(250)) {
+                output.push_str(&chunk.raw);
+                for line in output.lines() {
+                    if let Some(rest) = line.trim().strip_prefix("CHILD_PID=")
+                        && let Ok(parsed) = rest.trim().parse::<u32>()
+                    {
+                        grandchild_pid = Some(parsed);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let child_pid = grandchild_pid.expect("should observe spawned grandchild PID");
+        let _ = manager
+            .close_session(&info.session_id)
+            .expect("close session");
+
+        if let Some(pid) = info.pid {
+            assert_unix_process_reaped(pid);
+        }
+        assert_unix_process_reaped(child_pid);
     }
 
     #[cfg(unix)]

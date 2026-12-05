@@ -11,6 +11,7 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `ropey` | MIT | High-performance UTF-8 text rope |
 | `encoding_rs` & `chardetng` | MIT / Apache-2.0 / MPL-2.0 | Legacy encoding decode/encode & charset detection |
 | `portable-pty` | MIT | Cross-platform pseudo-terminal (PTY) engine |
+| xterm.js (`@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-web-links`, `@xterm/addon-search`) | MIT | Full VT100/xterm terminal emulator, dynamic viewport fitting, link detection, and scrollback search |
 | `similar` | Apache-2.0 | Myers / Patience / LCS diff engine |
 | `ignore` & `regex` | MIT / Apache-2.0 | Parallel `.gitignore`-aware workspace search |
 | `notify` | CC0-1.0 / Artistic-2.0 | Cross-platform filesystem watcher |

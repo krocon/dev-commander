@@ -766,10 +766,27 @@ pub async fn ai_list_exposed_mcp_tools(opt_in: bool) -> DcResult<Vec<McpIdeToolD
 // --- Prompt 009: Shell Console PTY ---
 
 #[tauri::command]
-pub async fn detect_shell_profiles() -> DcResult<Vec<ShellProfile>> {
-    tokio::task::spawn_blocking(detect_profiles)
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+pub async fn detect_shell_profiles(
+    custom_profiles: Option<Vec<dc_shell::CustomProfileSpec>>,
+    workspace_root: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<Vec<ShellProfile>> {
+    tokio::task::spawn_blocking(move || {
+        let specs = custom_profiles.unwrap_or_default();
+        if specs.is_empty() {
+            return detect_profiles();
+        }
+        let trusted = workspace_root
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|root| {
+                ensure_workspace_trusted(std::path::Path::new(root), config_dir.as_deref()).is_ok()
+            })
+            .unwrap_or(false);
+        dc_shell::detect_profiles_for_workspace(&specs, trusted)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
 }
 
 #[tauri::command]
@@ -2039,7 +2056,7 @@ mod tests {
         let themes = list_themes().await.expect("list_themes");
         assert_eq!(themes.len(), 24);
 
-        let shells = detect_shell_profiles()
+        let shells = detect_shell_profiles(None, None, None)
             .await
             .expect("detect_shell_profiles");
         assert!(!shells.is_empty());

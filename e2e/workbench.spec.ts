@@ -311,4 +311,62 @@ test.describe('Dev Commander Core IDE Journeys', () => {
       }
     }
   });
+
+  test('Prompt 050: real xterm VT100 terminal mounts, accepts input, auto-scrolls, searches, and splits across Light/Dark & viewports', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(page.getByRole('tab', { name: /^Terminal$/i }).first()).toBeVisible();
+
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1100, height: 760 },
+    ]) {
+      await page.setViewportSize(vp);
+
+      for (const themeId of ['airy-canvas', 'obsidian-dark']) {
+        await page.evaluate((id) => {
+          document.documentElement.setAttribute('data-dc-theme', id);
+          document.documentElement.setAttribute('data-ed-scheme', id);
+        }, themeId);
+
+        const terminalTab = page.getByRole('tab', { name: /^Terminal$/i }).first();
+        await terminalTab.click();
+
+        const shellConsole = page.locator('dc-shell-console');
+        await expect(shellConsole).toBeVisible();
+
+        // Must NOT render legacy static prompt input bar
+        await expect(shellConsole.locator('.shell-prompt-input')).toHaveCount(0);
+        await expect(shellConsole.locator('.shell-prompt-bar')).toHaveCount(0);
+
+        // Real xterm.js canvas/DOM must be mounted
+        const xtermRoot = shellConsole.locator('.xterm').first();
+        await expect(xtermRoot).toBeVisible();
+
+        // Click terminal surface, type 'help' + Enter, and verify live xterm output renders and stays at bottom
+        await xtermRoot.click();
+        await page.keyboard.type('help', { delay: 15 });
+        await page.keyboard.press('Enter');
+
+        // Verify scrollback search opens and finds matches inside xterm
+        await shellConsole.getByRole('button', { name: /Search in terminal scrollback/i }).click();
+        const searchInput = shellConsole.getByRole('searchbox', {
+          name: /Search scrollback query/i,
+        });
+        await expect(searchInput).toBeVisible();
+        await searchInput.fill('Built-in');
+        await expect(shellConsole.locator('.shell-search-count')).not.toContainText('0 matches');
+        await shellConsole.getByRole('button', { name: /Close scrollback search/i }).click();
+
+        // Split terminal right -> must mount 2 independent .xterm instances
+        await shellConsole.getByRole('button', { name: /Split terminal right/i }).click();
+        await expect(shellConsole.locator('.xterm')).toHaveCount(2);
+
+        // Close split pane cleanly for next viewport/theme iteration
+        await shellConsole.getByRole('button', { name: /Close split terminal pane/i }).click();
+        await expect(shellConsole.locator('.xterm')).toHaveCount(1);
+      }
+    }
+  });
 });

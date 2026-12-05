@@ -109,6 +109,7 @@ import {
   WorkspaceState,
 } from '@dev-commander/ide-workbench';
 import {
+  CustomProfileSpec,
   InMemoryShellBackend,
   ShellBackendApi,
   ShellOutputChunk,
@@ -1008,8 +1009,14 @@ class TauriGitBackend implements GitBackendApi {
 }
 
 class TauriShellBackend implements ShellBackendApi {
-  async detectProfiles(): Promise<ShellProfile[]> {
-    return invokeCommand<ShellProfile[]>('detect_shell_profiles');
+  async detectProfiles(
+    customProfiles?: readonly CustomProfileSpec[],
+    workspaceRoot?: string,
+  ): Promise<ShellProfile[]> {
+    return invokeCommand<ShellProfile[]>('detect_shell_profiles', {
+      customProfiles: customProfiles && customProfiles.length > 0 ? customProfiles : null,
+      workspaceRoot: workspaceRoot?.trim() ? workspaceRoot : null,
+    });
   }
 
   async spawnSession(

@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import { TerminalAiSuggestion, synthesizeTerminalCommand } from '@dev-commander/shell-console';
 import {
   AppearancePreferences,
   DEFAULT_APPEARANCE_PREFERENCES,
@@ -251,6 +252,26 @@ export class IdeBackendApi {
       return;
     }
     await invokeCommand<void>('open_external_url', { url: trimmed });
+  }
+
+  async suggestTerminalCommand(
+    goal: string,
+    shell: string,
+    cwd: string,
+  ): Promise<TerminalAiSuggestion> {
+    if (!this.isDesktop) {
+      return synthesizeTerminalCommand(goal, shell, cwd);
+    }
+    const platform =
+      typeof navigator !== 'undefined'
+        ? (navigator.platform || navigator.userAgent).toLowerCase()
+        : '';
+    const os = platform.includes('win') ? 'windows' : platform.includes('mac') ? 'macos' : 'linux';
+    return invokeCommand<TerminalAiSuggestion>('ai_suggest_terminal_command', {
+      goal,
+      shell,
+      os,
+    });
   }
 
   async watchWorkspaceFiles(rootPath: string): Promise<void> {

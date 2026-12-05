@@ -798,8 +798,13 @@
                 <dc-shell-console
                   [autoStart]="true"
                   [initialCwd]="activeProjectRoot()"
+                  [consoleFontSize]="editorFontSize()"
+                  [cursorStyle]="settingsStore.committed().languagesAndTools.terminalCursorShape"
+                  [defaultProfileId]="settingsStore.committed().languagesAndTools.defaultShell"
                   [sharedMode]="activeTerminalSharedMode()"
+                  [aiCommandGenerator]="terminalAiGenerator"
                   (fileLinkClicked)="onTerminalFileLink($event)"
+                  (urlLinkClicked)="openExternalUrl($event)"
                   (explainErrorRequested)="onShellExplainError($event)"
                 />
               }

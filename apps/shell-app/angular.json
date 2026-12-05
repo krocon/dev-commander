@@ -31,7 +31,11 @@
                 "input": "public"
               }
             ],
-            "styles": ["../../packages/ui-kit/styles/themes.css", "src/styles.css"]
+            "styles": [
+              "node_modules/@xterm/xterm/css/xterm.css",
+              "../../packages/ui-kit/styles/themes.css",
+              "src/styles.css"
+            ]
           },
           "configurations": {
             "production": {

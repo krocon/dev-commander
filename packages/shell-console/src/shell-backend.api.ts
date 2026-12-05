@@ -93,7 +93,10 @@ export interface ShellFileLinkEvent {
 }
 
 export interface ShellBackendApi {
-  detectProfiles(customProfiles?: readonly CustomProfileSpec[]): Promise<ShellProfile[]>;
+  detectProfiles(
+    customProfiles?: readonly CustomProfileSpec[],
+    workspaceRoot?: string,
+  ): Promise<ShellProfile[]>;
   spawnSession(
     request: SpawnShellRequest,
     onChunk: (chunk: ShellOutputChunk) => void,
@@ -291,17 +294,37 @@ interface SimulatedSession {
   seq: number;
   closed: boolean;
   pendingLine: string;
+  escapeBuffer: string;
+  readonly history: string[];
+  historyCursor: number;
   readonly onChunk: (chunk: ShellOutputChunk) => void;
 }
 
+const BUILTIN_SIM_COMMANDS: readonly string[] = [
+  'help',
+  'pwd',
+  'cd',
+  'ls',
+  'echo',
+  'cargo test',
+  'spinner',
+  'tsc',
+  'clear',
+  'fail',
+  'exit',
+];
+
 /**
- * Interactive browser & unit-test fallback implementing `ShellBackendApi` without Tauri.
+ * Interactive ANSI/VT100 browser & unit-test fallback implementing `ShellBackendApi` without Tauri.
  */
 export class InMemoryShellBackend implements ShellBackendApi {
   private readonly sessions = new Map<string, SimulatedSession>();
   private nextId = 1;
 
-  async detectProfiles(customProfiles: readonly CustomProfileSpec[] = []): Promise<ShellProfile[]> {
+  async detectProfiles(
+    customProfiles: readonly CustomProfileSpec[] = [],
+    _workspaceRoot?: string,
+  ): Promise<ShellProfile[]> {
     const merged: ShellProfile[] = DEFAULT_BROWSER_PROFILES.map((p) => ({ ...p }));
     for (const spec of customProfiles) {
       const id = spec.id.trim();
@@ -355,6 +378,9 @@ export class InMemoryShellBackend implements ShellBackendApi {
       seq: 0,
       closed: false,
       pendingLine: '',
+      escapeBuffer: '',
+      history: [],
+      historyCursor: 0,
       onChunk,
     };
     this.sessions.set(sessionId, session);
@@ -394,13 +420,14 @@ export class InMemoryShellBackend implements ShellBackendApi {
             dim: true,
           },
           {
-            text: `Type 'help', 'pwd', 'ls', 'echo <text>', 'cargo test', 'tsc', or 'clear'.\n`,
+            text: `Type 'help', 'pwd', 'ls', 'echo <text>', 'cargo test', 'spinner', or 'clear'.\n`,
             fg: { kind: 'palette', index: 8 },
           },
         ],
         { detectedCwd: cwd, detectedTitle: profile?.label ?? 'Local' },
       );
     }
+    this.emitPrompt(session);
 
     return {
       sessionId,
@@ -415,16 +442,125 @@ export class InMemoryShellBackend implements ShellBackendApi {
 
   async writeInput(sessionId: string, data: string): Promise<void> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.closed) {
+    if (!session || session.closed || data.length === 0) {
       return;
     }
 
-    const normalized = data.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const parts = (session.pendingLine + normalized).split('\n');
-    session.pendingLine = parts.pop() ?? '';
+    let i = 0;
+    while (i < data.length && !session.closed) {
+      const ch = data[i];
 
-    for (const line of parts) {
-      this.executeLine(session, line.trim());
+      if (session.escapeBuffer.length > 0) {
+        session.escapeBuffer += ch;
+        if (session.escapeBuffer === '\x1b[A') {
+          session.escapeBuffer = '';
+          this.recallHistory(session, -1);
+        } else if (session.escapeBuffer === '\x1b[B') {
+          session.escapeBuffer = '';
+          this.recallHistory(session, 1);
+        } else if (session.escapeBuffer.length >= 3 || (ch >= '@' && ch <= '~')) {
+          session.escapeBuffer = '';
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\x1b') {
+        session.escapeBuffer = ch;
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\x03') {
+        // Ctrl+C
+        session.pendingLine = '';
+        session.historyCursor = session.history.length;
+        this.emitRaw(session, '^C\r\n');
+        this.emitPrompt(session);
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\x04') {
+        // Ctrl+D
+        if (session.pendingLine.length === 0) {
+          session.closed = true;
+          this.emitSpans(session, [{ text: '\nlogout\n', dim: true }]);
+          this.emitExit(session, 0);
+          return;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\x0c') {
+        // Ctrl+L clear screen
+        this.emitRaw(session, '\x1b[2J\x1b[H');
+        this.emitPrompt(session, session.pendingLine);
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\x7f' || ch === '\x08') {
+        // Backspace
+        if (session.pendingLine.length > 0) {
+          session.pendingLine = session.pendingLine.slice(0, -1);
+          this.emitRaw(session, '\x08 \x08');
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\t') {
+        // Tab completion for built-in browser commands
+        const prefix = session.pendingLine.trimStart();
+        if (prefix.length > 0) {
+          const match = BUILTIN_SIM_COMMANDS.find(
+            (cmd) => cmd.startsWith(prefix) && cmd.length > prefix.length,
+          );
+          if (match) {
+            const suffix = match.slice(prefix.length);
+            session.pendingLine += suffix;
+            this.emitRaw(session, suffix);
+          }
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && data[i + 1] === '\n') {
+          i += 1;
+        }
+        const submitted = session.pendingLine.trim();
+        session.pendingLine = '';
+        this.emitRaw(session, '\r\n');
+        if (submitted.length > 0) {
+          session.history.push(submitted);
+        }
+        session.historyCursor = session.history.length;
+        this.executeLine(session, submitted);
+        if (!session.closed) {
+          this.emitPrompt(session);
+        }
+        i += 1;
+        continue;
+      }
+
+      // Printable character run (batch echo for pasted/programmatic input)
+      let end = i + 1;
+      while (
+        end < data.length &&
+        data.charCodeAt(end) >= 0x20 &&
+        data[end] !== '\x7f' &&
+        data[end] !== '\x1b'
+      ) {
+        end += 1;
+      }
+      const chunkText = data.slice(i, end);
+      session.pendingLine += chunkText;
+      this.emitRaw(session, chunkText);
+      i = end;
     }
   }
 
@@ -444,7 +580,9 @@ export class InMemoryShellBackend implements ShellBackendApi {
     }
     if (signal === 'interrupt') {
       session.pendingLine = '';
+      session.historyCursor = session.history.length;
       this.emitSpans(session, [{ text: '^C\n', fg: { kind: 'palette', index: 1 }, bold: true }]);
+      this.emitPrompt(session);
       return;
     }
     session.closed = true;
@@ -461,15 +599,48 @@ export class InMemoryShellBackend implements ShellBackendApi {
     return 0;
   }
 
+  private recallHistory(session: SimulatedSession, delta: -1 | 1): void {
+    if (session.history.length === 0) {
+      return;
+    }
+    const next = Math.max(0, Math.min(session.history.length, session.historyCursor + delta));
+    session.historyCursor = next;
+    session.pendingLine = session.history[next] ?? '';
+    this.emitRaw(session, '\r\x1b[K');
+    this.emitPrompt(session, session.pendingLine);
+  }
+
+  private emitPrompt(session: SimulatedSession, draft = ''): void {
+    const promptPrefix = session.isAiAgent ? 'agent> ' : `${shortDirName(session.cwd)} % `;
+    const colorCode = session.isAiAgent ? '1;35' : '1;36';
+    const raw = `\x1b[${colorCode}m${promptPrefix}\x1b[0m${draft}`;
+    session.seq += 1;
+    session.onChunk({
+      sessionId: session.id,
+      seq: session.seq,
+      raw,
+      spans: [],
+      links: [],
+      exited: false,
+    });
+  }
+
+  private emitRaw(session: SimulatedSession, raw: string): void {
+    session.seq += 1;
+    session.onChunk({
+      sessionId: session.id,
+      seq: session.seq,
+      raw,
+      spans: [],
+      links: [],
+      exited: false,
+    });
+  }
+
   private executeLine(session: SimulatedSession, line: string): void {
     if (!line) {
       return;
     }
-
-    this.emitSpans(session, [
-      { text: `${shortDirName(session.cwd)} % `, fg: { kind: 'palette', index: 6 }, bold: true },
-      { text: `${line}\n` },
-    ]);
 
     if (session.isAiAgent && line !== 'exit' && line !== 'clear') {
       this.emitSpans(session, [
@@ -496,6 +667,8 @@ export class InMemoryShellBackend implements ShellBackendApi {
         { text: 'Print text\n' },
         { text: '  cargo test  ', fg: { kind: 'palette', index: 2 } },
         { text: 'Run sample Cargo/TS diagnostic output with clickable file links\n' },
+        { text: '  spinner     ', fg: { kind: 'palette', index: 2 } },
+        { text: 'Demonstrate carriage-return (\\r) progress overwrite\n' },
         { text: '  clear       ', fg: { kind: 'palette', index: 2 } },
         { text: 'Clear terminal scrollback\n' },
         { text: '  exit        ', fg: { kind: 'palette', index: 2 } },
@@ -536,6 +709,14 @@ export class InMemoryShellBackend implements ShellBackendApi {
         },
         { text: 'AGENTS.md  Cargo.toml  package.json\n' },
       ]);
+      return;
+    }
+
+    if (line === 'spinner') {
+      this.emitRaw(
+        session,
+        '\x1b[36mCompiling\x1b[0m [=>  ] 25%\r\x1b[36mCompiling\x1b[0m [===>] 75%\r\x1b[1;32mFinished\x1b[0m  [====] 100%\r\n',
+      );
       return;
     }
 
@@ -585,12 +766,13 @@ export class InMemoryShellBackend implements ShellBackendApi {
 
     if (line === 'false' || line === 'fail') {
       const msg = 'error: command failed with non-zero exit status (exit code 1)\n';
+      const spans: AnsiSpan[] = [{ text: msg, fg: { kind: 'palette', index: 1 }, bold: true }];
       session.seq += 1;
       session.onChunk({
         sessionId: session.id,
         seq: session.seq,
-        raw: msg,
-        spans: [{ text: msg, fg: { kind: 'palette', index: 1 }, bold: true }],
+        raw: spansToAnsiRaw(spans),
+        spans,
         links: [],
         exited: false,
         exitCode: 1,
@@ -614,7 +796,7 @@ export class InMemoryShellBackend implements ShellBackendApi {
     session.onChunk({
       sessionId: session.id,
       seq: session.seq,
-      raw: plain,
+      raw: spansToAnsiRaw(spans),
       spans,
       detectedCwd: extra?.detectedCwd,
       detectedTitle: extra?.detectedTitle,
@@ -635,6 +817,58 @@ export class InMemoryShellBackend implements ShellBackendApi {
       exitCode,
     });
   }
+}
+
+function spansToAnsiRaw(spans: readonly AnsiSpan[]): string {
+  let out = '';
+  for (const span of spans) {
+    const codes: string[] = [];
+    if (span.bold) {
+      codes.push('1');
+    }
+    if (span.dim) {
+      codes.push('2');
+    }
+    if (span.italic) {
+      codes.push('3');
+    }
+    if (span.underline) {
+      codes.push('4');
+    }
+    if (span.inverse) {
+      codes.push('7');
+    }
+    if (span.strikethrough) {
+      codes.push('9');
+    }
+    if (span.fg) {
+      codes.push(ansiColorToSgr(span.fg, false));
+    }
+    if (span.bg) {
+      codes.push(ansiColorToSgr(span.bg, true));
+    }
+    const textCrLf = span.text.replace(/\r?\n/g, '\r\n');
+    if (codes.length > 0) {
+      out += `\x1b[${codes.join(';')}m${textCrLf}\x1b[0m`;
+    } else {
+      out += textCrLf;
+    }
+  }
+  return out;
+}
+
+function ansiColorToSgr(color: AnsiColor, isBg: boolean): string {
+  if (color.kind === 'palette') {
+    const idx = Math.max(0, Math.min(15, Math.trunc(color.index)));
+    if (idx < 8) {
+      return String((isBg ? 40 : 30) + idx);
+    }
+    return String((isBg ? 100 : 90) + (idx - 8));
+  }
+  if (color.kind === 'indexed') {
+    return `${isBg ? 48 : 38};5;${clampByte(color.index)}`;
+  }
+  return `${isBg ? 48 : 38};2;${clampByte(color.r)};${clampByte(color.g)};${clampByte(color.b)}`;
 }
 
 function shortDirName(path: string): string {

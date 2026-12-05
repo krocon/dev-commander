@@ -12,6 +12,7 @@ pub use ansi::{
 };
 pub use profiles::{
     CustomProfileSpec, ShellKind, ShellProfile, command_exists, default_shell_profile,
-    detect_profiles, detect_profiles_with_custom, resolve_spawn_command,
+    detect_profiles, detect_profiles_for_workspace, detect_profiles_with_custom,
+    resolve_spawn_command,
 };
 pub use pty::{PtyManager, ShellOutputChunk, ShellSessionInfo, ShellSignal, SpawnShellRequest};

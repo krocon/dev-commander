@@ -59,7 +59,7 @@ test.describe('Dev Commander Wave-3 Platform E2E Journeys (Prompts 034 - 045)', 
     await expect(page.locator('section[aria-label="AI Agent Mode"]')).toBeVisible();
 
     await page.getByRole('button', { name: 'Live Share Collaboration' }).click();
-    await expect(page.getByText('Live Share')).toBeVisible();
+    await expect(page.getByText('Live Share', { exact: true })).toBeVisible();
 
     // 5. WCAG AA AXE audit with Wave-3 panels open
     const results = await new AxeBuilder({ page })

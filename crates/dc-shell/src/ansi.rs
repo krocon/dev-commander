@@ -133,11 +133,23 @@ pub struct ParsedAnsiChunk {
     pub links: Vec<DetectedLink>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscardEscapeKind {
+    /// Discard until BEL (`0x07`) or ST (`ESC \`).
+    Osc,
+    /// Discard until ST (`ESC \`).
+    StOnly,
+    /// Discard until CSI final byte (`0x40..=0x7E`).
+    Csi,
+}
+
 /// Stateful incremental ANSI/VT100 parser for streaming PTY output.
 #[derive(Debug, Default, Clone)]
 pub struct AnsiParser {
     style: AnsiStyle,
     pending: String,
+    discarding: Option<DiscardEscapeKind>,
+    discard_saw_esc: bool,
 }
 
 impl AnsiParser {
@@ -155,6 +167,58 @@ impl AnsiParser {
     pub fn reset(&mut self) {
         self.style.reset();
         self.pending.clear();
+        self.discarding = None;
+        self.discard_saw_esc = false;
+    }
+
+    /// Advances past an overlong escape sequence (> `MAX_PENDING_ESCAPE_BYTES`) without
+    /// discarding any normal text or subsequent OSC/CSI sequences in the same chunk.
+    fn consume_discarded_escape(&mut self, bytes: &[u8], start: usize) -> usize {
+        let Some(kind) = self.discarding else {
+            return start;
+        };
+        let mut idx = start;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            match kind {
+                DiscardEscapeKind::Osc => {
+                    if self.discard_saw_esc {
+                        self.discard_saw_esc = false;
+                        if b == b'\\' {
+                            self.discarding = None;
+                            return idx + 1;
+                        }
+                    }
+                    if b == b'\x07' {
+                        self.discarding = None;
+                        return idx + 1;
+                    }
+                    if b == b'\x1b' {
+                        self.discard_saw_esc = true;
+                    }
+                }
+                DiscardEscapeKind::StOnly => {
+                    if self.discard_saw_esc {
+                        self.discard_saw_esc = false;
+                        if b == b'\\' {
+                            self.discarding = None;
+                            return idx + 1;
+                        }
+                    }
+                    if b == b'\x1b' {
+                        self.discard_saw_esc = true;
+                    }
+                }
+                DiscardEscapeKind::Csi => {
+                    if (0x40..=0x7E).contains(&b) {
+                        self.discarding = None;
+                        return idx + 1;
+                    }
+                }
+            }
+            idx += 1;
+        }
+        bytes.len()
     }
 
     /// Parses a chunk of raw UTF-8 terminal text, preserving SGR style and incomplete
@@ -168,7 +232,10 @@ impl AnsiParser {
         let mut chunk = ParsedAnsiChunk::default();
         let bytes = combined.as_bytes();
         let mut pos = 0usize;
-        let mut text_start = 0usize;
+        if self.discarding.is_some() {
+            pos = self.consume_discarded_escape(bytes, 0);
+        }
+        let mut text_start = pos;
 
         while pos < bytes.len() {
             if bytes[pos] == b'\x1b' {
@@ -187,9 +254,20 @@ impl AnsiParser {
                         let remainder = &combined[pos..];
                         if remainder.len() <= MAX_PENDING_ESCAPE_BYTES {
                             self.pending.push_str(remainder);
+                            text_start = bytes.len();
+                            break;
                         }
-                        text_start = bytes.len();
-                        break;
+                        // Overlong escape sequence (e.g. OSC-52 clipboard payload > 4096 B):
+                        // skip only until its terminator so trailing text & OSC-7 are never lost.
+                        let kind = match bytes.get(pos + 1).copied() {
+                            Some(b']') => DiscardEscapeKind::Osc,
+                            Some(b'[') => DiscardEscapeKind::Csi,
+                            _ => DiscardEscapeKind::StOnly,
+                        };
+                        self.discarding = Some(kind);
+                        self.discard_saw_esc = false;
+                        pos = self.consume_discarded_escape(bytes, (pos + 2).min(bytes.len()));
+                        text_start = pos;
                     }
                     EscapeOutcome::Invalid { consumed } => {
                         pos += consumed.max(1);
@@ -1012,5 +1090,24 @@ Time: 12:34:56 should not match.";
         let parsed3 = parse_ansi("before\x1b\u{20AC}\x1b(\u{20AC}after");
         assert!(parsed3.plain_text.contains("before"));
         assert!(parsed3.plain_text.contains("after"));
+    }
+
+    #[test]
+    fn long_osc_sequence_over_4096_bytes_preserves_trailing_text_and_osc7() {
+        let mut parser = AnsiParser::new();
+        let big_payload = "A".repeat(6000);
+        // Split an overlong OSC-52 payload across two chunks, followed by real text + OSC-7 CWD.
+        let chunk1 = format!("prefix\x1b]52;c;{}", &big_payload[..4500]);
+        let chunk2 = format!(
+            "{}\x07trailing-ok\x1b]7;file://localhost/tmp/after-osc52\x07",
+            &big_payload[4500..]
+        );
+
+        let p1 = parser.parse_chunk(&chunk1);
+        assert_eq!(p1.plain_text, "prefix");
+
+        let p2 = parser.parse_chunk(&chunk2);
+        assert_eq!(p2.plain_text, "trailing-ok");
+        assert_eq!(p2.detected_cwd.as_deref(), Some("/tmp/after-osc52"));
     }
 }

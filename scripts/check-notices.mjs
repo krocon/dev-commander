@@ -18,6 +18,7 @@ const requiredAttributions = [
   'GuiExpert',
   'ropey',
   'portable-pty',
+  '@xterm/xterm',
   'similar',
   'rusqlite',
 ];
