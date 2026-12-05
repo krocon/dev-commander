@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   BackupGenerationItem,
   BuildTargetRow,
@@ -17,6 +17,57 @@ import {
   VulnerabilityRow,
   WorkspaceCapability,
 } from './security.models';
+
+export interface DependencyAuditBackendResult {
+  readonly vulnerabilities: readonly VulnerabilityRow[];
+  readonly notes: readonly string[];
+  readonly offline: boolean;
+  readonly toolsExecuted: readonly string[];
+}
+
+export interface DiscoveredEnvProfileBackend {
+  readonly name: string;
+  readonly sourceFile: string;
+  readonly entries: readonly EnvVarRow[];
+}
+
+export interface SecurityCenterBackendApi {
+  loadTrust(): Promise<{ readonly trustedFolders: readonly string[] }>;
+  trustFolder(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
+  revokeTrust(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }>;
+  scanWorkspaceSecrets(workspaceRoot: string): Promise<readonly SecretAlertItem[]>;
+  scanSecretsText(filePath: string, text: string): Promise<readonly SecretAlertItem[]>;
+  runDependencyAudit(workspaceRoot: string): Promise<DependencyAuditBackendResult>;
+  listProcesses(): Promise<readonly ProcessSnapshotRow[]>;
+  listLogs(opts?: {
+    readonly level?: LogLevel;
+    readonly subsystem?: string;
+    readonly text?: string;
+    readonly limit?: number;
+  }): Promise<readonly LogEntryItem[]>;
+  listRecoveryBuffers(workspaceRoot: string): Promise<readonly RecoveryBufferItem[]>;
+  discardRecovery(workspaceRoot: string, bufferId?: string): Promise<number>;
+  listBackups(workspaceRoot: string): Promise<readonly BackupGenerationItem[]>;
+  createBackup(
+    workspaceRoot: string,
+    label: string,
+    maxGenerations?: number,
+  ): Promise<BackupGenerationItem>;
+  restoreBackup(workspaceRoot: string, backupId: string): Promise<BackupGenerationItem>;
+  discoverEnvFiles(workspaceRoot: string): Promise<readonly DiscoveredEnvProfileBackend[]>;
+  discoverBuildSystems(workspaceRoot: string): Promise<readonly BuildTargetRow[]>;
+  exportDiagnosticsBundle(
+    outputPath: string,
+  ): Promise<{ readonly outputPath: string; readonly includedFiles: readonly string[] }>;
+}
+
+export const SECURITY_CENTER_BACKEND_API = new InjectionToken<SecurityCenterBackendApi | null>(
+  'DC_SECURITY_CENTER_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
 
 const RESTRICTED_BLOCKED_CAPABILITIES: readonly WorkspaceCapability[] = [
   'tasks',
@@ -499,24 +550,35 @@ const INITIAL_BUILD_TARGETS: readonly BuildTargetRow[] = [
 
 @Injectable({ providedIn: 'root' })
 export class SecurityCenterService {
+  private readonly backend = inject(SECURITY_CENTER_BACKEND_API, { optional: true });
   private seq = 500;
 
+  /** True when a real native Tauri backend is injected (desktop mode). */
+  readonly isDesktopBacked = this.backend !== null;
+
   // --- Crash Recovery & Backups ---
-  readonly recoverableBuffers = signal<readonly RecoveryBufferItem[]>(INITIAL_RECOVERY_BUFFERS);
-  readonly uncleanShutdownDetected = signal<boolean>(true);
+  readonly recoverableBuffers = signal<readonly RecoveryBufferItem[]>(
+    this.backend ? [] : INITIAL_RECOVERY_BUFFERS,
+  );
+  readonly uncleanShutdownDetected = signal<boolean>(!this.backend);
   readonly hotExitMode = signal<HotExitMode>('onExit');
-  readonly backupGenerations = signal<readonly BackupGenerationItem[]>(INITIAL_BACKUPS);
+  readonly backupGenerations = signal<readonly BackupGenerationItem[]>(
+    this.backend ? [] : INITIAL_BACKUPS,
+  );
   readonly maxBackupGenerations = signal<number>(10);
   readonly lastRestoredBackupId = signal<string | null>(null);
+  readonly auditStatusMessage = signal<string | null>(null);
 
   readonly selectedRecoveryCount = computed<number>(
     () => this.recoverableBuffers().filter((item) => item.selected).length,
   );
 
   // --- Workspace Trust & Restricted Mode ---
-  readonly currentWorkspacePath = signal<string>('/workspace/dev-commander');
-  readonly trustedFolders = signal<readonly string[]>(['/workspace/dev-commander']);
-  readonly trustDecidedAtIso = signal<string | null>('2026-12-04T22:20:01Z');
+  readonly currentWorkspacePath = signal<string>(this.backend ? '' : '/workspace/dev-commander');
+  readonly trustedFolders = signal<readonly string[]>(
+    this.backend ? [] : ['/workspace/dev-commander'],
+  );
+  readonly trustDecidedAtIso = signal<string | null>(this.backend ? null : '2026-12-04T22:20:01Z');
 
   readonly workspaceTrusted = computed<boolean>(() => {
     const current = normalizePath(this.currentWorkspacePath());
@@ -537,8 +599,12 @@ export class SecurityCenterService {
   }));
 
   // --- Secret Scanner & Dependency Vulnerabilities ---
-  readonly secretAlerts = signal<readonly SecretAlertItem[]>(INITIAL_SECRET_ALERTS);
-  readonly vulnerabilities = signal<readonly VulnerabilityRow[]>(INITIAL_VULNERABILITIES);
+  readonly secretAlerts = signal<readonly SecretAlertItem[]>(
+    this.backend ? [] : INITIAL_SECRET_ALERTS,
+  );
+  readonly vulnerabilities = signal<readonly VulnerabilityRow[]>(
+    this.backend ? [] : INITIAL_VULNERABILITIES,
+  );
   readonly vulnerabilitySeverityFilter = signal<'all' | SecuritySeverity>('all');
 
   readonly activeSecretAlertCount = computed<number>(
@@ -552,7 +618,7 @@ export class SecurityCenterService {
   });
 
   // --- Process & Resource Monitor ---
-  readonly processes = signal<readonly ProcessSnapshotRow[]>(INITIAL_PROCESSES);
+  readonly processes = signal<readonly ProcessSnapshotRow[]>(this.backend ? [] : INITIAL_PROCESSES);
 
   readonly totalRamMb = computed<number>(() =>
     this.processes()
@@ -571,7 +637,7 @@ export class SecurityCenterService {
   });
 
   // --- Rotating Log Viewer ---
-  readonly logEntries = signal<readonly LogEntryItem[]>(INITIAL_LOGS);
+  readonly logEntries = signal<readonly LogEntryItem[]>(this.backend ? [] : INITIAL_LOGS);
   readonly levelFilter = signal<'ALL' | LogLevel>('ALL');
   readonly subsystemFilter = signal<'all' | LogSubsystem>('all');
   readonly logSearchQuery = signal<string>('');
@@ -601,17 +667,162 @@ export class SecurityCenterService {
   });
 
   // --- Multi-Root Workspaces, Layered Settings, .env Manager & Build Targets ---
-  readonly workspaceFolders = signal<readonly MultiRootFolderItem[]>(INITIAL_WORKSPACES);
+  readonly workspaceFolders = signal<readonly MultiRootFolderItem[]>(
+    this.backend ? [] : INITIAL_WORKSPACES,
+  );
   readonly activeSettingsScope = signal<SettingsScope>('workspace');
-  readonly envProfiles = signal<readonly string[]>(['Local Dev', 'Staging', 'Test']);
-  readonly activeEnvProfile = signal<string>('Local Dev');
-  readonly envVars = signal<readonly EnvVarRow[]>(INITIAL_ENV_VARS);
-  readonly buildTargets = signal<readonly BuildTargetRow[]>(INITIAL_BUILD_TARGETS);
+  readonly envProfiles = signal<readonly string[]>(
+    this.backend ? [] : ['Local Dev', 'Staging', 'Test'],
+  );
+  readonly activeEnvProfile = signal<string>(this.backend ? '' : 'Local Dev');
+  readonly envVars = signal<readonly EnvVarRow[]>(this.backend ? [] : INITIAL_ENV_VARS);
+  readonly buildTargets = signal<readonly BuildTargetRow[]>(
+    this.backend ? [] : INITIAL_BUILD_TARGETS,
+  );
 
   readonly filteredEnvVars = computed<readonly EnvVarRow[]>(() => {
     const profile = this.activeEnvProfile();
+    if (!profile) {
+      return this.envVars();
+    }
     return this.envVars().filter((row) => row.profile === profile);
   });
+
+  /** Hydrates all live OS & workspace telemetry from the Tauri Rust backend. */
+  async hydrateWorkspace(workspaceRoot: string): Promise<void> {
+    const clean = normalizePath(workspaceRoot);
+    if (clean) {
+      this.currentWorkspacePath.set(clean);
+    }
+    const backend = this.backend;
+    if (!backend || !clean) {
+      return;
+    }
+
+    const [trustRes, buffersRes, backupsRes, procsRes, logsRes, envRes, buildsRes] =
+      await Promise.allSettled([
+        backend.loadTrust(),
+        backend.listRecoveryBuffers(clean),
+        backend.listBackups(clean),
+        backend.listProcesses(),
+        backend.listLogs({ limit: this.maxLogEntries() }),
+        backend.discoverEnvFiles(clean),
+        backend.discoverBuildSystems(clean),
+      ]);
+
+    if (trustRes.status === 'fulfilled') {
+      this.trustedFolders.set(trustRes.value.trustedFolders);
+      const trusted = trustRes.value.trustedFolders.some((f) => {
+        const cf = normalizePath(f);
+        return clean === cf || clean.startsWith(`${cf}/`);
+      });
+      const rootName = clean.split('/').pop() || clean;
+      this.workspaceFolders.set([
+        {
+          id: 'root-active',
+          name: rootName,
+          path: clean,
+          colorToken: 'var(--dc-accent)',
+          trusted,
+          modifiedSettingsCount: 0,
+        },
+      ]);
+      this.trustDecidedAtIso.set(new Date().toISOString());
+    }
+
+    if (buffersRes.status === 'fulfilled') {
+      this.recoverableBuffers.set(buffersRes.value);
+      this.uncleanShutdownDetected.set(buffersRes.value.length > 0);
+    }
+
+    if (backupsRes.status === 'fulfilled') {
+      this.backupGenerations.set(backupsRes.value);
+    }
+
+    if (procsRes.status === 'fulfilled') {
+      this.processes.set(procsRes.value);
+      this.hasLiveTelemetry.set(true);
+    }
+
+    if (logsRes.status === 'fulfilled') {
+      this.logEntries.set(logsRes.value);
+    }
+
+    if (envRes.status === 'fulfilled') {
+      const profiles = envRes.value.map((p) => p.name);
+      const rows = envRes.value.flatMap((p) => p.entries);
+      this.envProfiles.set(profiles);
+      this.envVars.set(rows);
+      this.activeEnvProfile.set(profiles[0] ?? '');
+    }
+
+    if (buildsRes.status === 'fulfilled') {
+      this.buildTargets.set(buildsRes.value);
+    }
+
+    // Run secret scan & dependency audit in background without blocking initial UI hydration.
+    void this.scanWorkspaceSecrets(clean);
+    void this.runLiveDependencyAudit(clean);
+  }
+
+  async scanWorkspaceSecrets(workspaceRoot = this.currentWorkspacePath()): Promise<void> {
+    if (!this.backend || !workspaceRoot) {
+      return;
+    }
+    try {
+      const findings = await this.backend.scanWorkspaceSecrets(workspaceRoot);
+      this.secretAlerts.set(findings);
+    } catch (err) {
+      this.appendLog(
+        'WARN',
+        'core',
+        `Workspace secret scan failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async runLiveDependencyAudit(workspaceRoot = this.currentWorkspacePath()): Promise<void> {
+    if (!this.backend || !workspaceRoot) {
+      return;
+    }
+    try {
+      const report = await this.backend.runDependencyAudit(workspaceRoot);
+      this.vulnerabilities.set(report.vulnerabilities);
+      if (report.notes.length > 0) {
+        this.auditStatusMessage.set(report.notes.join(' | '));
+      } else if (report.offline) {
+        this.auditStatusMessage.set('Dependency audit offline - no advisories retrieved.');
+      } else {
+        this.auditStatusMessage.set(
+          `Audit complete (${report.toolsExecuted.join(', ') || 'no manifests'}): ${report.vulnerabilities.length} finding(s).`,
+        );
+      }
+    } catch (err) {
+      this.auditStatusMessage.set(
+        `Dependency audit failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async refreshLogsFromBackend(): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    try {
+      const level = this.levelFilter();
+      const subsystem = this.subsystemFilter();
+      const text = this.logSearchQuery().trim();
+      const entries = await this.backend.listLogs({
+        level: level === 'ALL' ? undefined : level,
+        subsystem: subsystem === 'all' ? undefined : subsystem,
+        text: text || undefined,
+        limit: this.maxLogEntries(),
+      });
+      this.logEntries.set(entries);
+    } catch {
+      // Keep current logs on transient read failure.
+    }
+  }
 
   // --- Crash Recovery Actions ---
   setHotExitMode(mode: HotExitMode): void {
@@ -644,6 +855,10 @@ export class SecurityCenterService {
     this.recoverableBuffers.set([]);
     this.uncleanShutdownDetected.set(false);
     this.appendLog('WARN', 'editor', `Discarded ${count} recovery buffer(s).`);
+    const ws = this.currentWorkspacePath();
+    if (this.backend && ws) {
+      void this.backend.discardRecovery(ws);
+    }
     return count;
   }
 
@@ -651,9 +866,10 @@ export class SecurityCenterService {
     label?: string,
     scope: BackupGenerationItem['scope'] = 'settings',
   ): BackupGenerationItem {
+    const cleanLabel = label?.trim() || `Manual ${scope} backup`;
     const created: BackupGenerationItem = {
       id: this.nextId('bak'),
-      label: label?.trim() || `Manual ${scope} backup`,
+      label: cleanLabel,
       scope,
       createdAtIso: new Date().toISOString(),
       sizeKb: scope === 'full' ? 640 : scope === 'workspace' ? 280 : 156,
@@ -662,6 +878,22 @@ export class SecurityCenterService {
     const limit = Math.max(1, this.maxBackupGenerations());
     this.backupGenerations.update((prev) => [created, ...prev].slice(0, limit));
     this.appendLog('INFO', 'core', `Created backup generation "${created.label}".`);
+    const ws = this.currentWorkspacePath();
+    if (this.backend && ws) {
+      void this.backend
+        .createBackup(ws, cleanLabel, limit)
+        .then((real) => {
+          this.backupGenerations.update((prev) =>
+            [real, ...prev.filter((item) => item.id !== created.id && item.id !== real.id)].slice(
+              0,
+              limit,
+            ),
+          );
+        })
+        .catch(() => {
+          // Keep optimistic entry on transient write error.
+        });
+    }
     return created;
   }
 
@@ -672,6 +904,10 @@ export class SecurityCenterService {
     }
     this.lastRestoredBackupId.set(target.id);
     this.appendLog('INFO', 'core', `Restored backup "${target.label}" (${target.id}).`);
+    const ws = this.currentWorkspacePath();
+    if (this.backend && ws) {
+      void this.backend.restoreBackup(ws, target.id);
+    }
     return target;
   }
 
@@ -682,6 +918,9 @@ export class SecurityCenterService {
       return;
     }
     this.currentWorkspacePath.set(clean);
+    if (this.backend) {
+      void this.hydrateWorkspace(clean);
+    }
   }
 
   trustCurrentFolder(): void {
@@ -701,6 +940,17 @@ export class SecurityCenterService {
     );
     this.trustDecidedAtIso.set(new Date().toISOString());
     this.appendLog('INFO', 'core', `Trusted workspace folder "${clean}".`);
+    if (this.backend) {
+      void this.backend
+        .trustFolder(clean)
+        .then((state) => {
+          this.trustedFolders.set(state.trustedFolders);
+          void this.runLiveDependencyAudit(clean);
+        })
+        .catch(() => {
+          // Keep local trust state if backend call fails.
+        });
+    }
   }
 
   revokeFolderTrust(path: string): void {
@@ -713,6 +963,16 @@ export class SecurityCenterService {
     );
     this.trustDecidedAtIso.set(new Date().toISOString());
     this.appendLog('WARN', 'core', `Revoked workspace trust for "${clean}".`);
+    if (this.backend && clean) {
+      void this.backend
+        .revokeTrust(clean)
+        .then((state) => {
+          this.trustedFolders.set(state.trustedFolders);
+        })
+        .catch(() => {
+          // Keep local trust state if backend call fails.
+        });
+    }
   }
 
   enterRestrictedMode(): void {
@@ -835,6 +1095,18 @@ export class SecurityCenterService {
   }
 
   refreshProcesses(): void {
+    if (this.backend) {
+      void this.backend
+        .listProcesses()
+        .then((rows) => {
+          this.processes.set(rows);
+          this.hasLiveTelemetry.set(true);
+        })
+        .catch(() => {
+          // Keep last known process snapshot.
+        });
+      return;
+    }
     this.processes.update((prev) =>
       prev.map((proc) =>
         proc.status === 'running' ? { ...proc, uptimeSec: proc.uptimeSec + 5 } : proc,

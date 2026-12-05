@@ -11,10 +11,11 @@ use dc_core::{DcError, DcErrorCode, DcResult};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_WORKER_THREADS: usize = 8;
-const PARALLEL_BATCH_SIZE: usize = 1024;
+const STREAM_COMMIT_BATCH_SIZE: usize = 100;
 
 /// Persistent SQLite + FTS5 workspace index store.
 ///
@@ -116,17 +117,34 @@ impl WorkspaceIndexStore {
         self.max_file_bytes = max_bytes.max(1024);
     }
 
-    /// Indexes or incrementally refreshes an entire workspace directory.
-    ///
-    /// Respects `.gitignore`, skips binary and oversized files, reads/extracts files in parallel
-    /// via `std::thread::scope`, and commits all updates in a single SQLite transaction.
+    /// Indexes or incrementally refreshes an entire workspace directory using bounded
+    /// streaming SQLite batch commits (100 files per transaction) so large monorepos never
+    /// accumulate all file contents in RAM.
     pub fn index_workspace(
         &mut self,
         workspace_root: &Path,
         progress: Option<&dyn Fn(IndexProgressEvent)>,
     ) -> DcResult<IndexStats> {
+        self.index_workspace_cancellable(workspace_root, None, progress)
+    }
+
+    /// Streaming, cooperatively cancellable workspace indexer committing in bounded batches
+    /// of 100 files per SQLite transaction.
+    pub fn index_workspace_cancellable(
+        &mut self,
+        workspace_root: &Path,
+        cancel: Option<&AtomicBool>,
+        progress: Option<&dyn Fn(IndexProgressEvent)>,
+    ) -> DcResult<IndexStats> {
         let started = Instant::now();
         emit_progress(progress, "scanning", 0, 0, None, started);
+
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err(DcError::new(
+                DcErrorCode::Cancelled,
+                "Workspace indexing cancelled",
+            ));
+        }
 
         let discovered = walk_workspace_paths(workspace_root)?;
         let total_files = u64::try_from(discovered.len()).unwrap_or(u64::MAX);
@@ -137,18 +155,42 @@ impl WorkspaceIndexStore {
             discovered_set.insert(rel.as_str());
         }
 
-        let mut removed_paths: Vec<String> = existing
+        let removed_missing: Vec<String> = existing
             .keys()
             .filter(|rel| !discovered_set.contains(rel.as_str()))
             .cloned()
             .collect();
 
-        let mut parsed_files: Vec<ParsedFileData> = Vec::new();
+        let now_secs = current_unix_secs();
+        let mut next_seq = self.access_seq;
+        let mut indexed_count: u64 = 0;
         let mut skipped_files: u64 = 0;
+        let mut removed_count: u64 = u64::try_from(removed_missing.len()).unwrap_or(u64::MAX);
         let mut processed_files: u64 = 0;
         let max_file_bytes = self.max_file_bytes;
 
-        for batch in discovered.chunks(PARALLEL_BATCH_SIZE) {
+        if !removed_missing.is_empty() {
+            let tx = self
+                .conn
+                .transaction()
+                .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
+            for rel in &removed_missing {
+                delete_file_rows(&tx, rel)?;
+            }
+            tx.commit()
+                .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
+        }
+
+        // Stream parse + SQLite commit in bounded 100-file batches so peak RAM stays flat!
+        for batch in discovered.chunks(STREAM_COMMIT_BATCH_SIZE) {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                self.access_seq = next_seq;
+                return Err(DcError::new(
+                    DcErrorCode::Cancelled,
+                    "Workspace indexing cancelled",
+                ));
+            }
+
             let worker_count = self.worker_threads.min(batch.len().max(1));
             let chunk_len = batch.len().div_ceil(worker_count);
 
@@ -179,6 +221,9 @@ impl WorkspaceIndexStore {
                 collected
             });
 
+            let mut batch_parsed: Vec<ParsedFileData> = Vec::with_capacity(batch.len());
+            let mut batch_removed: Vec<String> = Vec::new();
+
             for group in batch_outcomes {
                 for outcome in group {
                     processed_files += 1;
@@ -189,15 +234,34 @@ impl WorkspaceIndexStore {
                         WorkerItemOutcome::SkippedBinaryOrLarge(rel) => {
                             skipped_files += 1;
                             if existing.contains_key(&rel) {
-                                removed_paths.push(rel);
+                                batch_removed.push(rel);
+                                removed_count += 1;
                             }
                         }
                         WorkerItemOutcome::Indexed(data) => {
-                            parsed_files.push(*data);
+                            batch_parsed.push(*data);
                         }
                     }
                 }
             }
+
+            if !batch_parsed.is_empty() || !batch_removed.is_empty() {
+                let tx = self
+                    .conn
+                    .transaction()
+                    .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
+                for rel in &batch_removed {
+                    delete_file_rows(&tx, rel)?;
+                }
+                for parsed in &batch_parsed {
+                    next_seq += 1;
+                    indexed_count += 1;
+                    upsert_parsed_file(&tx, parsed, now_secs, next_seq)?;
+                }
+                tx.commit()
+                    .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
+            }
+            // `batch_parsed` drops immediately at end of loop iteration, keeping RAM bounded.
 
             let last_file = batch.last().map(|(rel, _)| rel.clone());
             emit_progress(
@@ -210,36 +274,6 @@ impl WorkspaceIndexStore {
             );
         }
 
-        emit_progress(
-            progress,
-            "committing",
-            processed_files,
-            total_files,
-            None,
-            started,
-        );
-
-        let now_secs = current_unix_secs();
-        let indexed_count = u64::try_from(parsed_files.len()).unwrap_or(u64::MAX);
-        let removed_count = u64::try_from(removed_paths.len()).unwrap_or(u64::MAX);
-
-        let mut next_seq = self.access_seq;
-        let tx = self
-            .conn
-            .transaction()
-            .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-
-        for rel in &removed_paths {
-            delete_file_rows(&tx, rel)?;
-        }
-
-        for parsed in &parsed_files {
-            next_seq += 1;
-            upsert_parsed_file(&tx, parsed, now_secs, next_seq)?;
-        }
-
-        tx.commit()
-            .map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
         self.access_seq = next_seq;
 
         let mut stats = self.collect_stats_counts()?;
@@ -504,8 +538,10 @@ impl WorkspaceIndexStore {
         }
 
         let q_lower = q.to_ascii_lowercase();
-        let like_pattern = format!("%{}%", escape_like(&q_lower));
-        let candidate_limit = i64::try_from(limit.saturating_mul(20).max(200)).unwrap_or(2000);
+        // Subsequence LIKE pattern (`%w%f%s%`) allows CamelCase initials (`"WFS"` -> `WorkspaceFileStore`),
+        // prefix, and substring matches to pass SQL pre-filtering before exact scoring!
+        let like_pattern = build_subsequence_like_pattern(&q_lower);
+        let candidate_limit = i64::try_from(limit.saturating_mul(50).max(1000)).unwrap_or(5000);
 
         let mut stmt = self
             .conn
@@ -544,8 +580,11 @@ impl WorkspaceIndexStore {
         let mut hits = Vec::new();
         for row in rows {
             let mut hit = row.map_err(|err| map_sqlite_err(err, self.db_path.as_deref()))?;
-            hit.score = score_symbol_match(&hit.name, q, &q_lower, hit.exported);
-            hits.push(hit);
+            let score = score_symbol_match(&hit.name, q, &q_lower, hit.exported);
+            if score > 0.0 {
+                hit.score = score;
+                hits.push(hit);
+            }
         }
 
         hits.sort_by(|a, b| {
@@ -1325,8 +1364,58 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<f64> {
     None
 }
 
+fn build_subsequence_like_pattern(query_lower: &str) -> String {
+    let mut pattern = String::with_capacity(query_lower.len() * 2 + 2);
+    pattern.push('%');
+    for ch in query_lower.chars().take(12) {
+        match ch {
+            '%' | '_' | '\\' => {
+                pattern.push('\\');
+                pattern.push(ch);
+            }
+            other => pattern.push(other),
+        }
+        pattern.push('%');
+    }
+    pattern
+}
+
+fn extract_camel_and_snake_initials(name: &str) -> String {
+    let mut initials = String::new();
+    let mut prev_sep = true;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' || ch == '$' {
+            prev_sep = true;
+            continue;
+        }
+        if prev_sep || ch.is_ascii_uppercase() {
+            initials.push(ch.to_ascii_lowercase());
+        }
+        prev_sep = false;
+    }
+    initials
+}
+
+fn is_ordered_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut needle_chars = needle.chars();
+    let Some(mut cur) = needle_chars.next() else {
+        return true;
+    };
+    for ch in haystack.chars() {
+        if ch == cur {
+            if let Some(next) = needle_chars.next() {
+                cur = next;
+            } else {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn score_symbol_match(name: &str, query_raw: &str, query_lower: &str, exported: bool) -> f64 {
     let name_lower = name.to_ascii_lowercase();
+    let initials = extract_camel_and_snake_initials(name);
     let base = if name == query_raw {
         100.0
     } else if name_lower == query_lower {
@@ -1335,10 +1424,18 @@ fn score_symbol_match(name: &str, query_raw: &str, query_lower: &str, exported: 
         85.0
     } else if name_lower.starts_with(query_lower) {
         80.0
+    } else if !initials.is_empty() && initials == query_lower {
+        78.0
+    } else if !initials.is_empty() && initials.starts_with(query_lower) {
+        72.0
     } else if name_lower.contains(query_lower) {
         60.0
-    } else {
+    } else if is_ordered_subsequence(&initials, query_lower) {
+        50.0
+    } else if is_ordered_subsequence(&name_lower, query_lower) {
         30.0
+    } else {
+        return 0.0;
     };
     let export_boost = if exported { 5.0 } else { 0.0 };
     let brevity = 1.0 / (name.len().max(1) as f64);

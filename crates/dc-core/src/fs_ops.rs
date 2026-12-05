@@ -457,12 +457,77 @@ fn path_to_slash_string(path: &Path) -> String {
 }
 
 fn load_project_gitignore(project_root: &Path) -> Option<Gitignore> {
-    let gitignore_path = project_root.join(".gitignore");
-    if !gitignore_path.is_file() {
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(project_root);
+    let mut added = false;
+
+    let root_gi = project_root.join(".gitignore");
+    if root_gi.is_file() {
+        builder.add(&root_gi);
+        added = true;
+    }
+
+    let mut stack = vec![(project_root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth >= 4 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if is_ignored_watch_dir_name(&name_str) {
+                continue;
+            }
+            if path.is_dir() {
+                let nested_gi = path.join(".gitignore");
+                if nested_gi.is_file() {
+                    builder.add(&nested_gi);
+                    added = true;
+                }
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+
+    if !added {
         return None;
     }
-    let (matcher, _err) = Gitignore::new(&gitignore_path);
-    Some(matcher)
+    builder.build().ok()
+}
+
+/// Directory names excluded from `WorkspaceWatcher` registration and raw notify events
+/// so large monorepos do not exhaust Linux `fs.inotify.max_user_watches` or flood build events.
+pub const IGNORED_WATCH_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    ".angular",
+    ".next",
+    ".nuxt",
+    ".cache",
+    "coverage",
+];
+
+pub fn is_ignored_watch_dir_name(name: &str) -> bool {
+    IGNORED_WATCH_DIRS.contains(&name)
+}
+
+/// Returns `true` if any component of `path` (relative to `root`) belongs to an ignored build/VCS directory.
+pub fn is_ignored_watch_path(root: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    for comp in rel.components() {
+        if let std::path::Component::Normal(os) = comp
+            && let Some(s) = os.to_str()
+            && is_ignored_watch_dir_name(s)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn resolve_directory_mark(
@@ -657,11 +722,15 @@ impl WorkspaceWatcher {
         let (raw_tx, raw_rx) = mpsc::channel::<(PathBuf, FsChangeKind)>();
         let (out_tx, out_rx) = mpsc::channel::<Vec<FsChangeEvent>>();
 
+        let watch_root_for_cb = root.to_path_buf();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(event) = res
                 && let Some(kind) = map_notify_event_kind(event.kind)
             {
                 for path in event.paths {
+                    if is_ignored_watch_path(&watch_root_for_cb, &path) {
+                        continue;
+                    }
                     let _ = raw_tx.send((path, kind));
                 }
             }
@@ -674,15 +743,7 @@ impl WorkspaceWatcher {
             )
         })?;
 
-        watcher
-            .watch(root, RecursiveMode::Recursive)
-            .map_err(|err| {
-                DcError::with_path(
-                    DcErrorCode::IoError,
-                    format!("Failed to watch directory: {err}"),
-                    root,
-                )
-            })?;
+        register_filtered_watches(&mut watcher, root)?;
 
         let debouncer_thread = thread::spawn(move || {
             let mut pending: BTreeMap<PathBuf, FsChangeKind> = BTreeMap::new();
@@ -751,20 +812,13 @@ impl WorkspaceWatcher {
         ))
     }
 
-    /// Adds an additional directory path to this watcher (for multi-project attached workspaces).
+    /// Adds an additional directory path to this watcher (for multi-project attached workspaces)
+    /// while skipping `node_modules`, `target`, `.git`, and `.gitignore`-excluded directories.
     pub fn watch_path(&mut self, path: &Path) -> DcResult<()> {
         let watcher = self.watcher.as_mut().ok_or_else(|| {
             DcError::new(DcErrorCode::Internal, "WorkspaceWatcher has been stopped")
         })?;
-        watcher
-            .watch(path, RecursiveMode::Recursive)
-            .map_err(|err| {
-                DcError::with_path(
-                    DcErrorCode::IoError,
-                    format!("Failed to watch path: {err}"),
-                    path,
-                )
-            })
+        register_filtered_watches(watcher, path)
     }
 
     /// Removes a watched directory path from this watcher.
@@ -780,6 +834,48 @@ impl WorkspaceWatcher {
             )
         })
     }
+}
+
+fn register_filtered_watches(watcher: &mut RecommendedWatcher, root: &Path) -> DcResult<()> {
+    watcher
+        .watch(root, RecursiveMode::NonRecursive)
+        .map_err(|err| {
+            DcError::with_path(
+                DcErrorCode::IoError,
+                format!("Failed to watch directory: {err}"),
+                root,
+            )
+        })?;
+
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.hidden(false)
+        .require_git(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(false)
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            !is_ignored_watch_dir_name(&name)
+        });
+
+    const MAX_WATCHED_DIRS: usize = 4_096;
+    let mut watched = 1usize;
+    for entry in walk.build().flatten() {
+        if watched >= MAX_WATCHED_DIRS {
+            break;
+        }
+        if entry.depth() == 0 {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() && watcher.watch(p, RecursiveMode::NonRecursive).is_ok() {
+            watched += 1;
+        }
+    }
+    Ok(())
 }
 
 impl Drop for WorkspaceWatcher {

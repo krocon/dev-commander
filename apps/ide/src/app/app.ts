@@ -975,6 +975,10 @@ export class App implements OnInit {
       if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
         this.syncedTrustWorkspace = root;
         this.syncingTrustFromBackend = true;
+        void this.codeAnalysisService.hydrateWorkspace(root);
+        void this.architectureService.hydrateWorkspace(root);
+        void this.productivityService.hydrateWorkspace(root);
+        void this.servicesStore.hydrateWorkspace(root);
         void this.backend
           .checkWorkspaceTrusted(root)
           .then((backendTrusted) => {
@@ -1033,6 +1037,9 @@ export class App implements OnInit {
       const bufferPath = this.activeEditorBuffer()?.path ?? null;
       const root = this.activeProjectRoot();
       const showBlame = this.settingsStore.committed().versionControl.showInlineBlame;
+      if (bufferPath) {
+        this.productivityService.setActiveFilePath(bufferPath);
+      }
       if (root && bufferPath) {
         void this.refreshActiveEditorVcsOverlays(bufferPath, showBlame);
       } else {

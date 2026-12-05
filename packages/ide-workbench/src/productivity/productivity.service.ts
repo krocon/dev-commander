@@ -1,4 +1,12 @@
-import { DOCUMENT, Injectable, computed, effect, inject, signal } from '@angular/core';
+import {
+  DOCUMENT,
+  Injectable,
+  InjectionToken,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import {
   ActionsOnSaveConfig,
   ActionsOnSaveResult,
@@ -28,6 +36,54 @@ import {
   ViewModeKey,
   ViewModeState,
 } from './productivity.models';
+
+export interface SafeDeleteCheckResult {
+  readonly targetPath: string;
+  readonly canSafelyDelete: boolean;
+  readonly usages: readonly {
+    readonly filePath: string;
+    readonly relPath: string;
+    readonly line: number;
+    readonly column: number;
+    readonly lineText: string;
+    readonly referenceKind: string;
+  }[];
+}
+
+export interface ProductivityBackendApi {
+  listScratches(): Promise<readonly ScratchFileEntry[]>;
+  createScratch(
+    language: ScratchLanguage,
+    name?: string,
+    initialContent?: string,
+  ): Promise<ScratchFileEntry>;
+  readScratch(name: string): Promise<string>;
+  saveScratch(name: string, content: string): Promise<ScratchFileEntry>;
+  deleteScratch(name: string): Promise<void>;
+  scanTodos(workspaceRoot: string, tags?: readonly string[]): Promise<readonly TodoItem[]>;
+  workspaceStructuralSearch(
+    workspaceRoot: string,
+    pattern: string,
+    replacement?: string,
+  ): Promise<readonly SsrMatchEntry[]>;
+  resolveEditorConfig(filePath: string): Promise<Readonly<Record<string, unknown>>>;
+  previewSafeMove(
+    workspaceRoot: string,
+    oldPath: string,
+    newPath: string,
+  ): Promise<SafeMovePreview>;
+  applySafeMove(workspaceRoot: string, oldPath: string, newPath: string): Promise<SafeMovePreview>;
+  checkSafeDelete(workspaceRoot: string, targetPath: string): Promise<SafeDeleteCheckResult>;
+  listLocalHistory(filePath: string): Promise<readonly TimelineEntry[]>;
+}
+
+export const PRODUCTIVITY_BACKEND_API = new InjectionToken<ProductivityBackendApi | null>(
+  'DC_PRODUCTIVITY_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
 
 export const MAX_RECENT_LOCATIONS = 40;
 
@@ -834,13 +890,22 @@ function buildTypeHierarchyTree(
 @Injectable({ providedIn: 'root' })
 export class ProductivityService {
   private readonly document = inject(DOCUMENT);
+  private readonly backend = inject(PRODUCTIVITY_BACKEND_API, { optional: true });
   private idCounter = 100;
 
+  readonly isDesktopBacked = this.backend !== null;
+  readonly workspaceRoot = signal<string>('');
+  readonly resolvedEditorConfig = signal<Readonly<Record<string, unknown>> | null>(null);
+
   // --- Active Context ---
-  readonly activeFilePath = signal<string>('/workspace/dev-commander/apps/ide/src/app/app.ts');
+  readonly activeFilePath = signal<string>(
+    this.backend ? '' : '/workspace/dev-commander/apps/ide/src/app/app.ts',
+  );
 
   // --- Recent Locations (max 40) ---
-  readonly recentLocations = signal<readonly RecentLocationEntry[]>(INITIAL_RECENT_LOCATIONS);
+  readonly recentLocations = signal<readonly RecentLocationEntry[]>(
+    this.backend ? [] : INITIAL_RECENT_LOCATIONS,
+  );
   readonly recentLocationsChangedOnly = signal<boolean>(false);
   readonly recentLocationsFilter = signal<string>('');
 
@@ -866,8 +931,10 @@ export class ProductivityService {
   });
 
   // --- Scratch Files ---
-  readonly scratches = signal<readonly ScratchFileEntry[]>(INITIAL_SCRATCHES);
-  readonly activeScratchId = signal<string | null>(INITIAL_SCRATCHES[0]?.id ?? null);
+  readonly scratches = signal<readonly ScratchFileEntry[]>(this.backend ? [] : INITIAL_SCRATCHES);
+  readonly activeScratchId = signal<string | null>(
+    this.backend ? null : (INITIAL_SCRATCHES[0]?.id ?? null),
+  );
 
   readonly activeScratch = computed<ScratchFileEntry | null>(() => {
     const selectedId = this.activeScratchId();
@@ -880,13 +947,13 @@ export class ProductivityService {
 
   // --- Structural Search & Replace (SSR) ---
   readonly ssrTemplates = signal<readonly SsrTemplate[]>(CURATED_SSR_TEMPLATES);
-  readonly ssrCorpus = signal<readonly SsrSourceDocument[]>(DEFAULT_SSR_CORPUS);
+  readonly ssrCorpus = signal<readonly SsrSourceDocument[]>(this.backend ? [] : DEFAULT_SSR_CORPUS);
   readonly ssrSearchPattern = signal<string>(CURATED_SSR_TEMPLATES[0].searchPattern);
   readonly ssrReplaceTemplate = signal<string>(CURATED_SSR_TEMPLATES[0].replaceTemplate);
   readonly ssrMatches = signal<readonly SsrMatchEntry[]>([]);
 
   // --- TODO Explorer ---
-  readonly todos = signal<readonly TodoItem[]>(INITIAL_TODOS);
+  readonly todos = signal<readonly TodoItem[]>(this.backend ? [] : INITIAL_TODOS);
   readonly todoScopeFilter = signal<TodoScopeFilter>('project');
   readonly todoTagFilter = signal<'ALL' | TodoTag>('ALL');
   readonly todoSearchQuery = signal<string>('');
@@ -945,19 +1012,19 @@ export class ProductivityService {
 
   // --- Call & Type Hierarchies (Prompt 029) ---
   readonly callHierarchyDirection = signal<CallHierarchyDirection>('incoming');
-  readonly callHierarchyTarget = signal<string>('openWorkbenchTab');
+  readonly callHierarchyTarget = signal<string>(this.backend ? '' : 'openWorkbenchTab');
   readonly callHierarchy = signal<readonly HierarchyNode[]>(
-    buildCallHierarchyTree('openWorkbenchTab', 'incoming'),
+    this.backend ? [] : buildCallHierarchyTree('openWorkbenchTab', 'incoming'),
   );
 
   readonly typeHierarchyDirection = signal<TypeHierarchyDirection>('subtypes');
-  readonly typeHierarchyTarget = signal<string>('DockableToolWindow');
+  readonly typeHierarchyTarget = signal<string>(this.backend ? '' : 'DockableToolWindow');
   readonly typeHierarchy = signal<readonly HierarchyNode[]>(
-    buildTypeHierarchyTree('DockableToolWindow', 'subtypes'),
+    this.backend ? [] : buildTypeHierarchyTree('DockableToolWindow', 'subtypes'),
   );
 
   // --- File Timeline (Prompt 024: Git + Local History) ---
-  readonly timelineEntries = signal<readonly TimelineEntry[]>(INITIAL_TIMELINE);
+  readonly timelineEntries = signal<readonly TimelineEntry[]>(this.backend ? [] : INITIAL_TIMELINE);
   readonly timelineSourceFilter = signal<'all' | TimelineSource>('all');
 
   readonly filteredTimelineEntries = computed<readonly TimelineEntry[]>(() => {
@@ -974,7 +1041,7 @@ export class ProductivityService {
   });
 
   // --- Editor Macros ---
-  readonly macros = signal<readonly EditorMacro[]>(INITIAL_MACROS);
+  readonly macros = signal<readonly EditorMacro[]>(this.backend ? [] : INITIAL_MACROS);
   readonly recordingMacro = signal<boolean>(false);
   readonly recordedSteps = signal<readonly MacroActionStep[]>([]);
   readonly lastPlayedMacro = signal<EditorMacro | null>(null);
@@ -982,24 +1049,28 @@ export class ProductivityService {
   // --- View Modes, Screencast HUD & Shortcut Trainer ---
   readonly viewModes = signal<ViewModeState>(DEFAULT_VIEW_MODES);
   readonly screencastEvents = signal<readonly KeystrokeHudEvent[]>([]);
-  readonly shortcutHints = signal<readonly ShortcutHint[]>([
-    {
-      id: 'hint-1',
-      actionId: 'workbench.switcher',
-      actionLabel: 'Open Switcher',
-      shortcut: 'Ctrl+Tab',
-      mouseClicks: 3,
-      lastTriggeredMs: Date.now() - 600_000,
-    },
-    {
-      id: 'hint-2',
-      actionId: 'workbench.recentLocations',
-      actionLabel: 'Recent Locations',
-      shortcut: 'Cmd+Shift+E',
-      mouseClicks: 2,
-      lastTriggeredMs: Date.now() - 1_200_000,
-    },
-  ]);
+  readonly shortcutHints = signal<readonly ShortcutHint[]>(
+    this.backend
+      ? []
+      : [
+          {
+            id: 'hint-1',
+            actionId: 'workbench.switcher',
+            actionLabel: 'Open Switcher',
+            shortcut: 'Ctrl+Tab',
+            mouseClicks: 3,
+            lastTriggeredMs: Date.now() - 600_000,
+          },
+          {
+            id: 'hint-2',
+            actionId: 'workbench.recentLocations',
+            actionLabel: 'Recent Locations',
+            shortcut: 'Cmd+Shift+E',
+            mouseClicks: 2,
+            lastTriggeredMs: Date.now() - 1_200_000,
+          },
+        ],
+  );
 
   readonly totalMissedShortcuts = computed<number>(() =>
     this.shortcutHints().reduce((sum, hint) => sum + hint.mouseClicks, 0),
@@ -1026,7 +1097,9 @@ export class ProductivityService {
   readonly actionsOnSave = signal<ActionsOnSaveConfig>(DEFAULT_ACTIONS_ON_SAVE);
 
   constructor() {
-    this.structuralSearch(this.ssrSearchPattern(), this.ssrReplaceTemplate());
+    if (!this.backend) {
+      this.structuralSearch(this.ssrSearchPattern(), this.ssrReplaceTemplate());
+    }
 
     effect(() => {
       const modes = this.viewModes();
@@ -1049,10 +1122,117 @@ export class ProductivityService {
     });
   }
 
+  /** Hydrates scratches and workspace TODOs from the Tauri Rust backend. */
+  async hydrateWorkspace(workspaceRoot: string): Promise<void> {
+    const clean = workspaceRoot.trim();
+    if (!clean) {
+      return;
+    }
+    this.workspaceRoot.set(clean);
+    const backend = this.backend;
+    if (!backend) {
+      return;
+    }
+
+    const [scratchesRes, todosRes] = await Promise.allSettled([
+      backend.listScratches(),
+      backend.scanTodos(clean),
+    ]);
+
+    if (scratchesRes.status === 'fulfilled') {
+      const withContents = await Promise.all(
+        scratchesRes.value.map(async (entry) => {
+          try {
+            const content = await backend.readScratch(entry.name);
+            return { ...entry, content, byteLen: content.length };
+          } catch {
+            return entry;
+          }
+        }),
+      );
+      this.scratches.set(withContents);
+      this.activeScratchId.set(withContents[0]?.id ?? null);
+    }
+
+    if (todosRes.status === 'fulfilled') {
+      this.todos.set(todosRes.value);
+    }
+  }
+
+  async refreshTodosFromBackend(): Promise<void> {
+    const ws = this.workspaceRoot();
+    if (!this.backend || !ws) {
+      return;
+    }
+    const items = await this.backend.scanTodos(ws);
+    this.todos.set(items);
+  }
+
+  async runWorkspaceStructuralSearch(
+    pattern: string,
+    replacement: string,
+  ): Promise<readonly SsrMatchEntry[]> {
+    this.ssrSearchPattern.set(pattern);
+    this.ssrReplaceTemplate.set(replacement);
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      const matches = await this.backend.workspaceStructuralSearch(
+        ws,
+        pattern,
+        replacement || undefined,
+      );
+      this.ssrMatches.set(matches);
+      return matches;
+    }
+    return this.structuralSearch(pattern, replacement);
+  }
+
+  async previewSafeMoveAsync(oldPath: string, newPath: string): Promise<SafeMovePreview> {
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      return this.backend.previewSafeMove(ws, oldPath, newPath);
+    }
+    return this.previewSafeMove(oldPath, newPath);
+  }
+
+  async applySafeMoveAsync(oldPath: string, newPath: string): Promise<SafeMovePreview> {
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      return this.backend.applySafeMove(ws, oldPath, newPath);
+    }
+    return this.applySafeMove(oldPath, newPath);
+  }
+
+  async checkSafeDeleteAsync(targetPath: string): Promise<SafeDeleteCheckResult> {
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      return this.backend.checkSafeDelete(ws, targetPath);
+    }
+    return { targetPath, canSafelyDelete: true, usages: [] };
+  }
+
   setActiveFilePath(filePath: string): void {
     const normalized = filePath.trim();
     if (normalized) {
       this.activeFilePath.set(normalized);
+      if (this.backend) {
+        void this.backend
+          .listLocalHistory(normalized)
+          .then((entries) => {
+            this.timelineEntries.set(entries);
+          })
+          .catch(() => {
+            // Keep existing timeline entries on transient read failure.
+          });
+        void this.backend
+          .resolveEditorConfig(normalized)
+          .then((cfg) => {
+            this.resolvedEditorConfig.set(cfg);
+          })
+          .catch(() => {
+            // Ignore missing .editorconfig resolution errors.
+          });
+      }
     }
   }
 
@@ -1153,6 +1333,21 @@ export class ProductivityService {
 
     this.scratches.update((prev) => [entry, ...prev]);
     this.activeScratchId.set(entry.id);
+    if (this.backend) {
+      void this.backend
+        .createScratch(language, customName, content)
+        .then((real) => {
+          const merged: ScratchFileEntry = { ...real, content };
+          this.scratches.update((prev) => [
+            merged,
+            ...prev.filter((item) => item.id !== entry.id && item.name !== real.name),
+          ]);
+          this.activeScratchId.set(merged.id);
+        })
+        .catch(() => {
+          // Keep optimistic scratch entry if disk write fails.
+        });
+    }
     return entry;
   }
 
@@ -1161,6 +1356,7 @@ export class ProductivityService {
   }
 
   updateScratchContent(id: string, content: string): void {
+    const target = this.scratches().find((item) => item.id === id);
     this.scratches.update((prev) =>
       prev.map((item) =>
         item.id === id
@@ -1173,12 +1369,19 @@ export class ProductivityService {
           : item,
       ),
     );
+    if (this.backend && target) {
+      void this.backend.saveScratch(target.name, content);
+    }
   }
 
   deleteScratch(id: string): void {
+    const target = this.scratches().find((item) => item.id === id);
     this.scratches.update((prev) => prev.filter((item) => item.id !== id));
     if (this.activeScratchId() === id) {
       this.activeScratchId.set(this.scratches()[0]?.id ?? null);
+    }
+    if (this.backend && target) {
+      void this.backend.deleteScratch(target.name);
     }
   }
 
@@ -1286,6 +1489,12 @@ export class ProductivityService {
   ): readonly SsrMatchEntry[] {
     this.ssrSearchPattern.set(pattern);
     this.ssrReplaceTemplate.set(replacement);
+
+    const ws = this.workspaceRoot();
+    if (this.backend && !documents && ws) {
+      void this.runWorkspaceStructuralSearch(pattern, replacement);
+      return this.ssrMatches();
+    }
 
     const compiled = compileSsrPattern(pattern);
     if (!compiled) {

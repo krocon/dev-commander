@@ -41,6 +41,18 @@ struct HistoryIndex {
     snapshots: Vec<HistorySnapshot>,
 }
 
+/// RAII guard holding both the in-process mutex and the cross-process `index.lock` file.
+struct HistoryStoreLockGuard<'a> {
+    _mem: std::sync::MutexGuard<'a, ()>,
+    lock_file: PathBuf,
+}
+
+impl Drop for HistoryStoreLockGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_file);
+    }
+}
+
 /// Content-addressed Local History store using SHA-256 object deduplication.
 pub struct LocalHistoryStore {
     store_dir: PathBuf,
@@ -247,13 +259,57 @@ impl LocalHistoryStore {
         Ok(removed)
     }
 
-    fn acquire_lock(&self) -> DcResult<std::sync::MutexGuard<'_, ()>> {
-        self.lock.lock().map_err(|_| {
+    fn acquire_lock(&self) -> DcResult<HistoryStoreLockGuard<'_>> {
+        let mem_guard = self.lock.lock().map_err(|_| {
             DcError::new(
                 DcErrorCode::Internal,
                 "Local history store lock was poisoned",
             )
-        })
+        })?;
+        let lock_file = self.store_dir.join("index.lock");
+        if let Some(parent) = lock_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&lock_file)
+            {
+                Ok(mut f) => {
+                    let _ = std::io::Write::write_all(
+                        &mut f,
+                        std::process::id().to_string().as_bytes(),
+                    );
+                    return Ok(HistoryStoreLockGuard {
+                        _mem: mem_guard,
+                        lock_file,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Recover stale locks older than 15 seconds (e.g., from a crashed process).
+                    if let Ok(meta) = std::fs::metadata(&lock_file)
+                        && let Ok(modified) = meta.modified()
+                        && modified
+                            .elapsed()
+                            .is_ok_and(|age| age > std::time::Duration::from_secs(15))
+                    {
+                        let _ = std::fs::remove_file(&lock_file);
+                        continue;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(DcError::with_path(
+                            DcErrorCode::IoError,
+                            "Timed out acquiring cross-process local history lock",
+                            &lock_file,
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(err) => return Err(DcError::from_io(err, &lock_file)),
+            }
+        }
     }
 
     fn index_path(&self) -> PathBuf {

@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   ArchCouplingRow,
   ArchCycleRow,
@@ -12,6 +12,120 @@ import {
   ArchSidebarTab,
   ArchViolationRow,
 } from './architecture.models';
+
+export interface BackendArchNode {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: string;
+  readonly group: string;
+  readonly filePath?: string | null;
+  readonly line?: number | null;
+  readonly layer: number;
+  readonly fanIn: number;
+  readonly fanOut: number;
+  readonly instability: number;
+  readonly x: number;
+  readonly y: number;
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+export interface BackendArchEdge {
+  readonly id: string;
+  readonly source: string;
+  readonly target: string;
+  readonly kind: string;
+  readonly label?: string | null;
+  readonly sourceFile?: string | null;
+  readonly line?: number | null;
+  readonly inCycle: boolean;
+  readonly isViolation: boolean;
+}
+
+export interface BackendCycleGroup {
+  readonly id: string;
+  readonly nodes: readonly string[];
+  readonly path: readonly string[];
+  readonly length: number;
+}
+
+export interface BackendBoundaryViolation {
+  readonly ruleId: string;
+  readonly ruleName: string;
+  readonly severity: string;
+  readonly source: string;
+  readonly target: string;
+  readonly sourceFile?: string | null;
+  readonly line?: number | null;
+  readonly message: string;
+}
+
+export interface BackendArchGraphReport {
+  readonly level: string;
+  readonly workspaceRoot: string;
+  readonly nodes: readonly BackendArchNode[];
+  readonly edges: readonly BackendArchEdge[];
+  readonly cycles: readonly BackendCycleGroup[];
+  readonly violations: readonly BackendBoundaryViolation[];
+}
+
+export interface BackendArchImpactReport {
+  readonly targetNodeId: string;
+  readonly directDependents: readonly string[];
+  readonly transitiveDependents: readonly string[];
+  readonly affectedPackages: readonly string[];
+  readonly affectedTests: readonly string[];
+  readonly impactScore: number;
+}
+
+export interface BackendArchRulesCheckResult {
+  readonly rules: readonly unknown[];
+  readonly violations: readonly BackendBoundaryViolation[];
+}
+
+export interface ArchitectureBackendApi {
+  extractGraph(workspaceRoot: string, level: ArchLevel): Promise<BackendArchGraphReport>;
+  computeImpact(
+    workspaceRoot: string,
+    level: ArchLevel,
+    nodeId: string,
+  ): Promise<BackendArchImpactReport>;
+  checkRules(workspaceRoot: string, level: ArchLevel): Promise<BackendArchRulesCheckResult>;
+  exportGraph(report: BackendArchGraphReport, format: 'mermaid' | 'svg'): Promise<string>;
+}
+
+export const ARCHITECTURE_BACKEND_API = new InjectionToken<ArchitectureBackendApi | null>(
+  'DC_ARCHITECTURE_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
+
+const EMPTY_LEVEL_SEED: LevelSeedData = {
+  nodes: [],
+  edges: [],
+};
+
+function mapBackendNodeKind(raw: string): ArchNodeKind {
+  const lower = raw.toLowerCase();
+  if (lower.includes('app')) return 'app';
+  if (lower.includes('crate')) return 'crate';
+  if (lower.includes('package') || lower.includes('workspace')) return 'package';
+  if (lower.includes('component')) return 'component';
+  if (lower.includes('service') || lower.includes('type') || lower.includes('class')) {
+    return 'service';
+  }
+  if (lower.includes('external') || lower.includes('lock')) return 'external';
+  return 'file';
+}
+
+function mapBackendEdgeKind(raw: string): 'runtime' | 'dev' | 'di' | 'use' {
+  const lower = raw.toLowerCase();
+  if (lower.includes('dev')) return 'dev';
+  if (lower.includes('inject') || lower.includes('di')) return 'di';
+  if (lower.includes('rust') || lower.includes('use') || lower.includes('mod')) return 'use';
+  return 'runtime';
+}
 
 interface RawNodeSeed {
   readonly id: string;
@@ -647,6 +761,21 @@ function escapeXml(raw: string): string {
 
 @Injectable({ providedIn: 'root' })
 export class ArchitectureGraphService {
+  private readonly backend = inject(ARCHITECTURE_BACKEND_API, { optional: true });
+  private readonly liveLevelSeeds = signal<Partial<Record<ArchLevel, LevelSeedData>>>({});
+  private readonly liveLevelCycles = signal<Partial<Record<ArchLevel, readonly ArchCycleRow[]>>>(
+    {},
+  );
+  private readonly liveLevelViolations = signal<
+    Partial<Record<ArchLevel, readonly ArchViolationRow[]>>
+  >({});
+  private readonly lastRawReports = new Map<ArchLevel, BackendArchGraphReport>();
+
+  readonly isDesktopBacked = this.backend !== null;
+  readonly workspaceRoot = signal<string>('');
+  readonly loading = signal<boolean>(false);
+  readonly hasLiveGraph = signal<boolean>(false);
+
   readonly level = signal<ArchLevel>('workspace');
   readonly layout = signal<ArchLayoutKind>('layered');
   readonly sidebarTab = signal<ArchSidebarTab>('cycles');
@@ -654,12 +783,18 @@ export class ArchitectureGraphService {
   readonly onlyViolations = signal<boolean>(false);
   readonly hideTests = signal<boolean>(false);
   readonly searchQuery = signal<string>('');
-  readonly selectedNodeId = signal<string | null>('packages/ide-workbench');
+  readonly selectedNodeId = signal<string | null>(this.backend ? null : 'packages/ide-workbench');
   readonly selectedEdgeId = signal<string | null>(null);
   readonly egoHops = signal<ArchEgoHops>(2);
   readonly statusMessage = signal<string | null>(null);
 
-  private readonly seedData = computed<LevelSeedData>(() => LEVEL_SEEDS[this.level()]);
+  private readonly seedData = computed<LevelSeedData>(() => {
+    const active = this.level();
+    if (this.backend) {
+      return this.liveLevelSeeds()[active] ?? EMPTY_LEVEL_SEED;
+    }
+    return LEVEL_SEEDS[active];
+  });
 
   readonly allEdges = computed<readonly ArchGraphEdgeItem[]>(() =>
     this.seedData().edges.map((e) => ({
@@ -781,6 +916,12 @@ export class ArchitectureGraphService {
   });
 
   readonly cycles = computed<readonly ArchCycleRow[]>(() => {
+    if (this.backend) {
+      const live = this.liveLevelCycles()[this.level()];
+      if (live) {
+        return live;
+      }
+    }
     const cycleEdges = this.allEdges().filter((e) => e.isCycle);
     if (cycleEdges.length === 0) {
       return [];
@@ -809,8 +950,14 @@ export class ArchitectureGraphService {
     ];
   });
 
-  readonly violations = computed<readonly ArchViolationRow[]>(() =>
-    this.seedData()
+  readonly violations = computed<readonly ArchViolationRow[]>(() => {
+    if (this.backend) {
+      const live = this.liveLevelViolations()[this.level()];
+      if (live) {
+        return live;
+      }
+    }
+    return this.seedData()
       .edges.filter((e) => e.isViolation === true)
       .map((e) => ({
         id: `viol-${e.id}`,
@@ -820,8 +967,8 @@ export class ArchitectureGraphService {
         message: e.violationMessage ?? `Forbidden dependency ${e.source} -> ${e.target}`,
         filePath: e.importFile,
         lineNumber: e.importLine,
-      })),
-  );
+      }));
+  });
 
   readonly couplingMetrics = computed<readonly ArchCouplingRow[]>(() =>
     this.allNodes()
@@ -914,8 +1061,128 @@ export class ArchitectureGraphService {
     return target ? [target.filePath] : [];
   });
 
+  /** Extracts the live Rust dependency graph for `workspaceRoot` and active/specified level. */
+  async hydrateWorkspace(workspaceRoot: string, targetLevel?: ArchLevel): Promise<void> {
+    const clean = workspaceRoot.trim();
+    if (!clean) {
+      return;
+    }
+    const levelToLoad = targetLevel ?? this.level();
+    this.workspaceRoot.set(clean);
+    if (targetLevel) {
+      this.level.set(targetLevel);
+    }
+    const backend = this.backend;
+    if (!backend) {
+      return;
+    }
+
+    this.loading.set(true);
+    try {
+      const [report, rulesCheck] = await Promise.all([
+        backend.extractGraph(clean, levelToLoad),
+        backend.checkRules(clean, levelToLoad).catch(() => null),
+      ]);
+      this.lastRawReports.set(levelToLoad, report);
+      const allViolations = rulesCheck?.violations ?? report.violations;
+      const violationKeys = new Set(allViolations.map((v) => `${v.source}=>${v.target}`));
+      const violationByKey = new Map(allViolations.map((v) => [`${v.source}=>${v.target}`, v]));
+
+      const seed: LevelSeedData = {
+        nodes: report.nodes.map((n) => {
+          const fp = n.filePath ?? n.id;
+          const isTest =
+            /(\.spec\.|\.test\.|__tests__|\/tests\/)/i.test(fp) ||
+            n.group.toLowerCase() === 'tests';
+          return {
+            id: n.id,
+            label: n.label,
+            kind: mapBackendNodeKind(n.kind),
+            group: n.group || 'workspace',
+            filePath: fp,
+            lineNumber: n.line ?? 1,
+            layer: n.layer,
+            isTest,
+            hasVulnerability: n.metadata?.['vulnerable'] === 'true',
+          };
+        }),
+        edges: report.edges.map((e) => {
+          const key = `${e.source}=>${e.target}`;
+          const viol = violationByKey.get(key);
+          return {
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            label: e.label ?? e.kind,
+            importFile: e.sourceFile ?? e.source,
+            importLine: e.line ?? 1,
+            isCycle: e.inCycle,
+            isViolation: e.isViolation || violationKeys.has(key),
+            violationRule: viol?.ruleId,
+            violationMessage: viol?.message,
+            kind: mapBackendEdgeKind(e.kind),
+          };
+        }),
+      };
+
+      this.liveLevelSeeds.update((prev) => ({ ...prev, [levelToLoad]: seed }));
+      this.liveLevelCycles.update((prev) => ({
+        ...prev,
+        [levelToLoad]: report.cycles.map((c) => ({
+          id: c.id,
+          length: c.length,
+          path: c.path.join(' -> '),
+          nodeIds: c.nodes,
+          severity: c.length >= 3 ? 'error' : 'warning',
+        })),
+      }));
+      this.liveLevelViolations.update((prev) => ({
+        ...prev,
+        [levelToLoad]: allViolations.map((v, idx) => ({
+          id: `viol-${levelToLoad}-${idx + 1}`,
+          ruleId: v.ruleId,
+          source: v.source,
+          target: v.target,
+          message: v.message,
+          filePath: v.sourceFile ?? v.source,
+          lineNumber: v.line ?? 1,
+        })),
+      }));
+      this.hasLiveGraph.set(true);
+      this.selectedNodeId.set(seed.nodes[0]?.id ?? null);
+      this.selectedEdgeId.set(null);
+      this.statusMessage.set(
+        `Loaded ${seed.nodes.length} nodes and ${seed.edges.length} edges (${levelToLoad}).`,
+      );
+    } catch (err) {
+      this.statusMessage.set(
+        `Architecture graph extraction failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  async exportFromBackend(format: 'mermaid' | 'svg'): Promise<string> {
+    const raw = this.lastRawReports.get(this.level());
+    if (this.backend && raw) {
+      return this.backend.exportGraph(raw, format);
+    }
+    return format === 'svg' ? this.exportSvg() : this.exportMermaid();
+  }
+
   setLevel(level: ArchLevel): void {
     this.level.set(level);
+    if (this.backend) {
+      const cached = this.liveLevelSeeds()[level];
+      this.selectedNodeId.set(cached?.nodes[0]?.id ?? null);
+      this.selectedEdgeId.set(null);
+      const ws = this.workspaceRoot();
+      if (ws && !cached) {
+        void this.hydrateWorkspace(ws, level);
+      }
+      return;
+    }
     const first = LEVEL_SEEDS[level].nodes[0]?.id ?? null;
     this.selectedNodeId.set(first);
     this.selectedEdgeId.set(null);

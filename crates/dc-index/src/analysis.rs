@@ -356,6 +356,8 @@ pub fn detect_dead_code(
     let mut file_identifiers: HashMap<String, HashSet<String>> = HashMap::new();
     let mut html_contents = String::new();
 
+    let ts_aliases = extract_tsconfig_aliases_from_files(&normalized_files);
+
     for (rel_path, text, lang) in &normalized_files {
         if *lang == "html" {
             html_contents.push_str(text);
@@ -368,9 +370,12 @@ pub fn detect_dead_code(
             if let Some(pkg) = extract_npm_package_name(&imp.specifier) {
                 imported_packages.insert(pkg);
             }
-            if let Some(target) =
+            let target =
                 resolve_internal_import(rel_path, &imp.specifier, &imp.kind, &file_path_set)
-            {
+                    .or_else(|| {
+                        resolve_tsconfig_alias_import(&imp.specifier, &ts_aliases, &file_path_set)
+                    });
+            if let Some(target) = target {
                 *incoming_refs.entry(target.clone()).or_insert(0) += 1;
                 if imp.imported_names.iter().any(|n| n == "*") {
                     wildcard_imported_files.insert(target);
@@ -1579,6 +1584,90 @@ fn is_unconditional_terminator(stmt: &str, is_rust: bool) -> bool {
     }
 }
 
+fn extract_tsconfig_aliases_from_files(
+    files: &[(String, String, &str)],
+) -> Vec<(String, Vec<String>)> {
+    let mut mappings = Vec::new();
+    for (rel_path, text, _) in files {
+        if !rel_path.ends_with("tsconfig.json") && !rel_path.ends_with("tsconfig.base.json") {
+            continue;
+        }
+        let stripped = dc_core::strip_jsonc(text);
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&stripped) else {
+            continue;
+        };
+        let Some(opts) = val.get("compilerOptions") else {
+            continue;
+        };
+        let base_url = opts
+            .get("baseUrl")
+            .and_then(serde_json::Value::as_str)
+            .map(normalize_rel_path)
+            .filter(|s| s != ".")
+            .unwrap_or_default();
+        if let Some(paths_obj) = opts.get("paths").and_then(serde_json::Value::as_object) {
+            for (alias, targets_val) in paths_obj {
+                if let Some(arr) = targets_val.as_array() {
+                    let targets: Vec<String> = arr
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(|t| {
+                            let norm = normalize_rel_path(t);
+                            if base_url.is_empty() {
+                                norm
+                            } else {
+                                format!("{base_url}/{norm}")
+                            }
+                        })
+                        .collect();
+                    if !targets.is_empty() {
+                        mappings.push((alias.clone(), targets));
+                    }
+                }
+            }
+        }
+    }
+    mappings
+}
+
+fn resolve_tsconfig_alias_import(
+    specifier: &str,
+    aliases: &[(String, Vec<String>)],
+    all_files: &HashSet<String>,
+) -> Option<String> {
+    for (pattern, targets) in aliases {
+        let matched = if let Some((prefix, suffix)) = pattern.split_once('*') {
+            specifier
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+        } else if pattern == specifier {
+            Some("")
+        } else {
+            None
+        };
+        if let Some(wildcard) = matched {
+            for target_pat in targets {
+                let substituted = normalize_rel_path(&target_pat.replace('*', wildcard));
+                for cand in [
+                    substituted.clone(),
+                    format!("{substituted}.ts"),
+                    format!("{substituted}.tsx"),
+                    format!("{substituted}.js"),
+                    format!("{substituted}/index.ts"),
+                    format!("{substituted}/index.js"),
+                ] {
+                    if all_files.contains(&cand) {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts identifier tokens strictly from code, skipping line/block comments and string/template
+/// literals so comments or strings cannot mask unused exported symbols.
 fn collect_identifier_set(text: &str) -> HashSet<String> {
     let mut idents = HashSet::new();
     let bytes = text.as_bytes();
@@ -1586,6 +1675,69 @@ fn collect_identifier_set(text: &str) -> HashSet<String> {
     let mut i = 0;
     while i < len {
         let b = bytes[i];
+        // Line comment `// ...`
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */`
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // Rust raw string literal `r#"..."#`
+        if b == b'r' && i + 1 < len && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"') {
+            let mut hashes = 0usize;
+            let mut j = i + 1;
+            while j < len && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < len && bytes[j] == b'"' {
+                i = j + 1;
+                while i < len {
+                    if bytes[i] == b'"' {
+                        let mut closing = 0usize;
+                        while closing < hashes
+                            && i + 1 + closing < len
+                            && bytes[i + 1 + closing] == b'#'
+                        {
+                            closing += 1;
+                        }
+                        if closing == hashes {
+                            i += 1 + hashes;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        // Quoted string / template literal (`"`, `'`, `` ` ``)
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
         if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
             let start = i;
             i += 1;

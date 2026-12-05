@@ -99,7 +99,17 @@ fn normalize_stroke(stroke: &str) -> String {
     let mut has_cmd = false;
     let mut key: Option<String> = None;
 
-    for part in trimmed.split('+') {
+    // Preserve literal `+` key chords such as `Cmd++`, `Ctrl++`, or standalone `+`.
+    let trailing_plus = trimmed == "+" || trimmed.ends_with("++");
+    let parse_target = if trimmed == "+" {
+        ""
+    } else if let Some(prefix) = trimmed.strip_suffix("++") {
+        prefix
+    } else {
+        trimmed
+    };
+
+    for part in parse_target.split('+') {
         let token = part.trim();
         if token.is_empty() {
             continue;
@@ -122,6 +132,9 @@ fn normalize_stroke(stroke: &str) -> String {
                 key = Some(canonical);
             }
         }
+    }
+    if trailing_plus {
+        key = Some("+".to_string());
     }
 
     let mut parts = Vec::new();
@@ -162,8 +175,16 @@ fn contexts_overlap(a: &str, b: &str) -> bool {
     a == b || a == "global" || b == "global"
 }
 
-/// Deterministically detects duplicate shortcut bindings and macOS system shortcut conflicts.
+/// Deterministically detects duplicate shortcut bindings and platform-relevant system shortcut conflicts.
 pub fn detect_keymap_conflicts(bindings: &[KeyBindingEntry]) -> Vec<KeymapConflict> {
+    detect_keymap_conflicts_for_os(bindings, cfg!(target_os = "macos"))
+}
+
+/// Platform-parameterized conflict detector (checks macOS system shortcuts only when `is_macos == true`).
+pub fn detect_keymap_conflicts_for_os(
+    bindings: &[KeyBindingEntry],
+    is_macos: bool,
+) -> Vec<KeymapConflict> {
     let mut by_chord: BTreeMap<String, Vec<&KeyBindingEntry>> = BTreeMap::new();
     for entry in bindings {
         let normalized = normalize_chord(&entry.shortcut);
@@ -175,10 +196,11 @@ pub fn detect_keymap_conflicts(bindings: &[KeyBindingEntry]) -> Vec<KeymapConfli
 
     let mut conflicts = Vec::new();
     for (chord, entries) in &by_chord {
-        // Check macOS system shortcut conflict
-        if let Some((_, sys_label)) = MACOS_SYSTEM_SHORTCUTS
-            .iter()
-            .find(|(sys_chord, _)| *sys_chord == chord)
+        // Check macOS system shortcut conflict ONLY on macOS so Windows/Linux users get zero false alarms.
+        if is_macos
+            && let Some((_, sys_label)) = MACOS_SYSTEM_SHORTCUTS
+                .iter()
+                .find(|(sys_chord, _)| *sys_chord == chord)
         {
             let action_ids = entries.iter().map(|e| e.action_id.clone()).collect();
             conflicts.push(KeymapConflict {

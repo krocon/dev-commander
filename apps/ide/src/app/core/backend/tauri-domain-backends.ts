@@ -47,11 +47,56 @@ import {
   AiSendChatRequest,
   AiStreamChunk,
   ApiProviderConfig,
+  ArchLevel,
+  ArchitectureBackendApi,
   BackendAgentCheckpoint,
   BackendAgentEvent,
   BackendAiChangeSet,
+  BackendArchGraphReport,
+  BackendArchImpactReport,
+  BackendArchRulesCheckResult,
+  BackendFullTextQueryHit,
+  BackendIndexProgressEvent,
+  BackendIndexStats,
+  BackendProfileStoreState,
+  BackendSymbolQueryHit,
+  BackupGenerationItem,
   BookmarkEntry,
   BreakpointSpec,
+  BuildSystemKind,
+  BuildTargetRow,
+  CloneGroupRow,
+  CodeAnalysisBackendApi,
+  CodeMetricRow,
+  DeadCodeRow,
+  DependencyAuditBackendResult,
+  DiscoveredEnvProfileBackend,
+  IdeProfileItem,
+  LayoutPresetItem,
+  ListeningPortItem,
+  LogEntryItem,
+  LogLevel,
+  LogSubsystem,
+  ProcessSnapshotRow,
+  ProcessSubsystem,
+  ProductivityBackendApi,
+  RecoveryBufferItem,
+  SafeDeleteCheckResult,
+  SafeMovePreview,
+  ScratchFileEntry,
+  ScratchLanguage,
+  SecretAlertItem,
+  SecurityCenterBackendApi,
+  SecuritySeverity,
+  SsrMatchEntry,
+  TimelineEntry,
+  TodoItem,
+  TodoTag,
+  VulnerabilityRow,
+  WorkbenchServicesBackendApi,
+  WorkspaceTaskGroup,
+  WorkspaceTaskItem,
+  WorkspaceTaskSource,
   BrowserAiBackendFake,
   BrowserDatabaseBackendFake,
   BrowserDebugBackendFake,
@@ -3080,4 +3125,1120 @@ export function createHttpClientBackend(): HttpClientBackendApi {
 
 export function createExtensionsBackend(): ExtensionsBackendApi {
   return isDesktopRuntime() ? new TauriExtensionsBackend() : new BrowserExtensionsFake();
+}
+
+// ---------------------------------------------------------------------------
+// Prompt 056: Security Center, Code Analysis/Indexer, Architecture Graph,
+//             Productivity, and Services Panel Tauri IPC Backends
+// ---------------------------------------------------------------------------
+
+interface RustWorkspaceTrustState {
+  readonly trustedFolders: readonly string[];
+  readonly restrictedFolders: readonly string[];
+  readonly trustAll: boolean;
+}
+
+interface RustSecretFinding {
+  readonly filePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly ruleId: string;
+  readonly description: string;
+  readonly severity: string;
+  readonly redactedPreview: string;
+}
+
+interface RustDependencyVulnerability {
+  readonly packageName: string;
+  readonly installedVersion: string;
+  readonly advisoryId: string;
+  readonly title: string;
+  readonly severity: string;
+  readonly fixedVersion?: string | null;
+  readonly url?: string | null;
+  readonly source: string;
+  readonly license?: string | null;
+}
+
+interface RustDependencyAuditReport {
+  readonly vulnerabilities: readonly RustDependencyVulnerability[];
+  readonly toolsExecuted: readonly string[];
+  readonly warnings: readonly string[];
+  readonly offlineOrUnavailable: boolean;
+}
+
+interface RustProcessSnapshot {
+  readonly pid: number;
+  readonly name: string;
+  readonly subsystem: string;
+  readonly cpuPercent: number;
+  readonly rssKb: number;
+  readonly uptimeSecs: number;
+  readonly command: string;
+}
+
+interface RustLogEntry {
+  readonly timestampMs: number;
+  readonly level: string;
+  readonly subsystem: string;
+  readonly message: string;
+}
+
+interface RustRecoveryBufferEntry {
+  readonly bufferId: string;
+  readonly filePath?: string | null;
+  readonly title: string;
+  readonly isUntitled: boolean;
+  readonly content: string;
+  readonly savedAtMs: number;
+}
+
+interface RustBackupGenerationEntry {
+  readonly id: string;
+  readonly createdAtMs: number;
+  readonly label: string;
+  readonly files: readonly string[];
+  readonly totalBytes: number;
+  readonly backupDir: string;
+}
+
+interface RustEnvProfile {
+  readonly name: string;
+  readonly sourceFile?: string | null;
+  readonly entries: readonly {
+    readonly key: string;
+    readonly value: string;
+    readonly isSecret: boolean;
+  }[];
+}
+
+interface RustDiscoveredBuildTarget {
+  readonly id: string;
+  readonly name: string;
+  readonly system: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly sourceFile: string;
+  readonly line: number;
+  readonly description?: string | null;
+}
+
+function mapSecuritySeverity(raw: string): SecuritySeverity {
+  const lower = raw.toLowerCase();
+  if (lower === 'critical') return 'critical';
+  if (lower === 'high') return 'high';
+  if (lower === 'low' || lower === 'info') return 'low';
+  return 'moderate';
+}
+
+function mapProcessSubsystem(raw: string): ProcessSubsystem {
+  const lower = raw.toLowerCase();
+  if (lower.includes('lsp')) return 'lsp';
+  if (lower.includes('dap') || lower.includes('debug')) return 'dap';
+  if (lower.includes('pty') || lower.includes('shell')) return 'pty';
+  if (lower.includes('index')) return 'indexer';
+  if (lower.includes('task') || lower.includes('build')) return 'task';
+  if (lower.includes('editor')) return 'editor-buffer';
+  return 'ide-shell';
+}
+
+function mapLogLevel(raw: string): LogLevel {
+  const upper = raw.toUpperCase();
+  if (upper === 'ERROR') return 'ERROR';
+  if (upper === 'WARN') return 'WARN';
+  if (upper === 'DEBUG') return 'DEBUG';
+  return 'INFO';
+}
+
+function mapLogSubsystem(raw: string): LogSubsystem {
+  const lower = raw.toLowerCase();
+  if (
+    lower === 'editor' ||
+    lower === 'lsp' ||
+    lower === 'git' ||
+    lower === 'debug' ||
+    lower === 'ai' ||
+    lower === 'ext'
+  ) {
+    return lower;
+  }
+  return 'core';
+}
+
+function mapBuildSystemKind(raw: string): BuildSystemKind {
+  const lower = raw.toLowerCase();
+  if (lower === 'cmake') return 'CMake';
+  if (lower === 'gradle') return 'Gradle';
+  if (lower === 'maven') return 'Maven';
+  if (lower === 'just') return 'Just';
+  return 'Make';
+}
+
+export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
+  async loadTrust(): Promise<{ readonly trustedFolders: readonly string[] }> {
+    const state = await invokeCommand<RustWorkspaceTrustState>('security_load_trust', {
+      configDir: null,
+    });
+    return { trustedFolders: state.trustedFolders };
+  }
+
+  async trustFolder(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }> {
+    const state = await invokeCommand<RustWorkspaceTrustState>('security_trust_folder', {
+      folderPath,
+      configDir: null,
+    });
+    return { trustedFolders: state.trustedFolders };
+  }
+
+  async revokeTrust(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }> {
+    const state = await invokeCommand<RustWorkspaceTrustState>('security_revoke_trust', {
+      folderPath,
+      configDir: null,
+    });
+    return { trustedFolders: state.trustedFolders };
+  }
+
+  async scanWorkspaceSecrets(workspaceRoot: string): Promise<readonly SecretAlertItem[]> {
+    const rows = await invokeCommand<RustSecretFinding[]>('security_scan_workspace_secrets', {
+      workspaceRoot,
+    });
+    return rows.map((f, idx) => ({
+      id: `sec-live-${idx + 1}`,
+      ruleId: f.ruleId,
+      kind: f.description,
+      severity: mapSecuritySeverity(f.severity),
+      filePath: f.filePath,
+      line: f.line,
+      column: f.column,
+      redactedPreview: f.redactedPreview,
+      source: 'editor',
+      ignored: false,
+    }));
+  }
+
+  async scanSecretsText(filePath: string, text: string): Promise<readonly SecretAlertItem[]> {
+    const rows = await invokeCommand<RustSecretFinding[]>('security_scan_secrets', {
+      filePath,
+      text,
+    });
+    return rows.map((f, idx) => ({
+      id: `sec-txt-${idx + 1}`,
+      ruleId: f.ruleId,
+      kind: f.description,
+      severity: mapSecuritySeverity(f.severity),
+      filePath: f.filePath,
+      line: f.line,
+      column: f.column,
+      redactedPreview: f.redactedPreview,
+      source: 'editor',
+      ignored: false,
+    }));
+  }
+
+  async runDependencyAudit(workspaceRoot: string): Promise<DependencyAuditBackendResult> {
+    const report = await invokeCommand<RustDependencyAuditReport>('security_run_dependency_audit', {
+      workspaceRoot,
+      configDir: null,
+    });
+    const vulnerabilities: VulnerabilityRow[] = report.vulnerabilities.map((v, idx) => {
+      const src = v.source.toLowerCase();
+      const ecosystem: 'pnpm' | 'npm' | 'cargo' = src.includes('cargo')
+        ? 'cargo'
+        : src.includes('npm') && !src.includes('pnpm')
+          ? 'npm'
+          : 'pnpm';
+      return {
+        id: `vuln-live-${idx + 1}`,
+        packageName: v.packageName,
+        installedVersion: v.installedVersion,
+        advisoryId: v.advisoryId,
+        severity: mapSecuritySeverity(v.severity),
+        ecosystem,
+        license: v.license ?? 'Unknown',
+        fixVersion: v.fixedVersion ?? null,
+        manifestPath:
+          ecosystem === 'cargo' ? `${workspaceRoot}/Cargo.toml` : `${workspaceRoot}/package.json`,
+        manifestLine: 1,
+        summary: v.title,
+      };
+    });
+    return {
+      vulnerabilities,
+      notes: report.warnings,
+      offline: report.offlineOrUnavailable,
+      toolsExecuted: report.toolsExecuted,
+    };
+  }
+
+  async listProcesses(): Promise<readonly ProcessSnapshotRow[]> {
+    const rows = await invokeCommand<RustProcessSnapshot[]>('diagnostics_list_processes');
+    return rows.map((p) => ({
+      id: `proc-${p.pid}`,
+      pid: p.pid,
+      name: p.name,
+      subsystem: mapProcessSubsystem(p.subsystem),
+      status: 'running',
+      cpuPct: Math.round(p.cpuPercent * 10) / 10,
+      ramMb: Math.round((p.rssKb / 1024) * 10) / 10,
+      uptimeSec: p.uptimeSecs,
+      restartable: false,
+    }));
+  }
+
+  async listLogs(opts?: {
+    readonly level?: LogLevel;
+    readonly subsystem?: string;
+    readonly text?: string;
+    readonly limit?: number;
+  }): Promise<readonly LogEntryItem[]> {
+    const levelArg = opts?.level ? opts.level.toLowerCase() : null;
+    const rows = await invokeCommand<RustLogEntry[]>('security_list_logs', {
+      level: levelArg,
+      subsystem: opts?.subsystem ?? null,
+      text: opts?.text ?? null,
+      limit: opts?.limit ?? 500,
+      configDir: null,
+    });
+    return rows.map((e, idx) => ({
+      id: `log-live-${e.timestampMs}-${idx}`,
+      timestampIso: new Date(e.timestampMs).toISOString(),
+      level: mapLogLevel(e.level),
+      subsystem: mapLogSubsystem(e.subsystem),
+      message: e.message,
+    }));
+  }
+
+  async listRecoveryBuffers(workspaceRoot: string): Promise<readonly RecoveryBufferItem[]> {
+    const rows = await invokeCommand<RustRecoveryBufferEntry[]>('recovery_list_buffers', {
+      workspaceRoot,
+      configDir: null,
+    });
+    return rows.map((b) => ({
+      id: b.bufferId,
+      filePath: b.filePath ?? `untitled:${b.title}`,
+      displayName: b.title,
+      isUntitled: b.isUntitled,
+      modifiedAtIso: new Date(b.savedAtMs || Date.now()).toISOString(),
+      sizeBytes: b.content.length,
+      lineCount: b.content.split(/\r?\n/).length,
+      recoveredContent: b.content,
+      diskContent: '',
+      selected: true,
+    }));
+  }
+
+  async discardRecovery(workspaceRoot: string, bufferId?: string): Promise<number> {
+    return invokeCommand<number>('recovery_discard', {
+      workspaceRoot,
+      bufferId: bufferId ?? null,
+      configDir: null,
+    });
+  }
+
+  async listBackups(workspaceRoot: string): Promise<readonly BackupGenerationItem[]> {
+    const rows = await invokeCommand<RustBackupGenerationEntry[]>('recovery_list_backups', {
+      workspaceRoot,
+      configDir: null,
+    });
+    return rows.map((b) => ({
+      id: b.id,
+      label: b.label,
+      scope: 'settings',
+      createdAtIso: new Date(b.createdAtMs || Date.now()).toISOString(),
+      sizeKb: Math.max(1, Math.round(b.totalBytes / 1024)),
+      itemCount: b.files.length,
+    }));
+  }
+
+  async createBackup(
+    workspaceRoot: string,
+    label: string,
+    maxGenerations = 10,
+  ): Promise<BackupGenerationItem> {
+    const b = await invokeCommand<RustBackupGenerationEntry>('recovery_create_backup', {
+      workspaceRoot,
+      label,
+      maxGenerations,
+      configDir: null,
+    });
+    return {
+      id: b.id,
+      label: b.label,
+      scope: 'settings',
+      createdAtIso: new Date(b.createdAtMs || Date.now()).toISOString(),
+      sizeKb: Math.max(1, Math.round(b.totalBytes / 1024)),
+      itemCount: b.files.length,
+    };
+  }
+
+  async restoreBackup(workspaceRoot: string, backupId: string): Promise<BackupGenerationItem> {
+    const b = await invokeCommand<RustBackupGenerationEntry>('recovery_restore_backup', {
+      workspaceRoot,
+      backupId,
+      configDir: null,
+    });
+    return {
+      id: b.id,
+      label: b.label,
+      scope: 'settings',
+      createdAtIso: new Date(b.createdAtMs || Date.now()).toISOString(),
+      sizeKb: Math.max(1, Math.round(b.totalBytes / 1024)),
+      itemCount: b.files.length,
+    };
+  }
+
+  async discoverEnvFiles(workspaceRoot: string): Promise<readonly DiscoveredEnvProfileBackend[]> {
+    const profiles = await invokeCommand<RustEnvProfile[]>('workspace_discover_env_files', {
+      workspaceRoot,
+    });
+    return profiles.map((p) => {
+      const sourceFile = p.sourceFile ?? '.env';
+      return {
+        name: p.name,
+        sourceFile,
+        entries: p.entries.map((entry, idx) => ({
+          id: `env-live-${sourceFile}-${idx + 1}`,
+          key: entry.key,
+          value: entry.value,
+          profile: p.name,
+          sourceFile,
+          sensitive: entry.isSecret,
+          revealed: !entry.isSecret,
+        })),
+      };
+    });
+  }
+
+  async discoverBuildSystems(workspaceRoot: string): Promise<readonly BuildTargetRow[]> {
+    const rows = await invokeCommand<RustDiscoveredBuildTarget[]>(
+      'workspace_discover_build_systems',
+      { workspaceRoot },
+    );
+    return rows.map((t) => ({
+      id: t.id,
+      buildSystem: mapBuildSystemKind(t.system),
+      name: t.name,
+      command: [t.command, ...t.args].join(' ').trim(),
+      sourceFile: t.sourceFile,
+      line: t.line,
+      description: t.description ?? `${t.system} target`,
+    }));
+  }
+
+  async exportDiagnosticsBundle(
+    outputPath: string,
+  ): Promise<{ readonly outputPath: string; readonly includedFiles: readonly string[] }> {
+    return invokeCommand<{
+      readonly outputPath: string;
+      readonly includedFiles: readonly string[];
+    }>('diagnostics_export_bundle', { outputPath, configDir: null });
+  }
+}
+
+interface RustFileMetricsSummary {
+  readonly relPath: string;
+  readonly language: string;
+  readonly totalLines: number;
+  readonly sloc: number;
+  readonly maxCyclomatic: number;
+  readonly maxCognitive: number;
+  readonly maintainabilityIndex: number;
+  readonly functions: readonly {
+    readonly name: string;
+    readonly startLine: number;
+    readonly lineCount: number;
+    readonly paramCount: number;
+    readonly maxNesting: number;
+    readonly cyclomaticComplexity: number;
+    readonly cognitiveComplexity: number;
+  }[];
+}
+
+interface RustCodeCloneGroup {
+  readonly id: string;
+  readonly cloneType: string;
+  readonly tokenCount: number;
+  readonly lineCount: number;
+  readonly similarity: number;
+  readonly instances: readonly {
+    readonly relPath: string;
+    readonly startLine: number;
+    readonly endLine: number;
+    readonly snippet: string;
+  }[];
+}
+
+interface RustDeadCodeIssue {
+  readonly kind: string;
+  readonly relPath: string;
+  readonly symbol?: string | null;
+  readonly line: number;
+  readonly message: string;
+  readonly confidence: number;
+}
+
+interface RustIndexProgressEvent {
+  readonly phase: string;
+  readonly processedFiles: number;
+  readonly totalFiles: number;
+  readonly currentFile?: string | null;
+}
+
+export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
+  async startBackgroundIndex(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<string> {
+    const onProgressChannel = createIpcChannel<RustIndexProgressEvent>((ev) => {
+      onProgress({
+        phase: ev.phase,
+        processedFiles: ev.processedFiles,
+        totalFiles: ev.totalFiles,
+        currentPath: ev.currentFile ?? null,
+      });
+    });
+    return invokeCommand<string>('index_start_background', {
+      workspaceRoot,
+      configDir: null,
+      onProgress: onProgressChannel,
+    });
+  }
+
+  async cancelBackgroundIndex(workspaceRoot: string): Promise<boolean> {
+    return invokeCommand<boolean>('index_cancel_background', { workspaceRoot });
+  }
+
+  async getIndexStats(workspaceRoot: string): Promise<BackendIndexStats> {
+    return invokeCommand<BackendIndexStats>('index_stats', { workspaceRoot, configDir: null });
+  }
+
+  async reindexWorkspace(workspaceRoot: string): Promise<BackendIndexStats> {
+    return invokeCommand<BackendIndexStats>('index_workspace_summary', {
+      workspaceRoot,
+      configDir: null,
+    });
+  }
+
+  async invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats> {
+    return invokeCommand<BackendIndexStats>('index_invalidate_caches', {
+      workspaceRoot,
+      configDir: null,
+    });
+  }
+
+  async searchSymbols(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendSymbolQueryHit[]> {
+    return invokeCommand<BackendSymbolQueryHit[]>('index_search_symbols', {
+      workspaceRoot,
+      query,
+      limit,
+      configDir: null,
+    });
+  }
+
+  async searchFulltext(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendFullTextQueryHit[]> {
+    return invokeCommand<BackendFullTextQueryHit[]>('index_search_fulltext', {
+      workspaceRoot,
+      query,
+      limit,
+      configDir: null,
+    });
+  }
+
+  async getWorkspaceMetrics(workspaceRoot: string): Promise<readonly CodeMetricRow[]> {
+    const files = await invokeCommand<RustFileMetricsSummary[]>('analysis_workspace_metrics', {
+      workspaceRoot,
+    });
+    const rows: CodeMetricRow[] = [];
+    for (const file of files) {
+      if (file.functions.length === 0) {
+        rows.push({
+          id: `met-${file.relPath}`,
+          filePath: file.relPath,
+          symbolName: file.relPath.split('/').pop() ?? file.relPath,
+          language: file.language,
+          sloc: file.sloc,
+          totalLines: file.totalLines,
+          cyclomaticComplexity: file.maxCyclomatic,
+          cognitiveComplexity: file.maxCognitive,
+          maxNestingDepth: 0,
+          parameterCount: 0,
+          maintainabilityIndex: Math.round(file.maintainabilityIndex),
+          line: 1,
+        });
+      } else {
+        for (const fn of file.functions) {
+          rows.push({
+            id: `met-${file.relPath}:${fn.startLine}:${fn.name}`,
+            filePath: file.relPath,
+            symbolName: fn.name,
+            language: file.language,
+            sloc: fn.lineCount,
+            totalLines: file.totalLines,
+            cyclomaticComplexity: fn.cyclomaticComplexity,
+            cognitiveComplexity: fn.cognitiveComplexity,
+            maxNestingDepth: fn.maxNesting,
+            parameterCount: fn.paramCount,
+            maintainabilityIndex: Math.round(file.maintainabilityIndex),
+            line: fn.startLine,
+          });
+        }
+      }
+    }
+    return rows;
+  }
+
+  async getCodeClones(workspaceRoot: string, minTokens = 25): Promise<readonly CloneGroupRow[]> {
+    const groups = await invokeCommand<RustCodeCloneGroup[]>('analysis_code_clones', {
+      workspaceRoot,
+      minTokens,
+    });
+    return groups.map((g) => ({
+      id: g.id,
+      cloneType: g.cloneType === 'type1' ? 'type-1' : 'type-2',
+      tokenCount: g.tokenCount,
+      lineCount: g.lineCount,
+      similarityPct: Math.round(g.similarity * 100),
+      refactoringHint: `Extract shared helper (${g.instances.length} occurrences, ${g.tokenCount} tokens)`,
+      occurrences: g.instances.map((i) => ({
+        filePath: i.relPath,
+        startLine: i.startLine,
+        endLine: i.endLine,
+        snippet: i.snippet,
+      })),
+    }));
+  }
+
+  async getDeadCode(workspaceRoot: string): Promise<readonly DeadCodeRow[]> {
+    const issues = await invokeCommand<RustDeadCodeIssue[]>('analysis_dead_code', {
+      workspaceRoot,
+    });
+    return issues.map((item, idx) => {
+      const kindMap: Record<string, DeadCodeRow['kind']> = {
+        unreachableCode: 'unreachable-code',
+        unusedExport: 'unused-export',
+        orphanFile: 'orphan-file',
+        unusedDependency: 'unused-dependency',
+      };
+      return {
+        id: `dead-live-${idx + 1}`,
+        kind: kindMap[item.kind] ?? 'unused-export',
+        symbolName: item.symbol ?? item.relPath.split('/').pop() ?? item.relPath,
+        filePath: item.relPath,
+        line: item.line,
+        reason: item.message,
+        confidence: item.confidence >= 0.8 ? 'high' : 'medium',
+        selected: false,
+      };
+    });
+  }
+}
+
+export class TauriArchitectureBackend implements ArchitectureBackendApi {
+  async extractGraph(workspaceRoot: string, level: ArchLevel): Promise<BackendArchGraphReport> {
+    switch (level) {
+      case 'fileImports':
+        return invokeCommand<BackendArchGraphReport>('arch_file_import_graph', { workspaceRoot });
+      case 'typeComponent':
+        return invokeCommand<BackendArchGraphReport>('arch_type_di_graph', { workspaceRoot });
+      case 'externalDeps':
+        return invokeCommand<BackendArchGraphReport>('arch_lockfile_graph', { workspaceRoot });
+      case 'workspace':
+      default:
+        return invokeCommand<BackendArchGraphReport>('arch_extract_workspace_graph', {
+          workspaceRoot,
+        });
+    }
+  }
+
+  async computeImpact(
+    workspaceRoot: string,
+    level: ArchLevel,
+    nodeId: string,
+  ): Promise<BackendArchImpactReport> {
+    return invokeCommand<BackendArchImpactReport>('arch_impact_analysis', {
+      workspaceRoot,
+      level,
+      nodeId,
+    });
+  }
+
+  async checkRules(workspaceRoot: string, level: ArchLevel): Promise<BackendArchRulesCheckResult> {
+    return invokeCommand<BackendArchRulesCheckResult>('arch_check_rules', {
+      workspaceRoot,
+      level,
+    });
+  }
+
+  async exportGraph(report: BackendArchGraphReport, format: 'mermaid' | 'svg'): Promise<string> {
+    return invokeCommand<string>('arch_export_graph', { report, format });
+  }
+}
+
+interface RustScratchFileEntry {
+  readonly name: string;
+  readonly path: string;
+  readonly language: string;
+  readonly byteLen: number;
+  readonly modifiedMs: number;
+}
+
+interface RustTodoEntry {
+  readonly filePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly tag: string;
+  readonly text: string;
+}
+
+interface RustWorkspaceSsrMatch {
+  readonly filePath: string;
+  readonly matchItem: {
+    readonly line: number;
+    readonly startCol: number;
+    readonly matchedText: string;
+    readonly replacementPreview: string;
+    readonly captures: Readonly<Record<string, string>>;
+  };
+}
+
+interface RustSafeMovePreview {
+  readonly oldPath: string;
+  readonly newPath: string;
+  readonly edits: readonly {
+    readonly filePath: string;
+    readonly relPath: string;
+    readonly line: number;
+    readonly oldImport: string;
+    readonly newImport: string;
+  }[];
+  readonly historySnapshotIds: readonly string[];
+}
+
+function mapScratchLang(raw: string): ScratchLanguage {
+  const lower = raw.toLowerCase();
+  if (
+    lower === 'json' ||
+    lower === 'sql' ||
+    lower === 'http' ||
+    lower === 'rust' ||
+    lower === 'markdown'
+  ) {
+    return lower;
+  }
+  return 'typescript';
+}
+
+function mapTodoTag(raw: string): TodoTag {
+  const upper = raw.toUpperCase();
+  if (upper === 'FIXME' || upper === 'HACK' || upper === 'NOTE' || upper === 'BUG') {
+    return upper;
+  }
+  return 'TODO';
+}
+
+export class TauriProductivityBackend implements ProductivityBackendApi {
+  async listScratches(): Promise<readonly ScratchFileEntry[]> {
+    const entries = await invokeCommand<RustScratchFileEntry[]>('core_list_scratches', {
+      configDir: null,
+    });
+    return entries.map((s) => ({
+      id: `scratch-${s.name}`,
+      name: s.name,
+      path: s.path,
+      language: mapScratchLang(s.language),
+      content: '',
+      byteLen: s.byteLen,
+      modifiedMs: s.modifiedMs,
+      lastRunStatus: 'idle',
+    }));
+  }
+
+  async createScratch(
+    language: ScratchLanguage,
+    name?: string,
+    initialContent = '',
+  ): Promise<ScratchFileEntry> {
+    const s = await invokeCommand<RustScratchFileEntry>('core_create_scratch', {
+      name: name ?? null,
+      language,
+      initialContent,
+      configDir: null,
+    });
+    return {
+      id: `scratch-${s.name}`,
+      name: s.name,
+      path: s.path,
+      language: mapScratchLang(s.language),
+      content: initialContent,
+      byteLen: s.byteLen,
+      modifiedMs: s.modifiedMs,
+      lastRunStatus: 'idle',
+    };
+  }
+
+  async readScratch(name: string): Promise<string> {
+    return invokeCommand<string>('core_read_scratch', { name, configDir: null });
+  }
+
+  async saveScratch(name: string, content: string): Promise<ScratchFileEntry> {
+    const s = await invokeCommand<RustScratchFileEntry>('core_save_scratch', {
+      name,
+      content,
+      configDir: null,
+    });
+    return {
+      id: `scratch-${s.name}`,
+      name: s.name,
+      path: s.path,
+      language: mapScratchLang(s.language),
+      content,
+      byteLen: s.byteLen,
+      modifiedMs: s.modifiedMs,
+      lastRunStatus: 'idle',
+    };
+  }
+
+  async deleteScratch(name: string): Promise<void> {
+    await invokeCommand<void>('core_delete_scratch', { name, configDir: null });
+  }
+
+  async scanTodos(workspaceRoot: string, tags?: readonly string[]): Promise<readonly TodoItem[]> {
+    const rows = await invokeCommand<RustTodoEntry[]>('core_scan_todos', {
+      workspaceRoot,
+      tags: tags ? [...tags] : null,
+    });
+    const normRoot = normalizeSlashes(workspaceRoot).replace(/\/+$/, '');
+    return rows.map((t, idx) => {
+      const normPath = normalizeSlashes(t.filePath);
+      const relPath = normPath.startsWith(`${normRoot}/`)
+        ? normPath.slice(normRoot.length + 1)
+        : normPath;
+      return {
+        id: `todo-live-${idx + 1}`,
+        filePath: normPath,
+        relPath,
+        line: t.line,
+        column: t.column,
+        tag: mapTodoTag(t.tag),
+        text: t.text,
+      };
+    });
+  }
+
+  async workspaceStructuralSearch(
+    workspaceRoot: string,
+    pattern: string,
+    replacement?: string,
+  ): Promise<readonly SsrMatchEntry[]> {
+    const rows = await invokeCommand<RustWorkspaceSsrMatch[]>('core_workspace_structural_search', {
+      workspaceRoot,
+      pattern,
+      replacement: replacement ?? null,
+      maxMatches: 200,
+    });
+    return rows.map((row, idx) => ({
+      id: `ssr-live-${idx + 1}`,
+      filePath: `${normalizeSlashes(workspaceRoot).replace(/\/+$/, '')}/${row.filePath}`,
+      relPath: row.filePath,
+      line: row.matchItem.line,
+      column: row.matchItem.startCol + 1,
+      matchedText: row.matchItem.matchedText,
+      replacementPreview: row.matchItem.replacementPreview,
+      captures: row.matchItem.captures,
+      applied: false,
+    }));
+  }
+
+  async resolveEditorConfig(filePath: string): Promise<Readonly<Record<string, unknown>>> {
+    return invokeCommand<Record<string, unknown>>('core_resolve_editorconfig', { filePath });
+  }
+
+  async previewSafeMove(
+    workspaceRoot: string,
+    oldPath: string,
+    newPath: string,
+  ): Promise<SafeMovePreview> {
+    const preview = await invokeCommand<RustSafeMovePreview>('core_preview_safe_move', {
+      workspaceRoot,
+      oldPath,
+      newPath,
+    });
+    return {
+      sourcePath: preview.oldPath,
+      targetPath: preview.newPath,
+      impacts: preview.edits.map((e) => ({
+        filePath: e.filePath,
+        relPath: e.relPath,
+        line: e.line,
+        oldSpecifier: e.oldImport,
+        newSpecifier: e.newImport,
+      })),
+      backupSnapshotId: preview.historySnapshotIds[0] ?? 'preview-only',
+    };
+  }
+
+  async applySafeMove(
+    workspaceRoot: string,
+    oldPath: string,
+    newPath: string,
+  ): Promise<SafeMovePreview> {
+    const preview = await invokeCommand<RustSafeMovePreview>('core_apply_safe_move', {
+      workspaceRoot,
+      oldPath,
+      newPath,
+      configDir: null,
+    });
+    return {
+      sourcePath: preview.oldPath,
+      targetPath: preview.newPath,
+      impacts: preview.edits.map((e) => ({
+        filePath: e.filePath,
+        relPath: e.relPath,
+        line: e.line,
+        oldSpecifier: e.oldImport,
+        newSpecifier: e.newImport,
+      })),
+      backupSnapshotId: preview.historySnapshotIds[0] ?? 'applied',
+    };
+  }
+
+  async checkSafeDelete(workspaceRoot: string, targetPath: string): Promise<SafeDeleteCheckResult> {
+    return invokeCommand<SafeDeleteCheckResult>('core_check_safe_delete', {
+      workspaceRoot,
+      targetPath,
+    });
+  }
+
+  async listLocalHistory(filePath: string): Promise<readonly TimelineEntry[]> {
+    const snaps = await invokeCommand<HistorySnapshot[]>('list_local_history', { filePath });
+    return snaps.map((snap) => ({
+      id: `lh-${snap.id}`,
+      source: 'localHistory',
+      filePath: snap.filePath,
+      title: snap.label ?? snap.action,
+      author: 'Local History',
+      timestampMs: snap.timestampMs,
+      relativeTime: new Date(snap.timestampMs).toLocaleTimeString(),
+      refId: snap.id,
+      snapshotContent: '',
+    }));
+  }
+}
+
+interface RustWorkspaceTask {
+  readonly id: string;
+  readonly label: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string | null;
+  readonly group?: string | null;
+  readonly isBackground: boolean;
+  readonly source: string;
+}
+
+interface RustListeningPortInfo {
+  readonly port: number;
+  readonly protocol: string;
+  readonly address: string;
+  readonly pid?: number | null;
+  readonly processName: string;
+  readonly url: string;
+}
+
+interface RustProfileStoreState {
+  readonly activeProfileId: string;
+  readonly activeLayoutId: string;
+  readonly profiles: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly builtin: boolean;
+    readonly ideThemeId: string;
+    readonly editorSchemeId: string;
+    readonly iconThemeId: string;
+    readonly keymapProfile: string;
+    readonly layoutPresetId: string;
+    readonly activeToolWindows: readonly string[];
+    readonly formatOnSave: boolean;
+  }[];
+  readonly layouts: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly description: string;
+    readonly builtin: boolean;
+    readonly layout: {
+      readonly left?: { readonly open?: boolean; readonly activeTool?: string };
+      readonly right?: { readonly open?: boolean; readonly activeTool?: string };
+      readonly bottom?: { readonly open?: boolean; readonly activeTool?: string };
+    };
+  }[];
+  readonly projectProfiles?: Readonly<Record<string, string>>;
+}
+
+function mapTaskGroup(raw?: string | null): WorkspaceTaskGroup {
+  const lower = (raw ?? '').toLowerCase();
+  if (lower.includes('build')) return 'build';
+  if (lower.includes('test')) return 'test';
+  if (lower.includes('service')) return 'service';
+  if (lower.includes('dev')) return 'dev';
+  return 'other';
+}
+
+function mapTaskSource(raw: string): WorkspaceTaskSource {
+  if (
+    raw === '.dev-commander/tasks.json' ||
+    raw === '.vscode/tasks.json' ||
+    raw === 'service' ||
+    raw === 'npm' ||
+    raw === 'cargo'
+  ) {
+    return raw;
+  }
+  return '.dev-commander/tasks.json';
+}
+
+export class TauriWorkbenchServicesBackend implements WorkbenchServicesBackendApi {
+  private lastRawProfileStore: RustProfileStoreState | null = null;
+
+  async loadTasks(workspaceRoot: string): Promise<readonly WorkspaceTaskItem[]> {
+    const rows = await invokeCommand<RustWorkspaceTask[]>('core_load_tasks', { workspaceRoot });
+    return rows.map((t) => ({
+      id: t.id,
+      label: t.label,
+      command: t.command,
+      args: t.args,
+      cwd: t.cwd ?? undefined,
+      group: mapTaskGroup(t.group),
+      source: mapTaskSource(t.source),
+      isBackground: t.isBackground,
+      status: 'stopped',
+      logs: [],
+    }));
+  }
+
+  async detectListeningPorts(): Promise<readonly ListeningPortItem[]> {
+    const rows = await invokeCommand<RustListeningPortInfo[]>('core_detect_listening_ports');
+    return rows.map((p) => ({
+      port: p.port,
+      protocol: p.protocol.toUpperCase() === 'UDP' ? 'UDP' : 'TCP',
+      address: p.address,
+      pid: p.pid ?? null,
+      processName: p.processName,
+      url: p.url,
+      state: 'listening',
+    }));
+  }
+
+  async loadProfiles(): Promise<BackendProfileStoreState> {
+    const raw = await invokeCommand<RustProfileStoreState>('core_load_profiles', {
+      configDir: null,
+    });
+    this.lastRawProfileStore = raw;
+    return this.toFrontendProfileStore(raw);
+  }
+
+  async saveProfiles(state: BackendProfileStoreState): Promise<BackendProfileStoreState> {
+    const baseLayouts = new Map(
+      (this.lastRawProfileStore?.layouts ?? []).map((l) => [l.id, l.layout]),
+    );
+    const payload = {
+      activeProfileId: state.activeProfileId,
+      activeLayoutId: state.activeLayoutId,
+      profiles: state.profiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        builtin: p.builtin,
+        ideThemeId: p.ideThemeId,
+        editorSchemeId: p.editorSchemeId,
+        iconThemeId: p.iconThemeId,
+        keymapProfile: p.keymapProfile,
+        layoutPresetId: p.layoutPresetId,
+        activeToolWindows: [...p.activeToolWindows],
+        formatOnSave: p.formatOnSave,
+        editorOptions: {},
+      })),
+      layouts: state.layouts.map((l) => ({
+        id: l.id,
+        name: l.name,
+        description: l.description,
+        builtin: l.builtin,
+        layout: baseLayouts.get(l.id) ?? {
+          left: { open: l.leftDockOpen, width: 260, activeTool: l.leftToolId },
+          right: { open: l.rightDockOpen, width: 300, activeTool: l.rightToolId },
+          bottom: { open: l.bottomDockOpen, height: 240, activeTool: l.bottomToolId },
+        },
+      })),
+      projectProfiles: this.lastRawProfileStore?.projectProfiles ?? {},
+    };
+    const saved = await invokeCommand<RustProfileStoreState>('core_save_profiles', {
+      state: payload,
+      configDir: null,
+    });
+    this.lastRawProfileStore = saved;
+    return this.toFrontendProfileStore(saved);
+  }
+
+  private toFrontendProfileStore(raw: RustProfileStoreState): BackendProfileStoreState {
+    const profiles: IdeProfileItem[] = raw.profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      builtin: p.builtin,
+      ideThemeId: p.ideThemeId,
+      editorSchemeId: p.editorSchemeId,
+      iconThemeId: p.iconThemeId,
+      keymapProfile: p.keymapProfile,
+      layoutPresetId: p.layoutPresetId,
+      formatOnSave: p.formatOnSave,
+      activeToolWindows: p.activeToolWindows,
+    }));
+    const layouts: LayoutPresetItem[] = raw.layouts.map((l) => ({
+      id: l.id,
+      name: l.name,
+      description: l.description,
+      builtin: l.builtin,
+      leftDockOpen: l.layout.left?.open ?? true,
+      leftToolId: l.layout.left?.activeTool ?? 'project',
+      rightDockOpen: l.layout.right?.open ?? false,
+      rightToolId: l.layout.right?.activeTool ?? 'ai',
+      bottomDockOpen: l.layout.bottom?.open ?? true,
+      bottomToolId: l.layout.bottom?.activeTool ?? 'terminal',
+      editorSplits: 1,
+    }));
+    return {
+      activeProfileId: raw.activeProfileId,
+      activeLayoutId: raw.activeLayoutId,
+      profiles,
+      layouts,
+    };
+  }
+}
+
+export function createSecurityCenterBackend(): SecurityCenterBackendApi | null {
+  return isDesktopRuntime() ? new TauriSecurityCenterBackend() : null;
+}
+
+export function createCodeAnalysisBackend(): CodeAnalysisBackendApi | null {
+  return isDesktopRuntime() ? new TauriCodeAnalysisBackend() : null;
+}
+
+export function createArchitectureBackend(): ArchitectureBackendApi | null {
+  return isDesktopRuntime() ? new TauriArchitectureBackend() : null;
+}
+
+export function createProductivityBackend(): ProductivityBackendApi | null {
+  return isDesktopRuntime() ? new TauriProductivityBackend() : null;
+}
+
+export function createWorkbenchServicesBackend(): WorkbenchServicesBackendApi | null {
+  return isDesktopRuntime() ? new TauriWorkbenchServicesBackend() : null;
 }

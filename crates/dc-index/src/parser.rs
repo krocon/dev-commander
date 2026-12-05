@@ -191,6 +191,12 @@ pub fn collect_workspace_text_files(workspace_root: &Path) -> DcResult<Vec<(Stri
 
 /// Extracts top-level and class/impl symbols from a source file.
 pub fn extract_symbols(rel_path: &str, language: &str, text: &str) -> Vec<IndexedSymbol> {
+    if let Some(ast_symbols) =
+        crate::ts_symbols::extract_symbols_treesitter(rel_path, language, text)
+        && !ast_symbols.is_empty()
+    {
+        return ast_symbols;
+    }
     match language {
         "typescript" | "javascript" => extract_ts_js_symbols(rel_path, text),
         "rust" => extract_rust_symbols(rel_path, text),

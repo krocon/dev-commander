@@ -18,8 +18,8 @@ use dc_core::{
     build_copy_path_references, collect_process_snapshots, default_config_dir,
     detect_external_terminals, discover_build_systems, export_sanitized_diagnostics_bundle,
     inspect_ignore_status, is_path_trusted, load_editor_tabs_settings, load_file_type_overrides,
-    load_workspace_trust, mock_dependency_vulnerabilities, parse_dotenv_file, remove_or_unignore,
-    revoke_trust, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
+    load_workspace_trust, parse_dotenv_file, remove_or_unignore, revoke_trust,
+    run_dependency_audit, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
     spawn_external_terminal, trust_folder,
 };
 use dc_debug::{OsProcessInfo, list_attachable_processes};
@@ -349,8 +349,22 @@ pub async fn security_scan_secrets(
 }
 
 #[tauri::command]
-pub async fn security_list_vulnerabilities() -> DcResult<Vec<DependencyVulnerability>> {
-    Ok(mock_dependency_vulnerabilities())
+pub async fn security_list_vulnerabilities(
+    workspace_root: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<Vec<DependencyVulnerability>> {
+    let Some(ws) = workspace_root.filter(|w| !w.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let root = PathBuf::from(ws);
+    let cfg = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let trust = load_workspace_trust(&cfg)?;
+        let trusted = is_path_trusted(&trust, &root);
+        Ok(run_dependency_audit(&root, trusted)?.vulnerabilities)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

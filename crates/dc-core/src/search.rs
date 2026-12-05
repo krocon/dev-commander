@@ -561,25 +561,22 @@ fn build_replace_preview(
     replacement: &str,
     use_regex: bool,
 ) -> Option<ReplacePreviewItem> {
-    let mut match_count = 0usize;
-    let mut sample_before = String::new();
-    let mut sample_after = String::new();
+    // Evaluate matches against the full text so multiline regexes produce previews identical to replace_in_files.
+    let mut iter = regex.find_iter(text);
+    let first = iter.next()?;
+    let match_count = 1 + iter.count();
 
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        let line_matches = regex.find_iter(line).count();
-        if line_matches > 0 {
-            if match_count == 0 {
-                sample_before = line.to_string();
-                sample_after = apply_replacement(line, regex, replacement, use_regex);
-            }
-            match_count += line_matches;
-        }
-    }
-
-    if match_count == 0 {
-        return None;
-    }
+    let line_start = text[..first.start()]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_end = text[first.end()..]
+        .find('\n')
+        .map(|off| first.end() + off)
+        .unwrap_or(text.len());
+    let sample_slice = text[line_start..line_end].trim_end_matches('\r');
+    let sample_before = sample_slice.to_string();
+    let sample_after = apply_replacement(sample_slice, regex, replacement, use_regex);
 
     Some(ReplacePreviewItem {
         file_path: path.to_string_lossy().into_owned(),

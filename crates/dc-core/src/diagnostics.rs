@@ -40,8 +40,10 @@ pub fn collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
 fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
     use std::process::Command;
 
+    // Use `args=` instead of 15-char truncated `comm=` so language servers (`vtsls`,
+    // `typescript-language-server`, `rust-analyzer`) classify accurately on Linux & macOS.
     let Ok(output) = Command::new("ps")
-        .args(["-eo", "pid=,pcpu=,rss=,etime=,comm="])
+        .args(["-eo", "pid=,pcpu=,rss=,etime=,args="])
         .output()
     else {
         return Vec::new();
@@ -50,12 +52,49 @@ fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
         return Vec::new();
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_ps_process_snapshots(&stdout)
+    #[allow(unused_mut)]
+    let mut rows = parse_ps_process_snapshots(&stdout);
+    #[cfg(target_os = "linux")]
+    {
+        for row in &mut rows {
+            if let Ok(raw_bytes) = std::fs::read(format!("/proc/{}/cmdline", row.pid))
+                && !raw_bytes.is_empty()
+            {
+                let full_cmd = String::from_utf8_lossy(&raw_bytes)
+                    .replace('\0', " ")
+                    .trim()
+                    .to_string();
+                if !full_cmd.is_empty() {
+                    let safe = redact_secrets_in_text(&full_cmd);
+                    row.subsystem = classify_subsystem(&row.name, &safe);
+                    row.command = safe;
+                }
+            }
+        }
+    }
+    rows
 }
 
 #[cfg(windows)]
 fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
     use std::process::Command;
+
+    if let Ok(output) = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Process | Select-Object Id,ProcessName,CPU,WorkingSet64,StartTime | ConvertTo-Json -Compress",
+        ])
+        .output()
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let parsed = parse_powershell_process_snapshots(&stdout);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
 
     let Ok(output) = Command::new("tasklist")
         .args(["/FO", "CSV", "/NH"])
@@ -122,10 +161,11 @@ pub fn parse_ps_process_snapshots(output: &str) -> Vec<ProcessResourceSnapshot> 
         let uptime_secs = parse_etime_seconds(etime_str);
         let raw_cmd = rest.join(" ");
         let command = redact_secrets_in_text(&raw_cmd);
-        let name = Path::new(&command)
+        let first_arg = rest.first().copied().unwrap_or(&command);
+        let name = Path::new(first_arg)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(&command)
+            .unwrap_or(first_arg)
             .to_string();
         let subsystem = classify_subsystem(&name, &command);
 
@@ -140,6 +180,65 @@ pub fn parse_ps_process_snapshots(output: &str) -> Vec<ProcessResourceSnapshot> 
         });
     }
 
+    rows.sort_by(|a, b| b.rss_kb.cmp(&a.rss_kb).then_with(|| a.pid.cmp(&b.pid)));
+    rows.truncate(MAX_COLLECTED_PROCESSES);
+    rows
+}
+
+/// Parses PowerShell `Get-Process | Select-Object Id,ProcessName,CPU,WorkingSet64,StartTime | ConvertTo-Json`
+/// output into `ProcessResourceSnapshot` rows with real CPU and RSS metrics on Windows.
+pub fn parse_powershell_process_snapshots(output: &str) -> Vec<ProcessResourceSnapshot> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Vec::new();
+    };
+    let items: Vec<&serde_json::Value> = match &val {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![&val],
+        _ => return Vec::new(),
+    };
+    let mut rows = Vec::new();
+    for item in items {
+        let Some(pid) = item
+            .get("Id")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+        else {
+            continue;
+        };
+        let name = item
+            .get("ProcessName")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let cpu_percent = item
+            .get("CPU")
+            .and_then(serde_json::Value::as_f64)
+            .map(|c| c as f32)
+            .unwrap_or(0.0);
+        let rss_kb = item
+            .get("WorkingSet64")
+            .and_then(serde_json::Value::as_u64)
+            .map(|b| b / 1024)
+            .unwrap_or(0);
+        let uptime_secs = item
+            .get("UptimeSecs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let subsystem = classify_subsystem(&name, &name);
+        rows.push(ProcessResourceSnapshot {
+            pid,
+            name: name.clone(),
+            subsystem,
+            cpu_percent,
+            rss_kb,
+            uptime_secs,
+            command: name,
+        });
+    }
     rows.sort_by(|a, b| b.rss_kb.cmp(&a.rss_kb).then_with(|| a.pid.cmp(&b.pid)));
     rows.truncate(MAX_COLLECTED_PROCESSES);
     rows
@@ -428,7 +527,8 @@ impl RotatingLogger {
     }
 }
 
-/// Reads and optionally filters structured log entries from `config_dir/logs/dev-commander.log`.
+/// Streams and filters structured log entries across rotated files (`dev-commander.log.N` -> `.1` -> active)
+/// using a bounded ring buffer so large log histories never load entirely into RAM.
 pub fn read_log_entries(
     config_dir: &Path,
     level_filter: Option<LogLevel>,
@@ -436,12 +536,27 @@ pub fn read_log_entries(
     text_filter: Option<&str>,
     limit: Option<usize>,
 ) -> DcResult<Vec<LogEntry>> {
-    let path = config_dir.join(LOGS_DIR_NAME).join(LOG_FILE_NAME);
-    if !path.is_file() {
+    use std::collections::VecDeque;
+    use std::io::{BufRead, BufReader};
+
+    let logs_dir = config_dir.join(LOGS_DIR_NAME);
+    let active_path = logs_dir.join(LOG_FILE_NAME);
+
+    // Collect rotated logs oldest-first (`.16` .. `.1`) followed by the active log file.
+    let mut candidate_paths: Vec<PathBuf> = Vec::new();
+    for idx in (1..=16usize).rev() {
+        let rotated = logs_dir.join(format!("{LOG_FILE_NAME}.{idx}"));
+        if rotated.is_file() {
+            candidate_paths.push(rotated);
+        }
+    }
+    if active_path.is_file() {
+        candidate_paths.push(active_path);
+    }
+    if candidate_paths.is_empty() {
         return Ok(Vec::new());
     }
 
-    let raw = std::fs::read_to_string(&path).map_err(|err| DcError::from_io(err, &path))?;
     let subsystem_needle = subsystem_filter
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -451,41 +566,49 @@ pub fn read_log_entries(
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
 
-    let mut entries = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    let max_items = limit.unwrap_or(usize::MAX);
+    let mut ring: VecDeque<LogEntry> = VecDeque::new();
+
+    for path in candidate_paths {
+        let file = std::fs::File::open(&path).map_err(|err| DcError::from_io(err, &path))?;
+        let reader = BufReader::new(file);
+        for line_res in reader.lines() {
+            let Ok(line) = line_res else {
+                continue;
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(entry) = serde_json::from_str::<LogEntry>(trimmed) else {
+                continue;
+            };
+            if let Some(level) = level_filter
+                && entry.level != level
+            {
+                continue;
+            }
+            if let Some(sub) = &subsystem_needle
+                && entry.subsystem.to_ascii_lowercase() != *sub
+            {
+                continue;
+            }
+            if let Some(text) = &text_needle
+                && !entry.message.to_ascii_lowercase().contains(text)
+            {
+                continue;
+            }
+            if max_items == 0 {
+                continue;
+            }
+            if ring.len() >= max_items {
+                ring.pop_front();
+            }
+            ring.push_back(entry);
         }
-        let Ok(entry) = serde_json::from_str::<LogEntry>(trimmed) else {
-            continue;
-        };
-        if let Some(level) = level_filter
-            && entry.level != level
-        {
-            continue;
-        }
-        if let Some(sub) = &subsystem_needle
-            && entry.subsystem.to_ascii_lowercase() != *sub
-        {
-            continue;
-        }
-        if let Some(text) = &text_needle
-            && !entry.message.to_ascii_lowercase().contains(text)
-        {
-            continue;
-        }
-        entries.push(entry);
     }
 
-    if let Some(max_items) = limit
-        && entries.len() > max_items
-    {
-        let start = entries.len() - max_items;
-        entries.drain(0..start);
-    }
-
-    Ok(entries)
+    Ok(ring.into_iter().collect())
 }
 
 // ---------------------------------------------------------------------------

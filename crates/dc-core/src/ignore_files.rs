@@ -39,15 +39,53 @@ impl IgnoreFileKind {
     }
 
     /// Resolves the platform-native filesystem path for this ignore file under `project_root`.
+    ///
+    /// For `.git/info/exclude`, handles Git worktrees & submodules where `.git` is a file
+    /// containing `gitdir: <path>` (resolving `commondir` if present).
     pub fn resolve_path(self, project_root: &Path) -> PathBuf {
         match self {
             Self::GitIgnore => project_root.join(".gitignore"),
-            Self::GitInfoExclude => project_root.join(".git").join("info").join("exclude"),
+            Self::GitInfoExclude => resolve_git_common_dir(project_root)
+                .join("info")
+                .join("exclude"),
             Self::PrettierIgnore => project_root.join(".prettierignore"),
             Self::DockerIgnore => project_root.join(".dockerignore"),
             Self::EslintIgnore => project_root.join(".eslintignore"),
         }
     }
+}
+
+fn resolve_git_common_dir(project_root: &Path) -> PathBuf {
+    let dot_git = project_root.join(".git");
+    if dot_git.is_file()
+        && let Ok(content) = std::fs::read_to_string(&dot_git)
+        && let Some(raw) = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("gitdir:"))
+    {
+        let raw_path = PathBuf::from(raw.trim());
+        let git_dir = if raw_path.is_absolute() {
+            raw_path
+        } else {
+            project_root.join(raw_path)
+        };
+        let commondir_file = git_dir.join("commondir");
+        if commondir_file.is_file()
+            && let Ok(common_raw) = std::fs::read_to_string(&commondir_file)
+        {
+            let common_rel = common_raw.trim();
+            if !common_rel.is_empty() {
+                let common = PathBuf::from(common_rel);
+                return if common.is_absolute() {
+                    common
+                } else {
+                    git_dir.join(common)
+                };
+            }
+        }
+        return git_dir;
+    }
+    dot_git
 }
 
 /// How a target path is matched inside a specific ignore file.

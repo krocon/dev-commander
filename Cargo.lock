@@ -756,6 +756,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -895,12 +896,20 @@ version = "0.1.0"
 dependencies = [
  "dc-core",
  "ignore",
+ "notify",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "tree-sitter",
+ "tree-sitter-css",
+ "tree-sitter-javascript",
+ "tree-sitter-rust",
+ "tree-sitter-sequel",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

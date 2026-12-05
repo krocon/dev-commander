@@ -365,6 +365,24 @@ fn platform_detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
 fn platform_detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
     use std::process::Command;
 
+    // Prefer locale-independent PowerShell Get-NetTCPConnection (works on German/French/CJK Windows!).
+    if let Ok(output) = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | ConvertTo-Json -Compress",
+        ])
+        .output()
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let parsed = parse_powershell_listening_ports(&stdout);
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+
     if let Ok(output) = Command::new("netstat").args(["-ano", "-p", "TCP"]).output()
         && output.status.success()
     {
@@ -454,7 +472,59 @@ pub fn parse_ss_listening_ports(output: &str) -> Vec<ListeningPortInfo> {
     by_port.into_values().collect()
 }
 
+/// Parses PowerShell `Get-NetTCPConnection -State Listen | ConvertTo-Json` output (locale-independent).
+pub fn parse_powershell_listening_ports(output: &str) -> Vec<ListeningPortInfo> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Vec::new();
+    };
+    let items: Vec<&serde_json::Value> = match &val {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![&val],
+        _ => return Vec::new(),
+    };
+    let mut by_port: BTreeMap<(u16, String), ListeningPortInfo> = BTreeMap::new();
+    for item in items {
+        let Some(port) = item
+            .get("LocalPort")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+        else {
+            continue;
+        };
+        let address = item
+            .get("LocalAddress")
+            .and_then(serde_json::Value::as_str)
+            .map(normalize_bind_address)
+            .unwrap_or_else(|| "0.0.0.0".to_string());
+        let pid = item
+            .get("OwningProcess")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok());
+        by_port
+            .entry((port, "tcp".to_string()))
+            .or_insert_with(|| ListeningPortInfo {
+                port,
+                protocol: "tcp".to_string(),
+                address,
+                pid,
+                process_name: pid
+                    .map(|p| format!("pid:{p}"))
+                    .unwrap_or_else(|| "unknown".to_string()),
+                url: format!("http://localhost:{port}"),
+            });
+    }
+    by_port.into_values().collect()
+}
+
 /// Parses Windows `netstat -ano -p TCP` output into deduplicated, port-sorted `ListeningPortInfo` rows.
+///
+/// Locale-independent: detects listening sockets by foreign endpoint `0.0.0.0:0` / `[::]:0` / `*:0`
+/// rather than hardcoding English `"LISTENING"` (so German `"ABHÖREN"`, French `"ÉCOUTE"`, etc. work!).
 pub fn parse_netstat_listening_ports(output: &str) -> Vec<ListeningPortInfo> {
     let mut by_port: BTreeMap<(u16, String), ListeningPortInfo> = BTreeMap::new();
 
@@ -463,7 +533,14 @@ pub fn parse_netstat_listening_ports(output: &str) -> Vec<ListeningPortInfo> {
         if cols.len() < 5 {
             continue;
         }
-        if !cols[0].eq_ignore_ascii_case("TCP") || !cols[3].eq_ignore_ascii_case("LISTENING") {
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let foreign = cols[2];
+        let is_listening_foreign =
+            foreign == "0.0.0.0:0" || foreign == "[::]:0" || foreign == "*:0";
+        let is_english_listen = cols[3].eq_ignore_ascii_case("LISTENING");
+        if !is_listening_foreign && !is_english_listen {
             continue;
         }
         let Some((address, port)) = split_host_port(cols[1]) else {

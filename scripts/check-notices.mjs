@@ -23,6 +23,7 @@ const requiredAttributions = [
   'similar',
   'rusqlite',
   'sqlx',
+  'toml',
   'yaml_serde',
   'reqwest',
   'rustls',

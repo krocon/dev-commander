@@ -6,6 +6,7 @@ mod commands;
 mod debug_test_http_commands;
 mod editor_commands;
 mod git_commands;
+mod indexer_arch_commands;
 mod lsp_commands;
 mod menu;
 mod sql_docker_commands;
@@ -345,6 +346,31 @@ pub fn run() {
             wave3_commands::index_workspace_summary,
             wave3_commands::index_search_symbols,
             wave3_commands::analysis_workspace_metrics,
+            indexer_arch_commands::index_start_background,
+            indexer_arch_commands::index_cancel_background,
+            indexer_arch_commands::index_invalidate_caches,
+            indexer_arch_commands::index_stats,
+            indexer_arch_commands::index_search_fulltext,
+            indexer_arch_commands::analysis_code_clones,
+            indexer_arch_commands::analysis_dead_code,
+            indexer_arch_commands::security_run_dependency_audit,
+            indexer_arch_commands::security_scan_workspace_secrets,
+            indexer_arch_commands::security_list_logs,
+            indexer_arch_commands::recovery_discard,
+            indexer_arch_commands::recovery_list_backups,
+            indexer_arch_commands::recovery_create_backup,
+            indexer_arch_commands::recovery_restore_backup,
+            indexer_arch_commands::workspace_discover_env_files,
+            indexer_arch_commands::arch_file_import_graph,
+            indexer_arch_commands::arch_type_di_graph,
+            indexer_arch_commands::arch_lockfile_graph,
+            indexer_arch_commands::arch_impact_analysis,
+            indexer_arch_commands::arch_check_rules,
+            indexer_arch_commands::core_read_scratch,
+            indexer_arch_commands::core_save_scratch,
+            indexer_arch_commands::core_delete_scratch,
+            indexer_arch_commands::core_apply_safe_move,
+            indexer_arch_commands::core_workspace_structural_search,
             wave3_commands::editor_check_encoding_loss,
             wave3_commands::editor_convert_syntax,
             wave3_commands::editor_expand_css_emmet,

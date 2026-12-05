@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   IdeProfileItem,
   LayoutPresetItem,
@@ -9,6 +9,26 @@ import {
   WorkspaceTaskGroup,
   WorkspaceTaskItem,
 } from './services-panel.models';
+
+export interface BackendProfileStoreState {
+  readonly activeProfileId: string;
+  readonly activeLayoutId: string;
+  readonly profiles: readonly IdeProfileItem[];
+  readonly layouts: readonly LayoutPresetItem[];
+}
+
+export interface WorkbenchServicesBackendApi {
+  loadTasks(workspaceRoot: string): Promise<readonly WorkspaceTaskItem[]>;
+  detectListeningPorts(): Promise<readonly ListeningPortItem[]>;
+  loadProfiles(): Promise<BackendProfileStoreState>;
+  saveProfiles(state: BackendProfileStoreState): Promise<BackendProfileStoreState>;
+}
+
+export const WORKBENCH_SERVICES_BACKEND_API =
+  new InjectionToken<WorkbenchServicesBackendApi | null>('DC_WORKBENCH_SERVICES_BACKEND_API', {
+    providedIn: 'root',
+    factory: () => null,
+  });
 
 const INITIAL_TASKS: readonly WorkspaceTaskItem[] = [
   {
@@ -305,12 +325,18 @@ function timestampTag(): string {
 
 @Injectable({ providedIn: 'root' })
 export class WorkbenchServicesStore {
+  private readonly backend = inject(WORKBENCH_SERVICES_BACKEND_API, { optional: true });
   private idSeq = 200;
   private pidSeq = 42000;
 
+  readonly isDesktopBacked = this.backend !== null;
+  readonly workspaceRoot = signal<string>('');
+
   // --- Services & Workspace Tasks ---
-  readonly tasks = signal<readonly WorkspaceTaskItem[]>(INITIAL_TASKS);
-  readonly selectedTaskId = signal<string | null>(INITIAL_TASKS[0]?.id ?? null);
+  readonly tasks = signal<readonly WorkspaceTaskItem[]>(this.backend ? [] : INITIAL_TASKS);
+  readonly selectedTaskId = signal<string | null>(
+    this.backend ? null : (INITIAL_TASKS[0]?.id ?? null),
+  );
 
   readonly selectedTask = computed<WorkspaceTaskItem | null>(() => {
     const id = this.selectedTaskId();
@@ -326,7 +352,7 @@ export class WorkbenchServicesStore {
   );
 
   // --- Listening Ports ---
-  readonly ports = signal<readonly ListeningPortItem[]>(INITIAL_PORTS);
+  readonly ports = signal<readonly ListeningPortItem[]>(this.backend ? [] : INITIAL_PORTS);
   readonly portFilterQuery = signal<string>('');
   readonly refreshingPorts = signal<boolean>(false);
 
@@ -360,9 +386,54 @@ export class WorkbenchServicesStore {
   );
 
   // --- Notifications Center ---
-  readonly notifications = signal<readonly NotificationRecord[]>(INITIAL_NOTIFICATIONS);
+  readonly notifications = signal<readonly NotificationRecord[]>(
+    this.backend ? [] : INITIAL_NOTIFICATIONS,
+  );
   readonly doNotDisturb = signal<boolean>(false);
   readonly severityFilter = signal<'all' | NotificationSeverity>('all');
+
+  /** Hydrates workspace tasks, live OS listening ports, and persisted profiles from Rust. */
+  async hydrateWorkspace(workspaceRoot: string): Promise<void> {
+    const clean = workspaceRoot.trim();
+    if (clean) {
+      this.workspaceRoot.set(clean);
+    }
+    const backend = this.backend;
+    if (!backend) {
+      return;
+    }
+
+    const [tasksRes, portsRes, profilesRes] = await Promise.allSettled([
+      clean ? backend.loadTasks(clean) : Promise.resolve([]),
+      backend.detectListeningPorts(),
+      backend.loadProfiles(),
+    ]);
+
+    if (tasksRes.status === 'fulfilled') {
+      this.tasks.set(tasksRes.value);
+      this.selectedTaskId.set(tasksRes.value[0]?.id ?? null);
+    }
+
+    if (portsRes.status === 'fulfilled') {
+      this.ports.set(portsRes.value);
+    }
+
+    if (profilesRes.status === 'fulfilled') {
+      const store = profilesRes.value;
+      if (store.profiles.length > 0) {
+        this.profiles.set(store.profiles);
+      }
+      if (store.layouts.length > 0) {
+        this.layouts.set(store.layouts);
+      }
+      if (store.activeProfileId) {
+        this.activeProfileId.set(store.activeProfileId);
+      }
+      if (store.activeLayoutId) {
+        this.activeLayoutId.set(store.activeLayoutId);
+      }
+    }
+  }
 
   readonly unreadCount = computed<number>(
     () => this.notifications().filter((item) => !item.read).length,
@@ -517,6 +588,22 @@ export class WorkbenchServicesStore {
   }
 
   refresh(): readonly ListeningPortItem[] {
+    if (this.backend) {
+      this.refreshingPorts.set(true);
+      void this.backend
+        .detectListeningPorts()
+        .then((detected) => {
+          this.ports.set(detected);
+        })
+        .catch(() => {
+          // Retain last known port list on transient OS probe error.
+        })
+        .finally(() => {
+          this.refreshingPorts.set(false);
+        });
+      return this.ports();
+    }
+
     this.refreshingPorts.set(true);
     const activePorts = new Map<number, ListeningPortItem>();
     for (const item of this.ports()) {
@@ -589,6 +676,7 @@ export class WorkbenchServicesStore {
       severity: 'info',
       source: 'Profiles',
     });
+    this.persistProfilesToBackend();
     return target;
   }
 
@@ -604,6 +692,7 @@ export class WorkbenchServicesStore {
     };
     this.profiles.update((prev) => [...prev, item]);
     this.activeProfileId.set(item.id);
+    this.persistProfilesToBackend();
     return item;
   }
 
@@ -616,6 +705,7 @@ export class WorkbenchServicesStore {
     if (this.activeProfileId() === profileId) {
       this.activeProfileId.set(this.profiles()[0]?.id ?? 'default');
     }
+    this.persistProfilesToBackend();
     return true;
   }
 
@@ -631,6 +721,7 @@ export class WorkbenchServicesStore {
       severity: 'info',
       source: 'Layouts',
     });
+    this.persistProfilesToBackend();
     return target;
   }
 
@@ -646,6 +737,7 @@ export class WorkbenchServicesStore {
     };
     this.layouts.update((prev) => [...prev, item]);
     this.activeLayoutId.set(item.id);
+    this.persistProfilesToBackend();
     return item;
   }
 
@@ -658,7 +750,20 @@ export class WorkbenchServicesStore {
     if (this.activeLayoutId() === layoutId) {
       this.activeLayoutId.set(this.layouts()[0]?.id ?? 'coding-focus');
     }
+    this.persistProfilesToBackend();
     return true;
+  }
+
+  private persistProfilesToBackend(): void {
+    if (!this.backend) {
+      return;
+    }
+    void this.backend.saveProfiles({
+      activeProfileId: this.activeProfileId(),
+      activeLayoutId: this.activeLayoutId(),
+      profiles: this.profiles(),
+      layouts: this.layouts(),
+    });
   }
 
   exportSettingsArchiveJson(): string {

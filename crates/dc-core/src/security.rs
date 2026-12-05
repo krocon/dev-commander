@@ -176,23 +176,45 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
         }
     };
     let unified = resolved.to_string_lossy().replace('\\', "/");
-    let trimmed = unified.trim_end_matches('/');
-    if trimmed.is_empty() {
-        Ok("/".to_string())
+    Ok(normalize_trust_path_str(&unified, cfg!(windows)))
+}
+
+/// Normalizes a trust path string: strips Windows verbatim UNC prefixes (`\\?\` / `//?/`),
+/// normalizes separators, and applies case-folding when `case_insensitive` is `true` (Windows).
+pub fn normalize_trust_path_str(raw: &str, case_insensitive: bool) -> String {
+    let mut s = raw.replace('\\', "/");
+    if let Some(rest) = s
+        .strip_prefix("//?/UNC/")
+        .or_else(|| s.strip_prefix("//?/unc/"))
+    {
+        s = format!("//{rest}");
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    let trimmed = s.trim_end_matches('/');
+    let out = if trimmed.is_empty() {
+        "/".to_string()
     } else {
-        Ok(trimmed.to_string())
+        trimmed.to_string()
+    };
+    if case_insensitive {
+        out.to_ascii_lowercase()
+    } else {
+        out
     }
 }
 
 fn path_is_same_or_descendant(candidate: &str, ancestor: &str) -> bool {
-    let anc = ancestor.trim_end_matches('/');
+    let cand_norm = normalize_trust_path_str(candidate, cfg!(windows));
+    let anc_norm = normalize_trust_path_str(ancestor, cfg!(windows));
+    let anc = anc_norm.trim_end_matches('/');
     if anc.is_empty() {
-        return candidate.starts_with('/');
+        return cand_norm.starts_with('/');
     }
-    if candidate == anc {
+    if cand_norm == anc {
         return true;
     }
-    candidate
+    cand_norm
         .strip_prefix(anc)
         .is_some_and(|rest| rest.starts_with('/'))
 }
@@ -522,8 +544,81 @@ pub fn redact_secrets_in_text(text: &str) -> String {
     out
 }
 
+/// Honors `dc-secret-ignore` ONLY when it appears inside a comment (`//`, `#`, `/*`, `--`, `<!--`)
+/// outside of string literals so code/strings containing the token cannot suppress secret scanning.
 fn line_has_ignore_directive(line: &str) -> bool {
-    line.contains("dc-secret-ignore")
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+
+    while i < len {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_backtick {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == b'`' {
+                in_backtick = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match b {
+            b'\'' => {
+                in_single = true;
+                i += 1;
+            }
+            b'"' => {
+                in_double = true;
+                i += 1;
+            }
+            b'`' => {
+                in_backtick = true;
+                i += 1;
+            }
+            b'#' => {
+                return line[i..].contains("dc-secret-ignore");
+            }
+            b'/' if i + 1 < len && (bytes[i + 1] == b'/' || bytes[i + 1] == b'*') => {
+                return line[i..].contains("dc-secret-ignore");
+            }
+            b'-' if i + 1 < len && bytes[i + 1] == b'-' => {
+                return line[i..].contains("dc-secret-ignore");
+            }
+            b'<' if line[i..].starts_with("<!--") => {
+                return line[i..].contains("dc-secret-ignore");
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn overlaps_any(start: usize, end: usize, ranges: &[(usize, usize)]) -> bool {
@@ -957,6 +1052,194 @@ fn parse_cargo_severity(advisory: Option<&serde_json::Value>) -> VulnerabilitySe
         return VulnerabilitySeverity::Moderate;
     }
     VulnerabilitySeverity::High
+}
+
+/// Structured result of running live dependency vulnerability audits (`pnpm`, `npm`, `cargo`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyAuditReport {
+    pub vulnerabilities: Vec<DependencyVulnerability>,
+    pub tools_executed: Vec<String>,
+    pub warnings: Vec<String>,
+    pub offline_or_unavailable: bool,
+}
+
+/// Runs real `pnpm audit --json`, `npm audit --json`, and/or `cargo audit --json` in `workspace_root`.
+///
+/// Enforces Workspace Trust (`workspace_trusted == true`) and a bounded timeout per tool so
+/// untrusted workspaces never spawn external package manager processes and offline runs fail cleanly.
+pub fn run_dependency_audit(
+    workspace_root: &Path,
+    workspace_trusted: bool,
+) -> DcResult<DependencyAuditReport> {
+    if !workspace_trusted {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to run dependency audit tools in Restricted Mode; trust the workspace first.",
+            workspace_root,
+        ));
+    }
+    if !workspace_root.is_dir() {
+        return Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "Workspace root does not exist",
+            workspace_root,
+        ));
+    }
+
+    let mut report = DependencyAuditReport::default();
+    let timeout = std::time::Duration::from_secs(30);
+
+    // 1. JS/TS lockfiles: pnpm audit or npm audit
+    if workspace_root.join("pnpm-lock.yaml").is_file() {
+        run_audit_tool(
+            workspace_root,
+            "pnpm",
+            &["audit", "--json"],
+            timeout,
+            &mut report,
+            parse_pnpm_audit_json,
+        );
+    } else if workspace_root.join("package-lock.json").is_file() {
+        run_audit_tool(
+            workspace_root,
+            "npm",
+            &["audit", "--json"],
+            timeout,
+            &mut report,
+            parse_npm_audit_json,
+        );
+    }
+
+    // 2. Rust lockfile: cargo audit --json
+    if workspace_root.join("Cargo.lock").is_file() {
+        run_audit_tool(
+            workspace_root,
+            "cargo",
+            &["audit", "--json"],
+            timeout,
+            &mut report,
+            parse_cargo_audit_json,
+        );
+    }
+
+    sort_vulnerabilities(&mut report.vulnerabilities);
+    Ok(report)
+}
+
+fn run_audit_tool<F>(
+    workspace_root: &Path,
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+    report: &mut DependencyAuditReport,
+    parser: F,
+) where
+    F: Fn(&str) -> DcResult<Vec<DependencyVulnerability>>,
+{
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(workspace_root)
+        .env("npm_config_yes", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            report.offline_or_unavailable = true;
+            report
+                .warnings
+                .push(format!("{program} audit unavailable: {err}"));
+            return;
+        }
+    };
+
+    let started = std::time::Instant::now();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut buf);
+        }
+        buf
+    });
+
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    if timed_out {
+        report.offline_or_unavailable = true;
+        report.warnings.push(format!(
+            "{program} audit timed out after {}s",
+            timeout.as_secs()
+        ));
+        return;
+    }
+
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        let err_hint = stderr.trim();
+        report.offline_or_unavailable = true;
+        report.warnings.push(if err_hint.is_empty() {
+            format!("{program} audit returned no output (offline or subcommand not installed)")
+        } else {
+            format!(
+                "{program} audit failed: {}",
+                err_hint.chars().take(200).collect::<String>()
+            )
+        });
+        return;
+    }
+
+    // Some CLIs print warnings before JSON; locate first `{`.
+    let json_slice = trimmed
+        .find('{')
+        .map(|idx| &trimmed[idx..])
+        .unwrap_or(trimmed);
+
+    match parser(json_slice) {
+        Ok(vulns) => {
+            report.tools_executed.push(format!("{program} audit"));
+            report.vulnerabilities.extend(vulns);
+        }
+        Err(err) => {
+            report.offline_or_unavailable = true;
+            report.warnings.push(format!(
+                "Could not parse {program} audit output ({})",
+                err.message
+            ));
+        }
+    }
 }
 
 fn sort_vulnerabilities(items: &mut [DependencyVulnerability]) {

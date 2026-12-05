@@ -32,7 +32,8 @@ pub use cli::{CliLaunchAction, parse_cli_args, parse_file_location};
 pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
     collect_process_snapshots, export_sanitized_diagnostics_bundle, mock_process_snapshots,
-    parse_ps_process_snapshots, parse_tasklist_process_snapshots, read_log_entries,
+    parse_powershell_process_snapshots, parse_ps_process_snapshots,
+    parse_tasklist_process_snapshots, read_log_entries,
 };
 pub use editor_tabs::{
     CopyReferenceFormat, CopyReferenceOption, EDITOR_TABS_SETTINGS_FILE_NAME, EditorTabsSettings,
@@ -57,9 +58,10 @@ pub use fs::{
     resolve_confined_relative_path,
 };
 pub use fs_ops::{
-    DeleteResult, FileKind, FsChangeEvent, FsChangeKind, ProjectTreeNode, WorkspaceWatcher,
-    classify_file_kind, copy_entry, copy_path_reference, create_directory, create_file,
-    delete_entry, move_entry, read_directory_tree_node, rename_entry,
+    DeleteResult, FileKind, FsChangeEvent, FsChangeKind, IGNORED_WATCH_DIRS, ProjectTreeNode,
+    WorkspaceWatcher, classify_file_kind, copy_entry, copy_path_reference, create_directory,
+    create_file, delete_entry, is_ignored_watch_dir_name, is_ignored_watch_path, move_entry,
+    read_directory_tree_node, rename_entry,
 };
 pub use ignore_files::{
     IgnoreFileKind, IgnoreFileStatus, IgnoreMatchState, add_to_ignore_file, inspect_ignore_status,
@@ -67,7 +69,8 @@ pub use ignore_files::{
 };
 pub use keymap::{
     ConflictKind, KeyBindingEntry, KeymapConfig, KeymapConflict, KeymapProfileId,
-    detect_keymap_conflicts, load_keymap_config, normalize_chord, save_keymap_config,
+    detect_keymap_conflicts, detect_keymap_conflicts_for_os, load_keymap_config, normalize_chord,
+    save_keymap_config,
 };
 pub use layout::{
     BottomDockState, SideDockState, SplitDirection, SplitPaneNode, WorkspaceLayout, close_pane,
@@ -91,6 +94,7 @@ pub use profiles::{
 };
 pub use recovery::{
     BackupGenerationEntry, HotExitMode, RecoveryBufferEntry, RecoveryJournal, RecoverySessionState,
+    is_process_alive,
 };
 pub use refactor::{
     ImportUpdateEdit, SafeDeleteReport, SafeDeleteUsage, SafeMovePreview, apply_safe_move_file,
@@ -106,18 +110,19 @@ pub use search::{
     replace_in_files, search_workspace,
 };
 pub use security::{
-    DependencyVulnerability, SecretFinding, TrustCapability, TrustDecision, VulnerabilitySeverity,
-    WORKSPACE_TRUST_FILE_NAME, WorkspaceTrustState, is_capability_allowed, is_path_trusted,
-    is_workspace_capability_allowed, load_workspace_trust, mock_dependency_vulnerabilities,
-    parse_cargo_audit_json, parse_npm_audit_json, parse_pnpm_audit_json, redact_secrets_in_text,
-    revoke_trust, save_workspace_trust, scan_text_for_secrets, trust_folder,
+    DependencyAuditReport, DependencyVulnerability, SecretFinding, TrustCapability, TrustDecision,
+    VulnerabilitySeverity, WORKSPACE_TRUST_FILE_NAME, WorkspaceTrustState, is_capability_allowed,
+    is_path_trusted, is_workspace_capability_allowed, load_workspace_trust,
+    mock_dependency_vulnerabilities, normalize_trust_path_str, parse_cargo_audit_json,
+    parse_npm_audit_json, parse_pnpm_audit_json, redact_secrets_in_text, revoke_trust,
+    run_dependency_audit, save_workspace_trust, scan_text_for_secrets, trust_folder,
     workspace_trust_decision,
 };
 pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
 pub use tasks::{
     ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,
     mock_listening_ports, parse_lsof_listening_ports, parse_netstat_listening_ports,
-    parse_ss_listening_ports, parse_tasks_jsonc, strip_jsonc,
+    parse_powershell_listening_ports, parse_ss_listening_ports, parse_tasks_jsonc, strip_jsonc,
 };
 pub use theme::{
     ThemeDescriptor, ThemeMode, builtin_themes, contrast_ratio, find_theme, parse_hex_color,

@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   CloneComparePayload,
   CloneGroupRow,
@@ -10,6 +10,90 @@ import {
   MetricsSummary,
   MoveSymbolPreviewItem,
 } from './analysis.models';
+
+export interface BackendIndexProgressEvent {
+  readonly phase: string;
+  readonly processedFiles: number;
+  readonly totalFiles: number;
+  readonly currentPath?: string | null;
+}
+
+export interface BackendIndexStats {
+  readonly indexedFiles: number;
+  readonly skippedFiles: number;
+  readonly removedFiles: number;
+  readonly totalSymbols: number;
+  readonly totalImports: number;
+  readonly totalCssVariables: number;
+  readonly elapsedMs: number;
+  readonly dbSizeBytes: number;
+}
+
+export interface BackendSymbolQueryHit {
+  readonly relPath: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly container?: string | null;
+  readonly signature: string;
+  readonly line: number;
+  readonly column: number;
+  readonly exported: boolean;
+  readonly score: number;
+}
+
+export interface BackendFullTextQueryHit {
+  readonly relPath: string;
+  readonly language: string;
+  readonly line: number;
+  readonly snippet: string;
+  readonly score: number;
+}
+
+export interface CodeAnalysisBackendApi {
+  startBackgroundIndex(
+    workspaceRoot: string,
+    onProgress: (event: BackendIndexProgressEvent) => void,
+  ): Promise<string>;
+  cancelBackgroundIndex(workspaceRoot: string): Promise<boolean>;
+  getIndexStats(workspaceRoot: string): Promise<BackendIndexStats>;
+  reindexWorkspace(workspaceRoot: string): Promise<BackendIndexStats>;
+  invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats>;
+  searchSymbols(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendSymbolQueryHit[]>;
+  searchFulltext(
+    workspaceRoot: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly BackendFullTextQueryHit[]>;
+  getWorkspaceMetrics(workspaceRoot: string): Promise<readonly CodeMetricRow[]>;
+  getCodeClones(workspaceRoot: string, minTokens?: number): Promise<readonly CloneGroupRow[]>;
+  getDeadCode(workspaceRoot: string): Promise<readonly DeadCodeRow[]>;
+}
+
+export const CODE_ANALYSIS_BACKEND_API = new InjectionToken<CodeAnalysisBackendApi | null>(
+  'DC_CODE_ANALYSIS_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
+
+const EMPTY_DESKTOP_INDEX_STATUS: IndexStatusSummary = {
+  indexedFiles: 0,
+  totalFiles: 0,
+  indexedSymbols: 0,
+  indexedImports: 0,
+  isIndexing: false,
+  paused: false,
+  cacheSizeMb: 0,
+  cacheBudgetMb: 256,
+  workerThreads: 4,
+  lastIndexedAtIso: '',
+  statusMessage: 'Idle - open a workspace to start background indexing',
+};
 
 const INITIAL_INDEX_STATUS: IndexStatusSummary = {
   indexedFiles: 2_412,
@@ -271,12 +355,20 @@ function isHotspotMetric(row: CodeMetricRow): boolean {
 
 @Injectable({ providedIn: 'root' })
 export class CodeAnalysisService {
+  private readonly backend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private seq = 300;
+
+  /** True when a real native Tauri backend is injected (desktop mode). */
+  readonly isDesktopBacked = this.backend !== null;
+  readonly workspaceRoot = signal<string>('');
+  readonly symbolSearchResults = signal<readonly BackendSymbolQueryHit[]>([]);
 
   // --- Background Indexer ---
   /** Only true once real Rust dc-index stats have been hydrated for an active workspace. */
   readonly hasLiveIndex = signal<boolean>(false);
-  readonly indexStatus = signal<IndexStatusSummary>(INITIAL_INDEX_STATUS);
+  readonly indexStatus = signal<IndexStatusSummary>(
+    this.backend ? EMPTY_DESKTOP_INDEX_STATUS : INITIAL_INDEX_STATUS,
+  );
 
   readonly indexedFiles = computed<number>(() => this.indexStatus().indexedFiles);
   readonly indexedSymbols = computed<number>(() => this.indexStatus().indexedSymbols);
@@ -287,13 +379,13 @@ export class CodeAnalysisService {
   readonly indexProgressPct = computed<number>(() => {
     const status = this.indexStatus();
     if (status.totalFiles <= 0) {
-      return 100;
+      return status.isIndexing ? 0 : 100;
     }
     return Math.min(100, Math.round((status.indexedFiles / status.totalFiles) * 100));
   });
 
   // --- Code Metrics ---
-  readonly metrics = signal<readonly CodeMetricRow[]>(INITIAL_METRICS);
+  readonly metrics = signal<readonly CodeMetricRow[]>(this.backend ? [] : INITIAL_METRICS);
   readonly hotspotFilter = signal<MetricsHotspotFilter>('all');
   readonly metricsSearchQuery = signal<string>('');
 
@@ -353,7 +445,7 @@ export class CodeAnalysisService {
   });
 
   // --- Duplicate Code Clones ---
-  readonly clones = signal<readonly CloneGroupRow[]>(INITIAL_CLONES);
+  readonly clones = signal<readonly CloneGroupRow[]>(this.backend ? [] : INITIAL_CLONES);
   readonly cloneTypeFilter = signal<'all' | CloneType>('all');
 
   readonly filteredClones = computed<readonly CloneGroupRow[]>(() => {
@@ -363,7 +455,7 @@ export class CodeAnalysisService {
   });
 
   // --- Dead Code & Unused Exports ---
-  readonly deadCodeItems = signal<readonly DeadCodeRow[]>(INITIAL_DEAD_CODE);
+  readonly deadCodeItems = signal<readonly DeadCodeRow[]>(this.backend ? [] : INITIAL_DEAD_CODE);
 
   readonly selectedDeadCodeItems = computed<readonly DeadCodeRow[]>(() =>
     this.deadCodeItems().filter((item) => item.selected),
@@ -371,8 +463,83 @@ export class CodeAnalysisService {
 
   // --- Move Symbol Preview State ---
   readonly moveSymbolPreviews = signal<readonly MoveSymbolPreviewItem[]>(
-    INITIAL_MOVE_SYMBOL_PREVIEWS,
+    this.backend ? [] : INITIAL_MOVE_SYMBOL_PREVIEWS,
   );
+
+  /** Starts background indexing + live watcher and hydrates real metrics, clones, and dead code. */
+  async hydrateWorkspace(workspaceRoot: string): Promise<void> {
+    const trimmed = workspaceRoot.trim();
+    if (!trimmed) {
+      return;
+    }
+    this.workspaceRoot.set(trimmed);
+    const backend = this.backend;
+    if (!backend) {
+      return;
+    }
+
+    this.indexStatus.update((prev) => ({
+      ...prev,
+      isIndexing: true,
+      paused: false,
+      statusMessage: 'Starting background workspace indexer...',
+    }));
+
+    try {
+      await backend.startBackgroundIndex(trimmed, (event) => {
+        this.applyProgressEvent(trimmed, event);
+      });
+    } catch (err) {
+      this.indexStatus.update((prev) => ({
+        ...prev,
+        isIndexing: false,
+        statusMessage: `Background indexer error: ${err instanceof Error ? err.message : String(err)}`,
+      }));
+    }
+
+    await this.refreshAnalysisFromBackend(trimmed);
+  }
+
+  async refreshAnalysisFromBackend(workspaceRoot = this.workspaceRoot()): Promise<void> {
+    const backend = this.backend;
+    if (!backend || !workspaceRoot) {
+      return;
+    }
+
+    const [statsRes, metricsRes, clonesRes, deadRes] = await Promise.allSettled([
+      backend.getIndexStats(workspaceRoot),
+      backend.getWorkspaceMetrics(workspaceRoot),
+      backend.getCodeClones(workspaceRoot),
+      backend.getDeadCode(workspaceRoot),
+    ]);
+
+    if (statsRes.status === 'fulfilled') {
+      this.applyIndexStats(statsRes.value, 'Index up to date (SQLite WAL + FTS5)');
+    }
+    if (metricsRes.status === 'fulfilled') {
+      this.metrics.set(metricsRes.value);
+    }
+    if (clonesRes.status === 'fulfilled') {
+      this.clones.set(clonesRes.value);
+    }
+    if (deadRes.status === 'fulfilled') {
+      this.deadCodeItems.set(deadRes.value);
+    }
+  }
+
+  async searchWorkspaceSymbols(
+    query: string,
+    limit = 50,
+  ): Promise<readonly BackendSymbolQueryHit[]> {
+    const backend = this.backend;
+    const ws = this.workspaceRoot();
+    if (!backend || !ws) {
+      return [];
+    }
+    const hits = await backend.searchSymbols(ws, query, limit);
+    this.symbolSearchResults.set(hits);
+    return hits;
+  }
 
   // --- Indexer Actions ---
   togglePause(): boolean {
@@ -388,10 +555,42 @@ export class CodeAnalysisService {
           : 'Background indexer active (SQLite WAL + FTS5)',
       };
     });
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      if (nextPaused) {
+        void this.backend.cancelBackgroundIndex(ws);
+      } else {
+        void this.backend.startBackgroundIndex(ws, (event) => this.applyProgressEvent(ws, event));
+      }
+    }
     return nextPaused;
   }
 
   reindexWorkspace(): IndexStatusSummary {
+    const ws = this.workspaceRoot();
+    if (this.backend && ws) {
+      this.indexStatus.update((prev) => ({
+        ...prev,
+        paused: false,
+        isIndexing: true,
+        statusMessage: 'Reindexing workspace via Rust dc-index...',
+      }));
+      void this.backend
+        .reindexWorkspace(ws)
+        .then((stats) => {
+          this.applyIndexStats(stats, `Reindexed ${stats.indexedFiles} files incrementally`);
+          void this.refreshAnalysisFromBackend(ws);
+        })
+        .catch((err) => {
+          this.indexStatus.update((prev) => ({
+            ...prev,
+            isIndexing: false,
+            statusMessage: `Reindex failed: ${err instanceof Error ? err.message : String(err)}`,
+          }));
+        });
+      return this.indexStatus();
+    }
+
     let updated: IndexStatusSummary = this.indexStatus();
     this.indexStatus.update((prev) => {
       updated = {
@@ -411,6 +610,7 @@ export class CodeAnalysisService {
   }
 
   invalidateCaches(): IndexStatusSummary {
+    const ws = this.workspaceRoot();
     let updated: IndexStatusSummary = this.indexStatus();
     this.indexStatus.update((prev) => {
       updated = {
@@ -426,7 +626,68 @@ export class CodeAnalysisService {
       };
       return updated;
     });
+    if (this.backend && ws) {
+      void this.backend
+        .invalidateCaches(ws)
+        .then(() =>
+          this.backend?.startBackgroundIndex(ws, (event) => this.applyProgressEvent(ws, event)),
+        )
+        .catch(() => {
+          this.indexStatus.update((prev) => ({ ...prev, isIndexing: false }));
+        });
+    }
     return updated;
+  }
+
+  private applyProgressEvent(workspaceRoot: string, event: BackendIndexProgressEvent): void {
+    const phase = event.phase.toLowerCase();
+    const active = phase === 'scanning' || phase === 'indexing';
+    this.indexStatus.update((prev) => ({
+      ...prev,
+      indexedFiles: event.processedFiles,
+      totalFiles: Math.max(event.totalFiles, event.processedFiles),
+      isIndexing: active,
+      lastIndexedAtIso: new Date().toISOString(),
+      statusMessage:
+        phase === 'watching'
+          ? `Watching ${event.processedFiles} indexed files (SQLite WAL + FTS5)`
+          : phase === 'reindexed'
+            ? `Incrementally reindexed ${event.currentPath ?? 'workspace'}`
+            : `Indexing (${event.processedFiles}/${event.totalFiles}): ${event.currentPath ?? ''}`,
+    }));
+    if (phase === 'done' || phase === 'watching' || phase === 'reindexed') {
+      this.hasLiveIndex.set(true);
+      if (this.backend) {
+        void this.backend
+          .getIndexStats(workspaceRoot)
+          .then((stats) =>
+            this.applyIndexStats(
+              stats,
+              phase === 'watching'
+                ? `Watching ${stats.indexedFiles} indexed files (SQLite WAL + FTS5)`
+                : `Indexed ${stats.indexedFiles} files (${stats.totalSymbols} symbols)`,
+            ),
+          )
+          .catch(() => {
+            // Keep progress counts if stats read fails transiently.
+          });
+      }
+    }
+  }
+
+  private applyIndexStats(stats: BackendIndexStats, message: string): void {
+    this.hasLiveIndex.set(true);
+    this.indexStatus.update((prev) => ({
+      ...prev,
+      indexedFiles: stats.indexedFiles,
+      totalFiles: Math.max(stats.indexedFiles, prev.totalFiles),
+      indexedSymbols: stats.totalSymbols,
+      indexedImports: stats.totalImports,
+      isIndexing: false,
+      cacheSizeMb: Math.round((stats.dbSizeBytes / (1024 * 1024)) * 10) / 10,
+      lastIndexedAtIso: new Date().toISOString(),
+      statusMessage: message,
+    }));
   }
 
   // --- Code Metrics Actions ---

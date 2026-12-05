@@ -324,46 +324,48 @@ pub fn extract_file_import_graph(root: &Path) -> DcResult<ArchGraphReport> {
         });
     }
 
+    let crate_src_map = discover_cargo_crate_src_map(root);
+
     let mut edges = Vec::new();
     let mut seen_edges: HashSet<(String, String, u32)> = HashSet::new();
 
     for (rel, content, lang) in &source_files {
         let imports = extract_imports(rel, lang, content);
         for imp in imports {
-            let resolved = resolve_file_import(
+            let targets = resolve_file_imports(
                 rel,
                 &imp.specifier,
                 &imp.kind,
                 &file_set,
                 &ts_aliases,
                 &pkg_entries,
+                &crate_src_map,
             );
-            let Some(target) = resolved else {
-                continue;
-            };
-            if target == *rel {
-                continue;
+            for target in targets {
+                if target == *rel {
+                    continue;
+                }
+                if !seen_edges.insert((rel.clone(), target.clone(), imp.line)) {
+                    continue;
+                }
+                let edge_kind = match imp.kind.as_str() {
+                    "exportFrom" => ArchEdgeKind::ReExport,
+                    "rustMod" => ArchEdgeKind::RustMod,
+                    "rustUse" => ArchEdgeKind::RustUse,
+                    _ => ArchEdgeKind::Import,
+                };
+                edges.push(ArchEdge {
+                    id: format!("{rel}->{target}:{}", imp.line),
+                    source: rel.clone(),
+                    target,
+                    kind: edge_kind,
+                    label: Some(imp.specifier.clone()),
+                    source_file: Some(rel.clone()),
+                    line: Some(imp.line),
+                    is_cycle: false,
+                    is_violation: false,
+                });
             }
-            if !seen_edges.insert((rel.clone(), target.clone(), imp.line)) {
-                continue;
-            }
-            let edge_kind = match imp.kind.as_str() {
-                "exportFrom" => ArchEdgeKind::ReExport,
-                "rustMod" => ArchEdgeKind::RustMod,
-                "rustUse" => ArchEdgeKind::RustUse,
-                _ => ArchEdgeKind::Import,
-            };
-            edges.push(ArchEdge {
-                id: format!("{rel}->{target}:{}", imp.line),
-                source: rel.clone(),
-                target,
-                kind: edge_kind,
-                label: Some(imp.specifier),
-                source_file: Some(rel.clone()),
-                line: Some(imp.line),
-                is_cycle: false,
-                is_violation: false,
-            });
         }
     }
 
@@ -463,7 +465,7 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
     }
 
     let mut nodes_by_id: BTreeMap<String, ArchNode> = BTreeMap::new();
-    let mut name_to_id: HashMap<String, String> = HashMap::new();
+    let mut name_to_ids: HashMap<String, Vec<String>> = HashMap::new();
     let mut pending_edges: Vec<PendingEdge> = Vec::new();
 
     for (raw_path, content) in files {
@@ -476,6 +478,7 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
             let mut pending_decorator: Option<ArchNodeKind> = None;
             let mut pending_selector: Option<String> = None;
             let mut active_class: Option<(String, i32)> = None;
+            let mut in_ctor_parens: i32 = 0;
             let mut brace_depth = 0i32;
 
             for (idx, raw_line) in content.lines().enumerate() {
@@ -507,9 +510,10 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                         metadata.insert("selector".to_string(), sel);
                     }
                     let node_id = format!("{rel_path}::{name}");
-                    name_to_id
+                    name_to_ids
                         .entry(name.clone())
-                        .or_insert_with(|| node_id.clone());
+                        .or_default()
+                        .push(node_id.clone());
                     nodes_by_id.insert(
                         node_id.clone(),
                         ArchNode {
@@ -550,6 +554,7 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                         }
                     }
                     active_class = Some((node_id, brace_depth));
+                    in_ctor_parens = 0;
                 } else if let Some(cap) = ts_iface_re.captures(trimmed)
                     && let Some(name_m) = cap.name("name")
                 {
@@ -557,9 +562,10 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                     pending_selector = None;
                     let name = name_m.as_str().to_string();
                     let node_id = format!("{rel_path}::{name}");
-                    name_to_id
+                    name_to_ids
                         .entry(name.clone())
-                        .or_insert_with(|| node_id.clone());
+                        .or_default()
+                        .push(node_id.clone());
                     nodes_by_id.insert(
                         node_id.clone(),
                         ArchNode {
@@ -602,8 +608,19 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                             });
                         }
                     }
-                    if trimmed.contains("constructor(") {
-                        for cap in ts_ctor_param_re.captures_iter(trimmed) {
+                    // Handle single-line AND multi-line Angular DI constructors (`constructor(\n private foo: FooService\n)`).
+                    let starts_ctor = trimmed.contains("constructor(")
+                        || (trimmed.starts_with("constructor") && trimmed.contains('('));
+                    if starts_ctor || in_ctor_parens > 0 {
+                        let scan_slice = if starts_ctor {
+                            trimmed
+                                .find('(')
+                                .map(|idx| &trimmed[idx..])
+                                .unwrap_or(trimmed)
+                        } else {
+                            trimmed
+                        };
+                        for cap in ts_ctor_param_re.captures_iter(scan_slice) {
                             if let Some(t) = cap.name("target") {
                                 pending_edges.push(PendingEdge {
                                     source_id: cls_id.clone(),
@@ -612,6 +629,13 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                                     source_file: rel_path.clone(),
                                     line: line_no,
                                 });
+                            }
+                        }
+                        for ch in scan_slice.chars() {
+                            if ch == '(' {
+                                in_ctor_parens += 1;
+                            } else if ch == ')' {
+                                in_ctor_parens = (in_ctor_parens - 1).max(0);
                             }
                         }
                     } else if let Some(cap) = ts_field_re.captures(trimmed)
@@ -635,6 +659,7 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                     && brace_depth <= cls_depth
                 {
                     active_class = None;
+                    in_ctor_parens = 0;
                 }
             }
         } else if lang == "rust" {
@@ -653,9 +678,10 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                 {
                     let name = name_m.as_str().to_string();
                     let node_id = format!("{rel_path}::{name}");
-                    name_to_id
+                    name_to_ids
                         .entry(name.clone())
-                        .or_insert_with(|| node_id.clone());
+                        .or_default()
+                        .push(node_id.clone());
                     nodes_by_id.insert(
                         node_id.clone(),
                         ArchNode {
@@ -683,9 +709,10 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
                 {
                     let name = name_m.as_str().to_string();
                     let node_id = format!("{rel_path}::{name}");
-                    name_to_id
+                    name_to_ids
                         .entry(name.clone())
-                        .or_insert_with(|| node_id.clone());
+                        .or_default()
+                        .push(node_id.clone());
                     nodes_by_id.insert(
                         node_id.clone(),
                         ArchNode {
@@ -765,14 +792,16 @@ pub fn extract_type_component_graph(files: &[(String, String)]) -> ArchGraphRepo
 
     for pe in pending_edges {
         let source_id = if let Some(name) = pe.source_id.strip_prefix("__LOOKUP__:") {
-            let Some(found) = name_to_id.get(name) else {
+            let Some(found) = resolve_qualified_type_id(name, &pe.source_file, &name_to_ids) else {
                 continue;
             };
             found.clone()
         } else {
             pe.source_id
         };
-        let Some(target_id) = name_to_id.get(&pe.target_name) else {
+        let Some(target_id) =
+            resolve_qualified_type_id(&pe.target_name, &pe.source_file, &name_to_ids)
+        else {
             continue;
         };
         if source_id == *target_id {
@@ -818,64 +847,78 @@ pub fn extract_external_lockfile_graph(root: &Path) -> DcResult<ArchGraphReport>
     let mut edges: Vec<ArchEdge> = Vec::new();
     let mut seen_edges: HashSet<(String, String, ArchEdgeKind)> = HashSet::new();
 
-    // 1. Root package.json
-    let pkg_path = root.join("package.json");
-    if pkg_path.exists()
-        && let Ok(raw) = std::fs::read_to_string(&pkg_path)
-        && let Ok(json) = serde_json::from_str::<Value>(&raw)
-    {
-        let root_name = json
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("npm-workspace")
-            .to_string();
-        let root_id = format!("root:npm:{root_name}");
-        nodes_by_id.insert(
-            root_id.clone(),
-            ArchNode {
-                id: root_id.clone(),
-                label: root_name,
-                kind: ArchNodeKind::WorkspacePackage,
-                group: "workspace".to_string(),
-                path: Some("package.json".to_string()),
-                line: Some(1),
-                language: Some("typescript".to_string()),
-                is_external: false,
-                is_test: false,
-                in_cycle: false,
-                x: 0.0,
-                y: 0.0,
-                layer: 0,
-                metadata: BTreeMap::new(),
-            },
-        );
-        for (section, kind) in [
-            ("dependencies", ArchEdgeKind::RuntimeDep),
-            ("devDependencies", ArchEdgeKind::DevDep),
-        ] {
-            if let Some(obj) = json.get(section).and_then(Value::as_object) {
-                for (name, ver) in obj {
-                    let target_id = format!("npm:{name}");
-                    ensure_ext_node(
-                        &mut nodes_by_id,
-                        &target_id,
-                        name,
-                        ver.as_str(),
-                        "npm",
-                        "typescript",
-                    );
-                    if seen_edges.insert((root_id.clone(), target_id.clone(), kind)) {
-                        edges.push(ArchEdge {
-                            id: format!("{root_id}->{target_id}"),
-                            source: root_id.clone(),
-                            target: target_id,
-                            kind,
-                            label: None,
-                            source_file: Some("package.json".to_string()),
-                            line: Some(find_line_containing(&raw, &format!("\"{name}\""))),
-                            is_cycle: false,
-                            is_violation: false,
-                        });
+    // 1. Root + workspace member package.json manifests
+    let mut js_manifest_dirs = discover_js_workspace_dirs(root);
+    if root.join("package.json").exists() && !js_manifest_dirs.iter().any(String::is_empty) {
+        js_manifest_dirs.insert(0, String::new());
+    }
+    for rel_dir in js_manifest_dirs {
+        let pkg_path = if rel_dir.is_empty() {
+            root.join("package.json")
+        } else {
+            root.join(&rel_dir).join("package.json")
+        };
+        let rel_manifest = if rel_dir.is_empty() {
+            "package.json".to_string()
+        } else {
+            format!("{rel_dir}/package.json")
+        };
+        if pkg_path.exists()
+            && let Ok(raw) = std::fs::read_to_string(&pkg_path)
+            && let Ok(json) = serde_json::from_str::<Value>(&raw)
+        {
+            let pkg_name = json
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("npm-workspace")
+                .to_string();
+            let root_id = format!("root:npm:{pkg_name}");
+            nodes_by_id
+                .entry(root_id.clone())
+                .or_insert_with(|| ArchNode {
+                    id: root_id.clone(),
+                    label: pkg_name,
+                    kind: ArchNodeKind::WorkspacePackage,
+                    group: "workspace".to_string(),
+                    path: Some(rel_manifest.clone()),
+                    line: Some(1),
+                    language: Some("typescript".to_string()),
+                    is_external: false,
+                    is_test: false,
+                    in_cycle: false,
+                    x: 0.0,
+                    y: 0.0,
+                    layer: 0,
+                    metadata: BTreeMap::new(),
+                });
+            for (section, kind) in [
+                ("dependencies", ArchEdgeKind::RuntimeDep),
+                ("devDependencies", ArchEdgeKind::DevDep),
+            ] {
+                if let Some(obj) = json.get(section).and_then(Value::as_object) {
+                    for (name, ver) in obj {
+                        let target_id = format!("npm:{name}");
+                        ensure_ext_node(
+                            &mut nodes_by_id,
+                            &target_id,
+                            name,
+                            ver.as_str(),
+                            "npm",
+                            "typescript",
+                        );
+                        if seen_edges.insert((root_id.clone(), target_id.clone(), kind)) {
+                            edges.push(ArchEdge {
+                                id: format!("{root_id}->{target_id}"),
+                                source: root_id.clone(),
+                                target: target_id,
+                                kind,
+                                label: None,
+                                source_file: Some(rel_manifest.clone()),
+                                line: Some(find_line_containing(&raw, &format!("\"{name}\""))),
+                                is_cycle: false,
+                                is_violation: false,
+                            });
+                        }
                     }
                 }
             }
@@ -899,62 +942,76 @@ pub fn extract_external_lockfile_graph(root: &Path) -> DcResult<ArchGraphReport>
         parse_package_lock_into_graph(&json, &mut nodes_by_id, &mut edges, &mut seen_edges);
     }
 
-    // 4. Root Cargo.toml + Cargo.lock
-    let cargo_toml = root.join("Cargo.toml");
-    if cargo_toml.exists()
-        && let Ok(raw) = std::fs::read_to_string(&cargo_toml)
-    {
-        let parsed = parse_cargo_toml(&raw);
-        let root_name = parsed
-            .package_name
-            .unwrap_or_else(|| "cargo-workspace".to_string());
-        let root_id = format!("root:cargo:{root_name}");
-        nodes_by_id.insert(
-            root_id.clone(),
-            ArchNode {
-                id: root_id.clone(),
-                label: root_name,
-                kind: ArchNodeKind::RustCrate,
-                group: "workspace".to_string(),
-                path: Some("Cargo.toml".to_string()),
-                line: Some(1),
-                language: Some("rust".to_string()),
-                is_external: false,
-                is_test: false,
-                in_cycle: false,
-                x: 0.0,
-                y: 0.0,
-                layer: 0,
-                metadata: BTreeMap::new(),
-            },
-        );
-        for dep in parsed.deps {
-            let kind = if dep.is_dev {
-                ArchEdgeKind::DevDep
-            } else {
-                ArchEdgeKind::RuntimeDep
-            };
-            let target_id = format!("cargo:{}", dep.name);
-            ensure_ext_node(
-                &mut nodes_by_id,
-                &target_id,
-                &dep.name,
-                dep.version.as_deref(),
-                "cargo",
-                "rust",
-            );
-            if seen_edges.insert((root_id.clone(), target_id.clone(), kind)) {
-                edges.push(ArchEdge {
-                    id: format!("{root_id}->{target_id}"),
-                    source: root_id.clone(),
-                    target: target_id,
-                    kind,
-                    label: None,
-                    source_file: Some("Cargo.toml".to_string()),
-                    line: Some(dep.line),
-                    is_cycle: false,
-                    is_violation: false,
+    // 4. Root + member Cargo.toml manifests + Cargo.lock
+    let mut cargo_dirs = discover_cargo_workspace_dirs(root);
+    if root.join("Cargo.toml").exists() && !cargo_dirs.iter().any(String::is_empty) {
+        cargo_dirs.insert(0, String::new());
+    }
+    for rel_dir in cargo_dirs {
+        let cargo_toml = if rel_dir.is_empty() {
+            root.join("Cargo.toml")
+        } else {
+            root.join(&rel_dir).join("Cargo.toml")
+        };
+        let rel_manifest = if rel_dir.is_empty() {
+            "Cargo.toml".to_string()
+        } else {
+            format!("{rel_dir}/Cargo.toml")
+        };
+        if cargo_toml.exists()
+            && let Ok(raw) = std::fs::read_to_string(&cargo_toml)
+        {
+            let parsed = parse_cargo_toml(&raw);
+            let root_name = parsed
+                .package_name
+                .unwrap_or_else(|| "cargo-workspace".to_string());
+            let root_id = format!("root:cargo:{root_name}");
+            nodes_by_id
+                .entry(root_id.clone())
+                .or_insert_with(|| ArchNode {
+                    id: root_id.clone(),
+                    label: root_name,
+                    kind: ArchNodeKind::RustCrate,
+                    group: "workspace".to_string(),
+                    path: Some(rel_manifest.clone()),
+                    line: Some(1),
+                    language: Some("rust".to_string()),
+                    is_external: false,
+                    is_test: false,
+                    in_cycle: false,
+                    x: 0.0,
+                    y: 0.0,
+                    layer: 0,
+                    metadata: BTreeMap::new(),
                 });
+            for dep in parsed.deps {
+                let kind = if dep.is_dev {
+                    ArchEdgeKind::DevDep
+                } else {
+                    ArchEdgeKind::RuntimeDep
+                };
+                let target_id = format!("cargo:{}", dep.name);
+                ensure_ext_node(
+                    &mut nodes_by_id,
+                    &target_id,
+                    &dep.name,
+                    dep.version.as_deref(),
+                    "cargo",
+                    "rust",
+                );
+                if seen_edges.insert((root_id.clone(), target_id.clone(), kind)) {
+                    edges.push(ArchEdge {
+                        id: format!("{root_id}->{target_id}"),
+                        source: root_id.clone(),
+                        target: target_id,
+                        kind,
+                        label: None,
+                        source_file: Some(rel_manifest.clone()),
+                        line: Some(dep.line),
+                        is_cycle: false,
+                        is_violation: false,
+                    });
+                }
             }
         }
     }
@@ -1012,6 +1069,7 @@ fn empty_report(level: ArchGraphLevel) -> ArchGraphReport {
 
 fn discover_js_workspace_dirs(root: &Path) -> Vec<String> {
     let mut patterns: Vec<String> = Vec::new();
+    let mut negations: Vec<String> = Vec::new();
 
     let pnpm_ws = root.join("pnpm-workspace.yaml");
     if pnpm_ws.exists()
@@ -1033,7 +1091,11 @@ fn discover_js_workspace_dirs(root: &Path) -> Vec<String> {
                         .trim()
                         .trim_matches(|c| c == '\'' || c == '"')
                         .trim_end_matches('/');
-                    if !clean.is_empty() && !clean.starts_with('!') {
+                    if let Some(neg) = clean.strip_prefix('!') {
+                        if !neg.trim().is_empty() {
+                            negations.push(normalize_rel_path(neg));
+                        }
+                    } else if !clean.is_empty() {
                         patterns.push(clean.to_string());
                     }
                 } else if !line.starts_with(' ') && !line.starts_with('\t') {
@@ -1056,7 +1118,11 @@ fn discover_js_workspace_dirs(root: &Path) -> Vec<String> {
             for val in arr {
                 if let Some(s) = val.as_str() {
                     let clean = s.trim().trim_end_matches('/');
-                    if !clean.is_empty() && !clean.starts_with('!') {
+                    if let Some(neg) = clean.strip_prefix('!') {
+                        if !neg.trim().is_empty() {
+                            negations.push(normalize_rel_path(neg));
+                        }
+                    } else if !clean.is_empty() {
                         patterns.push(clean.to_string());
                     }
                 }
@@ -1072,6 +1138,12 @@ fn discover_js_workspace_dirs(root: &Path) -> Vec<String> {
     let mut dirs: BTreeSet<String> = BTreeSet::new();
     for pat in patterns {
         for dir in expand_workspace_dir_pattern(root, &pat) {
+            if negations
+                .iter()
+                .any(|neg| crate::algorithms::matches_glob(neg, &dir))
+            {
+                continue;
+            }
             if root.join(&dir).join("package.json").exists() {
                 dirs.insert(dir);
             }
@@ -1096,6 +1168,13 @@ fn discover_cargo_workspace_dirs(root: &Path) -> Vec<String> {
     if !parsed.workspace_members.is_empty() {
         for pat in &parsed.workspace_members {
             for dir in expand_workspace_dir_pattern(root, pat) {
+                if parsed
+                    .workspace_exclude
+                    .iter()
+                    .any(|ex| crate::algorithms::matches_glob(ex, &dir))
+                {
+                    continue;
+                }
                 if root.join(&dir).join("Cargo.toml").exists() {
                     dirs.insert(dir);
                 }
@@ -1109,26 +1188,59 @@ fn discover_cargo_workspace_dirs(root: &Path) -> Vec<String> {
 
 fn expand_workspace_dir_pattern(root: &Path, pattern: &str) -> Vec<String> {
     let norm = normalize_rel_path(pattern);
-    if let Some(prefix) = norm.strip_suffix("/*") {
-        let base = root.join(prefix);
-        let Ok(entries) = std::fs::read_dir(&base) else {
-            return Vec::new();
-        };
+    if norm.contains("**") || norm.contains('*') {
         let mut out = Vec::new();
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|ft| ft.is_dir())
-                && let Some(name) = entry.file_name().to_str()
-                && !name.starts_with('.')
-            {
-                out.push(format!("{prefix}/{name}"));
-            }
-        }
+        collect_matching_dirs(root, root, &norm, 0, &mut out);
         out.sort();
-        out
-    } else if root.join(&norm).is_dir() {
+        out.dedup();
+        return out;
+    }
+    if root.join(&norm).is_dir() {
         vec![norm]
     } else {
         Vec::new()
+    }
+}
+
+fn collect_matching_dirs(
+    root: &Path,
+    dir: &Path,
+    glob_pattern: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.')
+            || matches!(
+                name_str.as_ref(),
+                "node_modules" | "target" | "dist" | "coverage"
+            )
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_str = normalize_rel_path(&rel.to_string_lossy());
+        if crate::algorithms::matches_glob(glob_pattern, &rel_str) {
+            out.push(rel_str);
+        }
+        if glob_pattern.contains("**") || rel.components().count() < glob_pattern.split('/').count()
+        {
+            collect_matching_dirs(root, &path, glob_pattern, depth + 1, out);
+        }
     }
 }
 
@@ -1145,123 +1257,117 @@ struct ParsedCargoManifest {
     package_name: Option<String>,
     version: Option<String>,
     workspace_members: Vec<String>,
+    workspace_exclude: Vec<String>,
     deps: Vec<ParsedCargoDep>,
 }
 
+/// Parses `Cargo.toml` using the standards-compliant `toml` crate, accurately handling
+/// `[dependencies.foo]`, `[target.'cfg(...)'.dependencies]`, `workspace = true`, multi-line
+/// inline tables, and `#` inside string values.
 fn parse_cargo_toml(raw: &str) -> ParsedCargoManifest {
     let mut manifest = ParsedCargoManifest::default();
-    let mut section = String::new();
-    let mut collecting_members = false;
+    let Ok(doc) = toml::from_str::<toml::Value>(raw) else {
+        return manifest;
+    };
 
-    for (idx, line) in raw.lines().enumerate() {
-        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
-        let without_comment = line.split('#').next().unwrap_or("").trim();
-        if without_comment.is_empty() {
-            continue;
-        }
-
-        if without_comment.starts_with('[') && without_comment.ends_with(']') {
-            collecting_members = false;
-            section = without_comment[1..without_comment.len() - 1]
-                .trim()
-                .to_string();
-            continue;
-        }
-
-        if section == "workspace" {
-            if without_comment.starts_with("members")
-                && let Some((_, rhs)) = without_comment.split_once('=')
-            {
-                collecting_members = !rhs.contains(']');
-                extract_quoted_strings(rhs, &mut manifest.workspace_members);
-                continue;
-            }
-            if collecting_members {
-                extract_quoted_strings(without_comment, &mut manifest.workspace_members);
-                if without_comment.contains(']') {
-                    collecting_members = false;
+    if let Some(ws) = doc.get("workspace").and_then(toml::Value::as_table) {
+        if let Some(members) = ws.get("members").and_then(toml::Value::as_array) {
+            for m in members {
+                if let Some(s) = m.as_str() {
+                    manifest.workspace_members.push(s.to_string());
                 }
-                continue;
             }
         }
-
-        if section == "package"
-            && let Some((k, v)) = without_comment.split_once('=')
-        {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'');
-            if key == "name" && manifest.package_name.is_none() {
-                manifest.package_name = Some(val.to_string());
-            } else if key == "version" && !v.trim().starts_with('{') && manifest.version.is_none() {
-                manifest.version = Some(val.to_string());
+        if let Some(exclude) = ws.get("exclude").and_then(toml::Value::as_array) {
+            for e in exclude {
+                if let Some(s) = e.as_str() {
+                    manifest.workspace_exclude.push(normalize_rel_path(s));
+                }
             }
-            continue;
         }
+        if let Some(ws_deps) = ws.get("dependencies").and_then(toml::Value::as_table) {
+            collect_toml_deps_table(raw, ws_deps, false, &mut manifest.deps);
+        }
+    }
 
-        let is_dep_section = matches!(
-            section.as_str(),
-            "dependencies" | "dev-dependencies" | "build-dependencies" | "workspace.dependencies"
-        );
-        if is_dep_section && let Some((lhs, rhs)) = without_comment.split_once('=') {
-            let raw_key = lhs.trim().trim_matches('"');
-            let dep_key = raw_key.split('.').next().unwrap_or(raw_key).trim();
-            if dep_key.is_empty() {
-                continue;
+    if let Some(pkg) = doc.get("package").and_then(toml::Value::as_table) {
+        manifest.package_name = pkg
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .map(ToOwned::to_owned);
+        manifest.version = pkg
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .map(ToOwned::to_owned);
+    }
+
+    for (section, is_dev) in [
+        ("dependencies", false),
+        ("dev-dependencies", true),
+        ("build-dependencies", true),
+    ] {
+        if let Some(tbl) = doc.get(section).and_then(toml::Value::as_table) {
+            collect_toml_deps_table(raw, tbl, is_dev, &mut manifest.deps);
+        }
+    }
+
+    // Handle `[target.'cfg(...)'.dependencies]`, `dev-dependencies`, and `build-dependencies`.
+    if let Some(targets) = doc.get("target").and_then(toml::Value::as_table) {
+        for target_val in targets.values() {
+            if let Some(target_tbl) = target_val.as_table() {
+                for (section, is_dev) in [
+                    ("dependencies", false),
+                    ("dev-dependencies", true),
+                    ("build-dependencies", true),
+                ] {
+                    if let Some(tbl) = target_tbl.get(section).and_then(toml::Value::as_table) {
+                        collect_toml_deps_table(raw, tbl, is_dev, &mut manifest.deps);
+                    }
+                }
             }
-            let rhs_trim = rhs.trim();
-            let dep_name = extract_inline_toml_field(rhs_trim, "package")
-                .unwrap_or_else(|| dep_key.to_string());
-            let version = if rhs_trim.starts_with('"') || rhs_trim.starts_with('\'') {
-                Some(rhs_trim.trim_matches(|c| c == '"' || c == '\'').to_string())
-            } else {
-                extract_inline_toml_field(rhs_trim, "version")
-            };
-            let is_dev = section == "dev-dependencies" || section == "build-dependencies";
-            manifest.deps.push(ParsedCargoDep {
-                name: dep_name,
-                version,
-                is_dev,
-                line: line_no,
-            });
         }
     }
 
     manifest
 }
 
-fn extract_quoted_strings(input: &str, out: &mut Vec<String>) {
-    let mut in_quote = false;
-    let mut quote_char = '"';
-    let mut cur = String::new();
-    for ch in input.chars() {
-        if in_quote {
-            if ch == quote_char {
-                in_quote = false;
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            } else {
-                cur.push(ch);
+fn collect_toml_deps_table(
+    raw: &str,
+    tbl: &toml::map::Map<String, toml::Value>,
+    is_dev: bool,
+    out: &mut Vec<ParsedCargoDep>,
+) {
+    for (dep_key, val) in tbl {
+        let (dep_name, version) = match val {
+            toml::Value::String(ver) => (dep_key.clone(), Some(ver.clone())),
+            toml::Value::Table(sub) => {
+                let pkg = sub
+                    .get("package")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(dep_key.as_str())
+                    .to_string();
+                let ver = sub
+                    .get("version")
+                    .and_then(toml::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        sub.get("workspace")
+                            .and_then(toml::Value::as_bool)
+                            .filter(|&w| w)
+                            .map(|_| "workspace".to_string())
+                    });
+                (pkg, ver)
             }
-        } else if ch == '"' || ch == '\'' {
-            in_quote = true;
-            quote_char = ch;
-        }
+            _ => (dep_key.clone(), None),
+        };
+        let line = find_line_containing(raw, dep_key);
+        out.push(ParsedCargoDep {
+            name: dep_name,
+            version,
+            is_dev,
+            line,
+        });
     }
-}
-
-fn extract_inline_toml_field(rhs: &str, field: &str) -> Option<String> {
-    let pos = rhs.find(field)?;
-    let rest = &rhs[pos + field.len()..];
-    let eq = rest.find('=')?;
-    let after_eq = rest[eq + 1..].trim_start();
-    let quote = after_eq.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let body = &after_eq[1..];
-    let end = body.find(quote)?;
-    Some(body[..end].to_string())
 }
 
 // ============================================================================
@@ -1274,43 +1380,161 @@ struct TsConfigPaths {
     mappings: Vec<(String, Vec<String>)>,
 }
 
+/// Loads `tsconfig.json` & `tsconfig.base.json` (plus package-level tsconfigs), following
+/// recursive `extends` chains with exact child-overrides-parent precedence.
 fn load_tsconfig_paths(root: &Path) -> TsConfigPaths {
-    let mut result = TsConfigPaths::default();
-    for candidate in ["tsconfig.base.json", "tsconfig.json"] {
-        let path = root.join(candidate);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+    let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut base_url = String::new();
+
+    // Load parent/base configs first, then root tsconfig.json, then package tsconfigs so child overrides win.
+    let mut config_files: Vec<std::path::PathBuf> =
+        vec![root.join("tsconfig.base.json"), root.join("tsconfig.json")];
+    for rel_dir in discover_js_workspace_dirs(root) {
+        if rel_dir.is_empty() {
             continue;
-        };
-        let stripped = strip_jsonc(&raw);
-        let Ok(json) = serde_json::from_str::<Value>(&stripped) else {
-            continue;
-        };
-        if let Some(opts) = json.get("compilerOptions") {
-            if let Some(base) = opts.get("baseUrl").and_then(Value::as_str) {
-                let norm = normalize_rel_path(base);
-                result.base_url = if norm == "." { String::new() } else { norm };
+        }
+        for name in ["tsconfig.json", "tsconfig.app.json", "tsconfig.lib.json"] {
+            let p = root.join(&rel_dir).join(name);
+            if p.is_file() {
+                config_files.push(p);
             }
-            if let Some(paths_obj) = opts.get("paths").and_then(Value::as_object) {
-                for (alias, targets_val) in paths_obj {
-                    if let Some(arr) = targets_val.as_array() {
-                        let targets: Vec<String> = arr
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(normalize_rel_path)
-                            .collect();
-                        if !targets.is_empty() {
-                            result.mappings.push((alias.clone(), targets));
-                        }
+        }
+    }
+
+    for cfg_path in config_files {
+        if !cfg_path.is_file() {
+            continue;
+        }
+        let mut visited = HashSet::new();
+        let (cfg_base, cfg_paths) = load_tsconfig_chain(root, &cfg_path, &mut visited);
+        if !cfg_base.is_empty() {
+            base_url = cfg_base;
+        }
+        for (alias, targets) in cfg_paths {
+            merged.insert(alias, targets);
+        }
+    }
+
+    TsConfigPaths {
+        base_url,
+        mappings: merged.into_iter().collect(),
+    }
+}
+
+fn load_tsconfig_chain(
+    root: &Path,
+    cfg_path: &Path,
+    visited: &mut HashSet<std::path::PathBuf>,
+) -> (String, BTreeMap<String, Vec<String>>) {
+    let canon = std::fs::canonicalize(cfg_path).unwrap_or_else(|_| cfg_path.to_path_buf());
+    if !visited.insert(canon) {
+        return (String::new(), BTreeMap::new());
+    }
+    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+        return (String::new(), BTreeMap::new());
+    };
+    let stripped = strip_jsonc(&raw);
+    let Ok(json) = serde_json::from_str::<Value>(&stripped) else {
+        return (String::new(), BTreeMap::new());
+    };
+
+    let cfg_dir = cfg_path.parent().unwrap_or(root);
+    let mut base_url = String::new();
+    let mut paths_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    // 1. Resolve parent `extends` first (string or array of strings).
+    let mut parents: Vec<String> = Vec::new();
+    match json.get("extends") {
+        Some(Value::String(s)) => parents.push(s.clone()),
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    parents.push(s.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    for parent_spec in parents {
+        if let Some(parent_path) = resolve_tsconfig_extends_path(cfg_dir, &parent_spec) {
+            let (p_base, p_paths) = load_tsconfig_chain(root, &parent_path, visited);
+            if !p_base.is_empty() {
+                base_url = p_base;
+            }
+            for (k, v) in p_paths {
+                paths_map.insert(k, v);
+            }
+        }
+    }
+
+    // 2. Apply child `compilerOptions` overrides on top of parent.
+    let rel_cfg_dir = cfg_dir
+        .strip_prefix(root)
+        .ok()
+        .map(|p| normalize_rel_path(&p.to_string_lossy()))
+        .unwrap_or_default();
+
+    if let Some(opts) = json.get("compilerOptions") {
+        if let Some(base) = opts.get("baseUrl").and_then(Value::as_str) {
+            let norm = normalize_rel_path(base);
+            let combined = if norm == "." || norm.is_empty() {
+                rel_cfg_dir.clone()
+            } else if rel_cfg_dir.is_empty() {
+                norm
+            } else {
+                resolve_relative_posix(&rel_cfg_dir, &norm)
+            };
+            base_url = combined;
+        }
+        if let Some(paths_obj) = opts.get("paths").and_then(Value::as_object) {
+            let effective_base = if !base_url.is_empty() {
+                base_url.clone()
+            } else {
+                rel_cfg_dir
+            };
+            for (alias, targets_val) in paths_obj {
+                if let Some(arr) = targets_val.as_array() {
+                    let targets: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|t| {
+                            let clean = normalize_rel_path(t);
+                            if effective_base.is_empty() {
+                                clean
+                            } else {
+                                resolve_relative_posix(&effective_base, &clean)
+                            }
+                        })
+                        .collect();
+                    if !targets.is_empty() {
+                        paths_map.insert(alias.clone(), targets);
                     }
                 }
             }
         }
     }
-    result
+
+    (base_url, paths_map)
+}
+
+fn resolve_tsconfig_extends_path(cfg_dir: &Path, spec: &str) -> Option<std::path::PathBuf> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = cfg_dir.join(trimmed);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let with_json = cfg_dir.join(format!("{trimmed}.json"));
+    if with_json.is_file() {
+        return Some(with_json);
+    }
+    None
 }
 
 fn discover_js_package_entry_map(root: &Path) -> HashMap<String, Vec<String>> {
-    let mut map = HashMap::new();
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for rel_dir in discover_js_workspace_dirs(root) {
         if rel_dir.is_empty() {
             continue;
@@ -1331,100 +1555,311 @@ fn discover_js_package_entry_map(root: &Path) -> HashMap<String, Vec<String>> {
                 entries.push(join_posix(&rel_dir, &normalize_rel_path(rel_entry)));
             }
         }
+        // Parse Node/TS `exports` field (`.` root and `./subpath` entries!).
+        if let Some(exports) = json.get("exports") {
+            match exports {
+                Value::String(s) => {
+                    entries.push(join_posix(&rel_dir, &normalize_rel_path(s)));
+                }
+                Value::Object(obj) => {
+                    let has_subpaths = obj.keys().any(|k| k.starts_with('.'));
+                    if has_subpaths {
+                        for (subkey, subval) in obj {
+                            let mut sub_targets = Vec::new();
+                            collect_export_target_strings(subval, &rel_dir, &mut sub_targets);
+                            if subkey == "." {
+                                entries.extend(sub_targets);
+                            } else if let Some(clean_sub) = subkey.strip_prefix("./") {
+                                let full_spec = format!("{name}/{clean_sub}");
+                                map.entry(full_spec).or_default().extend(sub_targets);
+                            }
+                        }
+                    } else {
+                        collect_export_target_strings(exports, &rel_dir, &mut entries);
+                    }
+                }
+                _ => {}
+            }
+        }
         entries.push(format!("{rel_dir}/src/public-api.ts"));
         entries.push(format!("{rel_dir}/src/index.ts"));
         entries.push(format!("{rel_dir}/index.ts"));
-        map.insert(name.to_string(), entries);
+        map.entry(name.to_string()).or_default().extend(entries);
     }
     map
 }
 
-fn resolve_file_import(
+fn collect_export_target_strings(val: &Value, rel_dir: &str, out: &mut Vec<String>) {
+    match val {
+        Value::String(s) => out.push(join_posix(rel_dir, &normalize_rel_path(s))),
+        Value::Array(arr) => {
+            for item in arr {
+                collect_export_target_strings(item, rel_dir, out);
+            }
+        }
+        Value::Object(obj) => {
+            for cond in ["source", "types", "import", "default", "require"] {
+                if let Some(v) = obj.get(cond) {
+                    collect_export_target_strings(v, rel_dir, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn discover_cargo_crate_src_map(root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for rel_dir in discover_cargo_workspace_dirs(root) {
+        let cargo_path = if rel_dir.is_empty() {
+            root.join("Cargo.toml")
+        } else {
+            root.join(&rel_dir).join("Cargo.toml")
+        };
+        let Ok(raw) = std::fs::read_to_string(&cargo_path) else {
+            continue;
+        };
+        let parsed = parse_cargo_toml(&raw);
+        if let Some(pkg) = parsed.package_name {
+            let ident = pkg.replace('-', "_");
+            let src_dir = if rel_dir.is_empty() {
+                "src".to_string()
+            } else {
+                format!("{rel_dir}/src")
+            };
+            map.insert(ident, src_dir);
+        }
+    }
+    map
+}
+
+fn resolve_file_imports(
     source_path: &str,
     specifier: &str,
     kind: &str,
     all_files: &HashSet<String>,
     ts_aliases: &TsConfigPaths,
     pkg_entries: &HashMap<String, Vec<String>>,
-) -> Option<String> {
+    crate_src_map: &HashMap<String, String>,
+) -> Vec<String> {
     if kind == "rustMod" {
         let dir = parent_dir(source_path);
-        for cand in [
-            join_posix(dir, &format!("{specifier}.rs")),
-            join_posix(dir, &format!("{specifier}/mod.rs")),
-        ] {
-            if all_files.contains(&cand) {
-                return Some(cand);
-            }
+        let file_name = source_path.rsplit('/').next().unwrap_or(source_path);
+        let stem = file_name.strip_suffix(".rs").unwrap_or(file_name);
+        let mut candidates = Vec::new();
+        // Rust 2018 submodules: `foo.rs` can declare `mod bar;` -> `foo/bar.rs` or `foo/bar/mod.rs`!
+        if !matches!(stem, "lib" | "main" | "mod") {
+            let sub_base = join_posix(dir, stem);
+            candidates.push(join_posix(&sub_base, &format!("{specifier}.rs")));
+            candidates.push(join_posix(&sub_base, &format!("{specifier}/mod.rs")));
         }
-        return None;
+        candidates.push(join_posix(dir, &format!("{specifier}.rs")));
+        candidates.push(join_posix(dir, &format!("{specifier}/mod.rs")));
+        return candidates
+            .into_iter()
+            .find(|c| all_files.contains(c))
+            .into_iter()
+            .collect();
     }
 
     if kind == "rustUse" {
+        let mut out = Vec::new();
         let crate_src = rust_crate_src_dir(source_path);
-        if let Some(rest) = specifier.strip_prefix("crate::") {
-            let first = rest.split("::").next().unwrap_or("").trim();
-            if !first.is_empty() {
-                for cand in [
-                    join_posix(crate_src, &format!("{first}.rs")),
-                    join_posix(crate_src, &format!("{first}/mod.rs")),
-                ] {
-                    if all_files.contains(&cand) {
-                        return Some(cand);
-                    }
+        for expanded in expand_rust_use_braces(specifier) {
+            if let Some(rest) = expanded.strip_prefix("crate::") {
+                if let Some(found) = resolve_rust_segments(crate_src, rest, all_files) {
+                    out.push(found);
                 }
-            }
-        } else if let Some(rest) = specifier.strip_prefix("super::") {
-            let dir = parent_dir(source_path);
-            let parent = parent_dir(dir);
-            let first = rest.split("::").next().unwrap_or("").trim();
-            if !first.is_empty() {
-                for cand in [
-                    join_posix(dir, &format!("{first}.rs")),
-                    join_posix(parent, &format!("{first}.rs")),
-                    join_posix(parent, &format!("{first}/mod.rs")),
-                ] {
-                    if all_files.contains(&cand) {
-                        return Some(cand);
+            } else if let Some(rest) = expanded.strip_prefix("self::") {
+                let dir = parent_dir(source_path);
+                let file_name = source_path.rsplit('/').next().unwrap_or(source_path);
+                let stem = file_name.strip_suffix(".rs").unwrap_or(file_name);
+                let self_base = if matches!(stem, "lib" | "main" | "mod") {
+                    dir.to_string()
+                } else {
+                    join_posix(dir, stem)
+                };
+                if let Some(found) = resolve_rust_segments(&self_base, rest, all_files)
+                    .or_else(|| resolve_rust_segments(dir, rest, all_files))
+                {
+                    out.push(found);
+                }
+            } else if let Some(rest) = expanded.strip_prefix("super::") {
+                let dir = parent_dir(source_path);
+                let parent = parent_dir(dir);
+                if let Some(found) = resolve_rust_segments(parent, rest, all_files)
+                    .or_else(|| resolve_rust_segments(dir, rest, all_files))
+                {
+                    out.push(found);
+                }
+            } else {
+                // Cross-crate workspace imports (`use dc_core::security::...` -> `crates/dc-core/src/security.rs` or `lib.rs`).
+                let mut segs = expanded.split("::");
+                if let Some(first_crate) = segs.next()
+                    && let Some(other_src) = crate_src_map.get(first_crate.trim())
+                {
+                    let rest: String = segs.collect::<Vec<_>>().join("::");
+                    if let Some(found) = (!rest.is_empty())
+                        .then(|| resolve_rust_segments(other_src, &rest, all_files))
+                        .flatten()
+                        .or_else(|| {
+                            let lib_rs = join_posix(other_src, "lib.rs");
+                            all_files.contains(&lib_rs).then_some(lib_rs)
+                        })
+                    {
+                        out.push(found);
                     }
                 }
             }
         }
-        return None;
+        out.sort();
+        out.dedup();
+        return out;
     }
 
     // 1. Relative TS/JS import
     if specifier.starts_with('.') {
         let base = resolve_relative_posix(parent_dir(source_path), specifier);
-        return probe_ts_js_candidates(&base, all_files);
+        return probe_ts_js_candidates(&base, all_files)
+            .into_iter()
+            .collect();
     }
 
-    // 2. tsconfig.json `paths` aliases
+    // 2. tsconfig.json `paths` aliases (already resolved against each tsconfig's baseUrl/dir)
     for (alias_pat, targets) in &ts_aliases.mappings {
         if let Some(wildcard) = match_alias_pattern(alias_pat, specifier) {
             for target_pat in targets {
-                let substituted = target_pat.replace('*', wildcard);
-                let full_base = if ts_aliases.base_url.is_empty() {
-                    normalize_rel_path(&substituted)
-                } else {
-                    join_posix(&ts_aliases.base_url, &normalize_rel_path(&substituted))
-                };
-                if let Some(found) = probe_ts_js_candidates(&full_base, all_files) {
-                    return Some(found);
+                let substituted = normalize_rel_path(&target_pat.replace('*', wildcard));
+                if let Some(found) = probe_ts_js_candidates(&substituted, all_files) {
+                    return vec![found];
                 }
             }
         }
     }
 
-    // 3. Workspace package import
+    // 3. Workspace package & subpath `exports` import
     if let Some(entries) = pkg_entries.get(specifier) {
         for entry in entries {
             if let Some(found) = probe_ts_js_candidates(entry, all_files) {
-                return Some(found);
+                return vec![found];
+            }
+        }
+    }
+    // Check wildcard/prefix subpath match for workspace packages (e.g. `@scope/pkg/utils`)
+    for (pkg_key, entries) in pkg_entries {
+        if let Some(sub) = specifier.strip_prefix(&format!("{pkg_key}/")) {
+            for entry in entries {
+                let pkg_base = parent_dir(entry);
+                let cand = join_posix(pkg_base, sub);
+                if let Some(found) = probe_ts_js_candidates(&cand, all_files) {
+                    return vec![found];
+                }
             }
         }
     }
 
+    // 4. Fallback `tsconfig.json` `baseUrl` bare module resolution
+    if !ts_aliases.base_url.is_empty() && !specifier.starts_with('.') {
+        let base_candidate = join_posix(&ts_aliases.base_url, specifier);
+        if let Some(found) = probe_ts_js_candidates(&base_candidate, all_files) {
+            return vec![found];
+        }
+    }
+
+    Vec::new()
+}
+
+fn expand_rust_use_braces(specifier: &str) -> Vec<String> {
+    let trimmed = specifier.trim();
+    if let Some(open) = trimmed.find('{')
+        && let Some(close) = trimmed.rfind('}')
+        && close > open
+    {
+        let prefix = trimmed[..open].trim();
+        let inner = &trimmed[open + 1..close];
+        let mut expanded = Vec::new();
+        for item in inner.split(',') {
+            let clean = item.trim().split(" as ").next().unwrap_or("").trim();
+            if clean.is_empty() || clean == "self" {
+                let bare = prefix.trim_end_matches("::");
+                if !bare.is_empty() {
+                    expanded.push(bare.to_string());
+                }
+            } else {
+                expanded.push(format!("{prefix}{clean}"));
+            }
+        }
+        return expanded;
+    }
+    vec![
+        trimmed
+            .split(" as ")
+            .next()
+            .unwrap_or(trimmed)
+            .trim()
+            .to_string(),
+    ]
+}
+
+fn resolve_rust_segments(
+    base_dir: &str,
+    rest: &str,
+    all_files: &HashSet<String>,
+) -> Option<String> {
+    let segments: Vec<&str> = rest
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*" && !s.starts_with('{'))
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    // Walk deepest module prefix first (`crate::a::b::Item` -> try `a/b.rs`, `a/b/mod.rs`, then `a.rs`, `a/mod.rs`).
+    for depth in (1..=segments.len()).rev() {
+        let joined = segments[..depth].join("/");
+        for cand in [
+            join_posix(base_dir, &format!("{joined}.rs")),
+            join_posix(base_dir, &format!("{joined}/mod.rs")),
+        ] {
+            if all_files.contains(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_qualified_type_id<'a>(
+    type_name: &str,
+    source_file: &str,
+    name_to_ids: &'a HashMap<String, Vec<String>>,
+) -> Option<&'a String> {
+    let candidates = name_to_ids.get(type_name)?;
+    if candidates.len() == 1 {
+        return candidates.first();
+    }
+    // 1. Exact same file match (`source_file::TypeName`)
+    let same_file = format!("{source_file}::{type_name}");
+    if let Some(exact) = candidates.iter().find(|id| **id == same_file) {
+        return Some(exact);
+    }
+    // 2. Same parent directory / workspace package group match
+    let src_dir = parent_dir(source_file);
+    if !src_dir.is_empty()
+        && let Some(sibling) = candidates
+            .iter()
+            .find(|id| id.starts_with(&format!("{src_dir}/")))
+    {
+        return Some(sibling);
+    }
+    let src_group = derive_file_group(source_file);
+    if let Some(same_group) = candidates
+        .iter()
+        .find(|id| derive_file_group(id.split("::").next().unwrap_or("")) == src_group)
+    {
+        return Some(same_group);
+    }
+    // Ambiguous identically named type across unrelated modules: refuse false conflation!
     None
 }
 
@@ -1509,68 +1944,96 @@ fn parse_cargo_lock_into_graph(
     }
 
     let mut packages: Vec<LockPkg> = Vec::new();
-    let mut current: Option<LockPkg> = None;
-    let mut in_deps = false;
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed == "[[package]]" {
-            if let Some(pkg) = current.take()
-                && !pkg.name.is_empty()
-            {
-                packages.push(pkg);
-            }
-            current = Some(LockPkg::default());
-            in_deps = false;
-            continue;
-        }
-        let Some(pkg) = current.as_mut() else {
-            continue;
-        };
-        if in_deps {
-            extract_quoted_strings(trimmed, &mut pkg.deps);
-            if trimmed.contains(']') {
-                in_deps = false;
-            }
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            if key == "name" {
-                pkg.name = val.trim_matches('"').to_string();
-            } else if key == "version" {
-                pkg.version = Some(val.trim_matches('"').to_string());
-            } else if key == "dependencies" {
-                extract_quoted_strings(val, &mut pkg.deps);
-                in_deps = !val.contains(']');
-            }
-        }
-    }
-    if let Some(pkg) = current
-        && !pkg.name.is_empty()
+    if let Ok(doc) = toml::from_str::<toml::Value>(raw)
+        && let Some(pkg_arr) = doc.get("package").and_then(toml::Value::as_array)
     {
-        packages.push(pkg);
+        for entry in pkg_arr {
+            let Some(tbl) = entry.as_table() else {
+                continue;
+            };
+            let Some(name) = tbl.get("name").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let version = tbl
+                .get("version")
+                .and_then(toml::Value::as_str)
+                .map(ToOwned::to_owned);
+            let deps = tbl
+                .get("dependencies")
+                .and_then(toml::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            packages.push(LockPkg {
+                name: name.to_string(),
+                version,
+                deps,
+            });
+        }
     }
+
+    // Count how many distinct versions exist per crate name so multi-version crates (`syn 1.x` & `syn 2.x`)
+    // are kept as separate `cargo:syn@1.0.109` vs `cargo:syn@2.0.90` nodes without collapsing transitive edges!
+    let mut versions_by_name: HashMap<String, Vec<String>> = HashMap::new();
+    for pkg in &packages {
+        if let Some(v) = &pkg.version {
+            versions_by_name
+                .entry(pkg.name.clone())
+                .or_default()
+                .push(v.clone());
+        }
+    }
+
+    let make_cargo_id = |name: &str, ver: Option<&str>| -> (String, String) {
+        let multi = versions_by_name.get(name).is_some_and(|vs| vs.len() > 1);
+        match (multi, ver) {
+            (true, Some(v)) if !v.is_empty() => {
+                (format!("cargo:{name}@{v}"), format!("{name}@{v}"))
+            }
+            _ => (format!("cargo:{name}"), name.to_string()),
+        }
+    };
 
     for pkg in &packages {
-        let src_id = format!("cargo:{}", pkg.name);
+        let (src_id, src_label) = make_cargo_id(&pkg.name, pkg.version.as_deref());
         ensure_ext_node(
             nodes,
             &src_id,
-            &pkg.name,
+            &src_label,
             pkg.version.as_deref(),
             "cargo",
             "rust",
         );
         for dep_entry in &pkg.deps {
-            // Entries in Cargo.lock may be `"serde"` or `"serde 1.0.200 (registry+...)"`.
-            let dep_name = dep_entry.split_whitespace().next().unwrap_or(dep_entry);
-            if dep_name.is_empty() || dep_name == pkg.name {
+            // Entries in Cargo.lock may be `"serde"` or `"syn 2.0.90"` or `"syn 2.0.90 (registry+...)"`.
+            let mut parts = dep_entry.split_whitespace();
+            let dep_name = parts.next().unwrap_or("");
+            let dep_ver = parts.next().filter(|tok| !tok.starts_with('('));
+            if dep_name.is_empty() {
                 continue;
             }
-            let target_id = format!("cargo:{dep_name}");
-            ensure_ext_node(nodes, &target_id, dep_name, None, "cargo", "rust");
+            let resolved_ver = dep_ver.or_else(|| {
+                versions_by_name
+                    .get(dep_name)
+                    .filter(|vs| vs.len() == 1)
+                    .and_then(|vs| vs.first().map(String::as_str))
+            });
+            let (target_id, target_label) = make_cargo_id(dep_name, resolved_ver);
+            if target_id == src_id {
+                continue;
+            }
+            ensure_ext_node(
+                nodes,
+                &target_id,
+                &target_label,
+                resolved_ver,
+                "cargo",
+                "rust",
+            );
             if seen_edges.insert((
                 src_id.clone(),
                 target_id.clone(),
@@ -1598,7 +2061,44 @@ fn parse_pnpm_lock_into_graph(
     edges: &mut Vec<ArchEdge>,
     seen_edges: &mut HashSet<(String, String, ArchEdgeKind)>,
 ) {
+    // First pass: detect multi-version packages so duplicate versions get distinct `npm:name@ver` IDs.
+    let mut versions_by_name: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut section = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            section = trimmed.trim_end_matches(':').to_string();
+            continue;
+        }
+        if matches!(section.as_str(), "packages" | "snapshots")
+            && indent == 2
+            && trimmed.ends_with(':')
+        {
+            let raw_key = trimmed
+                .trim_end_matches(':')
+                .trim_matches(|c| c == '\'' || c == '"');
+            let (name, version) = split_pnpm_pkg_key(raw_key);
+            if !name.is_empty()
+                && let Some(ver) = version
+            {
+                versions_by_name.entry(name).or_default().insert(ver);
+            }
+        }
+    }
+
+    let make_npm_id = |name: &str, ver: Option<&str>| -> (String, String) {
+        let multi = versions_by_name.get(name).is_some_and(|vs| vs.len() > 1);
+        match (multi, ver) {
+            (true, Some(v)) if !v.is_empty() => (format!("npm:{name}@{v}"), format!("{name}@{v}")),
+            _ => (format!("npm:{name}"), name.to_string()),
+        }
+    };
+
+    section.clear();
     let mut current_pkg: Option<String> = None;
     let mut in_deps = false;
 
@@ -1624,11 +2124,11 @@ fn parse_pnpm_lock_into_graph(
                     .trim_matches(|c| c == '\'' || c == '"');
                 let (name, version) = split_pnpm_pkg_key(raw_key);
                 if !name.is_empty() {
-                    let node_id = format!("npm:{name}");
+                    let (node_id, label) = make_npm_id(&name, version.as_deref());
                     ensure_ext_node(
                         nodes,
                         &node_id,
-                        &name,
+                        &label,
                         version.as_deref(),
                         "npm",
                         "typescript",
@@ -1650,13 +2150,20 @@ fn parse_pnpm_lock_into_graph(
                 && let Some((k, v)) = trimmed.split_once(':')
             {
                 let dep_name = k.trim().trim_matches(|c| c == '\'' || c == '"');
-                let dep_ver = v.trim().trim_matches(|c| c == '\'' || c == '"');
+                let dep_ver = v
+                    .trim()
+                    .trim_matches(|c| c == '\'' || c == '"')
+                    .split('(')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
                 if !dep_name.is_empty() {
-                    let target_id = format!("npm:{dep_name}");
+                    let (target_id, target_label) =
+                        make_npm_id(dep_name, (!dep_ver.is_empty()).then_some(dep_ver));
                     ensure_ext_node(
                         nodes,
                         &target_id,
-                        dep_name,
+                        &target_label,
                         Some(dep_ver),
                         "npm",
                         "typescript",

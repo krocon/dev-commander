@@ -157,11 +157,22 @@ fn build_entry(path: &Path, name: String, meta: &std::fs::Metadata) -> ScratchFi
 
 fn validate_scratch_name(name: &str) -> DcResult<()> {
     let trimmed = name.trim();
+    const WINDOWS_RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem_upper = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let has_illegal_win_char = trimmed
+        .chars()
+        .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'));
     if trimmed.is_empty()
         || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || has_illegal_win_char
+        || WINDOWS_RESERVED.contains(&stem_upper.as_str())
         || trimmed.chars().any(|c| c.is_control() || c == '\0')
     {
         return Err(DcError::new(

@@ -22,3 +22,4 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `reqwest` & `rustls` | MIT / Apache-2.0 / ISC | Native Rust async HTTP/1.1, HTTP/2, TLS (`rustls`), gzip/brotli/deflate, streaming, and cookie-jar client |
 | `tokio`, `serde`, `serde_json`, `sha2` | MIT / Apache-2.0 | Async runtime, serialization, content hashing |
 | Playwright (`@playwright/test`) & `axe-core` (`@axe-core/playwright`) | Apache-2.0 / MPL-2.0 | End-to-end browser verification & automated WCAG AA accessibility auditing |
+| `toml` (Rust TOML parser) | MIT OR Apache-2.0 | Standards-compliant `Cargo.toml` manifest & dependency graph parsing in `dc-arch` |

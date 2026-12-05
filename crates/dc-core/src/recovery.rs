@@ -142,13 +142,63 @@ impl RecoveryJournal {
         Ok(())
     }
 
-    /// Detects whether a previous session ended unexpectedly (stale `session.lock` with `clean_shutdown == false`).
+    /// Detects whether a previous session ended unexpectedly (stale `session.lock` with
+    /// `clean_shutdown == false` whose owning PID is no longer alive, preventing multi-window false alarms).
     pub fn detect_unclean_shutdown(&self) -> DcResult<Option<RecoverySessionState>> {
         let lock_path = self.session_lock_path();
         match read_json_optional::<RecoverySessionState>(&lock_path)? {
-            Some(state) if !state.clean_shutdown => Ok(Some(state)),
+            Some(state) if !state.clean_shutdown => {
+                // Only report a crash if the lock belongs to a dead process (not another live IDE window).
+                if state.pid != 0 && state.pid != std::process::id() && is_process_alive(state.pid)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(state))
+            }
             _ => Ok(None),
         }
+    }
+
+    /// Lists recoverable dirty buffers AND reports any corrupted snapshot files quarantined/skipped.
+    pub fn list_recoverable_buffers_checked(
+        &self,
+    ) -> DcResult<(Vec<RecoveryBufferEntry>, Vec<String>)> {
+        let buffers_dir = self.buffers_dir();
+        if !buffers_dir.is_dir() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let mut entries = Vec::new();
+        let mut corrupt_files = Vec::new();
+        let iter =
+            std::fs::read_dir(&buffers_dir).map_err(|err| DcError::from_io(err, &buffers_dir))?;
+        for item in iter {
+            let entry = item.map_err(|err| DcError::from_io(err, &buffers_dir))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            match read_json_optional::<RecoveryBufferEntry>(&path) {
+                Ok(Some(buf)) => entries.push(buf),
+                Ok(None) => {}
+                Err(err) => {
+                    corrupt_files.push(format!(
+                        "{}: {}",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("unknown"),
+                        err.message
+                    ));
+                }
+            }
+        }
+
+        entries.sort_by(|a, b| {
+            b.saved_at_ms
+                .cmp(&a.saved_at_ms)
+                .then_with(|| a.buffer_id.cmp(&b.buffer_id))
+        });
+        Ok((entries, corrupt_files))
     }
 
     /// Atomically persists an unsaved or untitled editor buffer snapshot into the recovery journal.
@@ -172,30 +222,7 @@ impl RecoveryJournal {
 
     /// Lists all recoverable dirty buffers for this workspace, sorted newest-first.
     pub fn list_recoverable_buffers(&self) -> DcResult<Vec<RecoveryBufferEntry>> {
-        let buffers_dir = self.buffers_dir();
-        if !buffers_dir.is_dir() {
-            return Ok(Vec::new());
-        }
-
-        let mut entries = Vec::new();
-        let iter =
-            std::fs::read_dir(&buffers_dir).map_err(|err| DcError::from_io(err, &buffers_dir))?;
-        for item in iter {
-            let entry = item.map_err(|err| DcError::from_io(err, &buffers_dir))?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            if let Ok(Some(buf)) = read_json_optional::<RecoveryBufferEntry>(&path) {
-                entries.push(buf);
-            }
-        }
-
-        entries.sort_by(|a, b| {
-            b.saved_at_ms
-                .cmp(&a.saved_at_ms)
-                .then_with(|| a.buffer_id.cmp(&b.buffer_id))
-        });
+        let (entries, _) = self.list_recoverable_buffers_checked()?;
         Ok(entries)
     }
 
@@ -448,6 +475,39 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn short_sha256_hex(bytes: &[u8], len: usize) -> String {
     let full = sha256_hex(bytes);
     full.chars().take(len).collect()
+}
+
+/// Returns `true` if a process with `pid` is currently alive on the host OS.
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // On Unix, `kill -0 <pid>` probes process existence without sending a signal.
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+            })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 fn current_epoch_ms() -> u64 {
