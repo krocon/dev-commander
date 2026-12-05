@@ -1,5 +1,6 @@
 export * from './editor-backend.api';
 export * from './editor-hit-test';
+export * from './editor-wrap-layout';
 export * from './editor-clipboard.service';
 export * from './editor-intelligence.models';
 export * from './editor-minimap.component';

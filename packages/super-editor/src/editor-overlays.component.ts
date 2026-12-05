@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { DcIconComponent, DcSymbolIconComponent } from '@dev-commander/ui-kit';
 import { ClipboardHistoryEntry } from './editor-clipboard.service';
 import {
@@ -9,12 +9,19 @@ import {
   EditorPeekLocation,
   EditorSignatureHelp,
 } from './editor-intelligence.models';
+import { clampOverlayPosition } from './editor-wrap-layout';
 
 @Component({
   selector: 'dc-editor-completion-popup',
   imports: [DcSymbolIconComponent, DcIconComponent],
   template: `
-    <div class="ov-completion" role="listbox" aria-label="Code completion suggestions">
+    <div
+      class="ov-completion"
+      role="listbox"
+      aria-label="Code completion suggestions"
+      [style.left.px]="position().leftPx"
+      [style.top.px]="position().topPx"
+    >
       <div class="ov-comp-list">
         @for (item of items(); track item.label + item.kind; let idx = $index) {
           <button
@@ -48,8 +55,6 @@ import {
   styles: `
     .ov-completion {
       position: absolute;
-      left: 72px;
-      top: 48px;
       z-index: 50;
       display: flex;
       max-width: 560px;
@@ -133,10 +138,27 @@ import {
 export class EditorCompletionPopupComponent {
   readonly items = input.required<readonly EditorCompletionItem[]>();
   readonly activeIndex = input<number>(0);
+  readonly anchorLeft = input<number>(72);
+  readonly anchorTop = input<number>(28);
+  readonly lineHeightPx = input<number>(20);
+  readonly containerWidth = input<number>(800);
+  readonly containerHeight = input<number>(500);
   readonly activeIndexChange = output<number>();
   readonly accepted = output<EditorCompletionItem>();
 
   readonly activeItem = computed(() => this.items()[this.activeIndex()] ?? this.items()[0] ?? null);
+  readonly position = computed(() => {
+    const hasDocs = Boolean(this.activeItem()?.documentation);
+    return clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      hasDocs ? 520 : 288,
+      230,
+      this.containerWidth(),
+      this.containerHeight(),
+    );
+  });
 }
 
 @Component({
@@ -312,13 +334,27 @@ export class EditorPeekZoneComponent {
   readonly selectedLocation = computed(
     () => this.locations()[this.selectedIdx()] ?? this.locations()[0] ?? null,
   );
+
+  constructor() {
+    effect(() => {
+      void this.locations();
+      this.selectedIdx.set(0);
+    });
+  }
 }
 
 @Component({
   selector: 'dc-editor-clipboard-popup',
   imports: [DcIconComponent],
   template: `
-    <div class="ov-clip" role="dialog" aria-label="Paste from Clipboard History">
+    <div
+      class="ov-clip"
+      role="dialog"
+      aria-label="Paste from Clipboard History"
+      [style.left.px]="position().leftPx"
+      [style.top.px]="position().topPx"
+      (keydown)="onKeydown($event)"
+    >
       <header class="ov-clip-head">
         <span class="ov-clip-title">
           <dc-icon name="paste" [size]="13" tone="accent" />
@@ -340,7 +376,6 @@ export class EditorPeekZoneComponent {
         aria-label="Filter clipboard history"
         [value]="filter()"
         (input)="onFilter($event)"
-        (keydown.escape)="closed.emit()"
       />
       <div class="ov-clip-list" role="listbox" aria-label="Copied entries">
         @for (entry of filtered(); track entry.id; let idx = $index) {
@@ -348,8 +383,9 @@ export class EditorPeekZoneComponent {
             type="button"
             role="option"
             class="ov-clip-row"
-            [class.active]="idx === 0"
-            [attr.aria-selected]="idx === 0"
+            [class.active]="idx === clampedActiveIndex()"
+            [attr.aria-selected]="idx === clampedActiveIndex()"
+            (mouseenter)="activeIndex.set(idx)"
             (click)="selected.emit(entry)"
           >
             <span class="ov-clip-idx">{{ idx + 1 }}</span>
@@ -365,8 +401,6 @@ export class EditorPeekZoneComponent {
   styles: `
     .ov-clip {
       position: absolute;
-      right: 20px;
-      top: 44px;
       z-index: 55;
       width: 360px;
       background: var(--dc-bg-surface);
@@ -469,18 +503,71 @@ export class EditorPeekZoneComponent {
 })
 export class EditorClipboardPopupComponent {
   readonly entries = input.required<readonly ClipboardHistoryEntry[]>();
+  readonly anchorLeft = input<number>(120);
+  readonly anchorTop = input<number>(36);
+  readonly lineHeightPx = input<number>(20);
+  readonly containerWidth = input<number>(800);
+  readonly containerHeight = input<number>(500);
   readonly selected = output<ClipboardHistoryEntry>();
   readonly closed = output<void>();
 
   readonly filter = signal<string>('');
+  readonly activeIndex = signal<number>(0);
   readonly filtered = computed(() => {
     const q = this.filter().trim().toLowerCase();
     if (!q) return this.entries();
     return this.entries().filter((e) => e.text.toLowerCase().includes(q));
   });
+  readonly clampedActiveIndex = computed(() => {
+    const len = this.filtered().length;
+    if (len === 0) return 0;
+    return Math.max(0, Math.min(this.activeIndex(), len - 1));
+  });
+  readonly position = computed(() =>
+    clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      364,
+      280,
+      this.containerWidth(),
+      this.containerHeight(),
+    ),
+  );
 
   onFilter(event: Event): void {
     this.filter.set((event.target as HTMLInputElement).value);
+    this.activeIndex.set(0);
+  }
+
+  onKeydown(event: KeyboardEvent): void {
+    const list = this.filtered();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closed.emit();
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (list.length > 0) {
+        this.activeIndex.set((this.clampedActiveIndex() + 1) % list.length);
+      }
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.length > 0) {
+        this.activeIndex.set((this.clampedActiveIndex() - 1 + list.length) % list.length);
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const chosen = list[this.clampedActiveIndex()];
+      if (chosen) {
+        this.selected.emit(chosen);
+      }
+    }
   }
 }
 
@@ -585,7 +672,13 @@ export class EditorHunkPeekComponent {
   imports: [DcIconComponent],
   template: `
     @if (signatureHelp(); as sig) {
-      <div class="se-sig-popup" role="status" aria-label="Parameter hints">
+      <div
+        class="se-sig-popup"
+        role="status"
+        aria-label="Parameter hints"
+        [style.left.px]="signaturePos().leftPx"
+        [style.top.px]="signaturePos().topPx"
+      >
         <span class="se-sig-text">{{ sig.signatures[sig.activeSignature]?.label }}</span>
         <button
           type="button"
@@ -599,7 +692,13 @@ export class EditorHunkPeekComponent {
     }
 
     @if (hoverCard(); as hover) {
-      <div class="se-hover-card" role="dialog" aria-label="Symbol documentation">
+      <div
+        class="se-hover-card"
+        role="dialog"
+        aria-label="Symbol documentation"
+        [style.left.px]="hoverPos().leftPx"
+        [style.top.px]="hoverPos().topPx"
+      >
         <div class="se-hover-head">
           <code>{{ hover.signature }}</code>
           <button
@@ -622,12 +721,21 @@ export class EditorHunkPeekComponent {
     }
 
     @if (codeActionsOpen() && codeActions().length > 0) {
-      <div class="se-code-actions" role="menu" aria-label="Code Actions and Quick Fixes">
-        @for (action of codeActions(); track action.id) {
+      <div
+        class="se-code-actions"
+        role="menu"
+        aria-label="Code Actions and Quick Fixes"
+        [style.left.px]="codeActionsPos().leftPx"
+        [style.top.px]="codeActionsPos().topPx"
+        (keydown)="onCodeActionKeydown($event)"
+      >
+        @for (action of codeActions(); track action.id; let idx = $index) {
           <button
             type="button"
             role="menuitem"
             class="se-ca-item"
+            [class.active]="idx === activeCodeActionIdx()"
+            (mouseenter)="activeCodeActionIdx.set(idx)"
             (click)="codeActionSelected.emit(action)"
           >
             <dc-icon
@@ -652,6 +760,8 @@ export class EditorHunkPeekComponent {
         class="se-rename-box"
         role="dialog"
         aria-label="Rename symbol"
+        [style.left.px]="renamePos().leftPx"
+        [style.top.px]="renamePos().topPx"
         (submit)="onRenameSubmit($event)"
       >
         <dc-icon name="edit" [size]="13" tone="accent" />
@@ -681,8 +791,6 @@ export class EditorHunkPeekComponent {
     .se-code-actions,
     .se-rename-box {
       position: absolute;
-      left: 84px;
-      top: 12px;
       z-index: 48;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
@@ -750,6 +858,7 @@ export class EditorHunkPeekComponent {
       cursor: pointer;
     }
 
+    .se-ca-item.active,
     .se-ca-item:hover {
       background: var(--dc-bg-selected);
     }
@@ -806,6 +915,13 @@ export class EditorFloatingOverlaysComponent {
   readonly codeActions = input<readonly EditorCodeActionItem[]>([]);
   readonly inlineRenameOpen = input<boolean>(false);
   readonly inlineRenameDraft = input<string>('');
+  readonly anchorLeft = input<number>(84);
+  readonly anchorTop = input<number>(28);
+  readonly hoverAnchorLeft = input<number | null>(null);
+  readonly hoverAnchorTop = input<number | null>(null);
+  readonly lineHeightPx = input<number>(20);
+  readonly containerWidth = input<number>(800);
+  readonly containerHeight = input<number>(500);
 
   readonly signatureClosed = output<void>();
   readonly hoverClosed = output<void>();
@@ -815,6 +931,80 @@ export class EditorFloatingOverlaysComponent {
   readonly renameDraftChange = output<string>();
   readonly renameCommitted = output<void>();
   readonly renameCanceled = output<void>();
+
+  readonly activeCodeActionIdx = signal<number>(0);
+
+  readonly signaturePos = computed(() => {
+    // Prefer placing signature help directly ABOVE the caret line when room exists.
+    const aboveTop = this.anchorTop() - 36;
+    if (aboveTop >= 8) {
+      return {
+        leftPx: Math.max(8, Math.min(this.anchorLeft(), Math.max(8, this.containerWidth() - 320))),
+        topPx: aboveTop,
+      };
+    }
+    return clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      320,
+      34,
+      this.containerWidth(),
+      this.containerHeight(),
+    );
+  });
+
+  readonly hoverPos = computed(() =>
+    clampOverlayPosition(
+      this.hoverAnchorLeft() ?? this.anchorLeft(),
+      this.hoverAnchorTop() ?? this.anchorTop(),
+      this.lineHeightPx(),
+      420,
+      140,
+      this.containerWidth(),
+      this.containerHeight(),
+    ),
+  );
+
+  readonly codeActionsPos = computed(() =>
+    clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      260,
+      Math.min(240, Math.max(56, this.codeActions().length * 30 + 16)),
+      this.containerWidth(),
+      this.containerHeight(),
+    ),
+  );
+
+  readonly renamePos = computed(() =>
+    clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      290,
+      44,
+      this.containerWidth(),
+      this.containerHeight(),
+    ),
+  );
+
+  onCodeActionKeydown(event: KeyboardEvent): void {
+    const items = this.codeActions();
+    if (items.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.activeCodeActionIdx.set((this.activeCodeActionIdx() + 1) % items.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.activeCodeActionIdx.set((this.activeCodeActionIdx() - 1 + items.length) % items.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const item = items[this.activeCodeActionIdx()];
+      if (item) this.codeActionSelected.emit(item);
+    }
+  }
 
   onRenameInput(event: Event): void {
     this.renameDraftChange.emit((event.target as HTMLInputElement).value);

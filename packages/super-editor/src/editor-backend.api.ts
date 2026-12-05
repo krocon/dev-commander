@@ -1,5 +1,30 @@
 import { InjectionToken } from '@angular/core';
-import { autoClosePartnerFor, expandPostfixClient, transformTextCase } from './editor-hit-test';
+import {
+  autoClosePartnerFor,
+  codePointLength,
+  codePointToUtf16Index,
+  computeBracketColorMap,
+  expandPostfixClient,
+  sliceCodePoints,
+  toCodePoints,
+  transformTextCase,
+} from './editor-hit-test';
+import { computeFoldRangesClient, FoldRange, StickyLine, StructureSymbol } from './ide-features';
+
+export type EditorViewId = 'primary' | 'secondary';
+
+export type MoveDirection =
+  'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd';
+
+export type MoveGranularity = 'char' | 'word' | 'subword' | 'line' | 'document';
+
+export interface BracketColorSpan {
+  readonly lineNumber: number;
+  readonly col: number;
+  readonly ch: string;
+  readonly depth: number;
+  readonly unmatched: boolean;
+}
 
 export type LineEnding = 'lf' | 'crlf' | 'cr';
 
@@ -93,16 +118,20 @@ export interface FrameLine {
   lineNumber: number;
   text: string;
   displayWidth: number;
+  rawLength?: number;
   runnableScript?: string | null;
 }
 
 export interface ViewportFrame {
   totalLines: number;
+  totalVisibleLines?: number;
   firstLine: number;
   firstCol: number;
+  maxLineCols?: number;
   lineEnding: LineEnding;
   encoding: EncodingKind;
   dirty: boolean;
+  readOnly?: boolean;
   language: LanguageId;
   indentStyle: IndentStyle;
   caret: EditorPosition;
@@ -111,6 +140,7 @@ export interface ViewportFrame {
   spans: HighlightSpan[][];
   decorations: FrameDecoration[];
   colors: FrameColorSwatch[];
+  foldedLineStarts?: readonly number[];
 }
 
 export interface SearchOptions {
@@ -230,40 +260,72 @@ export interface EditorBackendApi {
     visibleRows: number,
     firstCol?: number,
     visibleCols?: number,
+    viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
-  insertText(bufferId: string, text: string): Promise<ViewportFrame>;
-  insertWithAutoClose(bufferId: string, ch: string): Promise<ViewportFrame>;
-  insertNewline(bufferId: string): Promise<ViewportFrame>;
-  deleteBackward(bufferId: string): Promise<ViewportFrame>;
-  deleteForward(bufferId: string): Promise<ViewportFrame>;
-  setCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
-  addCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
-  toggleCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame>;
+  insertText(bufferId: string, text: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  insertWithAutoClose(bufferId: string, ch: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  insertNewline(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  deleteBackward(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  deleteForward(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  setCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
+  addCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
+  toggleCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
   setSelection(
     bufferId: string,
     anchor: EditorPosition,
     head: EditorPosition,
+    viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
   setBlockSelection(
     bufferId: string,
     anchor: EditorPosition,
     head: EditorPosition,
+    viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
-  clearSecondaryCarets(bufferId: string): Promise<ViewportFrame>;
-  undoCursor(bufferId: string): Promise<ViewportFrame>;
-  getSelectedText(bufferId: string): Promise<SelectionCopyPayload>;
-  cutSelection(bufferId: string): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }>;
-  pasteText(bufferId: string, text: string, wholeLine?: boolean): Promise<ViewportFrame>;
+  clearSecondaryCarets(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  undoCursor(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  moveCarets?(
+    bufferId: string,
+    direction: MoveDirection,
+    granularity: MoveGranularity,
+    extend?: boolean,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
+  getSelectedText(bufferId: string, viewId?: EditorViewId): Promise<SelectionCopyPayload>;
+  cutSelection(
+    bufferId: string,
+    viewId?: EditorViewId,
+  ): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }>;
+  pasteText(
+    bufferId: string,
+    text: string,
+    wholeLine?: boolean,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
   moveSelectedText(
     bufferId: string,
     targetPos: EditorPosition,
     copyOnly?: boolean,
+    viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
   replaceRange(
     bufferId: string,
     start: EditorPosition,
     end: EditorPosition,
     text: string,
+    viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
   replaceSingleMatch(
     bufferId: string,
@@ -271,9 +333,13 @@ export interface EditorBackendApi {
     replacement: string,
     options: SearchOptions,
   ): Promise<ViewportFrame>;
-  undo(bufferId: string): Promise<ViewportFrame>;
-  redo(bufferId: string): Promise<ViewportFrame>;
-  runOperation(bufferId: string, operation: EditOperation): Promise<ViewportFrame>;
+  undo(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  redo(bufferId: string, viewId?: EditorViewId): Promise<ViewportFrame>;
+  runOperation(
+    bufferId: string,
+    operation: EditOperation,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
   search(bufferId: string, query: string, options: SearchOptions): Promise<SearchMatch[]>;
   replaceAll(
     bufferId: string,
@@ -289,6 +355,25 @@ export interface EditorBackendApi {
     encoding: EncodingKind,
     mode?: 'reopen' | 'save',
   ): Promise<ViewportFrame>;
+  setReadOnly?(bufferId: string, readOnly: boolean): Promise<ViewportFrame>;
+  toggleFold?(
+    bufferId: string,
+    startLine: number,
+    collapsedStarts?: readonly number[],
+  ): Promise<ViewportFrame>;
+  getMinimapSlice?(bufferId: string, maxSamples?: number): Promise<string[]>;
+  getBracketColors?(
+    bufferId: string,
+    firstLine: number,
+    visibleRows: number,
+  ): Promise<BracketColorSpan[]>;
+  getBufferOutline?(bufferId: string): Promise<StructureSymbol[]>;
+  getBufferFolds?(bufferId: string): Promise<FoldRange[]>;
+  getBufferStickyLines?(
+    bufferId: string,
+    topLine: number,
+    maxSticky?: number,
+  ): Promise<StickyLine[]>;
   replaceAllText?(bufferId: string, text: string): Promise<ViewportFrame>;
   setDecorations(
     bufferId: string,
@@ -303,25 +388,83 @@ interface BufferSnapshot {
   carets: Caret[];
 }
 
+type UndoCoalesceKind = 'insert' | 'deleteBackward' | 'deleteForward' | 'none';
+type UndoCharClass = 'word' | 'space' | 'punct' | 'newline';
+
+interface UndoCoalesceState {
+  kind: UndoCoalesceKind;
+  charClass: UndoCharClass;
+  timestampMs: number;
+}
+
+interface ViewportWindow {
+  firstLine: number;
+  visibleRows: number;
+  firstCol: number;
+  visibleCols: number;
+}
+
 interface MemoryBuffer {
   id: string;
   title: string;
   path: string | null;
   text: string;
   savedText: string;
+  rawBytes: Uint8Array | null;
   lineEnding: LineEnding;
   encoding: EncodingKind;
   language: LanguageId;
   indentStyle: IndentStyle;
   carets: Caret[];
+  secondaryCarets: Caret[];
   cursorHistory: Caret[][];
   undoStack: BufferSnapshot[];
   redoStack: BufferSnapshot[];
+  lastCoalesce: UndoCoalesceState | null;
   decorations: DecorationItem[];
-  lastViewport: { firstLine: number; visibleRows: number; firstCol: number; visibleCols: number };
+  collapsedFolds: Set<number>;
+  lastViewport: ViewportWindow;
+  secondaryViewport: ViewportWindow;
   readOnly: boolean;
   truncated: boolean;
   largeFileWarning: string | null;
+}
+
+const UNDO_COALESCE_WINDOW_MS = 750;
+
+function classifyUndoChar(text: string): UndoCharClass {
+  if (!text || text.includes('\n')) {
+    return 'newline';
+  }
+  const ch = text[0] ?? '';
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    return 'word';
+  }
+  if (/\s/.test(ch)) {
+    return 'space';
+  }
+  return 'punct';
+}
+
+function encodingToWebLabel(encoding: EncodingKind): string {
+  switch (encoding) {
+    case 'utf8':
+    case 'utf8Bom':
+      return 'utf-8';
+    case 'utf16Le':
+      return 'utf-16le';
+    case 'utf16Be':
+      return 'utf-16be';
+    case 'windows1252':
+    case 'latin1':
+      return 'windows-1252';
+    case 'shiftJis':
+      return 'shift_jis';
+    case 'eucKr':
+      return 'euc-kr';
+    case 'gb18030':
+      return 'gb18030';
+  }
 }
 
 export function detectLanguageFromPath(path: string | null | undefined): LanguageId {
@@ -422,21 +565,33 @@ function posToOffset(text: string, pos: EditorPosition): number {
   for (let i = 0; i < lineIdx; i += 1) {
     offset += (lines[i]?.length ?? 0) + 1;
   }
-  const lineLen = lines[lineIdx]?.length ?? 0;
-  const col = Math.max(0, Math.min(pos.column - 1, lineLen));
-  return offset + col;
+  const lineText = lines[lineIdx] ?? '';
+  const colUtf16 = codePointToUtf16Index(lineText, Math.max(0, pos.column - 1));
+  return offset + colUtf16;
 }
 
 function offsetToPos(text: string, offset: number): EditorPosition {
   const clamped = Math.max(0, Math.min(offset, text.length));
   let line = 1;
   let col = 1;
-  for (let i = 0; i < clamped; i += 1) {
-    if (text[i] === '\n') {
+  for (let i = 0; i < clamped;) {
+    const code = text.charCodeAt(i);
+    if (code === 10) {
       line += 1;
       col = 1;
+      i += 1;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < clamped &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      col += 1;
+      i += 2;
     } else {
       col += 1;
+      i += 1;
     }
   }
   return { line, column: col };
@@ -928,22 +1083,28 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     const normalized = normalizeNewlines(rawText);
     const language = options.language ?? detectLanguageFromPath(options.path ?? options.title);
 
+    const rawBytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(rawText) : null;
     const buf: MemoryBuffer = {
       id,
       title: options.title,
       path: options.path ?? null,
       text: normalized,
       savedText: normalized,
+      rawBytes,
       lineEnding,
       encoding: 'utf8',
       language,
       indentStyle: { useTabs: false, size: 2 },
       carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
+      secondaryCarets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       cursorHistory: [],
       undoStack: [],
       redoStack: [],
+      lastCoalesce: null,
       decorations: [],
-      lastViewport: { firstLine: 1, visibleRows: 40, firstCol: 0, visibleCols: 160 },
+      collapsedFolds: new Set<number>(),
+      lastViewport: { firstLine: 1, visibleRows: 40, firstCol: 0, visibleCols: 240 },
+      secondaryViewport: { firstLine: 1, visibleRows: 40, firstCol: 0, visibleCols: 240 },
       readOnly: Boolean(options.readOnly || options.truncated),
       truncated: Boolean(options.truncated),
       largeFileWarning: options.largeFileWarning ?? null,
@@ -1020,430 +1181,813 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     firstLine: number,
     visibleRows: number,
     firstCol = 0,
-    visibleCols = 160,
+    visibleCols = 240,
+    viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    buf.lastViewport = { firstLine, visibleRows, firstCol, visibleCols };
-    return this.buildFrame(buf, firstLine, visibleRows, firstCol, visibleCols);
-  }
-
-  async insertText(bufferId: string, text: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    const normalizedInsert = normalizeNewlines(text);
-    this.pushSnapshot(buf);
-
-    const ranges = buf.carets
-      .map((c) => {
-        const [s, e] = orderedCaret(c);
-        return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
-      })
-      .sort((a, b) => a.start - b.start);
-
-    let nextText = buf.text;
-    for (let i = ranges.length - 1; i >= 0; i -= 1) {
-      const r = ranges[i];
-      if (!r) {
-        continue;
-      }
-      nextText = nextText.slice(0, r.start) + normalizedInsert + nextText.slice(r.end);
-    }
-
-    let shift = 0;
-    buf.text = nextText;
-    buf.carets = ranges.map((r) => {
-      const caretOffset = r.start + shift + normalizedInsert.length;
-      shift += normalizedInsert.length - (r.end - r.start);
-      const pos = offsetToPos(buf.text, caretOffset);
-      return { anchor: pos, head: pos };
+    return this.withView(buf, viewId, () => {
+      buf.lastViewport = { firstLine, visibleRows, firstCol, visibleCols };
+      return this.buildFrame(buf, firstLine, visibleRows, firstCol, visibleCols);
     });
-
-    return this.frameFromLastViewport(buf);
   }
 
-  async insertNewline(bufferId: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    const primary = buf.carets[0];
-    const lines = splitLines(buf.text);
-    const lineIdx = Math.max(0, (primary?.head.line ?? 1) - 1);
-    const currentLine = lines[lineIdx] ?? '';
-    const indentMatch = /^[\t ]*/.exec(currentLine);
-    const indent = indentMatch ? indentMatch[0].slice(0, (primary?.head.column ?? 1) - 1) : '';
-    return this.insertText(bufferId, `\n${indent}`);
-  }
-
-  async deleteBackward(bufferId: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushSnapshot(buf);
-
-    const ranges = buf.carets
-      .map((c) => {
-        const [s, e] = orderedCaret(c);
-        const start = posToOffset(buf.text, s);
-        const end = posToOffset(buf.text, e);
-        if (start < end) {
-          return { start, end };
-        }
-        return start > 0 ? { start: start - 1, end: start } : { start, end };
-      })
-      .sort((a, b) => a.start - b.start);
-
-    let nextText = buf.text;
-    for (let i = ranges.length - 1; i >= 0; i -= 1) {
-      const r = ranges[i];
-      if (!r || r.start === r.end) {
-        continue;
-      }
-      nextText = nextText.slice(0, r.start) + nextText.slice(r.end);
-    }
-
-    let shift = 0;
-    buf.text = nextText;
-    buf.carets = ranges.map((r) => {
-      const pos = offsetToPos(buf.text, Math.max(0, r.start + shift));
-      shift -= r.end - r.start;
-      return { anchor: pos, head: pos };
-    });
-
-    return this.frameFromLastViewport(buf);
-  }
-
-  async deleteForward(bufferId: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushSnapshot(buf);
-
-    const ranges = buf.carets
-      .map((c) => {
-        const [s, e] = orderedCaret(c);
-        const start = posToOffset(buf.text, s);
-        const end = posToOffset(buf.text, e);
-        if (start < end) {
-          return { start, end };
-        }
-        return start < buf.text.length ? { start, end: start + 1 } : { start, end };
-      })
-      .sort((a, b) => a.start - b.start);
-
-    let nextText = buf.text;
-    for (let i = ranges.length - 1; i >= 0; i -= 1) {
-      const r = ranges[i];
-      if (!r || r.start === r.end) {
-        continue;
-      }
-      nextText = nextText.slice(0, r.start) + nextText.slice(r.end);
-    }
-
-    let shift = 0;
-    buf.text = nextText;
-    buf.carets = ranges.map((r) => {
-      const pos = offsetToPos(buf.text, Math.max(0, r.start + shift));
-      shift -= r.end - r.start;
-      return { anchor: pos, head: pos };
-    });
-
-    return this.frameFromLastViewport(buf);
-  }
-
-  async setCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    const clamped = this.clampPosition(buf.text, position);
-    buf.carets = [{ anchor: clamped, head: clamped }];
-    return this.frameFromLastViewport(buf);
-  }
-
-  async addCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    const clamped = this.clampPosition(buf.text, position);
-    const exists = buf.carets.some(
-      (c) => c.head.line === clamped.line && c.head.column === clamped.column,
-    );
-    if (!exists) {
-      buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
-        comparePos(a.head, b.head),
-      );
-    }
-    return this.frameFromLastViewport(buf);
-  }
-
-  async toggleCaret(bufferId: string, position: EditorPosition): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    const clamped = this.clampPosition(buf.text, position);
-    const existingIdx = buf.carets.findIndex(
-      (c) => c.head.line === clamped.line && c.head.column === clamped.column,
-    );
-    if (existingIdx >= 0 && buf.carets.length > 1) {
-      buf.carets = buf.carets.filter((_, idx) => idx !== existingIdx);
-    } else if (existingIdx < 0) {
-      buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
-        comparePos(a.head, b.head),
-      );
-    }
-    return this.frameFromLastViewport(buf);
-  }
-
-  async setSelection(
+  async insertText(
     bufferId: string,
-    anchor: EditorPosition,
-    head: EditorPosition,
+    text: string,
+    viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    buf.carets = [
-      {
-        anchor: this.clampPosition(buf.text, anchor),
-        head: this.clampPosition(buf.text, head),
-      },
-    ];
-    return this.frameFromLastViewport(buf);
-  }
-
-  async setBlockSelection(
-    bufferId: string,
-    anchor: EditorPosition,
-    head: EditorPosition,
-  ): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    const lines = splitLines(buf.text);
-    const minLine = Math.max(1, Math.min(anchor.line, head.line));
-    const maxLine = Math.min(lines.length, Math.max(anchor.line, head.line));
-    const minCol = Math.max(1, Math.min(anchor.column, head.column));
-    const maxCol = Math.max(1, Math.max(anchor.column, head.column));
-    const nextCarets: Caret[] = [];
-    for (let line = minLine; line <= maxLine; line += 1) {
-      const maxAllowed = (lines[line - 1]?.length ?? 0) + 1;
-      nextCarets.push({
-        anchor: { line, column: Math.min(minCol, maxAllowed) },
-        head: { line, column: Math.min(maxCol, maxAllowed) },
-      });
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
     }
-    if (nextCarets.length > 0) {
-      buf.carets = nextCarets;
-    }
-    return this.frameFromLastViewport(buf);
-  }
+    return this.withView(buf, viewId, () => {
+      const normalizedInsert = normalizeNewlines(text);
+      const isPlainSingleTyping =
+        buf.carets.length === 1 &&
+        buf.carets[0] !== undefined &&
+        comparePos(buf.carets[0].anchor, buf.carets[0].head) === 0 &&
+        codePointLength(normalizedInsert) === 1 &&
+        normalizedInsert !== '\n';
+      if (isPlainSingleTyping) {
+        this.pushSnapshotCoalesced(buf, 'insert', classifyUndoChar(normalizedInsert));
+      } else {
+        this.pushSnapshot(buf);
+      }
 
-  async clearSecondaryCarets(bufferId: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    this.pushCursorHistory(buf);
-    const primary = buf.carets[0] ?? {
-      anchor: { line: 1, column: 1 },
-      head: { line: 1, column: 1 },
-    };
-    buf.carets = [primary];
-    return this.frameFromLastViewport(buf);
-  }
-
-  async undoCursor(bufferId: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    const prev = buf.cursorHistory.pop();
-    if (prev && prev.length > 0) {
-      buf.carets = prev;
-    }
-    return this.frameFromLastViewport(buf);
-  }
-
-  async insertWithAutoClose(bufferId: string, ch: string): Promise<ViewportFrame> {
-    const buf = this.requireBuffer(bufferId);
-    const closingChars = new Set([')', ']', '}', '"', "'", '`']);
-    const hasSelection = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
-    const partner = autoClosePartnerFor(ch, buf.language, '');
-
-    if (hasSelection && partner) {
-      this.pushSnapshot(buf);
       const ranges = buf.carets
         .map((c) => {
           const [s, e] = orderedCaret(c);
           return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
         })
         .sort((a, b) => a.start - b.start);
+
       let nextText = buf.text;
       for (let i = ranges.length - 1; i >= 0; i -= 1) {
         const r = ranges[i];
-        if (!r) continue;
-        const inner = nextText.slice(r.start, r.end);
-        nextText = nextText.slice(0, r.start) + ch + inner + partner + nextText.slice(r.end);
+        if (!r) {
+          continue;
+        }
+        nextText = nextText.slice(0, r.start) + normalizedInsert + nextText.slice(r.end);
       }
+
       let shift = 0;
       buf.text = nextText;
       buf.carets = ranges.map((r) => {
-        const startPos = offsetToPos(buf.text, r.start + shift + 1);
-        const endPos = offsetToPos(buf.text, r.end + shift + 1);
-        shift += 2;
-        return { anchor: startPos, head: endPos };
+        const caretOffset = r.start + shift + normalizedInsert.length;
+        shift += normalizedInsert.length - (r.end - r.start);
+        const pos = offsetToPos(buf.text, caretOffset);
+        return { anchor: pos, head: pos };
       });
-      return this.frameFromLastViewport(buf);
-    }
 
-    if (!hasSelection && buf.carets.length === 1) {
-      const primary = buf.carets[0];
-      if (primary) {
-        const offset = posToOffset(buf.text, primary.head);
-        const nextChar = buf.text[offset] ?? '';
-        // Overtype existing closing delimiter
-        if (closingChars.has(ch) && nextChar === ch) {
-          const nextPos = offsetToPos(buf.text, offset + 1);
-          buf.carets = [{ anchor: nextPos, head: nextPos }];
-          return this.frameFromLastViewport(buf);
+      this.clampOtherViewCarets(buf);
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async insertNewline(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    const primary = viewId === 'secondary' ? buf.secondaryCarets[0] : buf.carets[0];
+    const lines = splitLines(buf.text);
+    const lineIdx = Math.max(0, (primary?.head.line ?? 1) - 1);
+    const currentLine = lines[lineIdx] ?? '';
+    const indentMatch = /^[\t ]*/.exec(currentLine);
+    const indent = indentMatch ? indentMatch[0].slice(0, (primary?.head.column ?? 1) - 1) : '';
+    return this.insertText(bufferId, `\n${indent}`, viewId);
+  }
+
+  async deleteBackward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      const singleCollapsed =
+        buf.carets.length === 1 &&
+        buf.carets[0] !== undefined &&
+        comparePos(buf.carets[0].anchor, buf.carets[0].head) === 0;
+      if (singleCollapsed && buf.carets[0]) {
+        const off = posToOffset(buf.text, buf.carets[0].head);
+        const prevCh = off > 0 ? buf.text.slice(Math.max(0, off - 2), off) : '';
+        this.pushSnapshotCoalesced(buf, 'deleteBackward', classifyUndoChar(prevCh.slice(-1)));
+      } else {
+        this.pushSnapshot(buf);
+      }
+
+      const ranges = buf.carets
+        .map((c) => {
+          const [s, e] = orderedCaret(c);
+          const start = posToOffset(buf.text, s);
+          const end = posToOffset(buf.text, e);
+          if (start < end) {
+            return { start, end };
+          }
+          if (start > 0) {
+            const step =
+              start >= 2 &&
+              buf.text.charCodeAt(start - 1) >= 0xdc00 &&
+              buf.text.charCodeAt(start - 1) <= 0xdfff &&
+              buf.text.charCodeAt(start - 2) >= 0xd800 &&
+              buf.text.charCodeAt(start - 2) <= 0xdbff
+                ? 2
+                : 1;
+            return { start: start - step, end: start };
+          }
+          return { start, end };
+        })
+        .sort((a, b) => a.start - b.start);
+
+      let nextText = buf.text;
+      for (let i = ranges.length - 1; i >= 0; i -= 1) {
+        const r = ranges[i];
+        if (!r || r.start === r.end) {
+          continue;
         }
-        const pairClose = autoClosePartnerFor(ch, buf.language, nextChar);
-        if (pairClose) {
-          this.pushSnapshot(buf);
-          buf.text = buf.text.slice(0, offset) + ch + pairClose + buf.text.slice(offset);
-          const insidePos = offsetToPos(buf.text, offset + 1);
-          buf.carets = [{ anchor: insidePos, head: insidePos }];
-          return this.frameFromLastViewport(buf);
+        nextText = nextText.slice(0, r.start) + nextText.slice(r.end);
+      }
+
+      let shift = 0;
+      buf.text = nextText;
+      buf.carets = ranges.map((r) => {
+        const pos = offsetToPos(buf.text, Math.max(0, r.start + shift));
+        shift -= r.end - r.start;
+        return { anchor: pos, head: pos };
+      });
+
+      this.clampOtherViewCarets(buf);
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async deleteForward(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      this.pushSnapshot(buf);
+
+      const ranges = buf.carets
+        .map((c) => {
+          const [s, e] = orderedCaret(c);
+          const start = posToOffset(buf.text, s);
+          const end = posToOffset(buf.text, e);
+          if (start < end) {
+            return { start, end };
+          }
+          if (start < buf.text.length) {
+            const step =
+              start + 1 < buf.text.length &&
+              buf.text.charCodeAt(start) >= 0xd800 &&
+              buf.text.charCodeAt(start) <= 0xdbff &&
+              buf.text.charCodeAt(start + 1) >= 0xdc00 &&
+              buf.text.charCodeAt(start + 1) <= 0xdfff
+                ? 2
+                : 1;
+            return { start, end: start + step };
+          }
+          return { start, end };
+        })
+        .sort((a, b) => a.start - b.start);
+
+      let nextText = buf.text;
+      for (let i = ranges.length - 1; i >= 0; i -= 1) {
+        const r = ranges[i];
+        if (!r || r.start === r.end) {
+          continue;
         }
-        // Auto-close HTML/XML/JSX opening tag on '>'
-        if (
-          ch === '>' &&
-          (buf.language === 'html' ||
-            buf.language === 'xml' ||
-            buf.language === 'typeScript' ||
-            buf.language === 'javaScript')
+        nextText = nextText.slice(0, r.start) + nextText.slice(r.end);
+      }
+
+      let shift = 0;
+      buf.text = nextText;
+      buf.carets = ranges.map((r) => {
+        const pos = offsetToPos(buf.text, Math.max(0, r.start + shift));
+        shift -= r.end - r.start;
+        return { anchor: pos, head: pos };
+      });
+
+      this.clampOtherViewCarets(buf);
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async setCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      const clamped = this.clampPosition(buf.text, position);
+      buf.carets = [{ anchor: clamped, head: clamped }];
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async addCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      const clamped = this.clampPosition(buf.text, position);
+      const exists = buf.carets.some(
+        (c) => c.head.line === clamped.line && c.head.column === clamped.column,
+      );
+      if (!exists) {
+        buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
+          comparePos(a.head, b.head),
+        );
+      }
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async toggleCaret(
+    bufferId: string,
+    position: EditorPosition,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      const clamped = this.clampPosition(buf.text, position);
+      const existingIdx = buf.carets.findIndex(
+        (c) => c.head.line === clamped.line && c.head.column === clamped.column,
+      );
+      if (existingIdx >= 0 && buf.carets.length > 1) {
+        buf.carets = buf.carets.filter((_, idx) => idx !== existingIdx);
+      } else if (existingIdx < 0) {
+        buf.carets = [...buf.carets, { anchor: clamped, head: clamped }].sort((a, b) =>
+          comparePos(a.head, b.head),
+        );
+      }
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async setSelection(
+    bufferId: string,
+    anchor: EditorPosition,
+    head: EditorPosition,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      buf.carets = [
+        {
+          anchor: this.clampPosition(buf.text, anchor),
+          head: this.clampPosition(buf.text, head),
+        },
+      ];
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async setBlockSelection(
+    bufferId: string,
+    anchor: EditorPosition,
+    head: EditorPosition,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      const lines = splitLines(buf.text);
+      const minLine = Math.max(1, Math.min(anchor.line, head.line));
+      const maxLine = Math.min(lines.length, Math.max(anchor.line, head.line));
+      const minCol = Math.max(1, Math.min(anchor.column, head.column));
+      const maxCol = Math.max(1, Math.max(anchor.column, head.column));
+      const nextCarets: Caret[] = [];
+      for (let line = minLine; line <= maxLine; line += 1) {
+        const maxAllowed = codePointLength(lines[line - 1] ?? '') + 1;
+        nextCarets.push({
+          anchor: { line, column: Math.min(minCol, maxAllowed) },
+          head: { line, column: Math.min(maxCol, maxAllowed) },
+        });
+      }
+      if (nextCarets.length > 0) {
+        buf.carets = nextCarets;
+      }
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async clearSecondaryCarets(
+    bufferId: string,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      this.pushCursorHistory(buf);
+      const primary = buf.carets[0] ?? {
+        anchor: { line: 1, column: 1 },
+        head: { line: 1, column: 1 },
+      };
+      buf.carets = [primary];
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async undoCursor(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      const prev = buf.cursorHistory.pop();
+      if (prev && prev.length > 0) {
+        buf.carets = prev;
+      }
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async moveCarets(
+    bufferId: string,
+    direction: MoveDirection,
+    granularity: MoveGranularity,
+    extend = false,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      const lines = splitLines(buf.text);
+      const totalLines = Math.max(1, lines.length);
+      const hidden = this.computeHiddenLineSet(buf);
+      const lineLen = (line1: number): number => codePointLength(lines[line1 - 1] ?? '');
+
+      const nextVisibleLine = (fromLine: number, delta: -1 | 1): number => {
+        let candidate = fromLine + delta;
+        while (candidate >= 1 && candidate <= totalLines && hidden.has(candidate)) {
+          candidate += delta;
+        }
+        if (candidate < 1 || candidate > totalLines) {
+          return fromLine;
+        }
+        return candidate;
+      };
+
+      const stepWordLeft = (pos: EditorPosition, subword: boolean): EditorPosition => {
+        const chars = toCodePoints(lines[pos.line - 1] ?? '');
+        let col0 = Math.max(0, Math.min(pos.column - 1, chars.length));
+        if (col0 === 0) {
+          if (pos.line > 1) {
+            const prevLine = nextVisibleLine(pos.line, -1);
+            return { line: prevLine, column: lineLen(prevLine) + 1 };
+          }
+          return pos;
+        }
+        const isWord = (c: string): boolean => /[A-Za-z0-9_$]/.test(c);
+        const isSpace = (c: string): boolean => /\s/.test(c);
+        while (col0 > 0 && isSpace(chars[col0 - 1] ?? '')) {
+          col0 -= 1;
+        }
+        if (col0 === 0) {
+          return { line: pos.line, column: 1 };
+        }
+        if (subword && isWord(chars[col0 - 1] ?? '')) {
+          col0 -= 1;
+          while (col0 > 0 && isWord(chars[col0 - 1] ?? '')) {
+            const cur = chars[col0] ?? '';
+            const prev = chars[col0 - 1] ?? '';
+            if (cur === '_' || (/[A-Z]/.test(cur) && /[a-z0-9]/.test(prev))) {
+              break;
+            }
+            col0 -= 1;
+          }
+          return { line: pos.line, column: col0 + 1 };
+        }
+        const wordTarget = isWord(chars[col0 - 1] ?? '');
+        while (
+          col0 > 0 &&
+          !isSpace(chars[col0 - 1] ?? '') &&
+          isWord(chars[col0 - 1] ?? '') === wordTarget
         ) {
-          const before = buf.text.slice(Math.max(0, offset - 64), offset);
-          const tagMatch = /<([A-Za-z][A-Za-z0-9_-]*)(?:\s[^<>]*)?$/.exec(before);
-          const tagName = tagMatch?.[1];
-          const voids = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'area', 'col', 'wbr']);
-          if (tagName && !before.endsWith('/') && !voids.has(tagName.toLowerCase())) {
+          col0 -= 1;
+        }
+        return { line: pos.line, column: col0 + 1 };
+      };
+
+      const stepWordRight = (pos: EditorPosition, subword: boolean): EditorPosition => {
+        const chars = toCodePoints(lines[pos.line - 1] ?? '');
+        let col0 = Math.max(0, Math.min(pos.column - 1, chars.length));
+        if (col0 >= chars.length) {
+          if (pos.line < totalLines) {
+            const nextLine = nextVisibleLine(pos.line, 1);
+            return { line: nextLine, column: 1 };
+          }
+          return pos;
+        }
+        const isWord = (c: string): boolean => /[A-Za-z0-9_$]/.test(c);
+        const isSpace = (c: string): boolean => /\s/.test(c);
+        if (subword && isWord(chars[col0] ?? '')) {
+          col0 += 1;
+          while (col0 < chars.length && isWord(chars[col0] ?? '')) {
+            const cur = chars[col0] ?? '';
+            const prev = chars[col0 - 1] ?? '';
+            if (cur === '_' || (/[A-Z]/.test(cur) && /[a-z0-9]/.test(prev))) {
+              break;
+            }
+            col0 += 1;
+          }
+          return { line: pos.line, column: col0 + 1 };
+        }
+        const wordTarget = isWord(chars[col0] ?? '');
+        const spaceTarget = isSpace(chars[col0] ?? '');
+        while (
+          col0 < chars.length &&
+          (spaceTarget
+            ? isSpace(chars[col0] ?? '')
+            : !isSpace(chars[col0] ?? '') && isWord(chars[col0] ?? '') === wordTarget)
+        ) {
+          col0 += 1;
+        }
+        if (!spaceTarget) {
+          while (col0 < chars.length && isSpace(chars[col0] ?? '')) {
+            col0 += 1;
+          }
+        }
+        return { line: pos.line, column: col0 + 1 };
+      };
+
+      const moved: Caret[] = buf.carets.map((caret) => {
+        const hasSelection = comparePos(caret.anchor, caret.head) !== 0;
+        const [selStart, selEnd] = orderedCaret(caret);
+        let newHead: EditorPosition = { ...caret.head };
+        let virtualCol: number | null = null;
+
+        if (!extend && hasSelection && granularity === 'char') {
+          if (direction === 'left') {
+            return { anchor: selStart, head: selStart, virtualCol: null };
+          }
+          if (direction === 'right') {
+            return { anchor: selEnd, head: selEnd, virtualCol: null };
+          }
+        }
+
+        switch (direction) {
+          case 'left': {
+            if (granularity === 'word' || granularity === 'subword') {
+              newHead = stepWordLeft(caret.head, granularity === 'subword');
+            } else if (caret.head.column > 1) {
+              newHead = { line: caret.head.line, column: caret.head.column - 1 };
+            } else if (caret.head.line > 1) {
+              const prevLine = nextVisibleLine(caret.head.line, -1);
+              newHead = { line: prevLine, column: lineLen(prevLine) + 1 };
+            }
+            break;
+          }
+          case 'right': {
+            const maxCol = lineLen(caret.head.line) + 1;
+            if (granularity === 'word' || granularity === 'subword') {
+              newHead = stepWordRight(caret.head, granularity === 'subword');
+            } else if (caret.head.column < maxCol) {
+              newHead = { line: caret.head.line, column: caret.head.column + 1 };
+            } else if (caret.head.line < totalLines) {
+              const nextLine = nextVisibleLine(caret.head.line, 1);
+              newHead = { line: nextLine, column: 1 };
+            }
+            break;
+          }
+          case 'up': {
+            const desiredCol = caret.virtualCol ?? caret.head.column;
+            const targetLine = nextVisibleLine(caret.head.line, -1);
+            if (targetLine === caret.head.line) {
+              newHead = { line: 1, column: 1 };
+            } else {
+              newHead = {
+                line: targetLine,
+                column: Math.min(desiredCol, lineLen(targetLine) + 1),
+              };
+              virtualCol = desiredCol;
+            }
+            break;
+          }
+          case 'down': {
+            const desiredCol = caret.virtualCol ?? caret.head.column;
+            const targetLine = nextVisibleLine(caret.head.line, 1);
+            if (targetLine === caret.head.line) {
+              newHead = { line: totalLines, column: lineLen(totalLines) + 1 };
+            } else {
+              newHead = {
+                line: targetLine,
+                column: Math.min(desiredCol, lineLen(targetLine) + 1),
+              };
+              virtualCol = desiredCol;
+            }
+            break;
+          }
+          case 'lineStart': {
+            const lineText = lines[caret.head.line - 1] ?? '';
+            const firstNonWs = lineText.search(/\S/);
+            const smartCol = firstNonWs >= 0 ? firstNonWs + 1 : 1;
+            const targetCol = caret.head.column === smartCol ? 1 : smartCol;
+            newHead = { line: caret.head.line, column: targetCol };
+            break;
+          }
+          case 'lineEnd': {
+            newHead = { line: caret.head.line, column: lineLen(caret.head.line) + 1 };
+            break;
+          }
+          case 'docStart': {
+            newHead = { line: 1, column: 1 };
+            break;
+          }
+          case 'docEnd': {
+            newHead = { line: totalLines, column: lineLen(totalLines) + 1 };
+            break;
+          }
+        }
+
+        return {
+          anchor: extend ? caret.anchor : newHead,
+          head: newHead,
+          virtualCol,
+        };
+      });
+
+      // Sort and merge overlapping carets while preserving distinct multi-cursors
+      moved.sort((a, b) => comparePos(orderedCaret(a)[0], orderedCaret(b)[0]));
+      const merged: Caret[] = [];
+      for (const c of moved) {
+        const prev = merged[merged.length - 1];
+        if (prev) {
+          const [ps, pe] = orderedCaret(prev);
+          const [cs, ce] = orderedCaret(c);
+          if (comparePos(cs, pe) < 0 || (comparePos(ps, cs) === 0 && comparePos(pe, ce) === 0)) {
+            const end = comparePos(pe, ce) >= 0 ? pe : ce;
+            merged[merged.length - 1] = { anchor: ps, head: end, virtualCol: c.virtualCol };
+            continue;
+          }
+        }
+        merged.push(c);
+      }
+      buf.carets = merged;
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async insertWithAutoClose(
+    bufferId: string,
+    ch: string,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      const closingChars = new Set([')', ']', '}', '"', "'", '`']);
+      const hasSelection = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
+      const partner = autoClosePartnerFor(ch, buf.language, '');
+
+      if (hasSelection && partner) {
+        this.pushSnapshot(buf);
+        const ranges = buf.carets
+          .map((c) => {
+            const [s, e] = orderedCaret(c);
+            return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
+          })
+          .sort((a, b) => a.start - b.start);
+        let nextText = buf.text;
+        for (let i = ranges.length - 1; i >= 0; i -= 1) {
+          const r = ranges[i];
+          if (!r) continue;
+          const inner = nextText.slice(r.start, r.end);
+          nextText = nextText.slice(0, r.start) + ch + inner + partner + nextText.slice(r.end);
+        }
+        let shift = 0;
+        buf.text = nextText;
+        buf.carets = ranges.map((r) => {
+          const startPos = offsetToPos(buf.text, r.start + shift + 1);
+          const endPos = offsetToPos(buf.text, r.end + shift + 1);
+          shift += 2;
+          return { anchor: startPos, head: endPos };
+        });
+        this.clampOtherViewCarets(buf);
+        return this.frameFromLastViewport(buf);
+      }
+
+      if (!hasSelection && buf.carets.length === 1) {
+        const primary = buf.carets[0];
+        if (primary) {
+          const offset = posToOffset(buf.text, primary.head);
+          const nextChar = buf.text[offset] ?? '';
+          if (closingChars.has(ch) && nextChar === ch) {
+            const nextPos = offsetToPos(buf.text, offset + 1);
+            buf.carets = [{ anchor: nextPos, head: nextPos }];
+            return this.frameFromLastViewport(buf);
+          }
+          const pairClose = autoClosePartnerFor(ch, buf.language, nextChar);
+          if (pairClose) {
             this.pushSnapshot(buf);
-            const insertion = `></${tagName}>`;
-            buf.text = buf.text.slice(0, offset) + insertion + buf.text.slice(offset);
+            buf.text = buf.text.slice(0, offset) + ch + pairClose + buf.text.slice(offset);
             const insidePos = offsetToPos(buf.text, offset + 1);
             buf.carets = [{ anchor: insidePos, head: insidePos }];
+            this.clampOtherViewCarets(buf);
             return this.frameFromLastViewport(buf);
+          }
+          if (
+            ch === '>' &&
+            (buf.language === 'html' ||
+              buf.language === 'xml' ||
+              buf.language === 'typeScript' ||
+              buf.language === 'javaScript')
+          ) {
+            const before = buf.text.slice(Math.max(0, offset - 64), offset);
+            const tagMatch = /<([A-Za-z][A-Za-z0-9_-]*)(?:\s[^<>]*)?$/.exec(before);
+            const tagName = tagMatch?.[1];
+            const voids = new Set([
+              'br',
+              'hr',
+              'img',
+              'input',
+              'meta',
+              'link',
+              'area',
+              'col',
+              'wbr',
+            ]);
+            if (tagName && !before.endsWith('/') && !voids.has(tagName.toLowerCase())) {
+              this.pushSnapshot(buf);
+              const insertion = `></${tagName}>`;
+              buf.text = buf.text.slice(0, offset) + insertion + buf.text.slice(offset);
+              const insidePos = offsetToPos(buf.text, offset + 1);
+              buf.carets = [{ anchor: insidePos, head: insidePos }];
+              this.clampOtherViewCarets(buf);
+              return this.frameFromLastViewport(buf);
+            }
           }
         }
       }
-    }
 
-    return this.insertText(bufferId, ch);
+      return this.insertTextSync(buf, ch);
+    });
   }
 
-  async getSelectedText(bufferId: string): Promise<SelectionCopyPayload> {
+  async getSelectedText(
+    bufferId: string,
+    viewId: EditorViewId = 'primary',
+  ): Promise<SelectionCopyPayload> {
     const buf = this.requireBuffer(bufferId);
-    const hasNonEmpty = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
-    if (hasNonEmpty) {
-      const segments = buf.carets.map((c) => {
-        const [s, e] = orderedCaret(c);
-        return buf.text.slice(posToOffset(buf.text, s), posToOffset(buf.text, e));
-      });
-      return { text: segments.join('\n'), wholeLine: false, segments };
-    }
-    const lines = splitLines(buf.text);
-    const indices = this.selectedLineIndices(buf);
-    const segments = indices.map((idx) => lines[idx] ?? '');
-    return { text: `${segments.join('\n')}\n`, wholeLine: true, segments };
+    return this.withView(buf, viewId, () => {
+      const hasNonEmpty = buf.carets.some((c) => comparePos(c.anchor, c.head) !== 0);
+      if (hasNonEmpty) {
+        const segments = buf.carets.map((c) => {
+          const [s, e] = orderedCaret(c);
+          return buf.text.slice(posToOffset(buf.text, s), posToOffset(buf.text, e));
+        });
+        return { text: segments.join('\n'), wholeLine: false, segments };
+      }
+      const lines = splitLines(buf.text);
+      const indices = this.selectedLineIndices(buf);
+      const segments = indices.map((idx) => lines[idx] ?? '');
+      return { text: `${segments.join('\n')}\n`, wholeLine: true, segments };
+    });
   }
 
   async cutSelection(
     bufferId: string,
+    viewId: EditorViewId = 'primary',
   ): Promise<SelectionCopyPayload & { readonly frame: ViewportFrame }> {
-    const payload = await this.getSelectedText(bufferId);
-    this.requireBuffer(bufferId);
+    const payload = await this.getSelectedText(bufferId, viewId);
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly) {
+      return {
+        ...payload,
+        frame: this.withView(buf, viewId, () => this.frameFromLastViewport(buf)),
+      };
+    }
     if (payload.wholeLine) {
-      const frame = await this.runOperation(bufferId, 'deleteLines');
+      const frame = await this.runOperation(bufferId, 'deleteLines', viewId);
       return { ...payload, frame };
     }
-    const frame = await this.deleteBackward(bufferId);
+    const frame = await this.deleteBackward(bufferId, viewId);
     return { ...payload, frame };
   }
 
-  async pasteText(bufferId: string, text: string, wholeLine = false): Promise<ViewportFrame> {
+  async pasteText(
+    bufferId: string,
+    text: string,
+    wholeLine = false,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    const normalized = normalizeNewlines(text);
-    if (!normalized) {
-      return this.frameFromLastViewport(buf);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
     }
-    const pasteLines = normalized.split('\n');
-    // 1:1 multi-cursor paste when clipboard line count matches caret count
-    if (buf.carets.length > 1 && pasteLines.length === buf.carets.length) {
-      this.pushSnapshot(buf);
-      const ranges = buf.carets
-        .map((c, idx) => {
-          const [s, e] = orderedCaret(c);
-          return {
-            start: posToOffset(buf.text, s),
-            end: posToOffset(buf.text, e),
-            value: pasteLines[idx] ?? '',
-          };
-        })
-        .sort((a, b) => a.start - b.start);
-      let nextText = buf.text;
-      for (let i = ranges.length - 1; i >= 0; i -= 1) {
-        const r = ranges[i];
-        if (!r) continue;
-        nextText = nextText.slice(0, r.start) + r.value + nextText.slice(r.end);
+    return this.withView(buf, viewId, () => {
+      const normalized = normalizeNewlines(text);
+      if (!normalized) {
+        return this.frameFromLastViewport(buf);
       }
-      let shift = 0;
-      buf.text = nextText;
-      buf.carets = ranges.map((r) => {
-        const endOffset = r.start + shift + r.value.length;
-        shift += r.value.length - (r.end - r.start);
-        const pos = offsetToPos(buf.text, endOffset);
-        return { anchor: pos, head: pos };
-      });
-      return this.frameFromLastViewport(buf);
-    }
+      const pasteLines = normalized.split('\n');
+      if (buf.carets.length > 1 && pasteLines.length === buf.carets.length) {
+        this.pushSnapshot(buf);
+        const ranges = buf.carets
+          .map((c, idx) => {
+            const [s, e] = orderedCaret(c);
+            return {
+              start: posToOffset(buf.text, s),
+              end: posToOffset(buf.text, e),
+              value: pasteLines[idx] ?? '',
+            };
+          })
+          .sort((a, b) => a.start - b.start);
+        let nextText = buf.text;
+        for (let i = ranges.length - 1; i >= 0; i -= 1) {
+          const r = ranges[i];
+          if (!r) continue;
+          nextText = nextText.slice(0, r.start) + r.value + nextText.slice(r.end);
+        }
+        let shift = 0;
+        buf.text = nextText;
+        buf.carets = ranges.map((r) => {
+          const endOffset = r.start + shift + r.value.length;
+          shift += r.value.length - (r.end - r.start);
+          const pos = offsetToPos(buf.text, endOffset);
+          return { anchor: pos, head: pos };
+        });
+        this.clampOtherViewCarets(buf);
+        return this.frameFromLastViewport(buf);
+      }
 
-    // Whole-line paste inserts above current line when selection is empty
-    const primary = buf.carets[0];
-    if (
-      wholeLine &&
-      buf.carets.length === 1 &&
-      primary &&
-      comparePos(primary.anchor, primary.head) === 0
-    ) {
-      this.pushSnapshot(buf);
-      const lineStartOffset = posToOffset(buf.text, { line: primary.head.line, column: 1 });
-      const withNewline = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
-      buf.text = buf.text.slice(0, lineStartOffset) + withNewline + buf.text.slice(lineStartOffset);
-      const nextPos = { line: primary.head.line + 1, column: primary.head.column };
-      const clamped = this.clampPosition(buf.text, nextPos);
-      buf.carets = [{ anchor: clamped, head: clamped }];
-      return this.frameFromLastViewport(buf);
-    }
+      const primary = buf.carets[0];
+      if (
+        wholeLine &&
+        buf.carets.length === 1 &&
+        primary &&
+        comparePos(primary.anchor, primary.head) === 0
+      ) {
+        this.pushSnapshot(buf);
+        const lineStartOffset = posToOffset(buf.text, { line: primary.head.line, column: 1 });
+        const withNewline = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+        buf.text =
+          buf.text.slice(0, lineStartOffset) + withNewline + buf.text.slice(lineStartOffset);
+        const nextPos = { line: primary.head.line + 1, column: primary.head.column };
+        const clamped = this.clampPosition(buf.text, nextPos);
+        buf.carets = [{ anchor: clamped, head: clamped }];
+        this.clampOtherViewCarets(buf);
+        return this.frameFromLastViewport(buf);
+      }
 
-    return this.insertText(bufferId, normalized);
+      return this.insertTextSync(buf, normalized, false);
+    });
   }
 
   async moveSelectedText(
     bufferId: string,
     targetPos: EditorPosition,
     copyOnly = false,
+    viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    const primary = buf.carets[0];
-    if (!primary || comparePos(primary.anchor, primary.head) === 0) {
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      const primary = buf.carets[0];
+      if (!primary || comparePos(primary.anchor, primary.head) === 0) {
+        return this.frameFromLastViewport(buf);
+      }
+      const [s, e] = orderedCaret(primary);
+      const startOffset = posToOffset(buf.text, s);
+      const endOffset = posToOffset(buf.text, e);
+      const targetOffset = posToOffset(buf.text, this.clampPosition(buf.text, targetPos));
+      if (!copyOnly && targetOffset >= startOffset && targetOffset <= endOffset) {
+        return this.frameFromLastViewport(buf);
+      }
+      const fragment = buf.text.slice(startOffset, endOffset);
+      this.pushSnapshot(buf);
+      if (copyOnly) {
+        buf.text = buf.text.slice(0, targetOffset) + fragment + buf.text.slice(targetOffset);
+        const newStart = offsetToPos(buf.text, targetOffset);
+        const newEnd = offsetToPos(buf.text, targetOffset + fragment.length);
+        buf.carets = [{ anchor: newStart, head: newEnd }];
+      } else {
+        const removed = buf.text.slice(0, startOffset) + buf.text.slice(endOffset);
+        const adjustedTarget =
+          targetOffset > endOffset ? targetOffset - (endOffset - startOffset) : targetOffset;
+        buf.text = removed.slice(0, adjustedTarget) + fragment + removed.slice(adjustedTarget);
+        const newStart = offsetToPos(buf.text, adjustedTarget);
+        const newEnd = offsetToPos(buf.text, adjustedTarget + fragment.length);
+        buf.carets = [{ anchor: newStart, head: newEnd }];
+      }
+      this.clampOtherViewCarets(buf);
       return this.frameFromLastViewport(buf);
-    }
-    const [s, e] = orderedCaret(primary);
-    const startOffset = posToOffset(buf.text, s);
-    const endOffset = posToOffset(buf.text, e);
-    const targetOffset = posToOffset(buf.text, this.clampPosition(buf.text, targetPos));
-    if (!copyOnly && targetOffset >= startOffset && targetOffset <= endOffset) {
-      return this.frameFromLastViewport(buf);
-    }
-    const fragment = buf.text.slice(startOffset, endOffset);
-    this.pushSnapshot(buf);
-    if (copyOnly) {
-      buf.text = buf.text.slice(0, targetOffset) + fragment + buf.text.slice(targetOffset);
-      const newStart = offsetToPos(buf.text, targetOffset);
-      const newEnd = offsetToPos(buf.text, targetOffset + fragment.length);
-      buf.carets = [{ anchor: newStart, head: newEnd }];
-    } else {
-      const removed = buf.text.slice(0, startOffset) + buf.text.slice(endOffset);
-      const adjustedTarget =
-        targetOffset > endOffset ? targetOffset - (endOffset - startOffset) : targetOffset;
-      buf.text = removed.slice(0, adjustedTarget) + fragment + removed.slice(adjustedTarget);
-      const newStart = offsetToPos(buf.text, adjustedTarget);
-      const newEnd = offsetToPos(buf.text, adjustedTarget + fragment.length);
-      buf.carets = [{ anchor: newStart, head: newEnd }];
-    }
-    return this.frameFromLastViewport(buf);
+    });
   }
 
   async replaceRange(
@@ -1451,18 +1995,25 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     start: EditorPosition,
     end: EditorPosition,
     text: string,
+    viewId: EditorViewId = 'primary',
   ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    const s = posToOffset(buf.text, this.clampPosition(buf.text, start));
-    const e = posToOffset(buf.text, this.clampPosition(buf.text, end));
-    const lo = Math.min(s, e);
-    const hi = Math.max(s, e);
-    const normalized = normalizeNewlines(text);
-    this.pushSnapshot(buf);
-    buf.text = buf.text.slice(0, lo) + normalized + buf.text.slice(hi);
-    const endPos = offsetToPos(buf.text, lo + normalized.length);
-    buf.carets = [{ anchor: endPos, head: endPos }];
-    return this.frameFromLastViewport(buf);
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      const s = posToOffset(buf.text, this.clampPosition(buf.text, start));
+      const e = posToOffset(buf.text, this.clampPosition(buf.text, end));
+      const lo = Math.min(s, e);
+      const hi = Math.max(s, e);
+      const normalized = normalizeNewlines(text);
+      this.pushSnapshot(buf);
+      buf.text = buf.text.slice(0, lo) + normalized + buf.text.slice(hi);
+      const endPos = offsetToPos(buf.text, lo + normalized.length);
+      buf.carets = [{ anchor: endPos, head: endPos }];
+      this.clampOtherViewCarets(buf);
+      return this.frameFromLastViewport(buf);
+    });
   }
 
   async replaceSingleMatch(
@@ -1478,30 +2029,65 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return this.replaceRange(bufferId, match.start, match.end, actualReplacement);
   }
 
-  async undo(bufferId: string): Promise<ViewportFrame> {
+  async undo(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    const prev = buf.undoStack.pop();
-    if (prev) {
-      buf.redoStack.push({ text: buf.text, carets: this.cloneCarets(buf.carets) });
-      buf.text = prev.text;
-      buf.carets = prev.carets;
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
     }
-    return this.frameFromLastViewport(buf);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      const prev = buf.undoStack.pop();
+      if (prev) {
+        buf.redoStack.push({ text: buf.text, carets: this.cloneCarets(buf.carets) });
+        buf.text = prev.text;
+        buf.carets = prev.carets;
+        this.clampOtherViewCarets(buf);
+      }
+      return this.frameFromLastViewport(buf);
+    });
   }
 
-  async redo(bufferId: string): Promise<ViewportFrame> {
+  async redo(bufferId: string, viewId: EditorViewId = 'primary'): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
-    const next = buf.redoStack.pop();
-    if (next) {
-      buf.undoStack.push({ text: buf.text, carets: this.cloneCarets(buf.carets) });
-      buf.text = next.text;
-      buf.carets = next.carets;
+    if (buf.readOnly) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
     }
-    return this.frameFromLastViewport(buf);
+    return this.withView(buf, viewId, () => {
+      buf.lastCoalesce = null;
+      const next = buf.redoStack.pop();
+      if (next) {
+        buf.undoStack.push({ text: buf.text, carets: this.cloneCarets(buf.carets) });
+        buf.text = next.text;
+        buf.carets = next.carets;
+        this.clampOtherViewCarets(buf);
+      }
+      return this.frameFromLastViewport(buf);
+    });
   }
 
-  async runOperation(bufferId: string, operation: EditOperation): Promise<ViewportFrame> {
+  async runOperation(
+    bufferId: string,
+    operation: EditOperation,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
     const buf = this.requireBuffer(bufferId);
+    return this.withView(buf, viewId, () => this.runOperationSync(buf, operation));
+  }
+
+  private runOperationSync(buf: MemoryBuffer, operation: EditOperation): ViewportFrame {
+    const selectionOnlyOps = new Set<EditOperation>([
+      'selectAll',
+      'addCursorAbove',
+      'addCursorBelow',
+      'addCursorsToLineEnds',
+      'addNextOccurrence',
+      'skipNextOccurrence',
+      'selectAllOccurrences',
+      'expandWordSelection',
+    ]);
+    if (buf.readOnly && !selectionOnlyOps.has(operation)) {
+      return this.frameFromLastViewport(buf);
+    }
     const lines = splitLines(buf.text);
     const selectedLineIndexes = this.selectedLineIndices(buf);
     const primary = buf.carets[0] ?? {
@@ -1557,7 +2143,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       let sOff = posToOffset(buf.text, sPos);
       let eOff = posToOffset(buf.text, ePos);
       if (sOff === eOff) {
-        const frame = await this.runOperation(bufferId, 'expandWordSelection');
+        const frame = this.runOperationSync(buf, 'expandWordSelection');
         if (operation !== 'selectAllOccurrences') {
           return frame;
         }
@@ -2125,12 +2711,104 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   async setEncoding(
     bufferId: string,
     encoding: EncodingKind,
-    _mode: 'reopen' | 'save' = 'save',
+    mode: 'reopen' | 'save' = 'save',
   ): Promise<ViewportFrame> {
-    void _mode;
     const buf = this.requireBuffer(bufferId);
     buf.encoding = encoding;
+    if (mode === 'reopen' && buf.rawBytes && typeof TextDecoder !== 'undefined') {
+      try {
+        const decoder = new TextDecoder(encodingToWebLabel(encoding), { fatal: false });
+        const decoded = normalizeNewlines(decoder.decode(buf.rawBytes));
+        buf.text = decoded;
+        buf.savedText = decoded;
+        buf.carets = [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }];
+        buf.secondaryCarets = [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }];
+        buf.undoStack = [];
+        buf.redoStack = [];
+      } catch {
+        // Unsupported browser TextDecoder label: preserve current text while recording target encoding
+      }
+    }
     return this.frameFromLastViewport(buf);
+  }
+
+  async setReadOnly(bufferId: string, readOnly: boolean): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    buf.readOnly = readOnly;
+    return this.frameFromLastViewport(buf);
+  }
+
+  async toggleFold(
+    bufferId: string,
+    startLine: number,
+    collapsedStarts?: readonly number[],
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (collapsedStarts) {
+      buf.collapsedFolds = new Set(collapsedStarts);
+    } else if (buf.collapsedFolds.has(startLine)) {
+      buf.collapsedFolds.delete(startLine);
+    } else {
+      buf.collapsedFolds.add(startLine);
+    }
+    return this.frameFromLastViewport(buf);
+  }
+
+  async getMinimapSlice(bufferId: string, maxSamples = 600): Promise<string[]> {
+    const buf = this.requireBuffer(bufferId);
+    const allLines = splitLines(buf.text);
+    const total = allLines.length;
+    const cap = Math.max(1, Math.min(maxSamples, 2048));
+    if (total <= cap) {
+      return allLines.map((l) => l.slice(0, 120));
+    }
+    const result: string[] = [];
+    const step = total / cap;
+    for (let i = 0; i < cap; i += 1) {
+      const idx = Math.min(total - 1, Math.floor(i * step));
+      result.push((allLines[idx] ?? '').slice(0, 120));
+    }
+    return result;
+  }
+
+  async getBracketColors(
+    bufferId: string,
+    firstLine: number,
+    visibleRows: number,
+  ): Promise<BracketColorSpan[]> {
+    const buf = this.requireBuffer(bufferId);
+    const allLines = splitLines(buf.text);
+    const total = allLines.length;
+    const startLine = Math.max(1, Math.min(firstLine, total));
+    const endLine = startLine + Math.max(1, visibleRows);
+    const scanStart = total <= 50_000 ? 0 : Math.max(0, startLine - 1 - 2048);
+    const scanEnd = total <= 50_000 ? total : Math.min(total, endLine + 2048);
+    const sliceForScan = [];
+    for (let i = scanStart; i < scanEnd; i += 1) {
+      sliceForScan.push({ lineNumber: i + 1, text: allLines[i] ?? '' });
+    }
+    const map = computeBracketColorMap(sliceForScan);
+    const out: BracketColorSpan[] = [];
+    for (let ln = startLine; ln < endLine; ln += 1) {
+      const lineMap = map.get(ln);
+      if (!lineMap) continue;
+      const lineText = allLines[ln - 1] ?? '';
+      for (const info of lineMap.values()) {
+        out.push({
+          lineNumber: ln,
+          col: info.col,
+          ch: lineText[info.col] ?? '(',
+          depth: info.depth,
+          unmatched: info.unmatched,
+        });
+      }
+    }
+    return out;
+  }
+
+  async getBufferFolds(bufferId: string): Promise<FoldRange[]> {
+    const buf = this.requireBuffer(bufferId);
+    return computeFoldRangesClient(buf.text, buf.language);
   }
 
   async replaceAllText(bufferId: string, text: string): Promise<ViewportFrame> {
@@ -2198,12 +2876,122 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     return buf;
   }
 
+  private insertTextSync(buf: MemoryBuffer, text: string, allowCoalesce = true): ViewportFrame {
+    const normalizedInsert = normalizeNewlines(text);
+    const isPlainSingleTyping =
+      allowCoalesce &&
+      buf.carets.length === 1 &&
+      buf.carets[0] !== undefined &&
+      comparePos(buf.carets[0].anchor, buf.carets[0].head) === 0 &&
+      codePointLength(normalizedInsert) === 1 &&
+      normalizedInsert !== '\n';
+    if (isPlainSingleTyping) {
+      this.pushSnapshotCoalesced(buf, 'insert', classifyUndoChar(normalizedInsert));
+    } else {
+      this.pushSnapshot(buf);
+    }
+
+    const ranges = buf.carets
+      .map((c) => {
+        const [s, e] = orderedCaret(c);
+        return { start: posToOffset(buf.text, s), end: posToOffset(buf.text, e) };
+      })
+      .sort((a, b) => a.start - b.start);
+
+    let nextText = buf.text;
+    for (let i = ranges.length - 1; i >= 0; i -= 1) {
+      const r = ranges[i];
+      if (!r) continue;
+      nextText = nextText.slice(0, r.start) + normalizedInsert + nextText.slice(r.end);
+    }
+
+    let shift = 0;
+    buf.text = nextText;
+    buf.carets = ranges.map((r) => {
+      const caretOffset = r.start + shift + normalizedInsert.length;
+      shift += normalizedInsert.length - (r.end - r.start);
+      const pos = offsetToPos(buf.text, caretOffset);
+      return { anchor: pos, head: pos };
+    });
+
+    this.clampOtherViewCarets(buf);
+    return this.frameFromLastViewport(buf);
+  }
+
+  private withView<T>(buf: MemoryBuffer, viewId: EditorViewId, fn: () => T): T {
+    if (viewId !== 'secondary') {
+      return fn();
+    }
+    const savedCarets = buf.carets;
+    const savedViewport = buf.lastViewport;
+    buf.carets = buf.secondaryCarets;
+    buf.lastViewport = buf.secondaryViewport;
+    try {
+      return fn();
+    } finally {
+      buf.secondaryCarets = buf.carets;
+      buf.secondaryViewport = buf.lastViewport;
+      buf.carets = savedCarets;
+      buf.lastViewport = savedViewport;
+    }
+  }
+
+  private clampOtherViewCarets(buf: MemoryBuffer): void {
+    buf.secondaryCarets = buf.secondaryCarets.map((c) => ({
+      anchor: this.clampPosition(buf.text, c.anchor),
+      head: this.clampPosition(buf.text, c.head),
+      virtualCol: null,
+    }));
+  }
+
+  private computeHiddenLineSet(buf: MemoryBuffer): Set<number> {
+    const hidden = new Set<number>();
+    if (buf.collapsedFolds.size === 0) {
+      return hidden;
+    }
+    const ranges = computeFoldRangesClient(buf.text, buf.language);
+    for (const r of ranges) {
+      if (buf.collapsedFolds.has(r.startLine)) {
+        for (let ln = r.startLine + 1; ln <= r.endLine; ln += 1) {
+          hidden.add(ln);
+        }
+      }
+    }
+    return hidden;
+  }
+
   private pushSnapshot(buf: MemoryBuffer): void {
+    buf.lastCoalesce = null;
+    const limit = buf.text.length > 2 * 1024 * 1024 ? 16 : 128;
     buf.undoStack.push({ text: buf.text, carets: this.cloneCarets(buf.carets) });
-    if (buf.undoStack.length > 256) {
+    while (buf.undoStack.length > limit) {
       buf.undoStack.shift();
     }
     buf.redoStack = [];
+  }
+
+  private pushSnapshotCoalesced(
+    buf: MemoryBuffer,
+    kind: UndoCoalesceKind,
+    charClass: UndoCharClass,
+  ): void {
+    const now = Date.now();
+    const prev = buf.lastCoalesce;
+    const canCoalesce =
+      prev !== null &&
+      kind !== 'none' &&
+      charClass !== 'newline' &&
+      prev.kind === kind &&
+      prev.charClass === charClass &&
+      now - prev.timestampMs <= UNDO_COALESCE_WINDOW_MS &&
+      buf.undoStack.length > 0;
+    if (canCoalesce) {
+      buf.lastCoalesce = { kind, charClass, timestampMs: now };
+      buf.redoStack = [];
+      return;
+    }
+    this.pushSnapshot(buf);
+    buf.lastCoalesce = { kind, charClass, timestampMs: now };
   }
 
   private pushCursorHistory(buf: MemoryBuffer): void {
@@ -2224,7 +3012,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   private clampPosition(text: string, pos: EditorPosition): EditorPosition {
     const lines = splitLines(text);
     const line = Math.max(1, Math.min(pos.line, lines.length));
-    const maxCol = (lines[line - 1]?.length ?? 0) + 1;
+    const maxCol = codePointLength(lines[line - 1] ?? '') + 1;
     const column = Math.max(1, Math.min(pos.column, maxCol));
     return { line, column };
   }
@@ -2277,9 +3065,15 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   ): ViewportFrame {
     const allLines = splitLines(buf.text);
     const totalLines = allLines.length;
-    const startLine = Math.max(1, Math.min(firstLine, totalLines));
+    const hidden = this.computeHiddenLineSet(buf);
+    const totalVisibleLines = Math.max(1, totalLines - hidden.size);
+    let startLine = Math.max(1, Math.min(firstLine, totalLines));
+    while (startLine > 1 && hidden.has(startLine)) {
+      startLine -= 1;
+    }
     const startIdx = startLine - 1;
-    const endIdx = Math.min(totalLines, startIdx + Math.max(1, visibleRows));
+    const targetRows = Math.max(1, visibleRows);
+
     const isPackageJson = buf.title.toLowerCase() === 'package.json';
     let inScripts = false;
     if (isPackageJson) {
@@ -2306,10 +3100,31 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       }
     }
 
-    for (let idx = startIdx; idx < endIdx; idx += 1) {
+    let maxLineCols = 0;
+    const visibleLineSet = new Set<number>();
+    const sampleCap = Math.min(totalLines, 2000);
+    for (let i = 0; i < sampleCap; i += 1) {
+      const len = codePointLength(allLines[i] ?? '');
+      if (len > maxLineCols) maxLineCols = len;
+    }
+
+    let idx = startIdx;
+    while (idx < totalLines && lines.length < targetRows) {
       const fullLine = allLines[idx] ?? '';
       const lineNumber = idx + 1;
-      const sliced = fullLine.slice(firstCol, firstCol + visibleCols);
+      if (hidden.has(lineNumber)) {
+        if (isMarkup) {
+          markupState = advanceMarkupState(fullLine, markupState);
+        }
+        idx += 1;
+        continue;
+      }
+
+      const rawLength = codePointLength(fullLine);
+      if (rawLength > maxLineCols) {
+        maxLineCols = rawLength;
+      }
+      const sliced = sliceCodePoints(fullLine, firstCol, firstCol + visibleCols);
       let runnableScript: string | null = null;
       if (isPackageJson) {
         const trimmed = fullLine.trim();
@@ -2327,10 +3142,12 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         }
       }
 
+      visibleLineSet.add(lineNumber);
       lines.push({
         lineNumber,
         text: sliced,
-        displayWidth: sliced.length,
+        displayWidth: codePointLength(sliced),
+        rawLength,
         runnableScript,
       });
       spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols, markupState));
@@ -2338,20 +3155,22 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         markupState = advanceMarkupState(fullLine, markupState);
       }
       colors.push(...extractLineColorsInMemory(lineNumber, fullLine, firstCol, visibleCols));
+      idx += 1;
     }
 
     const decorations: FrameDecoration[] = [];
     for (const item of buf.decorations) {
       for (let lineNumber = item.startLine; lineNumber <= item.endLine; lineNumber += 1) {
-        if (lineNumber < startLine || lineNumber > endIdx) {
+        if (!visibleLineSet.has(lineNumber)) {
           continue;
         }
         const fullLine = allLines[lineNumber - 1] ?? '';
+        const fullLen = codePointLength(fullLine);
         const rawStart = lineNumber === item.startLine ? Math.max(0, item.startCol - 1) : 0;
         const rawEnd =
           item.wholeLine || lineNumber < item.endLine
-            ? fullLine.length
-            : Math.min(fullLine.length, Math.max(rawStart, item.endCol - 1));
+            ? fullLen
+            : Math.min(fullLen, Math.max(rawStart, item.endCol - 1));
         const colEnd = firstCol + visibleCols;
         const s = Math.max(rawStart, firstCol) - firstCol;
         const e = Math.min(rawEnd, colEnd) - firstCol;
@@ -2378,11 +3197,14 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
     return {
       totalLines,
+      totalVisibleLines,
       firstLine: startLine,
       firstCol,
+      maxLineCols,
       lineEnding: buf.lineEnding,
       encoding: buf.encoding,
       dirty: buf.text !== buf.savedText,
+      readOnly: buf.readOnly,
       language: buf.language,
       indentStyle: { ...buf.indentStyle },
       caret: { ...primary.head },
@@ -2391,6 +3213,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       spans,
       decorations,
       colors,
+      foldedLineStarts: Array.from(buf.collapsedFolds).sort((a, b) => a - b),
     };
   }
 }

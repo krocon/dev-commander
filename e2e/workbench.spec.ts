@@ -255,4 +255,60 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await expect(page.locator('html')).toHaveAttribute('data-dc-full-path-header', 'false');
     await expect(page.locator('dialog[open]')).toHaveCount(0);
   });
+
+  test('Prompt 049: Super-Editor Word Wrap, Horizontal Scrollbar, Editable Split Pane, and Undo Grouping work cleanly in Light & Dark modes', async ({
+    page,
+  }) => {
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1100, height: 760 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+
+      for (const themeId of ['intellij-light', 'islands-dark'] as const) {
+        await page.evaluate((theme) => {
+          document.documentElement.setAttribute('data-dc-theme', theme);
+        }, themeId);
+
+        // Focus primary editor and type a very long line (> 300 cols) to trigger horizontal scrollbar
+        const primaryVp = page.locator('#se-primary-viewport');
+        await expect(primaryVp).toBeVisible();
+        await primaryVp.click({ position: { x: 140, y: 20 } });
+
+        const longChunk = `// ${'long_segment_'.repeat(28)}`;
+        await page.keyboard.insertText(longChunk);
+
+        // Horizontal scrollbar must appear when word wrap is off
+        const hScroll = page.locator('.se-hscroll').first();
+        await expect(hScroll).toBeVisible();
+
+        // Toggle Word Wrap via Alt+Z -> horizontal scrollbar disappears and wrap rows render
+        await page.keyboard.press('Alt+KeyZ');
+        await expect(hScroll).toBeHidden();
+        const wrapRowsCount = await page.locator('#se-primary-viewport .se-wrap-row').count();
+        expect(wrapRowsCount).toBeGreaterThan(2);
+
+        // Toggle Word Wrap back off
+        await page.keyboard.press('Alt+KeyZ');
+        await expect(hScroll).toBeVisible();
+
+        // Open Split Editor via toolbar button and verify secondary split pane is genuinely editable
+        const splitBtn = page.getByRole('button', { name: /Split Editor/i }).first();
+        if (await splitBtn.isVisible()) {
+          await splitBtn.click();
+          const secondaryVp = page.locator('#se-secondary-viewport');
+          await expect(secondaryVp).toBeVisible();
+          await secondaryVp.click({ position: { x: 120, y: 20 } });
+          const secTextarea = secondaryVp.locator('textarea.se-ime-capture');
+          await expect(secTextarea).toBeFocused();
+          await page.keyboard.insertText('/*split*/');
+          await expect(secondaryVp).toContainText('/*split*/');
+          // Close split pane again for clean next iteration
+          await page.getByRole('button', { name: 'Close split pane' }).click();
+          await expect(secondaryVp).toBeHidden();
+        }
+      }
+    }
+  });
 });

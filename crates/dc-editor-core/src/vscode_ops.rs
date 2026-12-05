@@ -151,10 +151,21 @@ impl EditorSession {
     }
 
     /// Moves all active carets in `dir` with `granularity`, optionally extending selections.
+    ///
+    /// Preserves sticky horizontal column (`virtual_col`) during vertical `Up`/`Down` movement
+    /// and skips hidden lines inside collapsed folds.
     pub fn move_carets(&mut self, dir: MoveDirection, granularity: MoveGranularity, extend: bool) {
+        let hidden = self.hidden_line_set();
         let mut next_carets = Vec::with_capacity(self.carets.len());
         for &caret in &self.carets {
-            let next_head = if !extend
+            let is_vertical = matches!(dir, MoveDirection::Up | MoveDirection::Down);
+            let sticky_col = if is_vertical {
+                caret.virtual_col.unwrap_or(caret.head.column)
+            } else {
+                caret.head.column
+            };
+
+            let mut next_head = if !extend
                 && !caret.is_empty()
                 && granularity == MoveGranularity::Char
                 && matches!(dir, MoveDirection::Left | MoveDirection::Right)
@@ -165,16 +176,56 @@ impl EditorSession {
                 } else {
                     end
                 }
+            } else if is_vertical {
+                let total = self.document.line_count();
+                let mut target_line = caret.head.line;
+                if dir == MoveDirection::Up {
+                    while target_line > 1 {
+                        target_line -= 1;
+                        if !hidden.contains(&target_line) {
+                            break;
+                        }
+                    }
+                } else {
+                    while target_line < total {
+                        target_line += 1;
+                        if !hidden.contains(&target_line) {
+                            break;
+                        }
+                    }
+                }
+                EditorPosition::new(target_line, sticky_col)
             } else {
                 compute_moved_position(&self.document, caret.head, dir, granularity)
             };
 
-            let (clamped_head, virtual_col) = self.clamp_position(next_head);
+            // If horizontal wrap landed on a folded line, advance past hidden lines.
+            if !is_vertical && hidden.contains(&next_head.line) {
+                let total = self.document.line_count();
+                if dir == MoveDirection::Left {
+                    while next_head.line > 1 && hidden.contains(&next_head.line) {
+                        next_head.line -= 1;
+                    }
+                    next_head.column = self.document.line_len_chars(next_head.line - 1) + 1;
+                } else {
+                    while next_head.line < total && hidden.contains(&next_head.line) {
+                        next_head.line += 1;
+                    }
+                    next_head.column = 1;
+                }
+            }
+
+            let (clamped_head, clamped_vcol) = self.clamp_position(next_head);
+            let next_virtual_col = if is_vertical {
+                Some(sticky_col)
+            } else {
+                clamped_vcol
+            };
             let anchor = if extend { caret.anchor } else { clamped_head };
             next_carets.push(Caret {
                 anchor,
                 head: clamped_head,
-                virtual_col,
+                virtual_col: next_virtual_col,
             });
         }
         self.carets = next_carets;
@@ -871,10 +922,24 @@ impl EditorSession {
             }
         }
 
+        let is_plain_single_char_typing = self.carets.len() == 1
+            && self.carets[0].is_empty()
+            && actions.len() == 1
+            && matches!(
+                actions.first(),
+                Some(Action::Edit { replacement, .. })
+                if replacement.chars().count() == 1 && !replacement.contains('\n')
+            );
+
         let deltas = if edits.is_empty() {
             Vec::new()
         } else {
-            self.apply_document_edits(edits, CoalesceKind::None)
+            let coalesce = if is_plain_single_char_typing {
+                CoalesceKind::Insert
+            } else {
+                CoalesceKind::None
+            };
+            self.apply_document_edits(edits, coalesce)
         };
 
         let edit_map = EditMap::new(&deltas);
@@ -909,7 +974,9 @@ impl EditorSession {
             self.carets = next_carets;
             self.normalize_carets();
             self.block_selection = None;
-            self.document.break_undo_group();
+            if !is_plain_single_char_typing {
+                self.document.break_undo_group();
+            }
         }
     }
 }

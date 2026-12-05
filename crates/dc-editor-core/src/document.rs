@@ -4,16 +4,18 @@
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes};
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
-use ropey::Rope;
+use encoding_rs::{EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252};
+use ropey::{Rope, RopeBuilder};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_UNDO_ENTRIES: usize = 512;
+const UNDO_COALESCE_WINDOW_MS: u64 = 750;
 
 /// Line ending convention preserved on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -54,6 +56,9 @@ pub enum EncodingKind {
     Utf16Be,
     Windows1252,
     Latin1,
+    ShiftJis,
+    EucKr,
+    Gb18030,
 }
 
 impl EncodingKind {
@@ -65,15 +70,21 @@ impl EncodingKind {
             Self::Utf16Be => "UTF-16 BE",
             Self::Windows1252 => "Windows-1252",
             Self::Latin1 => "ISO-8859-1",
+            Self::ShiftJis => "Shift-JIS",
+            Self::EucKr => "EUC-KR",
+            Self::Gb18030 => "GB18030",
         }
     }
 
-    fn encoding_rs(self) -> &'static Encoding {
+    pub(crate) fn encoding_rs(self) -> &'static Encoding {
         match self {
             Self::Utf8 | Self::Utf8Bom => UTF_8,
             Self::Utf16Le => UTF_16LE,
             Self::Utf16Be => UTF_16BE,
             Self::Windows1252 | Self::Latin1 => WINDOWS_1252,
+            Self::ShiftJis => SHIFT_JIS,
+            Self::EucKr => EUC_KR,
+            Self::Gb18030 => GB18030,
         }
     }
 }
@@ -107,38 +118,69 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 
 /// Detects BOM or character encoding from raw file bytes and decodes into a Rust `String`.
 pub fn decode_bytes(raw: &[u8]) -> (String, EncodingKind) {
-    if let Some(rest) = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        let (decoded, _) = UTF_8.decode_without_bom_handling(rest);
-        return (decoded.into_owned(), EncodingKind::Utf8Bom);
+    let (encoding, bom_len) = detect_encoding_from_sample(raw, true);
+    let body = &raw[bom_len.min(raw.len())..];
+    (decode_body_with_encoding(body, encoding), encoding)
+}
+
+/// Detects encoding + BOM byte prefix length from an initial sample slice.
+pub(crate) fn detect_encoding_from_sample(
+    sample: &[u8],
+    is_complete: bool,
+) -> (EncodingKind, usize) {
+    if sample.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return (EncodingKind::Utf8Bom, 3);
     }
-    if let Some(rest) = raw.strip_prefix(&[0xFF, 0xFE]) {
-        let (decoded, _) = UTF_16LE.decode_without_bom_handling(rest);
-        return (decoded.into_owned(), EncodingKind::Utf16Le);
+    if sample.starts_with(&[0xFF, 0xFE]) {
+        return (EncodingKind::Utf16Le, 2);
     }
-    if let Some(rest) = raw.strip_prefix(&[0xFE, 0xFF]) {
-        let (decoded, _) = UTF_16BE.decode_without_bom_handling(rest);
-        return (decoded.into_owned(), EncodingKind::Utf16Be);
+    if sample.starts_with(&[0xFE, 0xFF]) {
+        return (EncodingKind::Utf16Be, 2);
     }
 
-    if let Ok(utf8_text) = std::str::from_utf8(raw) {
-        return (utf8_text.to_owned(), EncodingKind::Utf8);
+    if is_complete {
+        if std::str::from_utf8(sample).is_ok() {
+            return (EncodingKind::Utf8, 0);
+        }
+    } else if is_valid_utf8_prefix(sample) {
+        return (EncodingKind::Utf8, 0);
     }
 
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    let sample_len = raw.len().min(64 * 1024);
-    detector.feed(&raw[..sample_len], sample_len == raw.len());
+    detector.feed(sample, is_complete);
     let detected = detector.guess(None, Utf8Detection::Allow);
 
     if detected == UTF_8 {
-        let (decoded, _) = UTF_8.decode_without_bom_handling(raw);
-        return (decoded.into_owned(), EncodingKind::Utf8);
+        (EncodingKind::Utf8, 0)
+    } else if detected == WINDOWS_1252 {
+        (EncodingKind::Windows1252, 0)
+    } else if detected == SHIFT_JIS {
+        (EncodingKind::ShiftJis, 0)
+    } else if detected == EUC_KR {
+        (EncodingKind::EucKr, 0)
+    } else if detected == GB18030 {
+        (EncodingKind::Gb18030, 0)
+    } else {
+        (EncodingKind::Latin1, 0)
     }
-    if detected == WINDOWS_1252 {
-        let (decoded, _) = WINDOWS_1252.decode_without_bom_handling(raw);
-        return (decoded.into_owned(), EncodingKind::Windows1252);
+}
+
+fn is_valid_utf8_prefix(bytes: &[u8]) -> bool {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(err) => err.error_len().is_none(),
     }
-    let (decoded, _, _) = detected.decode(raw);
-    (decoded.into_owned(), EncodingKind::Latin1)
+}
+
+fn decode_body_with_encoding(body: &[u8], encoding: EncodingKind) -> String {
+    match encoding {
+        EncodingKind::Latin1 => body.iter().map(|&b| char::from(b)).collect(),
+        _ => encoding
+            .encoding_rs()
+            .decode_without_bom_handling(body)
+            .0
+            .into_owned(),
+    }
 }
 
 /// Encodes `text` (with `\n` line endings) into raw bytes with the requested `EncodingKind` and `LineEnding`.
@@ -173,7 +215,17 @@ pub fn encode_text(text: &str, encoding: EncodingKind, line_ending: LineEnding) 
             }
             out
         }
-        EncodingKind::Windows1252 | EncodingKind::Latin1 => {
+        EncodingKind::Latin1 => serialized
+            .chars()
+            .map(|ch| {
+                let code = u32::from(ch);
+                if code <= 0xFF { code as u8 } else { b'?' }
+            })
+            .collect(),
+        EncodingKind::Windows1252
+        | EncodingKind::ShiftJis
+        | EncodingKind::EucKr
+        | EncodingKind::Gb18030 => {
             let (encoded, _, _) = encoding.encoding_rs().encode(&serialized);
             encoded.into_owned()
         }
@@ -210,12 +262,34 @@ pub struct EditTransaction {
 /// `(from_char, to_char, inserted_char_len)` edit delta used for range tracking.
 pub type EditDelta = (usize, usize, usize);
 
-/// Bounded undo/redo stack with typing transaction coalescing.
+/// Bounded undo/redo stack with word-boundary and time-window typing coalescing.
 #[derive(Debug, Clone, Default)]
 pub struct UndoStack {
     undo: Vec<EditTransaction>,
     redo: Vec<EditTransaction>,
     group_broken: bool,
+    last_edit_ms: u64,
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '$'
+}
+
+fn char_class(ch: char) -> u8 {
+    if ch.is_whitespace() {
+        0
+    } else if is_word_char(ch) {
+        1
+    } else {
+        2
+    }
 }
 
 impl UndoStack {
@@ -247,6 +321,7 @@ impl UndoStack {
         self.undo.clear();
         self.redo.clear();
         self.group_broken = false;
+        self.last_edit_ms = 0;
     }
 
     pub fn push(&mut self, tx: EditTransaction) {
@@ -254,8 +329,12 @@ impl UndoStack {
             return;
         }
         self.redo.clear();
+        let now = now_millis();
+        let within_window = self.last_edit_ms == 0
+            || now.saturating_sub(self.last_edit_ms) <= UNDO_COALESCE_WINDOW_MS;
 
         if !self.group_broken
+            && within_window
             && tx.coalesce != CoalesceKind::None
             && tx.changes.len() == 1
             && let Some(prev) = self.undo.last_mut()
@@ -266,10 +345,12 @@ impl UndoStack {
             && Self::try_coalesce(prev_change, next_change, tx.coalesce)
         {
             prev.after_state_id = tx.after_state_id;
+            self.last_edit_ms = now;
             return;
         }
 
         self.group_broken = false;
+        self.last_edit_ms = now;
         self.undo.push(tx);
         if self.undo.len() > MAX_UNDO_ENTRIES {
             let overflow = self.undo.len() - MAX_UNDO_ENTRIES;
@@ -285,6 +366,14 @@ impl UndoStack {
                     && !next.new_text.contains('\n')
                     && prev.start_char + prev.new_text.chars().count() == next.start_char
                 {
+                    // Start a new undo group on word/whitespace/punctuation boundary transitions
+                    // (e.g. typing "hello world" yields 2 crisp undo steps instead of 11 chars).
+                    if let (Some(prev_last), Some(next_first)) =
+                        (prev.new_text.chars().last(), next.new_text.chars().next())
+                        && char_class(prev_last) != char_class(next_first)
+                    {
+                        return false;
+                    }
                     prev.new_text.push_str(&next.new_text);
                     return true;
                 }
@@ -296,6 +385,12 @@ impl UndoStack {
                     && !next.old_text.contains('\n')
                     && next.end_char == prev.start_char
                 {
+                    if let (Some(prev_first), Some(next_last)) =
+                        (prev.old_text.chars().next(), next.old_text.chars().last())
+                        && char_class(prev_first) != char_class(next_last)
+                    {
+                        return false;
+                    }
                     let mut combined = next.old_text.clone();
                     combined.push_str(&prev.old_text);
                     prev.start_char = next.start_char;
@@ -310,6 +405,12 @@ impl UndoStack {
                     && !next.old_text.contains('\n')
                     && next.start_char == prev.start_char
                 {
+                    if let (Some(prev_last), Some(next_first)) =
+                        (prev.old_text.chars().last(), next.old_text.chars().next())
+                        && char_class(prev_last) != char_class(next_first)
+                    {
+                        return false;
+                    }
                     prev.end_char += next.old_text.chars().count();
                     prev.old_text.push_str(&next.old_text);
                     return true;
@@ -371,8 +472,44 @@ impl Document {
         self
     }
 
-    /// Streams a file in chunks, honouring an optional `AtomicBool` cancellation token.
+    /// Streams a file directly into a `RopeBuilder` in 64 KiB chunks, honouring an optional
+    /// `AtomicBool` cancellation token without materializing multiple full-file copies in RAM.
     pub fn open_file(path: &Path, cancel: Option<&AtomicBool>) -> DcResult<Self> {
+        Self::open_file_internal(path, None, cancel)
+    }
+
+    /// Streams a file using an explicit `EncodingKind` override (used for "Reopen with Encoding").
+    pub fn open_file_with_encoding(
+        path: &Path,
+        encoding_override: EncodingKind,
+        cancel: Option<&AtomicBool>,
+    ) -> DcResult<Self> {
+        Self::open_file_internal(path, Some(encoding_override), cancel)
+    }
+
+    /// Reopens this document from disk using `encoding` (re-decoding original disk bytes).
+    pub fn reopen_with_encoding(&mut self, encoding: EncodingKind) -> DcResult<()> {
+        let Some(path) = self.path.clone() else {
+            self.encoding = encoding;
+            return Ok(());
+        };
+        let reopened = Self::open_file_with_encoding(&path, encoding, None)?;
+        self.rope = reopened.rope;
+        self.encoding = reopened.encoding;
+        self.line_ending = reopened.line_ending;
+        self.revision = self.revision.saturating_add(1);
+        self.state_id = 0;
+        self.saved_state_id = 0;
+        self.next_state_id = 1;
+        self.undo.clear();
+        Ok(())
+    }
+
+    fn open_file_internal(
+        path: &Path,
+        encoding_override: Option<EncodingKind>,
+        cancel: Option<&AtomicBool>,
+    ) -> DcResult<Self> {
         if is_cancelled(cancel) {
             return Err(DcError::with_path(
                 DcErrorCode::Cancelled,
@@ -391,13 +528,9 @@ impl Document {
         }
 
         let mut file = File::open(path).map_err(|err| DcError::from_io(err, path))?;
-        let capacity = usize::try_from(meta.len())
-            .unwrap_or(0)
-            .min(16 * 1024 * 1024);
-        let mut raw = Vec::with_capacity(capacity);
-        let mut chunk = [0_u8; STREAM_CHUNK_BYTES];
-
-        loop {
+        let mut first_buf = vec![0_u8; STREAM_CHUNK_BYTES];
+        let mut first_len = 0_usize;
+        while first_len < first_buf.len() {
             if is_cancelled(cancel) {
                 return Err(DcError::with_path(
                     DcErrorCode::Cancelled,
@@ -405,31 +538,145 @@ impl Document {
                     path,
                 ));
             }
-            let read_len = file
-                .read(&mut chunk)
+            let n = file
+                .read(&mut first_buf[first_len..])
                 .map_err(|err| DcError::from_io(err, path))?;
-            if read_len == 0 {
+            if n == 0 {
                 break;
             }
-            raw.extend_from_slice(&chunk[..read_len]);
+            first_len += n;
+        }
+        let first_slice = &first_buf[..first_len];
+        let reached_eof_in_first = first_len < first_buf.len();
+
+        let (encoding, bom_len) = match encoding_override {
+            Some(explicit) => {
+                let bom = match explicit {
+                    EncodingKind::Utf8Bom if first_slice.starts_with(&[0xEF, 0xBB, 0xBF]) => 3,
+                    EncodingKind::Utf16Le if first_slice.starts_with(&[0xFF, 0xFE]) => 2,
+                    EncodingKind::Utf16Be if first_slice.starts_with(&[0xFE, 0xFF]) => 2,
+                    _ => 0,
+                };
+                (explicit, bom)
+            }
+            None => detect_encoding_from_sample(first_slice, reached_eof_in_first),
+        };
+
+        let mut builder = RopeBuilder::new();
+        let mut detected_eol: Option<LineEnding> = None;
+        let mut pending_cr = false;
+
+        let mut push_normalized_chunk = |decoded_chunk: &str, is_last: bool| {
+            let mut normalized = String::with_capacity(decoded_chunk.len());
+            let mut chars = decoded_chunk.chars().peekable();
+
+            if pending_cr {
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                    detected_eol.get_or_insert(LineEnding::Crlf);
+                } else {
+                    detected_eol.get_or_insert(LineEnding::Cr);
+                }
+                normalized.push('\n');
+                pending_cr = false;
+            }
+
+            while let Some(ch) = chars.next() {
+                if ch == '\r' {
+                    match chars.peek() {
+                        Some(&'\n') => {
+                            let _ = chars.next();
+                            detected_eol.get_or_insert(LineEnding::Crlf);
+                            normalized.push('\n');
+                        }
+                        Some(_) => {
+                            detected_eol.get_or_insert(LineEnding::Cr);
+                            normalized.push('\n');
+                        }
+                        None => {
+                            if is_last {
+                                detected_eol.get_or_insert(LineEnding::Cr);
+                                normalized.push('\n');
+                            } else {
+                                pending_cr = true;
+                            }
+                        }
+                    }
+                } else {
+                    normalized.push(ch);
+                }
+            }
+
+            if !normalized.is_empty() {
+                builder.append(&normalized);
+            }
+        };
+
+        let mut decoder = encoding.encoding_rs().new_decoder_without_bom_handling();
+        let mut decode_buf = String::with_capacity(STREAM_CHUNK_BYTES * 2);
+
+        let mut feed_bytes = |bytes: &[u8], is_last: bool| {
+            if encoding == EncodingKind::Latin1 {
+                decode_buf.clear();
+                decode_buf.extend(bytes.iter().map(|&b| char::from(b)));
+                push_normalized_chunk(&decode_buf, is_last);
+                return;
+            }
+            let mut offset = 0_usize;
+            loop {
+                decode_buf.clear();
+                let (result, read, _) =
+                    decoder.decode_to_string(&bytes[offset..], &mut decode_buf, is_last);
+                offset += read;
+                let done_with_slice =
+                    matches!(result, encoding_rs::CoderResult::InputEmpty) && offset >= bytes.len();
+                if !decode_buf.is_empty() || (is_last && done_with_slice) {
+                    push_normalized_chunk(&decode_buf, is_last && done_with_slice);
+                }
+                if done_with_slice {
+                    break;
+                }
+                if read == 0 && decode_buf.is_empty() {
+                    // Ensure forward progress if buffer needs additional capacity.
+                    decode_buf.reserve(4096);
+                }
+            }
+        };
+
+        let first_body = &first_slice[bom_len.min(first_slice.len())..];
+        if reached_eof_in_first {
+            feed_bytes(first_body, true);
+        } else {
+            feed_bytes(first_body, false);
+            let mut chunk = vec![0_u8; STREAM_CHUNK_BYTES];
+            loop {
+                if is_cancelled(cancel) {
+                    return Err(DcError::with_path(
+                        DcErrorCode::Cancelled,
+                        "File open cancelled during streaming decode",
+                        path,
+                    ));
+                }
+                let n = file
+                    .read(&mut chunk)
+                    .map_err(|err| DcError::from_io(err, path))?;
+                if n == 0 {
+                    feed_bytes(&[], true);
+                    break;
+                }
+                feed_bytes(&chunk[..n], false);
+            }
         }
 
-        if is_cancelled(cancel) {
-            return Err(DcError::with_path(
-                DcErrorCode::Cancelled,
-                "File open cancelled before decode",
-                path,
-            ));
+        if pending_cr {
+            detected_eol.get_or_insert(LineEnding::Cr);
+            builder.append("\n");
         }
-
-        let (decoded, encoding) = decode_bytes(&raw);
-        let line_ending = detect_line_ending(&decoded);
-        let normalized = normalize_line_endings(&decoded);
 
         Ok(Self {
-            rope: Rope::from_str(&normalized),
+            rope: builder.finish(),
             encoding,
-            line_ending,
+            line_ending: detected_eol.unwrap_or(LineEnding::Lf),
             path: Some(path.to_path_buf()),
             revision: 0,
             state_id: 0,
@@ -912,5 +1159,77 @@ mod tests {
             CoalesceKind::None,
         );
         assert!(doc.text().starts_with("AACCBB"));
+    }
+
+    #[test]
+    fn streams_multi_chunk_crlf_and_extended_encodings_via_rope_builder() {
+        let dir = TempDir::new().expect("temp dir");
+
+        // Place '\r' at byte 65535 and '\n' at byte 65536 across the 64 KiB chunk boundary
+        let mut raw = vec![b'a'; STREAM_CHUNK_BYTES - 1];
+        raw.extend_from_slice(b"\r\nsecond-line\r\n");
+        let crlf_path = dir.path().join("chunk-boundary.txt");
+        fs::write(&crlf_path, &raw).expect("write");
+
+        let doc = Document::open_file(&crlf_path, None).expect("stream open");
+        assert_eq!(doc.line_ending(), LineEnding::Crlf);
+        assert_eq!(doc.line_count(), 3);
+        assert_eq!(doc.line_len_chars(0), STREAM_CHUNK_BYTES - 1);
+        assert_eq!(doc.line_text(1), "second-line");
+
+        // Shift-JIS roundtrip & reopen_with_encoding
+        let sjis_path = dir.path().join("japanese.txt");
+        let sjis_bytes = encode_text(
+            "日本語テスト\nline2",
+            EncodingKind::ShiftJis,
+            LineEnding::Lf,
+        );
+        fs::write(&sjis_path, &sjis_bytes).expect("write sjis");
+        let mut sjis_doc =
+            Document::open_file_with_encoding(&sjis_path, EncodingKind::ShiftJis, None)
+                .expect("open sjis");
+        assert_eq!(sjis_doc.encoding(), EncodingKind::ShiftJis);
+        assert_eq!(sjis_doc.text(), "日本語テスト\nline2");
+
+        // EUC-KR & GB18030 save + reopen
+        let euckr_path = dir.path().join("korean.txt");
+        let euckr_bytes = encode_text("한국어", EncodingKind::EucKr, LineEnding::Lf);
+        fs::write(&euckr_path, &euckr_bytes).expect("write euckr");
+        let euckr_doc = Document::open_file_with_encoding(&euckr_path, EncodingKind::EucKr, None)
+            .expect("open euckr");
+        assert_eq!(euckr_doc.text(), "한국어");
+
+        let gb_path = dir.path().join("chinese.txt");
+        let gb_bytes = encode_text("中文测试", EncodingKind::Gb18030, LineEnding::Lf);
+        fs::write(&gb_path, &gb_bytes).expect("write gb18030");
+        let gb_doc = Document::open_file_with_encoding(&gb_path, EncodingKind::Gb18030, None)
+            .expect("open gb18030");
+        assert_eq!(gb_doc.text(), "中文测试");
+
+        // Reopen existing doc with explicit encoding resets dirty and re-decodes disk bytes
+        sjis_doc.replace_range(0, 0, "dirty", CoalesceKind::Insert);
+        assert!(sjis_doc.is_dirty());
+        sjis_doc
+            .reopen_with_encoding(EncodingKind::ShiftJis)
+            .expect("reopen");
+        assert!(!sjis_doc.is_dirty());
+        assert_eq!(sjis_doc.text(), "日本語テスト\nline2");
+    }
+
+    #[test]
+    fn coalesces_typing_by_word_boundaries() {
+        let mut doc = Document::from_text("");
+        for (idx, ch) in "hello world".chars().enumerate() {
+            doc.replace_range(idx, idx, &ch.to_string(), CoalesceKind::Insert);
+        }
+        assert_eq!(doc.text(), "hello world");
+        // "hello" | " " | "world" -> 3 undo groups instead of 11 single-char steps
+        assert_eq!(doc.undo_stack().undo_len(), 3);
+        doc.undo();
+        assert_eq!(doc.text(), "hello ");
+        doc.undo();
+        assert_eq!(doc.text(), "hello");
+        doc.undo();
+        assert_eq!(doc.text(), "");
     }
 }

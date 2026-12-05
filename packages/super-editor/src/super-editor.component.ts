@@ -24,21 +24,20 @@ import {
   SplitPaneComponent,
 } from '@dev-commander/ui-kit';
 import {
+  BracketColorSpan,
   BufferSummary,
   CreateBufferOptions,
-  DecorationKind,
   EDITOR_BACKEND_API,
   EditOperation,
   EditorPosition,
-  EncodingKind,
+  EditorViewId,
   FrameColorSwatch,
-  FrameDecoration,
-  HighlightSpan,
   LanguageId,
   LineEnding,
+  MoveDirection,
+  MoveGranularity,
   SearchMatch,
   SearchOptions,
-  TokenKind,
   ViewportFrame,
   detectLanguageFromPath,
 } from './editor-backend.api';
@@ -47,19 +46,14 @@ import {
   ActiveColorPickerRequest,
   EditorColorPickerComponent,
 } from './editor-color-picker.component';
+import { buildEditorContextMenu, buildTabContextMenu } from './editor-context-menus.helper';
 import {
-  BracketColorInfo,
-  SelectionRect,
-  charColToVisualCol,
   compareEditorPos,
-  computeBracketColorMap,
-  computeLineSelectionRects,
   expandPostfixClient,
   findMatchingBracketInLines,
   findWordBoundsAt,
   isPositionInsideSelection,
   measureMonospaceCharWidth,
-  pixelOffsetToColumn,
 } from './editor-hit-test';
 import {
   EDITOR_INTELLIGENCE_PROVIDER,
@@ -96,7 +90,19 @@ import {
   EditorStickyBarComponent,
   EncodingSelectionEvent,
 } from './editor-pickers.component';
+import {
+  ENCODING_LABELS,
+  LINE_ENDING_LABELS,
+  READ_ONLY_ALLOWED_OPS,
+  RenderedLine,
+  RenderedRemotePresence,
+  RenderedSegment,
+  RenderedWrapRow,
+  buildRenderedLines,
+  tabScopeColorToken,
+} from './editor-render.helper';
 import { EditorSvgPreviewComponent, SvgPreviewMode } from './editor-svg-preview.component';
+import { computePositionPixelOffset, wrappedOffsetToColumn } from './editor-wrap-layout';
 import {
   FoldRange,
   LineNumberMode,
@@ -107,55 +113,8 @@ import {
 } from './ide-features';
 import { renderMarkdownGfm } from './structured-modes';
 
+export type { RenderedLine, RenderedRemotePresence, RenderedSegment, RenderedWrapRow };
 export type MarkdownPreviewMode = 'source' | 'split' | 'preview';
-
-export interface RenderedRemotePresence {
-  readonly participantId: string;
-  readonly name: string;
-  readonly colorToken: string;
-  readonly caretVisualCol: number;
-  readonly selectionStartCol: number | null;
-  readonly selectionWidthCols: number;
-}
-
-export interface RenderedSegment {
-  readonly key: string;
-  readonly text: string;
-  readonly tokenClass: string;
-  readonly decoClass: string;
-  readonly bracketClass: string;
-  readonly tooltip: string | null;
-}
-
-export interface RenderedLine {
-  readonly lineNumber: number;
-  readonly displayLineNumber: string;
-  readonly isActiveLine: boolean;
-  readonly isDebugLine: boolean;
-  readonly hasWholeLineDeco: boolean;
-  readonly wholeLineDecoClass: string;
-  readonly gutterKind: DecorationKind | null;
-  readonly runnableScript: string | null;
-  readonly foldRange: FoldRange | null;
-  readonly isFoldedHeader: boolean;
-  readonly foldedLineCount: number;
-  readonly gitHunk: EditorGitHunk | null;
-  readonly breakpoint: EditorBreakpoint | null;
-  readonly coverage: EditorCoverageLine | null;
-  readonly blame: EditorBlameAnnotation | null;
-  readonly inlineDebugValue: EditorInlineDebugValue | null;
-  readonly inlineDiagnostic: EditorInlineDiagnostic | null;
-  readonly remotePresences: readonly RenderedRemotePresence[];
-  readonly codeLenses: readonly EditorCodeLens[];
-  readonly inlayHints: readonly EditorInlayHint[];
-  readonly colors: readonly FrameColorSwatch[];
-  readonly segments: readonly RenderedSegment[];
-  readonly selectionRects: readonly SelectionRect[];
-  readonly caretCols: readonly number[];
-  readonly indentLevel: number;
-  readonly rawLength: number;
-  readonly rawText: string;
-}
 
 interface ClosedTabRecord {
   readonly title: string;
@@ -164,381 +123,10 @@ interface ClosedTabRecord {
   readonly language: ViewportFrame['language'];
 }
 
-const TOKEN_CLASS_MAP: Record<TokenKind, string> = {
-  keyword: 'syn-keyword',
-  string: 'syn-string',
-  number: 'syn-number',
-  type: 'syn-type',
-  function: 'syn-function',
-  property: 'syn-property',
-  comment: 'syn-comment',
-  operator: 'syn-operator',
-  plain: 'syn-plain',
-};
-
-const DECO_CLASS_MAP: Record<DecorationKind, string> = {
-  error: 'deco-error',
-  warning: 'deco-warning',
-  info: 'deco-info',
-  hint: 'deco-hint',
-  deprecated: 'deco-deprecated',
-  unused: 'deco-unused',
-  searchHit: 'deco-search-hit',
-};
-
-const ENCODING_LABELS: Record<EncodingKind, string> = {
-  utf8: 'UTF-8',
-  utf8Bom: 'UTF-8 BOM',
-  utf16Le: 'UTF-16 LE',
-  utf16Be: 'UTF-16 BE',
-  windows1252: 'Windows-1252',
-  latin1: 'ISO-8859-1',
-  shiftJis: 'Shift-JIS',
-  eucKr: 'EUC-KR',
-  gb18030: 'GB18030',
-};
-
-const READ_ONLY_ALLOWED_OPS: ReadonlySet<EditOperation> = new Set([
-  'expandWordSelection',
-  'addCursorAbove',
-  'addCursorBelow',
-  'addCursorsToLineEnds',
-  'addNextOccurrence',
-  'skipNextOccurrence',
-  'selectAllOccurrences',
-  'selectAll',
-]);
-
-const IGNORE_FILE_TARGETS = [
-  '.gitignore',
-  '.git/info/exclude',
-  '.prettierignore',
-  '.dockerignore',
-  '.eslintignore',
-] as const;
-
-const DIAGNOSTIC_SEVERITY_RANK: Record<EditorInlineDiagnostic['severity'], number> = {
-  error: 4,
-  warning: 3,
-  info: 2,
-  hint: 1,
-};
-
-const LINE_ENDING_LABELS: Record<LineEnding, string> = {
-  lf: 'LF',
-  crlf: 'CRLF',
-  cr: 'CR',
-};
-
-function formatDisplayLineNumber(
-  lineNumber: number,
-  activeLine: number,
-  mode: LineNumberMode,
-): string {
-  if (mode === 'absolute') return String(lineNumber);
-  if (mode === 'relative') return String(Math.abs(lineNumber - activeLine));
-  return lineNumber === activeLine ? String(lineNumber) : String(Math.abs(lineNumber - activeLine));
-}
-
-function tabScopeColorToken(path: string | null): string | null {
-  if (!path) return null;
-  const norm = path.replace(/\\/g, '/').toLowerCase();
-  if (norm.includes('.spec.') || norm.includes('.test.') || norm.includes('/tests/')) {
-    return 'var(--dc-success)';
-  }
-  if (norm.includes('crates/') || norm.endsWith('.rs') || norm.endsWith('cargo.toml')) {
-    return 'var(--dc-warning)';
-  }
-  if (norm.includes('packages/')) {
-    return 'var(--dc-accent)';
-  }
-  if (norm.endsWith('.sql') || norm.endsWith('.http')) {
-    return 'var(--syn-property)';
-  }
-  return null;
-}
-
-interface BuildRenderedOptions {
-  readonly lineNumberMode: LineNumberMode;
-  readonly bracketColorization: boolean;
-  readonly foldRanges: readonly FoldRange[];
-  readonly collapsedStarts: ReadonlySet<number>;
-  readonly gitHunks: readonly EditorGitHunk[];
-  readonly breakpoints: readonly EditorBreakpoint[];
-  readonly coverageLines: readonly EditorCoverageLine[];
-  readonly blameAnnotations: readonly EditorBlameAnnotation[];
-  readonly inlineDebugValues: readonly EditorInlineDebugValue[];
-  readonly inlineDiagnostics: readonly EditorInlineDiagnostic[];
-  readonly remotePresences: readonly EditorRemotePresence[];
-  readonly activeDebugLine: number | null;
-  readonly codeLenses: readonly EditorCodeLens[];
-  readonly inlayHints: readonly EditorInlayHint[];
-  readonly showInlayHints: boolean;
-  readonly showCodeLens: boolean;
-  readonly showInlineBlame: boolean;
-  readonly showWhitespace: boolean;
-}
-
-function buildRenderedLines(
-  frame: ViewportFrame | null,
-  opts: BuildRenderedOptions,
-): RenderedLine[] {
-  if (!frame) {
-    return [];
-  }
-
-  const activeLine = frame.caret.line;
-  const activeLineNumbers = new Set(frame.carets.map((c) => c.head.line));
-  const tabSize = Math.max(1, frame.indentStyle.size);
-
-  const caretsByLine = new Map<number, number[]>();
-  for (const caret of frame.carets) {
-    const lineObj = frame.lines.find((l) => l.lineNumber === caret.head.line);
-    const col0 = Math.max(0, caret.head.column - 1 - frame.firstCol);
-    const visualCol = lineObj ? charColToVisualCol(lineObj.text, col0, tabSize) : col0;
-    const list = caretsByLine.get(caret.head.line) ?? [];
-    list.push(visualCol);
-    caretsByLine.set(caret.head.line, list);
-  }
-
-  const decosByLine = new Map<number, FrameDecoration[]>();
-  for (const deco of frame.decorations) {
-    const list = decosByLine.get(deco.lineNumber) ?? [];
-    list.push(deco);
-    decosByLine.set(deco.lineNumber, list);
-  }
-
-  const colorsByLine = new Map<number, FrameColorSwatch[]>();
-  for (const swatch of frame.colors) {
-    const list = colorsByLine.get(swatch.lineNumber) ?? [];
-    list.push(swatch);
-    colorsByLine.set(swatch.lineNumber, list);
-  }
-
-  const foldByStart = new Map<number, FoldRange>();
-  const hiddenLines = new Set<number>();
-  for (const fold of opts.foldRanges) {
-    foldByStart.set(fold.startLine, fold);
-    if (opts.collapsedStarts.has(fold.startLine)) {
-      for (let ln = fold.startLine + 1; ln <= fold.endLine; ln += 1) {
-        hiddenLines.add(ln);
-      }
-    }
-  }
-
-  const bracketMap = opts.bracketColorization ? computeBracketColorMap(frame.lines) : null;
-
-  const breakpointByLine = new Map<number, EditorBreakpoint>();
-  for (const bp of opts.breakpoints) {
-    breakpointByLine.set(bp.lineNumber, bp);
-  }
-
-  const coverageByLine = new Map<number, EditorCoverageLine>();
-  for (const cov of opts.coverageLines) {
-    coverageByLine.set(cov.lineNumber, cov);
-  }
-
-  const blameByLine = new Map<number, EditorBlameAnnotation>();
-  if (opts.showInlineBlame) {
-    for (const b of opts.blameAnnotations) {
-      blameByLine.set(b.lineNumber, b);
-    }
-  }
-
-  const debugValByLine = new Map<number, EditorInlineDebugValue>();
-  for (const v of opts.inlineDebugValues) {
-    debugValByLine.set(v.lineNumber, v);
-  }
-
-  const inlineDiagByLine = new Map<number, EditorInlineDiagnostic>();
-  for (const d of opts.inlineDiagnostics) {
-    const prev = inlineDiagByLine.get(d.lineNumber);
-    if (!prev || DIAGNOSTIC_SEVERITY_RANK[d.severity] > DIAGNOSTIC_SEVERITY_RANK[prev.severity]) {
-      inlineDiagByLine.set(d.lineNumber, d);
-    }
-  }
-
-  const remoteByLine = new Map<number, EditorRemotePresence[]>();
-  for (const rp of opts.remotePresences) {
-    const list = remoteByLine.get(rp.line) ?? [];
-    list.push(rp);
-    remoteByLine.set(rp.line, list);
-  }
-
-  const rendered: RenderedLine[] = [];
-
-  for (let idx = 0; idx < frame.lines.length; idx += 1) {
-    const line = frame.lines[idx];
-    if (!line || hiddenLines.has(line.lineNumber)) {
-      continue;
-    }
-
-    const lineSpans: readonly HighlightSpan[] = frame.spans[idx] ?? [];
-    const lineDecos = decosByLine.get(line.lineNumber) ?? [];
-    const lineColors = colorsByLine.get(line.lineNumber) ?? [];
-    const lineBrackets: Map<number, BracketColorInfo> | undefined = bracketMap?.get(
-      line.lineNumber,
-    );
-    const text = line.text;
-    const len = text.length;
-
-    const boundaries = new Set<number>([0, len]);
-    for (const span of lineSpans) {
-      boundaries.add(Math.max(0, Math.min(span.startCol, len)));
-      boundaries.add(Math.max(0, Math.min(span.endCol, len)));
-    }
-    for (const deco of lineDecos) {
-      if (!deco.wholeLine) {
-        boundaries.add(Math.max(0, Math.min(deco.startCol, len)));
-        boundaries.add(Math.max(0, Math.min(deco.endCol, len)));
-      }
-    }
-    if (lineBrackets) {
-      for (const col of lineBrackets.keys()) {
-        if (col >= 0 && col < len) {
-          boundaries.add(col);
-          boundaries.add(col + 1);
-        }
-      }
-    }
-
-    const sortedBounds = Array.from(boundaries).sort((a, b) => a - b);
-    const segments: RenderedSegment[] = [];
-
-    for (let b = 0; b + 1 < sortedBounds.length; b += 1) {
-      const start = sortedBounds[b] ?? 0;
-      const end = sortedBounds[b + 1] ?? start;
-      if (start >= end) {
-        continue;
-      }
-      const spanMatch = lineSpans.find((s) => s.startCol <= start && s.endCol >= end);
-      const decoMatch = lineDecos.find(
-        (d) => !d.wholeLine && d.startCol <= start && d.endCol >= end,
-      );
-      const brInfo = end - start === 1 ? lineBrackets?.get(start) : undefined;
-      const rawSeg = text.slice(start, end);
-      const displaySeg = opts.showWhitespace
-        ? rawSeg.replace(/ /g, '·').replace(/\t/g, '→ ')
-        : rawSeg;
-
-      segments.push({
-        key: `${line.lineNumber}:${start}-${end}`,
-        text: displaySeg,
-        tokenClass: spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain',
-        decoClass: decoMatch ? DECO_CLASS_MAP[decoMatch.kind] : '',
-        bracketClass: brInfo
-          ? brInfo.unmatched
-            ? 'se-bracket-unmatched'
-            : `se-bracket-d${brInfo.depth}`
-          : '',
-        tooltip: decoMatch?.message ?? null,
-      });
-    }
-
-    const wholeLineDeco = lineDecos.find((d) => d.wholeLine);
-    const gutterDeco =
-      lineDecos.find((d) => d.gutter) ??
-      lineDecos.find((d) => d.kind === 'error' || d.kind === 'warning');
-
-    const foldRange = foldByStart.get(line.lineNumber) ?? null;
-    const isFoldedHeader = Boolean(foldRange && opts.collapsedStarts.has(foldRange.startLine));
-    const foldedLineCount = foldRange ? Math.max(0, foldRange.endLine - foldRange.startLine) : 0;
-
-    const gitHunk =
-      opts.gitHunks.find((h) => line.lineNumber >= h.startLine && line.lineNumber <= h.endLine) ??
-      null;
-
-    const leadingSpaces = /^[\t ]*/.exec(text)?.[0] ?? '';
-    const indentLevel = Math.floor(
-      leadingSpaces.replace(/\t/g, ' '.repeat(tabSize)).length / tabSize,
-    );
-
-    const isActiveLine = activeLineNumbers.has(line.lineNumber);
-    const lineRemotePresences: RenderedRemotePresence[] = (
-      remoteByLine.get(line.lineNumber) ?? []
-    ).map((rp) => {
-      const caretCol0 = Math.max(0, rp.column - 1 - frame.firstCol);
-      const caretVisualCol = charColToVisualCol(text, caretCol0, tabSize);
-      let selectionStartCol: number | null = null;
-      let selectionWidthCols = 0;
-      if (rp.selectionEndCol !== undefined && rp.selectionEndCol !== rp.column) {
-        const startC = Math.max(0, Math.min(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
-        const endC = Math.max(0, Math.max(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
-        const startVis = charColToVisualCol(text, startC, tabSize);
-        const endVis = charColToVisualCol(text, endC, tabSize);
-        selectionStartCol = startVis;
-        selectionWidthCols = Math.max(0, endVis - startVis);
-      }
-      return {
-        participantId: rp.participantId,
-        name: rp.name,
-        colorToken: rp.colorToken,
-        caretVisualCol,
-        selectionStartCol,
-        selectionWidthCols,
-      };
-    });
-
-    const explicitDiag = inlineDiagByLine.get(line.lineNumber) ?? null;
-    let fallbackDiag: EditorInlineDiagnostic | null = null;
-    if (!explicitDiag) {
-      const decoWithMsg = lineDecos.find(
-        (d) =>
-          Boolean(d.message) &&
-          (d.kind === 'error' || d.kind === 'warning' || d.kind === 'info' || d.kind === 'hint'),
-      );
-      if (decoWithMsg?.message) {
-        fallbackDiag = {
-          lineNumber: line.lineNumber,
-          severity: decoWithMsg.kind as EditorInlineDiagnostic['severity'],
-          message: decoWithMsg.message,
-        };
-      }
-    }
-
-    rendered.push({
-      lineNumber: line.lineNumber,
-      displayLineNumber: formatDisplayLineNumber(line.lineNumber, activeLine, opts.lineNumberMode),
-      isActiveLine,
-      isDebugLine: opts.activeDebugLine === line.lineNumber,
-      hasWholeLineDeco: Boolean(wholeLineDeco),
-      wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
-      gutterKind: gutterDeco?.kind ?? null,
-      runnableScript: line.runnableScript ?? null,
-      foldRange,
-      isFoldedHeader,
-      foldedLineCount,
-      gitHunk,
-      breakpoint: breakpointByLine.get(line.lineNumber) ?? null,
-      coverage: coverageByLine.get(line.lineNumber) ?? null,
-      blame: isActiveLine ? (blameByLine.get(line.lineNumber) ?? null) : null,
-      inlineDebugValue: debugValByLine.get(line.lineNumber) ?? null,
-      inlineDiagnostic: explicitDiag ?? fallbackDiag,
-      remotePresences: lineRemotePresences,
-      codeLenses: opts.showCodeLens
-        ? opts.codeLenses.filter((cl) => cl.lineNumber === line.lineNumber)
-        : [],
-      inlayHints: opts.showInlayHints
-        ? opts.inlayHints.filter((ih) => ih.lineNumber === line.lineNumber)
-        : [],
-      colors: lineColors,
-      segments,
-      selectionRects: computeLineSelectionRects(
-        line.lineNumber,
-        text,
-        frame.firstCol,
-        frame.carets,
-        tabSize,
-      ),
-      caretCols: caretsByLine.get(line.lineNumber) ?? [],
-      indentLevel,
-      rawLength: len,
-      rawText: text,
-    });
-  }
-
-  return rendered;
-}
+const IS_JSDOM = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 
 @Component({
   selector: 'dc-super-editor',
@@ -774,275 +362,333 @@ function buildRenderedLines(
       <div class="se-workspace">
         <ng-template #primaryPaneTpl>
           <div class="se-pane-body">
-            <div
-              #primaryViewport
-              id="se-primary-viewport"
-              class="se-viewport"
-              role="textbox"
-              aria-multiline="true"
-              [attr.aria-readonly]="readOnly()"
-              aria-label="Code editor"
-              (wheel)="onViewportWheel($event, 'primary')"
-              (mousedown)="onViewportMouseDown($event)"
-              (click)="onViewportClick($event)"
-              (pointerdown)="onViewportPointerDown($event)"
-              (pointermove)="onViewportPointerMove($event)"
-              (pointerup)="onViewportPointerUp($event)"
-              (contextmenu)="onEditorContextMenu($event)"
-            >
-              <textarea
-                #imeInput
-                class="se-ime-capture"
-                aria-label="Code editor input"
+            <div class="se-viewport-column">
+              <div
+                #primaryViewport
+                id="se-primary-viewport"
+                class="se-viewport"
+                [class.se-pane-focused]="activePane() === 'primary' && editorFocused()"
+                [style.--se-line-height-px.px]="lineHeightPx()"
+                role="textbox"
+                aria-multiline="true"
                 [attr.aria-readonly]="readOnly()"
-                [style.top.px]="imeTopPx()"
-                [style.left.px]="imeLeftPx()"
-                autocomplete="off"
-                autocorrect="off"
-                autocapitalize="off"
-                spellcheck="false"
-                (focus)="onImeFocus()"
-                (blur)="onImeBlur()"
-                (compositionstart)="onCompositionStart()"
-                (compositionend)="onCompositionEnd($event)"
-                (input)="onImeInput($event)"
-                (paste)="onImePaste($event)"
-                (copy)="onImeCopy($event)"
-                (cut)="onImeCut($event)"
-                (keydown)="onEditorKeydown($event)"
-              ></textarea>
+                aria-label="Code editor"
+                (wheel)="onViewportWheel($event, 'primary')"
+                (mousedown)="onViewportMouseDown($event, 'primary')"
+                (click)="onViewportClick($event, 'primary')"
+                (pointerdown)="onViewportPointerDown($event, 'primary')"
+                (pointermove)="onViewportPointerMove($event, 'primary')"
+                (pointerup)="onViewportPointerUp($event, 'primary')"
+                (pointerleave)="onViewportPointerLeave()"
+                (contextmenu)="onEditorContextMenu($event)"
+              >
+                <textarea
+                  #imeInput
+                  class="se-ime-capture"
+                  aria-label="Code editor input"
+                  [attr.aria-readonly]="readOnly()"
+                  [style.top.px]="imeTopPx()"
+                  [style.left.px]="imeLeftPx()"
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  (focus)="onImeFocus('primary')"
+                  (blur)="onImeBlur('primary')"
+                  (compositionstart)="onCompositionStart()"
+                  (compositionend)="onCompositionEnd($event, 'primary')"
+                  (input)="onImeInput($event, 'primary')"
+                  (paste)="onImePaste($event, 'primary')"
+                  (copy)="onImeCopy($event, 'primary')"
+                  (cut)="onImeCut($event, 'primary')"
+                  (keydown)="onEditorKeydown($event, 'primary')"
+                ></textarea>
 
-              @if (showVerticalRuler()) {
-                <div
-                  class="se-vertical-ruler"
-                  [style.left.px]="verticalRulerColumn() * charWidthPx() + 86"
-                  aria-hidden="true"
-                ></div>
-              }
-
-              @for (line of primaryLines(); track line.lineNumber) {
-                @if (line.codeLenses.length > 0) {
-                  <div class="se-codelens-row">
-                    @for (lens of line.codeLenses; track lens.label) {
-                      <button type="button" class="se-codelens-btn" (click)="onCodeLensClick(lens)">
-                        {{ lens.label }}
-                      </button>
-                    }
-                  </div>
-                }
-                <div
-                  class="se-row"
-                  [attr.data-line]="line.lineNumber"
-                  [class.active-line]="line.isActiveLine"
-                  [class.debug-line]="line.isDebugLine"
-                  [class.whole-line-deco]="line.hasWholeLineDeco"
-                >
-                  <div class="se-gutter" (pointerdown)="onGutterPointerDown($event, line)">
-                    @if (line.coverage; as cov) {
-                      <span
-                        class="se-cov-bar"
-                        [attr.data-cov]="cov.status"
-                        [title]="'Coverage: ' + cov.status + ' (' + cov.hits + ' hits)'"
-                      ></span>
-                    }
-                    @if (line.gitHunk; as hunk) {
-                      <button
-                        type="button"
-                        class="se-git-bar"
-                        [attr.data-kind]="hunk.kind"
-                        [attr.aria-label]="
-                          'Inspect git ' + hunk.kind + ' hunk at line ' + line.lineNumber
-                        "
-                        title="Click to peek Git diff hunk"
-                        (click)="toggleHunkPeek($event, hunk)"
-                      ></button>
-                    }
-                    <span class="se-linenum">{{ line.displayLineNumber }}</span>
-                    <span class="se-gutter-actions">
-                      @if (line.breakpoint; as bp) {
-                        <span
-                          class="se-bp-dot"
-                          [class.logpoint]="bp.kind === 'logpoint'"
-                          [class.disabled]="!bp.enabled"
-                          [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
-                        >
-                          <dc-icon
-                            [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
-                            [size]="10"
-                            [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
-                          />
-                        </span>
-                      }
-                      @if (line.runnableScript; as scriptName) {
-                        <button
-                          type="button"
-                          class="se-run-btn"
-                          [attr.aria-label]="'Run script ' + scriptName"
-                          [title]="'Run ' + scriptName"
-                          (click)="onRunScript($event, scriptName)"
-                        >
-                          <dc-icon name="play" [size]="15" tone="success" />
-                        </button>
-                      }
-                      @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
-                        <span class="se-gutter-badge" aria-hidden="true">
-                          <dc-icon
-                            [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
-                            [size]="12"
-                            [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
-                          />
-                        </span>
-                      }
-                      @if (line.foldRange) {
-                        <button
-                          type="button"
-                          class="se-fold-btn"
-                          [class.folded]="line.isFoldedHeader"
-                          [attr.aria-label]="
-                            (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
-                          "
-                          (click)="toggleFold($event, line.lineNumber)"
-                        >
-                          <dc-icon
-                            [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
-                            [size]="12"
-                            tone="muted"
-                          />
-                        </button>
-                      }
-                    </span>
-                  </div>
-
+                @if (showVerticalRuler()) {
                   <div
-                    class="se-code-line"
+                    class="se-vertical-ruler"
+                    [style.left.px]="verticalRulerLeftPx()"
+                    aria-hidden="true"
+                  ></div>
+                }
+
+                @for (line of primaryLines(); track line.lineNumber) {
+                  @if (line.codeLenses.length > 0) {
+                    <div class="se-codelens-row">
+                      @for (lens of line.codeLenses; track lens.label) {
+                        <button
+                          type="button"
+                          class="se-codelens-btn"
+                          (click)="onCodeLensClick(lens)"
+                        >
+                          {{ lens.label }}
+                        </button>
+                      }
+                    </div>
+                  }
+                  <div
+                    class="se-row"
                     [attr.data-line]="line.lineNumber"
-                    (pointerdown)="onCodeLinePointerDown($event, line)"
-                    (dblclick)="onCodeLineDoubleClick($event, line)"
+                    [class.active-line]="line.isActiveLine"
+                    [class.debug-line]="line.isDebugLine"
+                    [class.whole-line-deco]="line.hasWholeLineDeco"
                   >
-                    @for (rect of line.selectionRects; track $index) {
-                      <span
-                        class="se-sel-rect"
-                        [style.left.px]="rect.startCol * charWidthPx() + 12"
-                        [style.width.px]="rect.widthCols * charWidthPx()"
-                        aria-hidden="true"
-                      ></span>
-                    }
-                    @for (rp of line.remotePresences; track rp.participantId) {
-                      @if (rp.selectionStartCol !== null && rp.selectionWidthCols > 0) {
+                    <div
+                      class="se-gutter"
+                      (pointerdown)="onGutterPointerDown($event, line, 'primary')"
+                    >
+                      @if (line.coverage; as cov) {
                         <span
-                          class="se-remote-sel"
-                          [style.--se-remote-color]="rp.colorToken"
-                          [style.left.px]="rp.selectionStartCol * charWidthPx() + 12"
-                          [style.width.px]="rp.selectionWidthCols * charWidthPx()"
+                          class="se-cov-bar"
+                          [attr.data-cov]="cov.status"
+                          [title]="'Coverage: ' + cov.status + ' (' + cov.hits + ' hits)'"
+                        ></span>
+                      }
+                      @if (line.gitHunk; as hunk) {
+                        <button
+                          type="button"
+                          class="se-git-bar"
+                          [attr.data-kind]="hunk.kind"
+                          [attr.aria-label]="
+                            'Inspect git ' + hunk.kind + ' hunk at line ' + line.lineNumber
+                          "
+                          title="Click to peek Git diff hunk"
+                          (click)="toggleHunkPeek($event, hunk)"
+                        ></button>
+                      }
+                      <span class="se-linenum">{{ line.displayLineNumber }}</span>
+                      <span class="se-gutter-actions">
+                        @if (line.breakpoint; as bp) {
+                          <span
+                            class="se-bp-dot"
+                            [class.logpoint]="bp.kind === 'logpoint'"
+                            [class.disabled]="!bp.enabled"
+                            [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
+                          >
+                            <dc-icon
+                              [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
+                              [size]="10"
+                              [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
+                            />
+                          </span>
+                        }
+                        @for (swatch of line.colors; track swatch.startCol) {
+                          <button
+                            type="button"
+                            class="se-color-swatch"
+                            [style.background-color]="swatch.hex"
+                            [attr.aria-label]="'Edit color ' + swatch.raw"
+                            [title]="'Click to edit color ' + swatch.raw"
+                            (pointerdown)="$event.stopPropagation()"
+                            (click)="openColorPicker($event, swatch)"
+                          ></button>
+                        }
+                        @if (line.runnableScript; as scriptName) {
+                          <button
+                            type="button"
+                            class="se-run-btn"
+                            [attr.aria-label]="'Run script ' + scriptName"
+                            [title]="'Run ' + scriptName"
+                            (click)="onRunScript($event, scriptName)"
+                          >
+                            <dc-icon name="play" [size]="15" tone="success" />
+                          </button>
+                        }
+                        @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
+                          <span class="se-gutter-badge" aria-hidden="true">
+                            <dc-icon
+                              [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
+                              [size]="12"
+                              [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
+                            />
+                          </span>
+                        }
+                        @if (line.foldRange) {
+                          <button
+                            type="button"
+                            class="se-fold-btn"
+                            [class.folded]="line.isFoldedHeader"
+                            [attr.aria-label]="
+                              (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
+                            "
+                            (click)="toggleFold($event, line.lineNumber)"
+                          >
+                            <dc-icon
+                              [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
+                              [size]="12"
+                              tone="muted"
+                            />
+                          </button>
+                        }
+                      </span>
+                    </div>
+
+                    <div
+                      class="se-code-line"
+                      [class.se-code-wrapped]="wordWrap()"
+                      [attr.data-line]="line.lineNumber"
+                      (pointerdown)="onCodeLinePointerDown($event, line, 'primary')"
+                    >
+                      @for (rect of line.selectionRects; track $index) {
+                        <span
+                          class="se-sel-rect"
+                          [style.top.px]="rect.topPx"
+                          [style.height.px]="lineHeightPx()"
+                          [style.left.px]="rect.startVisualCol * charWidthPx() + 12"
+                          [style.width.px]="rect.widthVisualCols * charWidthPx()"
                           aria-hidden="true"
                         ></span>
                       }
-                    }
-                    @for (swatch of line.colors; track swatch.startCol) {
-                      <button
-                        type="button"
-                        class="se-color-swatch"
-                        [style.background-color]="swatch.hex"
-                        [attr.aria-label]="'Edit color ' + swatch.raw"
-                        [title]="'Click to edit color ' + swatch.raw"
-                        (pointerdown)="$event.stopPropagation()"
-                        (click)="openColorPicker($event, swatch)"
-                      ></button>
-                    }
-                    @for (seg of line.segments; track seg.key) {
-                      <span
-                        [class]="
-                          seg.tokenClass +
-                          (seg.decoClass ? ' ' + seg.decoClass : '') +
-                          (seg.bracketClass ? ' ' + seg.bracketClass : '')
-                        "
-                        [attr.title]="seg.tooltip"
-                        >{{ seg.text }}</span
-                      >
-                    }
-                    @if (line.segments.length === 0) {
-                      <span class="se-empty-line">&nbsp;</span>
-                    }
-                    @if (line.isFoldedHeader) {
-                      <button
-                        type="button"
-                        class="se-fold-chip"
-                        (pointerdown)="$event.stopPropagation()"
-                        (click)="toggleFold($event, line.lineNumber)"
-                      >
-                        ... ({{ line.foldedLineCount }} lines)
-                      </button>
-                    }
-                    @for (hint of line.inlayHints; track hint.column + hint.label) {
-                      <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
-                    }
-                    @if (line.isActiveLine && activeGhostText(); as ghost) {
-                      <span class="se-ghost-text" aria-hidden="true">{{ ghost }}</span>
-                    }
-                    @if (line.inlineDebugValue; as dbgVal) {
-                      <span
-                        class="se-debug-inline"
-                        [class.changed]="dbgVal.changed"
-                        aria-hidden="true"
-                      >
-                        {{ dbgVal.label }}
-                      </span>
-                    }
-                    @if (line.blame; as blame) {
-                      <span class="se-blame-inline" aria-hidden="true">
-                        {{ blame.author }}, {{ blame.relativeTime }} - {{ blame.summary }}
-                      </span>
-                    }
-                    @if (showErrorLens() && line.inlineDiagnostic; as diag) {
-                      <span
-                        class="se-error-lens"
-                        [attr.data-severity]="diag.severity"
-                        aria-hidden="true"
-                      >
-                        {{ diag.message }}
-                      </span>
-                    }
-                    @for (rp of line.remotePresences; track rp.participantId) {
-                      <span
-                        class="se-remote-caret"
-                        [style.--se-remote-color]="rp.colorToken"
-                        [style.left.px]="rp.caretVisualCol * charWidthPx() + 12"
-                        aria-hidden="true"
-                      >
-                        <span class="se-remote-flag">{{ rp.name }}</span>
-                      </span>
-                    }
-                    @for (col of line.caretCols; track $index) {
-                      <span
-                        class="se-caret"
-                        [class.block]="blockCaret()"
-                        [style.left.px]="col * charWidthPx() + 12"
-                        aria-hidden="true"
-                      ></span>
-                    }
+                      @for (rp of line.remotePresences; track rp.participantId) {
+                        @if (rp.selectionStartCol !== null && rp.selectionWidthCols > 0) {
+                          <span
+                            class="se-remote-sel"
+                            [style.--se-remote-color]="rp.colorToken"
+                            [style.left.px]="rp.selectionStartCol * charWidthPx() + 12"
+                            [style.width.px]="rp.selectionWidthCols * charWidthPx()"
+                            aria-hidden="true"
+                          ></span>
+                        }
+                      }
+                      @for (
+                        wrapRow of line.wrapRows;
+                        track wrapRow.rowIndex;
+                        let isLastWrap = $last
+                      ) {
+                        <span class="se-wrap-row">
+                          @for (seg of wrapRow.segments; track seg.key) {
+                            <span
+                              [class]="
+                                seg.tokenClass +
+                                (seg.decoClass ? ' ' + seg.decoClass : '') +
+                                (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                              "
+                              [attr.title]="seg.tooltip"
+                              >{{ seg.text }}</span
+                            >
+                          }
+                          @if (wrapRow.segments.length === 0) {
+                            <span class="se-empty-line">&nbsp;</span>
+                          }
+                          @if (isLastWrap) {
+                            @if (line.isFoldedHeader) {
+                              <button
+                                type="button"
+                                class="se-fold-chip"
+                                (pointerdown)="$event.stopPropagation()"
+                                (click)="toggleFold($event, line.lineNumber)"
+                              >
+                                ... ({{ line.foldedLineCount }} lines)
+                              </button>
+                            }
+                            @for (hint of line.inlayHints; track hint.column + hint.label) {
+                              <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
+                            }
+                            @if (line.isActiveLine && activeGhostText(); as ghost) {
+                              <span class="se-ghost-text" aria-hidden="true">{{ ghost }}</span>
+                            }
+                            @if (line.inlineDebugValue; as dbgVal) {
+                              <span
+                                class="se-debug-inline"
+                                [class.changed]="dbgVal.changed"
+                                aria-hidden="true"
+                              >
+                                {{ dbgVal.label }}
+                              </span>
+                            }
+                            @if (line.blame; as blame) {
+                              <span class="se-blame-inline" aria-hidden="true">
+                                {{ blame.author }}, {{ blame.relativeTime }} - {{ blame.summary }}
+                              </span>
+                            }
+                            @if (showErrorLens() && line.inlineDiagnostic; as diag) {
+                              <span
+                                class="se-error-lens"
+                                [attr.data-severity]="diag.severity"
+                                aria-hidden="true"
+                              >
+                                {{ diag.message }}
+                              </span>
+                            }
+                          }
+                        </span>
+                      }
+                      @for (rp of line.remotePresences; track rp.participantId) {
+                        <span
+                          class="se-remote-caret"
+                          [style.--se-remote-color]="rp.colorToken"
+                          [style.left.px]="rp.caretVisualCol * charWidthPx() + 12"
+                          aria-hidden="true"
+                        >
+                          <span class="se-remote-flag">{{ rp.name }}</span>
+                        </span>
+                      }
+                      @for (coord of line.caretCoords; track $index) {
+                        <span
+                          class="se-caret"
+                          [class.block]="blockCaret()"
+                          [style.top.px]="coord.topPx + 1"
+                          [style.height.px]="lineHeightPx() - 2"
+                          [style.left.px]="coord.leftPx + 12"
+                          aria-hidden="true"
+                        ></span>
+                      }
+                    </div>
                   </div>
-                </div>
 
-                @if (
-                  activeHunkPeek()?.startLine === line.lineNumber && activeHunkPeek();
-                  as peekHunk
-                ) {
-                  <dc-editor-hunk-peek
-                    [hunk]="peekHunk"
-                    (stageHunk)="stageGitHunk.emit($event)"
-                    (revertHunk)="revertGitHunk.emit($event)"
-                    (closed)="activeHunkPeek.set(null)"
+                  @if (
+                    activeHunkPeek()?.startLine === line.lineNumber && activeHunkPeek();
+                    as peekHunk
+                  ) {
+                    <dc-editor-hunk-peek
+                      [hunk]="peekHunk"
+                      (stageHunk)="stageGitHunk.emit($event)"
+                      (revertHunk)="revertGitHunk.emit($event)"
+                      (closed)="activeHunkPeek.set(null)"
+                    />
+                  }
+
+                  @if (peekLocations().length > 0 && peekAnchorLine() === line.lineNumber) {
+                    <dc-editor-peek-zone
+                      [title]="peekTitle()"
+                      [locations]="peekLocations()"
+                      (openLocation)="onPeekOpenLocation($event)"
+                      (closed)="peekLocations.set([])"
+                    />
+                  }
+                }
+
+                @if (peekLocations().length > 0 && !isPeekAnchorVisible()) {
+                  <dc-editor-peek-zone
+                    [title]="peekTitle()"
+                    [locations]="peekLocations()"
+                    (openLocation)="onPeekOpenLocation($event)"
+                    (closed)="peekLocations.set([])"
                   />
                 }
-              }
+              </div>
 
-              @if (peekLocations().length > 0) {
-                <dc-editor-peek-zone
-                  [title]="peekTitle()"
-                  [locations]="peekLocations()"
-                  (openLocation)="onPeekOpenLocation($event)"
-                  (closed)="peekLocations.set([])"
-                />
+              <!-- Virtual Horizontal Scrollbar (Prompt 049) -->
+              @if (!wordWrap() && primaryMaxFirstCol() > 0) {
+                <div
+                  class="se-hscroll"
+                  role="scrollbar"
+                  aria-label="Horizontal editor scrollbar"
+                  aria-controls="se-primary-viewport"
+                  aria-orientation="horizontal"
+                  [attr.aria-valuemin]="0"
+                  [attr.aria-valuemax]="primaryMaxFirstCol()"
+                  [attr.aria-valuenow]="primaryFirstCol()"
+                  (pointerdown)="onHScrollPointerDown($event, 'primary')"
+                  (pointermove)="onHScrollPointerMove($event, 'primary')"
+                  (pointerup)="onHScrollPointerUp($event)"
+                >
+                  <div
+                    class="se-hscroll-thumb"
+                    [style.left.%]="hScrollLeftPct()"
+                    [style.width.%]="hScrollWidthPct()"
+                  ></div>
+                </div>
               }
             </div>
 
@@ -1056,8 +702,8 @@ function buildRenderedLines(
               [attr.aria-valuemin]="1"
               [attr.aria-valuemax]="primaryFrame()?.totalLines ?? 1"
               [attr.aria-valuenow]="primaryFirstLine()"
-              (pointerdown)="onVScrollPointerDown($event)"
-              (pointermove)="onVScrollPointerMove($event)"
+              (pointerdown)="onVScrollPointerDown($event, 'primary')"
+              (pointermove)="onVScrollPointerMove($event, 'primary')"
               (pointerup)="onVScrollPointerUp($event)"
             >
               <div
@@ -1067,7 +713,7 @@ function buildRenderedLines(
               ></div>
             </div>
 
-            @if (minimapEnabled() && !largeFileMode()) {
+            @if (minimapVisible()) {
               <dc-editor-minimap
                 [lines]="minimapSampleLines()"
                 [totalLines]="primaryFrame()?.totalLines ?? 1"
@@ -1145,10 +791,16 @@ function buildRenderedLines(
             <div
               dcSplitSecond
               class="se-pane se-pane-secondary"
-              [class.se-pane-dimmed]="dimInactivePane() && editorFocused()"
+              [class.se-pane-dimmed]="dimInactivePane() && activePane() === 'primary'"
             >
               <div class="se-split-header">
-                <span class="se-split-title">{{ secondaryBufferTitle() }}</span>
+                <span class="se-split-title">
+                  {{ secondaryBufferTitle() }}
+                  <span class="se-split-caret-meta">
+                    Ln {{ secondaryFrame()?.caret?.line ?? 1 }}, Col
+                    {{ secondaryFrame()?.caret?.column ?? 1 }}
+                  </span>
+                </span>
                 <div class="se-split-header-actions">
                   @if (secondaryBufferIsMoved()) {
                     <button
@@ -1171,34 +823,149 @@ function buildRenderedLines(
                   </button>
                 </div>
               </div>
-              <div
-                class="se-viewport"
-                role="region"
-                aria-label="Secondary split code editor"
-                (wheel)="onViewportWheel($event, 'secondary')"
-              >
-                @for (line of secondaryLines(); track line.lineNumber) {
-                  <div class="se-row" [class.active-line]="line.isActiveLine">
-                    <div class="se-gutter">
-                      <span class="se-linenum">{{ line.displayLineNumber }}</span>
-                    </div>
-                    <div class="se-code-line se-code-readonly">
-                      @for (seg of line.segments; track seg.key) {
-                        <span
-                          [class]="
-                            seg.tokenClass +
-                            (seg.decoClass ? ' ' + seg.decoClass : '') +
-                            (seg.bracketClass ? ' ' + seg.bracketClass : '')
-                          "
-                          >{{ seg.text }}</span
+              <div class="se-pane-body">
+                <div class="se-viewport-column">
+                  <div
+                    #secondaryViewport
+                    id="se-secondary-viewport"
+                    class="se-viewport"
+                    [class.se-pane-focused]="activePane() === 'secondary' && secondaryFocused()"
+                    [style.--se-line-height-px.px]="lineHeightPx()"
+                    role="textbox"
+                    aria-multiline="true"
+                    [attr.aria-readonly]="readOnly()"
+                    aria-label="Secondary split code editor"
+                    (wheel)="onViewportWheel($event, 'secondary')"
+                    (mousedown)="onViewportMouseDown($event, 'secondary')"
+                    (click)="onViewportClick($event, 'secondary')"
+                    (pointerdown)="onViewportPointerDown($event, 'secondary')"
+                    (pointermove)="onViewportPointerMove($event, 'secondary')"
+                    (pointerup)="onViewportPointerUp($event, 'secondary')"
+                  >
+                    <textarea
+                      #secondaryImeInput
+                      class="se-ime-capture"
+                      aria-label="Secondary split code editor input"
+                      [attr.aria-readonly]="readOnly()"
+                      [style.top.px]="secondaryImeTopPx()"
+                      [style.left.px]="secondaryImeLeftPx()"
+                      autocomplete="off"
+                      autocorrect="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      (focus)="onImeFocus('secondary')"
+                      (blur)="onImeBlur('secondary')"
+                      (compositionstart)="onCompositionStart()"
+                      (compositionend)="onCompositionEnd($event, 'secondary')"
+                      (input)="onImeInput($event, 'secondary')"
+                      (paste)="onImePaste($event, 'secondary')"
+                      (copy)="onImeCopy($event, 'secondary')"
+                      (cut)="onImeCut($event, 'secondary')"
+                      (keydown)="onEditorKeydown($event, 'secondary')"
+                    ></textarea>
+
+                    @for (line of secondaryLines(); track line.lineNumber) {
+                      <div
+                        class="se-row"
+                        [attr.data-line]="line.lineNumber"
+                        [class.active-line]="line.isActiveLine"
+                      >
+                        <div
+                          class="se-gutter"
+                          (pointerdown)="onGutterPointerDown($event, line, 'secondary')"
                         >
-                      }
-                      @if (line.segments.length === 0) {
-                        <span class="se-empty-line">&nbsp;</span>
-                      }
-                    </div>
+                          <span class="se-linenum">{{ line.displayLineNumber }}</span>
+                        </div>
+                        <div
+                          class="se-code-line"
+                          [class.se-code-wrapped]="wordWrap()"
+                          [attr.data-line]="line.lineNumber"
+                          (pointerdown)="onCodeLinePointerDown($event, line, 'secondary')"
+                        >
+                          @for (rect of line.selectionRects; track $index) {
+                            <span
+                              class="se-sel-rect"
+                              [style.top.px]="rect.topPx"
+                              [style.height.px]="lineHeightPx()"
+                              [style.left.px]="rect.startVisualCol * charWidthPx() + 12"
+                              [style.width.px]="rect.widthVisualCols * charWidthPx()"
+                              aria-hidden="true"
+                            ></span>
+                          }
+                          @for (wrapRow of line.wrapRows; track wrapRow.rowIndex) {
+                            <span class="se-wrap-row">
+                              @for (seg of wrapRow.segments; track seg.key) {
+                                <span
+                                  [class]="
+                                    seg.tokenClass +
+                                    (seg.decoClass ? ' ' + seg.decoClass : '') +
+                                    (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                                  "
+                                  >{{ seg.text }}</span
+                                >
+                              }
+                              @if (wrapRow.segments.length === 0) {
+                                <span class="se-empty-line">&nbsp;</span>
+                              }
+                            </span>
+                          }
+                          @for (coord of line.caretCoords; track $index) {
+                            <span
+                              class="se-caret"
+                              [class.block]="blockCaret()"
+                              [style.top.px]="coord.topPx + 1"
+                              [style.height.px]="lineHeightPx() - 2"
+                              [style.left.px]="coord.leftPx + 12"
+                              aria-hidden="true"
+                            ></span>
+                          }
+                        </div>
+                      </div>
+                    }
                   </div>
-                }
+
+                  @if (!wordWrap() && secondaryMaxFirstCol() > 0) {
+                    <div
+                      class="se-hscroll"
+                      role="scrollbar"
+                      aria-label="Secondary horizontal editor scrollbar"
+                      aria-controls="se-secondary-viewport"
+                      aria-orientation="horizontal"
+                      [attr.aria-valuemin]="0"
+                      [attr.aria-valuemax]="secondaryMaxFirstCol()"
+                      [attr.aria-valuenow]="secondaryFirstCol()"
+                      (pointerdown)="onHScrollPointerDown($event, 'secondary')"
+                      (pointermove)="onHScrollPointerMove($event, 'secondary')"
+                      (pointerup)="onHScrollPointerUp($event)"
+                    >
+                      <div
+                        class="se-hscroll-thumb"
+                        [style.left.%]="secondaryHScrollLeftPct()"
+                        [style.width.%]="secondaryHScrollWidthPct()"
+                      ></div>
+                    </div>
+                  }
+                </div>
+
+                <div
+                  class="se-vscroll"
+                  role="scrollbar"
+                  aria-label="Secondary vertical editor scrollbar"
+                  aria-controls="se-secondary-viewport"
+                  aria-orientation="vertical"
+                  [attr.aria-valuemin]="1"
+                  [attr.aria-valuemax]="secondaryFrame()?.totalLines ?? 1"
+                  [attr.aria-valuenow]="secondaryFirstLine()"
+                  (pointerdown)="onVScrollPointerDown($event, 'secondary')"
+                  (pointermove)="onVScrollPointerMove($event, 'secondary')"
+                  (pointerup)="onVScrollPointerUp($event)"
+                >
+                  <div
+                    class="se-vscroll-thumb"
+                    [style.top.%]="secondaryVScrollTopPct()"
+                    [style.height.%]="secondaryVScrollHeightPct()"
+                  ></div>
+                </div>
               </div>
             </div>
           </dc-split-pane>
@@ -1208,11 +975,16 @@ function buildRenderedLines(
           </div>
         }
 
-        <!-- Floating Editor Overlays (IntelliSense, Hover, Signature, Code Actions, Rename, Color Picker, Clipboard History) -->
+        <!-- Floating Editor Overlays (Caret/Mouse Anchored with Viewport Edge-Flipping) -->
         @if (completionOpen() && completionItems().length > 0) {
           <dc-editor-completion-popup
             [items]="completionItems()"
             [activeIndex]="completionIndex()"
+            [anchorLeft]="imeLeftPx()"
+            [anchorTop]="imeTopPx()"
+            [lineHeightPx]="lineHeightPx()"
+            [containerWidth]="viewportWidthPx()"
+            [containerHeight]="viewportHeightPx()"
             (activeIndexChange)="completionIndex.set($event)"
             (accepted)="acceptCompletion($event)"
           />
@@ -1225,6 +997,13 @@ function buildRenderedLines(
           [codeActions]="activeCodeActions()"
           [inlineRenameOpen]="inlineRenameOpen()"
           [inlineRenameDraft]="inlineRenameDraft()"
+          [anchorLeft]="imeLeftPx()"
+          [anchorTop]="imeTopPx()"
+          [hoverAnchorLeft]="hoverAnchorLeftPx()"
+          [hoverAnchorTop]="hoverAnchorTopPx()"
+          [lineHeightPx]="lineHeightPx()"
+          [containerWidth]="viewportWidthPx()"
+          [containerHeight]="viewportHeightPx()"
           (signatureClosed)="signatureHelp.set(null)"
           (hoverClosed)="hoverCard.set(null)"
           (peekRequested)="openPeekDefinition()"
@@ -1238,6 +1017,11 @@ function buildRenderedLines(
         @if (activeColorPicker(); as colorReq) {
           <dc-editor-color-picker
             [request]="colorReq"
+            [anchorLeft]="imeLeftPx()"
+            [anchorTop]="imeTopPx()"
+            [lineHeightPx]="lineHeightPx()"
+            [containerWidth]="viewportWidthPx()"
+            [containerHeight]="viewportHeightPx()"
             (applied)="applyColorPicker($event)"
             (closed)="activeColorPicker.set(null)"
           />
@@ -1246,6 +1030,11 @@ function buildRenderedLines(
         @if (clipboardHistoryOpen()) {
           <dc-editor-clipboard-popup
             [entries]="clipboard.history()"
+            [anchorLeft]="imeLeftPx()"
+            [anchorTop]="imeTopPx()"
+            [lineHeightPx]="lineHeightPx()"
+            [containerWidth]="viewportWidthPx()"
+            [containerHeight]="viewportHeightPx()"
             (selected)="pasteFromHistory($event)"
             (closed)="clipboardHistoryOpen.set(false)"
           />
@@ -1595,12 +1384,25 @@ function buildRenderedLines(
       min-width: 0;
       min-height: 0;
       overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--dc-scrollbar-thumb) transparent;
       padding: 20px 28px 36px;
       background: var(--ed-bg);
       color: var(--ed-text);
       font-family: var(--dc-font-ui);
       font-size: 14px;
       line-height: 1.65;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .se-md-preview-pane::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      .se-md-preview-pane::-webkit-scrollbar-thumb {
+        background: var(--dc-scrollbar-thumb);
+        border-radius: 999px;
+      }
     }
 
     .se-md-preview-pane :first-child {
@@ -1649,9 +1451,10 @@ function buildRenderedLines(
 
     .se-md-preview-pane code {
       font-family: var(--dc-font-mono);
-      font-size: 0.9em;
-      padding: 1px 5px;
-      border-radius: 4px;
+      font-size: 0.88em;
+      padding: 2px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-control);
       color: var(--dc-text);
     }
@@ -1667,6 +1470,7 @@ function buildRenderedLines(
 
     .se-md-preview-pane pre code {
       padding: 0;
+      border: none;
       background: transparent;
       font-size: 12.5px;
       line-height: 1.55;
@@ -1779,6 +1583,15 @@ function buildRenderedLines(
       overflow: hidden;
     }
 
+    .se-viewport-column {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
     .se-split-header {
       display: flex;
       align-items: center;
@@ -1788,6 +1601,50 @@ function buildRenderedLines(
       font-size: 11px;
       color: var(--dc-text-muted);
       background: var(--dc-bg-tabwell);
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .se-split-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .se-split-caret-meta {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-pane-focused {
+      box-shadow: inset 0 2px 0 var(--dc-accent);
+    }
+
+    .se-hscroll {
+      position: relative;
+      height: 10px;
+      flex: 0 0 10px;
+      background: transparent;
+      border-top: 1px solid var(--dc-border-subtle);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .se-hscroll-thumb {
+      position: absolute;
+      top: 1px;
+      bottom: 1px;
+      min-width: 24px;
+      border-radius: 999px;
+      background: var(--dc-scrollbar-thumb);
+    }
+
+    .se-hscroll:hover .se-hscroll-thumb {
+      background: var(--dc-scrollbar-thumb-hover);
     }
 
     .se-viewport {
@@ -1911,10 +1768,12 @@ function buildRenderedLines(
     }
 
     .se-gutter {
-      position: relative;
-      flex: 0 0 70px;
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      flex: 0 0 74px;
       display: inline-flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: flex-start;
       gap: 4px;
       padding: 0 6px 0 8px;
@@ -2032,8 +1891,9 @@ function buildRenderedLines(
     .se-code-line {
       position: relative;
       flex: 1 1 auto;
-      display: inline-flex;
-      align-items: center;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
       color: inherit;
       font: inherit;
       text-align: left;
@@ -2044,10 +1904,16 @@ function buildRenderedLines(
       min-width: 0;
     }
 
+    .se-wrap-row {
+      display: inline-flex;
+      align-items: center;
+      min-height: var(--se-line-height-px, 21.45px);
+      height: var(--se-line-height-px, 21.45px);
+      white-space: pre;
+    }
+
     .se-sel-rect {
       position: absolute;
-      top: 0;
-      bottom: 0;
       background: var(--ed-selection);
       border-radius: 2px;
       pointer-events: none;
@@ -2184,8 +2050,6 @@ function buildRenderedLines(
 
     .se-caret {
       position: absolute;
-      top: 1px;
-      bottom: 1px;
       width: 2px;
       background: var(--ed-caret);
       pointer-events: none;
@@ -2475,8 +2339,11 @@ export class SuperEditorComponent {
   }>();
 
   private readonly imeInput = viewChild<ElementRef<HTMLTextAreaElement>>('imeInput');
+  private readonly secondaryImeInput =
+    viewChild<ElementRef<HTMLTextAreaElement>>('secondaryImeInput');
   private readonly findBar = viewChild(EditorFindBarComponent);
   private readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
+  private readonly secondaryViewport = viewChild<ElementRef<HTMLElement>>('secondaryViewport');
 
   readonly buffers = signal<BufferSummary[]>([]);
   readonly activeBufferId = signal<string | null>(null);
@@ -2486,11 +2353,26 @@ export class SuperEditorComponent {
   readonly primaryFirstLine = signal<number>(1);
   readonly primaryFirstCol = signal<number>(0);
   readonly secondaryFirstLine = signal<number>(1);
+  readonly secondaryFirstCol = signal<number>(0);
   readonly splitEnabled = signal<boolean>(false);
   readonly splitDirection = signal<'horizontal' | 'vertical'>('horizontal');
   readonly splitRatio = signal<number>(0.5);
+  readonly activePane = signal<EditorViewId>('primary');
   readonly editorFocused = signal<boolean>(false);
+  readonly secondaryFocused = signal<boolean>(false);
   readonly measuredRows = signal<number | null>(null);
+  readonly viewportWidthPx = signal<number>(800);
+  readonly viewportHeightPx = signal<number>(500);
+  readonly secondaryViewportWidthPx = signal<number>(500);
+  readonly measuredMonoFont = signal<string>('JetBrains Mono, Menlo, monospace');
+  readonly gutterWidthPx = signal<number>(74);
+  readonly primaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
+  readonly secondaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
+  readonly minimapLinesState = signal<readonly string[]>([]);
+  readonly backendFoldRanges = signal<readonly FoldRange[]>([]);
+  readonly hoverAnchorLeftPx = signal<number | null>(null);
+  readonly hoverAnchorTopPx = signal<number | null>(null);
+  readonly peekAnchorLine = signal<number | null>(null);
 
   // Tab management (Pinned, Preview, Reopen Closed, Reorder, Split-and-Move)
   readonly pinnedTabIds = signal<readonly string[]>([]);
@@ -2551,9 +2433,16 @@ export class SuperEditorComponent {
   readonly activeMatchIndex = signal<number>(0);
   readonly isComposing = signal<boolean>(false);
   private lastCompositionEndAt: number | null = null;
+  private lastCompositionEndPerfMs: number | null = null;
+  private lastCommittedCompositionText = '';
   private lastHandledEnterAt: number | null = null;
   private lastHandledTabAt: number | null = null;
   private editChain: Promise<void> = Promise.resolve();
+  private metadataRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private dragAutoScrollTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingPointerMoveFrame: number | null = null;
+  private latestDragPointerEvent: { event: PointerEvent; pane: EditorViewId } | null = null;
 
   // Overlays
   readonly completionOpen = signal<boolean>(false);
@@ -2573,34 +2462,104 @@ export class SuperEditorComponent {
   readonly activeHunkPeek = signal<EditorGitHunk | null>(null);
 
   // Pointer drag selection state
-  private dragMode: 'none' | 'char' | 'word' | 'line' | 'block' | 'moveText' | 'vscroll' = 'none';
+  private dragMode:
+    'none' | 'char' | 'word' | 'line' | 'block' | 'moveText' | 'vscroll' | 'hscroll' = 'none';
+  private dragPane: EditorViewId = 'primary';
   private dragAnchor: EditorPosition | null = null;
   private dragCopyOnly = false;
   private lastClickTimeMs = 0;
   private lastClickLine = -1;
   private clickStreak = 0;
 
-  readonly charWidthPx = computed(() =>
-    measureMonospaceCharWidth('JetBrains Mono, Menlo, monospace', this.fontSize()),
+  readonly lineHeightPx = computed(() =>
+    Math.max(16, Math.round(this.fontSize() * 1.65 * 10) / 10),
   );
 
-  readonly imeTopPx = computed(() => {
-    const frame = this.primaryFrame();
-    if (!frame) return 4;
-    const rowIdx = Math.max(0, frame.caret.line - frame.firstLine);
-    return Math.round(4 + rowIdx * this.fontSize() * 1.65);
+  readonly charWidthPx = computed(() =>
+    measureMonospaceCharWidth(this.measuredMonoFont(), this.fontSize()),
+  );
+
+  readonly verticalRulerLeftPx = computed(() =>
+    Math.round(this.gutterWidthPx() + 12 + this.verticalRulerColumn() * this.charWidthPx()),
+  );
+
+  readonly primaryVisibleCols = computed(() => {
+    const codeW = Math.max(160, this.viewportWidthPx() - this.gutterWidthPx() - 24);
+    return Math.max(20, Math.floor(codeW / Math.max(4, this.charWidthPx())));
   });
 
-  readonly imeLeftPx = computed(() => {
-    const frame = this.primaryFrame();
-    if (!frame) return 86;
-    const lineObj = frame.lines.find((l) => l.lineNumber === frame.caret.line);
-    const col0 = Math.max(0, frame.caret.column - 1 - frame.firstCol);
-    const visualCol = lineObj
-      ? charColToVisualCol(lineObj.text, col0, Math.max(1, frame.indentStyle.size))
-      : col0;
-    return Math.round(74 + 12 + visualCol * this.charWidthPx());
+  readonly secondaryVisibleCols = computed(() => {
+    const codeW = Math.max(160, this.secondaryViewportWidthPx() - this.gutterWidthPx() - 24);
+    return Math.max(20, Math.floor(codeW / Math.max(4, this.charWidthPx())));
   });
+
+  readonly frameRequestCols = computed(() =>
+    this.wordWrap() ? 4096 : Math.max(this.visibleCols(), this.primaryVisibleCols() + 16),
+  );
+
+  readonly minimapVisible = computed(
+    () => this.minimapEnabled() && !this.largeFileMode() && this.viewportWidthPx() >= 380,
+  );
+
+  readonly isPeekAnchorVisible = computed(() => {
+    const anchor = this.peekAnchorLine();
+    if (anchor === null) return false;
+    return this.primaryLines().some((l) => l.lineNumber === anchor);
+  });
+
+  private readonly primaryCaretOffset = computed(() => {
+    const frame = this.primaryFrame();
+    if (!frame) return { leftPx: this.gutterWidthPx() + 12, topPx: 4 };
+    const lines = this.primaryLines();
+    const hunkLine = this.activeHunkPeek()?.startLine ?? null;
+    const peekLine = this.peekLocations().length > 0 ? this.peekAnchorLine() : null;
+    const off = computePositionPixelOffset(
+      frame.caret,
+      lines.map((l) => ({ lineNumber: l.lineNumber, text: l.rawText })),
+      frame.firstCol,
+      this.wordWrap(),
+      this.primaryVisibleCols(),
+      this.charWidthPx(),
+      this.lineHeightPx(),
+      this.gutterWidthPx() + 4,
+      Math.max(1, frame.indentStyle.size),
+      (ln) => {
+        const l = lines.find((x) => x.lineNumber === ln);
+        return l && l.codeLenses.length > 0 ? 18 : 0;
+      },
+      (ln) => {
+        let extra = 0;
+        if (hunkLine === ln) extra += 86;
+        if (peekLine === ln) extra += 196;
+        return extra;
+      },
+    );
+    return { leftPx: Math.round(off.leftPx), topPx: Math.round(4 + off.topPx) };
+  });
+
+  readonly imeTopPx = computed(() => this.primaryCaretOffset().topPx);
+  readonly imeLeftPx = computed(() => this.primaryCaretOffset().leftPx);
+
+  private readonly secondaryCaretOffset = computed(() => {
+    const frame = this.secondaryFrame();
+    if (!frame) return { leftPx: this.gutterWidthPx() + 12, topPx: 4 };
+    const lines = this.secondaryLines();
+    const off = computePositionPixelOffset(
+      frame.caret,
+      lines.map((l) => ({ lineNumber: l.lineNumber, text: l.rawText })),
+      frame.firstCol,
+      this.wordWrap(),
+      this.secondaryVisibleCols(),
+      this.charWidthPx(),
+      this.lineHeightPx(),
+      this.gutterWidthPx() + 4,
+      Math.max(1, frame.indentStyle.size),
+    );
+    return { leftPx: Math.round(off.leftPx), topPx: Math.round(4 + off.topPx) };
+  });
+
+  readonly secondaryImeTopPx = computed(() => this.secondaryCaretOffset().topPx);
+  readonly secondaryImeLeftPx = computed(() => this.secondaryCaretOffset().leftPx);
 
   readonly effectiveVisibleRows = computed(() =>
     Math.max(8, this.measuredRows() ?? this.visibleRows()),
@@ -2661,6 +2620,8 @@ export class SuperEditorComponent {
   });
 
   readonly foldRanges = computed<readonly FoldRange[]>(() => {
+    const fromBackend = this.backendFoldRanges();
+    if (fromBackend.length > 0) return fromBackend;
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
     if (!frame || !text) return [];
@@ -2699,6 +2660,7 @@ export class SuperEditorComponent {
     buildRenderedLines(this.primaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
       bracketColorization: this.bracketColorization() && !this.largeFileMode(),
+      bracketSpans: this.primaryBracketSpans(),
       foldRanges: this.largeFileMode() ? [] : this.foldRanges(),
       collapsedStarts: this.collapsedFoldStarts(),
       gitHunks: this.gitHunks(),
@@ -2715,13 +2677,18 @@ export class SuperEditorComponent {
       showCodeLens: this.showCodeLens() && !this.largeFileMode(),
       showInlineBlame: this.showInlineBlame(),
       showWhitespace: this.showWhitespace(),
+      wordWrap: this.wordWrap(),
+      wrapCols: this.primaryVisibleCols(),
+      charWidthPx: this.charWidthPx(),
+      lineHeightPx: this.lineHeightPx(),
     }),
   );
 
   readonly secondaryLines = computed(() =>
     buildRenderedLines(this.secondaryFrame(), {
       lineNumberMode: this.lineNumberMode(),
-      bracketColorization: this.bracketColorization(),
+      bracketColorization: this.bracketColorization() && !this.largeFileMode(),
+      bracketSpans: this.secondaryBracketSpans(),
       foldRanges: [],
       collapsedStarts: new Set(),
       gitHunks: [],
@@ -2738,12 +2705,27 @@ export class SuperEditorComponent {
       showCodeLens: false,
       showInlineBlame: false,
       showWhitespace: this.showWhitespace(),
+      wordWrap: this.wordWrap(),
+      wrapCols: this.secondaryVisibleCols(),
+      charWidthPx: this.charWidthPx(),
+      lineHeightPx: this.lineHeightPx(),
     }),
   );
 
   readonly minimapSampleLines = computed(() => {
+    const sliced = this.minimapLinesState();
+    if (sliced.length > 0) return sliced;
     const text = this.activeBufferFullText();
-    if (text) return text.split('\n').slice(0, 200);
+    if (text) {
+      const all = text.split('\n');
+      if (all.length <= 600) return all;
+      const step = all.length / 600;
+      const out: string[] = [];
+      for (let i = 0; i < 600; i += 1) {
+        out.push(all[Math.min(all.length - 1, Math.floor(i * step))] ?? '');
+      }
+      return out;
+    }
     return (this.primaryFrame()?.lines ?? []).map((l) => l.text);
   });
 
@@ -2774,13 +2756,87 @@ export class SuperEditorComponent {
   });
 
   readonly vScrollTopPct = computed(() => {
-    const total = Math.max(1, this.primaryFrame()?.totalLines ?? 1);
-    return Math.min(92, Math.max(0, ((this.primaryFirstLine() - 1) / total) * 100));
+    const frame = this.primaryFrame();
+    const total = Math.max(1, frame?.totalVisibleLines ?? frame?.totalLines ?? 1);
+    const heightPct = this.vScrollHeightPct();
+    return Math.min(
+      Math.max(0, 100 - heightPct),
+      Math.max(0, ((this.primaryFirstLine() - 1) / total) * 100),
+    );
   });
 
   readonly vScrollHeightPct = computed(() => {
-    const total = Math.max(1, this.primaryFrame()?.totalLines ?? 1);
+    const frame = this.primaryFrame();
+    const total = Math.max(1, frame?.totalVisibleLines ?? frame?.totalLines ?? 1);
     return Math.min(100, Math.max(8, (this.effectiveVisibleRows() / total) * 100));
+  });
+
+  readonly secondaryVScrollTopPct = computed(() => {
+    const total = Math.max(1, this.secondaryFrame()?.totalLines ?? 1);
+    const heightPct = this.secondaryVScrollHeightPct();
+    return Math.min(
+      Math.max(0, 100 - heightPct),
+      Math.max(0, ((this.secondaryFirstLine() - 1) / total) * 100),
+    );
+  });
+
+  readonly secondaryVScrollHeightPct = computed(() => {
+    const total = Math.max(1, this.secondaryFrame()?.totalLines ?? 1);
+    return Math.min(100, Math.max(8, (this.effectiveVisibleRows() / total) * 100));
+  });
+
+  readonly primaryMaxFirstCol = computed(() => {
+    if (this.wordWrap()) return 0;
+    const frame = this.primaryFrame();
+    if (!frame) return 0;
+    const maxCols = Math.max(
+      frame.maxLineCols ?? 0,
+      ...frame.lines.map((l) => l.rawLength ?? l.text.length),
+    );
+    return Math.max(0, maxCols - this.primaryVisibleCols() + 8);
+  });
+
+  readonly hScrollWidthPct = computed(() => {
+    const maxFirst = this.primaryMaxFirstCol();
+    const vis = this.primaryVisibleCols();
+    const total = Math.max(1, maxFirst + vis);
+    return Math.min(100, Math.max(10, (vis / total) * 100));
+  });
+
+  readonly hScrollLeftPct = computed(() => {
+    const maxFirst = Math.max(1, this.primaryMaxFirstCol());
+    const widthPct = this.hScrollWidthPct();
+    return Math.min(
+      Math.max(0, 100 - widthPct),
+      Math.max(0, (this.primaryFirstCol() / maxFirst) * (100 - widthPct)),
+    );
+  });
+
+  readonly secondaryMaxFirstCol = computed(() => {
+    if (this.wordWrap()) return 0;
+    const frame = this.secondaryFrame();
+    if (!frame) return 0;
+    const maxCols = Math.max(
+      frame.maxLineCols ?? 0,
+      ...frame.lines.map((l) => l.rawLength ?? l.text.length),
+    );
+    return Math.max(0, maxCols - this.secondaryVisibleCols() + 8);
+  });
+
+  readonly secondaryHScrollWidthPct = computed(() => {
+    const maxFirst = this.secondaryMaxFirstCol();
+    const vis = this.secondaryVisibleCols();
+    const total = Math.max(1, maxFirst + vis);
+    return Math.min(100, Math.max(10, (vis / total) * 100));
+  });
+
+  readonly secondaryHScrollLeftPct = computed(() => {
+    const maxFirst = Math.max(1, this.secondaryMaxFirstCol());
+    const widthPct = this.secondaryHScrollWidthPct();
+    return Math.min(
+      Math.max(0, 100 - widthPct),
+      Math.max(0, (this.secondaryFirstCol() / maxFirst) * (100 - widthPct)),
+    );
   });
 
   readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() => {
@@ -2883,23 +2939,78 @@ export class SuperEditorComponent {
     });
     effect((onCleanup) => {
       const vp = this.primaryViewport()?.nativeElement;
-      if (!vp || typeof ResizeObserver === 'undefined') return;
-      const obs = new ResizeObserver((entries) => {
-        const height = entries[0]?.contentRect.height ?? 0;
-        if (height > 60) {
-          const linePx = Math.max(16, this.fontSize() * 1.65);
-          this.measuredRows.set(Math.max(12, Math.ceil(height / linePx) + 2));
+      if (!vp) return;
+      const syncMetrics = (): void => {
+        const rect = vp.getBoundingClientRect();
+        if (rect.height > 60) {
+          this.viewportHeightPx.set(Math.round(rect.height));
+          const linePx = this.lineHeightPx();
+          this.measuredRows.set(Math.max(12, Math.ceil(rect.height / linePx) + 2));
         }
-      });
+        if (rect.width > 80) {
+          this.viewportWidthPx.set(Math.round(rect.width));
+        }
+        const gutter = vp.querySelector<HTMLElement>('.se-gutter');
+        if (gutter) {
+          const gw = Math.round(gutter.getBoundingClientRect().width);
+          if (gw > 30) this.gutterWidthPx.set(gw);
+        }
+        if (typeof getComputedStyle === 'function') {
+          const fontFamily = getComputedStyle(vp).fontFamily?.trim();
+          if (fontFamily && fontFamily !== this.measuredMonoFont()) {
+            this.measuredMonoFont.set(fontFamily);
+          }
+        }
+      };
+      syncMetrics();
+      if (typeof ResizeObserver === 'undefined') return;
+      const obs = new ResizeObserver(() => syncMetrics());
       obs.observe(vp);
       onCleanup(() => obs.disconnect());
+    });
+    effect((onCleanup) => {
+      const svp = this.secondaryViewport()?.nativeElement;
+      if (!svp || typeof ResizeObserver === 'undefined') return;
+      const obs = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width ?? 0;
+        if (width > 80) this.secondaryViewportWidthPx.set(Math.round(width));
+      });
+      obs.observe(svp);
+      onCleanup(() => obs.disconnect());
+    });
+    effect(() => {
+      // Switching Word Wrap resets horizontal offset to 0 and refreshes frame with full line slices.
+      const wrapped = this.wordWrap();
+      if (wrapped) {
+        if (this.primaryFirstCol() !== 0) this.primaryFirstCol.set(0);
+        if (this.secondaryFirstCol() !== 0) this.secondaryFirstCol.set(0);
+      }
+      if (this.activeBufferId()) {
+        void this.refreshPrimaryFrame();
+      }
+      if (this.splitEnabled() && (this.secondaryBufferId() ?? this.activeBufferId())) {
+        void this.refreshSecondaryFrame();
+      }
     });
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.dragMode = 'none';
+      this.stopDragAutoScroll();
       if (this.readOnlyHintTimer !== null) {
         clearTimeout(this.readOnlyHintTimer);
         this.readOnlyHintTimer = null;
+      }
+      if (this.metadataRefreshTimer !== null) {
+        clearTimeout(this.metadataRefreshTimer);
+        this.metadataRefreshTimer = null;
+      }
+      if (this.hoverTimer !== null) {
+        clearTimeout(this.hoverTimer);
+        this.hoverTimer = null;
+      }
+      if (this.pendingPointerMoveFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.pendingPointerMoveFrame);
+        this.pendingPointerMoveFrame = null;
       }
     });
   }
@@ -3062,10 +3173,16 @@ export class SuperEditorComponent {
     this.primaryFirstLine.set(1);
     this.primaryFirstCol.set(0);
     this.collapsedFoldStarts.set(new Set());
+    this.backendFoldRanges.set([]);
+    this.primaryBracketSpans.set([]);
+    this.minimapLinesState.set([]);
     this.activeHunkPeek.set(null);
     this.peekLocations.set([]);
+    this.peekAnchorLine.set(null);
     this.completionOpen.set(false);
     this.hoverCard.set(null);
+    this.hoverAnchorLeftPx.set(null);
+    this.hoverAnchorTopPx.set(null);
     await this.refreshBufferList();
     const targetBuf = this.buffers().find((b) => b.id === bufferId);
     if (targetBuf?.truncated || targetBuf?.readOnly) {
@@ -3075,7 +3192,7 @@ export class SuperEditorComponent {
       );
     }
     await this.refreshPrimaryFrame();
-    await this.syncActiveBufferText();
+    await this.refreshDeferredMetadata();
     if (!this.destroyed) {
       this.activeBufferChange.emit(this.activeBuffer());
     }
@@ -3201,6 +3318,9 @@ export class SuperEditorComponent {
       this.readOnlyHint.set(null);
     }
     if (active) {
+      void this.backend.setReadOnly?.(active.id, next).then((f) => {
+        if (f) this.primaryFrame.set(f);
+      });
       this.emitTabAction('toggleReadOnly', active, next ? 'readonly' : 'writable');
     }
   }
@@ -3378,18 +3498,16 @@ export class SuperEditorComponent {
     return this.backend.getBufferText(bufferId);
   }
 
-  async executeOperation(op: EditOperation): Promise<void> {
-    const id = this.activeBufferId();
+  async executeOperation(op: EditOperation, pane: EditorViewId = this.activePane()): Promise<void> {
+    const id = this.bufferIdForPane(pane);
     if (!id) return;
     if (!READ_ONLY_ALLOWED_OPS.has(op) && !this.guardWritable()) return;
-    const frame = await this.backend.runOperation(id, op);
-    this.primaryFrame.set(frame);
-    if (!READ_ONLY_ALLOWED_OPS.has(op)) {
-      this.promotePreviewTab(id);
-      this.pauseFollowIfActive();
+    const frame = await this.backend.runOperation(id, op, this.viewIdForPane(pane));
+    if (READ_ONLY_ALLOWED_OPS.has(op)) {
+      this.setFrameForPane(pane, frame);
+    } else {
+      this.applyMutatedFrame(pane, id, frame);
     }
-    await this.refreshBufferList();
-    await this.syncActiveBufferText();
   }
 
   async cycleLineEnding(): Promise<void> {
@@ -3423,20 +3541,19 @@ export class SuperEditorComponent {
 
   toggleFold(event: Event, startLine: number): void {
     event.stopPropagation();
-    this.collapsedFoldStarts.update((prev) => {
-      const next = new Set(prev);
-      if (next.has(startLine)) next.delete(startLine);
-      else next.add(startLine);
-      return next;
-    });
+    const next = new Set(this.collapsedFoldStarts());
+    if (next.has(startLine)) next.delete(startLine);
+    else next.add(startLine);
+    this.applyCollapsedFolds(next, startLine);
   }
 
   foldAll(): void {
-    this.collapsedFoldStarts.set(new Set(this.foldRanges().map((f) => f.startLine)));
+    const next = new Set(this.foldRanges().map((f) => f.startLine));
+    this.applyCollapsedFolds(next, 0);
   }
 
   unfoldAll(): void {
-    this.collapsedFoldStarts.set(new Set());
+    this.applyCollapsedFolds(new Set(), 0);
   }
 
   collapseFoldAtCaret(): boolean {
@@ -3447,11 +3564,9 @@ export class SuperEditorComponent {
     if (!range) {
       return false;
     }
-    this.collapsedFoldStarts.update((prev) => {
-      const next = new Set(prev);
-      next.add(range.startLine);
-      return next;
-    });
+    const next = new Set(this.collapsedFoldStarts());
+    next.add(range.startLine);
+    this.applyCollapsedFolds(next, range.startLine);
     return true;
   }
 
@@ -3462,11 +3577,9 @@ export class SuperEditorComponent {
       .filter((f) => collapsed.has(f.startLine) && f.startLine <= line && f.endLine >= line)
       .sort((a, b) => b.startLine - a.startLine)[0];
     if (match) {
-      this.collapsedFoldStarts.update((prev) => {
-        const next = new Set(prev);
-        next.delete(match.startLine);
-        return next;
-      });
+      const next = new Set(collapsed);
+      next.delete(match.startLine);
+      this.applyCollapsedFolds(next, match.startLine);
       return true;
     }
     if (collapsed.size > 0) {
@@ -3474,6 +3587,17 @@ export class SuperEditorComponent {
       return true;
     }
     return false;
+  }
+
+  private applyCollapsedFolds(next: ReadonlySet<number>, startLine: number): void {
+    this.collapsedFoldStarts.set(next);
+    const id = this.activeBufferId();
+    if (!id) return;
+    if (this.backend.toggleFold) {
+      void this.backend
+        .toggleFold(id, startLine, Array.from(next))
+        .then((f) => this.primaryFrame.set(f));
+    }
   }
 
   async undoActive(): Promise<boolean> {
@@ -3666,12 +3790,24 @@ export class SuperEditorComponent {
 
   openColorPicker(event: Event, swatch: FrameColorSwatch): void {
     event.stopPropagation();
+    const vp = this.primaryViewport()?.nativeElement;
+    const target = event.currentTarget as HTMLElement | null;
+    let anchorLeftPx = this.imeLeftPx();
+    let anchorTopPx = this.imeTopPx();
+    if (vp && target) {
+      const vpRect = vp.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      anchorLeftPx = Math.max(8, Math.round(tRect.left - vpRect.left));
+      anchorTopPx = Math.max(8, Math.round(tRect.top - vpRect.top));
+    }
     this.activeColorPicker.set({
       lineNumber: swatch.lineNumber,
       startCol: swatch.startCol,
       endCol: swatch.endCol,
       hex: swatch.hex,
       raw: swatch.raw,
+      anchorLeftPx,
+      anchorTopPx,
     });
   }
 
@@ -3879,18 +4015,28 @@ export class SuperEditorComponent {
     const frame = this.primaryFrame();
     const buf = this.activeBuffer();
     if (!frame || !buf) return;
+    const text = await this.ensureIntelligenceText();
     const locs = await this.intelligence.providePeekLocations(
-      this.activeBufferFullText(),
+      text,
       buf.path ?? buf.title,
       frame.caret,
     );
     this.peekTitle.set(`Peek Definition / References`);
+    this.peekAnchorLine.set(frame.caret.line);
     this.peekLocations.set(locs);
   }
 
   onPeekOpenLocation(loc: EditorPeekLocation): void {
     this.peekLocations.set([]);
-    void this.goToPosition(loc.line, loc.column);
+    this.peekAnchorLine.set(null);
+    const active = this.activeBuffer();
+    const activePath = (active?.path ?? active?.title ?? '').replace(/\\/g, '/');
+    const targetPath = (loc.filePath ?? '').replace(/\\/g, '/');
+    if (targetPath && targetPath !== activePath) {
+      void this.openFileAt(loc.filePath, loc.line, loc.column);
+    } else {
+      void this.goToPosition(loc.line, loc.column);
+    }
   }
 
   onCodeLensClick(lens: EditorCodeLens): void {
@@ -3934,57 +4080,90 @@ export class SuperEditorComponent {
     this.focusImeInput();
   }
 
-  // --- Clipboard & Clipboard History (Prompt 021) ---
+  // --- Clipboard & Clipboard History (Prompt 021 & 049) ---
 
-  async copySelection(): Promise<void> {
-    const id = this.activeBufferId();
+  private bufferIdForPane(pane: EditorViewId): string | null {
+    return pane === 'secondary'
+      ? (this.secondaryBufferId() ?? this.activeBufferId())
+      : this.activeBufferId();
+  }
+
+  private viewIdForPane(pane: EditorViewId): EditorViewId {
+    if (pane === 'secondary' && this.bufferIdForPane('secondary') === this.activeBufferId()) {
+      return 'secondary';
+    }
+    return 'primary';
+  }
+
+  private frameForPane(pane: EditorViewId): ViewportFrame | null {
+    return pane === 'secondary' ? this.secondaryFrame() : this.primaryFrame();
+  }
+
+  private setFrameForPane(pane: EditorViewId, frame: ViewportFrame): void {
+    if (pane === 'secondary') {
+      this.secondaryFrame.set(frame);
+    } else {
+      this.primaryFrame.set(frame);
+    }
+  }
+
+  async copySelection(pane: EditorViewId = this.activePane()): Promise<void> {
+    const id = this.bufferIdForPane(pane);
     if (!id) return;
-    const payload = await this.backend.getSelectedText(id);
+    const payload = await this.backend.getSelectedText(id, this.viewIdForPane(pane));
     if (payload.text) {
       await this.clipboard.copyText(payload.text, payload.wholeLine);
     }
   }
 
-  async cutSelection(): Promise<void> {
-    const id = this.activeBufferId();
-    if (!id || !this.guardWritable()) return;
-    const res = await this.backend.cutSelection(id);
-    if (res.text) {
-      await this.clipboard.copyText(res.text, res.wholeLine);
-    }
-    this.primaryFrame.set(res.frame);
-    await this.refreshBufferList();
-    await this.syncActiveBufferText();
+  async cutSelection(pane: EditorViewId = this.activePane()): Promise<void> {
+    await this.enqueueEdit(async () => {
+      const id = this.bufferIdForPane(pane);
+      if (!id || !this.guardWritable()) return;
+      const res = await this.backend.cutSelection(id, this.viewIdForPane(pane));
+      if (res.text) {
+        await this.clipboard.copyText(res.text, res.wholeLine);
+      }
+      this.applyMutatedFrame(pane, id, res.frame);
+    });
   }
 
-  async pasteFromClipboard(): Promise<void> {
-    const id = this.activeBufferId();
-    if (!id || !this.guardWritable()) return;
-    const { text, wholeLine } = await this.clipboard.readText();
-    if (!text) return;
-    const frame = await this.backend.pasteText(id, text, wholeLine);
-    this.primaryFrame.set(frame);
-    this.promotePreviewTab(id);
-    await this.refreshBufferList();
-    await this.syncActiveBufferText();
+  async pasteFromClipboard(pane: EditorViewId = this.activePane()): Promise<void> {
+    await this.enqueueEdit(async () => {
+      const id = this.bufferIdForPane(pane);
+      if (!id || !this.guardWritable()) return;
+      const { text, wholeLine } = await this.clipboard.readText();
+      if (!text) return;
+      const frame = await this.backend.pasteText(id, text, wholeLine, this.viewIdForPane(pane));
+      this.applyMutatedFrame(pane, id, frame);
+    });
   }
 
   async pasteFromHistory(entry: ClipboardHistoryEntry): Promise<void> {
     this.clipboardHistoryOpen.set(false);
-    const id = this.activeBufferId();
-    if (!id || !this.guardWritable()) return;
-    const frame = await this.backend.pasteText(id, entry.text, entry.wholeLine);
-    this.primaryFrame.set(frame);
-    this.promotePreviewTab(id);
-    await this.refreshBufferList();
-    await this.syncActiveBufferText();
-    this.focusImeInput();
+    const pane = this.activePane();
+    await this.enqueueEdit(async () => {
+      const id = this.bufferIdForPane(pane);
+      if (!id || !this.guardWritable()) return;
+      const frame = await this.backend.pasteText(
+        id,
+        entry.text,
+        entry.wholeLine,
+        this.viewIdForPane(pane),
+      );
+      this.applyMutatedFrame(pane, id, frame);
+    });
+    this.focusImeInput(pane);
   }
 
-  // --- Pointer / Mouse Selection & Hit-Testing (Prompt 021) ---
+  // --- Pointer / Mouse Selection, Drag Auto-Scroll & Hover (Prompt 021 & 049) ---
 
-  focusImeInput(): void {
-    const el = this.imeInput()?.nativeElement;
+  focusImeInput(pane: EditorViewId = 'primary'): void {
+    this.activePane.set(pane);
+    const el =
+      pane === 'secondary'
+        ? this.secondaryImeInput()?.nativeElement
+        : this.imeInput()?.nativeElement;
     if (!el) return;
     if (typeof document === 'undefined' || document.activeElement !== el) {
       try {
@@ -3994,18 +4173,34 @@ export class SuperEditorComponent {
       }
     }
     if (typeof document !== 'undefined' && document.activeElement === el) {
+      if (pane === 'secondary') {
+        this.secondaryFocused.set(true);
+      } else {
+        this.editorFocused.set(true);
+      }
+    }
+  }
+
+  onImeFocus(pane: EditorViewId = 'primary'): void {
+    this.activePane.set(pane);
+    if (pane === 'secondary') {
+      this.secondaryFocused.set(true);
+    } else {
       this.editorFocused.set(true);
     }
   }
 
-  onImeFocus(): void {
-    this.editorFocused.set(true);
-  }
-
-  onImeBlur(): void {
-    this.editorFocused.set(false);
+  onImeBlur(pane: EditorViewId = 'primary'): void {
+    if (pane === 'secondary') {
+      this.secondaryFocused.set(false);
+    } else {
+      this.editorFocused.set(false);
+    }
     this.isComposing.set(false);
-    const el = this.imeInput()?.nativeElement;
+    const el =
+      pane === 'secondary'
+        ? this.secondaryImeInput()?.nativeElement
+        : this.imeInput()?.nativeElement;
     if (el && el.value) {
       el.value = '';
     }
@@ -4016,72 +4211,106 @@ export class SuperEditorComponent {
     return Boolean(target.closest('button, input, textarea, select, a, [contenteditable="true"]'));
   }
 
-  onViewportMouseDown(event: MouseEvent): void {
-    if (event.button !== 0 && event.button !== 1) return;
-    if (this.isInteractiveTarget(event.target)) return;
-    // Prevent native mousedown on non-focusable editor divs from blurring the hidden IME textarea
-    // (critical on macOS WKWebView / Safari and desktop browsers).
-    event.preventDefault();
-    this.focusImeInput();
-  }
-
-  onViewportClick(event: MouseEvent): void {
-    if (event.button !== 0) return;
-    if (this.isInteractiveTarget(event.target)) return;
-    this.focusImeInput();
-  }
-
-  onViewportPointerDown(event: PointerEvent): void {
-    if (event.button !== 0 && event.button !== 1) return;
-    if (this.isInteractiveTarget(event.target)) return;
-    this.focusImeInput();
-    const target = event.target instanceof Element ? event.target : null;
-    if (target && !target.closest('.se-row, .se-codelens-row, .ov-peek, .se-hunk-peek')) {
-      const id = this.activeBufferId();
-      const lines = this.primaryLines();
-      const last = lines[lines.length - 1];
-      if (id && last) {
-        const endPos: EditorPosition = { line: last.lineNumber, column: last.rawLength + 1 };
-        void this.backend.setCaret(id, endPos).then((f) => this.primaryFrame.set(f));
+  private captureViewportPointer(pane: EditorViewId, pointerId: number): void {
+    const vp =
+      pane === 'secondary'
+        ? this.secondaryViewport()?.nativeElement
+        : this.primaryViewport()?.nativeElement;
+    if (vp && typeof vp.setPointerCapture === 'function') {
+      try {
+        vp.setPointerCapture(pointerId);
+      } catch {
+        // Ignore in synthetic jsdom tests without active pointer id.
       }
     }
   }
 
-  onGutterPointerDown(event: PointerEvent, line: RenderedLine): void {
+  onViewportMouseDown(event: MouseEvent, pane: EditorViewId = 'primary'): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (this.isInteractiveTarget(event.target)) return;
+    event.preventDefault();
+    this.focusImeInput(pane);
+  }
+
+  onViewportClick(event: MouseEvent, pane: EditorViewId = 'primary'): void {
+    if (event.button !== 0) return;
+    if (this.isInteractiveTarget(event.target)) return;
+    this.focusImeInput(pane);
+  }
+
+  onViewportPointerDown(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (this.isInteractiveTarget(event.target)) return;
+    this.focusImeInput(pane);
+    this.clearHoverTimer();
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && !target.closest('.se-row, .se-codelens-row, .ov-peek, .se-hunk-peek')) {
+      const id = this.bufferIdForPane(pane);
+      const lines = pane === 'secondary' ? this.secondaryLines() : this.primaryLines();
+      const last = lines[lines.length - 1];
+      if (id && last) {
+        const endPos: EditorPosition = { line: last.lineNumber, column: last.rawLength + 1 };
+        void this.backend
+          .setCaret(id, endPos, this.viewIdForPane(pane))
+          .then((f) => this.setFrameForPane(pane, f));
+      }
+    }
+  }
+
+  onGutterPointerDown(
+    event: PointerEvent,
+    line: RenderedLine,
+    pane: EditorViewId = 'primary',
+  ): void {
     event.stopPropagation();
     const target = event.target as HTMLElement;
     if (target.closest('button')) return;
-    if (event.altKey || event.metaKey) {
+    if (pane === 'primary' && (event.altKey || event.metaKey)) {
       this.breakpointToggled.emit(line.lineNumber);
       return;
     }
-    this.focusImeInput();
-    const id = this.activeBufferId();
+    this.focusImeInput(pane);
+    const id = this.bufferIdForPane(pane);
     if (!id) return;
+    this.captureViewportPointer(pane, event.pointerId);
     const lineStart: EditorPosition = { line: line.lineNumber, column: 1 };
     const lineEnd: EditorPosition = { line: line.lineNumber, column: line.rawLength + 1 };
     this.dragMode = 'line';
+    this.dragPane = pane;
     this.dragAnchor = lineStart;
-    void this.backend.setSelection(id, lineStart, lineEnd).then((f) => this.primaryFrame.set(f));
+    void this.backend
+      .setSelection(id, lineStart, lineEnd, this.viewIdForPane(pane))
+      .then((f) => this.setFrameForPane(pane, f));
   }
 
-  onCodeLinePointerDown(event: PointerEvent, line: RenderedLine): void {
+  onCodeLinePointerDown(
+    event: PointerEvent,
+    line: RenderedLine,
+    pane: EditorViewId = 'primary',
+  ): void {
     if (event.button !== 0 && event.button !== 1) return;
     event.stopPropagation();
-    this.focusImeInput();
+    this.focusImeInput(pane);
+    this.clearHoverTimer();
     this.completionOpen.set(false);
     this.codeActionsOpen.set(false);
+    this.hoverCard.set(null);
 
-    const id = this.activeBufferId();
-    const frame = this.primaryFrame();
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
     if (!id || !frame) return;
-
-    const pos = this.hitTestCodeLine(event, line);
+    const viewId = this.viewIdForPane(pane);
+    const pos = this.hitTestCodeLine(event, line, pane);
 
     // Cmd/Ctrl+Click -> Go to / Peek definition
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-      void this.backend.setCaret(id, pos).then((f) => {
-        this.primaryFrame.set(f);
+    if (
+      pane === 'primary' &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      void this.backend.setCaret(id, pos, viewId).then((f) => {
+        this.setFrameForPane(pane, f);
         return this.openPeekDefinition();
       });
       return;
@@ -4097,9 +4326,13 @@ export class SuperEditorComponent {
     this.lastClickTimeMs = now;
     this.lastClickLine = line.lineNumber;
 
+    // Capture pointer on viewport BEFORE returning for ALL drag modes (word, line, char, block, moveText)
+    this.captureViewportPointer(pane, event.pointerId);
+    this.dragPane = pane;
+
     if (this.clickStreak >= 4) {
       this.dragMode = 'none';
-      void this.executeOperation('selectAll');
+      void this.executeOperation('selectAll', pane);
       return;
     }
     if (this.clickStreak === 3) {
@@ -4110,8 +4343,9 @@ export class SuperEditorComponent {
           id,
           { line: line.lineNumber, column: 1 },
           { line: line.lineNumber, column: line.rawLength + 1 },
+          viewId,
         )
-        .then((f) => this.primaryFrame.set(f));
+        .then((f) => this.setFrameForPane(pane, f));
       return;
     }
     if (this.clickStreak === 2) {
@@ -4126,32 +4360,26 @@ export class SuperEditorComponent {
       };
       this.dragMode = 'word';
       this.dragAnchor = anchor;
-      void this.backend.setSelection(id, anchor, head).then((f) => this.primaryFrame.set(f));
+      void this.backend
+        .setSelection(id, anchor, head, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
       return;
-    }
-
-    // Capture pointer on viewport for smooth cross-line dragging
-    const vp = this.primaryViewport()?.nativeElement;
-    if (vp && typeof vp.setPointerCapture === 'function') {
-      try {
-        vp.setPointerCapture(event.pointerId);
-      } catch {
-        // Ignore in synthetic jsdom tests without active pointer id.
-      }
     }
 
     // Alt+Shift+Drag or Middle-Button Drag -> Column / Block Selection
     if ((event.altKey && event.shiftKey) || event.button === 1) {
       this.dragMode = 'block';
       this.dragAnchor = pos;
-      void this.backend.setBlockSelection(id, pos, pos).then((f) => this.primaryFrame.set(f));
+      void this.backend
+        .setBlockSelection(id, pos, pos, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
       return;
     }
 
     // Alt+Click -> Add / Toggle Multi-Caret at exact clicked column
     if (event.altKey) {
       this.dragMode = 'none';
-      void this.backend.toggleCaret(id, pos).then((f) => this.primaryFrame.set(f));
+      void this.backend.toggleCaret(id, pos, viewId).then((f) => this.setFrameForPane(pane, f));
       return;
     }
 
@@ -4160,7 +4388,9 @@ export class SuperEditorComponent {
       const anchor = frame.carets[0]?.anchor ?? frame.caret;
       this.dragMode = 'char';
       this.dragAnchor = anchor;
-      void this.backend.setSelection(id, anchor, pos).then((f) => this.primaryFrame.set(f));
+      void this.backend
+        .setSelection(id, anchor, pos, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
       return;
     }
 
@@ -4175,60 +4405,207 @@ export class SuperEditorComponent {
     // Standard single click + potential drag selection
     this.dragMode = 'char';
     this.dragAnchor = pos;
-    void this.backend.setCaret(id, pos).then((f) => this.primaryFrame.set(f));
+    void this.backend.setCaret(id, pos, viewId).then((f) => this.setFrameForPane(pane, f));
   }
 
-  onViewportPointerMove(event: PointerEvent): void {
-    if (this.dragMode === 'none' || !this.dragAnchor) return;
-    if (event.buttons === 0) {
-      this.dragMode = 'none';
+  onViewportPointerMove(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    if (this.dragMode === 'none' || !this.dragAnchor) {
+      if (pane === 'primary' && event.buttons === 0) {
+        this.scheduleMouseHover(event);
+      }
       return;
     }
-    const id = this.activeBufferId();
-    const frame = this.primaryFrame();
-    if (!id || !frame) return;
+    if (event.buttons === 0) {
+      this.dragMode = 'none';
+      this.stopDragAutoScroll();
+      return;
+    }
 
-    const pos = this.hitTestViewport(event);
+    this.latestDragPointerEvent = { event, pane: this.dragPane };
+    this.updateDragEdgeAutoScroll(event, this.dragPane);
+
+    if (typeof requestAnimationFrame !== 'function') {
+      this.flushDragPointerMove();
+      return;
+    }
+    if (this.pendingPointerMoveFrame === null) {
+      this.pendingPointerMoveFrame = requestAnimationFrame(() => {
+        this.pendingPointerMoveFrame = null;
+        this.flushDragPointerMove();
+      });
+    }
+  }
+
+  private flushDragPointerMove(): void {
+    const latest = this.latestDragPointerEvent;
+    if (!latest || this.dragMode === 'none' || !this.dragAnchor) return;
+    const { event, pane } = latest;
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
+    if (!id || !frame) return;
+    const viewId = this.viewIdForPane(pane);
+
+    const pos = this.hitTestViewport(event, pane);
     if (!pos) return;
+    const lines = pane === 'secondary' ? this.secondaryLines() : this.primaryLines();
 
     if (this.dragMode === 'char') {
       void this.backend
-        .setSelection(id, this.dragAnchor, pos)
-        .then((f) => this.primaryFrame.set(f));
+        .setSelection(id, this.dragAnchor, pos, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
     } else if (this.dragMode === 'block') {
       void this.backend
-        .setBlockSelection(id, this.dragAnchor, pos)
-        .then((f) => this.primaryFrame.set(f));
+        .setBlockSelection(id, this.dragAnchor, pos, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
     } else if (this.dragMode === 'line') {
-      const lineObj = this.primaryLines().find((l) => l.lineNumber === pos.line);
+      const lineObj = lines.find((l) => l.lineNumber === pos.line);
       const endCol = (lineObj?.rawLength ?? 0) + frame.firstCol + 1;
       const head: EditorPosition =
         pos.line >= this.dragAnchor.line
           ? { line: pos.line, column: endCol }
           : { line: pos.line, column: 1 };
       void this.backend
-        .setSelection(id, this.dragAnchor, head)
-        .then((f) => this.primaryFrame.set(f));
+        .setSelection(id, this.dragAnchor, head, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
     } else if (this.dragMode === 'word') {
-      const lineObj = this.primaryLines().find((l) => l.lineNumber === pos.line);
+      const lineObj = lines.find((l) => l.lineNumber === pos.line);
       const bounds = findWordBoundsAt(lineObj?.rawText ?? '', pos.column - frame.firstCol);
       const headCol =
         compareEditorPos(pos, this.dragAnchor) >= 0
           ? bounds.endCol + frame.firstCol
           : bounds.startCol + frame.firstCol;
       void this.backend
-        .setSelection(id, this.dragAnchor, { line: pos.line, column: headCol })
-        .then((f) => this.primaryFrame.set(f));
+        .setSelection(id, this.dragAnchor, { line: pos.line, column: headCol }, viewId)
+        .then((f) => this.setFrameForPane(pane, f));
     }
   }
 
-  onViewportPointerUp(event: PointerEvent): void {
+  private updateDragEdgeAutoScroll(event: PointerEvent, pane: EditorViewId): void {
+    const vp =
+      pane === 'secondary'
+        ? this.secondaryViewport()?.nativeElement
+        : this.primaryViewport()?.nativeElement;
+    if (!vp) {
+      this.stopDragAutoScroll();
+      return;
+    }
+    const rect = vp.getBoundingClientRect();
+    const edgePx = 22;
+    const dy =
+      event.clientY < rect.top + edgePx ? -2 : event.clientY > rect.bottom - edgePx ? 2 : 0;
+    const dx =
+      !this.wordWrap() && event.clientX < rect.left + this.gutterWidthPx() + 16
+        ? -4
+        : !this.wordWrap() && event.clientX > rect.right - edgePx
+          ? 4
+          : 0;
+    if (dy === 0 && dx === 0) {
+      this.stopDragAutoScroll();
+      return;
+    }
+    if (this.dragAutoScrollTimer !== null) return;
+    this.dragAutoScrollTimer = setInterval(() => {
+      if (this.dragMode === 'none' || !this.latestDragPointerEvent) {
+        this.stopDragAutoScroll();
+        return;
+      }
+      const ev = this.latestDragPointerEvent.event;
+      const curRect = vp.getBoundingClientRect();
+      const stepY =
+        ev.clientY < curRect.top + edgePx ? -2 : ev.clientY > curRect.bottom - edgePx ? 2 : 0;
+      const stepX =
+        !this.wordWrap() && ev.clientX < curRect.left + this.gutterWidthPx() + 16
+          ? -4
+          : !this.wordWrap() && ev.clientX > curRect.right - edgePx
+            ? 4
+            : 0;
+      if (stepY === 0 && stepX === 0) {
+        this.stopDragAutoScroll();
+        return;
+      }
+      if (stepY !== 0) {
+        const frame = this.frameForPane(pane);
+        const maxFirst = Math.max(1, (frame?.totalLines ?? 1) - this.effectiveVisibleRows() + 1);
+        const curLine = pane === 'secondary' ? this.secondaryFirstLine() : this.primaryFirstLine();
+        const nextLine = Math.max(1, Math.min(maxFirst, curLine + stepY));
+        if (nextLine !== curLine) {
+          if (pane === 'secondary') {
+            this.secondaryFirstLine.set(nextLine);
+            void this.refreshSecondaryFrame().then(() => this.flushDragPointerMove());
+          } else {
+            this.primaryFirstLine.set(nextLine);
+            void this.refreshPrimaryFrame().then(() => this.flushDragPointerMove());
+          }
+        }
+      }
+      if (stepX !== 0) {
+        this.scrollHorizontalBy(pane, stepX);
+        this.flushDragPointerMove();
+      }
+    }, 55);
+  }
+
+  private stopDragAutoScroll(): void {
+    if (this.dragAutoScrollTimer !== null) {
+      clearInterval(this.dragAutoScrollTimer);
+      this.dragAutoScrollTimer = null;
+    }
+  }
+
+  onViewportPointerLeave(): void {
+    this.clearHoverTimer();
+  }
+
+  private clearHoverTimer(): void {
+    if (this.hoverTimer !== null) {
+      clearTimeout(this.hoverTimer);
+      this.hoverTimer = null;
+    }
+  }
+
+  private scheduleMouseHover(event: PointerEvent): void {
+    this.clearHoverTimer();
+    if (this.largeFileMode() || this.completionOpen() || this.inlineRenameOpen()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const codeLineEl = target?.closest<HTMLElement>('.se-code-line[data-line]');
+    if (!codeLineEl) return;
+    const vp = this.primaryViewport()?.nativeElement;
+    if (!vp) return;
+    const vpRect = vp.getBoundingClientRect();
+    const anchorLeft = Math.max(8, Math.round(event.clientX - vpRect.left));
+    const anchorTop = Math.max(4, Math.round(event.clientY - vpRect.top));
+    const pos = this.hitTestViewport(event, 'primary');
+    if (!pos) return;
+
+    this.hoverTimer = setTimeout(() => {
+      this.hoverTimer = null;
+      const frame = this.primaryFrame();
+      if (!frame || this.destroyed) return;
+      void this.ensureIntelligenceText().then(async (text) => {
+        if (!text || this.destroyed) return;
+        const card = await this.intelligence.provideHover(text, frame.language, pos);
+        if (card) {
+          this.hoverAnchorLeftPx.set(anchorLeft);
+          this.hoverAnchorTopPx.set(anchorTop);
+          this.hoverCard.set(card);
+        }
+      });
+    }, 350);
+  }
+
+  onViewportPointerUp(event: PointerEvent, pane: EditorViewId = 'primary'): void {
     const prevMode = this.dragMode;
     const prevAnchor = this.dragAnchor;
+    const activeDragPane = this.dragPane;
     this.dragMode = 'none';
     this.dragAnchor = null;
+    this.latestDragPointerEvent = null;
+    this.stopDragAutoScroll();
 
-    const vp = this.primaryViewport()?.nativeElement;
+    const vp =
+      pane === 'secondary'
+        ? this.secondaryViewport()?.nativeElement
+        : this.primaryViewport()?.nativeElement;
     if (vp && typeof vp.releasePointerCapture === 'function') {
       try {
         vp.releasePointerCapture(event.pointerId);
@@ -4238,40 +4615,30 @@ export class SuperEditorComponent {
     }
 
     if (prevMode === 'moveText' && prevAnchor) {
-      const id = this.activeBufferId();
-      const target = this.hitTestViewport(event);
+      const id = this.bufferIdForPane(activeDragPane);
+      const target = this.hitTestViewport(event, activeDragPane);
       if (id && target) {
+        const viewId = this.viewIdForPane(activeDragPane);
         if (target.line === prevAnchor.line && target.column === prevAnchor.column) {
-          void this.backend.setCaret(id, target).then((f) => this.primaryFrame.set(f));
-        } else if (this.guardWritable()) {
           void this.backend
-            .moveSelectedText(id, target, this.dragCopyOnly || event.altKey)
-            .then((f) => {
-              this.primaryFrame.set(f);
-              return this.syncActiveBufferText();
-            });
+            .setCaret(id, target, viewId)
+            .then((f) => this.setFrameForPane(activeDragPane, f));
+        } else if (this.guardWritable()) {
+          void this.enqueueEdit(async () => {
+            const f = await this.backend.moveSelectedText(
+              id,
+              target,
+              this.dragCopyOnly || event.altKey,
+              viewId,
+            );
+            this.applyMutatedFrame(activeDragPane, id, f);
+          });
         }
       }
     }
   }
 
-  onCodeLineDoubleClick(event: MouseEvent, line: RenderedLine): void {
-    event.stopPropagation();
-    const id = this.activeBufferId();
-    const frame = this.primaryFrame();
-    if (!id || !frame) return;
-    const pos = this.hitTestCodeLine(event, line);
-    const bounds = findWordBoundsAt(line.rawText, pos.column - frame.firstCol);
-    void this.backend
-      .setSelection(
-        id,
-        { line: line.lineNumber, column: bounds.startCol + frame.firstCol },
-        { line: line.lineNumber, column: bounds.endCol + frame.firstCol },
-      )
-      .then((f) => this.primaryFrame.set(f));
-  }
-
-  onVScrollPointerDown(event: PointerEvent): void {
+  onVScrollPointerDown(event: PointerEvent, pane: EditorViewId = 'primary'): void {
     const el = event.currentTarget as HTMLElement;
     if (typeof el.setPointerCapture === 'function') {
       try {
@@ -4281,12 +4648,13 @@ export class SuperEditorComponent {
       }
     }
     this.dragMode = 'vscroll';
-    this.scrollFromVBar(event);
+    this.dragPane = pane;
+    this.scrollFromVBar(event, pane);
   }
 
-  onVScrollPointerMove(event: PointerEvent): void {
+  onVScrollPointerMove(event: PointerEvent, pane: EditorViewId = 'primary'): void {
     if (this.dragMode !== 'vscroll') return;
-    this.scrollFromVBar(event);
+    this.scrollFromVBar(event, pane);
   }
 
   onVScrollPointerUp(event: PointerEvent): void {
@@ -4302,15 +4670,83 @@ export class SuperEditorComponent {
     }
   }
 
-  private scrollFromVBar(event: PointerEvent): void {
+  private scrollFromVBar(event: PointerEvent, pane: EditorViewId): void {
     const el = event.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     if (rect.height <= 0) return;
     const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-    const total = this.primaryFrame()?.totalLines ?? 1;
+    const total = this.frameForPane(pane)?.totalLines ?? 1;
     const maxFirst = Math.max(1, total - this.effectiveVisibleRows() + 1);
-    const target = Math.max(1, Math.min(maxFirst, Math.round(ratio * maxFirst) + 1));
-    void this.scrollPrimaryToLine(target);
+    const target = Math.max(1, Math.min(maxFirst, Math.round(ratio * (maxFirst - 1)) + 1));
+    if (pane === 'secondary') {
+      if (target !== this.secondaryFirstLine()) {
+        this.secondaryFirstLine.set(target);
+        void this.refreshSecondaryFrame();
+      }
+    } else {
+      void this.scrollPrimaryToLine(target);
+    }
+  }
+
+  onHScrollPointerDown(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    const el = event.currentTarget as HTMLElement;
+    if (typeof el.setPointerCapture === 'function') {
+      try {
+        el.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore in tests.
+      }
+    }
+    this.dragMode = 'hscroll';
+    this.dragPane = pane;
+    this.scrollFromHBar(event, pane);
+  }
+
+  onHScrollPointerMove(event: PointerEvent, pane: EditorViewId = 'primary'): void {
+    if (this.dragMode !== 'hscroll') return;
+    this.scrollFromHBar(event, pane);
+  }
+
+  onHScrollPointerUp(event: PointerEvent): void {
+    if (this.dragMode !== 'hscroll') return;
+    this.dragMode = 'none';
+    const el = event.currentTarget as HTMLElement;
+    if (typeof el.releasePointerCapture === 'function') {
+      try {
+        el.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  private scrollFromHBar(event: PointerEvent, pane: EditorViewId): void {
+    const el = event.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const maxFirst = pane === 'secondary' ? this.secondaryMaxFirstCol() : this.primaryMaxFirstCol();
+    const targetCol = Math.max(0, Math.min(maxFirst, Math.round(ratio * maxFirst)));
+    this.setHorizontalScroll(pane, targetCol);
+  }
+
+  private setHorizontalScroll(pane: EditorViewId, col: number): void {
+    const maxFirst = pane === 'secondary' ? this.secondaryMaxFirstCol() : this.primaryMaxFirstCol();
+    const clamped = Math.max(0, Math.min(maxFirst, col));
+    if (pane === 'secondary') {
+      if (clamped !== this.secondaryFirstCol()) {
+        this.secondaryFirstCol.set(clamped);
+        void this.refreshSecondaryFrame();
+      }
+    } else if (clamped !== this.primaryFirstCol()) {
+      this.primaryFirstCol.set(clamped);
+      void this.refreshPrimaryFrame();
+    }
+  }
+
+  private scrollHorizontalBy(pane: EditorViewId, deltaCols: number): void {
+    const current = pane === 'secondary' ? this.secondaryFirstCol() : this.primaryFirstCol();
+    this.setHorizontalScroll(pane, current + deltaCols);
   }
 
   // --- Tab Drag-and-Drop & Context Menus (Prompt 023 & 024) ---
@@ -4347,340 +4783,33 @@ export class SuperEditorComponent {
   }
 
   buildTabContextMenuItems(tab: BufferSummary): ContextMenuItem[] {
-    const ordered = this.orderedBuffers();
-    const tabIdx = ordered.findIndex((b) => b.id === tab.id);
-    const hasLeft = tabIdx > 0 && ordered.slice(0, tabIdx).some((b) => !this.isTabPinned(b.id));
-    const hasRight = tabIdx >= 0 && ordered.slice(tabIdx + 1).some((b) => !this.isTabPinned(b.id));
-    const hasOthers = ordered.some((b) => b.id !== tab.id && !this.isTabPinned(b.id));
-    const normalizedPath = (tab.path ?? tab.title).replace(/\\/g, '/').toLowerCase();
-    const isPackageJson =
-      tab.title.toLowerCase() === 'package.json' || normalizedPath.endsWith('/package.json');
-    const prettierIgnored = this.isTabIgnoredInFile(tab, '.prettierignore');
-
-    const items: ContextMenuItem[] = [
-      {
-        id: 'tab.close',
-        label: 'Close',
-        shortcut: 'Cmd+W',
-        icon: 'close',
-        action: () => void this.closeTab(tab.id),
-      },
-      {
-        id: 'tab.closeOthers',
-        label: 'Close Other Tabs',
-        disabled: !hasOthers,
-        action: () => void this.closeOtherTabs(tab.id),
-      },
-      {
-        id: 'tab.closeAll',
-        label: 'Close All Tabs',
-        action: () => void this.closeAllTabs(),
-      },
-      {
-        id: 'tab.closeLeft',
-        label: 'Close Tabs to the Left',
-        icon: 'arrow-left',
-        disabled: !hasLeft,
-        action: () => void this.closeTabsToLeft(tab.id),
-      },
-      {
-        id: 'tab.closeRight',
-        label: 'Close Tabs to the Right',
-        icon: 'arrow-right',
-        disabled: !hasRight,
-        action: () => void this.closeTabsToRight(tab.id),
-      },
-      {
-        id: 'tab.closeSaved',
-        label: 'Close Saved Tabs',
-        icon: 'save',
-        action: () => void this.closeSavedTabs(),
-      },
-      {
-        id: 'tab.closeUnmodified',
-        label: 'Close Unmodified Tabs',
-        icon: 'check-circle',
-        action: () => void this.closeUnmodifiedTabs(tab),
-      },
-      {
-        id: 'tab.closeIgnored',
-        label: 'Close Ignored',
-        icon: 'eye-off',
-        action: () => void this.closeIgnoredTabs(tab),
-      },
-      {
-        id: 'tab.reopen',
-        label: 'Reopen Closed Tab',
-        shortcut: 'Cmd+Shift+T',
-        icon: 'undo',
-        disabled: this.closedTabStack.length === 0,
-        action: () => void this.reopenClosedTab(),
-      },
-      {
-        id: 'tab.copyPathRef',
-        label: 'Copy Path/Reference...',
-        shortcut: 'Cmd+Shift+C',
-        icon: 'copy',
-        separatorBefore: true,
-        action: () => this.emitTabAction('copyPathReference', tab),
-      },
-      {
-        id: 'tab.splitRight',
-        label: 'Split Right',
-        icon: 'split-horizontal',
-        separatorBefore: true,
-        action: () => void this.openSplitForTab(tab.id, 'horizontal'),
-      },
-      {
-        id: 'tab.splitDown',
-        label: 'Split Down',
-        icon: 'split-vertical',
-        action: () => void this.openSplitForTab(tab.id, 'vertical'),
-      },
-      {
-        id: 'tab.splitMoveRight',
-        label: 'Split and Move Right',
-        icon: 'split-horizontal',
-        action: () => void this.splitAndMove(tab, 'horizontal'),
-      },
-      {
-        id: 'tab.splitMoveDown',
-        label: 'Split and Move Down',
-        icon: 'split-vertical',
-        action: () => void this.splitAndMove(tab, 'vertical'),
-      },
-      {
-        id: 'tab.pin',
-        label: this.isTabPinned(tab.id) ? 'Unpin Tab' : 'Pin Tab',
-        icon: 'pin',
-        separatorBefore: true,
-        action: () => this.pinTab(tab.id),
-      },
-      {
-        id: 'tab.readOnly',
-        label: this.readOnly() ? 'Disable Read-Only Mode' : 'Make File Read-Only',
-        icon: this.readOnly() ? 'unlock' : 'lock',
-        checked: this.readOnly(),
-        action: () => this.toggleReadOnly(),
-      },
-      {
-        id: 'tab.openNewWindow',
-        label: 'Open Tab in New Window',
-        shortcut: 'Shift+F4',
-        icon: 'external-link',
-        action: () => this.emitTabAction('openInNewWindow', tab),
-      },
-      {
-        id: 'tab.configureTabs',
-        label: 'Configure Editor Tabs...',
-        icon: 'settings',
-        action: () => this.emitTabAction('configureEditorTabs', tab),
-      },
-      {
-        id: 'tab.bookmarks',
-        label: 'Bookmarks',
-        icon: 'bookmark',
-        separatorBefore: true,
-        children: [
-          {
-            id: 'tab.bookmarks.toggle',
-            label: 'Toggle File Bookmark',
-            icon: 'bookmark',
-            action: () => this.emitTabAction('toggleFileBookmark', tab),
-          },
-          {
-            id: 'tab.bookmarks.show',
-            label: 'Show Bookmarks',
-            icon: 'list-tree',
-            action: () => this.emitTabAction('showBookmarks', tab),
-          },
-        ],
-      },
-      {
-        id: 'tab.overrideFileType',
-        label: 'Override File Type...',
-        icon: 'file-code',
-        badge: this.hasFileTypeOverride(tab.id) ? tab.language : undefined,
-        action: () => this.openFileTypePicker(tab.id),
-      },
-    ];
-
-    if (this.hasFileTypeOverride(tab.id)) {
-      items.push({
-        id: 'tab.revertFileType',
-        label: 'Revert File Type Override',
-        icon: 'undo',
-        action: () => void this.revertFileTypeOverride(tab.id),
-      });
-    }
-
-    items.push(
-      {
-        id: 'tab.openExternalTerm',
-        label: 'Open in External Terminal',
-        icon: 'terminal',
-        separatorBefore: true,
-        action: () => this.emitTabAction('openInExternalTerminal', tab),
-      },
-      {
-        id: 'tab.setDefaultExternalTermDir',
-        label: 'Set as Default Directory for External Terminal',
-        icon: 'folder',
-        action: () => this.emitTabAction('setDefaultExternalTerminalDir', tab),
-      },
-      {
-        id: 'tab.openIn',
-        label: 'Open In',
-        icon: 'external-link',
-        children: [
-          {
-            id: 'tab.openIn.fileManager',
-            label: 'File Manager',
-            icon: 'folder-open',
-            action: () => this.emitTabAction('openInFileManager', tab),
-          },
-          {
-            id: 'tab.openIn.builtInTerminal',
-            label: 'Built-in Terminal',
-            icon: 'terminal',
-            action: () => this.emitTabAction('openInBuiltInTerminal', tab),
-          },
-          {
-            id: 'tab.openIn.externalTerminal',
-            label: 'External Terminal',
-            icon: 'terminal',
-            action: () => this.emitTabAction('openInExternalTerminalSub', tab),
-          },
-          {
-            id: 'tab.openIn.projectView',
-            label: 'Project View',
-            icon: 'folder',
-            action: () => this.emitTabAction('openInProjectView', tab),
-          },
-          {
-            id: 'tab.openIn.structureView',
-            label: 'Structure View',
-            icon: 'structure',
-            action: () => this.emitTabAction('openInStructureView', tab),
-          },
-          {
-            id: 'tab.openIn.gitLog',
-            label: 'Git Log',
-            icon: 'git-branch',
-            action: () => this.emitTabAction('openInGitLog', tab),
-          },
-          {
-            id: 'tab.openIn.defaultBrowser',
-            label: 'Default Browser',
-            icon: 'globe',
-            action: () => this.emitTabAction('openInDefaultBrowser', tab),
-          },
-        ],
-      },
-      {
-        id: 'tab.localHistory',
-        label: 'Local History',
-        icon: 'history',
-        children: [
-          {
-            id: 'tab.localHistory.show',
-            label: 'Show History',
-            icon: 'history',
-            action: () => this.emitTabAction('localHistoryShow', tab),
-          },
-          {
-            id: 'tab.localHistory.putLabel',
-            label: 'Put Label...',
-            icon: 'tag',
-            action: () => this.emitTabAction('localHistoryPutLabel', tab),
-          },
-        ],
-      },
-      {
-        id: 'tab.git',
-        label: 'Git',
-        icon: 'git-branch',
-        children: [
-          {
-            id: 'tab.git.commit',
-            label: 'Commit File...',
-            icon: 'git-commit',
-            action: () => this.emitTabAction('gitCommitFile', tab),
-          },
-          {
-            id: 'tab.git.history',
-            label: 'Show History',
-            icon: 'history',
-            action: () => this.emitTabAction('gitShowHistory', tab),
-          },
-          {
-            id: 'tab.git.blame',
-            label: 'Annotate with Git Blame',
-            icon: 'user',
-            checked: this.showInlineBlame(),
-            action: () => {
-              this.showInlineBlame.set(!this.showInlineBlame());
-              this.emitTabAction('gitAnnotateBlame', tab);
-            },
-          },
-        ],
-      },
-      {
-        id: 'tab.renameFile',
-        label: 'Rename File...',
-        shortcut: 'Shift+F6',
-        icon: 'edit',
-        action: () => this.emitTabAction('renameFile', tab),
-      },
-    );
-
-    if (isPackageJson) {
-      items.push(
-        {
-          id: 'tab.pkg.scripts',
-          label: 'Show npm Scripts',
-          icon: 'package',
-          separatorBefore: true,
-          action: () => this.emitTabAction('showNpmScripts', tab),
-        },
-        {
-          id: 'tab.pkg.install',
-          label: "Run 'pnpm install'",
-          icon: 'play',
-          action: () => this.emitTabAction('runPackageInstall', tab, 'pnpm'),
-        },
-      );
-    }
-
-    items.push(
-      {
-        id: 'tab.ignore.prettier',
-        label: prettierIgnored ? 'Remove from .prettierignore file' : 'Add to .prettierignore file',
-        icon: 'eye-off',
-        separatorBefore: true,
-        action: () => this.toggleIgnoreFileForTab(tab, '.prettierignore'),
-      },
-      {
-        id: 'tab.ignore.submenu',
-        label: 'Add to ignore file (unignore)',
-        icon: 'filter',
-        children: IGNORE_FILE_TARGETS.map((ignoreFile) => ({
-          id: `tab.ignore.${ignoreFile}`,
-          label: ignoreFile,
-          checked: this.isTabIgnoredInFile(tab, ignoreFile),
-          action: () => this.toggleIgnoreFileForTab(tab, ignoreFile),
-        })),
-      },
-      {
-        id: 'tab.createGist',
-        label: 'Create Gist...',
-        icon: 'share',
-        separatorBefore: true,
-        action: () => this.emitTabAction('createGist', tab),
-      },
-    );
-
-    return items;
+    return buildTabContextMenu(tab, {
+      orderedBuffers: this.orderedBuffers(),
+      hasClosedTabs: this.closedTabStack.length > 0,
+      isReadOnly: this.readOnly(),
+      showInlineBlame: this.showInlineBlame(),
+      isTabPinned: (id) => this.isTabPinned(id),
+      hasFileTypeOverride: (id) => this.hasFileTypeOverride(id),
+      isTabIgnoredInFile: (t, file) => this.isTabIgnoredInFile(t, file),
+      closeTab: (id) => void this.closeTab(id),
+      closeOtherTabs: (id) => void this.closeOtherTabs(id),
+      closeAllTabs: () => void this.closeAllTabs(),
+      closeTabsToLeft: (id) => void this.closeTabsToLeft(id),
+      closeTabsToRight: (id) => void this.closeTabsToRight(id),
+      closeSavedTabs: () => void this.closeSavedTabs(),
+      closeUnmodifiedTabs: (t) => void this.closeUnmodifiedTabs(t),
+      closeIgnoredTabs: (t) => void this.closeIgnoredTabs(t),
+      reopenClosedTab: () => void this.reopenClosedTab(),
+      openSplitForTab: (id, dir) => void this.openSplitForTab(id, dir),
+      splitAndMove: (t, dir) => void this.splitAndMove(t, dir),
+      pinTab: (id) => this.pinTab(id),
+      toggleReadOnly: () => this.toggleReadOnly(),
+      openFileTypePicker: (id) => this.openFileTypePicker(id),
+      revertFileTypeOverride: (id) => void this.revertFileTypeOverride(id),
+      toggleInlineBlame: () => this.showInlineBlame.set(!this.showInlineBlame()),
+      toggleIgnoreFileForTab: (t, file) => this.toggleIgnoreFileForTab(t, file),
+      emitTabAction: (action, t, payload) => this.emitTabAction(action, t, payload),
+    });
   }
 
   private async openSplitForTab(
@@ -4826,111 +4955,68 @@ export class SuperEditorComponent {
 
   onEditorContextMenu(event: MouseEvent): void {
     event.preventDefault();
-    const items: ContextMenuItem[] = [
-      {
-        id: 'ed.peek',
-        label: 'Peek Definition / References',
-        shortcut: 'Alt+Shift+F12',
-        icon: 'eye',
-        action: () => void this.openPeekDefinition(),
-      },
-      {
-        id: 'ed.rename',
-        label: 'Rename Symbol...',
-        shortcut: 'F2',
-        icon: 'edit',
-        action: () => this.openInlineRename(),
-      },
-      {
-        id: 'ed.actions',
-        label: 'Quick Fix / Code Actions...',
-        shortcut: 'Cmd+.',
-        icon: 'lightbulb',
-        action: () => void this.toggleCodeActions(),
-      },
-      {
-        id: 'ed.cut',
-        label: 'Cut',
-        shortcut: 'Cmd+X',
-        icon: 'cut',
-        separatorBefore: true,
-        action: () => void this.cutSelection(),
-      },
-      {
-        id: 'ed.copy',
-        label: 'Copy',
-        shortcut: 'Cmd+C',
-        icon: 'copy',
-        action: () => void this.copySelection(),
-      },
-      {
-        id: 'ed.paste',
-        label: 'Paste',
-        shortcut: 'Cmd+V',
-        icon: 'paste',
-        action: () => void this.pasteFromClipboard(),
-      },
-      {
-        id: 'ed.pasteHistory',
-        label: 'Paste from History...',
-        shortcut: 'Cmd+Shift+V',
-        icon: 'history',
-        action: () => this.clipboardHistoryOpen.set(true),
-      },
-      {
-        id: 'ed.compareClip',
-        label: 'Compare Active File with Clipboard',
-        icon: 'git-diff',
-        separatorBefore: true,
-        action: () => {
-          void this.clipboard.readText().then(({ text }) => {
+    const items = buildEditorContextMenu({
+      openPeekDefinition: () => void this.openPeekDefinition(),
+      openInlineRename: () => this.openInlineRename(),
+      toggleCodeActions: () => void this.toggleCodeActions(),
+      cutSelection: () => void this.cutSelection(),
+      copySelection: () => void this.copySelection(),
+      pasteFromClipboard: () => void this.pasteFromClipboard(),
+      openClipboardHistory: () => this.clipboardHistoryOpen.set(true),
+      compareWithClipboard: () => {
+        void Promise.all([this.clipboard.readText(), this.getActiveBufferText()]).then(
+          ([{ text }, left]) => {
             this.compareWithClipboardRequested.emit({
               title: this.activeBuffer()?.title ?? 'Active File',
-              left: this.activeBufferFullText(),
+              left,
               right: text,
             });
-          });
-        },
+          },
+        );
       },
-      {
-        id: 'ed.foldAll',
-        label: 'Fold All',
-        icon: 'collapse-all',
-        separatorBefore: true,
-        action: () => this.foldAll(),
-      },
-      {
-        id: 'ed.unfoldAll',
-        label: 'Unfold All',
-        icon: 'expand-all',
-        action: () => this.unfoldAll(),
-      },
-    ];
+      foldAll: () => this.foldAll(),
+      unfoldAll: () => this.unfoldAll(),
+    });
     this.contextMenu.openAt(event.clientX, event.clientY, items, 'Editor Actions');
   }
 
-  // --- IME, Wheel & Full VS Code Keyboard Handling (Prompts 021, 022, 023) ---
+  // --- IME, Wheel & Full VS Code Keyboard Handling (Prompts 021, 022, 023 & 049) ---
 
   onCompositionStart(): void {
     this.isComposing.set(true);
   }
 
-  onCompositionEnd(event: CompositionEvent): void {
+  onCompositionEnd(event: CompositionEvent, pane: EditorViewId = 'primary'): void {
     this.isComposing.set(false);
     this.lastCompositionEndAt = event.timeStamp;
-    const el = this.imeInput()?.nativeElement;
+    this.lastCompositionEndPerfMs = performance.now();
+    const el =
+      pane === 'secondary'
+        ? this.secondaryImeInput()?.nativeElement
+        : this.imeInput()?.nativeElement;
     const text = event.data || el?.value || '';
+    this.lastCommittedCompositionText = text;
     if (el) el.value = '';
-    if (text) void this.commitTextInput(text);
+    if (text) void this.commitTextInput(text, pane);
   }
 
-  onImeInput(event: Event): void {
+  onImeInput(event: Event, pane: EditorViewId = 'primary'): void {
     const inputEv = event as InputEvent;
     if (this.isComposing() || inputEv.isComposing) return;
     const el = event.target as HTMLTextAreaElement;
     const value = el.value;
     el.value = '';
     if (inputEv.inputType === 'insertFromPaste') return;
+    // WKWebView / Safari fires a duplicate `input` event right after `compositionend` with identical data.
+    if (
+      this.lastCompositionEndPerfMs !== null &&
+      performance.now() - this.lastCompositionEndPerfMs < 60 &&
+      value &&
+      value === this.lastCommittedCompositionText
+    ) {
+      this.lastCommittedCompositionText = '';
+      return;
+    }
     if (
       value === '\t' &&
       this.lastHandledTabAt !== null &&
@@ -4949,49 +5035,39 @@ export class SuperEditorComponent {
         return;
       }
       void this.enqueueEdit(async () => {
-        const id = this.activeBufferId();
+        const id = this.bufferIdForPane(pane);
         if (!id || !this.guardWritable()) return;
-        const f = await this.backend.insertNewline(id);
-        this.primaryFrame.set(f);
-        this.ensureCaretVisible(f.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.syncActiveBufferText();
-        await this.refreshBufferList();
+        const f = await this.backend.insertNewline(id, this.viewIdForPane(pane));
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
-    if (value) void this.commitTextInput(value);
+    if (value) void this.commitTextInput(value, pane);
   }
 
-  onImePaste(event: ClipboardEvent): void {
+  onImePaste(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
     event.preventDefault();
     const clipText = event.clipboardData?.getData('text/plain') ?? '';
     if (clipText) {
       void this.enqueueEdit(async () => {
-        const id = this.activeBufferId();
+        const id = this.bufferIdForPane(pane);
         if (!id || !this.guardWritable()) return;
-        const frame = await this.backend.pasteText(id, clipText, false);
-        this.primaryFrame.set(frame);
-        this.ensureCaretVisible(frame.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.refreshBufferList();
-        await this.syncActiveBufferText();
+        const frame = await this.backend.pasteText(id, clipText, false, this.viewIdForPane(pane));
+        this.applyMutatedFrame(pane, id, frame);
       });
     } else {
-      void this.pasteFromClipboard();
+      void this.pasteFromClipboard(pane);
     }
   }
 
-  onImeCopy(event: ClipboardEvent): void {
+  onImeCopy(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
     event.preventDefault();
-    void this.copySelection();
+    void this.copySelection(pane);
   }
 
-  onImeCut(event: ClipboardEvent): void {
+  onImeCut(event: ClipboardEvent, pane: EditorViewId = 'primary'): void {
     event.preventDefault();
-    void this.cutSelection();
+    void this.cutSelection(pane);
   }
 
   increaseFontSize(step = 1): number {
@@ -5026,14 +5102,9 @@ export class SuperEditorComponent {
     }
 
     if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      if (this.wordWrap()) return;
       const colDelta = (event.deltaX || event.deltaY) > 0 ? 4 : -4;
-      if (pane === 'primary') {
-        const nextCol = Math.max(0, this.primaryFirstCol() + colDelta);
-        if (nextCol !== this.primaryFirstCol()) {
-          this.primaryFirstCol.set(nextCol);
-          void this.refreshPrimaryFrame();
-        }
-      }
+      this.scrollHorizontalBy(pane, colDelta);
       return;
     }
 
@@ -5041,7 +5112,8 @@ export class SuperEditorComponent {
     if (lineStep === 0) return;
     const frame = pane === 'primary' ? this.primaryFrame() : this.secondaryFrame();
     if (!frame) return;
-    const maxFirst = Math.max(1, frame.totalLines - this.effectiveVisibleRows() + 1);
+    const total = frame.totalVisibleLines ?? frame.totalLines;
+    const maxFirst = Math.max(1, total - this.effectiveVisibleRows() + 1);
     const cur = pane === 'primary' ? this.primaryFirstLine() : this.secondaryFirstLine();
     const nextFirst = Math.max(1, Math.min(maxFirst, cur + lineStep));
     if (nextFirst === cur) return;
@@ -5060,17 +5132,25 @@ export class SuperEditorComponent {
     this.runScript.emit(scriptName);
   }
 
-  onEditorKeydown(event: KeyboardEvent): void {
-    const id = this.activeBufferId();
-    const frame = this.primaryFrame();
+  onEditorKeydown(event: KeyboardEvent, pane: EditorViewId = 'primary'): void {
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
     if (!id || !frame || this.isComposing() || event.isComposing || event.keyCode === 229) return;
+    const viewId = this.viewIdForPane(pane);
 
-    const mod = event.metaKey || event.ctrlKey;
+    // Platform-accurate primary modifier: never hijack macOS Ctrl+A / Ctrl+D / Option+Z.
+    const mod = IS_MAC
+      ? event.metaKey && !event.ctrlKey
+      : IS_JSDOM
+        ? (event.metaKey || event.ctrlKey) && !(event.metaKey && event.ctrlKey)
+        : event.ctrlKey && !event.metaKey;
+    const wordMod = IS_MAC ? event.altKey && !event.metaKey : event.ctrlKey && !event.altKey;
+    const lineEndMod = IS_MAC ? event.metaKey && !event.ctrlKey : false;
     const key = event.key;
     const lower = key.toLowerCase();
 
-    // Completion popup keyboard navigation
-    if (this.completionOpen() && this.completionItems().length > 0) {
+    // Completion popup keyboard navigation (primary pane)
+    if (pane === 'primary' && this.completionOpen() && this.completionItems().length > 0) {
       if (key === 'ArrowDown') {
         event.preventDefault();
         this.completionIndex.update((i) => (i + 1) % this.completionItems().length);
@@ -5122,15 +5202,17 @@ export class SuperEditorComponent {
       return;
     }
 
-    // Clipboard & Clipboard History
+    // Clipboard & Clipboard History:
+    // Let native browser/WKWebView `(paste)` fire on Cmd/Ctrl+V so real OS clipboard data
+    // arrives without `navigator.clipboard.readText()` permission errors.
     if (mod && lower === 'c' && !event.shiftKey) {
       event.preventDefault();
-      void this.copySelection();
+      void this.copySelection(pane);
       return;
     }
-    if (mod && lower === 'x') {
+    if (mod && lower === 'x' && !event.shiftKey) {
       event.preventDefault();
-      void this.cutSelection();
+      void this.cutSelection(pane);
       return;
     }
     if (mod && event.shiftKey && lower === 'v') {
@@ -5138,14 +5220,12 @@ export class SuperEditorComponent {
       this.clipboardHistoryOpen.set(!this.clipboardHistoryOpen());
       return;
     }
-    if (mod && lower === 'v') {
-      event.preventDefault();
-      void this.pasteFromClipboard();
+    if (mod && !event.shiftKey && lower === 'v') {
       return;
     }
-    if (mod && lower === 'a') {
+    if (mod && !event.shiftKey && lower === 'a') {
       event.preventDefault();
-      void this.executeOperation('selectAll');
+      void this.executeOperation('selectAll', pane);
       return;
     }
 
@@ -5162,110 +5242,114 @@ export class SuperEditorComponent {
     }
     if (mod && lower === 's') {
       event.preventDefault();
-      void this.saveActiveBuffer();
+      void this.saveBufferById(id);
       return;
     }
     if (mod && lower === 'z') {
       event.preventDefault();
       if (!this.guardWritable()) return;
-      const op = event.shiftKey ? this.backend.redo(id) : this.backend.undo(id);
-      void op.then((f) => {
-        this.primaryFrame.set(f);
-        void this.syncActiveBufferText();
-        return this.refreshBufferList();
+      void this.enqueueEdit(async () => {
+        const f = event.shiftKey
+          ? await this.backend.redo(id, viewId)
+          : await this.backend.undo(id, viewId);
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
     if (mod && lower === 'y') {
       event.preventDefault();
       if (!this.guardWritable()) return;
-      void this.backend.redo(id).then((f) => {
-        this.primaryFrame.set(f);
-        void this.syncActiveBufferText();
-        return this.refreshBufferList();
+      void this.enqueueEdit(async () => {
+        const f = await this.backend.redo(id, viewId);
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
 
-    // VS Code Multi-Cursor & Line Power Commands (Prompt 022)
+    // VS Code Multi-Cursor & Line Power Commands
     if (mod && event.shiftKey && lower === 'l') {
       event.preventDefault();
-      void this.executeOperation('selectAllOccurrences');
+      void this.executeOperation('selectAllOccurrences', pane);
       return;
     }
     if (mod && event.shiftKey && lower === 'k') {
       event.preventDefault();
-      void this.executeOperation('deleteLines');
+      void this.executeOperation('deleteLines', pane);
       return;
     }
     if (mod && lower === 'u') {
       event.preventDefault();
-      void this.backend.undoCursor(id).then((f) => this.primaryFrame.set(f));
+      void this.backend.undoCursor(id, viewId).then((f) => this.setFrameForPane(pane, f));
       return;
     }
     if (mod && lower === 'd') {
       event.preventDefault();
-      void this.executeOperation(event.shiftKey ? 'duplicateLine' : 'addNextOccurrence');
+      void this.executeOperation(event.shiftKey ? 'duplicateLine' : 'addNextOccurrence', pane);
       return;
     }
-    if (event.shiftKey && event.altKey && lower === 'i') {
+    if (event.shiftKey && event.altKey && (event.code === 'KeyI' || lower === 'i')) {
       event.preventDefault();
-      void this.executeOperation('addCursorsToLineEnds');
+      void this.executeOperation('addCursorsToLineEnds', pane);
       return;
     }
     if (mod && event.altKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
       event.preventDefault();
-      void this.executeOperation(key === 'ArrowUp' ? 'addCursorAbove' : 'addCursorBelow');
+      void this.executeOperation(key === 'ArrowUp' ? 'addCursorAbove' : 'addCursorBelow', pane);
       return;
     }
     if (event.altKey && event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
       event.preventDefault();
-      void this.executeOperation(key === 'ArrowUp' ? 'copyLinesUp' : 'copyLinesDown');
+      void this.executeOperation(key === 'ArrowUp' ? 'copyLinesUp' : 'copyLinesDown', pane);
       return;
     }
     if (event.altKey && !mod && (key === 'ArrowUp' || key === 'ArrowDown')) {
       event.preventDefault();
-      void this.executeOperation(key === 'ArrowUp' ? 'moveLinesUp' : 'moveLinesDown');
+      void this.executeOperation(key === 'ArrowUp' ? 'moveLinesUp' : 'moveLinesDown', pane);
       return;
     }
-    if (event.altKey && lower === 'z') {
+    // Alt+Z (including macOS Option+Z which emits 'Ω' -> check physical event.code === 'KeyZ')
+    if (
+      event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      (event.code === 'KeyZ' || lower === 'z' || key === '\u03a9')
+    ) {
       event.preventDefault();
       this.wordWrap.set(!this.wordWrap());
       return;
     }
     if (mod && key === 'Enter') {
       event.preventDefault();
-      void this.executeOperation(event.shiftKey ? 'insertLineAbove' : 'insertLineBelow');
+      void this.executeOperation(event.shiftKey ? 'insertLineAbove' : 'insertLineBelow', pane);
       return;
     }
     if (mod && event.shiftKey && key === '\\') {
       event.preventDefault();
-      const match = findMatchingBracketInLines(
-        this.activeBufferFullText().split('\n'),
-        frame.caret,
-      );
-      if (match) {
-        const atOpen =
-          match.open.line === frame.caret.line &&
-          Math.abs(match.open.column - frame.caret.column) <= 1;
-        const target = atOpen ? match.close : match.open;
-        void this.backend.setCaret(id, target).then((f) => this.primaryFrame.set(f));
-      }
+      void this.ensureIntelligenceText().then((fullText) => {
+        const match = findMatchingBracketInLines(fullText.split('\n'), frame.caret);
+        if (match) {
+          const atOpen =
+            match.open.line === frame.caret.line &&
+            Math.abs(match.open.column - frame.caret.column) <= 1;
+          const target = atOpen ? match.close : match.open;
+          void this.backend.setCaret(id, target, viewId).then((f) => this.setFrameForPane(pane, f));
+        }
+      });
       return;
     }
     if (mod && key === '/') {
       event.preventDefault();
-      void this.executeOperation('toggleLineComment');
+      void this.executeOperation('toggleLineComment', pane);
       return;
     }
-    if (event.altKey && key === 'Backspace') {
+    if (wordMod && key === 'Backspace') {
       event.preventDefault();
-      void this.executeOperation('deleteWordLeft');
+      void this.executeOperation('deleteWordLeft', pane);
       return;
     }
-    if (event.altKey && key === 'Delete') {
+    if (wordMod && key === 'Delete') {
       event.preventDefault();
-      void this.executeOperation('deleteWordRight');
+      void this.executeOperation('deleteWordRight', pane);
       return;
     }
 
@@ -5285,10 +5369,13 @@ export class SuperEditorComponent {
         this.hoverCard.set(null);
       } else if (this.peekLocations().length > 0) {
         this.peekLocations.set([]);
+        this.peekAnchorLine.set(null);
       } else if (this.findOpen()) {
         void this.closeFind();
       } else {
-        void this.backend.clearSecondaryCarets(id).then((f) => this.primaryFrame.set(f));
+        void this.backend
+          .clearSecondaryCarets(id, viewId)
+          .then((f) => this.setFrameForPane(pane, f));
       }
       return;
     }
@@ -5304,13 +5391,8 @@ export class SuperEditorComponent {
       if (!this.guardWritable()) return;
       this.lastHandledEnterAt = performance.now();
       void this.enqueueEdit(async () => {
-        const f = await this.backend.insertNewline(id);
-        this.primaryFrame.set(f);
-        this.ensureCaretVisible(f.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.syncActiveBufferText();
-        await this.refreshBufferList();
+        const f = await this.backend.insertNewline(id, viewId);
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
@@ -5318,13 +5400,8 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       void this.enqueueEdit(async () => {
-        const f = await this.backend.deleteBackward(id);
-        this.primaryFrame.set(f);
-        this.ensureCaretVisible(f.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.syncActiveBufferText();
-        await this.refreshBufferList();
+        const f = await this.backend.deleteBackward(id, viewId);
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
@@ -5332,13 +5409,8 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       void this.enqueueEdit(async () => {
-        const f = await this.backend.deleteForward(id);
-        this.primaryFrame.set(f);
-        this.ensureCaretVisible(f.caret.line);
-        this.promotePreviewTab(id);
-        this.pauseFollowIfActive();
-        await this.syncActiveBufferText();
-        await this.refreshBufferList();
+        const f = await this.backend.deleteForward(id, viewId);
+        this.applyMutatedFrame(pane, id, f);
       });
       return;
     }
@@ -5346,22 +5418,22 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       this.lastHandledTabAt = performance.now();
-      // 1. Accept Ghost Text if present
-      const ghost = this.activeGhostText();
+      const ghost = pane === 'primary' ? this.activeGhostText() : null;
       if (!event.shiftKey && ghost) {
-        void this.commitTextInput(ghost);
+        void this.commitTextInput(ghost, pane);
         return;
       }
-      // 2. Try Postfix Completion (e.g. `foo.log` + Tab -> `console.log(foo);`)
       if (!event.shiftKey) {
-        const curLine = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
-        const prefix = curLine.slice(0, frame.caret.column - 1);
+        const curRow = frame.lines.find((l) => l.lineNumber === frame.caret.line);
+        const prefix = (curRow?.text ?? '').slice(
+          0,
+          Math.max(0, frame.caret.column - 1 - frame.firstCol),
+        );
         if (expandPostfixClient(prefix, frame.language)) {
-          void this.executeOperation('expandPostfix');
+          void this.executeOperation('expandPostfix', pane);
           return;
         }
       }
-      // 3. Collapsed caret(s) without Shift -> insert indentation at caret so typing continues after it
       const hasSelection = frame.carets.some(
         (c) => c.anchor.line !== c.head.line || c.anchor.column !== c.head.column,
       );
@@ -5369,16 +5441,16 @@ export class SuperEditorComponent {
         const unit = frame.indentStyle.useTabs
           ? '\t'
           : ' '.repeat(Math.max(1, frame.indentStyle.size));
-        void this.commitTextInput(unit);
+        void this.commitTextInput(unit, pane);
         return;
       }
       void this.enqueueEdit(() =>
-        this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines'),
+        this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines', pane),
       );
       return;
     }
 
-    // Cursor Navigation & Shift-Selection
+    // Multi-Cursor-Preserving Navigation & Shift-Selection (Prompt 049)
     if (
       key === 'ArrowUp' ||
       key === 'ArrowDown' ||
@@ -5390,90 +5462,113 @@ export class SuperEditorComponent {
       key === 'PageDown'
     ) {
       event.preventDefault();
-      const head = frame.caret;
-      const curRow = frame.lines.find((l) => l.lineNumber === head.line);
-      let nextPos: EditorPosition = { ...head };
-      const pageStep = Math.max(5, this.effectiveVisibleRows() - 2);
+      this.clearHoverTimer();
+      this.hoverCard.set(null);
 
-      if (key === 'ArrowUp') {
-        nextPos = mod
-          ? { line: 1, column: 1 }
-          : { line: Math.max(1, head.line - 1), column: head.column };
-      } else if (key === 'ArrowDown') {
-        nextPos = mod
-          ? { line: frame.totalLines, column: 1 }
-          : { line: Math.min(frame.totalLines, head.line + 1), column: head.column };
-      } else if (key === 'PageUp') {
-        nextPos = { line: Math.max(1, head.line - pageStep), column: head.column };
-      } else if (key === 'PageDown') {
-        nextPos = { line: Math.min(frame.totalLines, head.line + pageStep), column: head.column };
-      } else if (key === 'ArrowLeft') {
-        if (mod) {
-          nextPos = { line: head.line, column: 1 };
-        } else if (event.altKey && curRow) {
-          const textBefore = curRow.text.slice(0, Math.max(0, head.column - 1 - frame.firstCol));
-          const m = /([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)$/.exec(textBefore);
-          nextPos = { line: head.line, column: Math.max(1, head.column - (m?.[1]?.length ?? 1)) };
-        } else if (head.column <= 1 && head.line > 1) {
-          const prevRow = frame.lines.find((l) => l.lineNumber === head.line - 1);
-          nextPos = {
-            line: head.line - 1,
-            column: (prevRow?.text.length ?? 0) + frame.firstCol + 1,
-          };
-        } else {
-          nextPos = { line: head.line, column: Math.max(1, head.column - 1) };
-        }
-      } else if (key === 'ArrowRight') {
-        const lineEndCol = (curRow?.text.length ?? 0) + frame.firstCol + 1;
-        if (mod) {
-          nextPos = { line: head.line, column: lineEndCol };
-        } else if (event.altKey && curRow) {
-          const textAfter = curRow.text.slice(Math.max(0, head.column - 1 - frame.firstCol));
-          const m = /^([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)/.exec(textAfter);
-          nextPos = { line: head.line, column: head.column + (m?.[1]?.length ?? 1) };
-        } else if (head.column >= lineEndCol && head.line < frame.totalLines) {
-          nextPos = { line: head.line + 1, column: 1 };
-        } else {
-          nextPos = { line: head.line, column: head.column + 1 };
-        }
-      } else if (key === 'Home') {
-        nextPos = { line: head.line, column: 1 };
-      } else if (key === 'End') {
-        nextPos = { line: head.line, column: (curRow?.text.length ?? 0) + frame.firstCol + 1 };
+      if (key === 'PageUp' || key === 'PageDown') {
+        const pageStep = Math.max(5, this.effectiveVisibleRows() - 2);
+        const delta = key === 'PageUp' ? -pageStep : pageStep;
+        const head = frame.caret;
+        const targetLine = Math.max(1, Math.min(frame.totalLines, head.line + delta));
+        const nextPos: EditorPosition = { line: targetLine, column: head.column };
+        const primaryCaret = frame.carets[0];
+        const navOp =
+          event.shiftKey && primaryCaret
+            ? this.backend.setSelection(id, primaryCaret.anchor, nextPos, viewId)
+            : this.backend.setCaret(id, nextPos, viewId);
+        void navOp.then((f) => {
+          this.setFrameForPane(pane, f);
+          this.ensureCaretVisible(f.caret.line, f.caret.column, pane);
+        });
+        return;
       }
 
-      const primaryCaret = frame.carets[0];
-      const navOp =
-        event.shiftKey && primaryCaret
-          ? this.backend.setSelection(id, primaryCaret.anchor, nextPos)
-          : this.backend.setCaret(id, nextPos);
-      void navOp.then((f) => {
-        this.primaryFrame.set(f);
-        this.ensureCaretVisible(f.caret.line);
-      });
+      let direction: MoveDirection = 'right';
+      let granularity: MoveGranularity = 'char';
+
+      if (key === 'ArrowUp') {
+        direction = mod ? 'docStart' : 'up';
+        granularity = mod ? 'document' : 'char';
+      } else if (key === 'ArrowDown') {
+        direction = mod ? 'docEnd' : 'down';
+        granularity = mod ? 'document' : 'char';
+      } else if (key === 'ArrowLeft') {
+        if (lineEndMod) {
+          direction = 'lineStart';
+          granularity = 'line';
+        } else if (wordMod) {
+          direction = 'left';
+          granularity = 'word';
+        } else {
+          direction = 'left';
+          granularity = 'char';
+        }
+      } else if (key === 'ArrowRight') {
+        if (lineEndMod) {
+          direction = 'lineEnd';
+          granularity = 'line';
+        } else if (wordMod) {
+          direction = 'right';
+          granularity = 'word';
+        } else {
+          direction = 'right';
+          granularity = 'char';
+        }
+      } else if (key === 'Home') {
+        direction = mod ? 'docStart' : 'lineStart';
+        granularity = mod ? 'document' : 'line';
+      } else if (key === 'End') {
+        direction = mod ? 'docEnd' : 'lineEnd';
+        granularity = mod ? 'document' : 'line';
+      }
+
+      if (this.backend.moveCarets) {
+        void this.backend
+          .moveCarets(id, direction, granularity, event.shiftKey, viewId)
+          .then((f) => {
+            this.setFrameForPane(pane, f);
+            this.ensureCaretVisible(f.caret.line, f.caret.column, pane);
+          });
+      }
     }
   }
 
-  private hitTestCodeLine(event: MouseEvent, line: RenderedLine): EditorPosition {
-    const frame = this.primaryFrame();
+  private hitTestCodeLine(
+    event: MouseEvent,
+    line: RenderedLine,
+    pane: EditorViewId = 'primary',
+  ): EditorPosition {
+    const frame = this.frameForPane(pane);
     const target = event.currentTarget as HTMLElement | null;
     const rect = target?.getBoundingClientRect();
     const paddingLeft = 12;
     const offsetX = rect ? Math.max(0, event.clientX - rect.left - paddingLeft) : 0;
-    const col = pixelOffsetToColumn(
+    const offsetY = rect ? Math.max(0, event.clientY - rect.top) : 0;
+    const wrapCols = pane === 'secondary' ? this.secondaryVisibleCols() : this.primaryVisibleCols();
+    const col = wrappedOffsetToColumn(
       offsetX,
+      offsetY,
       line.rawText,
       frame?.firstCol ?? 0,
+      this.wordWrap(),
+      wrapCols,
       this.charWidthPx(),
+      this.lineHeightPx(),
       frame?.indentStyle.size ?? 2,
     );
     return { line: line.lineNumber, column: col };
   }
 
-  private hitTestViewport(event: PointerEvent): EditorPosition | null {
-    const vp = this.primaryViewport()?.nativeElement;
-    const frame = this.primaryFrame();
-    const lines = this.primaryLines();
+  private hitTestViewport(
+    event: PointerEvent,
+    pane: EditorViewId = 'primary',
+  ): EditorPosition | null {
+    const vp =
+      pane === 'secondary'
+        ? this.secondaryViewport()?.nativeElement
+        : this.primaryViewport()?.nativeElement;
+    const frame = this.frameForPane(pane);
+    const lines = pane === 'secondary' ? this.secondaryLines() : this.primaryLines();
     if (!vp || !frame || lines.length === 0) return null;
 
     const codeEls = vp.querySelectorAll<HTMLElement>('.se-code-line[data-line]');
@@ -5503,33 +5598,71 @@ export class SuperEditorComponent {
     if (!bestLine) return null;
     const rect = bestRect as DOMRect | null;
     const offsetX = rect ? Math.max(0, event.clientX - rect.left - 12) : 0;
-    const col = pixelOffsetToColumn(
+    const offsetY = rect ? Math.max(0, event.clientY - rect.top) : 0;
+    const wrapCols = pane === 'secondary' ? this.secondaryVisibleCols() : this.primaryVisibleCols();
+    const col = wrappedOffsetToColumn(
       offsetX,
+      offsetY,
       bestLine.rawText,
       frame.firstCol,
+      this.wordWrap(),
+      wrapCols,
       this.charWidthPx(),
+      this.lineHeightPx(),
       frame.indentStyle.size,
     );
     return { line: bestLine.lineNumber, column: col };
   }
 
-  private ensureCaretVisible(lineNumber: number): void {
-    const first = this.primaryFirstLine();
+  private ensureCaretVisible(
+    lineNumber: number,
+    column?: number,
+    pane: EditorViewId = 'primary',
+  ): void {
+    const first = pane === 'secondary' ? this.secondaryFirstLine() : this.primaryFirstLine();
     const visible = this.effectiveVisibleRows();
-    if (this.typewriterScroll()) {
+    let changed = false;
+
+    if (pane === 'primary' && this.typewriterScroll()) {
       const centered = Math.max(1, lineNumber - Math.floor(visible / 2));
       if (centered !== first) {
         this.primaryFirstLine.set(centered);
-        void this.refreshPrimaryFrame();
+        changed = true;
       }
-      return;
-    }
-    if (lineNumber < first) {
-      this.primaryFirstLine.set(lineNumber);
-      void this.refreshPrimaryFrame();
+    } else if (lineNumber < first) {
+      if (pane === 'secondary') this.secondaryFirstLine.set(lineNumber);
+      else this.primaryFirstLine.set(lineNumber);
+      changed = true;
     } else if (lineNumber >= first + visible) {
-      this.primaryFirstLine.set(Math.max(1, lineNumber - visible + 2));
-      void this.refreshPrimaryFrame();
+      const targetFirst = Math.max(1, lineNumber - visible + 2);
+      if (pane === 'secondary') this.secondaryFirstLine.set(targetFirst);
+      else this.primaryFirstLine.set(targetFirst);
+      changed = true;
+    }
+
+    // Horizontal ensureCaretVisible when word wrap is off
+    if (!this.wordWrap() && column !== undefined) {
+      const firstCol = pane === 'secondary' ? this.secondaryFirstCol() : this.primaryFirstCol();
+      const visCols =
+        pane === 'secondary' ? this.secondaryVisibleCols() : this.primaryVisibleCols();
+      const col0 = Math.max(0, column - 1);
+      const margin = Math.min(6, Math.floor(visCols / 5));
+      let nextFirstCol = firstCol;
+      if (col0 < firstCol + margin) {
+        nextFirstCol = Math.max(0, col0 - margin);
+      } else if (col0 >= firstCol + visCols - margin) {
+        nextFirstCol = Math.max(0, col0 - visCols + margin + 4);
+      }
+      if (nextFirstCol !== firstCol) {
+        if (pane === 'secondary') this.secondaryFirstCol.set(nextFirstCol);
+        else this.primaryFirstCol.set(nextFirstCol);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      if (pane === 'secondary') void this.refreshSecondaryFrame();
+      else void this.refreshPrimaryFrame();
     }
   }
 
@@ -5556,7 +5689,7 @@ export class SuperEditorComponent {
       typeof document !== 'undefined' &&
       (!document.activeElement || document.activeElement === document.body)
     ) {
-      queueMicrotask(() => this.focusImeInput());
+      queueMicrotask(() => this.focusImeInput('primary'));
     }
   }
 
@@ -5568,31 +5701,132 @@ export class SuperEditorComponent {
     return next;
   }
 
-  private commitTextInput(text: string): Promise<void> {
+  private applyMutatedFrame(pane: EditorViewId, bufferId: string, frame: ViewportFrame): void {
+    this.setFrameForPane(pane, frame);
+    this.ensureCaretVisible(frame.caret.line, frame.caret.column, pane);
+    this.promotePreviewTab(bufferId);
+    this.pauseFollowIfActive();
+    void this.refreshBufferList();
+    // If both split panes display the same buffer, refresh the sibling pane live!
+    if (this.splitEnabled() && this.bufferIdForPane('secondary') === this.activeBufferId()) {
+      if (pane === 'secondary') void this.refreshPrimaryFrame();
+      else void this.refreshSecondaryFrame();
+    }
+    void this.refreshViewportBrackets(pane);
+    this.scheduleMetadataRefresh();
+  }
+
+  private commitTextInput(text: string, pane: EditorViewId = 'primary'): Promise<void> {
     return this.enqueueEdit(async () => {
-      const id = this.activeBufferId();
+      const id = this.bufferIdForPane(pane);
       if (!id || !this.guardWritable()) return;
+      const viewId = this.viewIdForPane(pane);
       const frame =
         text.length === 1
-          ? await this.backend.insertWithAutoClose(id, text)
-          : await this.backend.insertText(id, text);
-      this.primaryFrame.set(frame);
-      this.ensureCaretVisible(frame.caret.line);
-      this.promotePreviewTab(id);
-      this.pauseFollowIfActive();
-      await this.refreshBufferList();
-      await this.syncActiveBufferText();
-      if (text === '.' || text === ':') {
-        void this.triggerCompletions();
-      } else if (text === '(' || text === ',') {
-        const sig = await this.intelligence.provideSignatureHelp(
-          this.activeBufferFullText(),
-          frame.language,
-          frame.caret,
-        );
-        this.signatureHelp.set(sig);
+          ? await this.backend.insertWithAutoClose(id, text, viewId)
+          : await this.backend.insertText(id, text, viewId);
+      this.applyMutatedFrame(pane, id, frame);
+      if (pane === 'primary') {
+        if (text === '.' || text === ':') {
+          void this.triggerCompletions();
+        } else if (text === '(' || text === ',') {
+          const full = await this.ensureIntelligenceText();
+          const sig = await this.intelligence.provideSignatureHelp(
+            full,
+            frame.language,
+            frame.caret,
+          );
+          this.signatureHelp.set(sig);
+        }
       }
     });
+  }
+
+  private async ensureIntelligenceText(): Promise<string> {
+    const id = this.activeBufferId();
+    if (!id || this.largeFileMode()) return '';
+    const cached = this.activeBufferFullText();
+    if (cached) return cached;
+    const text = await this.backend.getBufferText(id);
+    if (!this.destroyed && this.activeBufferId() === id) {
+      this.activeBufferFullText.set(text);
+    }
+    return text;
+  }
+
+  private scheduleMetadataRefresh(): void {
+    if (this.metadataRefreshTimer !== null) {
+      clearTimeout(this.metadataRefreshTimer);
+    }
+    this.metadataRefreshTimer = setTimeout(() => {
+      this.metadataRefreshTimer = null;
+      if (!this.destroyed) {
+        void this.refreshDeferredMetadata();
+      }
+    }, 180);
+  }
+
+  private async refreshDeferredMetadata(): Promise<void> {
+    const id = this.activeBufferId();
+    if (!id || this.destroyed) return;
+    if (this.backend.getMinimapSlice && this.minimapVisible()) {
+      try {
+        const slice = await this.backend.getMinimapSlice(id, 600);
+        if (!this.destroyed && this.activeBufferId() === id) {
+          this.minimapLinesState.set(slice);
+        }
+      } catch {
+        // Ignore if buffer closed concurrently.
+      }
+    }
+    if (this.largeFileMode()) {
+      return;
+    }
+    if (this.backend.getBufferFolds) {
+      try {
+        const folds = await this.backend.getBufferFolds(id);
+        if (!this.destroyed && this.activeBufferId() === id) {
+          this.backendFoldRanges.set(folds);
+        }
+      } catch {
+        // Ignore if buffer closed concurrently.
+      }
+    }
+    // Only materialize full text when Markdown/SVG preview or lightweight client features need it.
+    const needsFullText =
+      this.isMarkdownActiveBuffer() ||
+      this.isSvgActiveBuffer() ||
+      this.showInlayHints() ||
+      this.showCodeLens() ||
+      this.stickyScrollEnabled() ||
+      !this.backend.getBufferFolds;
+    if (needsFullText) {
+      await this.syncActiveBufferText();
+    }
+  }
+
+  private async refreshViewportBrackets(pane: EditorViewId): Promise<void> {
+    if (!this.bracketColorization() || this.largeFileMode() || !this.backend.getBracketColors) {
+      return;
+    }
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
+    if (!id || !frame) return;
+    try {
+      const spans = await this.backend.getBracketColors(
+        id,
+        frame.firstLine,
+        Math.max(frame.lines.length, this.effectiveVisibleRows()),
+      );
+      if (this.destroyed || this.bufferIdForPane(pane) !== id) return;
+      if (pane === 'secondary') {
+        this.secondaryBracketSpans.set(spans);
+      } else {
+        this.primaryBracketSpans.set(spans);
+      }
+    } catch {
+      // Ignore if buffer closed concurrently.
+    }
   }
 
   private async readSingleLineSelection(): Promise<string | null> {
@@ -5695,8 +5929,8 @@ export class SuperEditorComponent {
 
   private async syncActiveBufferText(): Promise<void> {
     const id = this.activeBufferId();
-    if (!id) {
-      this.activeBufferFullText.set('');
+    if (!id || this.largeFileMode()) {
+      if (!id) this.activeBufferFullText.set('');
       return;
     }
     this.activeBufferFullText.set(await this.backend.getBufferText(id));
@@ -5709,10 +5943,12 @@ export class SuperEditorComponent {
       id,
       this.primaryFirstLine(),
       this.effectiveVisibleRows(),
-      this.primaryFirstCol(),
-      this.visibleCols(),
+      this.wordWrap() ? 0 : this.primaryFirstCol(),
+      this.frameRequestCols(),
+      'primary',
     );
     this.primaryFrame.set(frame);
+    void this.refreshViewportBrackets('primary');
   }
 
   private async refreshSecondaryFrame(): Promise<void> {
@@ -5722,9 +5958,11 @@ export class SuperEditorComponent {
       id,
       this.secondaryFirstLine(),
       this.effectiveVisibleRows(),
-      0,
-      this.visibleCols(),
+      this.wordWrap() ? 0 : this.secondaryFirstCol(),
+      this.wordWrap() ? 4096 : Math.max(this.visibleCols(), this.secondaryVisibleCols() + 16),
+      this.viewIdForPane('secondary'),
     );
     this.secondaryFrame.set(frame);
+    void this.refreshViewportBrackets('secondary');
   }
 }

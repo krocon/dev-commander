@@ -23,13 +23,9 @@ use dc_docker::{
     DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, detect_daemon_status,
     discover_compose_projects, load_registries, save_registries,
 };
+use dc_editor_core::EditorSession;
 use dc_editor_core::structured::{
     JsonFormatMode, MarkdownRenderResult, expand_emmet, format_json, render_markdown_to_html,
-};
-use dc_editor_core::{
-    EditorSession, FoldRange, LanguageId, SearchMatch, SearchOptions, StickyLine, SymbolNode,
-    ViewportFrame, compute_fold_ranges, compute_sticky_lines, extract_structure_outline,
-    parse_syntax_tree, search_document,
 };
 use dc_git::{
     BlameLine, BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary,
@@ -84,6 +80,8 @@ pub struct StaticServerInfo {
 /// Shared native backend state owned by Tauri and accessed with short-lived locks.
 pub struct BackendState {
     pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
+    pub editor_order: Arc<Mutex<Vec<String>>>,
+    pub editor_titles: Arc<Mutex<HashMap<String, String>>>,
     pub pty: Arc<PtyManager>,
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
@@ -96,6 +94,8 @@ impl Default for BackendState {
     fn default() -> Self {
         Self {
             editors: Arc::new(Mutex::new(HashMap::new())),
+            editor_order: Arc::new(Mutex::new(Vec::new())),
+            editor_titles: Arc::new(Mutex::new(HashMap::new())),
             pty: Arc::new(PtyManager::new()),
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
@@ -396,139 +396,7 @@ pub async fn restore_local_history(
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
-// --- Prompt 005: Super-Editor Core ---
-
-#[tauri::command]
-pub async fn editor_open_file(
-    path: String,
-    state: State<'_, BackendState>,
-) -> DcResult<(String, ViewportFrame)> {
-    let editors = Arc::clone(&state.editors);
-    let buffer_id = state.next_buffer_id();
-    let file_path = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || {
-        let cancel = AtomicBool::new(false);
-        let session = EditorSession::open_file(&file_path, Some(&cancel))?;
-        let frame = session.viewport_frame(1, 60, 0, 160);
-        let mut guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        guard.insert(buffer_id.clone(), session);
-        Ok((buffer_id, frame))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn editor_create_buffer(
-    text: String,
-    language: Option<LanguageId>,
-    state: State<'_, BackendState>,
-) -> DcResult<(String, ViewportFrame)> {
-    let editors = Arc::clone(&state.editors);
-    let buffer_id = state.next_buffer_id();
-    tokio::task::spawn_blocking(move || {
-        let mut session = EditorSession::from_text(&text);
-        if let Some(lang) = language {
-            session.set_language(lang);
-        }
-        let frame = session.viewport_frame(1, 60, 0, 160);
-        let mut guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        guard.insert(buffer_id.clone(), session);
-        Ok((buffer_id, frame))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn editor_get_frame(
-    buffer_id: String,
-    first_line: usize,
-    visible_rows: usize,
-    state: State<'_, BackendState>,
-) -> DcResult<ViewportFrame> {
-    let editors = Arc::clone(&state.editors);
-    tokio::task::spawn_blocking(move || {
-        let guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        Ok(session.viewport_frame(first_line, visible_rows, 0, 160))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn editor_search(
-    buffer_id: String,
-    query: String,
-    options: SearchOptions,
-    state: State<'_, BackendState>,
-) -> DcResult<Vec<SearchMatch>> {
-    let editors = Arc::clone(&state.editors);
-    tokio::task::spawn_blocking(move || {
-        let guard = editors
-            .lock()
-            .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-        let session = guard.get(&buffer_id).ok_or_else(|| {
-            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
-        })?;
-        search_document(session.document(), &query, options)
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn editor_close_buffer(
-    buffer_id: String,
-    state: State<'_, BackendState>,
-) -> DcResult<()> {
-    let mut guard = state
-        .editors
-        .lock()
-        .map_err(|_| DcError::new(DcErrorCode::Internal, "editor state lock poisoned"))?;
-    guard.remove(&buffer_id);
-    Ok(())
-}
-
-// --- Prompt 006: Super-Editor IDE Features ---
-
-#[tauri::command]
-pub async fn editor_get_outline(text: String, language: LanguageId) -> DcResult<Vec<SymbolNode>> {
-    tokio::task::spawn_blocking(move || extract_structure_outline(&text, language))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
-}
-
-#[tauri::command]
-pub async fn editor_get_folds(text: String, language: LanguageId) -> DcResult<Vec<FoldRange>> {
-    tokio::task::spawn_blocking(move || compute_fold_ranges(&text, language))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
-}
-
-#[tauri::command]
-pub async fn editor_get_sticky_lines(
-    text: String,
-    language: LanguageId,
-    top_line: usize,
-    max_sticky: Option<usize>,
-) -> DcResult<Vec<StickyLine>> {
-    tokio::task::spawn_blocking(move || {
-        let tree = parse_syntax_tree(&text, language);
-        compute_sticky_lines(&tree, top_line, max_sticky.unwrap_or(5))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
-}
+// --- Prompt 005/006/049: Super-Editor commands moved to `editor_commands.rs` ---
 
 // --- Prompt 008: Workspace Search, Replace & Bookmarks ---
 

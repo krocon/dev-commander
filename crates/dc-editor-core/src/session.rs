@@ -3,13 +3,20 @@
 //!
 //! Derived from `krocon/editlicious` (MIT) (`ed-core/src/editor/layout.rs`, `model.rs`, `mod.rs`).
 
+use crate::brackets::{BracketColorSpan, compute_bracket_color_spans};
 use crate::deco::{Bias, DecorationStore, EditMap, FrameDecoration};
 use crate::document::{
     CoalesceKind, Document, EditDelta, EditorPosition, EncodingKind, LineEnding,
 };
-use crate::extras::{FrameColorSwatch, detect_runnable_script, extract_css_colors};
+use crate::extras::{
+    FrameColorSwatch, detect_runnable_script, extract_css_colors, toggle_block_comment,
+    toggle_line_comment,
+};
+use crate::folding::{FoldRange, compute_fold_ranges};
 use crate::highlight::{HighlightSpan, Highlighter, LanguageId};
+use crate::postfix::expand_postfix;
 use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
+use crate::vscode_ops::CaseTransformKind;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -19,6 +26,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const MAX_FULL_LINE_LEX_CHARS: usize = 4096;
+const MAX_CURSOR_HISTORY: usize = 64;
 
 /// Caret with optional selection (`anchor != head`) and optional virtual column past line end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +124,9 @@ pub struct FrameLine {
     pub line_number: usize,
     pub text: String,
     pub display_width: usize,
+    /// Full Unicode scalar length of this line (independent of horizontal viewport clipping).
+    #[serde(default)]
+    pub raw_length: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runnable_script: Option<String>,
 }
@@ -127,11 +138,17 @@ pub struct FrameLine {
 #[serde(rename_all = "camelCase")]
 pub struct ViewportFrame {
     pub total_lines: usize,
+    #[serde(default)]
+    pub total_visible_lines: usize,
+    #[serde(default)]
+    pub max_line_cols: usize,
     pub first_line: usize,
     pub first_col: usize,
     pub line_ending: LineEnding,
     pub encoding: EncodingKind,
     pub dirty: bool,
+    #[serde(default)]
+    pub read_only: bool,
     pub language: LanguageId,
     pub indent_style: IndentStyle,
     /// Primary caret head position (kept for direct status bar & backwards compatibility).
@@ -142,6 +159,8 @@ pub struct ViewportFrame {
     pub spans: Vec<Vec<HighlightSpan>>,
     pub decorations: Vec<FrameDecoration>,
     pub colors: Vec<FrameColorSwatch>,
+    #[serde(default)]
+    pub folded_line_starts: Vec<usize>,
 }
 
 /// Computes terminal/monospace display column width of `text` using Unicode grapheme clusters.
@@ -197,19 +216,26 @@ pub fn slice_visible_columns(line: &str, first_col: usize, visible_cols: usize) 
     (sliced, width)
 }
 
-/// Interactive editing session owning a `Document`, carets, highlighting, and decorations.
+/// Interactive editing session owning a `Document`, primary + secondary split carets,
+/// folding state, highlighting, and decorations.
 #[derive(Debug, Clone)]
 pub struct EditorSession {
     pub(crate) document: Document,
     pub(crate) carets: Vec<Caret>,
+    pub(crate) secondary_carets: Vec<Caret>,
+    pub(crate) cursor_history: Vec<Vec<Caret>>,
     pub(crate) block_selection: Option<(EditorPosition, EditorPosition)>,
     pub(crate) virtual_space: bool,
     pub(crate) scroll: ScrollOffset,
+    pub(crate) secondary_scroll: ScrollOffset,
     pub(crate) indent_style: IndentStyle,
     pub(crate) highlighter: Highlighter,
     pub(crate) decorations: DecorationStore,
     pub(crate) read_only: bool,
     pub(crate) read_only_reason: Option<ReadOnlyReason>,
+    pub(crate) collapsed_folds: BTreeSet<usize>,
+    pub(crate) fold_ranges: Vec<FoldRange>,
+    pub(crate) fold_ranges_rev: Option<u64>,
 }
 
 impl EditorSession {
@@ -225,14 +251,20 @@ impl EditorSession {
         Self {
             document,
             carets: vec![Caret::at(EditorPosition::new(1, 1))],
+            secondary_carets: vec![Caret::at(EditorPosition::new(1, 1))],
+            cursor_history: Vec::new(),
             block_selection: None,
             virtual_space: false,
             scroll: ScrollOffset::default(),
+            secondary_scroll: ScrollOffset::default(),
             indent_style: IndentStyle::default(),
             highlighter: Highlighter::new(language),
             decorations: DecorationStore::new(),
             read_only: false,
             read_only_reason: None,
+            collapsed_folds: BTreeSet::new(),
+            fold_ranges: Vec::new(),
+            fold_ranges_rev: None,
         }
     }
 
@@ -283,6 +315,303 @@ impl EditorSession {
 
     pub fn set_encoding(&mut self, encoding: EncodingKind) {
         self.document.set_encoding(encoding);
+    }
+
+    pub fn reopen_with_encoding(&mut self, encoding: EncodingKind) -> DcResult<()> {
+        self.document.reopen_with_encoding(encoding)?;
+        self.highlighter.invalidate_from_line(0);
+        self.fold_ranges_rev = None;
+        self.collapsed_folds.clear();
+        self.carets = vec![Caret::at(EditorPosition::new(1, 1))];
+        self.secondary_carets = vec![Caret::at(EditorPosition::new(1, 1))];
+        Ok(())
+    }
+
+    /// Runs `f` against either the primary or secondary split view while sharing the same Rope.
+    pub fn with_view<R>(&mut self, view_id: Option<&str>, f: impl FnOnce(&mut Self) -> R) -> R {
+        if view_id != Some("secondary") {
+            return f(self);
+        }
+        std::mem::swap(&mut self.carets, &mut self.secondary_carets);
+        std::mem::swap(&mut self.scroll, &mut self.secondary_scroll);
+        let result = f(self);
+        std::mem::swap(&mut self.carets, &mut self.secondary_carets);
+        std::mem::swap(&mut self.scroll, &mut self.secondary_scroll);
+        result
+    }
+
+    pub fn push_cursor_snapshot(&mut self) {
+        self.cursor_history.push(self.carets.clone());
+        if self.cursor_history.len() > MAX_CURSOR_HISTORY {
+            let overflow = self.cursor_history.len() - MAX_CURSOR_HISTORY;
+            self.cursor_history.drain(0..overflow);
+        }
+    }
+
+    pub fn undo_cursor(&mut self) -> bool {
+        if let Some(prev) = self.cursor_history.pop() {
+            self.carets = prev;
+            self.normalize_carets();
+            self.block_selection = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn ensure_fold_ranges_fresh(&mut self) {
+        let rev = self.document.revision();
+        if self.fold_ranges_rev == Some(rev) {
+            return;
+        }
+        // Skip expensive full-document AST fold extraction on huge files (> 25k lines).
+        if self.document.line_count() > 25_000 {
+            self.fold_ranges.clear();
+        } else {
+            self.fold_ranges = compute_fold_ranges(&self.document.text(), self.language());
+        }
+        self.fold_ranges_rev = Some(rev);
+    }
+
+    pub fn fold_ranges(&mut self) -> &[FoldRange] {
+        self.ensure_fold_ranges_fresh();
+        &self.fold_ranges
+    }
+
+    pub fn toggle_fold(&mut self, start_line: usize) -> bool {
+        self.ensure_fold_ranges_fresh();
+        if self.collapsed_folds.contains(&start_line) {
+            self.collapsed_folds.remove(&start_line);
+            return false;
+        }
+        if self.fold_ranges.iter().any(|r| r.start_line == start_line) {
+            self.collapsed_folds.insert(start_line);
+            return true;
+        }
+        false
+    }
+
+    pub fn set_collapsed_folds(&mut self, starts: Vec<usize>) {
+        self.ensure_fold_ranges_fresh();
+        let valid: BTreeSet<usize> = self.fold_ranges.iter().map(|r| r.start_line).collect();
+        self.collapsed_folds = starts.into_iter().filter(|s| valid.contains(s)).collect();
+    }
+
+    pub fn collapsed_folds(&self) -> &BTreeSet<usize> {
+        &self.collapsed_folds
+    }
+
+    /// Computes 1-based line numbers currently hidden inside collapsed fold regions.
+    pub fn hidden_line_set(&self) -> BTreeSet<usize> {
+        let mut hidden = BTreeSet::new();
+        if self.collapsed_folds.is_empty() {
+            return hidden;
+        }
+        for range in &self.fold_ranges {
+            if self.collapsed_folds.contains(&range.start_line) {
+                for line in (range.start_line + 1)..=range.end_line {
+                    hidden.insert(line);
+                }
+            }
+        }
+        hidden
+    }
+
+    /// Samples up to `max_samples` evenly spaced lines across the entire Rope in O(`max_samples`).
+    pub fn minimap_slice(&self, max_samples: usize) -> Vec<String> {
+        let total = self.line_count();
+        let cap = max_samples.clamp(1, 1024);
+        if total <= cap {
+            return (0..total)
+                .map(|idx| {
+                    let line = self.document.rope().line(idx);
+                    let len = self.document.line_len_chars(idx).min(120);
+                    line.slice(0..len).to_string()
+                })
+                .collect();
+        }
+        let mut out = Vec::with_capacity(cap);
+        for i in 0..cap {
+            let idx = ((i * (total - 1)) / (cap - 1)).min(total - 1);
+            let line = self.document.rope().line(idx);
+            let len = self.document.line_len_chars(idx).min(120);
+            out.push(line.slice(0..len).to_string());
+        }
+        out
+    }
+
+    /// Computes document-consistent 6-level bracket depths for the visible line window.
+    pub fn viewport_bracket_colors(
+        &self,
+        first_line: usize,
+        visible_rows: usize,
+    ) -> Vec<BracketColorSpan> {
+        compute_bracket_color_spans(&self.document, first_line, visible_rows)
+    }
+
+    /// Replaces the entire document text in a single atomic undoable edit.
+    pub fn replace_all_text(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
+        let len = self.document.len_chars();
+        self.apply_document_edits(vec![(0, len, text.to_owned())], CoalesceKind::None);
+    }
+
+    /// Replaces the explicit range `[start, end)` with `text`.
+    pub fn replace_pos_range(&mut self, start: EditorPosition, end: EditorPosition, text: &str) {
+        if self.read_only {
+            return;
+        }
+        let s = self.document.pos_to_char(start);
+        let e = self.document.pos_to_char(end);
+        let (a, b) = if s <= e { (s, e) } else { (e, s) };
+        let deltas = self.apply_document_edits(vec![(a, b, text.to_owned())], CoalesceKind::None);
+        if let Some(&(from, _, inserted)) = deltas.first() {
+            let pos = self.document.char_to_pos(from + inserted);
+            self.carets = vec![Caret::at(pos)];
+            self.block_selection = None;
+        }
+    }
+
+    /// Moves or copies the active primary selection to `target`.
+    pub fn move_selected_text(&mut self, target: EditorPosition, copy_only: bool) {
+        if self.read_only {
+            return;
+        }
+        let primary = self.primary_caret();
+        if primary.is_empty() {
+            return;
+        }
+        let (start_ch, end_ch) = primary.char_range(&self.document);
+        let target_ch = self.document.pos_to_char(target);
+        if !copy_only && target_ch >= start_ch && target_ch <= end_ch {
+            return;
+        }
+        let selected = self.document.slice_chars(start_ch, end_ch);
+        if selected.is_empty() {
+            return;
+        }
+        let edits = if copy_only {
+            vec![(target_ch, target_ch, selected.clone())]
+        } else if target_ch < start_ch {
+            vec![
+                (target_ch, target_ch, selected.clone()),
+                (start_ch, end_ch, String::new()),
+            ]
+        } else {
+            vec![
+                (start_ch, end_ch, String::new()),
+                (target_ch, target_ch, selected.clone()),
+            ]
+        };
+        let sel_len = selected.chars().count();
+        self.apply_document_edits(edits, CoalesceKind::None);
+        let final_start = if copy_only || target_ch < start_ch {
+            target_ch
+        } else {
+            target_ch.saturating_sub(end_ch.saturating_sub(start_ch))
+        };
+        let a = self.document.char_to_pos(final_start);
+        let b = self.document.char_to_pos(final_start + sel_len);
+        self.carets = vec![Caret::selection(a, b)];
+        self.block_selection = None;
+    }
+
+    /// Executes any named `EditOperation` from the frontend on this Rust `EditorSession`.
+    pub fn run_named_operation(&mut self, op: &str) -> DcResult<()> {
+        match op {
+            "duplicateLine" => self.duplicate_line_or_selection(),
+            "joinLines" => self.join_lines(),
+            "toggleCase" => self.toggle_case(),
+            "sortLinesAsc" => self.sort_lines(true),
+            "sortLinesDesc" => self.sort_lines(false),
+            "reverseLines" => self.reverse_lines(),
+            "transposeLines" => self.transpose_lines(),
+            "indentLines" => self.indent_lines(),
+            "unindentLines" => self.unindent_lines(),
+            "convertIndentsToSpaces" => self.convert_indents(false),
+            "convertIndentsToTabs" => self.convert_indents(true),
+            "toggleLineComment" => {
+                let _ = toggle_line_comment(self);
+            }
+            "toggleBlockComment" => {
+                let _ = toggle_block_comment(self);
+            }
+            "expandWordSelection" => self.expand_word_selection(),
+            "moveLinesUp" => self.move_lines_up(),
+            "moveLinesDown" => self.move_lines_down(),
+            "copyLinesUp" => self.copy_lines_up(),
+            "copyLinesDown" => self.copy_lines_down(),
+            "deleteLines" => self.delete_lines(),
+            "insertLineBelow" => self.insert_line_below(),
+            "insertLineAbove" => self.insert_line_above(),
+            "deleteWordLeft" => self.delete_word_left(),
+            "deleteWordRight" => self.delete_word_right(),
+            "trimTrailingWhitespace" => {
+                let _ = self.trim_trailing_whitespace();
+            }
+            "removeDuplicateLines" => {
+                let _ = self.remove_duplicate_lines();
+            }
+            "addCursorAbove" => {
+                self.push_cursor_snapshot();
+                self.add_cursor_above();
+            }
+            "addCursorBelow" => {
+                self.push_cursor_snapshot();
+                self.add_cursor_below();
+            }
+            "addCursorsToLineEnds" => {
+                self.push_cursor_snapshot();
+                self.add_cursors_to_line_ends();
+            }
+            "addNextOccurrence" => {
+                self.push_cursor_snapshot();
+                let _ = self.add_selection_to_next_find_match();
+            }
+            "skipNextOccurrence" => {
+                self.push_cursor_snapshot();
+                let _ = self.skip_last_selection_to_next_find_match();
+            }
+            "selectAllOccurrences" => {
+                self.push_cursor_snapshot();
+                let _ = self.select_all_occurrences();
+            }
+            "selectAll" => {
+                let last_line = self.line_count();
+                let last_col = self.document.line_len_chars(last_line - 1) + 1;
+                self.set_selection(
+                    EditorPosition::new(1, 1),
+                    EditorPosition::new(last_line, last_col),
+                );
+            }
+            "transformUpper" => self.transform_case(CaseTransformKind::Upper),
+            "transformLower" => self.transform_case(CaseTransformKind::Lower),
+            "transformTitle" => self.transform_case(CaseTransformKind::Title),
+            "transformCamel" => self.transform_case(CaseTransformKind::Camel),
+            "transformPascal" => self.transform_case(CaseTransformKind::Pascal),
+            "transformSnake" => self.transform_case(CaseTransformKind::Snake),
+            "transformKebab" => self.transform_case(CaseTransformKind::Kebab),
+            "transformScreamingSnake" => self.transform_case(CaseTransformKind::ScreamingSnake),
+            "expandPostfix" => {
+                let head = self.primary_caret().head;
+                let line_idx = head.line.saturating_sub(1);
+                let line = self.document.line_text(line_idx);
+                let prefix: String = line.chars().take(head.column.saturating_sub(1)).collect();
+                if let Some(exp) = expand_postfix(&prefix, self.language()) {
+                    let start = EditorPosition::new(head.line, exp.replace_start_col + 1);
+                    let end = EditorPosition::new(head.line, head.column);
+                    self.replace_pos_range(start, end, &exp.replacement);
+                }
+            }
+            other => {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Unsupported editor operation: {other}"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -528,13 +857,36 @@ impl EditorSession {
                 )
             })
             .collect();
+        let secondary_offsets: Vec<(usize, usize)> = self
+            .secondary_carets
+            .iter()
+            .map(|c| {
+                (
+                    self.document.pos_to_char(c.anchor),
+                    self.document.pos_to_char(c.head),
+                )
+            })
+            .collect();
 
         let deltas = self.document.apply_edits(edits, coalesce);
         self.decorations.track_edit(&deltas);
         self.highlighter.invalidate_from_line(earliest_line);
+        self.fold_ranges_rev = None;
 
         let map = EditMap::new(&deltas);
         self.carets = caret_offsets
+            .into_iter()
+            .map(|(anchor_ch, head_ch)| {
+                let new_anchor = self.document.char_to_pos(map.map(anchor_ch, Bias::Right));
+                let new_head = self.document.char_to_pos(map.map(head_ch, Bias::Right));
+                Caret {
+                    anchor: new_anchor,
+                    head: new_head,
+                    virtual_col: None,
+                }
+            })
+            .collect();
+        self.secondary_carets = secondary_offsets
             .into_iter()
             .map(|(anchor_ch, head_ch)| {
                 let new_anchor = self.document.char_to_pos(map.map(anchor_ch, Bias::Right));
@@ -550,14 +902,27 @@ impl EditorSession {
         deltas
     }
 
+    fn snapshot_secondary_char_offsets(&self) -> Vec<(usize, usize)> {
+        self.secondary_carets
+            .iter()
+            .map(|c| {
+                (
+                    self.document.pos_to_char(c.anchor),
+                    self.document.pos_to_char(c.head),
+                )
+            })
+            .collect()
+    }
+
     pub fn undo(&mut self) -> bool {
         if self.read_only {
             return false;
         }
+        let sec = self.snapshot_secondary_char_offsets();
         let Some(deltas) = self.document.undo() else {
             return false;
         };
-        self.sync_after_history_deltas(&deltas);
+        self.sync_after_history_deltas(&deltas, sec);
         true
     }
 
@@ -565,14 +930,54 @@ impl EditorSession {
         if self.read_only {
             return false;
         }
+        let sec = self.snapshot_secondary_char_offsets();
         let Some(deltas) = self.document.redo() else {
             return false;
         };
-        self.sync_after_history_deltas(&deltas);
+        self.sync_after_history_deltas(&deltas, sec);
         true
     }
 
-    fn sync_after_history_deltas(&mut self, deltas: &[EditDelta]) {
+    /// Replaces a single `SearchMatch` with `replacement` and synchronizes highlights,
+    /// decorations, folds, and carets.
+    pub fn replace_search_match(
+        &mut self,
+        matched: &crate::search::SearchMatch,
+        replacement: &str,
+    ) -> DcResult<usize> {
+        self.enforce_writable()?;
+        let sec = self.snapshot_secondary_char_offsets();
+        let deltas = crate::search::replace_match(&mut self.document, matched, replacement);
+        if deltas.is_empty() {
+            return Ok(0);
+        }
+        self.sync_after_history_deltas(&deltas, sec);
+        Ok(1)
+    }
+
+    /// Replaces all occurrences matching `query` with `replacement` and synchronizes highlights,
+    /// decorations, folds, and carets.
+    pub fn replace_search_all(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: crate::search::SearchOptions,
+    ) -> DcResult<usize> {
+        self.enforce_writable()?;
+        let sec = self.snapshot_secondary_char_offsets();
+        let (count, deltas) =
+            crate::search::replace_all(&mut self.document, query, replacement, options, None)?;
+        if !deltas.is_empty() {
+            self.sync_after_history_deltas(&deltas, sec);
+        }
+        Ok(count)
+    }
+
+    fn sync_after_history_deltas(
+        &mut self,
+        deltas: &[EditDelta],
+        secondary_offsets: Vec<(usize, usize)>,
+    ) {
         self.decorations.track_edit(deltas);
         let earliest_char = deltas.iter().map(|d| d.0).min().unwrap_or(0);
         let earliest_line = self
@@ -585,6 +990,20 @@ impl EditorSession {
             let pos = self.document.char_to_pos(start + inserted);
             self.carets = vec![Caret::at(pos)];
         }
+        let map = EditMap::new(deltas);
+        self.secondary_carets = secondary_offsets
+            .into_iter()
+            .map(|(anchor_ch, head_ch)| Caret {
+                anchor: self.document.char_to_pos(map.map(anchor_ch, Bias::Right)),
+                head: self.document.char_to_pos(map.map(head_ch, Bias::Right)),
+                virtual_col: None,
+            })
+            .collect();
+        if self.secondary_carets.is_empty() {
+            self.secondary_carets
+                .push(Caret::at(EditorPosition::new(1, 1)));
+        }
+        self.fold_ranges_rev = None;
         self.block_selection = None;
     }
 
@@ -616,6 +1035,10 @@ impl EditorSession {
     }
 
     /// Computes a strictly bounded `O(visible_rows * visible_cols)` viewport frame.
+    ///
+    /// Skips lines hidden inside collapsed folds BEFORE counting `visible_rows` so folding
+    /// never leaves an empty gap at the bottom of the viewport, and preserves `lex_state`
+    /// cleanly across lines exceeding `MAX_FULL_LINE_LEX_CHARS`.
     pub fn viewport_frame(
         &self,
         first_line: usize,
@@ -624,9 +1047,13 @@ impl EditorSession {
         visible_cols: usize,
     ) -> ViewportFrame {
         let total_lines = self.line_count();
-        let start_line_1 = first_line.clamp(1, total_lines);
+        let hidden = self.hidden_line_set();
+        let total_visible_lines = total_lines.saturating_sub(hidden.len()).max(1);
+        let mut start_line_1 = first_line.clamp(1, total_lines);
+        while start_line_1 > 1 && hidden.contains(&start_line_1) {
+            start_line_1 -= 1;
+        }
         let start_idx = start_line_1 - 1;
-        let end_idx = start_idx.saturating_add(visible_rows).min(total_lines);
 
         let is_package_json = self
             .document
@@ -643,15 +1070,38 @@ impl EditorSession {
 
         let mut lex_state = self.highlighter.state_at_line(&self.document, start_idx);
 
-        let mut lines = Vec::with_capacity(end_idx.saturating_sub(start_idx));
-        let mut spans = Vec::with_capacity(end_idx.saturating_sub(start_idx));
+        let mut lines = Vec::with_capacity(visible_rows);
+        let mut spans = Vec::with_capacity(visible_rows);
         let mut colors = Vec::new();
+        let mut max_line_cols = 0_usize;
 
-        for line_idx in start_idx..end_idx {
+        let mut line_idx = start_idx;
+        let mut last_rendered_idx = start_idx;
+
+        while line_idx < total_lines && lines.len() < visible_rows {
             let line_number = line_idx + 1;
+            if hidden.contains(&line_number) {
+                // Keep lexer state accurate across folded lines (capped at 4096 chars per line).
+                let raw_len = self.document.line_len_chars(line_idx);
+                if raw_len <= MAX_FULL_LINE_LEX_CHARS {
+                    let full_line = self.document.line_text(line_idx);
+                    let (_, next_state) = self
+                        .highlighter
+                        .highlight_line_clipped(&full_line, lex_state, 0, 0);
+                    lex_state = next_state;
+                }
+                line_idx += 1;
+                continue;
+            }
+
             let raw_len = self.document.line_len_chars(line_idx);
+            max_line_cols = max_line_cols.max(raw_len);
             let slice_start = first_col.min(raw_len);
-            let slice_end = slice_start.saturating_add(visible_cols).min(raw_len);
+            let slice_end = if visible_cols == usize::MAX {
+                raw_len
+            } else {
+                slice_start.saturating_add(visible_cols).min(raw_len)
+            };
 
             // O(log N + visible_cols) rope slice for ultra-long minified lines.
             let line_slice = self.document.rope().line(line_idx);
@@ -695,7 +1145,9 @@ impl EditorSession {
                 }
                 res
             } else {
-                let res = self.highlighter.highlight_line_clipped(
+                // Highlight the visible horizontal slice WITHOUT overwriting `lex_state` from an
+                // arbitrary mid-line fragment so subsequent lines never lose block-comment/string state.
+                let (clipped_spans, _) = self.highlighter.highlight_line_clipped(
                     &visible_text,
                     lex_state,
                     0,
@@ -710,7 +1162,7 @@ impl EditorSession {
                         raw: swatch.raw,
                     });
                 }
-                res
+                (clipped_spans, lex_state)
             };
             lex_state = next_state;
 
@@ -737,11 +1189,22 @@ impl EditorSession {
                 line_number,
                 text: visible_text,
                 display_width,
+                raw_length: raw_len,
                 runnable_script,
             });
             spans.push(line_spans);
+            last_rendered_idx = line_idx;
+            line_idx += 1;
         }
 
+        // For reasonably sized files, also inspect bounded neighborhood for max_line_cols
+        // so the horizontal scrollbar stays stable when scrolling vertically.
+        let sample_end = total_lines.min(start_idx.saturating_add(visible_rows * 4).max(256));
+        for idx in 0..sample_end.min(256) {
+            max_line_cols = max_line_cols.max(self.document.line_len_chars(idx));
+        }
+
+        let end_idx = last_rendered_idx.saturating_add(1).min(total_lines);
         let decorations = self.decorations.project_viewport(
             &self.document,
             start_idx,
@@ -752,11 +1215,14 @@ impl EditorSession {
 
         ViewportFrame {
             total_lines,
+            total_visible_lines,
+            max_line_cols,
             first_line: start_line_1,
             first_col,
             line_ending: self.document.line_ending(),
             encoding: self.document.encoding(),
             dirty: self.document.is_dirty(),
+            read_only: self.read_only,
             language: self.language(),
             indent_style: self.indent_style,
             caret: self.primary_caret().head,
@@ -765,6 +1231,7 @@ impl EditorSession {
             spans,
             decorations,
             colors,
+            folded_line_starts: self.collapsed_folds.iter().copied().collect(),
         }
     }
 }
@@ -897,5 +1364,96 @@ mod tests {
             .atomic_save(None)
             .expect_err("read-only buffer must reject save");
         assert_eq!(err.code, dc_core::DcErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn folding_fills_visible_rows_without_empty_gap_and_long_lines_preserve_lex_state() {
+        let mut src = String::from("function big() {\n");
+        for i in 1..=20 {
+            src.push_str(&format!("  const a{i} = {i};\n"));
+        }
+        src.push_str("}\n");
+        for i in 1..=10 {
+            src.push_str(&format!("export const after{i} = {i};\n"));
+        }
+        let mut session = EditorSession::from_text(&src);
+        session.set_language(LanguageId::TypeScript);
+        assert!(session.toggle_fold(1));
+
+        // Asking for 10 visible rows must return 10 visible rows (line 1 + lines after fold),
+        // never shrinking to 1 line with 9 empty rows at the bottom!
+        let frame = session.viewport_frame(1, 10, 0, 120);
+        assert_eq!(frame.lines.len(), 10);
+        assert_eq!(frame.lines[0].line_number, 1);
+        assert_eq!(frame.lines[1].line_number, 23);
+
+        // Long line (> 4096 chars) containing `/*` in the visible slice must NOT turn next line into a comment
+        let long_line = format!("const huge = \"/*\"; {}", "x".repeat(5000));
+        let doc_text = format!("{long_line}\nexport const clean = 42;\n");
+        let mut long_session = EditorSession::from_text(&doc_text);
+        long_session.set_language(LanguageId::TypeScript);
+        let long_frame = long_session.viewport_frame(1, 5, 0, 80);
+        assert_eq!(long_frame.lines[0].raw_length, long_line.chars().count());
+        assert!(long_frame.max_line_cols >= 5000);
+        // Line 2 (`export const clean = 42;`) must highlight `export` as Keyword, not Comment!
+        assert!(
+            long_frame.spans[1]
+                .iter()
+                .any(|s| s.token_kind == crate::highlight::TokenKind::Keyword),
+            "Line after >4096-char line lost syntax highlighting: {:?}",
+            long_frame.spans[1]
+        );
+    }
+
+    #[test]
+    fn supports_multi_caret_sticky_col_secondary_split_view_and_proportional_minimap() {
+        let mut session = EditorSession::from_text("const alpha = 12345;\nx\nconst omega = 67890;");
+        session.set_language(LanguageId::TypeScript);
+
+        // Multi-caret movement preserves all carets AND sticky virtual_col across short line 2
+        session.set_caret(EditorPosition::new(1, 15));
+        session.add_caret(EditorPosition::new(3, 15));
+        session.move_carets(
+            crate::vscode_ops::MoveDirection::Down,
+            crate::vscode_ops::MoveGranularity::Line,
+            false,
+        );
+        assert_eq!(session.carets().len(), 2);
+        assert_eq!(session.carets()[0].head, EditorPosition::new(2, 2));
+        assert_eq!(session.carets()[0].virtual_col, Some(15));
+
+        // Moving down again restores sticky column 15 on line 3!
+        session.set_caret(EditorPosition::new(1, 15));
+        session.move_carets(
+            crate::vscode_ops::MoveDirection::Down,
+            crate::vscode_ops::MoveGranularity::Line,
+            false,
+        );
+        session.move_carets(
+            crate::vscode_ops::MoveDirection::Down,
+            crate::vscode_ops::MoveGranularity::Line,
+            false,
+        );
+        assert_eq!(session.primary_caret().head, EditorPosition::new(3, 15));
+
+        // Secondary split view edits the same Rope while maintaining an independent caret
+        session.set_caret(EditorPosition::new(1, 1));
+        session.with_view(Some("secondary"), |view| {
+            view.set_caret(EditorPosition::new(3, 1));
+            view.insert_text("// split ");
+        });
+        assert!(session.document().line_text(2).starts_with("// split "));
+        assert_eq!(session.primary_caret().head, EditorPosition::new(1, 1));
+
+        // Proportional minimap slice covers 10,000 lines evenly
+        let big_text = (1..=10_000)
+            .map(|i| format!("line_{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let big_session = EditorSession::from_text(&big_text);
+        let slice = big_session.minimap_slice(200);
+        assert_eq!(slice.len(), 200);
+        assert_eq!(slice.first().map(String::as_str), Some("line_1"));
+        assert_eq!(slice.last().map(String::as_str), Some("line_10000"));
     }
 }

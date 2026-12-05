@@ -1,5 +1,6 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
+import { clampOverlayPosition } from './editor-wrap-layout';
 
 export interface ActiveColorPickerRequest {
   readonly lineNumber: number;
@@ -7,6 +8,8 @@ export interface ActiveColorPickerRequest {
   readonly endCol: number;
   readonly hex: string;
   readonly raw: string;
+  readonly anchorLeftPx?: number;
+  readonly anchorTopPx?: number;
 }
 
 type ColorOutputFormat = 'hex' | 'rgb' | 'hsl';
@@ -58,7 +61,14 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   selector: 'dc-editor-color-picker',
   imports: [DcIconComponent],
   template: `
-    <div class="cp-popover" role="dialog" aria-label="Inline CSS color picker">
+    <div
+      class="cp-popover"
+      role="dialog"
+      aria-label="Inline CSS color picker"
+      [style.left.px]="position().leftPx"
+      [style.top.px]="position().topPx"
+      (keydown.escape)="closed.emit()"
+    >
       <header class="cp-header">
         <span class="cp-title">
           <dc-icon name="palette" [size]="13" tone="accent" />
@@ -123,9 +133,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   styles: `
     .cp-popover {
       position: absolute;
-      right: 16px;
-      top: 42px;
-      z-index: 40;
+      z-index: 48;
       width: 224px;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
@@ -232,6 +240,11 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 })
 export class EditorColorPickerComponent {
   readonly request = input.required<ActiveColorPickerRequest>();
+  readonly anchorLeft = input<number>(84);
+  readonly anchorTop = input<number>(28);
+  readonly lineHeightPx = input<number>(20);
+  readonly containerWidth = input<number>(800);
+  readonly containerHeight = input<number>(500);
   readonly applied = output<{
     readonly request: ActiveColorPickerRequest;
     readonly value: string;
@@ -242,6 +255,19 @@ export class EditorColorPickerComponent {
   readonly format = signal<ColorOutputFormat>('hex');
 
   readonly draftHex = computed(() => this.customHex() ?? this.request().hex);
+
+  readonly position = computed(() => {
+    const req = this.request();
+    return clampOverlayPosition(
+      req.anchorLeftPx ?? this.anchorLeft(),
+      req.anchorTopPx ?? this.anchorTop(),
+      this.lineHeightPx(),
+      228,
+      152,
+      this.containerWidth(),
+      this.containerHeight(),
+    );
+  });
 
   readonly formattedValue = computed(() => {
     const hex = this.draftHex();
@@ -255,6 +281,25 @@ export class EditorColorPickerComponent {
     const [h, s, l] = rgbToHsl(r, g, b);
     return `hsl(${h}, ${s}%, ${l}%)`;
   });
+
+  constructor() {
+    effect(() => {
+      // Reset custom selection whenever a different swatch is opened.
+      const req = this.request();
+      void req.lineNumber;
+      void req.startCol;
+      void req.hex;
+      this.customHex.set(null);
+      const rawLower = req.raw.toLowerCase();
+      if (rawLower.startsWith('rgb(')) {
+        this.format.set('rgb');
+      } else if (rawLower.startsWith('hsl(')) {
+        this.format.set('hsl');
+      } else {
+        this.format.set('hex');
+      }
+    });
+  }
 
   onColorInput(event: Event): void {
     this.customHex.set((event.target as HTMLInputElement).value.toLowerCase());

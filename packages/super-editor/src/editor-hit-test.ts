@@ -6,6 +6,117 @@ export interface SelectionRect {
   readonly extendsToLineEnd: boolean;
 }
 
+/**
+ * Splits a string into Unicode scalar code points (`char` equivalents matching Rust `dc-editor-core`).
+ */
+export function toCodePoints(text: string): string[] {
+  return Array.from(text);
+}
+
+/**
+ * Returns the Unicode scalar count (matching Rust `str::chars().count()`).
+ */
+export function codePointLength(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Slices `text` by 0-based Unicode scalar indices `[startCp, endCp)`.
+ */
+export function sliceCodePoints(text: string, startCp: number, endCp?: number): string {
+  const s = Math.max(0, startCp);
+  if (endCp !== undefined && endCp <= s) {
+    return '';
+  }
+  let cp = 0;
+  let utf16Start = text.length;
+  let utf16End = text.length;
+  for (let i = 0; i < text.length;) {
+    if (cp === s) {
+      utf16Start = i;
+    }
+    if (endCp !== undefined && cp === endCp) {
+      utf16End = i;
+      break;
+    }
+    const code = text.charCodeAt(i);
+    const step =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+        ? 2
+        : 1;
+    i += step;
+    cp += 1;
+  }
+  if (cp <= s) {
+    return '';
+  }
+  return text.slice(utf16Start, utf16End);
+}
+
+/**
+ * Converts a 0-based Unicode scalar index into a UTF-16 code-unit index in `text`.
+ */
+export function codePointToUtf16Index(text: string, cpIndex: number): number {
+  if (cpIndex <= 0) {
+    return 0;
+  }
+  let cp = 0;
+  let i = 0;
+  while (i < text.length && cp < cpIndex) {
+    const code = text.charCodeAt(i);
+    i +=
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+        ? 2
+        : 1;
+    cp += 1;
+  }
+  return i;
+}
+
+/**
+ * Returns the visual monospace column width of a single Unicode code point (tabs, wide CJK/emoji = 2).
+ */
+export function codePointVisualWidth(ch: string, visualCol: number, tabSize = 2): number {
+  if (ch === '\t') {
+    const step = Math.max(1, tabSize);
+    return step - (visualCol % step);
+  }
+  const cp = ch.codePointAt(0) ?? 0;
+  // Wide CJK Unified Ideographs, Fullwidth forms, and astral Emoji ranges
+  if (
+    cp >= 0x1f300 ||
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
 export interface BracketColorInfo {
   readonly col: number;
   readonly depth: number;
@@ -45,8 +156,9 @@ export function measureMonospaceCharWidth(fontFamily: string, fontSizePx: number
 }
 
 /**
- * Converts a visual pixel offset inside a code line into a 1-based Unicode character column,
- * honoring horizontal scroll (`firstCol`), tab stop width, and optional virtual space.
+ * Converts a visual pixel offset inside a code line into a 1-based Unicode scalar column
+ * (matching Rust `EditorPosition.column`), honoring horizontal scroll (`firstCol`),
+ * tab stop width, wide characters (emojis/CJK), and optional virtual space.
  */
 export function pixelOffsetToColumn(
   offsetX: number,
@@ -61,32 +173,38 @@ export function pixelOffsetToColumn(
   const targetVisualCol = clampedX / safeWidth;
 
   let visualCol = 0;
-  let charIdx = 0;
+  let cpIdx = 0;
   for (const ch of lineText) {
-    const advance = ch === '\t' ? Math.max(1, tabSize - (visualCol % Math.max(1, tabSize))) : 1;
+    const advance = codePointVisualWidth(ch, visualCol, tabSize);
     if (targetVisualCol < visualCol + advance * 0.5) {
-      return firstCol + charIdx + 1;
+      return firstCol + cpIdx + 1;
     }
     visualCol += advance;
-    charIdx += ch.length;
+    cpIdx += 1;
   }
 
   if (virtualSpace) {
     const extraCols = Math.max(0, Math.round(targetVisualCol - visualCol));
-    return firstCol + lineText.length + extraCols + 1;
+    return firstCol + cpIdx + extraCols + 1;
   }
-  return firstCol + lineText.length + 1;
+  return firstCol + cpIdx + 1;
 }
 
 /**
- * Converts a 0-based visible column inside `lineText` into visual monospace cell offset.
+ * Converts a 0-based visible Unicode scalar column inside `lineText` into visual monospace cell offset.
  */
 export function charColToVisualCol(lineText: string, col0: number, tabSize = 2): number {
-  const limit = Math.max(0, Math.min(col0, lineText.length));
-  const step = Math.max(1, tabSize);
+  if (col0 <= 0) {
+    return 0;
+  }
   let visual = 0;
-  for (let i = 0; i < limit; i += 1) {
-    visual += lineText[i] === '\t' ? step - (visual % step) : 1;
+  let cp = 0;
+  for (const ch of lineText) {
+    if (cp >= col0) {
+      break;
+    }
+    visual += codePointVisualWidth(ch, visual, tabSize);
+    cp += 1;
   }
   return visual;
 }
@@ -122,7 +240,7 @@ export function computeLineSelectionRects(
   tabSize = 2,
 ): SelectionRect[] {
   const rects: SelectionRect[] = [];
-  const visibleLen = lineText.length;
+  const visibleLen = codePointLength(lineText);
 
   for (const caret of carets) {
     if (caret.anchor.line === caret.head.line && caret.anchor.column === caret.head.column) {
@@ -161,13 +279,14 @@ export function computeLineSelectionRects(
 }
 
 /**
- * Computes word boundaries (1-based columns) around `col1` on `lineText`.
+ * Computes word boundaries (1-based Unicode scalar columns) around `col1` on `lineText`.
  */
 export function findWordBoundsAt(
   lineText: string,
   col1: number,
 ): { readonly startCol: number; readonly endCol: number } {
-  const len = lineText.length;
+  const chars = toCodePoints(lineText);
+  const len = chars.length;
   if (len === 0) {
     return { startCol: 1, endCol: 1 };
   }
@@ -175,11 +294,11 @@ export function findWordBoundsAt(
   const isWord = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch);
   const isSpace = (ch: string): boolean => /\s/.test(ch);
 
-  if (!isWord(lineText[idx] ?? '') && idx > 0 && isWord(lineText[idx - 1] ?? '')) {
+  if (!isWord(chars[idx] ?? '') && idx > 0 && isWord(chars[idx - 1] ?? '')) {
     idx -= 1;
   }
 
-  const ch = lineText[idx] ?? '';
+  const ch = chars[idx] ?? '';
   const pred = isWord(ch)
     ? isWord
     : isSpace(ch)
@@ -187,10 +306,10 @@ export function findWordBoundsAt(
       : (c: string) => !isWord(c) && !isSpace(c);
   let start = idx;
   let end = idx + 1;
-  while (start > 0 && pred(lineText[start - 1] ?? '')) {
+  while (start > 0 && pred(chars[start - 1] ?? '')) {
     start -= 1;
   }
-  while (end < len && pred(lineText[end] ?? '')) {
+  while (end < len && pred(chars[end] ?? '')) {
     end += 1;
   }
   return { startCol: start + 1, endCol: end + 1 };

@@ -1,0 +1,1226 @@
+//! Thin `async` Tauri IPC command layer for the Rust Rope-backed Super-Editor (`dc-editor-core`).
+//!
+//! All heavy file I/O, Rope edits, syntax highlighting, folding, search/replace, and multi-caret
+//! operations execute inside `crates/dc-editor-core` on `tokio::task::spawn_blocking`, sending
+//! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
+
+use crate::commands::{BackendState, ensure_workspace_trusted};
+use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_editor_core::{
+    BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition, EditorSession,
+    EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection, MoveGranularity,
+    SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words,
+    compute_fold_ranges, compute_sticky_lines, extract_structure_outline, parse_syntax_tree,
+    search_document,
+};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use tauri::State;
+
+fn join_err(err: tokio::task::JoinError) -> DcError {
+    DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
+}
+
+fn lock_err() -> DcError {
+    DcError::new(DcErrorCode::Internal, "editor state lock poisoned")
+}
+
+/// Summary DTO matching frontend `BufferSummary`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub path: Option<String>,
+    pub language: LanguageId,
+    pub dirty: bool,
+    pub line_count: usize,
+    pub line_ending: LineEnding,
+    pub encoding: EncodingKind,
+    pub indent_style: IndentStyle,
+    pub read_only: bool,
+    pub truncated: bool,
+    pub large_file_warning: Option<String>,
+}
+
+/// Copy/Cut selection payload matching frontend `SelectionCopyPayload`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionCopyPayloadDto {
+    pub text: String,
+    pub whole_line: bool,
+    pub segments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutSelectionResultDto {
+    pub text: String,
+    pub whole_line: bool,
+    pub segments: Vec<String>,
+    pub frame: ViewportFrame,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceAllResultDto {
+    pub replaced: usize,
+    pub frame: ViewportFrame,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameWindowArgs {
+    pub first_line: Option<usize>,
+    pub visible_rows: Option<usize>,
+    pub first_col: Option<usize>,
+    pub visible_cols: Option<usize>,
+    pub view_id: Option<String>,
+}
+
+impl FrameWindowArgs {
+    fn resolve(&self) -> (usize, usize, usize, usize, Option<&str>) {
+        (
+            self.first_line.unwrap_or(1).max(1),
+            self.visible_rows.unwrap_or(60).clamp(1, 512),
+            self.first_col.unwrap_or(0),
+            self.visible_cols.unwrap_or(240).clamp(16, 4096),
+            self.view_id.as_deref(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditorEditRequest {
+    InsertText {
+        text: String,
+    },
+    InsertWithAutoClose {
+        ch: String,
+    },
+    InsertNewline,
+    DeleteBackward,
+    DeleteForward,
+    PasteText {
+        text: String,
+        #[serde(default)]
+        whole_line: bool,
+    },
+    ReplaceRange {
+        start: EditorPosition,
+        end: EditorPosition,
+        text: String,
+    },
+    MoveSelectedText {
+        target: EditorPosition,
+        #[serde(default)]
+        copy_only: bool,
+    },
+    ReplaceAllText {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditorSelectionRequest {
+    SetCaret {
+        position: EditorPosition,
+    },
+    AddCaret {
+        position: EditorPosition,
+    },
+    ToggleCaret {
+        position: EditorPosition,
+    },
+    SetSelection {
+        anchor: EditorPosition,
+        head: EditorPosition,
+    },
+    SetBlockSelection {
+        anchor: EditorPosition,
+        head: EditorPosition,
+    },
+    ClearSecondaryCarets,
+    UndoCursor,
+    MoveCarets {
+        direction: MoveDirection,
+        granularity: MoveGranularity,
+        #[serde(default)]
+        extend: bool,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecorationInputDto {
+    pub kind: DecorationKind,
+    pub start_line: usize,
+    pub start_col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    pub message: Option<String>,
+    pub gutter: Option<String>,
+    #[serde(default)]
+    pub whole_line: bool,
+}
+
+fn summarize_session(id: &str, title: &str, session: &EditorSession) -> BufferSummaryDto {
+    let path_str = session
+        .document()
+        .path()
+        .map(|p| p.to_string_lossy().into_owned());
+    let byte_len = session.document().len_bytes();
+    let large_file_warning = if byte_len >= 20 * 1024 * 1024 || session.line_count() >= 500_000 {
+        Some(format!(
+            "Large file mode active ({:.1} MB, {} lines)",
+            byte_len as f64 / (1024.0 * 1024.0),
+            session.line_count()
+        ))
+    } else {
+        None
+    };
+    BufferSummaryDto {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        path: path_str,
+        language: session.language(),
+        dirty: session.is_dirty(),
+        line_count: session.line_count(),
+        line_ending: session.line_ending(),
+        encoding: session.encoding(),
+        indent_style: session.indent_style(),
+        read_only: session.is_read_only(),
+        truncated: false,
+        large_file_warning,
+    }
+}
+
+fn title_for_path(path: &std::path::Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn frame_for_window(
+    session: &mut EditorSession,
+    window: Option<&FrameWindowArgs>,
+) -> ViewportFrame {
+    let (first_line, visible_rows, first_col, visible_cols, view_id) = match window {
+        Some(w) => w.resolve(),
+        None => {
+            let cur_scroll = session.scroll();
+            (
+                cur_scroll.top_line.max(1),
+                60,
+                cur_scroll.left_col,
+                240,
+                None,
+            )
+        }
+    };
+    session.with_view(view_id, |view| {
+        view.set_scroll(first_line, first_col);
+        view.viewport_frame(first_line, visible_rows, first_col, visible_cols)
+    })
+}
+
+#[tauri::command]
+pub async fn editor_list_buffers(
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<BufferSummaryDto>> {
+    let editors = Arc::clone(&state.editors);
+    let order = Arc::clone(&state.editor_order);
+    let titles = Arc::clone(&state.editor_titles);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let order_guard = order.lock().map_err(|_| lock_err())?;
+        let titles_guard = titles.lock().map_err(|_| lock_err())?;
+
+        let mut list = Vec::with_capacity(guard.len());
+        for id in order_guard.iter() {
+            if let Some(session) = guard.get(id) {
+                let title = titles_guard
+                    .get(id)
+                    .cloned()
+                    .or_else(|| session.document().path().map(title_for_path))
+                    .unwrap_or_else(|| id.clone());
+                list.push(summarize_session(id, &title, session));
+            }
+        }
+        Ok(list)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_open_file(
+    path: String,
+    initial_text: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<BufferSummaryDto> {
+    let editors = Arc::clone(&state.editors);
+    let order = Arc::clone(&state.editor_order);
+    let titles = Arc::clone(&state.editor_titles);
+    let next_id = state.next_buffer_id();
+    let file_path = PathBuf::from(&path);
+
+    tokio::task::spawn_blocking(move || {
+        // Reuse already-open buffer for the same path.
+        {
+            let guard = editors.lock().map_err(|_| lock_err())?;
+            let titles_guard = titles.lock().map_err(|_| lock_err())?;
+            for (existing_id, session) in guard.iter() {
+                if session.document().path() == Some(file_path.as_path()) {
+                    let title = titles_guard
+                        .get(existing_id)
+                        .cloned()
+                        .unwrap_or_else(|| title_for_path(&file_path));
+                    return Ok(summarize_session(existing_id, &title, session));
+                }
+            }
+        }
+
+        let cancel = AtomicBool::new(false);
+        let session = match EditorSession::open_file(&file_path, Some(&cancel)) {
+            Ok(s) => s,
+            Err(_) if initial_text.is_some() => {
+                let text = initial_text.unwrap_or_default();
+                let doc = Document::from_text(&text).with_path(file_path.clone());
+                EditorSession::from_document(doc)
+            }
+            Err(err) => return Err(err),
+        };
+        let title = title_for_path(&file_path);
+        let summary = summarize_session(&next_id, &title, &session);
+
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let mut order_guard = order.lock().map_err(|_| lock_err())?;
+        let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
+        guard.insert(next_id.clone(), session);
+        order_guard.push(next_id.clone());
+        titles_guard.insert(next_id, title);
+        Ok(summary)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_create_buffer(
+    title: Option<String>,
+    path: Option<String>,
+    text: String,
+    language: Option<LanguageId>,
+    read_only: Option<bool>,
+    state: State<'_, BackendState>,
+) -> DcResult<BufferSummaryDto> {
+    let editors = Arc::clone(&state.editors);
+    let order = Arc::clone(&state.editor_order);
+    let titles = Arc::clone(&state.editor_titles);
+    let buffer_id = state.next_buffer_id();
+
+    tokio::task::spawn_blocking(move || {
+        let mut doc = Document::from_text(&text);
+        if let Some(ref p) = path
+            && !p.trim().is_empty()
+        {
+            doc = doc.with_path(PathBuf::from(p));
+        }
+        let mut session = EditorSession::from_document(doc);
+        if let Some(lang) = language {
+            session.set_language(lang);
+        }
+        if read_only == Some(true) {
+            session.set_read_only(true);
+        }
+        let resolved_title = title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| session.document().path().map(title_for_path))
+            .unwrap_or_else(|| format!("Untitled-{buffer_id}"));
+        let summary = summarize_session(&buffer_id, &resolved_title, &session);
+
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let mut order_guard = order.lock().map_err(|_| lock_err())?;
+        let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
+        guard.insert(buffer_id.clone(), session);
+        order_guard.push(buffer_id.clone());
+        titles_guard.insert(buffer_id, resolved_title);
+        Ok(summary)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_close_buffer(
+    buffer_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let mut guard = state.editors.lock().map_err(|_| lock_err())?;
+    let mut order_guard = state.editor_order.lock().map_err(|_| lock_err())?;
+    let mut titles_guard = state.editor_titles.lock().map_err(|_| lock_err())?;
+    guard.remove(&buffer_id);
+    order_guard.retain(|id| id != &buffer_id);
+    titles_guard.remove(&buffer_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn editor_reload_buffer(
+    buffer_id: String,
+    disk_text: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<BufferSummaryDto> {
+    let editors = Arc::clone(&state.editors);
+    let titles = Arc::clone(&state.editor_titles);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let titles_guard = titles.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        if let Some(text) = disk_text {
+            let path = session.document().path().map(PathBuf::from);
+            let lang = session.language();
+            let mut doc = Document::from_text(&text);
+            if let Some(p) = path {
+                doc = doc.with_path(p);
+            }
+            let mut fresh = EditorSession::from_document(doc);
+            fresh.set_language(lang);
+            *session = fresh;
+        } else {
+            let enc = session.encoding();
+            session.reopen_with_encoding(enc)?;
+        }
+        let title = titles_guard
+            .get(&buffer_id)
+            .cloned()
+            .unwrap_or_else(|| buffer_id.clone());
+        Ok(summarize_session(&buffer_id, &title, session))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_save_file(
+    buffer_id: String,
+    target_path: Option<String>,
+    config_dir: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<BufferSummaryDto> {
+    let editors = Arc::clone(&state.editors);
+    let titles = Arc::clone(&state.editor_titles);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let resolved_target = target_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let check_path = resolved_target
+            .as_deref()
+            .or_else(|| session.document().path())
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidPath,
+                    "Buffer has no target path; provide a file path to save",
+                )
+            })?
+            .to_path_buf();
+
+        ensure_workspace_trusted(&check_path, config_dir.as_deref())?;
+        session.atomic_save(resolved_target.as_deref())?;
+
+        let title = session
+            .document()
+            .path()
+            .map(title_for_path)
+            .or_else(|| titles_guard.get(&buffer_id).cloned())
+            .unwrap_or_else(|| buffer_id.clone());
+        titles_guard.insert(buffer_id.clone(), title.clone());
+        Ok(summarize_session(&buffer_id, &title, session))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_frame(
+    buffer_id: String,
+    first_line: usize,
+    visible_rows: usize,
+    first_col: Option<usize>,
+    visible_cols: Option<usize>,
+    view_id: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let window = FrameWindowArgs {
+            first_line: Some(first_line),
+            visible_rows: Some(visible_rows),
+            first_col,
+            visible_cols,
+            view_id,
+        };
+        Ok(frame_for_window(session, Some(&window)))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_text(
+    buffer_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(session.text())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_apply_edit(
+    buffer_id: String,
+    edit: EditorEditRequest,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.enforce_writable()?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| match edit {
+            EditorEditRequest::InsertText { text } => view.insert_text(&text),
+            EditorEditRequest::InsertWithAutoClose { ch } => {
+                if let Some(first_ch) = ch.chars().next()
+                    && ch.chars().count() == 1
+                {
+                    view.insert_with_auto_close(first_ch);
+                } else {
+                    view.insert_text(&ch);
+                }
+            }
+            EditorEditRequest::InsertNewline => view.insert_newline(),
+            EditorEditRequest::DeleteBackward => view.delete_backward(),
+            EditorEditRequest::DeleteForward => view.delete_forward(),
+            EditorEditRequest::PasteText { text, whole_line } => {
+                if whole_line {
+                    let caret = view.primary_caret();
+                    view.set_caret(EditorPosition::new(caret.head.line, 1));
+                    let payload = if text.ends_with('\n') {
+                        text
+                    } else {
+                        format!("{text}\n")
+                    };
+                    view.insert_text(&payload);
+                } else {
+                    let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+                    view.paste_lines(&lines);
+                }
+            }
+            EditorEditRequest::ReplaceRange { start, end, text } => {
+                view.replace_pos_range(start, end, &text);
+            }
+            EditorEditRequest::MoveSelectedText { target, copy_only } => {
+                view.move_selected_text(target, copy_only);
+            }
+            EditorEditRequest::ReplaceAllText { text } => {
+                view.replace_all_text(&text);
+            }
+        });
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_apply_multi_edit(
+    buffer_id: String,
+    operation: String,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| view.run_named_operation(&operation))?;
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_undo(
+    buffer_id: String,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| {
+            let _ = view.undo();
+        });
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_redo(
+    buffer_id: String,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| {
+            let _ = view.redo();
+        });
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_caret(
+    buffer_id: String,
+    position: EditorPosition,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| view.set_caret(position));
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_selections(
+    buffer_id: String,
+    selection: EditorSelectionRequest,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        session.with_view(view_id, |view| match selection {
+            EditorSelectionRequest::SetCaret { position } => view.set_caret(position),
+            EditorSelectionRequest::AddCaret { position } => {
+                view.push_cursor_snapshot();
+                view.add_caret(position);
+            }
+            EditorSelectionRequest::ToggleCaret { position } => {
+                view.push_cursor_snapshot();
+                view.toggle_caret_at(position);
+            }
+            EditorSelectionRequest::SetSelection { anchor, head } => {
+                view.set_selection(anchor, head);
+            }
+            EditorSelectionRequest::SetBlockSelection { anchor, head } => {
+                view.push_cursor_snapshot();
+                view.set_block_selection(anchor, head);
+            }
+            EditorSelectionRequest::ClearSecondaryCarets => view.clear_secondary_carets(),
+            EditorSelectionRequest::UndoCursor => {
+                let _ = view.undo_cursor();
+            }
+            EditorSelectionRequest::MoveCarets {
+                direction,
+                granularity,
+                extend,
+            } => {
+                view.move_carets(direction, granularity, extend);
+            }
+        });
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_selected_text(
+    buffer_id: String,
+    view_id: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<SelectionCopyPayloadDto> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let (segments, whole_line) =
+            session.with_view(view_id.as_deref(), |view| view.copy_selection_or_lines());
+        let text = segments.join("\n");
+        Ok(SelectionCopyPayloadDto {
+            text,
+            whole_line,
+            segments,
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_cut_selection(
+    buffer_id: String,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<CutSelectionResultDto> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.enforce_writable()?;
+        let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
+        let (segments, whole_line) =
+            session.with_view(view_id, |view| view.cut_selection_or_lines());
+        let text = segments.join("\n");
+        let frame = frame_for_window(session, window.as_ref());
+        Ok(CutSelectionResultDto {
+            text,
+            whole_line,
+            segments,
+            frame,
+        })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_search(
+    buffer_id: String,
+    query: String,
+    options: SearchOptions,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<SearchMatch>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        search_document(session.document(), &query, options)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_replace_matches(
+    buffer_id: String,
+    query: Option<String>,
+    single_match: Option<SearchMatch>,
+    replacement: String,
+    options: SearchOptions,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ReplaceAllResultDto> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.enforce_writable()?;
+        let replaced = if let Some(m) = single_match {
+            session.replace_search_match(&m, &replacement)?
+        } else if let Some(q) = query {
+            session.replace_search_all(&q, &replacement, options)?
+        } else {
+            0
+        };
+        let frame = frame_for_window(session, window.as_ref());
+        Ok(ReplaceAllResultDto { replaced, frame })
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_read_only(
+    buffer_id: String,
+    read_only: bool,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.set_read_only(read_only);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_reopen_with_encoding(
+    buffer_id: String,
+    encoding: EncodingKind,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.reopen_with_encoding(encoding)?;
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_save_encoding(
+    buffer_id: String,
+    encoding: EncodingKind,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.set_encoding(encoding);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_eol(
+    buffer_id: String,
+    line_ending: LineEnding,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.set_line_ending(line_ending);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_indent_style(
+    buffer_id: String,
+    indent_style: IndentStyle,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.set_indent_style(indent_style);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_language(
+    buffer_id: String,
+    language: LanguageId,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        session.set_language(language);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_set_decorations(
+    buffer_id: String,
+    owner: String,
+    items: Vec<DecorationInputDto>,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let mut decos = Vec::with_capacity(items.len());
+        for item in items {
+            let start = session
+                .document()
+                .pos_to_char(EditorPosition::new(item.start_line, item.start_col));
+            let end = session
+                .document()
+                .pos_to_char(EditorPosition::new(item.end_line, item.end_col));
+            let mut deco = Decoration::new(owner.clone(), item.kind, start, end.max(start));
+            if let Some(msg) = item.message {
+                deco = deco.with_message(msg);
+            }
+            if let Some(gutter) = item.gutter {
+                deco = deco.with_gutter(gutter);
+            }
+            if item.whole_line {
+                deco = deco.with_whole_line(true);
+            }
+            decos.push(deco);
+        }
+        session.decorations_mut().set_owner(&owner, decos);
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_toggle_fold(
+    buffer_id: String,
+    start_line: usize,
+    collapsed_starts: Option<Vec<usize>>,
+    window: Option<FrameWindowArgs>,
+    state: State<'_, BackendState>,
+) -> DcResult<ViewportFrame> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        if let Some(starts) = collapsed_starts {
+            session.set_collapsed_folds(starts);
+        } else {
+            let _ = session.toggle_fold(start_line);
+        }
+        Ok(frame_for_window(session, window.as_ref()))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_minimap_slice(
+    buffer_id: String,
+    max_samples: Option<usize>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<String>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(session.minimap_slice(max_samples.unwrap_or(280)))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_viewport_brackets(
+    buffer_id: String,
+    first_line: usize,
+    visible_rows: usize,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<BracketColorSpan>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(session.viewport_bracket_colors(first_line, visible_rows))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_complete_words(
+    buffer_id: String,
+    prefix: String,
+    limit: Option<usize>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<String>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        let items = complete_words(session.document(), &prefix, limit.unwrap_or(16));
+        Ok(items.into_iter().map(|i| i.label).collect())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_buffer_outline(
+    buffer_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<SymbolNode>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(extract_structure_outline(
+            &session.text(),
+            session.language(),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_buffer_folds(
+    buffer_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<FoldRange>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get_mut(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        Ok(session.fold_ranges().to_vec())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_buffer_sticky_lines(
+    buffer_id: String,
+    top_line: usize,
+    max_sticky: Option<usize>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<StickyLine>> {
+    let editors = Arc::clone(&state.editors);
+    tokio::task::spawn_blocking(move || {
+        let guard = editors.lock().map_err(|_| lock_err())?;
+        let session = guard.get(&buffer_id).ok_or_else(|| {
+            DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
+        })?;
+        if session.line_count() > 25_000 {
+            return Ok(Vec::new());
+        }
+        let tree = parse_syntax_tree(&session.text(), session.language());
+        Ok(compute_sticky_lines(
+            &tree,
+            top_line,
+            max_sticky.unwrap_or(5),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_get_outline(text: String, language: LanguageId) -> DcResult<Vec<SymbolNode>> {
+    tokio::task::spawn_blocking(move || extract_structure_outline(&text, language))
+        .await
+        .map_err(join_err)
+}
+
+#[tauri::command]
+pub async fn editor_get_folds(text: String, language: LanguageId) -> DcResult<Vec<FoldRange>> {
+    tokio::task::spawn_blocking(move || compute_fold_ranges(&text, language))
+        .await
+        .map_err(join_err)
+}
+
+#[tauri::command]
+pub async fn editor_get_sticky_lines(
+    text: String,
+    language: LanguageId,
+    top_line: usize,
+    max_sticky: Option<usize>,
+) -> DcResult<Vec<StickyLine>> {
+    tokio::task::spawn_blocking(move || {
+        let tree = parse_syntax_tree(&text, language);
+        compute_sticky_lines(&tree, top_line, max_sticky.unwrap_or(5))
+    })
+    .await
+    .map_err(join_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_camel_case_edit_and_selection_requests() {
+        let paste: EditorEditRequest =
+            serde_json::from_str(r#"{"kind":"pasteText","text":"hello","wholeLine":true}"#)
+                .expect("deserialize pasteText");
+        assert!(matches!(
+            paste,
+            EditorEditRequest::PasteText {
+                ref text,
+                whole_line: true
+            } if text == "hello"
+        ));
+
+        let mv: EditorEditRequest = serde_json::from_str(
+            r#"{"kind":"moveSelectedText","target":{"line":2,"column":3},"copyOnly":true}"#,
+        )
+        .expect("deserialize moveSelectedText");
+        assert!(matches!(
+            mv,
+            EditorEditRequest::MoveSelectedText {
+                copy_only: true,
+                ..
+            }
+        ));
+
+        let nav: EditorSelectionRequest = serde_json::from_str(
+            r#"{"kind":"moveCarets","direction":"right","granularity":"word","extend":true}"#,
+        )
+        .expect("deserialize moveCarets");
+        assert!(matches!(
+            nav,
+            EditorSelectionRequest::MoveCarets {
+                direction: MoveDirection::Right,
+                granularity: MoveGranularity::Word,
+                extend: true
+            }
+        ));
+    }
+
+    #[test]
+    fn frame_for_window_respects_primary_and_secondary_views_and_folds() {
+        let text = "fn main() {\n    let a = 1;\n    let b = 2;\n}\nfn tail() {}\n";
+        let mut session = EditorSession::from_text(text);
+        session.set_language(LanguageId::Rust);
+
+        let sec_window = FrameWindowArgs {
+            first_line: Some(1),
+            visible_rows: Some(4),
+            first_col: Some(0),
+            visible_cols: Some(120),
+            view_id: Some("secondary".to_string()),
+        };
+        session.with_view(Some("secondary"), |v| {
+            v.set_caret(EditorPosition::new(5, 4));
+        });
+        let primary_frame = frame_for_window(&mut session, None);
+        let secondary_frame = frame_for_window(&mut session, Some(&sec_window));
+        assert_eq!(primary_frame.caret, EditorPosition::new(1, 1));
+        assert_eq!(secondary_frame.caret, EditorPosition::new(5, 4));
+
+        assert!(session.toggle_fold(1));
+        let folded_frame = frame_for_window(
+            &mut session,
+            Some(&FrameWindowArgs {
+                first_line: Some(1),
+                visible_rows: Some(3),
+                first_col: Some(0),
+                visible_cols: Some(120),
+                view_id: None,
+            }),
+        );
+        assert_eq!(folded_frame.folded_line_starts, vec![1]);
+        assert!(folded_frame.lines.iter().any(|l| l.line_number == 5));
+    }
+}

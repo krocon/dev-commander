@@ -1,4 +1,15 @@
-import { Component, ElementRef, computed, effect, input, output, viewChild } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ScrollbarStripe } from './ide-features';
 
 @Component({
@@ -8,6 +19,7 @@ import { ScrollbarStripe } from './ide-features';
   },
   template: `
     <div
+      #containerEl
       class="mm-container"
       role="slider"
       tabindex="0"
@@ -21,7 +33,13 @@ import { ScrollbarStripe } from './ide-features';
       (pointerup)="onPointerUp($event)"
       (keydown)="onKeydown($event)"
     >
-      <canvas #canvasEl class="mm-canvas" width="76" height="400" aria-hidden="true"></canvas>
+      <canvas
+        #canvasEl
+        class="mm-canvas"
+        [attr.width]="canvasWidth()"
+        [attr.height]="canvasHeight()"
+        aria-hidden="true"
+      ></canvas>
 
       <div
         class="mm-slider"
@@ -121,6 +139,8 @@ import { ScrollbarStripe } from './ide-features';
   `,
 })
 export class EditorMinimapComponent {
+  private readonly destroyRef = inject(DestroyRef);
+
   readonly lines = input<readonly string[]>([]);
   readonly totalLines = input<number>(1);
   readonly firstLine = input<number>(1);
@@ -128,34 +148,73 @@ export class EditorMinimapComponent {
   readonly stripes = input<readonly ScrollbarStripe[]>([]);
   readonly scrollToLine = output<number>();
 
+  private readonly containerRef = viewChild<ElementRef<HTMLElement>>('containerEl');
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>('canvasEl');
   private dragging = false;
 
+  readonly canvasWidth = signal<number>(76);
+  readonly canvasHeight = signal<number>(400);
+
   readonly sliderTopPct = computed(() => {
     const total = Math.max(1, this.totalLines());
-    return Math.min(92, Math.max(0, ((this.firstLine() - 1) / total) * 100));
+    const heightPct = this.sliderHeightPct();
+    const rawTop = ((this.firstLine() - 1) / total) * 100;
+    return Math.min(Math.max(0, 100 - heightPct), Math.max(0, rawTop));
   });
 
   readonly sliderHeightPct = computed(() => {
     const total = Math.max(1, this.totalLines());
-    return Math.min(100, Math.max(6, (this.visibleRows() / total) * 100));
+    return Math.min(100, Math.max(4, (this.visibleRows() / total) * 100));
   });
 
   constructor() {
     effect(() => {
+      const container = this.containerRef()?.nativeElement;
+      if (!container || typeof ResizeObserver === 'undefined') {
+        return;
+      }
+      const syncSize = (): void => {
+        const rect = container.getBoundingClientRect();
+        const nextW = Math.max(56, Math.round(rect.width || 76));
+        const nextH = Math.max(160, Math.round(rect.height || 400));
+        if (nextW !== this.canvasWidth()) {
+          this.canvasWidth.set(nextW);
+        }
+        if (nextH !== this.canvasHeight()) {
+          this.canvasHeight.set(nextH);
+        }
+      };
+      syncSize();
+      const observer = new ResizeObserver(() => syncSize());
+      observer.observe(container);
+      this.destroyRef.onDestroy(() => observer.disconnect());
+    });
+
+    effect(() => {
       const sampleLines = this.lines();
+      const width = this.canvasWidth();
+      const height = this.canvasHeight();
       const canvas = this.canvasRef()?.nativeElement;
       const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
       if (!canvas || isJsdom) {
         return;
       }
+      if (canvas.width !== width) {
+        canvas.width = width;
+      }
+      if (canvas.height !== height) {
+        canvas.height = height;
+      }
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         return;
       }
-      const width = canvas.width;
-      const height = canvas.height;
       ctx.clearRect(0, 0, width, height);
+
+      const count = sampleLines.length;
+      if (count === 0) {
+        return;
+      }
 
       const style = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
       const textColor =
@@ -163,34 +222,48 @@ export class EditorMinimapComponent {
       const accentColor = style?.getPropertyValue('--dc-accent').trim() || 'Highlight';
       const commentColor = style?.getPropertyValue('--syn-comment').trim() || textColor;
 
-      const maxRender = Math.min(sampleLines.length, Math.floor(height / 3));
-      for (let i = 0; i < maxRender; i += 1) {
-        const line = sampleLines[i] ?? '';
+      // Scale proportionally over the ENTIRE file so 5,000+ lines map across the full canvas height.
+      const usableHeight = Math.max(16, height - 4);
+      const maxSlots = Math.max(1, Math.floor(usableHeight / 2));
+      const renderSlots = Math.min(count, maxSlots);
+      const naturalStep = Math.min(3, usableHeight / Math.max(1, count));
+      const useProportional = count > Math.floor(usableHeight / 3);
+
+      for (let slot = 0; slot < renderSlots; slot += 1) {
+        const lineIdx = useProportional
+          ? Math.min(count - 1, Math.floor((slot / renderSlots) * count))
+          : slot;
+        const line = sampleLines[lineIdx] ?? '';
         const trimmed = line.trim();
         if (!trimmed) {
           continue;
         }
         const indent = line.length - line.trimStart().length;
-        const y = i * 3 + 2;
-        const x = Math.min(width - 8, 4 + indent * 0.9);
-        const len = Math.min(width - x - 4, trimmed.length * 0.72);
+        const y = useProportional
+          ? 2 + (slot / Math.max(1, renderSlots)) * usableHeight
+          : 2 + slot * naturalStep;
+        const x = Math.min(width - 8, 4 + indent * 0.75);
+        const len = Math.min(width - x - 4, trimmed.length * 0.68);
+        const barH = useProportional
+          ? Math.max(1.2, Math.min(2.2, usableHeight / renderSlots))
+          : 1.6;
         if (
           trimmed.startsWith('// MARK:') ||
           trimmed.startsWith('#region') ||
           trimmed.startsWith('// ---')
         ) {
           ctx.fillStyle = accentColor;
-          ctx.fillRect(x, y, Math.max(14, len), 2.5);
+          ctx.fillRect(x, y, Math.max(14, len), Math.max(2, barH));
         } else if (
           trimmed.startsWith('//') ||
           trimmed.startsWith('#') ||
           trimmed.startsWith('/*')
         ) {
           ctx.fillStyle = commentColor;
-          ctx.fillRect(x, y, Math.max(4, len), 1.5);
+          ctx.fillRect(x, y, Math.max(4, len), Math.max(1.1, barH * 0.9));
         } else {
           ctx.fillStyle = textColor;
-          ctx.fillRect(x, y, Math.max(4, len), 1.6);
+          ctx.fillRect(x, y, Math.max(4, len), barH);
         }
       }
     });
@@ -253,7 +326,7 @@ export class EditorMinimapComponent {
     const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
     const targetLine = Math.max(
       1,
-      Math.min(this.totalLines(), Math.round(ratio * this.totalLines()) + 1),
+      Math.min(this.totalLines(), Math.round(ratio * (this.totalLines() - 1)) + 1),
     );
     this.scrollToLine.emit(targetLine);
   }

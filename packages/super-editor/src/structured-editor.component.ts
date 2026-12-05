@@ -9,7 +9,15 @@ import {
   viewChild,
 } from '@angular/core';
 import { DataGridComponent, SplitPaneComponent } from '@dev-commander/ui-kit';
+import {
+  CreateBufferOptions,
+  EDITOR_BACKEND_API,
+  InMemoryEditorBackend,
+  LanguageId,
+  ViewportFrame,
+} from './editor-backend.api';
 import { mountSanitizedHtml } from './safe-html';
+import { SuperEditorComponent } from './super-editor.component';
 import {
   ColumnDef,
   TableApi,
@@ -87,7 +95,13 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
 
 @Component({
   selector: 'dc-structured-editor',
-  imports: [DataGridComponent, SplitPaneComponent],
+  imports: [DataGridComponent, SplitPaneComponent, SuperEditorComponent],
+  providers: [
+    {
+      provide: EDITOR_BACKEND_API,
+      useFactory: () => new InMemoryEditorBackend(),
+    },
+  ],
   host: {
     class: 'dc-structured-editor-host',
   },
@@ -356,15 +370,14 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
         @switch (layout()) {
           @case ('source') {
             <div class="se-source-pane">
-              <textarea
-                #sourceEditor
-                class="se-source-textarea"
-                spellcheck="false"
-                [attr.aria-label]="mode() + ' source editor'"
-                [value]="content()"
-                (input)="onSourceInput($event)"
-                (scroll)="onSourceScroll()"
-              ></textarea>
+              <dc-super-editor
+                #sourceSuperEditor
+                class="se-source-super"
+                [initialBuffers]="initialEditorBuffers()"
+                [showStatusBar]="false"
+                [minimapEnabled]="false"
+                (activeFrameChange)="onSuperEditorFrame($event)"
+              />
             </div>
           }
 
@@ -515,15 +528,14 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
               (ratioChange)="splitRatio.set($event)"
             >
               <div dcSplitFirst class="se-source-pane">
-                <textarea
-                  #sourceEditor
-                  class="se-source-textarea"
-                  spellcheck="false"
-                  [attr.aria-label]="mode() + ' source editor'"
-                  [value]="content()"
-                  (input)="onSourceInput($event)"
-                  (scroll)="onSourceScroll()"
-                ></textarea>
+                <dc-super-editor
+                  #sourceSuperEditor
+                  class="se-source-super"
+                  [initialBuffers]="initialEditorBuffers()"
+                  [showStatusBar]="false"
+                  [minimapEnabled]="false"
+                  (activeFrameChange)="onSuperEditorFrame($event)"
+                />
               </div>
 
               <div dcSplitSecond class="se-preview-pane">
@@ -751,8 +763,7 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
     .se-chip-btn:focus-visible,
     .se-action-btn:focus-visible,
     .se-hint-chip:focus-visible,
-    .se-query-input:focus-visible,
-    .se-source-textarea:focus-visible {
+    .se-query-input:focus-visible {
       outline: none;
       box-shadow: var(--dc-focus-ring);
     }
@@ -846,20 +857,29 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
       overflow: hidden;
     }
 
-    .se-source-textarea {
+    .se-source-super {
       flex: 1 1 0;
+      display: block;
       width: 100%;
       height: 100%;
-      border: none;
-      resize: none;
-      padding: 12px;
-      background: var(--ed-bg);
-      color: var(--ed-text);
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .se-md-preview code {
       font-family: var(--dc-font-mono);
-      font-size: var(--dc-font-size-code);
-      line-height: 1.55;
-      tab-size: 2;
-      box-sizing: border-box;
+      font-size: 0.88em;
+      padding: 2px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-control);
+      color: var(--dc-text);
+    }
+
+    .se-md-preview pre code {
+      padding: 0;
+      border: none;
+      background: transparent;
     }
 
     .se-json-inspector,
@@ -1086,10 +1106,34 @@ export class StructuredEditorComponent {
   readonly emmetError = signal<string | null>(null);
   readonly htmlViewport = signal<HtmlViewportPreset>('100%');
 
-  private readonly sourceRef = viewChild<ElementRef<HTMLTextAreaElement>>('sourceEditor');
+  private readonly sourceEditorRef = viewChild<SuperEditorComponent>('sourceSuperEditor');
   private readonly previewRef = viewChild<ElementRef<HTMLElement>>('markdownPreview');
   private readonly htmlFrameRef = viewChild<ElementRef<HTMLIFrameElement>>('htmlPreviewFrame');
   private syncingScroll = false;
+  private lastSyncedText = '';
+
+  readonly editorLanguage = computed<LanguageId>(() => {
+    switch (this.mode()) {
+      case 'json':
+        return 'json';
+      case 'xml':
+        return 'xml';
+      case 'html':
+        return 'html';
+      case 'markdown':
+        return 'markdown';
+    }
+  });
+
+  readonly initialEditorBuffers = computed<readonly CreateBufferOptions[]>(() => [
+    {
+      id: 'structured-source',
+      title: this.fileName(),
+      path: this.fileName(),
+      text: this.content(),
+      language: this.editorLanguage(),
+    },
+  ]);
 
   readonly formatTabs: readonly { readonly id: StructuredMode; readonly label: string }[] = [
     { id: 'json', label: 'JSON' },
@@ -1206,11 +1250,55 @@ export class StructuredEditorComponent {
         mountSanitizedHtml(previewEl, this.markdownResult().html);
       }
     });
+
+    effect(() => {
+      const ed = this.sourceEditorRef();
+      const nextText = this.content();
+      if (!ed || nextText === this.lastSyncedText) {
+        return;
+      }
+      this.lastSyncedText = nextText;
+      const activeId = ed.activeBufferId();
+      if (activeId) {
+        void ed.replaceActiveBufferContent(nextText);
+      }
+    });
+
+    effect(() => {
+      const ed = this.sourceEditorRef();
+      const lang = this.editorLanguage();
+      const activeId = ed?.activeBufferId();
+      if (ed && activeId) {
+        void ed.applyFileTypeOverride(activeId, lang);
+      }
+    });
   }
 
-  onSourceInput(event: Event): void {
-    const target = event.target as HTMLTextAreaElement;
-    this.content.set(target.value);
+  onSuperEditorFrame(frame: ViewportFrame | null): void {
+    const ed = this.sourceEditorRef();
+    if (!ed || !frame) {
+      return;
+    }
+    void ed.getActiveBufferText().then((txt) => {
+      if (txt !== this.content()) {
+        this.lastSyncedText = txt;
+        this.content.set(txt);
+      }
+    });
+    if (this.mode() === 'markdown' && this.layout() === 'split' && !this.syncingScroll) {
+      const prev = this.previewRef()?.nativeElement;
+      if (prev && frame.totalLines > 1) {
+        const ratio = Math.max(
+          0,
+          Math.min(1, (frame.firstLine - 1) / Math.max(1, frame.totalLines - 1)),
+        );
+        this.syncingScroll = true;
+        prev.scrollTop = ratio * Math.max(0, prev.scrollHeight - prev.clientHeight);
+        queueMicrotask(() => {
+          this.syncingScroll = false;
+        });
+      }
+    }
   }
 
   onJsonPathInput(event: Event): void {
@@ -1277,38 +1365,21 @@ export class StructuredEditorComponent {
     this.content.set(existing ? `${existing}\n${res.html}` : res.html);
   }
 
-  onSourceScroll(): void {
-    if (this.mode() !== 'markdown' || this.layout() !== 'split' || this.syncingScroll) {
-      return;
-    }
-    const src = this.sourceRef()?.nativeElement;
-    const prev = this.previewRef()?.nativeElement;
-    if (!src || !prev) {
-      return;
-    }
-    const maxSrc = Math.max(1, src.scrollHeight - src.clientHeight);
-    const ratio = src.scrollTop / maxSrc;
-    this.syncingScroll = true;
-    prev.scrollTop = ratio * Math.max(0, prev.scrollHeight - prev.clientHeight);
-    queueMicrotask(() => {
-      this.syncingScroll = false;
-    });
-  }
-
   onPreviewScroll(): void {
     if (this.mode() !== 'markdown' || this.layout() !== 'split' || this.syncingScroll) {
       return;
     }
-    const src = this.sourceRef()?.nativeElement;
+    const ed = this.sourceEditorRef();
     const prev = this.previewRef()?.nativeElement;
-    if (!src || !prev) {
+    if (!ed || !prev) {
       return;
     }
+    const total = Math.max(1, ed.primaryFrame()?.totalLines ?? 1);
     const maxPrev = Math.max(1, prev.scrollHeight - prev.clientHeight);
     const ratio = prev.scrollTop / maxPrev;
+    const targetLine = Math.max(1, Math.min(total, Math.round(ratio * (total - 1)) + 1));
     this.syncingScroll = true;
-    src.scrollTop = ratio * Math.max(0, src.scrollHeight - src.clientHeight);
-    queueMicrotask(() => {
+    void ed.scrollPrimaryToLine(targetLine).finally(() => {
       this.syncingScroll = false;
     });
   }

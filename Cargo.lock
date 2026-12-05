@@ -892,6 +892,7 @@ dependencies = [
  "dc-sql",
  "dc-test",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

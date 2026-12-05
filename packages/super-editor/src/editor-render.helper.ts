@@ -1,0 +1,557 @@
+import {
+  BracketColorSpan,
+  DecorationKind,
+  EditOperation,
+  EncodingKind,
+  FrameColorSwatch,
+  FrameDecoration,
+  HighlightSpan,
+  LineEnding,
+  TokenKind,
+  ViewportFrame,
+} from './editor-backend.api';
+import {
+  BracketColorInfo,
+  charColToVisualCol,
+  codePointLength,
+  computeBracketColorMap,
+  sliceCodePoints,
+} from './editor-hit-test';
+import {
+  EditorBlameAnnotation,
+  EditorBreakpoint,
+  EditorCodeLens,
+  EditorCoverageLine,
+  EditorGitHunk,
+  EditorInlayHint,
+  EditorInlineDebugValue,
+  EditorInlineDiagnostic,
+  EditorRemotePresence,
+} from './editor-intelligence.models';
+import {
+  WrappedCaretCoords,
+  WrappedSelectionRect,
+  computeWrapSegments,
+  computeWrappedLineSelectionRects,
+  logicalColToWrappedCaret,
+} from './editor-wrap-layout';
+import { FoldRange, LineNumberMode } from './ide-features';
+
+export interface RenderedRemotePresence {
+  readonly participantId: string;
+  readonly name: string;
+  readonly colorToken: string;
+  readonly caretVisualCol: number;
+  readonly selectionStartCol: number | null;
+  readonly selectionWidthCols: number;
+}
+
+export interface RenderedSegment {
+  readonly key: string;
+  readonly text: string;
+  readonly tokenClass: string;
+  readonly decoClass: string;
+  readonly bracketClass: string;
+  readonly tooltip: string | null;
+}
+
+export interface RenderedWrapRow {
+  readonly rowIndex: number;
+  readonly startCp: number;
+  readonly endCp: number;
+  readonly segments: readonly RenderedSegment[];
+}
+
+export interface RenderedLine {
+  readonly lineNumber: number;
+  readonly displayLineNumber: string;
+  readonly isActiveLine: boolean;
+  readonly isDebugLine: boolean;
+  readonly hasWholeLineDeco: boolean;
+  readonly wholeLineDecoClass: string;
+  readonly gutterKind: DecorationKind | null;
+  readonly runnableScript: string | null;
+  readonly foldRange: FoldRange | null;
+  readonly isFoldedHeader: boolean;
+  readonly foldedLineCount: number;
+  readonly gitHunk: EditorGitHunk | null;
+  readonly breakpoint: EditorBreakpoint | null;
+  readonly coverage: EditorCoverageLine | null;
+  readonly blame: EditorBlameAnnotation | null;
+  readonly inlineDebugValue: EditorInlineDebugValue | null;
+  readonly inlineDiagnostic: EditorInlineDiagnostic | null;
+  readonly remotePresences: readonly RenderedRemotePresence[];
+  readonly codeLenses: readonly EditorCodeLens[];
+  readonly inlayHints: readonly EditorInlayHint[];
+  readonly colors: readonly FrameColorSwatch[];
+  readonly segments: readonly RenderedSegment[];
+  readonly wrapRows: readonly RenderedWrapRow[];
+  readonly selectionRects: readonly WrappedSelectionRect[];
+  readonly caretCoords: readonly WrappedCaretCoords[];
+  readonly caretCols: readonly number[];
+  readonly indentLevel: number;
+  readonly rawLength: number;
+  readonly rawText: string;
+}
+
+export const TOKEN_CLASS_MAP: Record<TokenKind, string> = {
+  keyword: 'syn-keyword',
+  string: 'syn-string',
+  number: 'syn-number',
+  type: 'syn-type',
+  function: 'syn-function',
+  property: 'syn-property',
+  comment: 'syn-comment',
+  operator: 'syn-operator',
+  plain: 'syn-plain',
+};
+
+export const DECO_CLASS_MAP: Record<DecorationKind, string> = {
+  error: 'deco-error',
+  warning: 'deco-warning',
+  info: 'deco-info',
+  hint: 'deco-hint',
+  deprecated: 'deco-deprecated',
+  unused: 'deco-unused',
+  searchHit: 'deco-search-hit',
+};
+
+export const ENCODING_LABELS: Record<EncodingKind, string> = {
+  utf8: 'UTF-8',
+  utf8Bom: 'UTF-8 BOM',
+  utf16Le: 'UTF-16 LE',
+  utf16Be: 'UTF-16 BE',
+  windows1252: 'Windows-1252',
+  latin1: 'ISO-8859-1',
+  shiftJis: 'Shift-JIS',
+  eucKr: 'EUC-KR',
+  gb18030: 'GB18030',
+};
+
+export const READ_ONLY_ALLOWED_OPS: ReadonlySet<EditOperation> = new Set([
+  'expandWordSelection',
+  'addCursorAbove',
+  'addCursorBelow',
+  'addCursorsToLineEnds',
+  'addNextOccurrence',
+  'skipNextOccurrence',
+  'selectAllOccurrences',
+  'selectAll',
+]);
+
+export const IGNORE_FILE_TARGETS = [
+  '.gitignore',
+  '.git/info/exclude',
+  '.prettierignore',
+  '.dockerignore',
+  '.eslintignore',
+] as const;
+
+export const LINE_ENDING_LABELS: Record<LineEnding, string> = {
+  lf: 'LF',
+  crlf: 'CRLF',
+  cr: 'CR',
+};
+
+const DIAGNOSTIC_SEVERITY_RANK: Record<EditorInlineDiagnostic['severity'], number> = {
+  error: 4,
+  warning: 3,
+  info: 2,
+  hint: 1,
+};
+
+export function formatDisplayLineNumber(
+  lineNumber: number,
+  activeLine: number,
+  mode: LineNumberMode,
+): string {
+  if (mode === 'absolute') return String(lineNumber);
+  if (mode === 'relative') return String(Math.abs(lineNumber - activeLine));
+  return lineNumber === activeLine ? String(lineNumber) : String(Math.abs(lineNumber - activeLine));
+}
+
+export function tabScopeColorToken(path: string | null): string | null {
+  if (!path) return null;
+  const norm = path.replace(/\\/g, '/').toLowerCase();
+  if (norm.includes('.spec.') || norm.includes('.test.') || norm.includes('/tests/')) {
+    return 'var(--dc-success)';
+  }
+  if (norm.includes('crates/') || norm.endsWith('.rs') || norm.endsWith('cargo.toml')) {
+    return 'var(--dc-warning)';
+  }
+  if (norm.includes('packages/')) {
+    return 'var(--dc-accent)';
+  }
+  if (norm.endsWith('.sql') || norm.endsWith('.http')) {
+    return 'var(--syn-property)';
+  }
+  return null;
+}
+
+export interface BuildRenderedOptions {
+  readonly lineNumberMode: LineNumberMode;
+  readonly bracketColorization: boolean;
+  readonly bracketSpans?: readonly BracketColorSpan[] | null;
+  readonly foldRanges: readonly FoldRange[];
+  readonly collapsedStarts: ReadonlySet<number>;
+  readonly gitHunks: readonly EditorGitHunk[];
+  readonly breakpoints: readonly EditorBreakpoint[];
+  readonly coverageLines: readonly EditorCoverageLine[];
+  readonly blameAnnotations: readonly EditorBlameAnnotation[];
+  readonly inlineDebugValues: readonly EditorInlineDebugValue[];
+  readonly inlineDiagnostics: readonly EditorInlineDiagnostic[];
+  readonly remotePresences: readonly EditorRemotePresence[];
+  readonly activeDebugLine: number | null;
+  readonly codeLenses: readonly EditorCodeLens[];
+  readonly inlayHints: readonly EditorInlayHint[];
+  readonly showInlayHints: boolean;
+  readonly showCodeLens: boolean;
+  readonly showInlineBlame: boolean;
+  readonly showWhitespace: boolean;
+  readonly wordWrap: boolean;
+  readonly wrapCols: number;
+  readonly charWidthPx: number;
+  readonly lineHeightPx: number;
+}
+
+function sliceSegmentsForRange(
+  lineNumber: number,
+  text: string,
+  rangeStartCp: number,
+  rangeEndCp: number,
+  lineSpans: readonly HighlightSpan[],
+  lineDecos: readonly FrameDecoration[],
+  lineBrackets: Map<number, BracketColorInfo> | undefined,
+  showWhitespace: boolean,
+): RenderedSegment[] {
+  const boundaries = new Set<number>([rangeStartCp, rangeEndCp]);
+  for (const span of lineSpans) {
+    if (span.endCol > rangeStartCp && span.startCol < rangeEndCp) {
+      boundaries.add(Math.max(rangeStartCp, Math.min(span.startCol, rangeEndCp)));
+      boundaries.add(Math.max(rangeStartCp, Math.min(span.endCol, rangeEndCp)));
+    }
+  }
+  for (const deco of lineDecos) {
+    if (!deco.wholeLine && deco.endCol > rangeStartCp && deco.startCol < rangeEndCp) {
+      boundaries.add(Math.max(rangeStartCp, Math.min(deco.startCol, rangeEndCp)));
+      boundaries.add(Math.max(rangeStartCp, Math.min(deco.endCol, rangeEndCp)));
+    }
+  }
+  if (lineBrackets) {
+    for (const col of lineBrackets.keys()) {
+      if (col >= rangeStartCp && col < rangeEndCp) {
+        boundaries.add(col);
+        boundaries.add(col + 1);
+      }
+    }
+  }
+
+  const sortedBounds = Array.from(boundaries).sort((a, b) => a - b);
+  const segments: RenderedSegment[] = [];
+
+  for (let b = 0; b + 1 < sortedBounds.length; b += 1) {
+    const start = sortedBounds[b] ?? rangeStartCp;
+    const end = sortedBounds[b + 1] ?? start;
+    if (start >= end) {
+      continue;
+    }
+    const spanMatch = lineSpans.find((s) => s.startCol <= start && s.endCol >= end);
+    const decoMatch = lineDecos.find((d) => !d.wholeLine && d.startCol <= start && d.endCol >= end);
+    const brInfo = end - start === 1 ? lineBrackets?.get(start) : undefined;
+    const rawSeg = sliceCodePoints(text, start, end);
+    const displaySeg = showWhitespace
+      ? rawSeg.replace(/ /g, '\u00b7').replace(/\t/g, '\u2192 ')
+      : rawSeg;
+
+    segments.push({
+      key: `${lineNumber}:${start}-${end}`,
+      text: displaySeg,
+      tokenClass: spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain',
+      decoClass: decoMatch ? DECO_CLASS_MAP[decoMatch.kind] : '',
+      bracketClass: brInfo
+        ? brInfo.unmatched
+          ? 'se-bracket-unmatched'
+          : `se-bracket-d${brInfo.depth}`
+        : '',
+      tooltip: decoMatch?.message ?? null,
+    });
+  }
+
+  return segments;
+}
+
+export function buildRenderedLines(
+  frame: ViewportFrame | null,
+  opts: BuildRenderedOptions,
+): RenderedLine[] {
+  if (!frame) {
+    return [];
+  }
+
+  const activeLine = frame.caret.line;
+  const activeLineNumbers = new Set(frame.carets.map((c) => c.head.line));
+  const tabSize = Math.max(1, frame.indentStyle.size);
+
+  const caretsByLine = new Map<number, number[]>();
+  const caretCoordsByLine = new Map<number, WrappedCaretCoords[]>();
+  for (const caret of frame.carets) {
+    const lineObj = frame.lines.find((l) => l.lineNumber === caret.head.line);
+    const lineText = lineObj?.text ?? '';
+    const coords = logicalColToWrappedCaret(
+      caret.head.column,
+      lineText,
+      frame.firstCol,
+      opts.wordWrap,
+      opts.wrapCols,
+      opts.charWidthPx,
+      opts.lineHeightPx,
+      tabSize,
+    );
+    const coordList = caretCoordsByLine.get(caret.head.line) ?? [];
+    coordList.push(coords);
+    caretCoordsByLine.set(caret.head.line, coordList);
+
+    const colList = caretsByLine.get(caret.head.line) ?? [];
+    colList.push(coords.visualCol);
+    caretsByLine.set(caret.head.line, colList);
+  }
+
+  const decosByLine = new Map<number, FrameDecoration[]>();
+  for (const deco of frame.decorations) {
+    const list = decosByLine.get(deco.lineNumber) ?? [];
+    list.push(deco);
+    decosByLine.set(deco.lineNumber, list);
+  }
+
+  const colorsByLine = new Map<number, FrameColorSwatch[]>();
+  for (const swatch of frame.colors) {
+    const list = colorsByLine.get(swatch.lineNumber) ?? [];
+    list.push(swatch);
+    colorsByLine.set(swatch.lineNumber, list);
+  }
+
+  // Merge backend-reported collapsed folds with UI collapsed starts so both Rust & memory stay synced.
+  const effectiveCollapsed = new Set<number>(opts.collapsedStarts);
+  for (const ln of frame.foldedLineStarts ?? []) {
+    effectiveCollapsed.add(ln);
+  }
+
+  const foldByStart = new Map<number, FoldRange>();
+  const hiddenLines = new Set<number>();
+  for (const fold of opts.foldRanges) {
+    foldByStart.set(fold.startLine, fold);
+    if (effectiveCollapsed.has(fold.startLine)) {
+      for (let ln = fold.startLine + 1; ln <= fold.endLine; ln += 1) {
+        hiddenLines.add(ln);
+      }
+    }
+  }
+
+  // Prefer document-consistent bracket spans from backend (avoids false unmatched '}' when scrolled).
+  let bracketMap: Map<number, Map<number, BracketColorInfo>> | null = null;
+  if (opts.bracketColorization) {
+    if (opts.bracketSpans && opts.bracketSpans.length > 0) {
+      bracketMap = new Map<number, Map<number, BracketColorInfo>>();
+      for (const span of opts.bracketSpans) {
+        const relCol = span.col - frame.firstCol;
+        if (relCol < 0) continue;
+        let lineMap = bracketMap.get(span.lineNumber);
+        if (!lineMap) {
+          lineMap = new Map<number, BracketColorInfo>();
+          bracketMap.set(span.lineNumber, lineMap);
+        }
+        lineMap.set(relCol, {
+          col: relCol,
+          depth: span.depth % 6,
+          unmatched: span.unmatched,
+        });
+      }
+    } else if (frame.firstLine === 1) {
+      bracketMap = computeBracketColorMap(frame.lines);
+    }
+  }
+
+  const breakpointByLine = new Map<number, EditorBreakpoint>();
+  for (const bp of opts.breakpoints) {
+    breakpointByLine.set(bp.lineNumber, bp);
+  }
+
+  const coverageByLine = new Map<number, EditorCoverageLine>();
+  for (const cov of opts.coverageLines) {
+    coverageByLine.set(cov.lineNumber, cov);
+  }
+
+  const blameByLine = new Map<number, EditorBlameAnnotation>();
+  if (opts.showInlineBlame) {
+    for (const b of opts.blameAnnotations) {
+      blameByLine.set(b.lineNumber, b);
+    }
+  }
+
+  const debugValByLine = new Map<number, EditorInlineDebugValue>();
+  for (const v of opts.inlineDebugValues) {
+    debugValByLine.set(v.lineNumber, v);
+  }
+
+  const inlineDiagByLine = new Map<number, EditorInlineDiagnostic>();
+  for (const d of opts.inlineDiagnostics) {
+    const prev = inlineDiagByLine.get(d.lineNumber);
+    if (!prev || DIAGNOSTIC_SEVERITY_RANK[d.severity] > DIAGNOSTIC_SEVERITY_RANK[prev.severity]) {
+      inlineDiagByLine.set(d.lineNumber, d);
+    }
+  }
+
+  const remoteByLine = new Map<number, EditorRemotePresence[]>();
+  for (const rp of opts.remotePresences) {
+    const list = remoteByLine.get(rp.line) ?? [];
+    list.push(rp);
+    remoteByLine.set(rp.line, list);
+  }
+
+  const rendered: RenderedLine[] = [];
+
+  for (let idx = 0; idx < frame.lines.length; idx += 1) {
+    const line = frame.lines[idx];
+    if (!line || hiddenLines.has(line.lineNumber)) {
+      continue;
+    }
+
+    const lineSpans: readonly HighlightSpan[] = frame.spans[idx] ?? [];
+    const lineDecos = decosByLine.get(line.lineNumber) ?? [];
+    const lineColors = colorsByLine.get(line.lineNumber) ?? [];
+    const lineBrackets: Map<number, BracketColorInfo> | undefined = bracketMap?.get(
+      line.lineNumber,
+    );
+    const text = line.text;
+    const cpLen = codePointLength(text);
+
+    const wrapSegs = computeWrapSegments(text, opts.wordWrap, opts.wrapCols, tabSize);
+    const wrapRows: RenderedWrapRow[] = wrapSegs.map((seg) => ({
+      rowIndex: seg.rowIndex,
+      startCp: seg.startCp,
+      endCp: seg.endCp,
+      segments: sliceSegmentsForRange(
+        line.lineNumber,
+        text,
+        seg.startCp,
+        seg.endCp,
+        lineSpans,
+        lineDecos,
+        lineBrackets,
+        opts.showWhitespace,
+      ),
+    }));
+    const flatSegments =
+      wrapRows.length === 1
+        ? (wrapRows[0]?.segments ?? [])
+        : wrapRows.flatMap((row) => row.segments);
+
+    const wholeLineDeco = lineDecos.find((d) => d.wholeLine);
+    const gutterDeco =
+      lineDecos.find((d) => d.gutter) ??
+      lineDecos.find((d) => d.kind === 'error' || d.kind === 'warning');
+
+    const foldRange = foldByStart.get(line.lineNumber) ?? null;
+    const isFoldedHeader = Boolean(foldRange && effectiveCollapsed.has(foldRange.startLine));
+    const foldedLineCount = foldRange ? Math.max(0, foldRange.endLine - foldRange.startLine) : 0;
+
+    const gitHunk =
+      opts.gitHunks.find((h) => line.lineNumber >= h.startLine && line.lineNumber <= h.endLine) ??
+      null;
+
+    const leadingSpaces = /^[\t ]*/.exec(text)?.[0] ?? '';
+    const indentLevel = Math.floor(
+      leadingSpaces.replace(/\t/g, ' '.repeat(tabSize)).length / tabSize,
+    );
+
+    const isActiveLine = activeLineNumbers.has(line.lineNumber);
+    const lineRemotePresences: RenderedRemotePresence[] = (
+      remoteByLine.get(line.lineNumber) ?? []
+    ).map((rp) => {
+      const caretCol0 = Math.max(0, rp.column - 1 - frame.firstCol);
+      const caretVisualCol = charColToVisualCol(text, caretCol0, tabSize);
+      let selectionStartCol: number | null = null;
+      let selectionWidthCols = 0;
+      if (rp.selectionEndCol !== undefined && rp.selectionEndCol !== rp.column) {
+        const startC = Math.max(0, Math.min(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
+        const endC = Math.max(0, Math.max(rp.column, rp.selectionEndCol) - 1 - frame.firstCol);
+        const startVis = charColToVisualCol(text, startC, tabSize);
+        const endVis = charColToVisualCol(text, endC, tabSize);
+        selectionStartCol = startVis;
+        selectionWidthCols = Math.max(0, endVis - startVis);
+      }
+      return {
+        participantId: rp.participantId,
+        name: rp.name,
+        colorToken: rp.colorToken,
+        caretVisualCol,
+        selectionStartCol,
+        selectionWidthCols,
+      };
+    });
+
+    const explicitDiag = inlineDiagByLine.get(line.lineNumber) ?? null;
+    let fallbackDiag: EditorInlineDiagnostic | null = null;
+    if (!explicitDiag) {
+      const decoWithMsg = lineDecos.find(
+        (d) =>
+          Boolean(d.message) &&
+          (d.kind === 'error' || d.kind === 'warning' || d.kind === 'info' || d.kind === 'hint'),
+      );
+      if (decoWithMsg?.message) {
+        fallbackDiag = {
+          lineNumber: line.lineNumber,
+          severity: decoWithMsg.kind as EditorInlineDiagnostic['severity'],
+          message: decoWithMsg.message,
+        };
+      }
+    }
+
+    rendered.push({
+      lineNumber: line.lineNumber,
+      displayLineNumber: formatDisplayLineNumber(line.lineNumber, activeLine, opts.lineNumberMode),
+      isActiveLine,
+      isDebugLine: opts.activeDebugLine === line.lineNumber,
+      hasWholeLineDeco: Boolean(wholeLineDeco),
+      wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
+      gutterKind: gutterDeco?.kind ?? null,
+      runnableScript: line.runnableScript ?? null,
+      foldRange,
+      isFoldedHeader,
+      foldedLineCount,
+      gitHunk,
+      breakpoint: breakpointByLine.get(line.lineNumber) ?? null,
+      coverage: coverageByLine.get(line.lineNumber) ?? null,
+      blame: isActiveLine ? (blameByLine.get(line.lineNumber) ?? null) : null,
+      inlineDebugValue: debugValByLine.get(line.lineNumber) ?? null,
+      inlineDiagnostic: explicitDiag ?? fallbackDiag,
+      remotePresences: lineRemotePresences,
+      codeLenses: opts.showCodeLens
+        ? opts.codeLenses.filter((cl) => cl.lineNumber === line.lineNumber)
+        : [],
+      inlayHints: opts.showInlayHints
+        ? opts.inlayHints.filter((ih) => ih.lineNumber === line.lineNumber)
+        : [],
+      colors: lineColors,
+      segments: flatSegments,
+      wrapRows,
+      selectionRects: computeWrappedLineSelectionRects(
+        line.lineNumber,
+        text,
+        frame.firstCol,
+        frame.carets,
+        opts.wordWrap,
+        opts.wrapCols,
+        opts.lineHeightPx,
+        tabSize,
+      ),
+      caretCoords: caretCoordsByLine.get(line.lineNumber) ?? [],
+      caretCols: caretsByLine.get(line.lineNumber) ?? [],
+      indentLevel,
+      rawLength: line.rawLength ?? cpLen,
+      rawText: text,
+    });
+  }
+
+  return rendered;
+}

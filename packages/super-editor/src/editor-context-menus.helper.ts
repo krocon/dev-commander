@@ -1,0 +1,464 @@
+import { ContextMenuItem } from '@dev-commander/ui-kit';
+import { BufferSummary } from './editor-backend.api';
+import { EditorTabActionKind } from './editor-intelligence.models';
+import { IGNORE_FILE_TARGETS } from './editor-render.helper';
+
+export interface TabContextMenuCallbacks {
+  readonly orderedBuffers: readonly BufferSummary[];
+  readonly hasClosedTabs: boolean;
+  readonly isReadOnly: boolean;
+  readonly showInlineBlame: boolean;
+  readonly isTabPinned: (bufferId: string) => boolean;
+  readonly hasFileTypeOverride: (bufferId: string) => boolean;
+  readonly isTabIgnoredInFile: (tab: BufferSummary, ignoreFile: string) => boolean;
+  readonly closeTab: (bufferId: string) => void;
+  readonly closeOtherTabs: (bufferId: string) => void;
+  readonly closeAllTabs: () => void;
+  readonly closeTabsToLeft: (bufferId: string) => void;
+  readonly closeTabsToRight: (bufferId: string) => void;
+  readonly closeSavedTabs: () => void;
+  readonly closeUnmodifiedTabs: (tab: BufferSummary) => void;
+  readonly closeIgnoredTabs: (tab: BufferSummary) => void;
+  readonly reopenClosedTab: () => void;
+  readonly openSplitForTab: (tabId: string, direction: 'horizontal' | 'vertical') => void;
+  readonly splitAndMove: (tab: BufferSummary, direction: 'horizontal' | 'vertical') => void;
+  readonly pinTab: (bufferId: string) => void;
+  readonly toggleReadOnly: () => void;
+  readonly openFileTypePicker: (bufferId: string) => void;
+  readonly revertFileTypeOverride: (bufferId: string) => void;
+  readonly toggleInlineBlame: () => void;
+  readonly toggleIgnoreFileForTab: (tab: BufferSummary, ignoreFile: string) => void;
+  readonly emitTabAction: (
+    action: EditorTabActionKind,
+    tab: BufferSummary,
+    payload?: string,
+  ) => void;
+}
+
+export interface EditorContextMenuCallbacks {
+  readonly openPeekDefinition: () => void;
+  readonly openInlineRename: () => void;
+  readonly toggleCodeActions: () => void;
+  readonly cutSelection: () => void;
+  readonly copySelection: () => void;
+  readonly pasteFromClipboard: () => void;
+  readonly openClipboardHistory: () => void;
+  readonly compareWithClipboard: () => void;
+  readonly foldAll: () => void;
+  readonly unfoldAll: () => void;
+}
+
+export function buildTabContextMenu(
+  tab: BufferSummary,
+  cb: TabContextMenuCallbacks,
+): ContextMenuItem[] {
+  const ordered = cb.orderedBuffers;
+  const tabIdx = ordered.findIndex((b) => b.id === tab.id);
+  const hasLeft = tabIdx > 0 && ordered.slice(0, tabIdx).some((b) => !cb.isTabPinned(b.id));
+  const hasRight = tabIdx >= 0 && ordered.slice(tabIdx + 1).some((b) => !cb.isTabPinned(b.id));
+  const hasOthers = ordered.some((b) => b.id !== tab.id && !cb.isTabPinned(b.id));
+  const normalizedPath = (tab.path ?? tab.title).replace(/\\/g, '/').toLowerCase();
+  const isPackageJson =
+    tab.title.toLowerCase() === 'package.json' || normalizedPath.endsWith('/package.json');
+  const prettierIgnored = cb.isTabIgnoredInFile(tab, '.prettierignore');
+
+  const items: ContextMenuItem[] = [
+    {
+      id: 'tab.close',
+      label: 'Close',
+      shortcut: 'Cmd+W',
+      icon: 'close',
+      action: () => cb.closeTab(tab.id),
+    },
+    {
+      id: 'tab.closeOthers',
+      label: 'Close Other Tabs',
+      disabled: !hasOthers,
+      action: () => cb.closeOtherTabs(tab.id),
+    },
+    {
+      id: 'tab.closeAll',
+      label: 'Close All Tabs',
+      action: () => cb.closeAllTabs(),
+    },
+    {
+      id: 'tab.closeLeft',
+      label: 'Close Tabs to the Left',
+      icon: 'arrow-left',
+      disabled: !hasLeft,
+      action: () => cb.closeTabsToLeft(tab.id),
+    },
+    {
+      id: 'tab.closeRight',
+      label: 'Close Tabs to the Right',
+      icon: 'arrow-right',
+      disabled: !hasRight,
+      action: () => cb.closeTabsToRight(tab.id),
+    },
+    {
+      id: 'tab.closeSaved',
+      label: 'Close Saved Tabs',
+      icon: 'save',
+      action: () => cb.closeSavedTabs(),
+    },
+    {
+      id: 'tab.closeUnmodified',
+      label: 'Close Unmodified Tabs',
+      icon: 'check-circle',
+      action: () => cb.closeUnmodifiedTabs(tab),
+    },
+    {
+      id: 'tab.closeIgnored',
+      label: 'Close Ignored',
+      icon: 'eye-off',
+      action: () => cb.closeIgnoredTabs(tab),
+    },
+    {
+      id: 'tab.reopen',
+      label: 'Reopen Closed Tab',
+      shortcut: 'Cmd+Shift+T',
+      icon: 'undo',
+      disabled: !cb.hasClosedTabs,
+      action: () => cb.reopenClosedTab(),
+    },
+    {
+      id: 'tab.copyPathRef',
+      label: 'Copy Path/Reference...',
+      shortcut: 'Cmd+Shift+C',
+      icon: 'copy',
+      separatorBefore: true,
+      action: () => cb.emitTabAction('copyPathReference', tab),
+    },
+    {
+      id: 'tab.splitRight',
+      label: 'Split Right',
+      icon: 'split-horizontal',
+      separatorBefore: true,
+      action: () => cb.openSplitForTab(tab.id, 'horizontal'),
+    },
+    {
+      id: 'tab.splitDown',
+      label: 'Split Down',
+      icon: 'split-vertical',
+      action: () => cb.openSplitForTab(tab.id, 'vertical'),
+    },
+    {
+      id: 'tab.splitMoveRight',
+      label: 'Split and Move Right',
+      icon: 'split-horizontal',
+      action: () => cb.splitAndMove(tab, 'horizontal'),
+    },
+    {
+      id: 'tab.splitMoveDown',
+      label: 'Split and Move Down',
+      icon: 'split-vertical',
+      action: () => cb.splitAndMove(tab, 'vertical'),
+    },
+    {
+      id: 'tab.pin',
+      label: cb.isTabPinned(tab.id) ? 'Unpin Tab' : 'Pin Tab',
+      icon: 'pin',
+      separatorBefore: true,
+      action: () => cb.pinTab(tab.id),
+    },
+    {
+      id: 'tab.readOnly',
+      label: cb.isReadOnly ? 'Disable Read-Only Mode' : 'Make File Read-Only',
+      icon: cb.isReadOnly ? 'unlock' : 'lock',
+      checked: cb.isReadOnly,
+      action: () => cb.toggleReadOnly(),
+    },
+    {
+      id: 'tab.openNewWindow',
+      label: 'Open Tab in New Window',
+      shortcut: 'Shift+F4',
+      icon: 'external-link',
+      action: () => cb.emitTabAction('openInNewWindow', tab),
+    },
+    {
+      id: 'tab.configureTabs',
+      label: 'Configure Editor Tabs...',
+      icon: 'settings',
+      action: () => cb.emitTabAction('configureEditorTabs', tab),
+    },
+    {
+      id: 'tab.bookmarks',
+      label: 'Bookmarks',
+      icon: 'bookmark',
+      separatorBefore: true,
+      children: [
+        {
+          id: 'tab.bookmarks.toggle',
+          label: 'Toggle File Bookmark',
+          icon: 'bookmark',
+          action: () => cb.emitTabAction('toggleFileBookmark', tab),
+        },
+        {
+          id: 'tab.bookmarks.show',
+          label: 'Show Bookmarks',
+          icon: 'list-tree',
+          action: () => cb.emitTabAction('showBookmarks', tab),
+        },
+      ],
+    },
+    {
+      id: 'tab.overrideFileType',
+      label: 'Override File Type...',
+      icon: 'file-code',
+      badge: cb.hasFileTypeOverride(tab.id) ? tab.language : undefined,
+      action: () => cb.openFileTypePicker(tab.id),
+    },
+  ];
+
+  if (cb.hasFileTypeOverride(tab.id)) {
+    items.push({
+      id: 'tab.revertFileType',
+      label: 'Revert File Type Override',
+      icon: 'undo',
+      action: () => cb.revertFileTypeOverride(tab.id),
+    });
+  }
+
+  items.push(
+    {
+      id: 'tab.openExternalTerm',
+      label: 'Open in External Terminal',
+      icon: 'terminal',
+      separatorBefore: true,
+      action: () => cb.emitTabAction('openInExternalTerminal', tab),
+    },
+    {
+      id: 'tab.setDefaultExternalTermDir',
+      label: 'Set as Default Directory for External Terminal',
+      icon: 'folder',
+      action: () => cb.emitTabAction('setDefaultExternalTerminalDir', tab),
+    },
+    {
+      id: 'tab.openIn',
+      label: 'Open In',
+      icon: 'external-link',
+      children: [
+        {
+          id: 'tab.openIn.fileManager',
+          label: 'File Manager',
+          icon: 'folder-open',
+          action: () => cb.emitTabAction('openInFileManager', tab),
+        },
+        {
+          id: 'tab.openIn.builtInTerminal',
+          label: 'Built-in Terminal',
+          icon: 'terminal',
+          action: () => cb.emitTabAction('openInBuiltInTerminal', tab),
+        },
+        {
+          id: 'tab.openIn.externalTerminal',
+          label: 'External Terminal',
+          icon: 'terminal',
+          action: () => cb.emitTabAction('openInExternalTerminalSub', tab),
+        },
+        {
+          id: 'tab.openIn.projectView',
+          label: 'Project View',
+          icon: 'folder',
+          action: () => cb.emitTabAction('openInProjectView', tab),
+        },
+        {
+          id: 'tab.openIn.structureView',
+          label: 'Structure View',
+          icon: 'structure',
+          action: () => cb.emitTabAction('openInStructureView', tab),
+        },
+        {
+          id: 'tab.openIn.gitLog',
+          label: 'Git Log',
+          icon: 'git-branch',
+          action: () => cb.emitTabAction('openInGitLog', tab),
+        },
+        {
+          id: 'tab.openIn.defaultBrowser',
+          label: 'Default Browser',
+          icon: 'globe',
+          action: () => cb.emitTabAction('openInDefaultBrowser', tab),
+        },
+      ],
+    },
+    {
+      id: 'tab.localHistory',
+      label: 'Local History',
+      icon: 'history',
+      children: [
+        {
+          id: 'tab.localHistory.show',
+          label: 'Show History',
+          icon: 'history',
+          action: () => cb.emitTabAction('localHistoryShow', tab),
+        },
+        {
+          id: 'tab.localHistory.putLabel',
+          label: 'Put Label...',
+          icon: 'tag',
+          action: () => cb.emitTabAction('localHistoryPutLabel', tab),
+        },
+      ],
+    },
+    {
+      id: 'tab.git',
+      label: 'Git',
+      icon: 'git-branch',
+      children: [
+        {
+          id: 'tab.git.commit',
+          label: 'Commit File...',
+          icon: 'git-commit',
+          action: () => cb.emitTabAction('gitCommitFile', tab),
+        },
+        {
+          id: 'tab.git.history',
+          label: 'Show History',
+          icon: 'history',
+          action: () => cb.emitTabAction('gitShowHistory', tab),
+        },
+        {
+          id: 'tab.git.blame',
+          label: 'Annotate with Git Blame',
+          icon: 'user',
+          checked: cb.showInlineBlame,
+          action: () => {
+            cb.toggleInlineBlame();
+            cb.emitTabAction('gitAnnotateBlame', tab);
+          },
+        },
+      ],
+    },
+    {
+      id: 'tab.renameFile',
+      label: 'Rename File...',
+      shortcut: 'Shift+F6',
+      icon: 'edit',
+      action: () => cb.emitTabAction('renameFile', tab),
+    },
+  );
+
+  if (isPackageJson) {
+    items.push(
+      {
+        id: 'tab.pkg.scripts',
+        label: 'Show npm Scripts',
+        icon: 'package',
+        separatorBefore: true,
+        action: () => cb.emitTabAction('showNpmScripts', tab),
+      },
+      {
+        id: 'tab.pkg.install',
+        label: "Run 'pnpm install'",
+        icon: 'play',
+        action: () => cb.emitTabAction('runPackageInstall', tab, 'pnpm'),
+      },
+    );
+  }
+
+  items.push(
+    {
+      id: 'tab.ignore.prettier',
+      label: prettierIgnored ? 'Remove from .prettierignore file' : 'Add to .prettierignore file',
+      icon: 'eye-off',
+      separatorBefore: true,
+      action: () => cb.toggleIgnoreFileForTab(tab, '.prettierignore'),
+    },
+    {
+      id: 'tab.ignore.submenu',
+      label: 'Add to ignore file (unignore)',
+      icon: 'filter',
+      children: IGNORE_FILE_TARGETS.map((ignoreFile) => ({
+        id: `tab.ignore.${ignoreFile}`,
+        label: ignoreFile,
+        checked: cb.isTabIgnoredInFile(tab, ignoreFile),
+        action: () => cb.toggleIgnoreFileForTab(tab, ignoreFile),
+      })),
+    },
+    {
+      id: 'tab.createGist',
+      label: 'Create Gist...',
+      icon: 'share',
+      separatorBefore: true,
+      action: () => cb.emitTabAction('createGist', tab),
+    },
+  );
+
+  return items;
+}
+
+export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextMenuItem[] {
+  return [
+    {
+      id: 'ed.peek',
+      label: 'Peek Definition / References',
+      shortcut: 'Alt+Shift+F12',
+      icon: 'eye',
+      action: () => cb.openPeekDefinition(),
+    },
+    {
+      id: 'ed.rename',
+      label: 'Rename Symbol...',
+      shortcut: 'F2',
+      icon: 'edit',
+      action: () => cb.openInlineRename(),
+    },
+    {
+      id: 'ed.actions',
+      label: 'Quick Fix / Code Actions...',
+      shortcut: 'Cmd+.',
+      icon: 'lightbulb',
+      action: () => cb.toggleCodeActions(),
+    },
+    {
+      id: 'ed.cut',
+      label: 'Cut',
+      shortcut: 'Cmd+X',
+      icon: 'cut',
+      separatorBefore: true,
+      action: () => cb.cutSelection(),
+    },
+    {
+      id: 'ed.copy',
+      label: 'Copy',
+      shortcut: 'Cmd+C',
+      icon: 'copy',
+      action: () => cb.copySelection(),
+    },
+    {
+      id: 'ed.paste',
+      label: 'Paste',
+      shortcut: 'Cmd+V',
+      icon: 'paste',
+      action: () => cb.pasteFromClipboard(),
+    },
+    {
+      id: 'ed.pasteHistory',
+      label: 'Paste from History...',
+      shortcut: 'Cmd+Shift+V',
+      icon: 'history',
+      action: () => cb.openClipboardHistory(),
+    },
+    {
+      id: 'ed.compareClip',
+      label: 'Compare Active File with Clipboard',
+      icon: 'git-diff',
+      separatorBefore: true,
+      action: () => cb.compareWithClipboard(),
+    },
+    {
+      id: 'ed.foldAll',
+      label: 'Fold All',
+      icon: 'collapse-all',
+      separatorBefore: true,
+      action: () => cb.foldAll(),
+    },
+    {
+      id: 'ed.unfoldAll',
+      label: 'Unfold All',
+      icon: 'expand-all',
+      action: () => cb.unfoldAll(),
+    },
+  ];
+}
