@@ -11,28 +11,21 @@ use dc_ai::{
 };
 use dc_core::{
     AppInfo, AppearanceSettings, BookmarkEntry, BookmarkStore, DcError, DcErrorCode, DcResult,
-    DeleteResult, DirEntry, DirectoryMark, FilePreview, FrameworkGeneratorKind, GeneratedFile,
-    HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict,
-    LocalHistoryStore, ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor,
-    WorkspaceFileEntry, WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit,
-    WorkspaceSearchOptions, WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes,
-    current_app_info, default_config_dir, find_linked_files, generate_framework_files,
-    load_run_configurations, save_run_configurations, scan_workspace_packages,
-    write_generated_files,
+    DeleteResult, DirectoryMark, FrameworkGeneratorKind, GeneratedFile, HistoryAction,
+    HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict, LocalHistoryStore,
+    ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, WorkspaceFileEntry,
+    WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
+    WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes, current_app_info,
+    default_config_dir, find_linked_files, generate_framework_files, load_run_configurations,
+    save_run_configurations, scan_workspace_packages, write_generated_files,
 };
-use dc_diff::{
-    DiffOptions, DirDiffEntry, DirDiffFilter, FullDiffResult, MergeResult, compare_directories,
-    compute_diff, merge_three_way, sync_entry_left_to_right, sync_entry_right_to_left,
-};
+use dc_diff::{DiffOptions, FullDiffResult, MergeResult, compute_diff, merge_three_way};
 use dc_docker::{
     ComposeAction, ComposeProject, ContainerAction, ContainerInfo, ContainerStats, DaemonStatus,
     DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, discover_compose_projects,
     load_registries, save_registries,
 };
 use dc_editor_core::EditorSession;
-use dc_editor_core::structured::{
-    JsonFormatMode, MarkdownRenderResult, expand_emmet, format_json, render_markdown_to_html,
-};
 use dc_git::{
     BlameLine, BranchRef, CommitDetail, CommitFilter, CommitGraphRow, GitRepo, GitStatusSummary,
     GutterDiffHunk, MergeBranchResult, RemoteInfo, StashEntry, WorktreeInfo,
@@ -539,27 +532,6 @@ pub async fn diff_merge_three_way(
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
 }
 
-#[tauri::command]
-pub async fn diff_compare_directories(
-    left_dir: String,
-    right_dir: String,
-    use_sha256: bool,
-    filter: Option<DirDiffFilter>,
-) -> DcResult<Vec<DirDiffEntry>> {
-    let left = PathBuf::from(left_dir);
-    let right = PathBuf::from(right_dir);
-    tokio::task::spawn_blocking(move || {
-        compare_directories(
-            &left,
-            &right,
-            use_sha256,
-            filter.unwrap_or(DirDiffFilter::All),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
 // --- Prompt 015: Docker & Registry Explorer ---
 
 #[tauri::command]
@@ -597,30 +569,6 @@ pub async fn docker_save_registries(
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-// --- Prompt 007: Structured Editor Modes ---
-
-#[tauri::command]
-pub async fn structured_format_json(text: String, mode: JsonFormatMode) -> DcResult<String> {
-    tokio::task::spawn_blocking(move || {
-        format_json(&text, mode, 2, true)
-            .map_err(|err| DcError::new(DcErrorCode::InvalidInput, err.message))
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn structured_render_markdown(text: String) -> DcResult<MarkdownRenderResult> {
-    tokio::task::spawn_blocking(move || render_markdown_to_html(&text))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
-}
-
-#[tauri::command]
-pub async fn structured_expand_emmet(abbreviation: String) -> DcResult<String> {
-    expand_emmet(&abbreviation).map_err(|err| DcError::new(DcErrorCode::InvalidInput, err))
 }
 
 // --- Prompt 011: Git-Browser ---
@@ -910,22 +858,6 @@ pub async fn shell_close_session(
 ) -> DcResult<Option<i32>> {
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || pty.close_session(&session_id))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn read_directory(path: String) -> DcResult<Vec<DirEntry>> {
-    let dir_path = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || dc_core::read_directory(&dir_path))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
-}
-
-#[tauri::command]
-pub async fn read_text_preview(path: String, max_bytes: Option<usize>) -> DcResult<FilePreview> {
-    let file_path = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || dc_core::read_text_preview(&file_path, max_bytes))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
@@ -2073,26 +2005,6 @@ pub async fn workspace_find_linked_files(file_path: String) -> DcResult<Vec<Stri
     tokio::task::spawn_blocking(move || find_linked_files(&path))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
-}
-
-#[tauri::command]
-pub async fn diff_sync_entry(
-    left_dir: String,
-    right_dir: String,
-    rel_path: String,
-    left_to_right: bool,
-) -> DcResult<()> {
-    let left = PathBuf::from(left_dir);
-    let right = PathBuf::from(right_dir);
-    tokio::task::spawn_blocking(move || {
-        if left_to_right {
-            sync_entry_left_to_right(&left, &right, &rel_path)
-        } else {
-            sync_entry_right_to_left(&left, &right, &rel_path)
-        }
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[cfg(test)]

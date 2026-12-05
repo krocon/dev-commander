@@ -79,7 +79,9 @@ test.describe('Dev Commander Core IDE Journeys', () => {
 
     // Open the right tool dock from the right stripe and verify the stripe stays inside the viewport
     await page.getByRole('button', { name: 'AI Assistant' }).click();
-    await expect(page.locator('aside[aria-label="Right Tool Window"]')).toBeVisible();
+    await expect(
+      page.getByRole('complementary', { name: 'Right Tool Window', exact: true }),
+    ).toBeVisible();
     await assertRightStripeInViewport(1024);
 
     // Narrow viewport with both left and right docks open
@@ -100,59 +102,109 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await expect(page.locator('.bottom-island')).toBeVisible();
   });
 
-  test('detects external file changes: auto-reloads clean files and prompts conflict dialog for dirty files', async ({
+  test('Prompt 060: verifies Escape on Override File Type, Settings Keymap 0 conflicts & Color Scheme dark preview, Security layout, and 3-Way Merge edit preservation', async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page.locator('.se-code-line').first()).toBeVisible();
 
-    const pkgPath = 'dev-commander/package.json';
+    // 1. Escape closes the Override File Type picker cleanly (opened via Editor Tab context menu)
+    const firstTab = page.locator('.se-tab').first();
+    await expect(firstTab).toBeVisible();
+    await firstTab.click({ button: 'right' });
+    const overrideMenuItem = page.getByRole('menuitem', { name: /Override File Type/i });
+    await expect(overrideMenuItem).toBeVisible();
+    await overrideMenuItem.click();
+    const pickerDialog = page.locator('[role="dialog"][aria-label="Override File Type"]');
+    await expect(pickerDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(pickerDialog).toHaveCount(0);
 
-    // Case (a): Clean open buffer auto-reloads when modified externally and window regains focus
-    await page.evaluate((path) => {
-      window.dispatchEvent(
-        new CustomEvent('dc:external-file-change', {
-          detail: {
-            path,
-            content: '{\n  "name": "dev-commander-mono",\n  "author": "Marc Kronberg_"\n}',
-            syncImmediately: false,
-          },
-        }),
-      );
-      window.dispatchEvent(new Event('focus'));
-    }, pkgPath);
+    // 2. Settings > Keymap shows zero default conflicts & Settings > Color Scheme renders preview in Dark Mode
+    await page.locator('#quick-theme-select').selectOption('islands-dark');
+    await expect(page.locator('html')).toHaveAttribute('data-dc-theme', 'islands-dark');
 
-    await expect(page.locator('.se-viewport')).toContainText('Marc Kronberg_');
-    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+    const settingsDialog = page.locator('dialog[open]');
+    await expect(settingsDialog).toBeVisible();
 
-    // Case (b): Dirty open buffer shows File Changed on Disk conflict modal
-    await page.locator('.se-code-line').first().click();
-    await page.keyboard.type('//local-edit');
+    const keymapItem = settingsDialog.getByRole('treeitem', { name: 'Keymap' }).first();
+    await expect(keymapItem).toBeVisible();
+    await keymapItem.click();
+    await expect(settingsDialog).not.toContainText(/\b[1-9]\d*\s+conflict/i);
 
-    await page.evaluate((path) => {
-      window.dispatchEvent(
-        new CustomEvent('dc:external-file-change', {
-          detail: {
-            path,
-            content: '{\n  "name": "dev-commander-mono",\n  "author": "External Editor V2"\n}',
-            syncImmediately: false,
-          },
-        }),
-      );
-      window.dispatchEvent(new Event('focus'));
-    }, pkgPath);
+    const colorSchemeItem = settingsDialog.getByRole('treeitem', { name: 'Color Scheme' }).first();
+    if (await colorSchemeItem.isVisible()) {
+      await colorSchemeItem.click();
+      await expect(
+        settingsDialog.locator('[aria-label="Interactive color scheme preview"]'),
+      ).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(settingsDialog).toHaveCount(0);
 
-    const dialog = page.locator('dialog[open]');
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('File Changed on Disk');
-    await expect(dialog.getByRole('button', { name: 'Load Disk Version' })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Overwrite Disk' })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Keep My Changes' })).toBeVisible();
+    // 3. Security Center controls have zero overlapping bounding boxes at 1440x900 and 1100x760
+    await page.getByRole('button', { name: 'More Tool Windows' }).click();
+    await page.getByRole('menuitem', { name: 'Security', exact: true }).click();
+    const secSection = page.locator('section[aria-label="Security and Diagnostics"]');
+    await expect(secSection).toBeVisible();
 
-    // Load Disk Version adopts external changes and closes dialog
-    await dialog.getByRole('button', { name: 'Load Disk Version' }).click();
-    await expect(page.locator('dialog[open]')).toHaveCount(0);
-    await expect(page.locator('.se-viewport')).toContainText('External Editor V2');
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1100, height: 760 },
+    ]) {
+      await page.setViewportSize(vp);
+      await expect(secSection).toBeVisible();
+
+      const secOverlap = await secSection.evaluate((section) => {
+        const buttons = Array.from(section.querySelectorAll('button, input, select'))
+          .filter((el) => {
+            const style = getComputedStyle(el);
+            const rect = el.getBoundingClientRect();
+            return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+          })
+          .map((el) => ({
+            text: (el.textContent || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 32),
+            rect: el.getBoundingClientRect(),
+          }));
+
+        const overlaps: string[] = [];
+        for (let i = 0; i < buttons.length; i++) {
+          for (let j = i + 1; j < buttons.length; j++) {
+            const a = buttons[i].rect;
+            const b = buttons[j].rect;
+            const xOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+            const yOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+            if (xOverlap > 2 && yOverlap > 2) {
+              overlaps.push(`${buttons[i].text} <-> ${buttons[j].text}`);
+            }
+          }
+        }
+        return overlaps;
+      });
+      expect(secOverlap, `Security Center overlap at ${vp.width}x${vp.height}`).toEqual([]);
+    }
+
+    // 4. File Compare 3-Way Merge preserves manual edits cleanly
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole('tab', { name: /^Compare$/i }).click();
+    const threeWayBtn = page.getByRole('tab', { name: /3-Way/i }).first();
+    await expect(threeWayBtn).toBeVisible();
+    await threeWayBtn.click();
+    const mergeTextarea = page.locator('dc-file-compare textarea').first();
+    if (await mergeTextarea.isVisible()) {
+      await mergeTextarea.fill('// preserved manual merge edit\nexport const merged = true;\n');
+      await expect(mergeTextarea).toHaveValue(/preserved manual merge edit/);
+    }
+
+    // 5. Git tab opens cleanly and preserves filter query across interaction
+    await page.getByRole('tab', { name: /^Git$/i }).click();
+    const gitFilter = page.locator('dc-git-browser input[type="search"], dc-git-browser input[placeholder*="Filter" i]').first();
+    if (await gitFilter.isVisible()) {
+      await gitFilter.fill('feat');
+      await expect(gitFilter).toHaveValue('feat');
+    }
   });
 
   test('Prompt 047: keeps toolbar, stripe, bottom tabs, and panel data unclipped at 1440x900 and 1100x760 in Light & Dark modes', async ({

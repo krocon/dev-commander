@@ -4,6 +4,10 @@ import { ThemeService } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import {
+  EXTERNAL_FILE_CHANGE_SOURCE,
+  ExternalFileChangeSource,
+} from './workbench/ide-workbench.controller';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -297,6 +301,19 @@ describe('App', () => {
   });
 
   it('auto-reloads clean open files and prompts conflict dialog for dirty open files on external disk change', async () => {
+    const simulatedDisk = new Map<string, string>();
+    const fakeExternalSource: ExternalFileChangeSource = {
+      readDiskContent: (path) => simulatedDisk.get(path.replace(/\\/g, '/')) ?? null,
+      writeDiskContent: (path, content) => {
+        simulatedDisk.set(path.replace(/\\/g, '/'), content);
+      },
+    };
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [{ provide: EXTERNAL_FILE_CHANGE_SOURCE, useValue: fakeExternalSource }],
+    }).compileComponents();
+
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
     app.layoutService.resetLayout();
@@ -311,14 +328,9 @@ describe('App', () => {
     const pkgPath = 'dev-commander/package.json';
 
     // Case (a): Clean file modified externally -> auto-reloads on focus / watcher event
-    window.dispatchEvent(
-      new CustomEvent('dc:external-file-change', {
-        detail: {
-          path: pkgPath,
-          content: '{\n  "name": "dev-commander-mono",\n  "author": "Marc Kronberg_"\n}',
-          syncImmediately: false,
-        },
-      }),
+    simulatedDisk.set(
+      pkgPath,
+      '{\n  "name": "dev-commander-mono",\n  "author": "Marc Kronberg_"\n}',
     );
     app.onWorkbenchWindowFocus();
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -336,15 +348,7 @@ describe('App', () => {
     await editorBackend.insertText(pkgBuf!.id, '// local edit\n');
 
     // Simulate another external change while buffer is dirty
-    window.dispatchEvent(
-      new CustomEvent('dc:external-file-change', {
-        detail: {
-          path: pkgPath,
-          content: '{\n  "name": "dev-commander-mono",\n  "author": "External V2"\n}',
-          syncImmediately: false,
-        },
-      }),
-    );
+    simulatedDisk.set(pkgPath, '{\n  "name": "dev-commander-mono",\n  "author": "External V2"\n}');
     await app.syncOpenFilesWithDisk([pkgPath]);
     fixture.detectChanges();
 
@@ -360,15 +364,7 @@ describe('App', () => {
     expect(app.externalFileConflict()).toBeNull();
 
     // New external change V3 -> prompts again -> Choice 2: Load Disk Version
-    window.dispatchEvent(
-      new CustomEvent('dc:external-file-change', {
-        detail: {
-          path: pkgPath,
-          content: '{\n  "name": "dev-commander-mono",\n  "author": "External V3"\n}',
-          syncImmediately: false,
-        },
-      }),
-    );
+    simulatedDisk.set(pkgPath, '{\n  "name": "dev-commander-mono",\n  "author": "External V3"\n}');
     await app.syncOpenFilesWithDisk([pkgPath]);
     expect(app.externalFileConflict()?.diskContent).toContain('External V3');
 

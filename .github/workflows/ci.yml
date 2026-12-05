@@ -50,8 +50,35 @@ jobs:
       - name: Verify versions and third-party notices
         run: pnpm version:check && pnpm notices:check
 
-      - name: Run full verification gate (all 5 apps + dc-cli + Rust workspace)
+      - name: Run full verification gate (IPC check, all 5 apps, dc-cli, Rust workspace)
         run: pnpm check
 
       - name: Smoke-test dc CLI binary
         run: cargo run --bin dc -- --help && cargo run --bin dc -- --version
+
+  e2e:
+    name: Playwright E2E & 24-Theme AXE Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.25.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E and 24-Theme WCAG AA AXE suite
+        run: pnpm test:e2e

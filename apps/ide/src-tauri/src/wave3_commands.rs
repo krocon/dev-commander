@@ -1,43 +1,30 @@
-use crate::ai_commands::{
-    ai_code_review_live, ai_generate_docs_live, ai_suggest_terminal_command_live,
-};
+use crate::ai_commands::ai_suggest_terminal_command_live;
 use crate::commands::BackendState;
-use dc_ai::{AiCodeReviewFinding, TerminalAiSuggestion};
+use dc_ai::TerminalAiSuggestion;
 use dc_arch::{
     ArchGraphReport, export_graph_to_mermaid, export_graph_to_svg, extract_workspace_graph,
 };
 use dc_collab::is_file_allowed_for_collab;
 use dc_core::{
-    CopyReferenceOption, DcError, DcErrorCode, DcResult, DependencyVulnerability,
-    DiagnosticsBundleReport, DiscoveredBuildTarget, EditorTabsSettings, EnvVarEntry,
-    ExternalTerminalCommandSpec, ExternalTerminalProfile, FileTypeOverrides, HistorySnapshot,
-    IgnoreFileKind, IgnoreFileStatus, LocalHistoryStore, ProcessResourceSnapshot,
-    RecoveryBufferEntry, RecoveryJournal, SecretFinding, WorkspaceTrustState, add_to_ignore_file,
-    build_copy_path_references, collect_process_snapshots, default_config_dir,
-    detect_external_terminals, discover_build_systems, export_sanitized_diagnostics_bundle,
-    inspect_ignore_status, is_path_trusted, load_editor_tabs_settings, load_file_type_overrides,
-    load_workspace_trust, parse_dotenv_file, remove_or_unignore, revoke_trust,
-    run_dependency_audit, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
-    spawn_external_terminal, trust_folder,
+    CopyReferenceOption, DcError, DcErrorCode, DcResult, DiagnosticsBundleReport,
+    DiscoveredBuildTarget, EditorTabsSettings, ExternalTerminalCommandSpec,
+    ExternalTerminalProfile, FileTypeOverrides, HistorySnapshot, IgnoreFileKind, IgnoreFileStatus,
+    LocalHistoryStore, ProcessResourceSnapshot, RecoveryBufferEntry, RecoveryJournal,
+    SecretFinding, WorkspaceTrustState, add_to_ignore_file, build_copy_path_references,
+    collect_process_snapshots, default_config_dir, detect_external_terminals,
+    discover_build_systems, export_sanitized_diagnostics_bundle, inspect_ignore_status,
+    is_path_trusted, load_editor_tabs_settings, load_file_type_overrides, load_workspace_trust,
+    remove_or_unignore, revoke_trust, save_editor_tabs_settings, scan_text_for_secrets,
+    set_file_type_override, spawn_external_terminal, trust_folder,
 };
 use dc_debug::{OsProcessInfo, list_attachable_processes};
-use dc_editor_core::{
-    ExtendedEncoding, SvgInspectInfo, SyntaxConversionResult, SyntaxConvertKind, convert_syntax,
-    encode_with_loss_check, expand_css_emmet, format_svg, inspect_svg, optimize_svg,
-};
-use dc_git::{CreateGistRequest, CreateGistResult, execute_create_gist};
-use dc_http::{
-    ApiExplorerTree, generate_http_request_for_endpoint, parse_graphql_schema, parse_openapi_json,
-};
+use dc_http::{ApiExplorerTree, parse_graphql_schema, parse_openapi_json};
 use dc_index::{
     FileMetricsSummary, IndexStats, SymbolQueryHit, WorkspaceIndexStore, analyze_workspace_metrics,
 };
 use dc_k8s::{K8sYamlDryRunDiff, dry_run_yaml_diff};
-use dc_lsp::{DetectedWebLspServer, detect_web_language_servers};
 use dc_profile::IdeSelfProfileReport;
-use dc_remote::{
-    DevContainerConfig, DevContainerStartupPlan, discover_devcontainers, plan_devcontainer_startup,
-};
+use dc_remote::{DevContainerConfig, discover_devcontainers};
 use std::path::PathBuf;
 
 fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
@@ -256,13 +243,6 @@ pub async fn local_history_put_label(
     .map_err(join_err)?
 }
 
-#[tauri::command]
-pub async fn git_create_gist_preview(request: CreateGistRequest) -> DcResult<CreateGistResult> {
-    tokio::task::spawn_blocking(move || execute_create_gist(&request))
-        .await
-        .map_err(join_err)?
-}
-
 // ---------------------------------------------------------------------------
 // Prompt 035 & 036: Recovery, Trust, Secrets, Diagnostics, .env, Build Systems
 // ---------------------------------------------------------------------------
@@ -338,25 +318,6 @@ pub async fn security_scan_secrets(
 }
 
 #[tauri::command]
-pub async fn security_list_vulnerabilities(
-    workspace_root: Option<String>,
-    config_dir: Option<String>,
-) -> DcResult<Vec<DependencyVulnerability>> {
-    let Some(ws) = workspace_root.filter(|w| !w.trim().is_empty()) else {
-        return Ok(Vec::new());
-    };
-    let root = PathBuf::from(ws);
-    let cfg = resolve_config_dir(config_dir);
-    tokio::task::spawn_blocking(move || {
-        let trust = load_workspace_trust(&cfg)?;
-        let trusted = is_path_trusted(&trust, &root);
-        Ok(run_dependency_audit(&root, trusted)?.vulnerabilities)
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
 pub async fn diagnostics_list_processes() -> DcResult<Vec<ProcessResourceSnapshot>> {
     tokio::task::spawn_blocking(|| Ok(collect_process_snapshots()))
         .await
@@ -373,11 +334,6 @@ pub async fn diagnostics_export_bundle(
     tokio::task::spawn_blocking(move || export_sanitized_diagnostics_bundle(&cfg, &out))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn workspace_parse_dotenv(content: String) -> DcResult<Vec<EnvVarEntry>> {
-    Ok(parse_dotenv_file(&content))
 }
 
 #[tauri::command]
@@ -438,101 +394,9 @@ pub async fn analysis_workspace_metrics(
         .map_err(join_err)?
 }
 
-#[tauri::command]
-pub async fn editor_check_encoding_loss(
-    text: String,
-    encoding: ExtendedEncoding,
-) -> DcResult<usize> {
-    let res = encode_with_loss_check(&text, encoding);
-    Ok(res.lossy_issues.len())
-}
-
-#[tauri::command]
-pub async fn editor_convert_syntax(
-    code: String,
-    kind: SyntaxConvertKind,
-) -> DcResult<Option<SyntaxConversionResult>> {
-    Ok(convert_syntax(&code, kind))
-}
-
-#[tauri::command]
-pub async fn editor_expand_css_emmet(abbreviation: String) -> DcResult<Option<String>> {
-    Ok(expand_css_emmet(&abbreviation))
-}
-
-#[tauri::command]
-pub async fn editor_inspect_svg(svg: String) -> DcResult<SvgInspectInfo> {
-    Ok(inspect_svg(&svg))
-}
-
-#[tauri::command]
-pub async fn editor_transform_svg(svg: String, optimize: bool) -> DcResult<String> {
-    Ok(if optimize {
-        optimize_svg(&svg)
-    } else {
-        format_svg(&svg)
-    })
-}
-
-#[tauri::command]
-pub async fn lsp_detect_web_servers(
-    workspace_root: String,
-    workspace_trusted: bool,
-) -> DcResult<Vec<DetectedWebLspServer>> {
-    let root = PathBuf::from(workspace_root);
-    tokio::task::spawn_blocking(move || Ok(detect_web_language_servers(&root, workspace_trusted)))
-        .await
-        .map_err(join_err)?
-}
-
 // ---------------------------------------------------------------------------
 // Prompt 038: AI Agent, Code Review, Doc Gen & Terminal AI Agent
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn ai_code_review(
-    diff_or_code: String,
-    file_path: String,
-    workspace_root: Option<String>,
-    provider_id: Option<String>,
-    model: Option<String>,
-    state: tauri::State<'_, BackendState>,
-) -> DcResult<Vec<AiCodeReviewFinding>> {
-    ai_code_review_live(
-        workspace_root.unwrap_or_else(|| ".".to_string()),
-        "activeFile".to_string(),
-        Some(file_path),
-        Some(diff_or_code),
-        provider_id,
-        model,
-        None,
-        state,
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn ai_generate_docs(
-    code: String,
-    language: String,
-    symbol_name: String,
-    provider_id: Option<String>,
-    model: Option<String>,
-    workspace_root: Option<String>,
-    state: tauri::State<'_, BackendState>,
-) -> DcResult<String> {
-    ai_generate_docs_live(
-        code,
-        language,
-        symbol_name,
-        provider_id,
-        model,
-        workspace_root,
-        None,
-        state,
-    )
-    .await
-}
 
 #[tauri::command]
 pub async fn ai_suggest_terminal_command(
@@ -558,14 +422,6 @@ pub async fn http_parse_api_spec(spec: String, is_graphql: bool) -> DcResult<Api
     } else {
         parse_openapi_json(&spec)
     }
-}
-
-#[tauri::command]
-pub async fn http_generate_endpoint_request(
-    endpoint: dc_http::ApiEndpointNode,
-    base_url_var: String,
-) -> DcResult<String> {
-    Ok(generate_http_request_for_endpoint(&endpoint, &base_url_var))
 }
 
 // ---------------------------------------------------------------------------
@@ -602,14 +458,6 @@ pub async fn remote_discover_devcontainers(
     tokio::task::spawn_blocking(move || discover_devcontainers(&root))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn remote_plan_devcontainer(
-    config: DevContainerConfig,
-    workspace_trusted: bool,
-) -> DcResult<DevContainerStartupPlan> {
-    Ok(plan_devcontainer_startup(&config, workspace_trusted))
 }
 
 #[tauri::command]

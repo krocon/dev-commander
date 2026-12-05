@@ -242,7 +242,7 @@ function normalizeSlashes(path: string): string {
   return path.replace(/\\/g, '/');
 }
 
-class TauriWorkspaceBackend implements WorkspaceBackendApi {
+export class TauriWorkspaceBackend implements WorkspaceBackendApi {
   private lastActiveRoot = '';
 
   async loadWorkspaceState(): Promise<WorkspaceState> {
@@ -393,7 +393,7 @@ class TauriWorkspaceBackend implements WorkspaceBackendApi {
   }
 }
 
-class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
+export class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
   async searchWorkspace(
     rootPath: string,
     options: WorkspaceSearchOptions,
@@ -523,7 +523,7 @@ class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
   }
 }
 
-class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
+export class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
   async scanWorkspacePackages(workspaceRoot: string): Promise<WorkspacePackagesReport> {
     return invokeCommand<WorkspacePackagesReport>('workspace_scan_packages', { workspaceRoot });
   }
@@ -782,7 +782,7 @@ export class TauriDockerBackend implements DockerBackendApi {
   }
 }
 
-class TauriLspBackend implements LspBackendApi {
+export class TauriLspBackend implements LspBackendApi {
   readonly isDesktopLive = true;
   private workspaceRoot = '.';
 
@@ -957,6 +957,33 @@ class TauriLspBackend implements LspBackendApi {
   async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
     return invokeCommand<RustRunnableTarget[]>('lsp_extract_rust_runnables', { source: text });
   }
+
+  async detectServers(workspaceRoot: string): Promise<readonly LspServerStatus[]> {
+    return invokeCommand<LspServerStatus[]>('lsp_detect_servers', {
+      workspaceRoot,
+      configDir: null,
+    });
+  }
+
+  async requestDocumentSymbols(uri: string): Promise<readonly unknown[]> {
+    return invokeCommand<unknown[]>('lsp_document_symbol', { uri });
+  }
+
+  async requestWorkspaceSymbols(query: string, kind?: LspServerKind): Promise<readonly unknown[]> {
+    return invokeCommand<unknown[]>('lsp_workspace_symbol', { query, kind: kind ?? null });
+  }
+
+  async requestCallHierarchy(uri: string, position: LspPosition): Promise<unknown> {
+    return invokeCommand<unknown>('lsp_call_hierarchy', { uri, position });
+  }
+
+  async requestTypeHierarchy(uri: string, position: LspPosition): Promise<unknown> {
+    return invokeCommand<unknown>('lsp_type_hierarchy', { uri, position });
+  }
+
+  async requestLinkedEditingRange(uri: string, position: LspPosition): Promise<unknown> {
+    return invokeCommand<unknown>('lsp_linked_editing_range', { uri, position });
+  }
 }
 
 /**
@@ -1082,6 +1109,29 @@ export class TauriDatabaseBackend implements DatabaseBackendApi {
       tableName,
       format,
       dialect: dialect ?? 'sqlite',
+    });
+  }
+
+  async splitStatements(
+    sql: string,
+    dialect: SqlDialect = 'sqlite',
+  ): Promise<
+    readonly { readonly sql: string; readonly startOffset: number; readonly endOffset: number }[]
+  > {
+    return invokeCommand('sql_split_statements', { sql, dialect });
+  }
+
+  async exportResultForDialect(
+    result: QueryResult,
+    tableName: string,
+    format: ExportFormat,
+    dialect: SqlDialect,
+  ): Promise<string> {
+    return invokeCommand<string>('sql_export_result_dialect', {
+      result,
+      tableName,
+      format,
+      dialect,
     });
   }
 }
@@ -1375,6 +1425,25 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       model: request.model ?? null,
     });
   }
+
+  async generateDocsLive(request: {
+    readonly code: string;
+    readonly language: string;
+    readonly symbolName: string;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+    readonly workspaceRoot?: string | null;
+  }): Promise<string> {
+    return invokeCommand<string>('ai_generate_docs_live', {
+      code: request.code,
+      language: request.language,
+      symbolName: request.symbolName,
+      providerId: request.providerId ?? null,
+      model: request.model ?? null,
+      workspaceRoot: request.workspaceRoot ?? null,
+      configDir: null,
+    });
+  }
 }
 
 export function createAiAgentBackend(): AiAgentBackendApi | null {
@@ -1573,6 +1642,85 @@ export class TauriDebugBackend implements DebugBackendApi {
 
   async loadedSources(sessionId: string): Promise<readonly Record<string, unknown>[]> {
     return invokeCommand<Record<string, unknown>[]>('debug_loaded_sources', { sessionId });
+  }
+
+  async saveLaunchConfigs(
+    workspaceRoot: string,
+    configFile: {
+      readonly version: string;
+      readonly configurations: readonly LaunchConfiguration[];
+    },
+  ): Promise<string> {
+    return invokeCommand<string>('debug_save_launch_configs', {
+      workspaceRoot,
+      configFile,
+    });
+  }
+
+  async setFunctionBreakpoints(
+    sessionId: string,
+    breakpoints: readonly {
+      readonly name: string;
+      readonly condition?: string | null;
+      readonly hitCondition?: string | null;
+    }[],
+  ): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_set_function_breakpoints', {
+      sessionId,
+      breakpoints: [...breakpoints],
+    });
+  }
+
+  async dataBreakpointInfo(
+    sessionId: string,
+    name: string,
+    variablesReference?: number,
+    frameId?: number,
+  ): Promise<Record<string, unknown>> {
+    return invokeCommand<Record<string, unknown>>('debug_data_breakpoint_info', {
+      sessionId,
+      variablesReference: variablesReference ?? null,
+      name,
+      frameId: frameId ?? null,
+    });
+  }
+
+  async setDataBreakpoints(
+    sessionId: string,
+    breakpoints: readonly { readonly dataId: string; readonly accessType?: string }[],
+  ): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_set_data_breakpoints', {
+      sessionId,
+      breakpoints: [...breakpoints],
+    });
+  }
+
+  async stepInTargets(
+    sessionId: string,
+    frameId: number,
+  ): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_step_in_targets', {
+      sessionId,
+      frameId,
+    });
+  }
+
+  async gotoTargets(
+    sessionId: string,
+    sourcePath: string,
+    line: number,
+    column?: number,
+  ): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_goto_targets', {
+      sessionId,
+      sourcePath,
+      line,
+      column: column ?? null,
+    });
+  }
+
+  async gotoTarget(sessionId: string, threadId: number, targetId: number): Promise<void> {
+    await invokeCommand<void>('debug_goto', { sessionId, threadId, targetId });
   }
 }
 
@@ -1881,7 +2029,15 @@ export class TauriHttpClientBackend implements HttpClientBackendApi {
         options: options ?? null,
       });
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { readonly message?: unknown }).message === 'string'
+            ? (err as { readonly message: string }).message
+            : String(err);
       const errBody = JSON.stringify({ error: detail, url: trimmedUrl }, null, 2);
       return {
         status: 0,
@@ -3621,6 +3777,10 @@ export class TauriWebStudioBackend implements WebStudioBackendApi {
       };
     });
   }
+
+  async getCdpSnapshot(): Promise<BackendDevToolsSnapshot> {
+    return invokeCommand<BackendDevToolsSnapshot>('devtools_cdp_snapshot');
+  }
 }
 
 interface RustHeapSnapshotDeltaRow {
@@ -3734,6 +3894,10 @@ export class TauriProfilerBackend implements ProfilerBackendApi {
 
   async recordEditorFrame(frameMs: number): Promise<void> {
     await invokeCommand<void>('profile_record_editor_frame', { frameMs });
+  }
+
+  async recordIpcMetric(command: string, durationMs: number): Promise<void> {
+    await invokeCommand<void>('profile_record_ipc_metric', { command, durationMs });
   }
 
   async resetIdeSelfProfile(): Promise<BackendIdeSelfProfileReport> {
@@ -4034,6 +4198,55 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
       fuelLimit: res.fuelLimit,
       blockedReason: res.blockedReason ?? null,
       durationMs: res.durationMs,
+    };
+  }
+
+  async getExtensionDetails(
+    namespace: string,
+    name: string,
+    version?: string | null,
+  ): Promise<MarketplaceListingItem | null> {
+    const details = await invokeCommand<{
+      readonly listing: RustMarketplaceListing;
+      readonly license?: string | null;
+    } | null>('marketplace_get_extension_details', {
+      namespace,
+      name,
+      version: version ?? null,
+      baseUrl: null,
+    });
+    if (!details) return null;
+    const item = details.listing;
+    return {
+      id: item.id,
+      name: item.name,
+      publisher: item.publisher,
+      verifiedPublisher: item.verifiedPublisher,
+      registry: item.registry,
+      category: mapRustCategoryToUi(item.categories[0]),
+      summary: item.description,
+      readmeMarkdown: item.readmeMarkdown,
+      latestVersion: item.version,
+      downloads: item.downloads,
+      rating: item.rating,
+      ratingCount: 0,
+      updatedAt: item.updatedAt,
+      license: details.license ?? 'Open VSX',
+      minEngine: item.engineRequirement,
+      sha256: item.sha256,
+      signedEd25519: item.verifiedPublisher,
+      icon: 'store',
+      permissions: [...item.permissions],
+      contributions: [],
+      versions: (item.availableVersions.length > 0 ? item.availableVersions : [item.version]).map(
+        (v) => ({
+          version: v,
+          releasedAt: item.updatedAt,
+          sha256: item.sha256,
+          changelog: item.changelogMarkdown,
+          minEngine: item.engineRequirement,
+        }),
+      ),
     };
   }
 }
@@ -4608,6 +4821,35 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
       confirmedProd,
     });
   }
+
+  async getResourceYaml(
+    context: string | null,
+    namespace: string,
+    kind: string,
+    name: string,
+  ): Promise<string> {
+    return invokeCommand<string>('k8s_get_resource_yaml_live', {
+      context,
+      namespace,
+      kind,
+      name,
+    });
+  }
+
+  async listPortForwards(): Promise<readonly K8sPortForwardEntry[]> {
+    const rows = await invokeCommand<
+      {
+        readonly id: string;
+        readonly context: string;
+        readonly namespace: string;
+        readonly resourceName: string;
+        readonly localPort: number;
+        readonly targetPort: number;
+        readonly active: boolean;
+      }[]
+    >('k8s_list_port_forwards');
+    return rows.map((r) => ({ ...r }));
+  }
 }
 
 interface RustCollabParticipant {
@@ -4895,6 +5137,10 @@ export class TauriCollabBackend implements CollabBackendApi {
 
   async leaveGuest(): Promise<void> {
     await invokeCommand<void>('collab_guest_leave');
+  }
+
+  async sendOps(filePath: string, ops: readonly unknown[]): Promise<void> {
+    await invokeCommand<void>('collab_send_ops', { filePath, ops: [...ops] });
   }
 }
 

@@ -270,22 +270,28 @@ dev-commander/
 - **Cross-Platform `dc` CLI Binary (`crates/dc-cli`, `crates/dc-core/src/cli.rs`)**: Fixed unknown-flag swallowing and multi-file positional targets (`dc file1.ts:42:5 file2.rs`) via `parse_cli_args_strict`, built `[[bin]] name = "dc"` supporting workspace/files/`:line:col`, `--diff`, `--merge ... -o`, `--light-edit`, `--wait`, `--new-window`, `--print-plan`, and `dc ext init|pack`, and wired `get_ide_cli_launch_context` into `apps/ide`.
 - **Frontend Monolith Decomposition & Real `@defer` Code-Splitting (`packages/ide-workbench`, `apps/ide`)**: Added 45 granular secondary entrypoints under `packages/ide-workbench/src/entrypoints/` (`./tokens`, `./settings`, `./debug`, `./docker`, `./database`, `./ai`, `./ai-agent`, `./web-studio`, `./profiler`, `./remote`, `./architecture`, `./collab`, `./marketplace`, `./security`, `./analysis`, etc.) plus `/backend` subpaths on `file-compare`, `git-browser`, and `shell-console`. Decomposed `apps/ide/src/app/app.ts` from 4,175 lines down to **278 lines** (and `app.html` from 1,413 to 197 lines) using `IdeWorkbenchController` + 9 modular shell components (`WorkbenchToolbarComponent`, `WorkbenchLeftStripeComponent`, `WorkbenchLeftDockComponent`, `WorkbenchRightDockComponent`, `WorkbenchRightStripeComponent`, `WorkbenchBottomDockComponent`, `WorkbenchEditorPanelTabComponent`, `WorkbenchStatusBarComponent`, `WorkbenchModalsHostComponent`). Production build now emits **28 genuine lazy `@defer` chunks** (moving `@xterm/xterm`/Shell 457 KB, Git Browser 121 KB, Settings 100 KB, File Compare 70 KB, and all Pro panels out of `main.js`, cutting initial `main.js` by 1.32 MB: 3.60 MB -> 2.28 MB raw / 488 KB transfer). Expanded `pnpm format:check`, `pnpm lint`, `pnpm check` (`pnpm build:all`), and `.github/workflows/ci.yml` to cover all 5 apps + `dc-cli`.
 
+### Wave-4 IPC Contract Gate, Full Adapter Testing, 24-Theme AXE & Cross-Platform Release QA (Prompt 060)
+- **Automated IPC Wiring & Dead-Command Gate (`scripts/check-ipc-wiring.mjs`, `pnpm ipc:check`)**: Parses all registered `#[tauri::command]` handlers in `apps/ide/src-tauri/src/lib.rs` (443 live commands) and all 4 standalone desktop apps (`apps/*-app/src-tauri` + `apps/tauri-bridge`, 131 commands) against every `invokeCommand(...)` / `invoke(...)` call across all 214 frontend TypeScript files, enforcing **0 dead Rust commands**, **0 missing frontend targets**, and **0 `mock_`/`demo_` desktop commands**. Deleted 33 superseded Wave-1..3 legacy command wrappers from `apps/ide/src-tauri/src/`, renamed `profile_record_ipc_sample` -> `profile_record_ipc_metric`, and wired all 24 remaining genuine live commands with exact Rust <-> TypeScript DTO alignment.
+- **Full Tauri Adapter Contract & Error Propagation Suite (`apps/ide/src/app/tauri-adapters-contract.spec.ts`)**: Covers all 26 `Tauri*Backend` adapters + `IdeBackendApi` + `StandaloneDesktopBridge` + `createTauriAppearancePersistence` with mocked Tauri v2 internals (`__TAURI_INTERNALS__`, `isTauri`, `Channel` callbacks), verifying desktop/browser factory selection, exact command names & camelCase payloads, real-time `Channel` streaming, and honest error propagation (fixing `[object Object]` error serialization in `TauriHttpClientBackend`).
+- **Zero Production Test Hooks (`EXTERNAL_FILE_CHANGE_SOURCE`)**: Removed the global `window.addEventListener('dc:external-file-change', ...)` hook and `externalDiskOverrides` map from `IdeWorkbenchController`, replacing them with an injectable `EXTERNAL_FILE_CHANGE_SOURCE` DI token (`null` in production; provided cleanly in `apps/ide/src/app/app.spec.ts`).
+- **Real Wave-4 Playwright E2E, Full 24-Theme WCAG AA AXE & Consolidated Rust Security Suite (`e2e/`, `crates/dc-core/tests/wave4_security_regression.rs`)**: Expanded `e2e/a11y.spec.ts` to audit **all 24 built-in themes** (10 light + 14 dark), verify `--syn-operator` >= `4.5:1` contrast against `--ed-bg` across all 24 color schemes, and audit open Settings (Appearance, Keymap, Color Scheme Live Preview), Git, Compare, and Terminal in Light & Dark modes (fixing contrast tokens across `themes.css`, `.status-pill-collab`, xterm.js `.xterm-dim` + `--term-ansi-8`/`11`/`12`/`13`/`14`, `.shell-tabs` ARIA group semantics, and `SettingsDialogComponent` WAI-ARIA `role="tree"` semantics). Added consolidated Rust security/UTF-8 regression tests and updated `.github/workflows/{ci,release}.yml` to run `pnpm ipc:check`, Playwright E2E + 24-theme AXE, all 5 apps, and `dc` CLI builds across macOS, Linux, and Windows.
+
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
 
 ---
 
-## 6. Performance-Benchmarks (Wave 2 & Wave 3 / Prompts 033 & 045, Release-Build auf Apple Silicon)
+## 6. Performance-Benchmarks (Wave 4 / Prompt 060, Release-Build auf Apple Silicon)
 
 Ausgefuehrt via `pnpm bench:rust` (`cargo test --release -- --ignored measure_ --nocapture`):
 
 | Benchmark | Zielwert | Gemessen | Status |
 |---|---|---|---|
-| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.065 ms` | Bestanden |
-| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.016 ms` | Bestanden |
-| `dc-editor-core`: 100.000 Zeilen Semantic-Token-Merge (400k Tokens) | `< 5 ms` | `0.038 ms` | Bestanden |
-| `dc-diff`: 50.000-Zeilen-Diff (Myers/Patience + Inline) | `< 100 ms` | `19.68 ms` | Bestanden |
-| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `13.90 ms` | Bestanden |
-| `dc-index`: 10.000 Dateien Cold-Index (SQLite WAL + FTS5) | `< 3000 ms` | `287 ms` (1-Datei-Reindex: `1 ms`, FTS5: `< 1 ms`, Symbol-Query 30k: `4 ms`) | Bestanden |
-| `dc-profile`: 50.000 Stack-Frames Aggregation + Flamegraph-Layout | `< 16 ms` | `4.44 ms` | Bestanden |
-| `dc-arch`: 1.000 Knoten / 2.002 Kanten Tarjan SCC + Coupling + Layout | `< 150 ms` | `2 ms` | Bestanden |
-| `dc-collab`: 1.000 parallele CRDT-Ops (4 Clients, Konvergenz) | `< 50 ms` | `3.32 ms` | Bestanden |
+| `dc-editor-core`: 5.000.000 Zeilen `viewport_frame(60x160)` | `< 5 ms` | `0.109 ms` | Bestanden |
+| `dc-editor-core`: 50 MB Einzelzeile `viewport_frame` | `< 5 ms` | `0.022 ms` | Bestanden |
+| `dc-editor-core`: 100.000 Zeilen Semantic-Token-Merge (400k Tokens) | `< 5 ms` | `0.028 ms` | Bestanden |
+| `dc-diff`: 50.000-Zeilen-Diff (Histogram + Inline) | `< 100 ms` | `18.61 ms` | Bestanden |
+| `dc-git`: 50.000 Commits Metro-Graph-Lanes | `< 300 ms` | `11.81 ms` | Bestanden |
+| `dc-index`: 10.000 Dateien Cold-Index (Streaming SQLite WAL + FTS5 + Tree-sitter) | `< 3000 ms` | `514 ms` (1-Datei-Reindex: `1 ms`, FTS5: `< 1 ms`, Symbol-Query 30k: `4 ms`) | Bestanden |
+| `dc-profile`: 50.000 Stack-Frames Aggregation + Flamegraph-Layout | `< 16 ms` | `4.33 ms` | Bestanden |
+| `dc-arch`: 1.000 Knoten / 2.002 Kanten Tarjan SCC + Coupling + Layout | `< 150 ms` | `1 ms` | Bestanden |
+| `dc-collab`: 1.000 parallele idempotente Chunked-CRDT-Ops (4 Clients, Konvergenz) | `< 50 ms` | `1.85 ms` | Bestanden |

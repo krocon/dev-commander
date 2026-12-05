@@ -580,4 +580,33 @@ export class IdeBackendApi {
     }
     return invokeCommand<CreateGistApiResult>('git_create_gist', { request });
   }
+
+  async listThemes(): Promise<readonly { readonly id: string; readonly name: string }[]> {
+    if (!this.isDesktop) {
+      return [];
+    }
+    return invokeCommand('list_themes');
+  }
+
+  async detectKeymapConflicts(config: KeymapConfig): Promise<readonly unknown[]> {
+    if (!this.isDesktop) {
+      return [];
+    }
+    return invokeCommand('detect_keymap_conflicts', { config });
+  }
+
+  async readTextFileSafe(path: string): Promise<{
+    readonly path: string;
+    readonly content: string;
+    readonly truncated: boolean;
+    readonly readOnly: boolean;
+    readonly isBinary: boolean;
+    readonly byteLen: number;
+    readonly warning?: string;
+  }> {
+    if (!this.isDesktop) {
+      throw new Error('Direct filesystem read requires desktop runtime');
+    }
+    return invokeCommand('read_text_file_safe', { path });
+  }
 }

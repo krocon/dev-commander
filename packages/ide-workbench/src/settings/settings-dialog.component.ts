@@ -83,62 +83,68 @@ import {
             </div>
           }
 
-          <nav class="dc-tree" role="tree" aria-label="Settings hierarchy">
-            @for (node of filteredTree(); track node.id) {
-              <div class="dc-tree-branch" role="none">
-                <div class="dc-tree-row">
-                  @if (node.children?.length) {
+          @if (filteredTree().length > 0) {
+            <nav class="dc-tree" role="tree" aria-label="Settings hierarchy">
+              @for (node of filteredTree(); track node.id) {
+                <div class="dc-tree-branch" role="none">
+                  <div class="dc-tree-row" role="none">
+                    @if (node.children?.length) {
+                      <span
+                        class="dc-tree-toggle"
+                        aria-hidden="true"
+                        (click)="toggleNodeExpanded(node.id)"
+                      >
+                        <dc-icon
+                          [name]="isExpanded(node.id) ? 'chevron-down' : 'chevron-right'"
+                          [size]="12"
+                        />
+                      </span>
+                    } @else {
+                      <span class="dc-tree-spacer" aria-hidden="true"></span>
+                    }
                     <button
                       type="button"
-                      class="dc-tree-toggle"
-                      [attr.aria-label]="
-                        isExpanded(node.id) ? 'Collapse ' + node.label : 'Expand ' + node.label
+                      role="treeitem"
+                      class="dc-tree-item"
+                      [class.active]="activePage() === node.id"
+                      [attr.aria-selected]="activePage() === node.id"
+                      [attr.aria-expanded]="
+                        node.children?.length ? isExpanded(node.id) || !!searchQuery().trim() : null
                       "
-                      [attr.aria-expanded]="isExpanded(node.id)"
-                      (click)="toggleNodeExpanded(node.id)"
+                      (click)="navigateTo(node.id)"
+                      (keydown.arrowRight)="
+                        node.children?.length && !isExpanded(node.id) && toggleNodeExpanded(node.id)
+                      "
+                      (keydown.arrowLeft)="
+                        node.children?.length && isExpanded(node.id) && toggleNodeExpanded(node.id)
+                      "
                     >
-                      <dc-icon
-                        [name]="isExpanded(node.id) ? 'chevron-down' : 'chevron-right'"
-                        [size]="12"
-                      />
+                      {{ node.label }}
                     </button>
-                  } @else {
-                    <span class="dc-tree-spacer" aria-hidden="true"></span>
-                  }
-                  <button
-                    type="button"
-                    role="treeitem"
-                    class="dc-tree-item"
-                    [class.active]="activePage() === node.id"
-                    [attr.aria-selected]="activePage() === node.id"
-                    (click)="navigateTo(node.id)"
-                  >
-                    {{ node.label }}
-                  </button>
-                </div>
-
-                @if (node.children?.length && (isExpanded(node.id) || searchQuery().trim())) {
-                  <div class="dc-tree-children" role="group">
-                    @for (child of node.children; track child.id) {
-                      <button
-                        type="button"
-                        role="treeitem"
-                        class="dc-tree-item dc-tree-child"
-                        [class.active]="activePage() === child.id"
-                        [attr.aria-selected]="activePage() === child.id"
-                        (click)="navigateTo(child.id)"
-                      >
-                        {{ child.label }}
-                      </button>
-                    }
                   </div>
-                }
-              </div>
-            }
-            @if (filteredTree().length === 0) {
-              <div class="dc-empty-tree">No settings match "{{ searchQuery() }}".</div>
-            }
-          </nav>
+
+                  @if (node.children?.length && (isExpanded(node.id) || searchQuery().trim())) {
+                    <div class="dc-tree-children" role="group">
+                      @for (child of node.children; track child.id) {
+                        <button
+                          type="button"
+                          role="treeitem"
+                          class="dc-tree-item dc-tree-child"
+                          [class.active]="activePage() === child.id"
+                          [attr.aria-selected]="activePage() === child.id"
+                          (click)="navigateTo(child.id)"
+                        >
+                          {{ child.label }}
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </nav>
+          } @else {
+            <div class="dc-empty-tree" role="status">No settings match "{{ searchQuery() }}".</div>
+          }
         </aside>
 
         <section class="dc-settings-main" aria-label="Settings page">

@@ -2,55 +2,59 @@
 
 Cross-platform IDE for software development (modeled after WebStorm / IntelliJ Islands UI), built with **Tauri 2**, **Rust**, **Angular 22 (zoneless)**, **GuiExpert Table**, and a modular Rust-backed **Super-Editor** (starting from `editlicious`'s `ed-core`).
 
-## Implemented Capabilities (Waves 1 - 3)
+## Implemented Capabilities (Waves 1 - 4)
 
-- **Languages**: JavaScript, TypeScript, Rust, SQL, HTML, CSS/SCSS/Tailwind, Svelte, JSON, XML, Markdown, SVG (with live sanitized split preview)
-- **Super-Editor**: Rope engine (`dc-editor-core`), mouse/word/line/block selection, multi-cursor, minimap, sticky scroll, folding, inline Git blame/hunks, Error Lens diagnostics, read-only & 9-encoding picker, large-file guardrails, cascading WebStorm tab context menus, `Copy Path/Reference...`, `Create Gist...`, and Live Share remote carets
-- **Core IDE & Developer Tools**: Git-Browser (3-column commit graph, staging, changelists, interactive rebase, PR review), File-Compare (2-/3-way diff & merge), DAP Debugger (Node/TS/Rust + Disassembly/Hex Memory), Test Explorer & Live Unit Testing, HTTP/REST/GraphQL Client, Docker & Registry Explorer, SQL Database Studio, Multi-Tab PTY Shell with inline Terminal AI (`Cmd+I`)
-- **Wave-3 Platform**: Security Center (Workspace Trust / Restricted Mode, Crash Recovery, Secret Detection, Audit, `.env` Manager), SQLite WAL + FTS5 Background Indexer & Code Analysis (Complexity, Clones, Dead Code), Autonomous AI Agent & Codebase Q&A, Frontend Web Studio (Live Preview + CDP DevTools + OpenAPI/GraphQL Explorer), CPU Flamegraph & Heap Leak Profiler, Open VSX Plugin Marketplace & Sandboxed WASM Extension Host, Remote SSH/SFTP, Dev Containers & Kubernetes Explorer, Architecture & Dependency Graph (Tarjan cycles, boundary rules, Mermaid/SVG export), and CRDT Real-Time Collaboration (Live Share)
-- **Themes & Icons**: 24 built-in WCAG-AA themes with independent IDE Theme & Editor Color Scheme selection, 136 offline SVG icons across 4 icon themes, OS sync, Compact Mode, and Zen/Presentation/Screencast modes
+- **Languages & Intelligence**: Incremental Tree-sitter AST engine (`tree-sitter` grammars for TypeScript/TSX, JavaScript, Rust, SQL, HTML, CSS, JSON, Markdown) + live LSP 3.17 orchestrator (TS/JS/`vtsls`, Angular, Vue, `rust-analyzer`, HTML/CSS/JSON/Tailwind/Svelte, SQL) with semantic tokens, diagnostics (Error Lens), code actions, multi-file rename, and SVG live sanitized split preview
+- **Super-Editor**: Rust Rope engine (`dc-editor-core`) streamed over viewport frames (`0.11 ms` on 5M lines), word wrap, horizontal scrolling, mouse/word/line/block selection, multi-cursor, minimap, sticky scroll, folding, inline Git blame/hunks, 9-encoding picker, >16 MB large-file guardrails, cascading WebStorm tab context menus, `Copy Path/Reference...`, `Create Gist...`, and Live Share remote carets
+- **Core IDE & Developer Tools**: Complete Git-Browser (push/pull/fetch/clone/reset/rebase/cherry-pick/revert/tags, 3-column commit graph, hunk/line staging, changelists, interactive rebase, GitHub/GitLab PR review), File-Compare (Histogram 2-/3-way diff & merge, `git mergetool`), live DAP 1.60 Debugger (`codelldb`/`js-debug-dap` + Disassembly/Hex Memory + GuiExpert grids), Streaming Test Runner (`vitest`/`jest`/`playwright`/`node --test`/`cargo nextest` + `llvm-cov` + Live Watch), Native `reqwest`/`rustls` HTTP/REST/GraphQL Client, Live SQL Database Studio (PostgreSQL + MySQL via `sqlx` + SQLite), Live Docker & OCI Registry Explorer, and Real VT100/xterm.js PTY Shell (`@xterm/xterm`) with inline Terminal AI (`Cmd+I`)
+- **Platform & Pro Modules**: Security Center (Workspace Trust / Restricted Mode, Crash Recovery, Secret Detection, real `pnpm`/`npm`/`cargo audit`, `.env` Manager), Async SQLite WAL + FTS5 + Tree-sitter Background Indexer & Code Analysis (Complexity, Clones, Dead Code), Real Streaming LLM Providers (Claude, OpenAI/Codex, Gemini, Ollama) + MCP Stdio/SSE Runtime + Autonomous Tool-Calling AI Agent, Frontend Web Studio (SSE Live Reload Preview + `tokio-tungstenite` CDP DevTools + OpenAPI/GraphQL Explorer), V8 CPU Flamegraph & Heap Leak Profiler, Open VSX Marketplace & `wasmi` Sandboxed WASM Extension Host, Live Remote SSH/SFTP, Dev Containers & Kubernetes (`kubectl`/`helm`) Explorer, Precision Architecture & Dependency Graph (Tarjan cycles, boundary rules, Mermaid/SVG export), and Persistent WebSocket CRDT Collaboration (Live Share)
+- **Standalone Products & `dc` CLI**: Shipped alongside the flagship IDE are 4 standalone desktop apps (`super-editor-app`, `file-compare-app`, `git-browser-app`, `shell-app`) sharing `@dev-commander/tauri-adapters` and `apps/tauri-bridge`, plus the cross-platform `dc` CLI binary (`crates/dc-cli`)
+- **Themes & Accessibility**: 24 built-in themes (10 light, 14 dark) with independent IDE Theme & Editor Color Scheme selection, 136 offline SVG icons across 4 icon themes, verified with **0 critical/serious WCAG AA AXE violations across all 24 themes**
 
 ## Monorepo Layout (pnpm Workspaces + Cargo Workspace)
 
-Core features are structured as 20 Tauri-free Rust crates and 6 reusable Angular packages so flagship capabilities also ship as standalone apps (**Super-Editor**, **File-Compare**, **Git-Browser**, **Shell-Console**):
+Core features are structured as **21 Tauri-free Rust crates** (27 total Cargo workspace members including the 5 Tauri desktop apps and `dc-tauri-bridge`) and **7 reusable Angular packages**:
 
 ```text
 crates/
   dc-core/          Shared domain types, 24 themes, security/trust, recovery, diagnostics, workspaces, tasks
-  dc-editor-core/   Super-Editor Rust engine (Rope, frames, folding, semantic tokens, Emmet, SVG)
-  dc-diff/          File-Compare & 3-way merge engine
-  dc-git/           Git-Browser engine, Metro graph layout, interactive rebase, Gists
+  dc-cli/           Cross-platform `dc` launcher & extension authoring CLI (`dc ext init|pack`)
+  dc-editor-core/   Super-Editor Rust engine (Rope, Tree-sitter AST, frames, folding, semantic tokens, Emmet, SVG)
+  dc-diff/          File-Compare (Histogram/Myers/Patience) & 3-way merge engine
+  dc-git/           Git-Browser engine, Metro graph layout, interactive rebase, PR review, Gists
   dc-shell/         Cross-platform PTY shell & AI CLI agent profiles
-  dc-lsp/           LSP client (TS/JS, Rust, Web/Svelte/Tailwind, semantic tokens)
-  dc-sql/           SQL Studio engine (introspection, execution, export)
-  dc-docker/        Docker Engine, Compose & Registry Explorer
-  dc-ai/            AI providers, Autonomous Agent loop, code review, terminal AI, MCP
-  dc-debug/         DAP debugger, process picker, disassembly & hex memory
-  dc-test/          Test runner, Live Unit Testing & coverage parser
-  dc-http/          HTTP/REST/GraphQL client & OpenAPI/GraphQL schema explorer
-  dc-ext/           Declarative extensions, Open VSX Marketplace (SHA-256) & WASM Sandbox host
-  dc-index/         SQLite WAL + FTS5 background indexer, code metrics, clones & dead code
-  dc-devtools/      Chrome DevTools Protocol (CDP) session engine & loopback static preview server
-  dc-profile/       V8 CPU flamegraph, heap snapshot leak diff & IDE self-profiler
-  dc-remote/        SSH config/tunnels, SFTP browser & Dev Containers
-  dc-k8s/           Kubernetes explorer (workloads, masked secrets, Helm, live YAML diff)
-  dc-arch/          Dependency graph, Tarjan SCC cycles, coupling metrics, rules & Mermaid/SVG export
-  dc-collab/        Pure-Rust RGA text CRDT co-editing, host approval, roles & follow mode
+  dc-lsp/           LSP 3.17 orchestrator (10 language servers, trust gate, semantic tokens, rename)
+  dc-sql/           Live SQL Studio engine (SQLite + sqlx PostgreSQL/MySQL, cancellation, EXPLAIN, export)
+  dc-docker/        Live Docker Engine, YAML 1.2 Compose & OCI Registry HTTP client
+  dc-ai/            Live streaming LLM transport (Claude/OpenAI/Gemini/Ollama), MCP runtime & Autonomous Agent
+  dc-debug/         Live DAP 1.60 debugger, process picker, disassembly & hex memory
+  dc-test/          Streaming test runner (Vitest/Jest/Playwright/Node/Cargo/Nextest), Live Watch & coverage
+  dc-http/          Native reqwest/rustls HTTP/REST/GraphQL client & OpenAPI/GraphQL schema explorer
+  dc-ext/           Declarative extensions, live Open VSX Marketplace (SHA-256) & wasmi WASM Sandbox host
+  dc-index/         Async SQLite WAL + FTS5 + Tree-sitter background indexer, code metrics, clones & dead code
+  dc-devtools/      Live tokio-tungstenite CDP client & SSE live-reload loopback static preview server
+  dc-profile/       V8 CPU flamegraph, heap snapshot leak diff, live V8 capture & bounded IDE self-profiler
+  dc-remote/        Live OpenSSH config/tunnels, SFTP browser & Dev Containers
+  dc-k8s/           Live Kubernetes (`kubectl`/`helm`) explorer (workloads, masked secrets, logs, port-forward, YAML diff)
+  dc-arch/          Precision dependency graph (`toml`, `tsconfig extends`, Rust 2018), Tarjan SCC cycles & Mermaid/SVG export
+  dc-collab/        Idempotent chunked RGA CRDT co-editing & persistent WebSocket Live Share server/client
 packages/
-  ui-kit/           @dev-commander/ui-kit (24 themes, 136 SVG icons, docking, cascading menus, command history)
+  ui-kit/           @dev-commander/ui-kit (24 WCAG-AA themes, 136 SVG icons, docking, cascading menus, command history)
+  tauri-adapters/   @dev-commander/tauri-adapters (shared desktop IPC adapters for IDE & standalone apps)
   super-editor/     @dev-commander/super-editor
   file-compare/     @dev-commander/file-compare
   git-browser/      @dev-commander/git-browser
   shell-console/    @dev-commander/shell-console
-  ide-workbench/    @dev-commander/ide-workbench
+  ide-workbench/    @dev-commander/ide-workbench (45 granular `@defer` secondary entrypoints)
 apps/
+  tauri-bridge/     Shared feature-gated Tauri IPC command crate (`dc-tauri-bridge`)
   ide/              Flagship Dev Commander IDE (Angular 22 zoneless + Tauri 2 src-tauri/)
-  super-editor-app/ Standalone Super-Editor app
-  file-compare-app/ Standalone File-Compare app
-  git-browser-app/  Standalone Git-Browser app
-  shell-app/        Standalone Shell Console app
+  super-editor-app/ Standalone Super-Editor desktop app
+  file-compare-app/ Standalone File-Compare desktop app (`git mergetool` compatible)
+  git-browser-app/  Standalone Git-Browser desktop app
+  shell-app/        Standalone Shell Console desktop app (`--profile`)
 docs/
-  architecture.md          Full architecture, IPC contract, ADRs & benchmarks
+  architecture.md          Full architecture, IPC contract, ADRs & Wave-4 benchmarks
   editlicious-analysis.md  Analysis: copy editlicious vs. new Super-Editor
   ui-spec.md               UI & feature inventory derived from .vorlagen/ui/
 ```
@@ -70,12 +74,15 @@ docs/
 | `pnpm install` | Install monorepo dependencies |
 | `pnpm start` | Start Angular 22 dev server (`http://localhost:1460`) |
 | `pnpm tauri:dev` | Start Dev Commander desktop app (Tauri 2 + Angular 22) |
-| `pnpm build` | Build production frontend |
-| `pnpm test` | Run Vitest unit tests |
-| `pnpm lint` | Run ESLint + angular-eslint |
+| `pnpm build` / `pnpm build:all` | Build flagship IDE / all 5 Angular apps |
+| `pnpm test` | Run Vitest unit & Tauri adapter contract tests |
+| `pnpm test:e2e` | Run Playwright E2E journeys & full 24-theme WCAG AA AXE audit |
+| `pnpm ipc:check` | Verify 100% Rust <-> TypeScript Tauri IPC wiring (0 dead/missing/mock commands) |
+| `pnpm lint` | Run ESLint + angular-eslint across all 5 apps |
 | `pnpm format` / `pnpm format:check` | Format / check TypeScript, HTML, CSS |
-| `pnpm rust:fmt` / `pnpm rust:lint` / `pnpm rust:test` | Rust formatting, Clippy (`-D warnings`), workspace tests |
-| `pnpm check` | Run complete verification gate (frontend + Rust) |
+| `pnpm rust:fmt` / `pnpm rust:lint` / `pnpm rust:test` | Rust formatting, Clippy (`-D warnings`), workspace tests (27 crates) |
+| `pnpm bench:rust` | Run Release Rust performance benchmarks |
+| `pnpm check` | Run complete verification gate (boundaries, IPC, icons, versions, notices, format, lint, test, build:all, Rust) |
 
 ## License
 

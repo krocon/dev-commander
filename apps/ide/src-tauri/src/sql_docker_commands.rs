@@ -5,11 +5,9 @@ use dc_docker::{
     RegistryHttpClient, RegistryRepository, RegistryTag, build_exec_shell_args,
 };
 use dc_sql::{
-    ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExplainPlanResult, ExportFormat,
-    InlineUpdatePreview, QueryResult, SqlCancelHandle, SqlCellValue, SqlDialect, SqlQueryOptions,
-    SqlStatementSpan, build_inline_update_preview, execute_sql_query, explain_sql_query,
-    export_query_result_for_dialect, introspect_sql_schema, split_sql_statements_for_dialect,
-    test_sql_connection,
+    ConnectionConfig, ExplainPlanResult, ExportFormat, InlineUpdatePreview, QueryResult,
+    SqlCancelHandle, SqlCellValue, SqlDialect, SqlStatementSpan, build_inline_update_preview,
+    explain_sql_query, export_query_result_for_dialect, split_sql_statements_for_dialect,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -106,52 +104,6 @@ impl DockerStreamRegistry {
 // ---------------------------------------------------------------------------
 // Prompt 054-A: Multi-Dialect Live SQL Commands (SQLite, PostgreSQL, MySQL)
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn sql_test_connection_live(config: ConnectionConfig) -> DcResult<ConnectionTestResult> {
-    test_sql_connection(&config).await
-}
-
-#[tauri::command]
-pub async fn sql_introspect_schema_live(config: ConnectionConfig) -> DcResult<DatabaseSchema> {
-    introspect_sql_schema(&config).await
-}
-
-#[allow(clippy::too_many_arguments)]
-#[tauri::command]
-pub async fn sql_execute_query_live(
-    config: ConnectionConfig,
-    sql: String,
-    limit: Option<usize>,
-    offset: Option<usize>,
-    query_id: Option<String>,
-    timeout_ms: Option<u64>,
-    read_only: Option<bool>,
-    state: State<'_, BackendState>,
-) -> DcResult<QueryResult> {
-    let cancel = SqlCancelHandle::new();
-    let qid = query_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if let Some(ref id) = qid {
-        state.sql_registry.register(id.clone(), cancel.clone());
-    }
-
-    let opts = SqlQueryOptions {
-        limit,
-        offset,
-        timeout_ms,
-        read_only: read_only.unwrap_or(config.read_only),
-    };
-    let result = execute_sql_query(&config, &sql, &opts, cancel).await;
-
-    if let Some(ref id) = qid {
-        state.sql_registry.remove(id);
-    }
-    result
-}
 
 #[tauri::command]
 pub async fn sql_cancel_query(query_id: String, state: State<'_, BackendState>) -> DcResult<bool> {

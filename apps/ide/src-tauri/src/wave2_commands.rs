@@ -1,19 +1,15 @@
 use crate::commands::BackendState;
 use dc_core::{
-    CliLaunchAction, DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo,
-    ParsedCliInvocation, ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry,
-    TodoEntry, WorkspaceTask, check_safe_delete, create_scratch_file, default_config_dir,
+    DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo, ParsedCliInvocation,
+    ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
+    WorkspaceTask, check_safe_delete, create_scratch_file, default_config_dir,
     detect_listening_ports, list_scratches, load_profile_store, load_workspace_tasks,
-    parse_cli_args, parse_cli_args_strict, preview_safe_move_file, resolve_editorconfig,
-    save_profile_store, scan_workspace_todos,
+    parse_cli_args_strict, preview_safe_move_file, resolve_editorconfig, save_profile_store,
+    scan_workspace_todos,
 };
 use dc_debug::{
     DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs, detect_debug_adapters,
     load_workspace_launch_configs, save_dev_commander_launch_config,
-};
-use dc_editor_core::{
-    BracketColorSpan, Document, LanguageId, PostfixExpansion, SsrMatch,
-    compute_bracket_color_spans, expand_postfix, structural_search,
 };
 use dc_ext::{
     ExtensionRegistryState, ImportPreviewItem, ImportedSnippet, ImportedThemeTokens,
@@ -22,8 +18,7 @@ use dc_ext::{
     set_extension_enabled,
 };
 use dc_git::{
-    PullRequestSummary, RebasePlanItem, list_pull_requests, stage_hunk_patch,
-    suggest_conventional_scopes, validate_rebase_plan,
+    PullRequestSummary, list_pull_requests, stage_hunk_patch, suggest_conventional_scopes,
 };
 use dc_http::{
     CodeSnippetLanguage, HISTORY_FILE_NAME, HttpDocument, HttpExecutionOptions, HttpHistoryEntry,
@@ -31,8 +26,7 @@ use dc_http::{
     parse_http_document, send_http_request_with_jar,
 };
 use dc_test::{
-    CoverageReport, LiveTestingPlan, TestDiscoveryResult, TestNode, discover_workspace_tests,
-    parse_coverage_auto, plan_affected_tests,
+    LiveTestingPlan, TestDiscoveryResult, TestNode, discover_workspace_tests, plan_affected_tests,
 };
 use std::path::PathBuf;
 
@@ -96,19 +90,6 @@ pub async fn test_discover_workspace(workspace_root: String) -> DcResult<TestDis
     tokio::task::spawn_blocking(move || discover_workspace_tests(&root))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn test_parse_coverage(
-    content: String,
-    path_hint: Option<String>,
-) -> DcResult<CoverageReport> {
-    tokio::task::spawn_blocking(move || {
-        let hint = path_hint.map(PathBuf::from);
-        parse_coverage_auto(hint.as_deref(), &content)
-    })
-    .await
-    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -180,45 +161,6 @@ pub async fn http_load_history(config_dir: Option<String>) -> DcResult<Vec<HttpH
     tokio::task::spawn_blocking(move || {
         let store = HttpHistoryStore::new(dir.join(HISTORY_FILE_NAME));
         store.load()
-    })
-    .await
-    .map_err(join_err)?
-}
-
-// ---------------------------------------------------------------------------
-// Prompt 021-023 & 028: Super-Editor Wave-2 Operations (SSR, Postfix, Brackets)
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn editor_structural_search(
-    text: String,
-    pattern: String,
-    replacement: Option<String>,
-) -> DcResult<Vec<SsrMatch>> {
-    tokio::task::spawn_blocking(move || {
-        Ok(structural_search(&text, &pattern, replacement.as_deref()))
-    })
-    .await
-    .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn editor_expand_postfix(
-    line_prefix: String,
-    language: LanguageId,
-) -> DcResult<Option<PostfixExpansion>> {
-    Ok(expand_postfix(&line_prefix, language))
-}
-
-#[tauri::command]
-pub async fn editor_compute_brackets(
-    text: String,
-    first_line: usize,
-    visible_rows: usize,
-) -> DcResult<Vec<BracketColorSpan>> {
-    tokio::task::spawn_blocking(move || {
-        let doc = Document::from_text(&text);
-        Ok(compute_bracket_color_spans(&doc, first_line, visible_rows))
     })
     .await
     .map_err(join_err)?
@@ -331,11 +273,6 @@ pub async fn core_detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
         .map_err(join_err)?
 }
 
-#[tauri::command]
-pub async fn core_parse_cli_args(args: Vec<String>) -> DcResult<CliLaunchAction> {
-    Ok(parse_cli_args(&args))
-}
-
 /// Process-level CLI arguments captured when `dev-commander` was launched (e.g. via `dc`).
 #[derive(Debug, Default)]
 pub struct IdeCliLaunchState {
@@ -386,11 +323,6 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
     tokio::task::spawn_blocking(move || list_pull_requests(&repo))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn git_validate_rebase_plan(plan: Vec<RebasePlanItem>) -> DcResult<()> {
-    validate_rebase_plan(&plan)
 }
 
 // ---------------------------------------------------------------------------

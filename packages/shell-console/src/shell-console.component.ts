@@ -256,7 +256,8 @@ let nextTabSeq = 1;
           @for (tab of tabs(); track tab.id) {
             <div
               class="shell-panes"
-              role="tabpanel"
+              role="region"
+              [attr.aria-label]="'Terminal session ' + tab.title"
               [hidden]="tab.id !== activeTabId()"
               [class.hidden-tab]="tab.id !== activeTabId()"
               [class.split-right]="tab.splitMode === 'right'"

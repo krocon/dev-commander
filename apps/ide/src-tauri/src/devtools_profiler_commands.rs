@@ -373,7 +373,7 @@ pub async fn profile_record_editor_frame(
 }
 
 #[tauri::command]
-pub async fn profile_record_ipc_sample(
+pub async fn profile_record_ipc_metric(
     command: String,
     duration_ms: f64,
     state: tauri::State<'_, BackendState>,

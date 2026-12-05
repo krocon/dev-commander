@@ -25,7 +25,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm boundaries:check && pnpm version:check && pnpm notices:check
+      - run: pnpm boundaries:check && pnpm ipc:check && pnpm icons:check && pnpm version:check && pnpm notices:check
 
   bundle:
     name: Build Installer (${{ matrix.target }})
@@ -72,13 +72,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:all
 
+      - name: Build dc CLI binary (release)
+        run: cargo build --release --bin dc
+
       - name: Run Tauri release bundle (or dry-run)
         env:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry-run enabled: verifying Rust release build for ${{ matrix.target }}"
-            cargo test --release -- --ignored measure_
+            echo "Dry-run enabled: verifying Rust release build & benchmarks for ${{ matrix.target }}"
+            cargo test --release -- --ignored measure_ --nocapture
           else
             pnpm --filter @dev-commander/ide tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            pnpm --filter @dev-commander/super-editor-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            pnpm --filter @dev-commander/file-compare-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            pnpm --filter @dev-commander/git-browser-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            pnpm --filter @dev-commander/shell-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
           fi

@@ -10,8 +10,7 @@ use dc_editor_core::{
     BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition, EditorSession,
     EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection, MoveGranularity,
     SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words,
-    compute_fold_ranges, compute_sticky_lines, extract_structure_outline, parse_syntax_tree,
-    search_document,
+    compute_sticky_lines, extract_structure_outline, parse_syntax_tree, search_document,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -1114,35 +1113,6 @@ pub async fn editor_get_buffer_sticky_lines(
     })
     .await
     .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn editor_get_outline(text: String, language: LanguageId) -> DcResult<Vec<SymbolNode>> {
-    tokio::task::spawn_blocking(move || extract_structure_outline(&text, language))
-        .await
-        .map_err(join_err)
-}
-
-#[tauri::command]
-pub async fn editor_get_folds(text: String, language: LanguageId) -> DcResult<Vec<FoldRange>> {
-    tokio::task::spawn_blocking(move || compute_fold_ranges(&text, language))
-        .await
-        .map_err(join_err)
-}
-
-#[tauri::command]
-pub async fn editor_get_sticky_lines(
-    text: String,
-    language: LanguageId,
-    top_line: usize,
-    max_sticky: Option<usize>,
-) -> DcResult<Vec<StickyLine>> {
-    tokio::task::spawn_blocking(move || {
-        let tree = parse_syntax_tree(&text, language);
-        compute_sticky_lines(&tree, top_line, max_sticky.unwrap_or(5))
-    })
-    .await
-    .map_err(join_err)
 }
 
 #[cfg(test)]

@@ -9,8 +9,7 @@ use dc_debug::{
     detect_debug_adapters, expand_launch_configuration, extract_inline_values,
 };
 use dc_http::{
-    HISTORY_FILE_NAME, HttpEnvConfig, HttpExecutionOptions, HttpHistoryStore, HttpRequestBlock,
-    HttpResponseData, current_iso8601_utc, load_env_config, send_http_request_with_jar,
+    HISTORY_FILE_NAME, HttpEnvConfig, HttpHistoryStore, current_iso8601_utc, load_env_config,
 };
 use dc_test::{
     CoverageReport, LiveTestWatcher, LiveTestingPlan, TestCaseResult, TestRunEvent, TestRunRequest,
@@ -842,29 +841,4 @@ pub async fn http_clear_history(config_dir: Option<String>) -> DcResult<()> {
     })
     .await
     .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn http_execute_request_live(
-    request: HttpRequestBlock,
-    options: Option<HttpExecutionOptions>,
-    config_dir: Option<String>,
-    state: State<'_, BackendState>,
-) -> DcResult<HttpResponseData> {
-    let opts = options.unwrap_or_default();
-    let response =
-        send_http_request_with_jar(&request, &opts, Some(Arc::clone(&state.http_cookie_jar)))
-            .await?;
-
-    let dir = resolve_config_dir(config_dir);
-    let req_clone = request.clone();
-    let resp_clone = response.clone();
-    let env_name = opts.environment.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        let store = HttpHistoryStore::new(dir.join(HISTORY_FILE_NAME));
-        let _ = store.record(&req_clone, &resp_clone, env_name.as_deref(), &[]);
-    })
-    .await;
-
-    Ok(response)
 }

@@ -38,9 +38,9 @@ export interface ShellTabHeaderItem {
           </span>
         }
 
-        <div class="shell-tabs" role="tablist" aria-label="Terminal sessions">
+        <div class="shell-tabs" role="group" aria-label="Terminal sessions">
           @for (tab of tabs(); track tab.id) {
-            <div class="shell-tab" [class.active]="tab.id === activeTabId()" role="presentation">
+            <div class="shell-tab" [class.active]="tab.id === activeTabId()">
               @if (renamingTabId() === tab.id) {
                 <input
                   type="text"
@@ -55,9 +55,8 @@ export interface ShellTabHeaderItem {
               } @else {
                 <button
                   type="button"
-                  role="tab"
                   class="shell-tab-btn"
-                  [attr.aria-selected]="tab.id === activeTabId()"
+                  [attr.aria-current]="tab.id === activeTabId() ? 'page' : null"
                   [title]="tab.cwd"
                   (click)="tabSelected.emit(tab.id)"
                   (dblclick)="renameStarted.emit(tab.id)"

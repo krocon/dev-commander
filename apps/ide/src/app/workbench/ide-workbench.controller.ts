@@ -2,6 +2,7 @@ import {
   DestroyRef,
   ElementRef,
   Injectable,
+  InjectionToken,
   computed,
   effect,
   inject,
@@ -376,6 +377,22 @@ function resolvePath(base: string, target: string): string {
   return `${cleanBase}/${normTarget.replace(/^\.\//, '')}`;
 }
 
+export interface ExternalFileChangeSource {
+  readDiskContent(path: string): Promise<string | null> | string | null;
+  writeDiskContent?(path: string, content: string): Promise<void> | void;
+  subscribe?(onChange: (paths: readonly string[]) => void): () => void;
+}
+
+/**
+ * Optional DI source for external disk synchronization (defaults to `null` in production,
+ * where real Tauri filesystem watcher events and `IdeBackendApi.readTextFile` are used).
+ * Unit tests can provide a controlled fake via `TestBed` without any global window hooks.
+ */
+export const EXTERNAL_FILE_CHANGE_SOURCE = new InjectionToken<ExternalFileChangeSource | null>(
+  'EXTERNAL_FILE_CHANGE_SOURCE',
+  { providedIn: 'root', factory: () => null },
+);
+
 @Injectable()
 export class IdeWorkbenchController {
   readonly themeService = inject(ThemeService);
@@ -467,7 +484,7 @@ export class IdeWorkbenchController {
   } | null>(null);
   private readonly recentSelfSaves = new Map<string, number>();
   private readonly dismissedConflictContent = new Map<string, string>();
-  private readonly externalDiskOverrides = new Map<string, string>();
+  private readonly externalFileSource = inject(EXTERNAL_FILE_CHANGE_SOURCE, { optional: true });
   private externalSyncInFlight = false;
 
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
@@ -977,24 +994,13 @@ export class IdeWorkbenchController {
       this.destroyRef.onDestroy(() => {
         window.removeEventListener('beforeunload', onBeforeUnload);
       });
-
-      const onSimulatedExternalChange = (event: Event): void => {
-        const custom = event as CustomEvent<{
-          readonly path?: string;
-          readonly content?: string;
-          readonly syncImmediately?: boolean;
-        }>;
-        const path = custom.detail?.path?.trim();
-        if (path && typeof custom.detail?.content === 'string') {
-          this.externalDiskOverrides.set(path.replace(/\\/g, '/'), custom.detail.content);
-          if (custom.detail.syncImmediately !== false) {
-            void this.syncOpenFilesWithDisk([path]);
-          }
-        }
-      };
-      window.addEventListener('dc:external-file-change', onSimulatedExternalChange);
+    }
+    if (this.externalFileSource?.subscribe) {
+      const unsubscribeExternal = this.externalFileSource.subscribe((paths) => {
+        void this.syncOpenFilesWithDisk(paths);
+      });
       this.destroyRef.onDestroy(() => {
-        window.removeEventListener('dc:external-file-change', onSimulatedExternalChange);
+        unsubscribeExternal();
       });
     }
     const [info, profiles, persistedOverrides] = await Promise.all([
@@ -2096,9 +2102,7 @@ export class IdeWorkbenchController {
       this.dismissedConflictContent.delete(normPath);
       if (editor) {
         const memoryText = await editor.getBufferText(conflict.bufferId);
-        if (this.externalDiskOverrides.has(normPath)) {
-          this.externalDiskOverrides.set(normPath, memoryText);
-        }
+        await this.externalFileSource?.writeDiskContent?.(normPath, memoryText);
         await editor.saveBufferById(conflict.bufferId);
       }
       this.lastRunMessage.set(`Overwrote ${conflict.title} on disk`);
@@ -2109,8 +2113,8 @@ export class IdeWorkbenchController {
   }
 
   private async readDiskContentForWatch(rawPath: string, normPath: string): Promise<string | null> {
-    if (this.externalDiskOverrides.has(normPath)) {
-      return this.externalDiskOverrides.get(normPath) ?? null;
+    if (this.externalFileSource) {
+      return await this.externalFileSource.readDiskContent(normPath);
     }
     if (!this.backend.isDesktop) {
       return null;

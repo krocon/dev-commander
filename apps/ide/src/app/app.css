@@ -1097,7 +1097,7 @@
 
 .status-pill-remote,
 .status-pill-collab {
-  background: color-mix(in oklab, var(--dc-accent) 13%, transparent);
+  background: color-mix(in oklab, var(--dc-accent) 10%, var(--dc-bg-surface));
   color: var(--dc-accent);
 }
 
