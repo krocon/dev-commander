@@ -124,7 +124,9 @@ export class ThemeService {
       const editorScheme = this.activeEditorScheme();
 
       root.setAttribute('data-dc-theme', ideTheme.id);
+      root.setAttribute('data-dc-theme-mode', ideTheme.mode);
       root.setAttribute('data-ed-scheme', editorScheme.id);
+      root.setAttribute('data-ed-scheme-mode', editorScheme.mode);
       root.setAttribute('data-dc-compact', String(current.compactMode));
       root.setAttribute('data-dc-cvd', String(current.colorVisionDeficiency));
       root.setAttribute('data-dc-alt-toolwindow', String(current.differentToolWindowBackground));

@@ -15,7 +15,13 @@ body {
   font-size: var(--dc-font-size-ui);
   background: var(--dc-bg-canvas);
   color: var(--dc-text);
+  -webkit-font-smoothing: auto;
+  text-rendering: optimizeLegibility;
+}
+
+:root[data-dc-theme-mode='dark'] body {
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 button,

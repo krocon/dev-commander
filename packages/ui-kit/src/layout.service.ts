@@ -176,6 +176,19 @@ export class LayoutService {
     });
   }
 
+  setBottomDockOpen(open: boolean): void {
+    this.state.update((prev) =>
+      prev.bottomDock.open === open ? prev : { ...prev, bottomDock: { ...prev.bottomDock, open } },
+    );
+  }
+
+  activateBottomTool(toolId: string): void {
+    this.state.update((prev) => ({
+      ...prev,
+      bottomDock: { ...prev.bottomDock, open: true, activeToolId: toolId },
+    }));
+  }
+
   resizeBottomDock(heightPx: number): void {
     const clamped = Math.min(900, Math.max(120, Math.round(heightPx)));
     this.state.update((prev) => ({

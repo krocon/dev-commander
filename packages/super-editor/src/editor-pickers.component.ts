@@ -1,4 +1,14 @@
-import { Component, ElementRef, computed, input, output, signal, viewChild } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import {
+  Component,
+  ElementRef,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DcFileIconComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import { EncodingKind, LanguageId, SearchOptions } from './editor-backend.api';
 import { StickyLine } from './ide-features';
@@ -491,9 +501,10 @@ export class EditorEncodingPickerComponent {
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 4px 10px;
+      margin: 2px 14px 6px;
+      padding: 5px 10px;
+      border-radius: var(--dc-radius-sm);
       font-size: 11px;
-      border-bottom: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface-alt);
       color: var(--dc-text);
     }
@@ -569,6 +580,7 @@ export class EditorBannersComponent {
           [value]="query()"
           (input)="queryChange.emit(inputVal($event))"
           (keydown.enter)="navigateMatch.emit(1)"
+          (keydown.shift.enter)="navigateMatch.emit(-1)"
           (keydown.escape)="closed.emit()"
         />
         <span class="se-find-count" aria-live="polite">{{ matchSummary() }}</span>
@@ -693,10 +705,11 @@ export class EditorBannersComponent {
     .se-findbar {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
+      margin: 2px 14px 6px;
       padding: 6px 10px;
-      background: var(--dc-bg-surface);
-      border-bottom: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
     }
 
     .se-find-row {
@@ -710,13 +723,14 @@ export class EditorBannersComponent {
       flex: 1 1 180px;
       min-width: 140px;
       max-width: 320px;
-      padding: 4px 8px;
+      padding: 4px 9px;
       font-size: 12px;
       font-family: var(--dc-font-mono);
       color: var(--dc-text);
       background: var(--ed-bg);
-      border: 1px solid var(--dc-border);
-      border-radius: var(--dc-radius-sm);
+      border: none;
+      border-radius: 6px;
+      box-shadow: inset 0 0 0 1px var(--dc-border-subtle);
     }
 
     .se-find-input:focus {
@@ -737,12 +751,12 @@ export class EditorBannersComponent {
       align-items: center;
       justify-content: center;
       gap: 4px;
-      border: 1px solid transparent;
+      border: none;
       background: transparent;
       color: var(--dc-text-muted);
       font-size: 11px;
-      padding: 3px 6px;
-      border-radius: var(--dc-radius-sm);
+      padding: 4px 7px;
+      border-radius: 6px;
       cursor: pointer;
     }
 
@@ -757,8 +771,8 @@ export class EditorBannersComponent {
     .se-toggle-btn.active,
     .se-icon-btn.active {
       background: var(--dc-bg-selected);
-      border-color: var(--dc-accent);
-      color: var(--dc-text);
+      color: var(--dc-accent);
+      font-weight: 600;
     }
   `,
 })
@@ -778,10 +792,23 @@ export class EditorFindBarComponent {
   readonly replaceAll = output<void>();
   readonly closed = output<void>();
 
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly document = inject(DOCUMENT);
   private readonly findInput = viewChild<ElementRef<HTMLInputElement>>('findInput');
 
-  focusInput(): void {
-    this.findInput()?.nativeElement.focus();
+  focusInput(expectedValue?: string): void {
+    const el = this.findInput()?.nativeElement;
+    if (!el) return;
+    if (expectedValue !== undefined && el.value !== expectedValue) {
+      el.value = expectedValue;
+    }
+    el.focus();
+    el.select();
+  }
+
+  hasFocus(): boolean {
+    const active = this.document.activeElement;
+    return Boolean(active && this.hostRef.nativeElement.contains(active));
   }
 
   inputVal(event: Event): string {
@@ -811,9 +838,7 @@ export class EditorFindBarComponent {
     .se-sticky-bar {
       display: flex;
       flex-direction: column;
-      background: var(--ed-gutter-bg);
-      border-bottom: 1px solid var(--dc-border);
-      box-shadow: var(--dc-shadow);
+      background: var(--dc-bg-surface-alt);
       z-index: 5;
     }
 

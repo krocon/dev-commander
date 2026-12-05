@@ -196,6 +196,20 @@ describe('Wave-2 IDE Modules Integration (Prompts 025 - 032)', () => {
     const fixture = TestBed.createComponent(ServicesPanelComponent);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Services & Tasks');
+
+    const emittedActions: string[] = [];
+    fixture.componentInstance.notificationAction.subscribe((record) => {
+      emittedActions.push(record.actionCommandId ?? '');
+    });
+    fixture.componentInstance.activeTab.set('notifications');
+    fixture.detectChanges();
+
+    const openBrowserBtn = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('button'),
+    ).find((btn) => btn.textContent?.includes('Open Browser'));
+    expect(openBrowserBtn).toBeTruthy();
+    openBrowserBtn?.click();
+    expect(emittedActions).toEqual(['services.openPort.1460']);
   });
 
   it('renders Git Changelists/Shelf, Interactive Rebase, PRs, and 3-way merge checkboxes (Prompt 031)', async () => {

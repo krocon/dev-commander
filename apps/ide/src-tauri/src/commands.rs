@@ -9,9 +9,10 @@ use dc_core::{
     HistoryAction, HistorySnapshot, KeyBindingEntry, KeymapConfig, KeymapConflict,
     LocalHistoryStore, ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor,
     WorkspaceFileEntry, WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit,
-    WorkspaceSearchOptions, WorkspaceState, atomic_write_bytes, builtin_themes, current_app_info,
-    default_config_dir, find_linked_files, generate_framework_files, load_run_configurations,
-    save_run_configurations, scan_workspace_packages, write_generated_files,
+    WorkspaceSearchOptions, WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes,
+    current_app_info, default_config_dir, find_linked_files, generate_framework_files,
+    load_run_configurations, save_run_configurations, scan_workspace_packages,
+    write_generated_files,
 };
 use dc_diff::{
     DiffOptions, DirDiffEntry, DirDiffFilter, FullDiffResult, MergeResult, compare_directories,
@@ -51,13 +52,40 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
+
+struct ActiveWorkspaceWatcher {
+    root: PathBuf,
+    _watcher: WorkspaceWatcher,
+}
+
+struct ActiveStaticServer {
+    root: PathBuf,
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveStaticServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticServerInfo {
+    pub port: u16,
+    pub url: String,
+    pub root_dir: String,
+}
 
 /// Shared native backend state owned by Tauri and accessed with short-lived locks.
 pub struct BackendState {
     pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
     pub pty: Arc<PtyManager>,
+    watcher: Mutex<Option<ActiveWorkspaceWatcher>>,
+    static_server: Mutex<Option<ActiveStaticServer>>,
     next_editor_id: AtomicU64,
 }
 
@@ -66,6 +94,8 @@ impl Default for BackendState {
         Self {
             editors: Arc::new(Mutex::new(HashMap::new())),
             pty: Arc::new(PtyManager::new()),
+            watcher: Mutex::new(None),
+            static_server: Mutex::new(None),
             next_editor_id: AtomicU64::new(1),
         }
     }
@@ -1145,6 +1175,356 @@ fn reveal_path_native(path: &std::path::Path) -> DcResult<()> {
         })
 }
 
+pub(crate) fn validate_external_url(url: &str) -> DcResult<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "URL must not be empty",
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "URL must not contain control characters",
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Only http:// and https:// URLs can be opened in the browser",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> DcResult<()> {
+    let validated = validate_external_url(&url)?;
+    tokio::task::spawn_blocking(move || open_url_native(&validated))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn watch_workspace_files(
+    app: AppHandle,
+    state: State<'_, BackendState>,
+    root_path: String,
+) -> DcResult<()> {
+    let target = PathBuf::from(root_path.trim());
+    if !target.exists() || !target.is_dir() {
+        return Ok(());
+    }
+
+    {
+        let guard = state
+            .watcher
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "watcher lock poisoned"))?;
+        if guard.as_ref().is_some_and(|active| active.root == target) {
+            return Ok(());
+        }
+    }
+
+    let watch_root = target.clone();
+    let (watcher, rx) = tokio::task::spawn_blocking(move || {
+        WorkspaceWatcher::new(&watch_root, std::time::Duration::from_millis(200))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+
+    {
+        let mut guard = state
+            .watcher
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "watcher lock poisoned"))?;
+        *guard = Some(ActiveWorkspaceWatcher {
+            root: target,
+            _watcher: watcher,
+        });
+    }
+
+    std::thread::spawn(move || {
+        while let Ok(batch) = rx.recv() {
+            if !batch.is_empty() {
+                let _ = app.emit("dc://file-changed", &batch);
+            }
+        }
+    });
+
+    Ok(())
+}
+
+fn content_type_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("wasm") => "application/wasm",
+        Some("txt" | "md") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn decode_url_path(raw: &str) -> String {
+    let without_query = raw.split(['?', '#']).next().unwrap_or("/");
+    let bytes = without_query.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn handle_static_http_client(mut stream: std::net::TcpStream, canonical_root: &std::path::Path) {
+    use std::io::{Read, Write};
+
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let mut buf = [0u8; 4096];
+    let n = match stream.read(&mut buf) {
+        Ok(n) if n > 0 => n,
+        _ => return,
+    };
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let first_line = req.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("/");
+    if method != "GET" && method != "HEAD" {
+        let _ = stream.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+
+    let decoded = decode_url_path(raw_target);
+    let rel = decoded.trim_start_matches('/');
+    let mut candidate = if rel.is_empty() {
+        canonical_root.join("index.html")
+    } else {
+        canonical_root.join(rel)
+    };
+    if candidate.is_dir() {
+        candidate = candidate.join("index.html");
+    }
+
+    let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
+        let _ = stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nNot Found",
+        );
+        return;
+    };
+    if !canonical_file.starts_with(canonical_root) || !canonical_file.is_file() {
+        let _ = stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nForbidden",
+        );
+        return;
+    }
+
+    let Ok(body) = std::fs::read(&canonical_file) else {
+        let _ = stream.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    };
+    let mime = content_type_for_path(&canonical_file);
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    if method == "GET" {
+        let _ = stream.write_all(&body);
+    }
+}
+
+fn spawn_static_server(root_dir: &std::path::Path) -> DcResult<ActiveStaticServer> {
+    if !root_dir.exists() || !root_dir.is_dir() {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Static web server root must be an existing directory",
+            root_dir,
+        ));
+    }
+    let canonical_root = std::fs::canonicalize(root_dir).map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to resolve web server root: {err}"),
+        )
+    })?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to bind local web server: {err}"),
+        )
+    })?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to read local web server address: {err}"),
+            )
+        })?
+        .port();
+    listener.set_nonblocking(true).map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to configure local web server socket: {err}"),
+        )
+    })?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_root = canonical_root.clone();
+    std::thread::spawn(move || {
+        while !thread_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let root = thread_root.clone();
+                    std::thread::spawn(move || handle_static_http_client(stream, &root));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok(ActiveStaticServer {
+        root: canonical_root,
+        port,
+        stop,
+    })
+}
+
+#[tauri::command]
+pub async fn start_static_web_server(
+    state: State<'_, BackendState>,
+    root_dir: String,
+    entry_file: String,
+) -> DcResult<StaticServerInfo> {
+    let target_root = PathBuf::from(root_dir.trim());
+    let canonical_target = tokio::task::spawn_blocking(move || {
+        if !target_root.exists() || !target_root.is_dir() {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "Static web server root must be an existing directory",
+                &target_root,
+            ));
+        }
+        std::fs::canonicalize(&target_root).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to resolve web server root: {err}"),
+            )
+        })
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+
+    let clean_entry = entry_file.trim().trim_start_matches('/').to_string();
+    {
+        let guard = state
+            .static_server
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "static server lock poisoned"))?;
+        if let Some(active) = guard.as_ref()
+            && active.root == canonical_target
+        {
+            let url = if clean_entry.is_empty() {
+                format!("http://127.0.0.1:{}/", active.port)
+            } else {
+                format!("http://127.0.0.1:{}/{clean_entry}", active.port)
+            };
+            return Ok(StaticServerInfo {
+                port: active.port,
+                url,
+                root_dir: active.root.to_string_lossy().into_owned(),
+            });
+        }
+    }
+
+    let spawn_root = canonical_target.clone();
+    let active = tokio::task::spawn_blocking(move || spawn_static_server(&spawn_root))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    let port = active.port;
+    let root_str = active.root.to_string_lossy().into_owned();
+
+    {
+        let mut guard = state
+            .static_server
+            .lock()
+            .map_err(|_| DcError::new(DcErrorCode::Internal, "static server lock poisoned"))?;
+        *guard = Some(active);
+    }
+
+    let url = if clean_entry.is_empty() {
+        format!("http://127.0.0.1:{port}/")
+    } else {
+        format!("http://127.0.0.1:{port}/{clean_entry}")
+    };
+    Ok(StaticServerInfo {
+        port,
+        url,
+        root_dir: root_str,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
+#[cfg(target_os = "windows")]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_url_native(url: &str) -> DcResult<()> {
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| DcError::new(DcErrorCode::IoError, format!("Failed to open URL: {err}")))
+}
+
 #[tauri::command]
 pub async fn load_ide_settings_doc(config_dir: Option<String>) -> DcResult<Option<String>> {
     let file = resolve_config_dir(config_dir).join("ide_settings.json");
@@ -1640,5 +2020,60 @@ mod tests {
             .await
             .expect("save layout");
         assert_eq!(saved_layout.left_dock.size_px, 300);
+    }
+
+    #[test]
+    fn validate_external_url_allows_http_and_https_only() {
+        assert_eq!(
+            validate_external_url("  http://localhost:1460  ").expect("valid http"),
+            "http://localhost:1460"
+        );
+        assert_eq!(
+            validate_external_url("https://example.com/path?q=1").expect("valid https"),
+            "https://example.com/path?q=1"
+        );
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("http://localhost:1460\nmalicious").is_err());
+    }
+
+    #[test]
+    fn static_web_server_serves_html_and_blocks_path_traversal() {
+        use std::io::{Read, Write};
+
+        let dir = TempDir::new().expect("temp dir");
+        std::fs::write(
+            dir.path().join("index.html"),
+            "<h1>Hello Dev Commander</h1>",
+        )
+        .expect("write index.html");
+
+        let server = spawn_static_server(dir.path()).expect("spawn static server");
+        assert!(server.port > 0);
+
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
+        stream
+            .write_all(b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write request");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("read response");
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.contains("text/html"));
+        assert!(response.contains("<h1>Hello Dev Commander</h1>"));
+
+        let mut traversal =
+            std::net::TcpStream::connect(("127.0.0.1", server.port)).expect("connect traversal");
+        traversal
+            .write_all(b"GET /../../etc/passwd HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write traversal");
+        let mut bad_resp = String::new();
+        traversal
+            .read_to_string(&mut bad_resp)
+            .expect("read traversal");
+        assert!(
+            bad_resp.starts_with("HTTP/1.1 403") || bad_resp.starts_with("HTTP/1.1 404"),
+            "unexpected traversal response: {bad_resp}"
+        );
     }
 }

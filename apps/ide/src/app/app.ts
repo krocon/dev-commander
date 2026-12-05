@@ -59,6 +59,7 @@ import {
   InlineAiPromptComponent,
   K8sPodShellRequest,
   K8sYamlDiffRequest,
+  ListeningPortItem,
   LocalHistoryLabelDialogComponent,
   LocalHistoryLabelEvent,
   LspDiagnostic,
@@ -66,6 +67,7 @@ import {
   ManifestOpenRequest,
   MarketplacePanelComponent,
   MarketplaceService,
+  NotificationRecord,
   NpmScriptsPanelComponent,
   PowerToolsPanelComponent,
   ProblemsPanelComponent,
@@ -327,6 +329,8 @@ function resolvePath(base: string, target: string): string {
   host: {
     '(window:keydown.f6)': 'cycleWorkbenchFocus($event)',
     '(window:keydown)': 'onWorkbenchKeydown($event)',
+    '(window:focus)': 'onWorkbenchWindowFocus()',
+    '(document:visibilitychange)': 'onDocumentVisibilityChange()',
   },
 })
 export class App implements OnInit {
@@ -366,6 +370,7 @@ export class App implements OnInit {
 
   readonly files = signal<readonly EditorFileTab[]>(INITIAL_FILES);
   readonly activeFileId = signal<string>('package.json');
+  readonly editorFontSize = signal<number>(13);
   readonly activeRunConfig = signal<string>('tauri:dev');
   readonly lastRunMessage = signal<string>('Ready - Dev Commander Islands Workbench');
   readonly settingsOpen = signal<boolean>(false);
@@ -395,6 +400,18 @@ export class App implements OnInit {
   readonly folderModalOpen = signal<boolean>(false);
   readonly folderModalAttach = signal<boolean>(false);
   readonly folderPathDraft = signal<string>('');
+
+  // External file change conflict dialog state (when a dirty open buffer is modified on disk)
+  readonly externalFileConflict = signal<{
+    readonly bufferId: string;
+    readonly title: string;
+    readonly path: string;
+    readonly diskContent: string;
+  } | null>(null);
+  private readonly recentSelfSaves = new Map<string, number>();
+  private readonly dismissedConflictContent = new Map<string, string>();
+  private readonly externalDiskOverrides = new Map<string, string>();
+  private externalSyncInFlight = false;
 
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
   readonly activeEditorFrame = signal<ViewportFrame | null>(null);
@@ -611,6 +628,33 @@ export class App implements OnInit {
     return sharedTerm.access === 'readWrite' ? 'readWrite' : 'readOnly';
   });
 
+  readonly activeBottomToolLabel = computed(() => {
+    switch (this.layoutService.bottomDock().activeToolId) {
+      case 'git':
+        return 'Git Log';
+      case 'terminal':
+        return 'Terminal';
+      case 'find':
+        return 'Find';
+      case 'compare':
+        return 'Compare';
+      case 'problems':
+        return 'Problems';
+      case 'debug':
+        return 'Debug';
+      case 'services':
+        return 'Services';
+      case 'web-studio':
+        return 'Web Studio';
+      case 'profiler':
+        return 'Profiler';
+      case 'remote':
+        return 'Remote / K8s';
+      default:
+        return 'Panel';
+    }
+  });
+
   readonly switcherOpenTabs = computed<readonly SwitcherOpenTabItem[]>(() =>
     this.files().map((file) => ({
       id: file.id,
@@ -627,6 +671,7 @@ export class App implements OnInit {
         return;
       }
       this.securityService.setCurrentWorkspace(root);
+      void this.backend.watchWorkspaceFiles(root);
       void this.refreshProjectContext(root);
     });
 
@@ -634,6 +679,13 @@ export class App implements OnInit {
       const trusted = this.securityService.workspaceTrusted();
       this.aiAgentService.setWorkspaceTrusted(trusted);
       this.remoteService.setWorkspaceTrusted(trusted);
+    });
+
+    effect(() => {
+      const sizePx = this.editorFontSize();
+      if (typeof document !== 'undefined') {
+        document.documentElement.style.setProperty('--dc-font-size-code', `${sizePx}px`);
+      }
     });
   }
 
@@ -643,6 +695,35 @@ export class App implements OnInit {
       void this.actionCatalog.execute(actionId);
     });
     this.destroyRef.onDestroy(() => unlistenMenu());
+    const unlistenFsWatch = await listenDesktopEvent<
+      readonly { readonly path: string; readonly kind: string }[]
+    >('dc://file-changed', (events) => {
+      const paths = events.map((ev) => ev.path).filter((p) => p.length > 0);
+      if (paths.length > 0) {
+        void this.syncOpenFilesWithDisk(paths);
+      }
+    });
+    this.destroyRef.onDestroy(() => unlistenFsWatch());
+    if (typeof window !== 'undefined') {
+      const onSimulatedExternalChange = (event: Event): void => {
+        const custom = event as CustomEvent<{
+          readonly path?: string;
+          readonly content?: string;
+          readonly syncImmediately?: boolean;
+        }>;
+        const path = custom.detail?.path?.trim();
+        if (path && typeof custom.detail?.content === 'string') {
+          this.externalDiskOverrides.set(path.replace(/\\/g, '/'), custom.detail.content);
+          if (custom.detail.syncImmediately !== false) {
+            void this.syncOpenFilesWithDisk([path]);
+          }
+        }
+      };
+      window.addEventListener('dc:external-file-change', onSimulatedExternalChange);
+      this.destroyRef.onDestroy(() => {
+        window.removeEventListener('dc:external-file-change', onSimulatedExternalChange);
+      });
+    }
     const [info, profiles] = await Promise.all([
       this.backend.getAppInfo(),
       this.backend.detectShellProfiles(),
@@ -692,6 +773,7 @@ export class App implements OnInit {
     });
     this.actionCatalog.registerHandler('file.reloadAllFromDisk', () => {
       void this.explorerService.reloadAll();
+      void this.syncOpenFilesWithDisk();
       this.toastService.show('Reloaded workspace from disk', { severity: 'info' });
     });
     this.actionCatalog.registerHandler('file.closeProject', () => {
@@ -708,7 +790,7 @@ export class App implements OnInit {
       }
     });
     this.actionCatalog.registerHandler('file.closeAllProjects', () => {
-      void this.explorerService.closeAllProjects();
+      void this.closeAllProjects();
     });
     this.actionCatalog.registerHandler('view.toggleProject', () => this.selectLeftTool('project'));
     this.actionCatalog.registerHandler('view.toggleStructure', () =>
@@ -718,6 +800,7 @@ export class App implements OnInit {
     this.actionCatalog.registerHandler('view.toggleTerminal', () =>
       this.selectBottomTool('terminal'),
     );
+    this.actionCatalog.registerHandler('view.toggleBottomPanel', () => this.toggleBottomPanel());
     this.actionCatalog.registerHandler('view.splitRight', () => {
       this.layoutService.splitPane(this.layoutService.activePaneId(), 'horizontal');
       void this.editorRef()?.openSplit('horizontal');
@@ -737,8 +820,12 @@ export class App implements OnInit {
     );
     this.actionCatalog.registerHandler('tools.dockerExplorer', () => this.selectLeftTool('docker'));
     this.actionCatalog.registerHandler('tools.databaseStudio', () => this.selectRightTool('sql'));
-    this.actionCatalog.registerHandler('edit.find', () => this.editorRef()?.openFind(false));
-    this.actionCatalog.registerHandler('edit.replace', () => this.editorRef()?.openFind(true));
+    this.actionCatalog.registerHandler('edit.find', () => {
+      void this.editorRef()?.openFind(false);
+    });
+    this.actionCatalog.registerHandler('edit.replace', () => {
+      void this.editorRef()?.openFind(true);
+    });
     this.actionCatalog.registerHandler('edit.findInFiles', () => this.ensureBottomTool('find'));
     this.actionCatalog.registerHandler('edit.replaceInFiles', () => this.ensureBottomTool('find'));
     this.actionCatalog.registerHandler('git.showLog', () => this.selectBottomTool('git'));
@@ -764,6 +851,15 @@ export class App implements OnInit {
     });
     this.actionCatalog.registerHandler('view.screencastMode', () => {
       this.productivityService.toggleViewMode('screencastMode');
+    });
+    this.actionCatalog.registerHandler('view.increaseFontSize', () => {
+      this.increaseEditorFontSize();
+    });
+    this.actionCatalog.registerHandler('view.decreaseFontSize', () => {
+      this.decreaseEditorFontSize();
+    });
+    this.actionCatalog.registerHandler('view.resetFontSize', () => {
+      this.resetEditorFontSize();
     });
     this.actionCatalog.registerHandler('view.toggleDebug', () => this.selectBottomTool('debug'));
     this.actionCatalog.registerHandler('view.toggleTests', () => this.selectLeftTool('tests'));
@@ -803,8 +899,7 @@ export class App implements OnInit {
       this.selectLeftTool('power-tools'),
     );
     this.actionCatalog.registerHandler('tools.notifications', () => {
-      this.servicesInitialTab.set('notifications');
-      this.ensureBottomTool('services');
+      this.openNotificationsCenter();
     });
     // Prompt 034 & Wave-3 actions
     this.actionCatalog.registerHandler('file.openWorkspaceFile', () => {
@@ -1009,7 +1104,23 @@ export class App implements OnInit {
     await this.refreshProjectContext(this.activeProjectRoot());
   }
 
+  async closeAllProjects(): Promise<void> {
+    await this.explorerService.closeAllProjects();
+    await this.editorRef()?.closeAllBuffers(true);
+    this.activeEditorBuffer.set(null);
+    this.activeEditorFrame.set(null);
+    this.activeBufferText.set('');
+    this.externalFileConflict.set(null);
+    this.lastRunMessage.set('Closed all projects and open files');
+    this.toastService.show('Closed all projects', { severity: 'info' });
+  }
+
   onEditorBufferSaved(buffer: BufferSummary): void {
+    if (buffer.path) {
+      const normPath = buffer.path.replace(/\\/g, '/');
+      this.recentSelfSaves.set(normPath, Date.now());
+      this.dismissedConflictContent.delete(normPath);
+    }
     this.toastService.show(`Saved ${buffer.title}`, {
       detail: buffer.path ?? undefined,
       severity: 'success',
@@ -1018,6 +1129,145 @@ export class App implements OnInit {
       void this.testRunnerService.notifyFilesChanged([buffer.path]);
     }
     void this.refreshProjectContext(this.activeProjectRoot());
+  }
+
+  onWorkbenchWindowFocus(): void {
+    void this.syncOpenFilesWithDisk();
+  }
+
+  onDocumentVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void this.syncOpenFilesWithDisk();
+    }
+  }
+
+  async syncOpenFilesWithDisk(changedPaths?: readonly string[]): Promise<void> {
+    if (this.externalSyncInFlight) {
+      return;
+    }
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    this.externalSyncInFlight = true;
+    try {
+      const openBuffers = await editor.getOpenBuffersSnapshot();
+      const filterSet =
+        changedPaths && changedPaths.length > 0
+          ? new Set(changedPaths.map((p) => p.replace(/\\/g, '/')))
+          : null;
+      const now = Date.now();
+
+      for (const buf of openBuffers) {
+        if (!buf.path) {
+          continue;
+        }
+        const normPath = buf.path.replace(/\\/g, '/');
+        if (filterSet && !filterSet.has(normPath)) {
+          continue;
+        }
+        const lastSelfSave = this.recentSelfSaves.get(normPath);
+        if (lastSelfSave !== undefined && now - lastSelfSave < 1200) {
+          continue;
+        }
+
+        const diskContent = await this.readDiskContentForWatch(buf.path, normPath);
+        if (diskContent === null) {
+          continue;
+        }
+
+        const currentText = await editor.getBufferText(buf.id);
+        const normalizedDisk = diskContent.replace(/\r\n/g, '\n');
+        const normalizedCurrent = currentText.replace(/\r\n/g, '\n');
+        if (normalizedDisk === normalizedCurrent) {
+          continue;
+        }
+
+        if (!buf.dirty) {
+          await editor.reloadBufferContent(buf.id, diskContent);
+          if (this.activeEditorBuffer()?.id === buf.id) {
+            this.activeBufferText.set(diskContent);
+          }
+          this.dismissedConflictContent.delete(normPath);
+          this.lastRunMessage.set(`Reloaded ${buf.title} from disk`);
+          this.toastService.show(`Reloaded ${buf.title} from disk`, {
+            detail: buf.path,
+            severity: 'info',
+          });
+        } else {
+          if (this.dismissedConflictContent.get(normPath) === normalizedDisk) {
+            continue;
+          }
+          const existingConflict = this.externalFileConflict();
+          if (!existingConflict || existingConflict.bufferId === buf.id) {
+            this.externalFileConflict.set({
+              bufferId: buf.id,
+              title: buf.title,
+              path: buf.path,
+              diskContent,
+            });
+          }
+        }
+      }
+    } finally {
+      this.externalSyncInFlight = false;
+    }
+  }
+
+  async resolveExternalFileConflict(choice: 'reload' | 'overwrite' | 'keep'): Promise<void> {
+    const conflict = this.externalFileConflict();
+    if (!conflict) {
+      return;
+    }
+    const editor = this.editorRef();
+    const normPath = conflict.path.replace(/\\/g, '/');
+    this.externalFileConflict.set(null);
+
+    if (choice === 'reload') {
+      if (editor) {
+        await editor.reloadBufferContent(conflict.bufferId, conflict.diskContent);
+      }
+      if (this.activeEditorBuffer()?.id === conflict.bufferId) {
+        this.activeBufferText.set(conflict.diskContent);
+      }
+      this.dismissedConflictContent.delete(normPath);
+      this.lastRunMessage.set(`Loaded disk version of ${conflict.title}`);
+      this.toastService.show(`Loaded disk version of ${conflict.title}`, {
+        detail: conflict.path,
+        severity: 'info',
+      });
+    } else if (choice === 'overwrite') {
+      this.recentSelfSaves.set(normPath, Date.now());
+      this.dismissedConflictContent.delete(normPath);
+      if (editor) {
+        const memoryText = await editor.getBufferText(conflict.bufferId);
+        if (this.externalDiskOverrides.has(normPath)) {
+          this.externalDiskOverrides.set(normPath, memoryText);
+        }
+        await editor.saveBufferById(conflict.bufferId);
+      }
+      this.lastRunMessage.set(`Overwrote ${conflict.title} on disk`);
+    } else {
+      this.dismissedConflictContent.set(normPath, conflict.diskContent.replace(/\r\n/g, '\n'));
+      this.lastRunMessage.set(`Kept in-memory changes for ${conflict.title}`);
+    }
+  }
+
+  private async readDiskContentForWatch(rawPath: string, normPath: string): Promise<string | null> {
+    if (this.externalDiskOverrides.has(normPath)) {
+      return this.externalDiskOverrides.get(normPath) ?? null;
+    }
+    if (!this.backend.isDesktop) {
+      return null;
+    }
+    if (!rawPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
+      return null;
+    }
+    try {
+      return await this.backend.readTextFile(rawPath);
+    } catch {
+      return null;
+    }
   }
 
   onEditorBreakpointToggled(line: number): void {
@@ -1149,8 +1399,69 @@ export class App implements OnInit {
   }
 
   openNotificationsCenter(): void {
+    const bottom = this.layoutService.bottomDock();
+    if (
+      bottom.open &&
+      bottom.activeToolId === 'services' &&
+      this.servicesInitialTab() === 'notifications'
+    ) {
+      this.hideBottomPanel();
+      return;
+    }
     this.servicesInitialTab.set('notifications');
     this.ensureBottomTool('services');
+  }
+
+  onServicePortOpenRequested(portItem: ListeningPortItem): void {
+    if (/^https?:\/\//i.test(portItem.url)) {
+      void this.openExternalUrl(portItem.url);
+      return;
+    }
+    const msg = `${portItem.url} is not an HTTP(S) browser URL`;
+    this.lastRunMessage.set(msg);
+    this.toastService.show(msg, { severity: 'info' });
+  }
+
+  onServiceNotificationAction(notification: NotificationRecord): void {
+    const commandId = notification.actionCommandId?.trim() ?? '';
+    if (commandId.startsWith('services.openPort.')) {
+      const port = Number.parseInt(commandId.slice('services.openPort.'.length), 10);
+      if (Number.isFinite(port) && port > 0) {
+        const knownPort = this.servicesStore.ports().find((item) => item.port === port);
+        const url =
+          knownPort && /^https?:\/\//i.test(knownPort.url)
+            ? knownPort.url
+            : `http://localhost:${port}`;
+        void this.openExternalUrl(url);
+        return;
+      }
+    }
+    if (/^https?:\/\//i.test(commandId)) {
+      void this.openExternalUrl(commandId);
+      return;
+    }
+    if (commandId) {
+      void this.actionCatalog.execute(commandId);
+      return;
+    }
+    const urlMatch = /https?:\/\/[^\s)]+/i.exec(notification.message);
+    if (urlMatch) {
+      void this.openExternalUrl(urlMatch[0]);
+    }
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    try {
+      await this.backend.openExternalUrl(url);
+      this.lastRunMessage.set(`Opened ${url} in browser`);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.lastRunMessage.set(`Failed to open ${url}: ${detail}`);
+      this.toastService.show(`Failed to open ${url}`, {
+        detail,
+        severity: 'error',
+      });
+    }
   }
 
   startDebugSelected(): void {
@@ -1182,6 +1493,44 @@ export class App implements OnInit {
     ) {
       event.preventDefault();
       this.recentLocationsOpen.set(true);
+    } else if (!event.defaultPrevented && (event.metaKey || event.ctrlKey) && !event.altKey) {
+      if (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') {
+        event.preventDefault();
+        this.increaseEditorFontSize();
+      } else if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
+        event.preventDefault();
+        this.decreaseEditorFontSize();
+      } else if (!event.shiftKey && (event.key === '0' || event.code === 'Numpad0')) {
+        event.preventDefault();
+        this.resetEditorFontSize();
+      }
+    }
+  }
+
+  increaseEditorFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.editorFontSize() + Math.abs(step)));
+    this.applyEditorFontSize(next);
+    this.lastRunMessage.set(`Font size: ${next}px`);
+    return next;
+  }
+
+  decreaseEditorFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.editorFontSize() - Math.abs(step)));
+    this.applyEditorFontSize(next);
+    this.lastRunMessage.set(`Font size: ${next}px`);
+    return next;
+  }
+
+  resetEditorFontSize(): number {
+    this.applyEditorFontSize(13);
+    this.lastRunMessage.set('Font size: 13px (reset)');
+    return 13;
+  }
+
+  private applyEditorFontSize(sizePx: number): void {
+    this.editorFontSize.set(sizePx);
+    if (typeof document !== 'undefined') {
+      document.documentElement.style.setProperty('--dc-font-size-code', `${sizePx}px`);
     }
   }
 
@@ -1304,7 +1653,58 @@ export class App implements OnInit {
       case 'runFile':
         this.executeCommandInTerminal(`node "${event.node.path}"`);
         break;
+      case 'showNpmScripts':
+        this.showNpmScriptsInLeftSplit(event.node.path);
+        break;
+      case 'runHtmlServer':
+        void this.runHtmlFileInStaticServer(event.node.path, event.node.name);
+        break;
     }
+  }
+
+  showNpmScriptsInLeftSplit(manifestPath?: string): void {
+    if (this.layoutService.leftDock().secondaryToolId !== 'npm') {
+      this.layoutService.setSideSecondaryTool('left', 'npm');
+    }
+    const targetDir = manifestPath
+      ? this.parentDirectoryOf(manifestPath)
+      : this.activeProjectRoot();
+    void this.packagesService.refresh(targetDir || this.activeProjectRoot());
+    this.lastRunMessage.set('Showing npm scripts panel');
+  }
+
+  async runHtmlFileInStaticServer(filePath: string, fileName: string): Promise<void> {
+    const rootDir = this.parentDirectoryOf(filePath) || this.activeProjectRoot();
+    try {
+      const server = await this.backend.startStaticWebServer(rootDir, fileName);
+      this.servicesStore.pushNotification({
+        title: `HTML Server Ready (:${server.port})`,
+        message: `Serving ${rootDir} at ${server.url}`,
+        severity: 'success',
+        source: 'Web Server',
+        actionLabel: 'Open Browser',
+        actionCommandId: server.url,
+      });
+      this.lastRunMessage.set(`Serving ${fileName} at ${server.url}`);
+      this.toastService.show(`Serving ${fileName}`, {
+        detail: server.url,
+        severity: 'success',
+      });
+      await this.openExternalUrl(server.url);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.lastRunMessage.set(`Failed to start web server for ${fileName}: ${detail}`);
+      this.toastService.show(`Failed to start web server`, {
+        detail,
+        severity: 'error',
+      });
+    }
+  }
+
+  private parentDirectoryOf(path: string): string {
+    const normalized = path.replace(/\\/g, '/');
+    const idx = normalized.lastIndexOf('/');
+    return idx > 0 ? normalized.slice(0, idx) : normalized;
   }
 
   onActiveEditorBufferChange(buffer: BufferSummary | null): void {
@@ -1341,6 +1741,10 @@ export class App implements OnInit {
     this.layoutService.toggleSideDock('left', tool);
   }
 
+  toggleLeftDock(): void {
+    this.layoutService.toggleSideDock('left');
+  }
+
   toggleLeftSecondary(tool: string): void {
     this.layoutService.setSideSecondaryTool('left', tool);
   }
@@ -1349,8 +1753,25 @@ export class App implements OnInit {
     this.layoutService.toggleSideDock('right', tool);
   }
 
+  toggleRightDock(): void {
+    this.layoutService.toggleSideDock('right');
+  }
+
   selectBottomTool(tool: string): void {
     this.layoutService.toggleBottomDock(tool);
+  }
+
+  activateBottomTool(tool: string): void {
+    this.layoutService.activateBottomTool(tool);
+  }
+
+  toggleBottomPanel(): void {
+    this.layoutService.toggleBottomDock();
+  }
+
+  hideBottomPanel(): void {
+    this.layoutService.setBottomDockOpen(false);
+    queueMicrotask(() => this.editorRef()?.focusImeInput());
   }
 
   private ensureLeftTool(tool: string): void {

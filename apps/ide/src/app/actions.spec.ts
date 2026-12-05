@@ -105,6 +105,41 @@ describe('Prompt 003: Action Catalog, Keymap Engine & Command Palette', () => {
     expect(normalizeChord('opt + cmd + l')).toBe('Alt+Cmd+L');
   });
 
+  it('ignores already defaultPrevented events and registers view.toggleBottomPanel with zero collisions', () => {
+    const catalog = TestBed.inject(ActionCatalogService);
+    const dispatcher = TestBed.inject(KeyboardDispatcherService);
+    dispatcher.resetAllOverrides();
+
+    let count = 0;
+    catalog.registerHandler('view.toggleBottomPanel', () => {
+      count += 1;
+    });
+
+    // Already handled (defaultPrevented) events must not double-trigger
+    const prevented = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      shiftKey: true,
+      cancelable: true,
+    });
+    prevented.preventDefault();
+    expect(dispatcher.handleKeydown(prevented)).toBe(false);
+    expect(count).toBe(0);
+
+    // Non-prevented Shift+Escape triggers toggleBottomPanel in WebStorm profiles
+    dispatcher.setProfile('webstorm-macos');
+    expect(
+      dispatcher.handleKeydown(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true })),
+    ).toBe(true);
+    expect(count).toBe(1);
+
+    // VS Code profile uses Cmd+J with zero conflicts
+    dispatcher.setProfile('vscode');
+    expect(dispatcher.getShortcutForAction('view.toggleBottomPanel')).toBe('Cmd+J');
+    expect(dispatcher.conflicts().some((c) => c.actionIds.includes('view.toggleBottomPanel'))).toBe(
+      false,
+    );
+  });
+
   it('ranks exact and prefix matches higher in fuzzyScore', () => {
     expect(fuzzyScore('git', 'Git')).toBeGreaterThan(fuzzyScore('git', 'Show Git Log'));
     expect(fuzzyScore('gcl', 'Git Commit Log')).toBeGreaterThan(0);

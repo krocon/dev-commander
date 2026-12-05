@@ -47,8 +47,7 @@ import { ScrollbarStripe } from './ide-features';
       width: 82px;
       flex: 0 0 82px;
       height: 100%;
-      border-left: 1px solid var(--dc-border-subtle);
-      background: var(--ed-gutter-bg);
+      background: var(--ed-bg);
       user-select: none;
     }
 
@@ -74,13 +73,18 @@ import { ScrollbarStripe } from './ide-features';
 
     .mm-slider {
       position: absolute;
-      left: 0;
-      right: 0;
+      left: 2px;
+      right: 2px;
+      border-radius: 4px;
       background: var(--ed-minimap-slider);
-      border-top: 1px solid var(--dc-border);
-      border-bottom: 1px solid var(--dc-border);
       pointer-events: none;
       min-height: 16px;
+      transition: background-color 140ms ease;
+    }
+
+    .mm-container:hover .mm-slider {
+      background: var(--dc-bg-hover);
+      opacity: 0.55;
     }
 
     .mm-stripe {

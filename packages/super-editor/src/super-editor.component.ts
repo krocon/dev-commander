@@ -3,6 +3,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -14,11 +16,11 @@ import {
 } from '@angular/core';
 import {
   BreadcrumbSegment,
-  BreadcrumbsComponent,
   ContextMenuItem,
   ContextMenuService,
   DcFileIconComponent,
   DcIconComponent,
+  DcIconName,
   SplitPaneComponent,
 } from '@dev-commander/ui-kit';
 import {
@@ -103,6 +105,9 @@ import {
   computeFoldRangesClient,
   computeStickyLinesClient,
 } from './ide-features';
+import { renderMarkdownGfm } from './structured-modes';
+
+export type MarkdownPreviewMode = 'source' | 'split' | 'preview';
 
 export interface RenderedRemotePresence {
   readonly participantId: string;
@@ -539,7 +544,6 @@ function buildRenderedLines(
   selector: 'dc-super-editor',
   imports: [
     NgTemplateOutlet,
-    BreadcrumbsComponent,
     SplitPaneComponent,
     DcIconComponent,
     DcFileIconComponent,
@@ -591,7 +595,7 @@ function buildRenderedLines(
                 class="se-tab-select"
                 [attr.aria-selected]="tab.id === activeBufferId()"
                 [title]="tab.path ?? tab.title"
-                (click)="selectBuffer(tab.id)"
+                (click)="onTabSelect(tab.id)"
                 (dblclick)="promotePreviewTab(tab.id)"
               >
                 @if (isTabPinned(tab.id)) {
@@ -646,6 +650,36 @@ function buildRenderedLines(
               }
             </div>
           }
+          @if (isMarkdownActiveBuffer()) {
+            <div class="se-md-mode-group" role="tablist" aria-label="Markdown preview mode">
+              @for (m of markdownModes; track m.id) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="se-icon-btn se-md-mode-btn"
+                  [class.active]="markdownViewMode() === m.id"
+                  [attr.aria-selected]="markdownViewMode() === m.id"
+                  [attr.aria-label]="m.title"
+                  [title]="m.title"
+                  (click)="markdownViewMode.set(m.id)"
+                >
+                  <dc-icon [name]="m.icon" [size]="16" />
+                </button>
+              }
+            </div>
+          }
+          @if (codeActionsOpen() || activeCodeActions().length > 0) {
+            <button
+              type="button"
+              class="se-lightbulb-btn"
+              aria-label="Show Code Actions and Quick Fixes"
+              title="Code Actions / Quick Fix (Cmd+. or Alt+Enter)"
+              (click)="toggleCodeActions()"
+            >
+              <dc-icon name="lightbulb" [size]="15" tone="warning" />
+            </button>
+          }
+          <ng-content select="[dcEditorBreadcrumbs]" />
           <button
             type="button"
             class="se-action-btn"
@@ -654,7 +688,7 @@ function buildRenderedLines(
             title="Find / Replace (Cmd+F)"
             (click)="openFind(false)"
           >
-            <dc-icon name="search" [size]="13" />
+            <dc-icon name="search" [size]="16" />
             <span>Find</span>
           </button>
           <button
@@ -666,7 +700,7 @@ function buildRenderedLines(
             title="Toggle Soft Word Wrap (Alt+Z)"
             (click)="wordWrap.set(!wordWrap())"
           >
-            <dc-icon name="word-wrap" [size]="13" />
+            <dc-icon name="word-wrap" [size]="16" />
           </button>
           <button
             type="button"
@@ -677,7 +711,7 @@ function buildRenderedLines(
             title="Toggle Minimap"
             (click)="minimapEnabled.set(!minimapEnabled())"
           >
-            <dc-icon name="minimap" [size]="13" />
+            <dc-icon name="minimap" [size]="16" />
           </button>
           <button
             type="button"
@@ -688,31 +722,9 @@ function buildRenderedLines(
             title="Split Editor Right"
             (click)="toggleSplitView()"
           >
-            <dc-icon name="split-horizontal" [size]="13" />
+            <dc-icon name="split-horizontal" [size]="16" />
             <span>Split</span>
           </button>
-        </div>
-      </div>
-
-      <!-- Breadcrumbs Bar -->
-      <div class="se-breadcrumbs">
-        <dc-breadcrumbs
-          [segments]="breadcrumbSegments()"
-          (segmentSelected)="breadcrumbSelected.emit($event)"
-        />
-        <div class="se-breadcrumb-right">
-          @if (codeActionsOpen() || activeCodeActions().length > 0) {
-            <button
-              type="button"
-              class="se-lightbulb-btn"
-              aria-label="Show Code Actions and Quick Fixes"
-              title="Code Actions / Quick Fix (Cmd+. or Alt+Enter)"
-              (click)="toggleCodeActions()"
-            >
-              <dc-icon name="lightbulb" [size]="13" tone="warning" />
-            </button>
-          }
-          <ng-content select="[dcEditorBreadcrumbs]" />
         </div>
       </div>
 
@@ -768,6 +780,8 @@ function buildRenderedLines(
               [attr.aria-readonly]="readOnly()"
               aria-label="Code editor"
               (wheel)="onViewportWheel($event, 'primary')"
+              (mousedown)="onViewportMouseDown($event)"
+              (click)="onViewportClick($event)"
               (pointerdown)="onViewportPointerDown($event)"
               (pointermove)="onViewportPointerMove($event)"
               (pointerup)="onViewportPointerUp($event)"
@@ -777,15 +791,21 @@ function buildRenderedLines(
                 #imeInput
                 class="se-ime-capture"
                 aria-label="Code editor input"
+                [attr.aria-readonly]="readOnly()"
+                [style.top.px]="imeTopPx()"
+                [style.left.px]="imeLeftPx()"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="off"
                 spellcheck="false"
-                (focus)="editorFocused.set(true)"
-                (blur)="editorFocused.set(false)"
-                (compositionstart)="isComposing.set(true)"
+                (focus)="onImeFocus()"
+                (blur)="onImeBlur()"
+                (compositionstart)="onCompositionStart()"
                 (compositionend)="onCompositionEnd($event)"
                 (input)="onImeInput($event)"
+                (paste)="onImePaste($event)"
+                (copy)="onImeCopy($event)"
+                (cut)="onImeCut($event)"
                 (keydown)="onEditorKeydown($event)"
               ></textarea>
 
@@ -815,20 +835,6 @@ function buildRenderedLines(
                   [class.whole-line-deco]="line.hasWholeLineDeco"
                 >
                   <div class="se-gutter" (pointerdown)="onGutterPointerDown($event, line)">
-                    @if (line.breakpoint; as bp) {
-                      <span
-                        class="se-bp-dot"
-                        [class.logpoint]="bp.kind === 'logpoint'"
-                        [class.disabled]="!bp.enabled"
-                        [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
-                      >
-                        <dc-icon
-                          [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
-                          [size]="10"
-                          [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
-                        />
-                      </span>
-                    }
                     @if (line.coverage; as cov) {
                       <span
                         class="se-cov-bar"
@@ -848,43 +854,60 @@ function buildRenderedLines(
                         (click)="toggleHunkPeek($event, hunk)"
                       ></button>
                     }
-                    @if (line.runnableScript; as scriptName) {
-                      <button
-                        type="button"
-                        class="se-run-btn"
-                        [attr.aria-label]="'Run script ' + scriptName"
-                        [title]="'Run ' + scriptName"
-                        (click)="onRunScript($event, scriptName)"
-                      >
-                        <dc-icon name="play" [size]="11" tone="success" />
-                      </button>
-                    }
-                    @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
-                      <span class="se-gutter-badge" aria-hidden="true">
-                        <dc-icon
-                          [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
-                          [size]="12"
-                          [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
-                        />
-                      </span>
-                    }
                     <span class="se-linenum">{{ line.displayLineNumber }}</span>
-                    @if (line.foldRange) {
-                      <button
-                        type="button"
-                        class="se-fold-btn"
-                        [attr.aria-label]="
-                          (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
-                        "
-                        (click)="toggleFold($event, line.lineNumber)"
-                      >
-                        <dc-icon
-                          [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
-                          [size]="11"
-                          tone="muted"
-                        />
-                      </button>
-                    }
+                    <span class="se-gutter-actions">
+                      @if (line.breakpoint; as bp) {
+                        <span
+                          class="se-bp-dot"
+                          [class.logpoint]="bp.kind === 'logpoint'"
+                          [class.disabled]="!bp.enabled"
+                          [title]="bp.condition ?? bp.logMessage ?? 'Breakpoint'"
+                        >
+                          <dc-icon
+                            [name]="bp.kind === 'logpoint' ? 'logpoint' : 'breakpoint'"
+                            [size]="10"
+                            [tone]="bp.kind === 'logpoint' ? 'warning' : 'danger'"
+                          />
+                        </span>
+                      }
+                      @if (line.runnableScript; as scriptName) {
+                        <button
+                          type="button"
+                          class="se-run-btn"
+                          [attr.aria-label]="'Run script ' + scriptName"
+                          [title]="'Run ' + scriptName"
+                          (click)="onRunScript($event, scriptName)"
+                        >
+                          <dc-icon name="play" [size]="15" tone="success" />
+                        </button>
+                      }
+                      @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
+                        <span class="se-gutter-badge" aria-hidden="true">
+                          <dc-icon
+                            [name]="line.gutterKind === 'error' ? 'error' : 'warning'"
+                            [size]="12"
+                            [tone]="line.gutterKind === 'error' ? 'danger' : 'warning'"
+                          />
+                        </span>
+                      }
+                      @if (line.foldRange) {
+                        <button
+                          type="button"
+                          class="se-fold-btn"
+                          [class.folded]="line.isFoldedHeader"
+                          [attr.aria-label]="
+                            (line.isFoldedHeader ? 'Unfold' : 'Fold') + ' line ' + line.lineNumber
+                          "
+                          (click)="toggleFold($event, line.lineNumber)"
+                        >
+                          <dc-icon
+                            [name]="line.isFoldedHeader ? 'fold-right' : 'fold-down'"
+                            [size]="12"
+                            tone="muted"
+                          />
+                        </button>
+                      }
+                    </span>
                   </div>
 
                   <div
@@ -1079,6 +1102,31 @@ function buildRenderedLines(
                 [embedded]="true"
                 (sourceChange)="replaceActiveBufferContent($event)"
               />
+            </div>
+          </dc-split-pane>
+        } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'preview') {
+          <div class="se-pane se-pane-primary">
+            <article
+              class="se-md-preview-pane"
+              aria-label="Markdown live preview"
+              [innerHTML]="markdownPreviewHtml()"
+            ></article>
+          </div>
+        } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'split') {
+          <dc-split-pane
+            direction="horizontal"
+            [ratio]="splitRatio()"
+            (ratioChange)="splitRatio.set($event)"
+          >
+            <div dcSplitFirst class="se-pane se-pane-primary">
+              <ng-container [ngTemplateOutlet]="primaryPaneTpl" />
+            </div>
+            <div dcSplitSecond class="se-pane se-pane-secondary">
+              <article
+                class="se-md-preview-pane"
+                aria-label="Markdown live preview"
+                [innerHTML]="markdownPreviewHtml()"
+              ></article>
             </div>
           </dc-split-pane>
         } @else if (splitEnabled()) {
@@ -1341,44 +1389,79 @@ function buildRenderedLines(
       height: 100%;
       min-width: 0;
       min-height: 0;
-      border: 1px solid var(--dc-border);
-      border-radius: var(--dc-radius-md);
+      border: none;
+      border-radius: inherit;
       overflow: hidden;
       background: var(--ed-bg);
     }
 
     .se-tabbar {
       display: flex;
-      align-items: center;
+      align-items: stretch;
       justify-content: space-between;
       gap: 8px;
-      padding: 0 8px;
-      min-height: 32px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      padding: 0 8px 0 0;
+      min-height: 36px;
+      background: var(--dc-bg-tabwell);
+      box-shadow: inset 0 -1px 0 var(--dc-border-subtle);
     }
 
     .se-tabs {
       display: flex;
-      align-items: center;
-      gap: 2px;
+      align-items: flex-end;
+      gap: 0;
+      height: 36px;
       overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
       min-width: 0;
+      padding: 0;
+      margin: 0;
+    }
+
+    .se-tabs::-webkit-scrollbar {
+      display: none;
     }
 
     .se-tab {
+      position: relative;
       display: inline-flex;
       align-items: center;
-      border-radius: var(--dc-radius-sm);
-      border-top: 2px solid var(--se-tab-accent, transparent);
+      height: 36px;
+      box-sizing: border-box;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 8px 8px 0 0;
       background: transparent;
       color: var(--dc-text-muted);
+      flex-shrink: 0;
+      transition:
+        background-color 110ms ease,
+        color 110ms ease,
+        border-color 110ms ease;
+    }
+
+    .se-tab:hover:not(.active) {
+      height: 35px;
+      margin-bottom: 1px;
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+      border-radius: 8px 8px 0 0;
     }
 
     .se-tab.active {
       background: var(--ed-bg);
       color: var(--dc-text);
-      box-shadow: inset 0 -2px 0 var(--dc-accent);
+      font-weight: 600;
+      z-index: 2;
+      border: 1px solid var(--dc-border-subtle);
+      border-bottom: none;
+      border-radius: 8px 8px 0 0;
+    }
+
+    .se-tab.active:first-child {
+      border-left-color: transparent;
+      border-top-left-radius: 0;
     }
 
     .se-tab.preview .se-tab-title {
@@ -1388,13 +1471,32 @@ function buildRenderedLines(
     .se-tab-select {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       border: none;
       background: transparent;
       color: inherit;
       font-size: 12px;
-      padding: 4px 7px;
+      font-weight: inherit;
+      padding: 4px 6px 4px 11px;
       cursor: pointer;
+    }
+
+    .se-tab-close {
+      margin-right: 4px;
+      opacity: 0;
+      transition:
+        opacity 110ms ease,
+        background-color 110ms ease;
+    }
+
+    .se-tab.active .se-tab-close,
+    .se-tab:hover .se-tab-close,
+    .se-tab-close:focus-visible {
+      opacity: 0.75;
+    }
+
+    .se-tab-close:hover {
+      opacity: 1;
     }
 
     .se-tab-close,
@@ -1405,13 +1507,24 @@ function buildRenderedLines(
       align-items: center;
       justify-content: center;
       gap: 4px;
-      border: 1px solid transparent;
+      border: none;
       background: transparent;
       color: var(--dc-text-muted);
       font-size: 11px;
-      padding: 3px 6px;
+      padding: 4px 7px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
+    }
+
+    .se-tab-close {
+      padding: 3px;
+      border-radius: 5px;
+    }
+
+    .se-tabs > .se-icon-btn {
+      height: 28px;
+      align-self: center;
+      margin: 0 4px;
     }
 
     .se-tab-close:hover,
@@ -1426,8 +1539,8 @@ function buildRenderedLines(
     .se-icon-btn.active,
     .se-status-btn.active {
       background: var(--dc-bg-selected);
-      border-color: var(--dc-accent);
-      color: var(--dc-text);
+      color: var(--dc-accent);
+      font-weight: 600;
     }
 
     .se-dirty-dot {
@@ -1440,6 +1553,7 @@ function buildRenderedLines(
 
     .se-tab-actions,
     .se-svg-mode-group,
+    .se-md-mode-group,
     .se-split-header-actions {
       display: inline-flex;
       align-items: center;
@@ -1447,14 +1561,163 @@ function buildRenderedLines(
       flex-shrink: 0;
     }
 
+    .se-md-mode-group {
+      padding: 2px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-control);
+      gap: 2px;
+    }
+
+    .se-md-mode-btn {
+      padding: 3px 6px;
+      border-radius: 5px;
+    }
+
+    .se-md-mode-btn.active {
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .se-md-preview-pane {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      padding: 20px 28px 36px;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-ui);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+
+    .se-md-preview-pane :first-child {
+      margin-top: 0;
+    }
+
+    .se-md-preview-pane h1,
+    .se-md-preview-pane h2,
+    .se-md-preview-pane h3,
+    .se-md-preview-pane h4 {
+      color: var(--dc-text);
+      font-weight: 700;
+      line-height: 1.3;
+      margin: 1.25em 0 0.5em;
+    }
+
+    .se-md-preview-pane h1 {
+      font-size: 1.85em;
+      padding-bottom: 0.25em;
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .se-md-preview-pane h2 {
+      font-size: 1.4em;
+      padding-bottom: 0.2em;
+      border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .se-md-preview-pane h3 {
+      font-size: 1.15em;
+    }
+
+    .se-md-preview-pane p {
+      margin: 0.65em 0;
+    }
+
+    .se-md-preview-pane ul,
+    .se-md-preview-pane ol {
+      margin: 0.6em 0;
+      padding-left: 1.6em;
+    }
+
+    .se-md-preview-pane li {
+      margin: 0.3em 0;
+    }
+
+    .se-md-preview-pane code {
+      font-family: var(--dc-font-mono);
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--dc-bg-control);
+      color: var(--dc-text);
+    }
+
+    .se-md-preview-pane pre {
+      margin: 0.85em 0;
+      padding: 12px 14px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      overflow-x: auto;
+    }
+
+    .se-md-preview-pane pre code {
+      padding: 0;
+      background: transparent;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    .se-md-preview-pane blockquote {
+      margin: 0.8em 0;
+      padding: 4px 12px;
+      border-left: 3px solid var(--dc-accent);
+      color: var(--dc-text-muted);
+      background: var(--dc-bg-surface-alt);
+      border-radius: 0 var(--dc-radius-sm) var(--dc-radius-sm) 0;
+    }
+
+    .se-md-preview-pane table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.85em 0;
+      font-size: 13px;
+    }
+
+    .se-md-preview-pane th,
+    .se-md-preview-pane td {
+      border: 1px solid var(--dc-border-subtle);
+      padding: 6px 10px;
+      text-align: left;
+    }
+
+    .se-md-preview-pane th {
+      background: var(--dc-bg-surface-alt);
+      font-weight: 600;
+    }
+
+    .se-md-preview-pane a {
+      color: var(--dc-accent);
+      text-decoration: none;
+    }
+
+    .se-md-preview-pane a:hover {
+      text-decoration: underline;
+    }
+
+    .se-md-preview-pane .dc-md-task-item {
+      list-style: none;
+      margin-left: -1.4em;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .se-tab-actions {
+      align-self: center;
+      padding-bottom: 0;
+    }
+
     .se-breadcrumbs {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 2px 10px;
-      min-height: 24px;
-      background: var(--dc-bg-surface-alt);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      padding: 6px 14px 4px;
+      min-height: 26px;
+      background: var(--ed-bg);
     }
 
     .se-breadcrumb-right {
@@ -1510,11 +1773,10 @@ function buildRenderedLines(
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 3px 10px;
+      padding: 4px 12px;
       font-size: 11px;
       color: var(--dc-text-muted);
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-tabwell);
     }
 
     .se-viewport {
@@ -1523,12 +1785,21 @@ function buildRenderedLines(
       overflow: hidden;
       font-family: var(--dc-font-mono);
       font-size: var(--ed-font-size, var(--dc-font-size-code));
-      line-height: 1.55;
+      font-weight: var(--ed-font-weight, 400);
+      line-height: var(--ed-line-height, 1.65);
+      letter-spacing: var(--ed-letter-spacing, 0px);
+      font-variant-numeric: tabular-nums;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: auto;
       background: var(--ed-bg);
       color: var(--ed-text);
       padding: 4px 0;
-      user-select: none;
       cursor: text;
+    }
+
+    :host-context(:root[data-ed-scheme-mode='dark']) .se-viewport {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
     .se-vertical-ruler {
@@ -1545,8 +1816,7 @@ function buildRenderedLines(
       position: relative;
       width: 10px;
       flex: 0 0 10px;
-      background: var(--ed-gutter-bg);
-      border-left: 1px solid var(--dc-border-subtle);
+      background: transparent;
       cursor: pointer;
       user-select: none;
     }
@@ -1568,12 +1838,25 @@ function buildRenderedLines(
       position: absolute;
       top: 0;
       left: 0;
-      width: 1px;
-      height: 1px;
+      width: 2px;
+      height: 1.55em;
+      min-height: 18px;
+      font-family: inherit;
+      font-size: inherit;
+      line-height: inherit;
       opacity: 0;
+      color: transparent;
+      background: transparent;
+      caret-color: transparent;
       padding: 0;
+      margin: 0;
       border: 0;
+      outline: none;
+      resize: none;
+      overflow: hidden;
       pointer-events: none;
+      user-select: text;
+      -webkit-user-select: text;
     }
 
     .se-codelens-row {
@@ -1604,6 +1887,8 @@ function buildRenderedLines(
       display: flex;
       align-items: stretch;
       min-height: 1.55em;
+      user-select: none;
+      -webkit-user-select: none;
     }
 
     .se-row.active-line {
@@ -1616,12 +1901,12 @@ function buildRenderedLines(
 
     .se-gutter {
       position: relative;
-      flex: 0 0 74px;
+      flex: 0 0 70px;
       display: inline-flex;
       align-items: center;
-      justify-content: flex-end;
-      gap: 3px;
-      padding: 0 6px 0 4px;
+      justify-content: flex-start;
+      gap: 4px;
+      padding: 0 6px 0 8px;
       background: var(--ed-gutter-bg);
       color: var(--ed-gutter-fg);
       border-right: 1px solid var(--dc-border-subtle);
@@ -1629,17 +1914,30 @@ function buildRenderedLines(
       cursor: pointer;
     }
 
+    .se-row.active-line .se-linenum {
+      color: var(--dc-text);
+      font-weight: 600;
+    }
+
     .se-linenum {
       font-variant-numeric: tabular-nums;
       font-size: 0.9em;
-      min-width: 24px;
+      min-width: 26px;
       text-align: right;
+    }
+
+    .se-gutter-actions {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 2px;
+      flex: 1 1 auto;
+      min-width: 24px;
     }
 
     .se-bp-dot {
       display: inline-flex;
       align-items: center;
-      margin-right: auto;
     }
 
     .se-bp-dot.disabled {
@@ -1698,6 +1996,18 @@ function buildRenderedLines(
       cursor: pointer;
     }
 
+    .se-fold-btn {
+      opacity: 0;
+      margin-left: auto;
+      transition: opacity 120ms ease;
+    }
+
+    .se-gutter:hover .se-fold-btn,
+    .se-fold-btn:focus-visible,
+    .se-fold-btn.folded {
+      opacity: 1;
+    }
+
     .se-run-btn:hover,
     .se-fold-btn:hover {
       background: var(--dc-bg-hover);
@@ -1750,10 +2060,10 @@ function buildRenderedLines(
 
     .se-fold-chip {
       margin-left: 6px;
-      padding: 0 6px;
-      border: 1px solid var(--dc-border);
+      padding: 1px 7px;
+      border: none;
       border-radius: 999px;
-      background: var(--dc-bg-surface-alt);
+      background: var(--dc-bg-control);
       color: var(--dc-text-muted);
       font-family: var(--dc-font-ui);
       font-size: 10px;
@@ -1871,6 +2181,11 @@ function buildRenderedLines(
       animation: se-caret-blink 1.05s ease-in-out infinite;
     }
 
+    :host(.se-unfocused) .se-caret {
+      animation: none;
+      opacity: 0.35;
+    }
+
     .se-caret.block {
       width: 1ch;
       opacity: 0.45;
@@ -1923,7 +2238,7 @@ function buildRenderedLines(
 
     .syn-keyword {
       color: var(--syn-keyword);
-      font-weight: 600;
+      font-weight: 500;
     }
     .syn-string {
       color: var(--syn-string);
@@ -1979,12 +2294,11 @@ function buildRenderedLines(
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 0 10px;
+      padding: 2px 14px 4px;
       min-height: var(--dc-statusbar-h);
       font-size: 11px;
       color: var(--dc-text-muted);
-      background: var(--dc-bg-header);
-      border-top: 1px solid var(--dc-border-subtle);
+      background: var(--ed-bg);
     }
 
     .se-status-left,
@@ -2000,17 +2314,35 @@ function buildRenderedLines(
     }
 
     .se-status-btn {
-      padding: 2px 5px;
+      padding: 2px 6px;
     }
 
     .se-status-btn.active {
-      border-color: transparent;
       font-weight: 600;
+    }
+
+    @media (forced-colors: active) {
+      .se-shell {
+        border: 1px solid CanvasText;
+      }
+
+      .se-tab.active {
+        border: 1px solid CanvasText;
+        border-bottom: 2px solid Highlight;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .se-tab,
+      .se-tab-close {
+        transition: none;
+      }
     }
   `,
 })
 export class SuperEditorComponent {
   private readonly backend = inject(EDITOR_BACKEND_API);
+  private readonly injector = inject(Injector);
   private readonly intelligence = inject(EDITOR_INTELLIGENCE_PROVIDER);
   readonly clipboard = inject(EditorClipboardService);
   private readonly contextMenu = inject(ContextMenuService);
@@ -2087,7 +2419,7 @@ export class SuperEditorComponent {
   readonly splitEnabled = signal<boolean>(false);
   readonly splitDirection = signal<'horizontal' | 'vertical'>('horizontal');
   readonly splitRatio = signal<number>(0.5);
-  readonly editorFocused = signal<boolean>(true);
+  readonly editorFocused = signal<boolean>(false);
   readonly measuredRows = signal<number | null>(null);
 
   // Tab management (Pinned, Preview, Reopen Closed, Reorder, Split-and-Move)
@@ -2106,6 +2438,16 @@ export class SuperEditorComponent {
     { id: 'source', label: 'Source' },
     { id: 'split', label: 'Split' },
     { id: 'preview', label: 'Preview' },
+  ];
+  readonly markdownViewMode = signal<MarkdownPreviewMode>('split');
+  readonly markdownModes: readonly {
+    readonly id: MarkdownPreviewMode;
+    readonly icon: DcIconName;
+    readonly title: string;
+  }[] = [
+    { id: 'source', icon: 'file-text', title: 'Editor Only' },
+    { id: 'split', icon: 'split-horizontal', title: 'Editor and Preview (Split)' },
+    { id: 'preview', icon: 'file-image', title: 'Preview Only' },
   ];
   private readonly closedTabStack: ClosedTabRecord[] = [];
   private readonly largeFileAcknowledged = new Set<string>();
@@ -2138,6 +2480,10 @@ export class SuperEditorComponent {
   readonly searchMatches = signal<SearchMatch[]>([]);
   readonly activeMatchIndex = signal<number>(0);
   readonly isComposing = signal<boolean>(false);
+  private lastCompositionEndAt: number | null = null;
+  private lastHandledEnterAt: number | null = null;
+  private lastHandledTabAt: number | null = null;
+  private editChain: Promise<void> = Promise.resolve();
 
   // Overlays
   readonly completionOpen = signal<boolean>(false);
@@ -2168,6 +2514,24 @@ export class SuperEditorComponent {
     measureMonospaceCharWidth('JetBrains Mono, Menlo, monospace', this.fontSize()),
   );
 
+  readonly imeTopPx = computed(() => {
+    const frame = this.primaryFrame();
+    if (!frame) return 4;
+    const rowIdx = Math.max(0, frame.caret.line - frame.firstLine);
+    return Math.round(4 + rowIdx * this.fontSize() * 1.65);
+  });
+
+  readonly imeLeftPx = computed(() => {
+    const frame = this.primaryFrame();
+    if (!frame) return 86;
+    const lineObj = frame.lines.find((l) => l.lineNumber === frame.caret.line);
+    const col0 = Math.max(0, frame.caret.column - 1 - frame.firstCol);
+    const visualCol = lineObj
+      ? charColToVisualCol(lineObj.text, col0, Math.max(1, frame.indentStyle.size))
+      : col0;
+    return Math.round(74 + 12 + visualCol * this.charWidthPx());
+  });
+
   readonly effectiveVisibleRows = computed(() =>
     Math.max(8, this.measuredRows() ?? this.visibleRows()),
   );
@@ -2180,6 +2544,21 @@ export class SuperEditorComponent {
     const buf = this.activeBuffer();
     const target = (buf?.path ?? buf?.title ?? '').toLowerCase();
     return target.endsWith('.svg');
+  });
+
+  readonly isMarkdownActiveBuffer = computed(() => {
+    const buf = this.activeBuffer();
+    if (!buf) return false;
+    if (buf.language === 'markdown') return true;
+    const target = (buf.path ?? buf.title ?? '').toLowerCase();
+    return target.endsWith('.md') || target.endsWith('.markdown') || target.endsWith('.mdx');
+  });
+
+  readonly markdownPreviewHtml = computed(() => {
+    if (!this.isMarkdownActiveBuffer()) {
+      return '';
+    }
+    return renderMarkdownGfm(this.activeBufferFullText()).html;
   });
 
   readonly fileTypePickerBuffer = computed(() => {
@@ -2438,7 +2817,7 @@ export class SuperEditorComponent {
       const obs = new ResizeObserver((entries) => {
         const height = entries[0]?.contentRect.height ?? 0;
         if (height > 60) {
-          const linePx = Math.max(16, this.fontSize() * 1.55);
+          const linePx = Math.max(16, this.fontSize() * 1.65);
           this.measuredRows.set(Math.max(12, Math.ceil(height / linePx) + 2));
         }
       });
@@ -2539,6 +2918,8 @@ export class SuperEditorComponent {
     }
     if (line > 1 || column > 1) {
       await this.goToPosition(line, column);
+    } else {
+      queueMicrotask(() => this.focusImeInput());
     }
     return this.buffers().find((b) => b.id === targetId) ?? this.buffers()[0];
   }
@@ -2554,6 +2935,7 @@ export class SuperEditorComponent {
     this.primaryFirstLine.set(firstLine);
     await this.backend.setCaret(id, { line: targetLine, column: targetCol });
     await this.refreshPrimaryFrame();
+    queueMicrotask(() => this.focusImeInput());
   }
 
   async scrollPrimaryToLine(line: number): Promise<void> {
@@ -2597,6 +2979,12 @@ export class SuperEditorComponent {
     });
     await this.refreshBufferList();
     await this.selectBuffer(summary.id);
+    queueMicrotask(() => this.focusImeInput());
+  }
+
+  async onTabSelect(bufferId: string): Promise<void> {
+    await this.selectBuffer(bufferId);
+    queueMicrotask(() => this.focusImeInput());
   }
 
   async selectBuffer(bufferId: string): Promise<void> {
@@ -2662,6 +3050,24 @@ export class SuperEditorComponent {
     if (this.secondaryBufferId() === bufferId) {
       this.secondaryBufferId.set(remaining[1]?.id ?? remaining[0]?.id ?? null);
       await this.refreshSecondaryFrame();
+    }
+  }
+
+  async closeAllBuffers(includePinned = true): Promise<void> {
+    const targets = includePinned
+      ? [...this.buffers()]
+      : this.orderedBuffers().filter((b) => !this.isTabPinned(b.id));
+    for (const target of targets) {
+      await this.closeTab(target.id);
+    }
+    if (this.buffers().length === 0) {
+      this.splitEnabled.set(false);
+      this.activeBufferId.set(null);
+      this.secondaryBufferId.set(null);
+      this.primaryFrame.set(null);
+      this.secondaryFrame.set(null);
+      this.activeBufferFullText.set('');
+      this.activeBufferChange.emit(null);
     }
   }
 
@@ -2845,10 +3251,45 @@ export class SuperEditorComponent {
   async saveActiveBuffer(): Promise<void> {
     const id = this.activeBufferId();
     if (!id) return;
-    const saved = await this.backend.saveBuffer(id);
+    await this.saveBufferById(id);
+  }
+
+  async saveBufferById(bufferId: string): Promise<BufferSummary | null> {
+    const saved = await this.backend.saveBuffer(bufferId);
     await this.refreshBufferList();
-    await this.refreshPrimaryFrame();
+    if (this.activeBufferId() === bufferId) {
+      await this.refreshPrimaryFrame();
+      await this.syncActiveBufferText();
+    }
+    if (this.secondaryBufferId() === bufferId) {
+      await this.refreshSecondaryFrame();
+    }
     this.bufferSaved.emit(saved);
+    return saved;
+  }
+
+  async reloadBufferContent(bufferId: string, diskText: string): Promise<BufferSummary | null> {
+    if (!this.backend.reloadBuffer) {
+      return null;
+    }
+    const updated = await this.backend.reloadBuffer(bufferId, diskText);
+    await this.refreshBufferList();
+    if (this.activeBufferId() === bufferId) {
+      await this.refreshPrimaryFrame();
+      await this.syncActiveBufferText();
+    }
+    if (this.secondaryBufferId() === bufferId) {
+      await this.refreshSecondaryFrame();
+    }
+    return updated;
+  }
+
+  async getOpenBuffersSnapshot(): Promise<readonly BufferSummary[]> {
+    return this.backend.listBuffers();
+  }
+
+  async getBufferText(bufferId: string): Promise<string> {
+    return this.backend.getBufferText(bufferId);
   }
 
   async executeOperation(op: EditOperation): Promise<void> {
@@ -2948,10 +3389,22 @@ export class SuperEditorComponent {
     await this.syncActiveBufferText();
   }
 
-  openFind(withReplace: boolean): void {
+  async openFind(withReplace: boolean): Promise<void> {
+    const keepCurrentQuery = this.findOpen() && Boolean(this.findBar()?.hasFocus());
     this.findOpen.set(true);
     if (withReplace) this.replaceOpen.set(true);
-    queueMicrotask(() => this.findBar()?.focusInput());
+
+    if (!keepCurrentQuery) {
+      const selected = await this.readSingleLineSelection();
+      if (selected !== null) {
+        this.searchQuery.set(selected);
+        await this.runSearch();
+      } else if (this.searchQuery()) {
+        await this.runSearch();
+      }
+    }
+
+    this.scheduleFindInputFocus();
   }
 
   async closeFind(): Promise<void> {
@@ -3226,12 +3679,67 @@ export class SuperEditorComponent {
   // --- Pointer / Mouse Selection & Hit-Testing (Prompt 021) ---
 
   focusImeInput(): void {
-    this.imeInput()?.nativeElement.focus();
+    const el = this.imeInput()?.nativeElement;
+    if (!el) return;
+    if (typeof document === 'undefined' || document.activeElement !== el) {
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        el.focus();
+      }
+    }
+    if (typeof document !== 'undefined' && document.activeElement === el) {
+      this.editorFocused.set(true);
+    }
+  }
+
+  onImeFocus(): void {
+    this.editorFocused.set(true);
+  }
+
+  onImeBlur(): void {
+    this.editorFocused.set(false);
+    this.isComposing.set(false);
+    const el = this.imeInput()?.nativeElement;
+    if (el && el.value) {
+      el.value = '';
+    }
+  }
+
+  private isInteractiveTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('button, input, textarea, select, a, [contenteditable="true"]'));
+  }
+
+  onViewportMouseDown(event: MouseEvent): void {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (this.isInteractiveTarget(event.target)) return;
+    // Prevent native mousedown on non-focusable editor divs from blurring the hidden IME textarea
+    // (critical on macOS WKWebView / Safari and desktop browsers).
+    event.preventDefault();
+    this.focusImeInput();
+  }
+
+  onViewportClick(event: MouseEvent): void {
+    if (event.button !== 0) return;
+    if (this.isInteractiveTarget(event.target)) return;
+    this.focusImeInput();
   }
 
   onViewportPointerDown(event: PointerEvent): void {
     if (event.button !== 0 && event.button !== 1) return;
+    if (this.isInteractiveTarget(event.target)) return;
     this.focusImeInput();
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && !target.closest('.se-row, .se-codelens-row, .ov-peek, .se-hunk-peek')) {
+      const id = this.activeBufferId();
+      const lines = this.primaryLines();
+      const last = lines[lines.length - 1];
+      if (id && last) {
+        const endPos: EditorPosition = { line: last.lineNumber, column: last.rawLength + 1 };
+        void this.backend.setCaret(id, endPos).then((f) => this.primaryFrame.set(f));
+      }
+    }
   }
 
   onGutterPointerDown(event: PointerEvent, line: RenderedLine): void {
@@ -4098,27 +4606,114 @@ export class SuperEditorComponent {
 
   // --- IME, Wheel & Full VS Code Keyboard Handling (Prompts 021, 022, 023) ---
 
+  onCompositionStart(): void {
+    this.isComposing.set(true);
+  }
+
   onCompositionEnd(event: CompositionEvent): void {
     this.isComposing.set(false);
-    const text = event.data ?? '';
+    this.lastCompositionEndAt = event.timeStamp;
     const el = this.imeInput()?.nativeElement;
+    const text = event.data || el?.value || '';
     if (el) el.value = '';
     if (text) void this.commitTextInput(text);
   }
 
   onImeInput(event: Event): void {
-    if (this.isComposing()) return;
+    const inputEv = event as InputEvent;
+    if (this.isComposing() || inputEv.isComposing) return;
     const el = event.target as HTMLTextAreaElement;
     const value = el.value;
     el.value = '';
+    if (inputEv.inputType === 'insertFromPaste') return;
+    if (
+      value === '\t' &&
+      this.lastHandledTabAt !== null &&
+      performance.now() - this.lastHandledTabAt < 80
+    ) {
+      return;
+    }
+    const isLineBreakInput =
+      inputEv.inputType === 'insertLineBreak' ||
+      inputEv.inputType === 'insertParagraph' ||
+      value === '\n' ||
+      value === '\r' ||
+      value === '\r\n';
+    if (isLineBreakInput) {
+      if (this.lastHandledEnterAt !== null && performance.now() - this.lastHandledEnterAt < 80) {
+        return;
+      }
+      void this.enqueueEdit(async () => {
+        const id = this.activeBufferId();
+        if (!id || !this.guardWritable()) return;
+        const f = await this.backend.insertNewline(id);
+        this.primaryFrame.set(f);
+        this.ensureCaretVisible(f.caret.line);
+        this.promotePreviewTab(id);
+        this.pauseFollowIfActive();
+        await this.syncActiveBufferText();
+        await this.refreshBufferList();
+      });
+      return;
+    }
     if (value) void this.commitTextInput(value);
+  }
+
+  onImePaste(event: ClipboardEvent): void {
+    event.preventDefault();
+    const clipText = event.clipboardData?.getData('text/plain') ?? '';
+    if (clipText) {
+      void this.enqueueEdit(async () => {
+        const id = this.activeBufferId();
+        if (!id || !this.guardWritable()) return;
+        const frame = await this.backend.pasteText(id, clipText, false);
+        this.primaryFrame.set(frame);
+        this.ensureCaretVisible(frame.caret.line);
+        this.promotePreviewTab(id);
+        this.pauseFollowIfActive();
+        await this.refreshBufferList();
+        await this.syncActiveBufferText();
+      });
+    } else {
+      void this.pasteFromClipboard();
+    }
+  }
+
+  onImeCopy(event: ClipboardEvent): void {
+    event.preventDefault();
+    void this.copySelection();
+  }
+
+  onImeCut(event: ClipboardEvent): void {
+    event.preventDefault();
+    void this.cutSelection();
+  }
+
+  increaseFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.fontSize() + Math.abs(step)));
+    this.fontSize.set(next);
+    return next;
+  }
+
+  decreaseFontSize(step = 1): number {
+    const next = Math.max(9, Math.min(28, this.fontSize() - Math.abs(step)));
+    this.fontSize.set(next);
+    return next;
+  }
+
+  resetFontSize(): number {
+    this.fontSize.set(13);
+    return 13;
   }
 
   onViewportWheel(event: WheelEvent, pane: 'primary' | 'secondary'): void {
     if (event.metaKey || event.ctrlKey) {
       event.preventDefault();
-      const delta = event.deltaY < 0 ? 1 : -1;
-      this.fontSize.set(Math.max(9, Math.min(28, this.fontSize() + delta)));
+      if (event.deltaY < 0) {
+        this.increaseFontSize();
+      } else {
+        this.decreaseFontSize();
+      }
       return;
     }
 
@@ -4160,7 +4755,7 @@ export class SuperEditorComponent {
   onEditorKeydown(event: KeyboardEvent): void {
     const id = this.activeBufferId();
     const frame = this.primaryFrame();
-    if (!id || !frame || this.isComposing()) return;
+    if (!id || !frame || this.isComposing() || event.isComposing || event.keyCode === 229) return;
 
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key;
@@ -4247,14 +4842,14 @@ export class SuperEditorComponent {
     }
 
     // Find & Replace & Save & Undo/Redo
-    if (mod && lower === 'f') {
+    if (mod && !event.shiftKey && lower === 'f') {
       event.preventDefault();
-      this.openFind(false);
+      void this.openFind(false);
       return;
     }
-    if (mod && (lower === 'r' || lower === 'h')) {
+    if (mod && !event.shiftKey && (lower === 'r' || lower === 'h')) {
       event.preventDefault();
-      this.openFind(true);
+      void this.openFind(true);
       return;
     }
     if (mod && lower === 's') {
@@ -4366,7 +4961,7 @@ export class SuperEditorComponent {
       return;
     }
 
-    if (key === 'Escape') {
+    if (key === 'Escape' && !event.shiftKey && !mod && !event.altKey) {
       event.preventDefault();
       if (this.fileTypePickerBufferId()) {
         this.fileTypePickerBufferId.set(null);
@@ -4392,43 +4987,57 @@ export class SuperEditorComponent {
 
     if (key === 'Enter') {
       event.preventDefault();
+      if (
+        this.lastCompositionEndAt !== null &&
+        Math.abs(event.timeStamp - this.lastCompositionEndAt) < 50
+      ) {
+        return;
+      }
       if (!this.guardWritable()) return;
-      void this.backend.insertNewline(id).then((f) => {
+      this.lastHandledEnterAt = performance.now();
+      void this.enqueueEdit(async () => {
+        const f = await this.backend.insertNewline(id);
         this.primaryFrame.set(f);
+        this.ensureCaretVisible(f.caret.line);
         this.promotePreviewTab(id);
         this.pauseFollowIfActive();
-        void this.syncActiveBufferText();
-        return this.refreshBufferList();
+        await this.syncActiveBufferText();
+        await this.refreshBufferList();
       });
       return;
     }
     if (key === 'Backspace') {
       event.preventDefault();
       if (!this.guardWritable()) return;
-      void this.backend.deleteBackward(id).then((f) => {
+      void this.enqueueEdit(async () => {
+        const f = await this.backend.deleteBackward(id);
         this.primaryFrame.set(f);
+        this.ensureCaretVisible(f.caret.line);
         this.promotePreviewTab(id);
         this.pauseFollowIfActive();
-        void this.syncActiveBufferText();
-        return this.refreshBufferList();
+        await this.syncActiveBufferText();
+        await this.refreshBufferList();
       });
       return;
     }
     if (key === 'Delete') {
       event.preventDefault();
       if (!this.guardWritable()) return;
-      void this.backend.deleteForward(id).then((f) => {
+      void this.enqueueEdit(async () => {
+        const f = await this.backend.deleteForward(id);
         this.primaryFrame.set(f);
+        this.ensureCaretVisible(f.caret.line);
         this.promotePreviewTab(id);
         this.pauseFollowIfActive();
-        void this.syncActiveBufferText();
-        return this.refreshBufferList();
+        await this.syncActiveBufferText();
+        await this.refreshBufferList();
       });
       return;
     }
     if (key === 'Tab') {
       event.preventDefault();
       if (!this.guardWritable()) return;
+      this.lastHandledTabAt = performance.now();
       // 1. Accept Ghost Text if present
       const ghost = this.activeGhostText();
       if (!event.shiftKey && ghost) {
@@ -4444,7 +5053,20 @@ export class SuperEditorComponent {
           return;
         }
       }
-      void this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines');
+      // 3. Collapsed caret(s) without Shift -> insert indentation at caret so typing continues after it
+      const hasSelection = frame.carets.some(
+        (c) => c.anchor.line !== c.head.line || c.anchor.column !== c.head.column,
+      );
+      if (!event.shiftKey && !hasSelection) {
+        const unit = frame.indentStyle.useTabs
+          ? '\t'
+          : ' '.repeat(Math.max(1, frame.indentStyle.size));
+        void this.commitTextInput(unit);
+        return;
+      }
+      void this.enqueueEdit(() =>
+        this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines'),
+      );
       return;
     }
 
@@ -4484,16 +5106,25 @@ export class SuperEditorComponent {
           const textBefore = curRow.text.slice(0, Math.max(0, head.column - 1 - frame.firstCol));
           const m = /([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)$/.exec(textBefore);
           nextPos = { line: head.line, column: Math.max(1, head.column - (m?.[1]?.length ?? 1)) };
+        } else if (head.column <= 1 && head.line > 1) {
+          const prevRow = frame.lines.find((l) => l.lineNumber === head.line - 1);
+          nextPos = {
+            line: head.line - 1,
+            column: (prevRow?.text.length ?? 0) + frame.firstCol + 1,
+          };
         } else {
           nextPos = { line: head.line, column: Math.max(1, head.column - 1) };
         }
       } else if (key === 'ArrowRight') {
+        const lineEndCol = (curRow?.text.length ?? 0) + frame.firstCol + 1;
         if (mod) {
-          nextPos = { line: head.line, column: (curRow?.text.length ?? 0) + frame.firstCol + 1 };
+          nextPos = { line: head.line, column: lineEndCol };
         } else if (event.altKey && curRow) {
           const textAfter = curRow.text.slice(Math.max(0, head.column - 1 - frame.firstCol));
           const m = /^([A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+)/.exec(textAfter);
           nextPos = { line: head.line, column: head.column + (m?.[1]?.length ?? 1) };
+        } else if (head.column >= lineEndCol && head.line < frame.totalLines) {
+          nextPos = { line: head.line + 1, column: 1 };
         } else {
           nextPos = { line: head.line, column: head.column + 1 };
         }
@@ -4612,30 +5243,110 @@ export class SuperEditorComponent {
     this.buffers.set(list);
     const first = list[0];
     if (first) await this.selectBuffer(first.id);
+    if (
+      !this.destroyed &&
+      typeof document !== 'undefined' &&
+      (!document.activeElement || document.activeElement === document.body)
+    ) {
+      queueMicrotask(() => this.focusImeInput());
+    }
   }
 
-  private async commitTextInput(text: string): Promise<void> {
+  private enqueueEdit(task: () => Promise<void>): Promise<void> {
+    const next = this.editChain.then(task, task);
+    this.editChain = next.catch(() => {
+      // Keep the edit queue healthy even if an individual operation fails.
+    });
+    return next;
+  }
+
+  private commitTextInput(text: string): Promise<void> {
+    return this.enqueueEdit(async () => {
+      const id = this.activeBufferId();
+      if (!id || !this.guardWritable()) return;
+      const frame =
+        text.length === 1
+          ? await this.backend.insertWithAutoClose(id, text)
+          : await this.backend.insertText(id, text);
+      this.primaryFrame.set(frame);
+      this.ensureCaretVisible(frame.caret.line);
+      this.promotePreviewTab(id);
+      this.pauseFollowIfActive();
+      await this.refreshBufferList();
+      await this.syncActiveBufferText();
+      if (text === '.' || text === ':') {
+        void this.triggerCompletions();
+      } else if (text === '(' || text === ',') {
+        const sig = await this.intelligence.provideSignatureHelp(
+          this.activeBufferFullText(),
+          frame.language,
+          frame.caret,
+        );
+        this.signatureHelp.set(sig);
+      }
+    });
+  }
+
+  private async readSingleLineSelection(): Promise<string | null> {
     const id = this.activeBufferId();
-    if (!id || !this.guardWritable()) return;
-    const frame =
-      text.length === 1
-        ? await this.backend.insertWithAutoClose(id, text)
-        : await this.backend.insertText(id, text);
-    this.primaryFrame.set(frame);
-    this.promotePreviewTab(id);
-    this.pauseFollowIfActive();
-    await this.refreshBufferList();
-    await this.syncActiveBufferText();
-    if (text === '.' || text === ':') {
-      void this.triggerCompletions();
-    } else if (text === '(' || text === ',') {
-      const sig = await this.intelligence.provideSignatureHelp(
-        this.activeBufferFullText(),
-        frame.language,
-        frame.caret,
-      );
-      this.signatureHelp.set(sig);
+    if (!id) return null;
+    const payload = await this.backend.getSelectedText(id);
+    if (payload.wholeLine) return null;
+    const candidate = payload.segments.find((segment) => segment.length > 0) ?? payload.text;
+    if (!candidate || candidate.includes('\n') || candidate.includes('\r')) {
+      return null;
     }
+    return candidate;
+  }
+
+  private scheduleFindInputFocus(): void {
+    const focusNow = () => {
+      const bar = this.findBar();
+      if (!bar) return false;
+      bar.focusInput(this.searchQuery());
+      return true;
+    };
+    if (focusNow()) {
+      queueMicrotask(() => {
+        focusNow();
+      });
+      return;
+    }
+    afterNextRender(
+      () => {
+        focusNow();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  private resolveInitialMatchIndex(matches: readonly SearchMatch[]): number {
+    if (matches.length === 0) return 0;
+    const frame = this.primaryFrame();
+    if (!frame) return 0;
+    const primary = frame.carets[0];
+    if (primary) {
+      const [start, end] =
+        primary.anchor.line < primary.head.line ||
+        (primary.anchor.line === primary.head.line && primary.anchor.column <= primary.head.column)
+          ? [primary.anchor, primary.head]
+          : [primary.head, primary.anchor];
+      const exactIdx = matches.findIndex(
+        (m) =>
+          m.start.line === start.line &&
+          m.start.column === start.column &&
+          m.end.line === end.line &&
+          m.end.column === end.column,
+      );
+      if (exactIdx >= 0) return exactIdx;
+    }
+    const caret = frame.caret;
+    const atOrAfterIdx = matches.findIndex(
+      (m) =>
+        m.start.line > caret.line ||
+        (m.start.line === caret.line && m.start.column >= caret.column),
+    );
+    return atOrAfterIdx >= 0 ? atOrAfterIdx : 0;
   }
 
   private async runSearch(): Promise<void> {
@@ -4651,7 +5362,7 @@ export class SuperEditorComponent {
     try {
       const matches = await this.backend.search(id, query, this.searchOptions());
       this.searchMatches.set(matches);
-      this.activeMatchIndex.set(0);
+      this.activeMatchIndex.set(this.resolveInitialMatchIndex(matches));
       const frame = await this.backend.setDecorations(
         id,
         'search',

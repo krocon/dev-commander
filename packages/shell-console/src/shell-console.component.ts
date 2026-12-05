@@ -734,8 +734,8 @@ let nextSegmentSeq = 1;
       min-height: 0;
       background: var(--term-bg);
       color: var(--term-fg);
-      border: 1px solid var(--dc-border-subtle);
-      border-radius: var(--dc-radius-md);
+      border: none;
+      border-radius: 0;
       overflow: hidden;
     }
 
@@ -744,10 +744,9 @@ let nextSegmentSeq = 1;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      min-height: 32px;
-      padding: 0 8px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      min-height: 34px;
+      padding: 0 10px;
+      background: var(--dc-bg-surface);
       color: var(--dc-text);
       flex-shrink: 0;
     }
@@ -779,19 +778,19 @@ let nextSegmentSeq = 1;
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 1px 7px;
+      padding: 2px 8px;
       border-radius: 999px;
-      border: 1px solid var(--dc-accent);
-      background: color-mix(in srgb, var(--dc-accent) 14%, transparent);
-      color: var(--dc-text);
+      border: none;
+      background: color-mix(in oklab, var(--dc-accent) 13%, transparent);
+      color: var(--dc-accent);
       font-size: 11px;
       font-weight: 600;
       white-space: nowrap;
     }
 
     .shell-shared-badge.read-write {
-      border-color: var(--dc-success);
-      background: color-mix(in srgb, var(--dc-success) 14%, transparent);
+      background: color-mix(in oklab, var(--dc-success) 14%, transparent);
+      color: var(--dc-success);
     }
 
     .shell-shared-perm {
@@ -861,7 +860,7 @@ let nextSegmentSeq = 1;
 
     .shell-tab.active {
       background: var(--dc-bg-selected);
-      border-color: var(--dc-border);
+      border-color: transparent;
     }
 
     .shell-tab-btn {
@@ -944,13 +943,18 @@ let nextSegmentSeq = 1;
     .shell-icon-btn.active,
     .shell-action-btn.active {
       background: var(--dc-bg-selected);
-      border-color: var(--dc-accent);
+      border-color: transparent;
+      color: var(--dc-accent);
     }
 
     .shell-ai-trigger {
       font-weight: 600;
-      border-color: var(--dc-border);
-      background: var(--dc-bg-surface);
+      border-color: transparent;
+      background: var(--dc-bg-control);
+    }
+
+    .shell-ai-trigger:hover:not(:disabled) {
+      background: var(--dc-bg-control-hover);
     }
 
     .shell-menu-anchor {

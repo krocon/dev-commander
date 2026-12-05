@@ -132,10 +132,95 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       expect(comp.indentLabel()).toBe('Tabs: 2');
 
       // Find bar search
-      comp.openFind(true);
+      await comp.openFind(true);
       comp.searchQuery.set('export');
       await comp.replaceAllMatches();
       expect(comp.buffers().length).toBe(2);
+    });
+
+    it('prefills the Find input with a single-line selection on Cmd+F and selects matching active index', async () => {
+      const backend = new InMemoryEditorBackend();
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.componentRef.setInput('initialBuffers', [
+        {
+          title: 'index.html',
+          path: 'src/index.html',
+          text: [
+            '<meta charset="utf-8" />',
+            '<meta name="color-scheme" content="light dark" />',
+            '<meta name="viewport" content="width=device-width" />',
+          ].join('\n'),
+        },
+      ]);
+
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+
+      const comp = fixture.componentInstance;
+      const bufId = comp.activeBufferId();
+      expect(bufId).toBeTruthy();
+
+      // Select "meta" on line 2 (columns 2..6, 1-based)
+      const selectedFrame = await backend.setSelection(
+        bufId!,
+        { line: 2, column: 2 },
+        { line: 2, column: 6 },
+      );
+      comp.primaryFrame.set(selectedFrame);
+
+      // Press Cmd+F in the editor
+      comp.onEditorKeydown(
+        new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true }),
+      );
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+
+      expect(comp.findOpen()).toBe(true);
+      expect(comp.searchQuery()).toBe('meta');
+      expect(comp.searchMatches().length).toBe(3);
+      expect(comp.activeMatchIndex()).toBe(1);
+      expect(comp.matchSummary()).toBe('2 / 3');
+
+      const findInput = fixture.nativeElement.querySelector(
+        '.se-find-input',
+      ) as HTMLInputElement | null;
+      expect(findInput).not.toBeNull();
+      expect(findInput?.value).toBe('meta');
+
+      // Pressing Cmd+F again while focus is inside the Find bar keeps the user's edited query
+      findInput!.focus();
+      comp.onSearchQueryValue('viewport');
+      await comp.openFind(false);
+      fixture.detectChanges();
+      expect(comp.searchQuery()).toBe('viewport');
+
+      // Moving caret without a selection does not overwrite query with the whole current line
+      await comp.closeFind();
+      const collapsedFrame = await backend.setCaret(bufId!, { line: 1, column: 1 });
+      comp.primaryFrame.set(collapsedFrame);
+      await comp.openFind(false);
+      fixture.detectChanges();
+      expect(comp.searchQuery()).toBe('viewport');
+
+      // Multi-line selection does not overwrite the single-line Find input
+      await comp.closeFind();
+      const multiLineFrame = await backend.setSelection(
+        bufId!,
+        { line: 1, column: 1 },
+        { line: 2, column: 5 },
+      );
+      comp.primaryFrame.set(multiLineFrame);
+      await comp.openFind(false);
+      fixture.detectChanges();
+      expect(comp.searchQuery()).toBe('viewport');
     });
   });
 });

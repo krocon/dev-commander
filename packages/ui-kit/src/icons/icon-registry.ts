@@ -349,6 +349,9 @@ export const ICON_REGISTRY = {
   'split-horizontal': { primitives: [r(2, 2.5, 12, 11, 1.2), l(8, 2.5, 8, 13.5)] },
   'split-vertical': { primitives: [r(2, 2.5, 12, 11, 1.2), l(2, 8, 14, 8)] },
   layout: { primitives: [r(2, 2.5, 12, 11, 1.2), l(5.5, 2.5, 5.5, 13.5), l(5.5, 9.5, 14, 9.5)] },
+  'panel-left': { primitives: [r(2, 2.5, 12, 11, 1.2), l(6, 2.5, 6, 13.5)] },
+  'panel-bottom': { primitives: [r(2, 2.5, 12, 11, 1.2), l(2, 9.5, 14, 9.5)] },
+  'panel-right': { primitives: [r(2, 2.5, 12, 11, 1.2), l(10, 2.5, 10, 13.5)] },
   'word-wrap': {
     primitives: [
       l(2.5, 4, 13.5, 4),

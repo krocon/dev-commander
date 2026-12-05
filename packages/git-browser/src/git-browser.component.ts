@@ -1308,8 +1308,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       justify-content: space-between;
       gap: 10px;
       padding: 6px 10px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
       flex-shrink: 0;
       flex-wrap: wrap;
     }
@@ -1325,7 +1324,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       gap: 6px;
       padding: 5px 10px;
-      border: 1px solid transparent;
+      border: none;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
@@ -1340,9 +1339,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-tab.active {
-      background: var(--dc-bg-surface);
-      color: var(--dc-text);
-      border-color: var(--dc-border);
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
       font-weight: 600;
     }
 
@@ -1388,20 +1386,20 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3px 8px;
+      padding: 3px 9px;
       border-radius: var(--dc-radius-sm);
       font-size: 12px;
       font-weight: 600;
-      border: 1px solid var(--dc-border);
+      border: none;
     }
 
     .dc-gb-head-pill {
       background: var(--dc-bg-selected);
-      color: var(--dc-text);
+      color: var(--dc-accent);
     }
 
     .dc-gb-sync-pill {
-      background: var(--dc-bg-surface);
+      background: var(--dc-bg-control);
       color: var(--dc-text-muted);
       font-family: var(--dc-font-mono);
     }
@@ -1409,7 +1407,6 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-conflict-pill {
       background: var(--ed-diff-removed);
       color: var(--dc-danger);
-      border-color: var(--dc-danger);
     }
 
     .dc-gb-btn {
@@ -1419,8 +1416,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       gap: 5px;
       padding: 5px 10px;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border);
-      background: var(--dc-bg-surface);
+      border: none;
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font: inherit;
       font-size: 12px;
@@ -1429,7 +1426,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-btn:hover:not(:disabled) {
-      background: var(--dc-bg-hover);
+      background: var(--dc-bg-control-hover);
     }
 
     .dc-gb-btn:disabled {
@@ -1440,16 +1437,16 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-btn.primary {
       background: var(--dc-accent);
       color: var(--dc-accent-fg);
-      border-color: var(--dc-accent);
     }
 
     .dc-gb-btn.primary:hover:not(:disabled) {
+      background: var(--dc-accent);
       opacity: 0.92;
     }
 
     .dc-gb-btn.danger {
+      background: var(--ed-diff-removed);
       color: var(--dc-danger);
-      border-color: var(--dc-danger);
     }
 
     .dc-gb-btn.compact {
@@ -1523,17 +1520,18 @@ function statusBadgeLetter(status: FileStatusKind): string {
       cursor: col-resize;
       touch-action: none;
       user-select: none;
-      background: var(--dc-bg-surface-alt);
+      background: transparent;
     }
 
     .dc-gb-sash::after {
       content: '';
       position: absolute;
-      top: 0;
-      bottom: 0;
+      top: 4px;
+      bottom: 4px;
       left: 2px;
       right: 2px;
-      background: var(--dc-border);
+      border-radius: 999px;
+      background: transparent;
       transition: background 120ms ease;
     }
 
@@ -1567,8 +1565,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       gap: 6px;
       padding: 6px 8px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      background: var(--dc-bg-header);
+      background: transparent;
       flex-shrink: 0;
     }
 
@@ -1579,9 +1576,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-input,
     .dc-gb-select,
     .dc-gb-textarea {
-      border: 1px solid var(--dc-border);
+      border: none;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font: inherit;
       font-size: 12px;
@@ -1594,10 +1591,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
       gap: 5px;
       min-width: 0;
       flex: 1 1 auto;
-      border: 1px solid var(--dc-border);
+      border: none;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
-      padding: 0 7px;
+      background: var(--dc-bg-control);
+      padding: 0 8px;
     }
 
     .dc-gb-search-box:focus-within {
@@ -1631,8 +1628,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       height: 26px;
       padding: 0;
       border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border);
-      background: var(--dc-bg-surface);
+      border: none;
+      background: var(--dc-bg-control);
       color: var(--dc-text-muted);
       cursor: pointer;
       flex-shrink: 0;

@@ -44,6 +44,7 @@ const APP_MENUS: &[MenuSpec<'static>] = &[
                 "Search Everywhere / Command Palette...",
             ),
             ("view.toggleProject", "Toggle Project Tool Window"),
+            ("view.toggleBottomPanel", "Toggle Bottom Tool Window"),
             ("view.toggleTerminal", "Toggle Terminal"),
             ("view.toggleGit", "Toggle Git"),
             ("view.splitRight", "Split Right"),

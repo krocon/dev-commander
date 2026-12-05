@@ -877,10 +877,10 @@ fn tokenize_markup(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexS
         }
 
         if chars[i] == '<' {
-            push_span(&mut spans, i, i + 1, TokenKind::Operator);
+            let open_start = i;
             i += 1;
+            let is_decl = i < len && (chars[i] == '!' || chars[i] == '?');
             if i < len && (chars[i] == '/' || chars[i] == '!' || chars[i] == '?') {
-                push_span(&mut spans, i, i + 1, TokenKind::Operator);
                 i += 1;
             }
             let tag_start = i;
@@ -889,7 +889,17 @@ fn tokenize_markup(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexS
             {
                 i += 1;
             }
-            push_span(&mut spans, tag_start, i, TokenKind::Keyword);
+            let is_doctype = is_decl
+                && chars[tag_start..i]
+                    .iter()
+                    .collect::<String>()
+                    .eq_ignore_ascii_case("doctype");
+            if i > tag_start {
+                push_span(&mut spans, open_start, i, TokenKind::Keyword);
+            } else {
+                push_span(&mut spans, open_start, i, TokenKind::Operator);
+                continue;
+            }
 
             while i < len && chars[i] != '>' {
                 if chars[i].is_whitespace() {
@@ -909,6 +919,11 @@ fn tokenize_markup(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexS
                     push_span(&mut spans, s, i, TokenKind::String);
                     continue;
                 }
+                if (chars[i] == '/' || chars[i] == '?') && i + 1 < len && chars[i + 1] == '>' {
+                    push_span(&mut spans, i, i + 2, TokenKind::Keyword);
+                    i += 2;
+                    break;
+                }
                 if chars[i] == '=' || chars[i] == '/' || chars[i] == '?' {
                     push_span(&mut spans, i, i + 1, TokenKind::Operator);
                     i += 1;
@@ -921,10 +936,19 @@ fn tokenize_markup(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexS
                 {
                     i += 1;
                 }
-                push_span(&mut spans, attr_start, i, TokenKind::Property);
+                push_span(
+                    &mut spans,
+                    attr_start,
+                    i,
+                    if is_doctype {
+                        TokenKind::Keyword
+                    } else {
+                        TokenKind::Property
+                    },
+                );
             }
             if i < len && chars[i] == '>' {
-                push_span(&mut spans, i, i + 1, TokenKind::Operator);
+                push_span(&mut spans, i, i + 1, TokenKind::Keyword);
                 i += 1;
             }
             continue;
@@ -2070,5 +2094,33 @@ mod tests {
         );
         assert!(body_spans.iter().any(|s| s.token_kind == TokenKind::Type));
         assert!(body_spans.iter().any(|s| s.token_kind == TokenKind::Number));
+    }
+
+    #[test]
+    fn highlights_html_tags_doctype_attributes_and_values() {
+        let doctype = "<!doctype html>";
+        let (doc_spans, _) = tokenize_line(LanguageId::Html, doctype, LexState::Normal);
+        assert!(doc_spans.iter().all(|s| s.token_kind == TokenKind::Keyword));
+        let doc_tokens: Vec<&str> = doc_spans
+            .iter()
+            .map(|s| &doctype[s.start_col..s.end_col])
+            .collect();
+        assert_eq!(doc_tokens, vec!["<!doctype", "html>"]);
+
+        let line = "<body class=\"main\"><div>Hi</div></body>";
+        let (spans, _) = tokenize_line(LanguageId::Html, line, LexState::Normal);
+        let keywords: Vec<&str> = spans
+            .iter()
+            .filter(|s| s.token_kind == TokenKind::Keyword)
+            .map(|s| &line[s.start_col..s.end_col])
+            .collect();
+        assert_eq!(keywords, vec!["<body", "><div>", "</div></body>"]);
+        assert!(spans.iter().any(
+            |s| s.token_kind == TokenKind::Property && &line[s.start_col..s.end_col] == "class"
+        ));
+        assert!(
+            spans.iter().any(|s| s.token_kind == TokenKind::String
+                && &line[s.start_col..s.end_col] == "\"main\"")
+        );
     }
 }

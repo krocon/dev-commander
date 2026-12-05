@@ -216,6 +216,7 @@ export interface EditorBackendApi {
   openBuffer(path: string, initialText?: string): Promise<BufferSummary>;
   closeBuffer(bufferId: string): Promise<void>;
   saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary>;
+  reloadBuffer?(bufferId: string, diskText: string): Promise<BufferSummary>;
   getBufferText(bufferId: string): Promise<string>;
   getViewportFrame(
     bufferId: string,
@@ -541,11 +542,164 @@ const BUILTIN_TYPES = new Set([
   'Array',
 ]);
 
+type MarkupScanState = 'normal' | 'comment' | 'script' | 'style';
+
+function tokenizeMarkupLineInMemory(
+  line: string,
+  state: MarkupScanState,
+  push: (startCol: number, endCol: number, tokenKind: TokenKind) => void,
+): MarkupScanState {
+  const len = line.length;
+  let i = 0;
+
+  while (i < len) {
+    if (state === 'comment') {
+      const closeIdx = line.indexOf('-->', i);
+      if (closeIdx === -1) {
+        push(i, len, 'comment');
+        return 'comment';
+      }
+      push(i, closeIdx + 3, 'comment');
+      i = closeIdx + 3;
+      state = 'normal';
+      continue;
+    }
+
+    if (state === 'script' || state === 'style') {
+      const closingTag = state === 'script' ? '</script' : '</style';
+      const lowerRest = line.slice(i).toLowerCase();
+      const closeRel = lowerRest.indexOf(closingTag);
+      const subLang: LanguageId = state === 'script' ? 'javaScript' : 'css';
+      if (closeRel === -1) {
+        const subSpans = highlightLineInMemory(subLang, line.slice(i), 0, len - i);
+        for (const s of subSpans) {
+          push(i + s.startCol, i + s.endCol, s.tokenKind);
+        }
+        return state;
+      }
+      if (closeRel > 0) {
+        const subSpans = highlightLineInMemory(subLang, line.slice(i, i + closeRel), 0, closeRel);
+        for (const s of subSpans) {
+          push(i + s.startCol, i + s.endCol, s.tokenKind);
+        }
+        i += closeRel;
+      }
+      state = 'normal';
+      continue;
+    }
+
+    if (line.startsWith('<!--', i)) {
+      const closeIdx = line.indexOf('-->', i + 4);
+      if (closeIdx === -1) {
+        push(i, len, 'comment');
+        return 'comment';
+      }
+      push(i, closeIdx + 3, 'comment');
+      i = closeIdx + 3;
+      continue;
+    }
+
+    if (line[i] === '<') {
+      const openStart = i;
+      i += 1;
+      const isClosing = line[i] === '/';
+      const isDecl = line[i] === '!' || line[i] === '?';
+      if (isClosing || isDecl) {
+        i += 1;
+      }
+      const tagNameStart = i;
+      while (i < len && /[a-zA-Z0-9_:-]/.test(line[i] ?? '')) {
+        i += 1;
+      }
+      const tagName = line.slice(tagNameStart, i).toLowerCase();
+      if (i > tagNameStart) {
+        push(openStart, i, 'keyword');
+      } else {
+        push(openStart, i, 'operator');
+        continue;
+      }
+
+      const isDoctype = isDecl && tagName === 'doctype';
+      let selfClosing = false;
+
+      while (i < len && line[i] !== '>') {
+        const ch = line[i] ?? '';
+        if (/\s/.test(ch)) {
+          i += 1;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          const quote = ch;
+          const s = i;
+          i += 1;
+          while (i < len && line[i] !== quote) {
+            i += 1;
+          }
+          if (i < len) {
+            i += 1;
+          }
+          push(s, i, 'string');
+          continue;
+        }
+        if (ch === '/' && line[i + 1] === '>') {
+          selfClosing = true;
+          push(i, i + 2, 'keyword');
+          i += 2;
+          break;
+        }
+        if (ch === '?' && line[i + 1] === '>') {
+          selfClosing = true;
+          push(i, i + 2, 'keyword');
+          i += 2;
+          break;
+        }
+        if (ch === '=' || ch === '/' || ch === '?') {
+          push(i, i + 1, 'operator');
+          i += 1;
+          continue;
+        }
+        const attrStart = i;
+        while (i < len && !/[\s=/>?]/.test(line[i] ?? '')) {
+          i += 1;
+        }
+        if (i > attrStart) {
+          push(attrStart, i, isDoctype ? 'keyword' : 'property');
+        }
+      }
+
+      if (!selfClosing && i < len && line[i] === '>') {
+        push(i, i + 1, 'keyword');
+        i += 1;
+      }
+
+      if (!isClosing && !selfClosing && !isDecl) {
+        if (tagName === 'script') {
+          state = 'script';
+        } else if (tagName === 'style') {
+          state = 'style';
+        }
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return state;
+}
+
+function advanceMarkupState(line: string, state: MarkupScanState): MarkupScanState {
+  return tokenizeMarkupLineInMemory(line, state, () => {
+    // State-only scan for lines before the visible viewport.
+  });
+}
+
 function highlightLineInMemory(
   language: LanguageId,
   line: string,
   firstCol: number,
   visibleCols: number,
+  markupState: MarkupScanState = 'normal',
 ): HighlightSpan[] {
   if (!line || language === 'plainText') {
     return [];
@@ -558,7 +712,9 @@ function highlightLineInMemory(
     raw.push({ startCol, endCol, tokenKind });
   };
 
-  if (language === 'http') {
+  if (language === 'html' || language === 'xml') {
+    tokenizeMarkupLineInMemory(line, markupState, push);
+  } else if (language === 'http') {
     const trimmed = line.trimStart();
     if (trimmed.startsWith('###')) {
       push(0, line.length, 'type');
@@ -808,6 +964,30 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       buf.language = detectLanguageFromPath(targetPath);
     }
     buf.savedText = buf.text;
+    return this.toSummary(buf);
+  }
+
+  async reloadBuffer(bufferId: string, diskText: string): Promise<BufferSummary> {
+    const buf = this.requireBuffer(bufferId);
+    const normalized = diskText.replace(/\r\n/g, '\n');
+    buf.text = normalized;
+    buf.savedText = normalized;
+    buf.lineEnding = diskText.includes('\r\n') ? 'crlf' : 'lf';
+    const lines = normalized.split('\n');
+    const maxLine = Math.max(1, lines.length);
+    const clampPos = (pos: EditorPosition): EditorPosition => {
+      const line = Math.max(1, Math.min(maxLine, pos.line));
+      const lineLen = (lines[line - 1] ?? '').length;
+      const column = Math.max(1, Math.min(lineLen + 1, pos.column));
+      return { line, column };
+    };
+    buf.carets = buf.carets.map((c) => ({
+      anchor: clampPos(c.anchor),
+      head: clampPos(c.head),
+    }));
+    if (buf.carets.length === 0) {
+      buf.carets = [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }];
+    }
     return this.toSummary(buf);
   }
 
@@ -1523,27 +1703,54 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       }
       case 'indentLines': {
         const unit = buf.indentStyle.useTabs ? '\t' : ' '.repeat(Math.max(1, buf.indentStyle.size));
+        const indented = new Set(selectedLineIndexes);
         for (const idx of selectedLineIndexes) {
           lines[idx] = unit + (lines[idx] ?? '');
         }
         buf.text = lines.join('\n');
+        buf.carets = buf.carets.map((c) => ({
+          anchor: indented.has(c.anchor.line - 1)
+            ? { line: c.anchor.line, column: c.anchor.column + unit.length }
+            : c.anchor,
+          head: indented.has(c.head.line - 1)
+            ? { line: c.head.line, column: c.head.column + unit.length }
+            : c.head,
+        }));
         break;
       }
       case 'unindentLines': {
         const tabWidth = Math.max(1, buf.indentStyle.size);
+        const removedByLine = new Map<number, number>();
         for (const idx of selectedLineIndexes) {
           const line = lines[idx] ?? '';
+          let remove = 0;
           if (line.startsWith('\t')) {
-            lines[idx] = line.slice(1);
+            remove = 1;
           } else {
-            let remove = 0;
             while (remove < tabWidth && line[remove] === ' ') {
               remove += 1;
             }
+          }
+          if (remove > 0) {
             lines[idx] = line.slice(remove);
+            removedByLine.set(idx, remove);
           }
         }
         buf.text = lines.join('\n');
+        buf.carets = buf.carets.map((c) => {
+          const anchorDelta = removedByLine.get(c.anchor.line - 1) ?? 0;
+          const headDelta = removedByLine.get(c.head.line - 1) ?? 0;
+          return {
+            anchor:
+              anchorDelta > 0
+                ? { line: c.anchor.line, column: Math.max(1, c.anchor.column - anchorDelta) }
+                : c.anchor,
+            head:
+              headDelta > 0
+                ? { line: c.head.line, column: Math.max(1, c.head.column - headDelta) }
+                : c.head,
+          };
+        });
         break;
       }
       case 'convertIndentsToSpaces':
@@ -2067,6 +2274,15 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     const spans: HighlightSpan[][] = [];
     const colors: FrameColorSwatch[] = [];
 
+    let markupState: MarkupScanState = 'normal';
+    const isMarkup = buf.language === 'html' || buf.language === 'xml';
+    if (isMarkup) {
+      const scanLimit = Math.min(startIdx, 2000);
+      for (let idx = 0; idx < scanLimit; idx += 1) {
+        markupState = advanceMarkupState(allLines[idx] ?? '', markupState);
+      }
+    }
+
     for (let idx = startIdx; idx < endIdx; idx += 1) {
       const fullLine = allLines[idx] ?? '';
       const lineNumber = idx + 1;
@@ -2094,7 +2310,10 @@ export class InMemoryEditorBackend implements EditorBackendApi {
         displayWidth: sliced.length,
         runnableScript,
       });
-      spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols));
+      spans.push(highlightLineInMemory(buf.language, fullLine, firstCol, visibleCols, markupState));
+      if (isMarkup) {
+        markupState = advanceMarkupState(fullLine, markupState);
+      }
       colors.push(...extractLineColorsInMemory(lineNumber, fullLine, firstCol, visibleCols));
     }
 

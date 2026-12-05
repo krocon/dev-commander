@@ -309,7 +309,6 @@ function collectExpandableKeys(
       height: 100%;
       min-height: 0;
       background: var(--dc-bg-toolwindow);
-      border-top: 1px solid var(--dc-border-subtle);
     }
 
     .dc-structure-header {
@@ -317,9 +316,8 @@ function collectExpandableKeys(
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 6px 8px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      padding: 8px 8px 4px 10px;
+      background: transparent;
       flex-shrink: 0;
     }
 
@@ -371,8 +369,8 @@ function collectExpandableKeys(
 
     .dc-tool-btn.active {
       background: var(--dc-bg-selected);
-      border-color: var(--dc-accent);
-      color: var(--dc-text);
+      border-color: transparent;
+      color: var(--dc-accent);
     }
 
     .dc-tool-btn:focus-visible,
@@ -387,20 +385,19 @@ function collectExpandableKeys(
       display: flex;
       align-items: center;
       gap: 4px;
-      padding: 4px 8px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      background: var(--dc-bg-surface-alt);
+      padding: 4px 8px 8px;
+      background: transparent;
       flex-shrink: 0;
     }
 
     .dc-filter-input {
       flex: 1 1 auto;
       min-width: 0;
-      height: 24px;
-      padding: 2px 6px;
-      border: 1px solid var(--dc-border);
+      height: 28px;
+      padding: 2px 10px;
+      border: none;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font-size: 12px;
       font-family: var(--dc-font-ui);
@@ -408,7 +405,7 @@ function collectExpandableKeys(
 
     .dc-filter-input:focus {
       outline: none;
-      border-color: var(--dc-accent);
+      background: var(--dc-bg-surface);
       box-shadow: var(--dc-focus-ring);
     }
 

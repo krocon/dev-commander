@@ -46,6 +46,17 @@ export interface BreadcrumbSegment {
     </nav>
   `,
   styles: `
+    :host {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .dc-breadcrumbs {
+      min-width: 0;
+      overflow: hidden;
+    }
+
     .dc-breadcrumbs-list {
       list-style: none;
       margin: 0;
@@ -53,12 +64,15 @@ export interface BreadcrumbSegment {
       display: flex;
       align-items: center;
       gap: 4px;
+      white-space: nowrap;
+      overflow: hidden;
     }
 
     .dc-breadcrumbs-item {
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      flex-shrink: 0;
     }
 
     .dc-crumb-sep {
@@ -76,6 +90,7 @@ export interface BreadcrumbSegment {
       font-size: 11px;
       padding: 2px 4px;
       border-radius: var(--dc-radius-sm);
+      white-space: nowrap;
       cursor: pointer;
     }
 

@@ -342,9 +342,8 @@ interface InlinePromptState {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 6px 8px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      padding: 8px 8px 4px 10px;
+      background: transparent;
       flex-shrink: 0;
     }
 
@@ -385,9 +384,9 @@ interface InlinePromptState {
 
     .dc-icon-btn {
       min-width: 24px;
-      height: 22px;
+      height: 24px;
       padding: 0 5px;
-      border: 1px solid transparent;
+      border: none;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
@@ -397,31 +396,36 @@ interface InlinePromptState {
     }
 
     .dc-icon-btn:hover {
-      background: var(--dc-bg-hover);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
-      border-color: var(--dc-border-subtle);
     }
 
     .dc-filter-bar {
       display: flex;
       align-items: center;
-      gap: 4px;
-      padding: 5px 8px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      background: var(--dc-bg-surface-alt);
+      gap: 6px;
+      padding: 4px 8px 8px;
+      background: transparent;
       flex-shrink: 0;
     }
 
     .dc-filter-input {
       flex: 1;
       min-width: 0;
-      height: 24px;
-      padding: 2px 6px;
-      border: 1px solid var(--dc-border);
+      height: 28px;
+      padding: 2px 10px;
+      border: none;
       border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface);
+      background: var(--dc-bg-control);
       color: var(--dc-text);
       font-size: 12px;
+      transition: background-color 120ms ease;
+    }
+
+    .dc-filter-input:focus {
+      outline: none;
+      background: var(--dc-bg-surface);
+      box-shadow: var(--dc-focus-ring);
     }
 
     .dc-filter-clear {
@@ -538,7 +542,9 @@ interface InlinePromptState {
       display: flex;
       align-items: center;
       gap: 6px;
+      margin: 0 6px;
       padding-right: 8px;
+      border-radius: var(--dc-radius-sm);
       cursor: pointer;
       user-select: none;
       white-space: nowrap;
@@ -551,6 +557,7 @@ interface InlinePromptState {
 
     .dc-tree-row.selected {
       background: var(--dc-bg-selected);
+      font-weight: 500;
     }
 
     .dc-tree-row:focus-visible {
@@ -670,11 +677,10 @@ interface InlinePromptState {
     }
 
     .dc-mark-pill {
-      padding: 0 5px;
-      border-radius: 3px;
+      padding: 1px 6px;
+      border-radius: 4px;
       font-size: 10px;
-      background: var(--dc-bg-surface-alt);
-      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-control);
       color: var(--dc-text-muted);
       flex-shrink: 0;
     }
@@ -691,8 +697,11 @@ interface InlinePromptState {
       display: flex;
       flex-direction: column;
       max-height: 45%;
-      border-top: 2px solid var(--dc-border);
+      margin: 6px;
+      border-radius: var(--dc-radius-md);
       background: var(--dc-bg-surface);
+      box-shadow: var(--dc-shadow);
+      overflow: hidden;
       flex-shrink: 0;
     }
 
@@ -701,9 +710,8 @@ interface InlinePromptState {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 5px 8px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      padding: 6px 10px;
+      background: var(--dc-bg-surface-alt);
     }
 
     .dc-history-title-wrap {
@@ -1209,6 +1217,37 @@ export class ProjectExplorerComponent implements OnInit {
             void this.explorer.markDirectory(row.projectId, row.node.relativePath, null),
         },
       );
+    }
+
+    if (!row.node.isDir) {
+      const lowerName = row.node.name.toLowerCase();
+      if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
+        items.push({
+          id: 'explorer.runHtmlServer',
+          label: `Run '${row.node.name}'`,
+          shortcut: 'Ctrl+Shift+R',
+          separatorBefore: true,
+          action: () =>
+            this.actionRequested.emit({
+              kind: 'runHtmlServer',
+              projectId: row.projectId,
+              node: row.node,
+            }),
+        });
+      }
+      if (lowerName === 'package.json') {
+        items.push({
+          id: 'explorer.showNpmScripts',
+          label: 'Show npm Scripts',
+          separatorBefore: true,
+          action: () =>
+            this.actionRequested.emit({
+              kind: 'showNpmScripts',
+              projectId: row.projectId,
+              node: row.node,
+            }),
+        });
+      }
     }
 
     return items;

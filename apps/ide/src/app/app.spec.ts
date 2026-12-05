@@ -1,6 +1,9 @@
 import { TestBed } from '@angular/core/testing';
+import { EDITOR_BACKEND_API } from '@dev-commander/super-editor';
 import { ThemeService } from '@dev-commander/ui-kit';
+import { vi } from 'vitest';
 import { App } from './app';
+import { IdeBackendApi } from './core/backend/ide-backend.api';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -85,5 +88,380 @@ describe('App', () => {
     expect(app.statusLineEndingLabel()).toBe('CRLF');
     expect(app.statusEncodingLabel()).toBe('UTF-8 BOM');
     expect(app.statusIndentLabel()).toBe('4 spaces');
+  });
+
+  it('hides and restores the bottom tool window via header button, toolbar toggle, status pill, and action shortcut', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.layoutService.resetLayout();
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(app.layoutService.bottomDock().open).toBe(true);
+    expect(host.querySelector('.bottom-island')).toBeTruthy();
+
+    // Clicking an already-active bottom tab keeps the panel open
+    app.activateBottomTool('git');
+    fixture.detectChanges();
+    expect(app.layoutService.bottomDock().open).toBe(true);
+    expect(app.layoutService.bottomDock().activeToolId).toBe('git');
+
+    // Explicit Hide button in bottom header closes the bottom dock
+    const hideBtn = host.querySelector(
+      'button[aria-label="Hide bottom tool window"]',
+    ) as HTMLButtonElement | null;
+    expect(hideBtn).toBeTruthy();
+    hideBtn?.click();
+    fixture.detectChanges();
+
+    expect(app.layoutService.bottomDock().open).toBe(false);
+    expect(host.querySelector('.bottom-island')).toBeFalsy();
+    expect(host.querySelector('.center-column')?.classList.contains('bottom-closed')).toBe(true);
+
+    // Status bar pill reopens the bottom dock
+    const statusToggle = host.querySelector(
+      'button[aria-label="Toggle bottom tool window panel"]',
+    ) as HTMLButtonElement | null;
+    expect(statusToggle).toBeTruthy();
+    expect(statusToggle?.getAttribute('aria-expanded')).toBe('false');
+    statusToggle?.click();
+    fixture.detectChanges();
+
+    expect(app.layoutService.bottomDock().open).toBe(true);
+    expect(host.querySelector('.bottom-island')).toBeTruthy();
+    expect(statusToggle?.getAttribute('aria-expanded')).toBe('true');
+
+    // Top toolbar layout button toggles the bottom dock closed and open again
+    const toolbarToggle = host.querySelector(
+      'button[aria-label="Toggle bottom panel"]',
+    ) as HTMLButtonElement | null;
+    expect(toolbarToggle).toBeTruthy();
+    toolbarToggle?.click();
+    fixture.detectChanges();
+    expect(app.layoutService.bottomDock().open).toBe(false);
+
+    // Action catalog handler toggles it back open
+    void app.ngOnInit();
+    expect(app.actionCatalog.execute('view.toggleBottomPanel')).toBe(true);
+    fixture.detectChanges();
+    expect(app.layoutService.bottomDock().open).toBe(true);
+
+    // Left icon stripe bottom toggle collapses and expands the full-width bottom panel
+    const stripeBottomToggle = host.querySelector(
+      'button[aria-label="Collapse or expand bottom panel"]',
+    ) as HTMLButtonElement | null;
+    expect(stripeBottomToggle).toBeTruthy();
+    expect(stripeBottomToggle?.getAttribute('aria-expanded')).toBe('true');
+    stripeBottomToggle?.click();
+    fixture.detectChanges();
+    expect(app.layoutService.bottomDock().open).toBe(false);
+    expect(stripeBottomToggle?.getAttribute('aria-expanded')).toBe('false');
+    stripeBottomToggle?.click();
+    fixture.detectChanges();
+    expect(app.layoutService.bottomDock().open).toBe(true);
+    expect(host.querySelector('.center-column > .workspace-upper')).toBeTruthy();
+    expect(host.querySelector('.center-column > .bottom-island')).toBeTruthy();
+  });
+
+  it('opens the browser when clicking Open Browser in Services Notifications or opening an HTTP port', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      const backend = TestBed.inject(IdeBackendApi);
+
+      const devServerNotification = app.servicesStore
+        .notifications()
+        .find((item) => item.actionCommandId === 'services.openPort.1460');
+      expect(devServerNotification).toBeTruthy();
+
+      app.onServiceNotificationAction(devServerNotification!);
+      await Promise.resolve();
+
+      expect(openSpy).toHaveBeenCalledWith(
+        'http://localhost:1460',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      expect(app.lastRunMessage()).toContain('http://localhost:1460');
+
+      openSpy.mockClear();
+      const httpPort = app.servicesStore.ports().find((item) => item.port === 3000);
+      expect(httpPort).toBeTruthy();
+      app.onServicePortOpenRequested(httpPort!);
+      await Promise.resolve();
+
+      expect(openSpy).toHaveBeenCalledWith(
+        'http://localhost:3000',
+        '_blank',
+        'noopener,noreferrer',
+      );
+
+      openSpy.mockClear();
+      const pgPort = app.servicesStore.ports().find((item) => item.port === 5432);
+      expect(pgPort).toBeTruthy();
+      app.onServicePortOpenRequested(pgPort!);
+      await Promise.resolve();
+
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(app.lastRunMessage()).toContain('not an HTTP(S) browser URL');
+
+      await expect(backend.openExternalUrl('javascript:alert(1)')).rejects.toThrow(
+        'Only http:// and https:// URLs can be opened in the browser',
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('increases, decreases, resets, and clamps font size via Cmd+/Cmd-/Cmd+0 and ActionCatalog', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    void app.ngOnInit();
+
+    expect(app.editorFontSize()).toBe(13);
+
+    // German keyboard: Cmd + '+'
+    const plusEvent = new KeyboardEvent('keydown', { key: '+', metaKey: true, cancelable: true });
+    app.onWorkbenchKeydown(plusEvent);
+    expect(plusEvent.defaultPrevented).toBe(true);
+    expect(app.editorFontSize()).toBe(14);
+    expect(document.documentElement.style.getPropertyValue('--dc-font-size-code')).toBe('14px');
+
+    // US keyboard: Cmd + '='
+    const equalsEvent = new KeyboardEvent('keydown', { key: '=', metaKey: true, cancelable: true });
+    app.onWorkbenchKeydown(equalsEvent);
+    expect(equalsEvent.defaultPrevented).toBe(true);
+    expect(app.editorFontSize()).toBe(15);
+
+    // Decrease: Cmd + '-'
+    const minusEvent = new KeyboardEvent('keydown', { key: '-', metaKey: true, cancelable: true });
+    app.onWorkbenchKeydown(minusEvent);
+    expect(minusEvent.defaultPrevented).toBe(true);
+    expect(app.editorFontSize()).toBe(14);
+    expect(document.documentElement.style.getPropertyValue('--dc-font-size-code')).toBe('14px');
+
+    // Reset: Cmd + '0'
+    const resetEvent = new KeyboardEvent('keydown', { key: '0', metaKey: true, cancelable: true });
+    app.onWorkbenchKeydown(resetEvent);
+    expect(resetEvent.defaultPrevented).toBe(true);
+    expect(app.editorFontSize()).toBe(13);
+
+    // Does not double-fire when event is already defaultPrevented (e.g., handled by KeyboardDispatcher)
+    const handledEvent = new KeyboardEvent('keydown', {
+      key: '+',
+      metaKey: true,
+      cancelable: true,
+    });
+    handledEvent.preventDefault();
+    app.onWorkbenchKeydown(handledEvent);
+    expect(app.editorFontSize()).toBe(13);
+
+    // Action catalog commands + clamping [9, 28]
+    for (let i = 0; i < 30; i += 1) {
+      expect(app.actionCatalog.execute('view.increaseFontSize')).toBe(true);
+    }
+    expect(app.editorFontSize()).toBe(28);
+
+    for (let i = 0; i < 30; i += 1) {
+      expect(app.actionCatalog.execute('view.decreaseFontSize')).toBe(true);
+    }
+    expect(app.editorFontSize()).toBe(9);
+
+    expect(app.actionCatalog.execute('view.resetFontSize')).toBe(true);
+    expect(app.editorFontSize()).toBe(13);
+  });
+
+  it('toggles Alerts bottom panel and HTTP right panel open and closed on repeated clicks', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.layoutService.resetLayout();
+    app.hideBottomPanel();
+
+    // Alerts opens bottom Services > Notifications, second click closes it
+    app.openNotificationsCenter();
+    expect(app.layoutService.bottomDock().open).toBe(true);
+    expect(app.layoutService.bottomDock().activeToolId).toBe('services');
+    expect(app.servicesInitialTab()).toBe('notifications');
+
+    app.openNotificationsCenter();
+    expect(app.layoutService.bottomDock().open).toBe(false);
+
+    // HTTP opens right HTTP Client dock, second click closes it
+    app.selectRightTool('http');
+    expect(app.layoutService.rightDock().open).toBe(true);
+    expect(app.layoutService.rightDock().primaryToolId).toBe('http');
+
+    app.selectRightTool('http');
+    expect(app.layoutService.rightDock().open).toBe(false);
+  });
+
+  it('auto-reloads clean open files and prompts conflict dialog for dirty open files on external disk change', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.layoutService.resetLayout();
+    app.hideBottomPanel();
+    await app.ngOnInit();
+    fixture.detectChanges();
+
+    // Wait for initial editor buffer hydration
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    const pkgPath = 'dev-commander/package.json';
+
+    // Case (a): Clean file modified externally -> auto-reloads on focus / watcher event
+    window.dispatchEvent(
+      new CustomEvent('dc:external-file-change', {
+        detail: {
+          path: pkgPath,
+          content: '{\n  "name": "dev-commander-mono",\n  "author": "Marc Kronberg_"\n}',
+          syncImmediately: false,
+        },
+      }),
+    );
+    app.onWorkbenchWindowFocus();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    expect(app.externalFileConflict()).toBeNull();
+    expect(app.activeBufferText()).toContain('"author": "Marc Kronberg_"');
+    expect(app.lastRunMessage()).toContain('Reloaded package.json from disk');
+
+    // Case (b): Dirty file modified externally -> opens conflict modal
+    const editorBackend = TestBed.inject(EDITOR_BACKEND_API);
+    const buffers = await editorBackend.listBuffers();
+    const pkgBuf = buffers.find((b) => b.path === pkgPath);
+    expect(pkgBuf).toBeTruthy();
+    await editorBackend.insertText(pkgBuf!.id, '// local edit\n');
+
+    // Simulate another external change while buffer is dirty
+    window.dispatchEvent(
+      new CustomEvent('dc:external-file-change', {
+        detail: {
+          path: pkgPath,
+          content: '{\n  "name": "dev-commander-mono",\n  "author": "External V2"\n}',
+          syncImmediately: false,
+        },
+      }),
+    );
+    await app.syncOpenFilesWithDisk([pkgPath]);
+    fixture.detectChanges();
+
+    expect(app.externalFileConflict()).not.toBeNull();
+    expect(app.externalFileConflict()?.title).toBe('package.json');
+
+    // Choice 1: Keep My Changes -> closes dialog, stays dirty, does not re-prompt for same disk content
+    await app.resolveExternalFileConflict('keep');
+    expect(app.externalFileConflict()).toBeNull();
+    expect(app.activeBufferText()).not.toContain('External V2');
+
+    await app.syncOpenFilesWithDisk([pkgPath]);
+    expect(app.externalFileConflict()).toBeNull();
+
+    // New external change V3 -> prompts again -> Choice 2: Load Disk Version
+    window.dispatchEvent(
+      new CustomEvent('dc:external-file-change', {
+        detail: {
+          path: pkgPath,
+          content: '{\n  "name": "dev-commander-mono",\n  "author": "External V3"\n}',
+          syncImmediately: false,
+        },
+      }),
+    );
+    await app.syncOpenFilesWithDisk([pkgPath]);
+    expect(app.externalFileConflict()?.diskContent).toContain('External V3');
+
+    await app.resolveExternalFileConflict('reload');
+    expect(app.externalFileConflict()).toBeNull();
+    expect(app.activeBufferText()).toContain('External V3');
+  });
+
+  it('closes all open editor files when executing Close All Projects', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.layoutService.resetLayout();
+    app.hideBottomPanel();
+    await app.ngOnInit();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    const editorBackend = TestBed.inject(EDITOR_BACKEND_API);
+    expect((await editorBackend.listBuffers()).length).toBeGreaterThan(0);
+
+    await app.closeAllProjects();
+    fixture.detectChanges();
+
+    expect((await editorBackend.listBuffers()).length).toBe(0);
+    expect(app.activeEditorBuffer()).toBeNull();
+    expect(app.activeEditorFrame()).toBeNull();
+    expect(app.activeBufferText()).toBe('');
+  });
+
+  it('opens npm scripts in the left vertical split and starts a static server for HTML files from Explorer actions', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      app.layoutService.resetLayout();
+      app.hideBottomPanel();
+
+      app.onExplorerAction({
+        kind: 'showNpmScripts',
+        projectId: 'proj-1',
+        node: {
+          name: 'package.json',
+          path: '/workspace/demo/package.json',
+          relativePath: 'package.json',
+          isDir: false,
+          isSymlink: false,
+          size: 120,
+          fileKind: 'json',
+          extension: 'json',
+          isHidden: false,
+          isIgnored: false,
+          isExcluded: false,
+          directoryMark: null,
+          hasChildren: false,
+        },
+      });
+      expect(app.layoutService.leftDock().open).toBe(true);
+      expect(app.layoutService.leftDock().secondaryToolId).toBe('npm');
+
+      app.onExplorerAction({
+        kind: 'runHtmlServer',
+        projectId: 'proj-1',
+        node: {
+          name: 'index.html',
+          path: '/workspace/demo/src/index.html',
+          relativePath: 'src/index.html',
+          isDir: false,
+          isSymlink: false,
+          size: 420,
+          fileKind: 'html',
+          extension: 'html',
+          isHidden: false,
+          isIgnored: false,
+          isExcluded: false,
+          directoryMark: null,
+          hasChildren: false,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      expect(openSpy).toHaveBeenCalledWith(
+        'http://localhost:1460/index.html',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      expect(
+        app.servicesStore
+          .notifications()
+          .some((n) => n.source === 'Web Server' && n.actionLabel === 'Open Browser'),
+      ).toBe(true);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

@@ -100,7 +100,14 @@ export interface FlatTreeRow {
 }
 
 export type ProjectExplorerActionKind =
-  'findInFiles' | 'compareWith' | 'copyPath' | 'openInFinder' | 'runFile' | 'gitHistory';
+  | 'findInFiles'
+  | 'compareWith'
+  | 'copyPath'
+  | 'openInFinder'
+  | 'runFile'
+  | 'runHtmlServer'
+  | 'showNpmScripts'
+  | 'gitHistory';
 
 export interface ProjectExplorerActionEvent {
   readonly kind: ProjectExplorerActionKind;

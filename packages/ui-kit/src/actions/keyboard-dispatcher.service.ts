@@ -243,6 +243,9 @@ export class KeyboardDispatcherService {
   }
 
   handleKeydown(event: KeyboardEvent): boolean {
+    if (event.defaultPrevented) {
+      return false;
+    }
     const now = Date.now();
     // Double-Shift detection
     if (

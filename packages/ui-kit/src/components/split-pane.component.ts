@@ -85,7 +85,7 @@ import { SplitDirection } from '../layout.service';
       position: absolute;
       inset: 2px;
       border-radius: 3px;
-      background: var(--dc-border-subtle);
+      background: transparent;
       transition: background 120ms ease;
     }
 

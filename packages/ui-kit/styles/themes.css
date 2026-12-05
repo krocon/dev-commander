@@ -10,46 +10,52 @@
   --dc-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --dc-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, Menlo, monospace;
 
-  --dc-radius-sm: 6px;
-  --dc-radius-md: 10px;
-  --dc-radius-lg: 12px;
+  --dc-radius-sm: 7px;
+  --dc-radius-md: 12px;
+  --dc-radius-lg: 14px;
+  --dc-radius-island: 14px;
   --dc-gap-island: 8px;
   --dc-toolbar-h: 40px;
   --dc-statusbar-h: 26px;
-  --dc-stripe-w: 40px;
+  --dc-stripe-w: 44px;
   --dc-font-size-ui: 13px;
   --dc-font-size-code: 13px;
   --dc-ui-zoom: 1;
 
-  /* Default: Islands Light */
-  --dc-bg-canvas: #eef0f4;
+  /* Default: Airy Canvas (Islands Light) */
+  --dc-bg-canvas: #f4f5f7;
   --dc-bg-surface: #ffffff;
-  --dc-bg-surface-alt: #f7f8fa;
-  --dc-bg-toolwindow: var(--dc-bg-surface);
-  --dc-bg-hover: #e9edf5;
-  --dc-bg-selected: #dbe8ff;
-  --dc-bg-header: #f3f5f8;
-  --dc-border: #d8dde6;
-  --dc-border-subtle: #e6e9ef;
-  --dc-text: #1c1f24;
-  --dc-text-muted: #525a66;
+  --dc-bg-surface-alt: #f3f5f9;
+  --dc-bg-toolwindow: var(--dc-bg-canvas);
+  --dc-bg-tabwell: #eef0f4;
+  --dc-bg-control: #e8eaef;
+  --dc-bg-control-hover: #dfe2e9;
+  --dc-bg-hover: #e7eaf0;
+  --dc-bg-selected: #e4ecfa;
+  --dc-bg-header: var(--dc-bg-canvas);
+  --dc-border: #dce0e8;
+  --dc-border-subtle: #eaedf2;
+  --dc-island-border: 0px solid transparent;
+  --dc-text: #1b1f27;
+  --dc-text-muted: #535a68;
   --dc-accent: #2563eb;
   --dc-accent-fg: #ffffff;
   --dc-project-accent: var(--dc-accent);
   --dc-success: #208a3c;
   --dc-warning: #c27803;
   --dc-danger: #d93025;
-  --dc-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
+  --dc-shadow: 0 1px 5px rgba(15, 23, 42, 0.045), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
+  --dc-shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.05);
   --dc-focus-ring: 0 0 0 2px var(--dc-accent);
-  --dc-scrollbar-thumb: rgba(100, 110, 128, 0.35);
-  --dc-scrollbar-thumb-hover: rgba(100, 110, 128, 0.55);
+  --dc-scrollbar-thumb: rgba(100, 110, 128, 0.3);
+  --dc-scrollbar-thumb-hover: rgba(100, 110, 128, 0.5);
 
-  /* Default Editor Color Scheme: Islands Light */
+  /* Default Editor Color Scheme: Airy Canvas (Islands Light) */
   --ed-bg: #ffffff;
-  --ed-gutter-bg: #fafbfc;
+  --ed-gutter-bg: var(--ed-bg);
   --ed-gutter-fg: #6b7280;
-  --ed-text: #1f2328;
-  --ed-caret: #1f2328;
+  --ed-text: #080808;
+  --ed-caret: #080808;
   --ed-line-highlight: #f2f6ff;
   --ed-selection: #cde0ff;
   --ed-selection-inactive: rgba(148, 163, 184, 0.25);
@@ -66,7 +72,7 @@
   --ed-inlay-bg: rgba(100, 116, 139, 0.14);
   --ed-inlay-fg: var(--dc-text-muted);
   --ed-ghost-fg: rgba(100, 116, 139, 0.65);
-  --ed-minimap-slider: rgba(100, 116, 139, 0.22);
+  --ed-minimap-slider: rgba(100, 116, 139, 0.08);
   --dc-icon-stroke-width: 1.45;
   --ed-diff-added: rgba(32, 138, 60, 0.14);
   --ed-diff-removed: rgba(217, 48, 37, 0.14);
@@ -78,7 +84,7 @@
   --syn-function: #00627a;
   --syn-property: #871094;
   --syn-comment: #6e7781;
-  --syn-operator: #24292f;
+  --syn-operator: #080808;
   --syn-sem-parameter: var(--syn-property);
   --syn-sem-property: var(--syn-property);
   --syn-sem-enum-member: var(--syn-number);
@@ -98,7 +104,7 @@
   --dc-collab-7: #ea580c;
   --dc-collab-8: #0d9488;
   --ed-font-weight: 400;
-  --ed-line-height: 1.55;
+  --ed-line-height: 1.65;
   --ed-letter-spacing: 0px;
 
   /* Default Terminal 16-Color ANSI Palette (Light) */
@@ -128,14 +134,15 @@
   --dc-gap-island: 4px;
   --dc-toolbar-h: 34px;
   --dc-statusbar-h: 22px;
-  --dc-stripe-w: 34px;
+  --dc-stripe-w: 38px;
   --dc-font-size-ui: 12px;
-  --dc-radius-md: 7px;
+  --dc-radius-md: 8px;
+  --dc-radius-island: 10px;
 }
 
 /* Different Tool Window Background */
 :root[data-dc-alt-toolwindow='true'] {
-  --dc-bg-toolwindow: var(--dc-bg-surface-alt);
+  --dc-bg-toolwindow: var(--dc-bg-tabwell);
 }
 
 /* Contrast Scrollbars */
@@ -157,14 +164,17 @@
 /* ---------- LIGHT IDE THEMES ---------- */
 
 :root[data-dc-theme='intellij-light'] {
-  --dc-bg-canvas: #f2f3f5;
+  --dc-bg-canvas: #f4f5f7;
   --dc-bg-surface: #ffffff;
-  --dc-bg-surface-alt: #f7f8fa;
-  --dc-bg-hover: #e8ecf2;
-  --dc-bg-selected: #d4e2ff;
-  --dc-bg-header: #f5f6f8;
-  --dc-border: #d1d5db;
-  --dc-border-subtle: #e5e7eb;
+  --dc-bg-surface-alt: #f3f5f9;
+  --dc-bg-tabwell: #eef0f4;
+  --dc-bg-control: #e8eaef;
+  --dc-bg-control-hover: #dfe2e9;
+  --dc-bg-hover: #e7eaf0;
+  --dc-bg-selected: #dbe8ff;
+  --dc-bg-header: var(--dc-bg-canvas);
+  --dc-border: #dce0e8;
+  --dc-border-subtle: #eaedf2;
   --dc-text: #1a1c20;
   --dc-text-muted: #535a65;
   --dc-accent: #2470b3;
@@ -172,12 +182,15 @@
 }
 
 :root[data-dc-theme='github-light'] {
-  --dc-bg-canvas: #f6f8fa;
+  --dc-bg-canvas: #f4f6f9;
   --dc-bg-surface: #ffffff;
-  --dc-bg-surface-alt: #f6f8fa;
-  --dc-bg-hover: #eaeef2;
+  --dc-bg-surface-alt: #f2f5f8;
+  --dc-bg-tabwell: #eceff4;
+  --dc-bg-control: #e6ebf1;
+  --dc-bg-control-hover: #dce2ea;
+  --dc-bg-hover: #e6ebf1;
   --dc-bg-selected: #ddf4ff;
-  --dc-bg-header: #f6f8fa;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #d0d7de;
   --dc-border-subtle: #d8dee4;
   --dc-text: #1f2328;
@@ -190,9 +203,12 @@
   --dc-bg-canvas: #eee8d5;
   --dc-bg-surface: #fdf6e3;
   --dc-bg-surface-alt: #f5efdc;
+  --dc-bg-tabwell: #e6dfc9;
+  --dc-bg-control: #dfd7bf;
+  --dc-bg-control-hover: #d5ccb2;
   --dc-bg-hover: #e5dec9;
   --dc-bg-selected: #d3e5f0;
-  --dc-bg-header: #eee8d5;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #d3cbb7;
   --dc-border-subtle: #e2dac6;
   --dc-text: #073642;
@@ -205,9 +221,12 @@
   --dc-bg-canvas: #ebdbb2;
   --dc-bg-surface: #f9f5d7;
   --dc-bg-surface-alt: #f2e5bc;
+  --dc-bg-tabwell: #e2d1a6;
+  --dc-bg-control: #dac799;
+  --dc-bg-control-hover: #cfba88;
   --dc-bg-hover: #e2d2a7;
   --dc-bg-selected: #d5c4a1;
-  --dc-bg-header: #ebdbb2;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #d5c4a1;
   --dc-border-subtle: #e5d5b1;
   --dc-text: #282828;
@@ -220,9 +239,12 @@
   --dc-bg-canvas: #e6e9ef;
   --dc-bg-surface: #eff1f5;
   --dc-bg-surface-alt: #dce0e8;
+  --dc-bg-tabwell: #dde1ea;
+  --dc-bg-control: #d5dae5;
+  --dc-bg-control-hover: #c9cfdc;
   --dc-bg-hover: #ccd0da;
   --dc-bg-selected: #bcc8e8;
-  --dc-bg-header: #e6e9ef;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #bcc0cc;
   --dc-border-subtle: #ccd0da;
   --dc-text: #3c3f56;
@@ -232,12 +254,15 @@
 }
 
 :root[data-dc-theme='liquid-glass-light'] {
-  --dc-bg-canvas: #e9eff7;
+  --dc-bg-canvas: #ebf0f7;
   --dc-bg-surface: #fafcff;
   --dc-bg-surface-alt: #f1f6fc;
+  --dc-bg-tabwell: #e2eaf5;
+  --dc-bg-control: #dae4f2;
+  --dc-bg-control-hover: #cedbef;
   --dc-bg-hover: #e2ecf9;
   --dc-bg-selected: #d1e4ff;
-  --dc-bg-header: #f2f6fc;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #cbd7e8;
   --dc-border-subtle: #dde6f2;
   --dc-text: #162033;
@@ -247,12 +272,15 @@
 }
 
 :root[data-dc-theme='chalkdraw-paper'] {
-  --dc-bg-canvas: #e9e5dc;
+  --dc-bg-canvas: #eeeae2;
   --dc-bg-surface: #f8f6f0;
   --dc-bg-surface-alt: #f1eee6;
+  --dc-bg-tabwell: #e6e1d7;
+  --dc-bg-control: #ded8cc;
+  --dc-bg-control-hover: #d4cdbf;
   --dc-bg-hover: #e4dfd3;
   --dc-bg-selected: #d7e5dc;
-  --dc-bg-header: #edeae2;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #cfc9bc;
   --dc-border-subtle: #e0dbd0;
   --dc-text: #252926;
@@ -262,12 +290,15 @@
 }
 
 :root[data-dc-theme='quiet-light'] {
-  --dc-bg-canvas: #e8e8e8;
-  --dc-bg-surface: #f5f5f5;
+  --dc-bg-canvas: #ededed;
+  --dc-bg-surface: #f7f7f7;
   --dc-bg-surface-alt: #efefef;
+  --dc-bg-tabwell: #e5e5e5;
+  --dc-bg-control: #dddddd;
+  --dc-bg-control-hover: #d3d3d3;
   --dc-bg-hover: #e0e0e0;
   --dc-bg-selected: #d4def4;
-  --dc-bg-header: #ededed;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #cfcfcf;
   --dc-border-subtle: #dfdfdf;
   --dc-text: #2c2c2c;
@@ -280,11 +311,15 @@
   --dc-bg-canvas: #e8e8e8;
   --dc-bg-surface: #ffffff;
   --dc-bg-surface-alt: #f4f4f4;
+  --dc-bg-tabwell: #dedede;
+  --dc-bg-control: #d8d8d8;
+  --dc-bg-control-hover: #cbcbcb;
   --dc-bg-hover: #d8e4ff;
   --dc-bg-selected: #b7d0ff;
-  --dc-bg-header: #f2f2f2;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #1a1a1a;
   --dc-border-subtle: #666666;
+  --dc-island-border: 1px solid var(--dc-border);
   --dc-text: #000000;
   --dc-text-muted: #262626;
   --dc-accent: #0046b8;
@@ -307,9 +342,11 @@
 :root[data-dc-theme='cozy-latte-dark'],
 :root[data-dc-theme='graphite-pop'],
 :root[data-dc-theme='high-contrast-dark'] {
-  --dc-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+  --dc-shadow: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --dc-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 4px rgba(0, 0, 0, 0.3);
   --dc-scrollbar-thumb: rgba(160, 174, 192, 0.32);
   --dc-scrollbar-thumb-hover: rgba(160, 174, 192, 0.56);
+  --ed-minimap-slider: rgba(148, 163, 184, 0.12);
   --term-ansi-0: #1e222a;
   --term-ansi-1: #f47067;
   --term-ansi-2: #57ab5a;
@@ -329,12 +366,15 @@
 }
 
 :root[data-dc-theme='islands-dark'] {
-  --dc-bg-canvas: #14161b;
-  --dc-bg-surface: #1e2026;
-  --dc-bg-surface-alt: #252830;
-  --dc-bg-hover: #2d313d;
-  --dc-bg-selected: #253d6b;
-  --dc-bg-header: #1a1c22;
+  --dc-bg-canvas: #15171c;
+  --dc-bg-surface: #1e2128;
+  --dc-bg-surface-alt: #242832;
+  --dc-bg-tabwell: #181a21;
+  --dc-bg-control: #222630;
+  --dc-bg-control-hover: #2a2f3b;
+  --dc-bg-hover: #252935;
+  --dc-bg-selected: #253452;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #323642;
   --dc-border-subtle: #282c36;
   --dc-text: #dfe3ec;
@@ -347,12 +387,15 @@
 }
 
 :root[data-dc-theme='darcula'] {
-  --dc-bg-canvas: #242628;
+  --dc-bg-canvas: #202224;
   --dc-bg-surface: #2b2b2b;
   --dc-bg-surface-alt: #313335;
+  --dc-bg-tabwell: #242628;
+  --dc-bg-control: #303235;
+  --dc-bg-control-hover: #3a3d40;
   --dc-bg-hover: #3c3f41;
   --dc-bg-selected: #2f65ca;
-  --dc-bg-header: #2f3133;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #4b4d4f;
   --dc-border-subtle: #3c3f41;
   --dc-text: #d7dbe2;
@@ -368,9 +411,12 @@
   --dc-bg-canvas: #1b1e24;
   --dc-bg-surface: #282c34;
   --dc-bg-surface-alt: #21252b;
+  --dc-bg-tabwell: #20242b;
+  --dc-bg-control: #292e38;
+  --dc-bg-control-hover: #323844;
   --dc-bg-hover: #313640;
   --dc-bg-selected: #2c3e59;
-  --dc-bg-header: #21252b;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #3a404c;
   --dc-border-subtle: #2e333d;
   --dc-text: #dce1e8;
@@ -386,9 +432,12 @@
   --dc-bg-canvas: #1d2021;
   --dc-bg-surface: #282828;
   --dc-bg-surface-alt: #32302f;
+  --dc-bg-tabwell: #222425;
+  --dc-bg-control: #302f2e;
+  --dc-bg-control-hover: #3a3836;
   --dc-bg-hover: #3c3836;
   --dc-bg-selected: #504945;
-  --dc-bg-header: #232323;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #504945;
   --dc-border-subtle: #3c3836;
   --dc-text: #e2cca9;
@@ -404,9 +453,12 @@
   --dc-bg-canvas: #1c1d26;
   --dc-bg-surface: #282a36;
   --dc-bg-surface-alt: #21222c;
+  --dc-bg-tabwell: #21222d;
+  --dc-bg-control: #2c2e3d;
+  --dc-bg-control-hover: #36394a;
   --dc-bg-hover: #343746;
   --dc-bg-selected: #44475a;
-  --dc-bg-header: #21222c;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #44475a;
   --dc-border-subtle: #343746;
   --dc-text: #f8f8f2;
@@ -422,9 +474,12 @@
   --dc-bg-canvas: #242933;
   --dc-bg-surface: #2e3440;
   --dc-bg-surface-alt: #3b4252;
+  --dc-bg-tabwell: #282e39;
+  --dc-bg-control: #343b49;
+  --dc-bg-control-hover: #3f4758;
   --dc-bg-hover: #434c5e;
   --dc-bg-selected: #4c566a;
-  --dc-bg-header: #292e39;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #434c5e;
   --dc-border-subtle: #3b4252;
   --dc-text: #eceff4;
@@ -440,9 +495,12 @@
   --dc-bg-canvas: #11111b;
   --dc-bg-surface: #1e1e2e;
   --dc-bg-surface-alt: #181825;
+  --dc-bg-tabwell: #161623;
+  --dc-bg-control: #242437;
+  --dc-bg-control-hover: #2e2e44;
   --dc-bg-hover: #313244;
   --dc-bg-selected: #384166;
-  --dc-bg-header: #181825;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #45475a;
   --dc-border-subtle: #313244;
   --dc-text: #cdd6f4;
@@ -458,9 +516,12 @@
   --dc-bg-canvas: #13141c;
   --dc-bg-surface: #1a1b26;
   --dc-bg-surface-alt: #16161e;
+  --dc-bg-tabwell: #161721;
+  --dc-bg-control: #222536;
+  --dc-bg-control-hover: #2b2f44;
   --dc-bg-hover: #24283b;
   --dc-bg-selected: #2e3c64;
-  --dc-bg-header: #16161e;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #323752;
   --dc-border-subtle: #24283b;
   --dc-text: #c0caf5;
@@ -476,9 +537,12 @@
   --dc-bg-canvas: #1e1b1e;
   --dc-bg-surface: #2d2a2e;
   --dc-bg-surface-alt: #221f22;
+  --dc-bg-tabwell: #242125;
+  --dc-bg-control: #322e33;
+  --dc-bg-control-hover: #3c383e;
   --dc-bg-hover: #383539;
   --dc-bg-selected: #4a454c;
-  --dc-bg-header: #221f22;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #49464b;
   --dc-border-subtle: #383539;
   --dc-text: #fcfcfa;
@@ -494,9 +558,12 @@
   --dc-bg-canvas: #010409;
   --dc-bg-surface: #0d1117;
   --dc-bg-surface-alt: #161b22;
+  --dc-bg-tabwell: #080c12;
+  --dc-bg-control: #181d25;
+  --dc-bg-control-hover: #222832;
   --dc-bg-hover: #21262d;
   --dc-bg-selected: #1f3a5f;
-  --dc-bg-header: #0d1117;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #30363d;
   --dc-border-subtle: #21262d;
   --dc-text: #e6edf3;
@@ -512,9 +579,12 @@
   --dc-bg-canvas: #191c2b;
   --dc-bg-surface: #212538;
   --dc-bg-surface-alt: #1b1f30;
+  --dc-bg-tabwell: #1c2031;
+  --dc-bg-control: #272c43;
+  --dc-bg-control-hover: #313752;
   --dc-bg-hover: #2b3048;
   --dc-bg-selected: #2f3b66;
-  --dc-bg-header: #1b1f30;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #384060;
   --dc-border-subtle: #2b3048;
   --dc-text: #e2e8ff;
@@ -530,9 +600,12 @@
   --dc-bg-canvas: #1c1714;
   --dc-bg-surface: #26201c;
   --dc-bg-surface-alt: #211b18;
+  --dc-bg-tabwell: #201b17;
+  --dc-bg-control: #2f2722;
+  --dc-bg-control-hover: #3a3029;
   --dc-bg-hover: #332a24;
   --dc-bg-selected: #4a392d;
-  --dc-bg-header: #201a17;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #463a32;
   --dc-border-subtle: #332a24;
   --dc-text: #efe5da;
@@ -548,9 +621,12 @@
   --dc-bg-canvas: #16181d;
   --dc-bg-surface: #20232a;
   --dc-bg-surface-alt: #1b1e24;
+  --dc-bg-tabwell: #1a1d23;
+  --dc-bg-control: #262a34;
+  --dc-bg-control-hover: #303542;
   --dc-bg-hover: #2a2e38;
   --dc-bg-selected: #1c3a4f;
-  --dc-bg-header: #1a1d23;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #363b47;
   --dc-border-subtle: #2a2e38;
   --dc-text: #edf0f5;
@@ -566,11 +642,15 @@
   --dc-bg-canvas: #000000;
   --dc-bg-surface: #0a0a0a;
   --dc-bg-surface-alt: #141414;
+  --dc-bg-tabwell: #050505;
+  --dc-bg-control: #181818;
+  --dc-bg-control-hover: #262626;
   --dc-bg-hover: #242424;
   --dc-bg-selected: #003a75;
-  --dc-bg-header: #000000;
+  --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #f0f6fc;
   --dc-border-subtle: #8b949e;
+  --dc-island-border: 1px solid var(--dc-border);
   --dc-text: #ffffff;
   --dc-text-muted: #d0d7de;
   --dc-accent: #6cb6ff;
@@ -655,8 +735,8 @@
 :root[data-ed-scheme='one-dark'],
 :root[data-ed-scheme='github-dark'],
 :root[data-ed-scheme='high-contrast-dark'] {
-  --ed-bg: #1e2026;
-  --ed-gutter-bg: #181a1f;
+  --ed-bg: #1e2128;
+  --ed-gutter-bg: var(--ed-bg);
   --ed-gutter-fg: #7f8799;
   --ed-text: #dfe3ec;
   --ed-caret: #ffffff;
@@ -936,6 +1016,10 @@ dialog::backdrop {
     --dc-bg-canvas: Canvas;
     --dc-bg-surface: Canvas;
     --dc-bg-surface-alt: Canvas;
+    --dc-bg-toolwindow: Canvas;
+    --dc-bg-tabwell: Canvas;
+    --dc-bg-control: Canvas;
+    --dc-bg-control-hover: Highlight;
     --dc-bg-header: Canvas;
     --dc-bg-hover: Highlight;
     --dc-bg-selected: Highlight;
@@ -943,6 +1027,7 @@ dialog::backdrop {
     --dc-text-muted: GrayText;
     --dc-border: ButtonText;
     --dc-border-subtle: GrayText;
+    --dc-island-border: 1px solid ButtonText;
     --dc-accent: Highlight;
     --dc-accent-fg: HighlightText;
     --dc-focus-ring: 0 0 0 2px Highlight;

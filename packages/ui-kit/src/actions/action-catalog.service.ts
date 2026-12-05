@@ -472,6 +472,17 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: { 'webstorm-macos': 'Alt+F12', 'webstorm-win-linux': 'Alt+F12', vscode: 'Ctrl+`' },
   },
   {
+    id: 'view.toggleBottomPanel',
+    title: 'Toggle Bottom Tool Window',
+    category: 'View',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Escape',
+      'webstorm-win-linux': 'Shift+Escape',
+      vscode: 'Cmd+J',
+    },
+  },
+  {
     id: 'view.splitRight',
     title: 'Split Editor Right',
     category: 'View',
@@ -507,6 +518,28 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     category: 'View',
     when: 'global',
     shortcuts: {},
+  },
+  {
+    id: 'view.increaseFontSize',
+    title: 'Increase Font Size',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+=', 'webstorm-win-linux': 'Ctrl+=', vscode: 'Cmd+=' },
+    separatorBefore: true,
+  },
+  {
+    id: 'view.decreaseFontSize',
+    title: 'Decrease Font Size',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+-', 'webstorm-win-linux': 'Ctrl+-', vscode: 'Cmd+-' },
+  },
+  {
+    id: 'view.resetFontSize',
+    title: 'Reset Font Size',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+0', 'webstorm-win-linux': 'Ctrl+0', vscode: 'Cmd+0' },
   },
   {
     id: 'view.toggleDebug',

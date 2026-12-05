@@ -102,10 +102,9 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 0 8px;
+      padding: 2px 8px 0;
       height: 26px;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-canvas);
       font-size: 12px;
     }
 
@@ -125,12 +124,12 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
 
     .dc-menubar-trigger:hover,
     .dc-menubar-trigger.open {
-      background: var(--dc-bg-hover);
+      background: var(--dc-bg-control);
     }
 
     .dc-menubar-dropdown {
       position: absolute;
-      top: calc(100% + 2px);
+      top: calc(100% + 4px);
       left: 0;
       z-index: 1100;
       min-width: 240px;
@@ -138,9 +137,9 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       overflow-y: auto;
       padding: 4px;
       background: var(--dc-bg-surface);
-      border: 1px solid var(--dc-border);
+      border: 1px solid var(--dc-border-subtle);
       border-radius: var(--dc-radius-md);
-      box-shadow: var(--dc-shadow);
+      box-shadow: var(--dc-shadow-popover);
       display: flex;
       flex-direction: column;
       gap: 1px;

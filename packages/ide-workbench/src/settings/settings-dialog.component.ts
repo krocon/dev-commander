@@ -318,12 +318,22 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                       >
                         <optgroup label="Light Themes">
                           @for (theme of lightThemes(); track theme.id) {
-                            <option [value]="theme.id">{{ theme.name }}</option>
+                            <option
+                              [value]="theme.id"
+                              [selected]="theme.id === draft().appearance.ideThemeId"
+                            >
+                              {{ theme.name }}
+                            </option>
                           }
                         </optgroup>
                         <optgroup label="Dark Themes">
                           @for (theme of darkThemes(); track theme.id) {
-                            <option [value]="theme.id">{{ theme.name }}</option>
+                            <option
+                              [value]="theme.id"
+                              [selected]="theme.id === draft().appearance.ideThemeId"
+                            >
+                              {{ theme.name }}
+                            </option>
                           }
                         </optgroup>
                       </select>
@@ -353,7 +363,12 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                         (change)="onEditorSchemeChange($event)"
                       >
                         @for (theme of allThemes(); track theme.id) {
-                          <option [value]="theme.id">{{ theme.name }}</option>
+                          <option
+                            [value]="theme.id"
+                            [selected]="theme.id === draft().appearance.editorSchemeId"
+                          >
+                            {{ theme.name }}
+                          </option>
                         }
                       </select>
                       <label class="dc-checkbox-label">
@@ -1476,7 +1491,12 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                       }
                       <optgroup label="Built-in Schemes">
                         @for (theme of allThemes(); track theme.id) {
-                          <option [value]="theme.id">{{ theme.name }}</option>
+                          <option
+                            [value]="theme.id"
+                            [selected]="theme.id === draft().appearance.editorSchemeId"
+                          >
+                            {{ theme.name }}
+                          </option>
                         }
                       </optgroup>
                     </select>

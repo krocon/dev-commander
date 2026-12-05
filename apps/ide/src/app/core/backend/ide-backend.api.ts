@@ -25,6 +25,12 @@ export interface ShellProfile {
   available: boolean;
 }
 
+export interface StaticServerInfo {
+  readonly port: number;
+  readonly url: string;
+  readonly rootDir: string;
+}
+
 const BROWSER_FALLBACK_INFO: AppInfo = {
   name: 'Dev Commander',
   version: '0.1.0',
@@ -168,6 +174,40 @@ export class IdeBackendApi {
       return;
     }
     await invokeCommand<void>('reveal_in_os_file_manager', { path });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new Error('Only http:// and https:// URLs can be opened in the browser');
+    }
+    if (!this.isDesktop) {
+      globalThis.window?.open(trimmed, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    await invokeCommand<void>('open_external_url', { url: trimmed });
+  }
+
+  async watchWorkspaceFiles(rootPath: string): Promise<void> {
+    if (!this.isDesktop || !rootPath.trim()) {
+      return;
+    }
+    await invokeCommand<void>('watch_workspace_files', { rootPath });
+  }
+
+  async startStaticWebServer(rootDir: string, entryFile: string): Promise<StaticServerInfo> {
+    const cleanEntry = entryFile.trim().replace(/^\/+/, '');
+    if (!this.isDesktop) {
+      return {
+        port: 1460,
+        url: cleanEntry ? `http://localhost:1460/${cleanEntry}` : 'http://localhost:1460/',
+        rootDir,
+      };
+    }
+    return invokeCommand<StaticServerInfo>('start_static_web_server', {
+      rootDir,
+      entryFile: cleanEntry,
+    });
   }
 
   async loadIdeSettingsDoc(): Promise<string | null> {
