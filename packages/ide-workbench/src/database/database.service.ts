@@ -80,6 +80,8 @@ const SQL_KEYWORDS = new Set<string>([
   'EXPLAIN',
 ]);
 
+const DESKTOP_SQL_PLACEHOLDER = '-- Select a connection and write a SQL query';
+
 const DEFAULT_SQL_CONSOLE = `-- Workspace Metrics (SQLite)
 SELECT p.id, p.name, p.language, p.avg_build_ms, p.metadata_json
 FROM projects p
@@ -99,6 +101,18 @@ export function getSqlDialectLabel(dialect: SqlDialect): string {
     case 'mysql':
       return 'MySQL';
   }
+}
+
+export function formatConnectionOptionLabel(
+  conn: Pick<ConnectionConfig, 'name' | 'dialect'>,
+): string {
+  const name = conn.name.trim();
+  const dialect = getSqlDialectLabel(conn.dialect);
+  const suffix = `(${dialect})`;
+  if (name.toLowerCase().includes(suffix.toLowerCase())) {
+    return name;
+  }
+  return `${name} ${suffix}`;
 }
 
 export function defaultDialectPort(dialect: SqlDialect): number | null {
@@ -220,6 +234,8 @@ export function splitSqlStatementsBasic(text: string): readonly SqlStatementSpan
             sql,
             startLine: stmtStartLine,
             endLine: stmtLastLine,
+            startOffset: stmtStart,
+            endOffset: pos + 1,
           });
         }
         stmtStart = null;
@@ -268,11 +284,66 @@ export function splitSqlStatementsBasic(text: string): readonly SqlStatementSpan
         sql,
         startLine: stmtStartLine,
         endLine: stmtLastLine,
+        startOffset: stmtStart,
+        endOffset: stmtLastEnd,
       });
     }
   }
 
   return spans;
+}
+
+/**
+ * Resolves the exact SQL statement to execute given the textarea's selection range:
+ * - When a non-empty text selection exists, executes the selected SQL text.
+ * - Otherwise selects the statement spanning the current cursor offset (or line).
+ */
+export function resolveSqlStatementAtSelection(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+): string {
+  const safeStart = Math.max(0, Math.min(text.length, selectionStart));
+  const safeEnd = Math.max(safeStart, Math.min(text.length, selectionEnd));
+
+  if (safeEnd > safeStart) {
+    const selected = text.slice(safeStart, safeEnd).trim();
+    if (selected.length > 0) {
+      return selected;
+    }
+  }
+
+  const spans = splitSqlStatementsBasic(text);
+  if (spans.length === 0) {
+    return text.trim();
+  }
+
+  const direct = spans.find((span) => {
+    const start = span.startOffset ?? 0;
+    const end = span.endOffset ?? text.length;
+    return safeStart >= start && safeStart <= end;
+  });
+  if (direct) {
+    return direct.sql;
+  }
+
+  let cursorLine = 1;
+  for (let i = 0; i < safeStart; i += 1) {
+    if (text[i] === '\n') {
+      cursorLine += 1;
+    }
+  }
+  const sameLine = spans.find((span) => cursorLine >= span.startLine && cursorLine <= span.endLine);
+  if (sameLine) {
+    return sameLine.sql;
+  }
+
+  const nextAfterCursor = spans.find((span) => (span.startOffset ?? 0) >= safeStart);
+  if (nextAfterCursor) {
+    return nextAfterCursor.sql;
+  }
+
+  return spans[spans.length - 1].sql;
 }
 
 export function formatSqlBasic(sql: string): string {
@@ -442,6 +513,8 @@ function cellBlob(value: string): SqlCellValue {
  * run Database Studio without requiring a Tauri desktop runtime.
  */
 export class BrowserDatabaseBackendFake implements DatabaseBackendApi {
+  readonly isBrowserFake = true;
+
   private connections: ConnectionConfig[] = [
     {
       id: 'sqlite-workspace-metrics',
@@ -1134,16 +1207,20 @@ export class DatabaseService {
   private readonly fallbackFake = new BrowserDatabaseBackendFake();
   private readonly api: DatabaseBackendApi = this.injectedApi ?? this.fallbackFake;
 
-  readonly usingBrowserFake = computed(() => this.injectedApi === null);
+  readonly usingBrowserFake = computed(() => this.api.isBrowserFake === true);
 
   readonly connections = signal<readonly ConnectionConfig[]>([]);
   readonly selectedConnectionId = signal<string | null>(null);
   readonly schema = signal<DatabaseSchema | null>(null);
-  readonly sqlText = signal<string>(DEFAULT_SQL_CONSOLE);
+  readonly sqlText = signal<string>(
+    this.api.isBrowserFake === true ? DEFAULT_SQL_CONSOLE : DESKTOP_SQL_PLACEHOLDER,
+  );
   readonly queryResult = signal<QueryResult | null>(null);
   readonly lastExecutedSql = signal<string>('');
   readonly resultFilter = signal<string>('');
-  readonly expandedTables = signal<ReadonlySet<string>>(new Set<string>(['projects', 'builds']));
+  readonly expandedTables = signal<ReadonlySet<string>>(
+    this.api.isBrowserFake === true ? new Set<string>(['projects', 'builds']) : new Set<string>(),
+  );
   readonly selectedCell = signal<SelectedCellDetail | null>(null);
   readonly exportPreview = signal<ExportPreviewState | null>(null);
   readonly explainPlan = signal<ExplainPlanResult | null>(null);
@@ -1202,9 +1279,12 @@ export class DatabaseService {
       if (activeId) {
         const dbSchema = await this.api.introspectSchema(activeId);
         this.schema.set(dbSchema);
-        const firstStatement = this.statements()[0]?.sql;
-        if (firstStatement) {
-          await this.runQuery(firstStatement);
+        // Never auto-execute SQL against a live desktop/custom database connection.
+        if (this.usingBrowserFake()) {
+          const firstStatement = this.statements()[0]?.sql;
+          if (firstStatement) {
+            await this.runQuery(firstStatement);
+          }
         }
       }
     } catch (err) {

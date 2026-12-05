@@ -995,6 +995,7 @@ export class TauriLspBackend implements LspBackendApi {
  * Never extends `BrowserDatabaseBackendFake`.
  */
 export class TauriDatabaseBackend implements DatabaseBackendApi {
+  readonly isBrowserFake = false;
   private cachedConnections: ConnectionConfig[] = [];
 
   private async resolveConnectionConfig(connectionId: string): Promise<ConnectionConfig> {

@@ -17,6 +17,13 @@ export interface ShellConsoleHandle {
 export interface GitBrowserHandle {
   setTab(tab: GitBrowserTabKind): void;
   setWorkingPreviewMode(mode: 'diff' | 'blame'): Promise<void>;
+  openNewBranchFlow(): void;
+  focusBranchesPane(): void;
+  openCreateTagDialog(targetHash?: string): void;
+  openMergeDialog(): void;
+  openResetHeadDialog(): void;
+  filterByFilePath(filePath: string): void;
+  openManageRemotesDialog(): Promise<void>;
 }
 
 export interface LeftToolDescriptor {

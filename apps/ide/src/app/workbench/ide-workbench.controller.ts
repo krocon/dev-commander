@@ -457,6 +457,7 @@ export class IdeWorkbenchController {
   readonly editorRef = signal<SuperEditorComponent | null>(null);
   readonly shellRef = signal<ShellConsoleHandle | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
+  private readonly pendingGitBrowserAction = signal<((git: GitBrowserHandle) => void) | null>(null);
 
   readonly appInfo = signal<AppInfo | null>(null);
   readonly shellProfiles = signal<ShellProfile[]>([]);
@@ -998,6 +999,15 @@ export class IdeWorkbenchController {
       if (this.paletteSearchTimer !== null) {
         clearTimeout(this.paletteSearchTimer);
         this.paletteSearchTimer = null;
+      }
+    });
+
+    effect(() => {
+      const git = this.gitBrowserRef();
+      const pending = this.pendingGitBrowserAction();
+      if (git && pending) {
+        this.pendingGitBrowserAction.set(null);
+        pending(git);
       }
     });
 
@@ -1713,12 +1723,22 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('git.fetch', () => {
       void this.runQuickGitRemoteOp('fetch');
     });
-    this.actionCatalog.registerHandler('git.merge', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.merge', () =>
+      this.openGitSection('log', false, (git) => git.openMergeDialog()),
+    );
     this.actionCatalog.registerHandler('git.rebase', () => this.openGitSection('rebase'));
-    this.actionCatalog.registerHandler('git.branches', () => this.openGitSection('log'));
-    this.actionCatalog.registerHandler('git.newBranch', () => this.openGitSection('log'));
-    this.actionCatalog.registerHandler('git.newTag', () => this.openGitSection('log'));
-    this.actionCatalog.registerHandler('git.resetHead', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.branches', () =>
+      this.openGitSection('log', false, (git) => git.focusBranchesPane()),
+    );
+    this.actionCatalog.registerHandler('git.newBranch', () =>
+      this.openGitSection('log', false, (git) => git.openNewBranchFlow()),
+    );
+    this.actionCatalog.registerHandler('git.newTag', () =>
+      this.openGitSection('log', false, (git) => git.openCreateTagDialog()),
+    );
+    this.actionCatalog.registerHandler('git.resetHead', () =>
+      this.openGitSection('log', false, (git) => git.openResetHeadDialog()),
+    );
     this.actionCatalog.registerHandler('git.newWorktree', () => this.openGitSection('worktrees'));
     this.actionCatalog.registerHandler('git.worktrees', () => this.openGitSection('worktrees'));
     this.actionCatalog.registerHandler('git.showLog', () => this.openGitSection('log'));
@@ -1726,14 +1746,29 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('git.applyPatch', () => this.openGitSection('changelists'));
     this.actionCatalog.registerHandler('git.stash', () => this.openGitSection('stash'));
     this.actionCatalog.registerHandler('git.rollback', () => this.openGitSection('commit'));
-    this.actionCatalog.registerHandler('git.fileHistory', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.fileHistory', () => {
+      const activePath = this.activeFileDisplayPath().trim();
+      const root = this.activeProjectRoot().trim().replace(/\\/g, '/').replace(/\/+$/, '');
+      const normalized = activePath.replace(/\\/g, '/');
+      const relPath =
+        root && normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : activePath;
+      this.openGitSection('log', false, (git) => {
+        if (relPath) {
+          git.filterByFilePath(relPath);
+        }
+      });
+    });
     this.actionCatalog.registerHandler('git.blame', () => {
       this.openGitSection('commit', true);
     });
     this.actionCatalog.registerHandler('git.compareWithRevision', () => {
       this.ensureBottomTool('compare');
     });
-    this.actionCatalog.registerHandler('git.manageRemotes', () => this.openGitSection('log'));
+    this.actionCatalog.registerHandler('git.manageRemotes', () =>
+      this.openGitSection('log', false, (git) => {
+        void git.openManageRemotesDialog();
+      }),
+    );
     this.actionCatalog.registerHandler('git.clone', () => this.openWelcomeClone());
     this.actionCatalog.registerHandler('git.vcsOperationsPopup', () => {
       this.openVcsOperationsPopup();
@@ -1763,22 +1798,24 @@ export class IdeWorkbenchController {
     this.lastRunMessage.set(`Navigated to ${target.relPath}:${target.line}`);
   }
 
-  private openGitSection(tab: GitBrowserTabKind, enableBlame = false): void {
+  private openGitSection(
+    tab: GitBrowserTabKind,
+    enableBlame = false,
+    afterReady?: (git: GitBrowserHandle) => void,
+  ): void {
     this.ensureBottomTool('git');
-    const apply = () => {
-      const git = this.gitBrowserRef();
-      if (!git) {
-        return;
-      }
+    const apply = (git: GitBrowserHandle) => {
       git.setTab(tab);
       if (enableBlame) {
         void git.setWorkingPreviewMode('blame');
       }
+      afterReady?.(git);
     };
-    if (this.gitBrowserRef()) {
-      apply();
+    const current = this.gitBrowserRef();
+    if (current) {
+      apply(current);
     } else {
-      setTimeout(apply, 60);
+      this.pendingGitBrowserAction.set(apply);
     }
   }
 

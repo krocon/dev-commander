@@ -726,6 +726,143 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(dockBox!.y + dockBox!.height + 2);
     });
 
+    test('Prompt 070: Shell profile dropdown renders unclipped in 230px Bottom Dock and double-click tab rename autofocuses input', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      await page
+        .locator('.bottom-tabs')
+        .getByRole('tab', { name: /^Terminal/i })
+        .first()
+        .click();
+      await expect(page.locator('dc-shell-console')).toBeVisible();
+
+      // Open Shell Profile dropdown -> must be fully inside viewport (not clipped by 230px bottom dock)
+      await page.getByRole('button', { name: 'Select shell profile' }).click();
+      const dropdown = page.locator('.shell-dropdown[aria-label="Shell profiles"]').first();
+      await expect(dropdown).toBeVisible();
+      const ddBox = await dropdown.boundingBox();
+      expect(ddBox).not.toBeNull();
+      expect(ddBox!.y).toBeGreaterThanOrEqual(0);
+      expect(ddBox!.y + ddBox!.height).toBeLessThanOrEqual(900);
+      expect(ddBox!.x).toBeGreaterThanOrEqual(0);
+      expect(ddBox!.x + ddBox!.width).toBeLessThanOrEqual(1440);
+      await page.keyboard.press('Escape');
+      await expect(dropdown).toHaveCount(0);
+
+      // Double-click active terminal tab -> inline rename input autofocuses and commits on Enter
+      const tabBtn = page.locator('.shell-tab-btn').first();
+      await expect(tabBtn).toBeVisible();
+      await tabBtn.dblclick();
+      const renameInput = page.locator('.shell-tab-rename-input').first();
+      await expect(renameInput).toBeVisible();
+      await expect(renameInput).toBeFocused();
+      await page.keyboard.type('Backend Server');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.shell-tab-btn').first()).toContainText('Backend Server');
+    });
+
+    test('Prompt 071: Database Studio deduplicates dialect suffix and runs selected second SQL statement', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      await page
+        .locator('aside[aria-label="Right Tool Windows"]')
+        .getByRole('button', { name: 'Database and SQL Studio' })
+        .click();
+      await expect(page.locator('dc-database-studio')).toBeVisible();
+
+      // Header connection dropdown must never duplicate dialect suffixes like "(SQLite) (SQLite)"
+      const optionTexts = await page
+        .locator('#dc-db-connection-select option')
+        .evaluateAll((opts) => opts.map((o) => (o.textContent ?? '').trim()));
+      expect(optionTexts.length).toBeGreaterThan(0);
+      for (const text of optionTexts) {
+        expect(text).not.toMatch(/\((SQLite|PostgreSQL|MySQL)\)\s*\(\1\)/i);
+      }
+
+      // Enter two statements, select the second statement, click Run -> executes statement #2
+      const sqlEditor = page.locator('#dc-sql-editor');
+      const twoStatements = 'SELECT id, name FROM projects;\n\nSELECT project_name, branch FROM v_recent_builds;';
+      await sqlEditor.fill(twoStatements);
+      await sqlEditor.evaluate((el: HTMLTextAreaElement, full: string) => {
+        const start = full.indexOf('SELECT project_name');
+        el.focus();
+        el.setSelectionRange(start, full.length);
+      }, twoStatements);
+
+      await page
+        .locator('dc-database-studio')
+        .getByRole('button', { name: /Run \(Cmd\+Enter\)/i })
+        .click();
+
+      const grid = page.locator('dc-database-studio dc-data-grid');
+      await expect(grid).toContainText('project_name');
+      await expect(grid).toContainText('branch');
+    });
+
+    test('Prompt 072: Git > New Tag opens focused tag modal, Branches pane has zero clipped buttons, and Git Log commit hashes are unique', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      // 1. Trigger Git > New Tag... from top menu bar -> opens focused Create Git Tag modal
+      await page
+        .getByRole('menubar', { name: 'Application Menu' })
+        .getByRole('menuitem', { name: 'Git', exact: true })
+        .click();
+      await page
+        .locator('.dc-menubar-dropdown button.dc-menubar-item', { hasText: /New Tag/i })
+        .first()
+        .click();
+
+      const tagInput = page.getByLabel('Tag name');
+      await expect(tagInput).toBeVisible();
+      await expect(tagInput).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(tagInput).toBeHidden();
+      await expect(page.locator('dc-git-browser dialog[open]')).toHaveCount(0);
+
+      // 2. Branches pane must have zero clipped visible buttons
+      const branchPane = page.locator('dc-git-browser .dc-gb-branch-pane');
+      await expect(branchPane).toBeVisible();
+      const clippedBranchButtons = await page.evaluate(() => {
+        const pane = document.querySelector('dc-git-browser .dc-gb-branch-pane');
+        if (!pane) return ['missing branch pane'];
+        const paneRect = pane.getBoundingClientRect();
+        const clipped: string[] = [];
+        for (const btn of Array.from(pane.querySelectorAll('button'))) {
+          const style = getComputedStyle(btn);
+          const rect = btn.getBoundingClientRect();
+          if (style.display === 'none' || style.visibility === 'hidden' || rect.width === 0) {
+            continue;
+          }
+          if (rect.right > paneRect.right + 2) {
+            clipped.push((btn.textContent ?? btn.getAttribute('aria-label') ?? 'btn').trim());
+          }
+        }
+        return clipped;
+      });
+      expect(clippedBranchButtons).toEqual([]);
+
+      // 3. All visible commit short hashes in Git Log grid are unique (no repeated '0000040')
+      const hashes = await page.evaluate(() => {
+        const grid = document.querySelector('dc-git-browser .dc-gb-grid-host');
+        if (!grid) return [] as string[];
+        const cells = Array.from(grid.querySelectorAll('[role="gridcell"]'));
+        return cells
+          .map((c) => (c.textContent ?? '').trim())
+          .filter((txt) => /^[0-9a-f]{7}$/i.test(txt));
+      });
+      expect(hashes.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(hashes).size).toBe(hashes.length);
+    });
+
     test.fail(
       'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',
       async ({ page }) => {

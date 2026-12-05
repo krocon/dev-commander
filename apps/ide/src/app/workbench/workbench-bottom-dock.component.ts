@@ -117,6 +117,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
                 wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
               "
               (resolveConflictRequested)="wb.onGitResolveConflict($event)"
+              (saveFileRequested)="wb.onFileCompareSave($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Git Browser...</p>

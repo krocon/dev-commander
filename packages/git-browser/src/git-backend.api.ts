@@ -624,8 +624,16 @@ interface StoredWorkingFile extends WorkingTreeFile {
 }
 
 function makeHash(seed: number): string {
-  const hex = seed.toString(16).padStart(8, '0');
-  return `${hex}a4c9e2b1d7f0385164920a8c5e7b3d1f`.slice(0, 40);
+  let h = (seed ^ 0x9e3779b9) >>> 0;
+  const parts: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+    h = (h ^ (h >>> 16)) >>> 0;
+    parts.push(h.toString(16).padStart(8, '0'));
+    h = (h + 0x9e3779b9 + i * 0x7f4a7c15) >>> 0;
+  }
+  return parts.join('');
 }
 
 function buildInitialCommits(): StoredCommitRecord[] {

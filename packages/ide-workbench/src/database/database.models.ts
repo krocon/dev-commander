@@ -102,6 +102,8 @@ export interface SqlStatementSpan {
   readonly sql: string;
   readonly startLine: number;
   readonly endLine: number;
+  readonly startOffset?: number;
+  readonly endOffset?: number;
 }
 
 export type SqlCompletionKind = 'keyword' | 'table' | 'view' | 'column' | 'function';
@@ -133,6 +135,7 @@ export interface ExportPreviewState {
 }
 
 export interface DatabaseBackendApi {
+  readonly isBrowserFake?: boolean;
   listConnections(): Promise<readonly ConnectionConfig[]>;
   saveConnection(connection: ConnectionConfig): Promise<readonly ConnectionConfig[]>;
   removeConnection(connectionId: string): Promise<readonly ConnectionConfig[]>;

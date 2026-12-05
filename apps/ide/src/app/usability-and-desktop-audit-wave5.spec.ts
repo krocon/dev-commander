@@ -1,7 +1,12 @@
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { FileCompareComponent } from '@dev-commander/file-compare';
-import { GIT_BACKEND_API } from '@dev-commander/git-browser/backend';
+import { FileCompareComponent, FileCompareSaveEvent } from '@dev-commander/file-compare';
+import { GitAdvancedPanelsComponent, GitBrowserComponent } from '@dev-commander/git-browser';
+import {
+  GIT_BACKEND_API,
+  GitBackendApi,
+  InMemoryGitBackend,
+} from '@dev-commander/git-browser/backend';
 import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import {
@@ -13,6 +18,9 @@ import {
   DATABASE_BACKEND_API,
   DatabaseBackendApi,
   DatabaseService,
+  DatabaseStudioComponent,
+  formatConnectionOptionLabel,
+  resolveSqlStatementAtSelection,
 } from '@dev-commander/ide-workbench/database';
 import {
   DEBUG_BACKEND_API,
@@ -997,114 +1005,442 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(kmFixture.nativeElement.querySelector('.dc-keymap-grid-wrap')).toBeTruthy();
     });
 
-    it.fails(
-      'Prompt 070: ShellConsoleComponent.runCommandInActiveTab uses provided newCwd when a tab is already open',
-      async () => {
-        const spawnSession = vi.fn().mockResolvedValue({
-          sessionId: 'pty-1',
-          profileId: 'zsh',
-          title: 'zsh',
-          cwd: '/project-a',
-          cols: 80,
-          rows: 24,
-        });
-        const writeInput = vi.fn().mockResolvedValue(undefined);
-        const mockShellBackend: ShellBackendApi = {
-          detectProfiles: vi.fn().mockResolvedValue([
-            {
-              id: 'zsh',
-              name: 'Zsh',
-              kind: 'zsh',
-              program: '/bin/zsh',
-              args: [],
-              env: {},
-              cwd: '/project-a',
-              available: true,
-              isDefault: true,
-              icon: 'terminal',
-            },
-          ]),
-          spawnSession,
-          writeInput,
-          resizeSession: vi.fn().mockResolvedValue(undefined),
-          sendSignal: vi.fn().mockResolvedValue(undefined),
-          closeSession: vi.fn().mockResolvedValue(0),
-        };
-
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [ShellConsoleComponent],
-          providers: [{ provide: SHELL_BACKEND_API, useValue: mockShellBackend }],
-        }).compileComponents();
-
-        const fixture = TestBed.createComponent(ShellConsoleComponent);
-        fixture.componentRef.setInput('initialCwd', '/project-a');
-        fixture.detectChanges();
-        await fixture.whenStable();
-
-        const shell = fixture.componentInstance;
-        await shell.launchProfileById('zsh', '/project-a');
-        expect(spawnSession).toHaveBeenCalledTimes(1);
-
-        await shell.runCommandInActiveTab('pnpm test', '/project-b');
-
-        const spawnedInProjectB = spawnSession.mock.calls.some((call) => {
-          const req = call[0] as { cwd?: string };
-          return req.cwd === '/project-b';
-        });
-        const wroteCdProjectB = writeInput.mock.calls.some((call) =>
-          String(call[1] ?? '').includes('/project-b'),
+    it('Prompt 070: ShellConsoleComponent syncs initialCwd, runs commands in target cwd with defaultProfileId, guards Ctrl+F in alternate-screen TUI, preserves custom labels, and autofocuses inline rename', async () => {
+      let sessionSeq = 1;
+      const onChunkBySession = new Map<
+        string,
+        (chunk: {
+          sessionId: string;
+          raw: string;
+          spans: readonly never[];
+          exited: boolean;
+          exitCode?: number;
+        }) => void
+      >();
+      const spawnSession = vi
+        .fn()
+        .mockImplementation(
+          async (
+            req: { profileId?: string; cwd?: string },
+            onChunk: (c: {
+              sessionId: string;
+              raw: string;
+              spans: readonly never[];
+              exited: boolean;
+              exitCode?: number;
+            }) => void,
+          ) => {
+            const sid = `pty-${sessionSeq++}`;
+            onChunkBySession.set(sid, onChunk);
+            return {
+              sessionId: sid,
+              profileId: req.profileId ?? 'zsh',
+              title: req.profileId ?? 'zsh',
+              cwd: req.cwd ?? '/project-a',
+              cols: 80,
+              rows: 24,
+            };
+          },
         );
-        expect(spawnedInProjectB || wroteCdProjectB).toBe(true);
-      },
-    );
+      const writeInput = vi.fn().mockResolvedValue(undefined);
+      const mockShellBackend: ShellBackendApi = {
+        detectProfiles: vi.fn().mockResolvedValue([
+          {
+            id: 'zsh',
+            label: 'Zsh',
+            kind: 'shell',
+            command: '/bin/zsh',
+            args: [],
+            available: true,
+            custom: false,
+          },
+          {
+            id: 'bash',
+            label: 'Bash',
+            kind: 'shell',
+            command: '/bin/bash',
+            args: [],
+            available: true,
+            custom: false,
+          },
+        ]),
+        spawnSession,
+        writeInput,
+        resizeSession: vi.fn().mockResolvedValue(undefined),
+        sendSignal: vi.fn().mockResolvedValue(undefined),
+        closeSession: vi.fn().mockResolvedValue(0),
+      };
 
-    it.fails(
-      'Prompt 071: DatabaseService.initialize() does not auto-execute DEFAULT_SQL_CONSOLE against a live connection',
-      async () => {
-        const executeQuery = vi.fn().mockResolvedValue({
-          columns: [],
-          rows: [],
-          totalRows: 0,
-          truncated: false,
-          executionMs: 1,
-          affectedRows: 0,
-          dialect: 'sqlite',
-        });
-        const mockDbApi: DatabaseBackendApi = {
-          listConnections: vi.fn().mockResolvedValue([
-            {
-              id: 'prod-sqlite',
-              name: 'Production Local',
-              dialect: 'sqlite',
-              filePath: '/tmp/prod.db',
-            },
-          ]),
-          saveConnection: vi.fn().mockResolvedValue([]),
-          removeConnection: vi.fn().mockResolvedValue([]),
-          testConnection: vi.fn().mockResolvedValue({ ok: true, latencyMs: 1, message: 'ok' }),
-          introspectSchema: vi.fn().mockResolvedValue({
-            connectionId: 'prod-sqlite',
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ShellConsoleComponent],
+        providers: [{ provide: SHELL_BACKEND_API, useValue: mockShellBackend }],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(ShellConsoleComponent);
+      fixture.componentRef.setInput('initialCwd', '/project-a');
+      fixture.componentRef.setInput('defaultProfileId', 'bash');
+      fixture.componentRef.setInput('autoStart', false);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const shell = fixture.componentInstance;
+      await shell.launchProfileById('zsh', '/project-a');
+      expect(spawnSession).toHaveBeenCalledTimes(1);
+
+      // Switching workspace to /project-b -> openDefaultTab starts in /project-b with defaultProfileId 'bash'
+      fixture.componentRef.setInput('initialCwd', '/project-b');
+      fixture.detectChanges();
+      await shell.openDefaultTab();
+      const lastSpawnReq = spawnSession.mock.calls.at(-1)?.[0] as {
+        cwd?: string;
+        profileId?: string;
+      };
+      expect(lastSpawnReq.cwd).toBe('/project-b');
+      expect(lastSpawnReq.profileId).toBe('bash');
+
+      // runCommandInActiveTab with new cwd '/project-c' spawns a new tab in '/project-c' using defaultProfileId 'bash'
+      await shell.runCommandInActiveTab('pnpm test', '/project-c');
+      const projectCSpawn = spawnSession.mock.calls.find((call) => {
+        const req = call[0] as { cwd?: string; profileId?: string };
+        return req.cwd === '/project-c' && req.profileId === 'bash';
+      });
+      expect(projectCSpawn).toBeTruthy();
+
+      // Custom command tab preserves its explicit label (never overwritten with 'Local')
+      await shell.openCommandTab(
+        'Docker: api',
+        'docker',
+        ['exec', '-it', 'api', '/bin/sh'],
+        '/project-c',
+      );
+      expect(shell.activeTab()?.title).toBe('Docker: api');
+
+      // Alternate screen TUI: Ctrl+F must NOT open terminal scrollback search
+      const activeSid = shell.activeTab()!.primary.sessionId;
+      fixture.detectChanges();
+      onChunkBySession.get(activeSid)?.({
+        sessionId: activeSid,
+        raw: '\x1b[?1049hVIM',
+        spans: [],
+        exited: false,
+      });
+      fixture.detectChanges();
+      const ctrlF = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true });
+      shell.onHostKeydown(ctrlF);
+      expect(shell.searchOpen()).toBe(false);
+      expect(ctrlF.defaultPrevented).toBe(false);
+
+      // Inline tab rename autofocuses input
+      shell.startRenameById(shell.activeTab()!.id);
+      fixture.detectChanges();
+      await Promise.resolve();
+      const renameInput = fixture.nativeElement.querySelector(
+        '.shell-tab-rename-input',
+      ) as HTMLInputElement | null;
+      expect(renameInput).toBeTruthy();
+      expect(document.activeElement).toBe(renameInput);
+    });
+
+    it('Prompt 071: DatabaseService.initialize() does not auto-execute DEFAULT_SQL_CONSOLE against a live connection, runs cursor/selected SQL, and deduplicates dialect suffix', async () => {
+      const executeQuery = vi.fn().mockResolvedValue({
+        columns: ['ok'],
+        rows: [[{ type: 'integer', value: 1 }]],
+        totalRowsReturned: 1,
+        truncated: false,
+        elapsedMs: 1,
+        affectedRows: 0,
+      });
+      const mockDbApi: DatabaseBackendApi = {
+        listConnections: vi.fn().mockResolvedValue([
+          {
+            id: 'prod-sqlite',
+            name: 'Production Local (SQLite)',
             dialect: 'sqlite',
-            tables: [],
-            refreshedAt: new Date().toISOString(),
-          }),
-          executeQuery,
-          formatSql: vi.fn().mockImplementation(async (sql: string) => sql),
-          exportResult: vi.fn().mockResolvedValue(''),
+            pathOrHost: '/tmp/prod.db',
+          },
+          {
+            id: 'staging-pg',
+            name: 'Staging Analytics',
+            dialect: 'postgres',
+            pathOrHost: 'localhost',
+          },
+        ]),
+        saveConnection: vi.fn().mockResolvedValue([]),
+        removeConnection: vi.fn().mockResolvedValue([]),
+        testConnection: vi.fn().mockResolvedValue({
+          ok: true,
+          dialect: 'sqlite',
+          elapsedMs: 1,
+          message: 'ok',
+        }),
+        introspectSchema: vi.fn().mockResolvedValue({
+          connectionId: 'prod-sqlite',
+          tables: [],
+        }),
+        executeQuery,
+        formatSql: vi.fn().mockImplementation(async (sql: string) => sql),
+        exportResult: vi.fn().mockResolvedValue(''),
+      };
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [DatabaseStudioComponent],
+        providers: [{ provide: DATABASE_BACKEND_API, useValue: mockDbApi }],
+      }).compileComponents();
+
+      const db = TestBed.inject(DatabaseService);
+      expect(db.usingBrowserFake()).toBe(false);
+      expect(db.sqlText()).not.toContain('FROM projects');
+      expect(db.sqlText()).not.toContain('v_recent_builds');
+      expect(db.expandedTables().size).toBe(0);
+
+      await db.initialize();
+      expect(executeQuery).not.toHaveBeenCalled();
+
+      // Connection option label deduplication
+      expect(
+        formatConnectionOptionLabel({ name: 'Workspace Metrics (SQLite)', dialect: 'sqlite' }),
+      ).toBe('Workspace Metrics (SQLite)');
+      expect(formatConnectionOptionLabel({ name: 'Staging Analytics', dialect: 'postgres' })).toBe(
+        'Staging Analytics (PostgreSQL)',
+      );
+
+      // Mount DatabaseStudioComponent and verify rendered <select> + selection/cursor execution
+      const fixture = TestBed.createComponent(DatabaseStudioComponent);
+      fixture.componentRef.setInput('autoInitialize', false);
+      fixture.detectChanges();
+
+      const options = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('#dc-db-connection-select option'),
+      ).map((opt) => (opt.textContent ?? '').trim());
+      expect(options).toEqual(['Production Local (SQLite)', 'Staging Analytics (PostgreSQL)']);
+      expect(options[0]).not.toContain('(SQLite) (SQLite)');
+
+      const twoStatements = 'SELECT 1 AS first_stmt;\n\nSELECT 2 AS second_stmt;';
+      db.setSqlText(twoStatements);
+      fixture.detectChanges();
+
+      const textarea = (fixture.nativeElement as HTMLElement).querySelector(
+        '#dc-sql-editor',
+      ) as HTMLTextAreaElement;
+      expect(textarea).toBeTruthy();
+
+      // 1. Caret inside statement #2 executes statement #2 (not statement #1)
+      const secondIdx = twoStatements.indexOf('SELECT 2');
+      textarea.setSelectionRange(secondIdx + 4, secondIdx + 4);
+      await fixture.componentInstance.runSelectedOrCurrent();
+      expect(executeQuery).toHaveBeenCalledTimes(1);
+      expect(executeQuery.mock.calls[0]?.[1]).toBe('SELECT 2 AS second_stmt');
+
+      // 2. Explicit text selection executes the exact selected SQL
+      const selectedSql = 'SELECT 2 AS second_stmt';
+      textarea.setSelectionRange(secondIdx, secondIdx + selectedSql.length);
+      await fixture.componentInstance.runSelectedOrCurrent();
+      expect(executeQuery).toHaveBeenCalledTimes(2);
+      expect(executeQuery.mock.calls[1]?.[1]).toBe(selectedSql);
+
+      // Pure helper check for comments & semicolons
+      expect(resolveSqlStatementAtSelection(twoStatements, 5, 5)).toBe('SELECT 1 AS first_stmt');
+      expect(resolveSqlStatementAtSelection(twoStatements, secondIdx + 8, secondIdx + 8)).toBe(
+        'SELECT 2 AS second_stmt',
+      );
+    });
+
+    it('Prompt 072: GitBrowser resets state across repo switch & non-git folders, saves inline working diffs, shows Changelist/Shelf errors visibly, and generates unique fake hashes', async () => {
+      // 1. InMemoryGitBackend generates unique 7-char shortHashes across all seeded commits
+      const fakeGit = new InMemoryGitBackend();
+      const seededRows = await fakeGit.logCommits('/workspace/repo-a', { limit: 100 });
+      expect(seededRows.length).toBeGreaterThan(5);
+      const uniqueShortHashes = new Set(seededRows.map((r) => r.commit.shortHash));
+      expect(uniqueShortHashes.size).toBe(seededRows.length);
+
+      // 2. Repo switch A -> B clears filters, knownAuthors, diffs, commitMessage, and non-git shows empty state cleanly
+      const getStatus = vi.fn().mockImplementation(async (repo: string) => {
+        if (repo === '/not-a-git-repo') {
+          throw new Error('fatal: not a git repository');
+        }
+        return {
+          branch: repo === '/repo-a' ? 'feat/repo-a' : 'main',
+          headHash:
+            repo === '/repo-a'
+              ? 'aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111'
+              : 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222',
+          detached: false,
+          ahead: 0,
+          behind: 0,
+          files:
+            repo === '/repo-a'
+              ? [{ path: 'src/a.ts', status: 'modified' as const, staged: false, unstaged: true }]
+              : [],
+          hasConflicts: false,
         };
+      });
+      const logCommits = vi.fn().mockImplementation(async (repo: string) => {
+        if (repo === '/not-a-git-repo') {
+          throw new Error('fatal: not a git repository');
+        }
+        return [
+          {
+            commit: {
+              hash:
+                repo === '/repo-a'
+                  ? 'aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111'
+                  : 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222',
+              shortHash: repo === '/repo-a' ? 'aaaa111' : 'bbbb222',
+              author: repo === '/repo-a' ? 'Alice RepoA' : 'Bob RepoB',
+              timestamp: '2026-12-05T10:00:00Z',
+              subject: repo === '/repo-a' ? 'Repo A commit' : 'Repo B commit',
+              parents: [],
+              refs: [repo === '/repo-a' ? 'feat/repo-a' : 'main'],
+              lane: 0,
+            },
+            lane: 0,
+            colorIndex: 0,
+            edges: [],
+            activeLanes: [0],
+          },
+        ];
+      });
+      const mockGitApi: GitBackendApi = {
+        getStatus,
+        logCommits,
+        getCommitDetail: vi.fn().mockImplementation(async (_repo: string, hash: string) => ({
+          commit: {
+            hash,
+            shortHash: hash.slice(0, 7),
+            author: 'Author',
+            timestamp: '2026-12-05T10:00:00Z',
+            subject: 'Subject',
+            parents: [],
+            refs: [],
+            lane: 0,
+          },
+          authorEmail: 'author@example.com',
+          body: '',
+          changedFiles: [],
+        })),
+        getCommitFileDiff: vi.fn().mockResolvedValue({
+          path: 'src/a.ts',
+          leftLabel: 'HEAD',
+          rightLabel: 'Commit',
+          leftContent: 'old',
+          rightContent: 'new',
+        }),
+        getWorkingTreeFileDiff: vi.fn().mockResolvedValue({
+          path: 'src/a.ts',
+          leftLabel: 'HEAD: src/a.ts',
+          rightLabel: 'Working Tree: src/a.ts',
+          leftContent: 'const x = 1;',
+          rightContent: 'const x = 2;',
+        }),
+        listBranchesAndTags: vi.fn().mockResolvedValue([]),
+        checkoutBranch: vi.fn().mockResolvedValue(undefined),
+        createBranch: vi.fn().mockResolvedValue(undefined),
+        deleteBranch: vi.fn().mockResolvedValue(undefined),
+        mergeBranch: vi.fn().mockResolvedValue({
+          merged: true,
+          hasConflicts: false,
+          conflictingFiles: [],
+          output: 'ok',
+        }),
+        stageFile: vi.fn().mockResolvedValue(undefined),
+        unstageFile: vi.fn().mockResolvedValue(undefined),
+        commit: vi.fn().mockResolvedValue('cccc333'),
+        push: vi.fn().mockResolvedValue('ok'),
+        listWorktrees: vi.fn().mockResolvedValue([]),
+        addWorktree: vi.fn().mockResolvedValue({
+          path: '/wt',
+          headHash: 'aaaa111',
+          isBare: false,
+          isMain: false,
+          isDetached: false,
+        }),
+        removeWorktree: vi.fn().mockResolvedValue(undefined),
+        stashPush: vi.fn().mockResolvedValue(undefined),
+        stashList: vi.fn().mockResolvedValue([]),
+        stashPop: vi.fn().mockResolvedValue(undefined),
+        createPatch: vi.fn().mockResolvedValue('diff --git'),
+        blameFile: vi.fn().mockResolvedValue([]),
+        fileHistory: vi.fn().mockResolvedValue([]),
+        gutterDiffHunks: vi.fn().mockResolvedValue([]),
+        listRemotes: vi.fn().mockResolvedValue([]),
+        suggestCommitMessage: vi.fn().mockResolvedValue('chore: update'),
+        loadChangelists: vi.fn().mockRejectedValue(new Error('Shelf storage read failed')),
+        listPullRequests: vi.fn().mockResolvedValue([]),
+      };
 
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          providers: [{ provide: DATABASE_BACKEND_API, useValue: mockDbApi }],
-        }).compileComponents();
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [GitBrowserComponent, GitAdvancedPanelsComponent],
+        providers: [{ provide: GIT_BACKEND_API, useValue: mockGitApi }],
+      }).compileComponents();
 
-        const db = TestBed.inject(DatabaseService);
-        await db.initialize();
+      const fixture = TestBed.createComponent(GitBrowserComponent);
+      fixture.componentRef.setInput('repoPath', '/repo-a');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
-        expect(executeQuery).not.toHaveBeenCalled();
-      },
-    );
+      const gb = fixture.componentInstance;
+      gb.filterText.set('stale-query');
+      gb.filterAuthor.set('Alice RepoA');
+      gb.commitMessage.set('wip: repo-a');
+      gb.setTab('commit');
+      await gb.inspectWorkingFile('src/a.ts');
+      fixture.detectChanges();
+
+      // Inline working diff binds full rightPath and emits saveFileRequested with resolved path
+      const savedEvents: FileCompareSaveEvent[] = [];
+      gb.saveFileRequested.subscribe((ev) => savedEvents.push(ev));
+      expect(gb.resolveWorkingFileFullPath('src/a.ts')).toBe('/repo-a/src/a.ts');
+      gb.onWorkingCompareSave({
+        side: 'right',
+        path: '/repo-a/src/a.ts',
+        content: 'const x = 42;',
+      });
+      expect(savedEvents).toEqual([
+        { side: 'right', path: '/repo-a/src/a.ts', content: 'const x = 42;' },
+      ]);
+
+      // Switch Repo A -> Repo B resets filters, knownAuthors, commitMessage, activeWorkingDiff
+      fixture.componentRef.setInput('repoPath', '/repo-b');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(gb.filterText()).toBe('');
+      expect(gb.filterAuthor()).toBe('');
+      expect(gb.commitMessage()).toBe('');
+      expect(gb.activeWorkingDiff()).toBeNull();
+      expect(gb.knownAuthors()).not.toContain('Alice RepoA');
+      expect(gb.knownAuthors()).toContain('Bob RepoB');
+
+      // Non-Git folder renders empty state without unhandled rejection
+      fixture.componentRef.setInput('repoPath', '/not-a-git-repo');
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+
+      expect(gb.isGitRepo()).toBe(false);
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Not a Git repository');
+
+      // GitAdvancedPanelsComponent displays Changelist/Shelf errors visibly inside the changelists tab & clears on repo switch
+      const advFixture = TestBed.createComponent(GitAdvancedPanelsComponent);
+      advFixture.componentRef.setInput('panel', 'changelists');
+      advFixture.componentRef.setInput('repoPath', '/repo-a');
+      advFixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      advFixture.detectChanges();
+
+      expect((advFixture.nativeElement as HTMLElement).textContent).toContain(
+        'Shelf storage read failed',
+      );
+      advFixture.componentRef.setInput('repoPath', '');
+      advFixture.detectChanges();
+      expect(advFixture.componentInstance.panelStatus()).toBeNull();
+      expect(advFixture.componentInstance.changelists().length).toBe(0);
+    });
 
     it.fails(
       'Prompt 074: LspService.applyQuickFix invokes backend.applyWorkspaceEdit when code action has edit',

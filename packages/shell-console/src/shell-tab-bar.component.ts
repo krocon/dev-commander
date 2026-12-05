@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, ElementRef, effect, input, output, signal, viewChild } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { TerminalSharedMode } from './shell-ai-agent';
 import { ShellKind, ShellProfile } from './shell-backend.api';
@@ -43,6 +43,7 @@ export interface ShellTabHeaderItem {
             <div class="shell-tab" [class.active]="tab.id === activeTabId()">
               @if (renamingTabId() === tab.id) {
                 <input
+                  #renameField
                   type="text"
                   class="shell-tab-rename-input"
                   aria-label="Rename terminal tab"
@@ -95,6 +96,7 @@ export interface ShellTabHeaderItem {
 
         <div class="shell-menu-anchor" (pointerdown)="$event.stopPropagation()">
           <button
+            #profileTrigger
             type="button"
             class="shell-icon-btn"
             aria-label="Select shell profile"
@@ -107,7 +109,14 @@ export interface ShellTabHeaderItem {
           </button>
 
           @if (profileMenuOpen()) {
-            <div class="shell-dropdown" role="menu" aria-label="Shell profiles">
+            <div
+              class="shell-dropdown"
+              role="menu"
+              aria-label="Shell profiles"
+              [style.top.px]="profileMenuPos().top"
+              [style.bottom.px]="profileMenuPos().bottom"
+              [style.left.px]="profileMenuPos().left"
+            >
               <div class="shell-dropdown-heading">Shell Profiles</div>
               @for (profile of shellProfiles(); track profile.id) {
                 <button
@@ -220,6 +229,7 @@ export interface ShellTabHeaderItem {
 
         <div class="shell-menu-anchor" (pointerdown)="$event.stopPropagation()">
           <button
+            #aiTrigger
             type="button"
             class="shell-ai-trigger"
             aria-haspopup="menu"
@@ -234,7 +244,14 @@ export interface ShellTabHeaderItem {
           </button>
 
           @if (aiMenuOpen()) {
-            <div class="shell-dropdown shell-dropdown-right" role="menu" aria-label="AI CLI Agents">
+            <div
+              class="shell-dropdown shell-dropdown-right"
+              role="menu"
+              aria-label="AI CLI Agents"
+              [style.top.px]="aiMenuPos().top"
+              [style.bottom.px]="aiMenuPos().bottom"
+              [style.right.px]="aiMenuPos().right"
+            >
               <div class="shell-dropdown-heading">Launch in Active CWD</div>
               @for (agent of aiAgentProfiles(); track agent.id) {
                 <button
@@ -471,12 +488,13 @@ export interface ShellTabHeaderItem {
     }
 
     .shell-dropdown {
-      position: absolute;
-      top: calc(100% + 4px);
-      left: 0;
+      position: fixed;
       min-width: 220px;
+      max-width: min(320px, calc(100vw - 16px));
+      max-height: min(260px, calc(100vh - 80px));
+      overflow-y: auto;
       padding: 4px;
-      z-index: 40;
+      z-index: 950;
       background: var(--dc-bg-surface);
       border: 1px solid var(--dc-border);
       border-radius: var(--dc-radius-md);
@@ -488,7 +506,6 @@ export interface ShellTabHeaderItem {
 
     .shell-dropdown-right {
       left: auto;
-      right: 0;
     }
 
     .shell-dropdown-heading {
@@ -592,6 +609,79 @@ export class ShellTabBarComponent {
   readonly searchToggled = output<void>();
   readonly clearRequested = output<void>();
   readonly interruptRequested = output<void>();
+
+  private readonly renameInputRef = viewChild<ElementRef<HTMLInputElement>>('renameField');
+  private readonly profileTriggerRef = viewChild<ElementRef<HTMLButtonElement>>('profileTrigger');
+  private readonly aiTriggerRef = viewChild<ElementRef<HTMLButtonElement>>('aiTrigger');
+
+  readonly profileMenuPos = signal<{
+    readonly top: number | null;
+    readonly bottom: number | null;
+    readonly left: number;
+  }>({ top: 40, bottom: null, left: 8 });
+
+  readonly aiMenuPos = signal<{
+    readonly top: number | null;
+    readonly bottom: number | null;
+    readonly right: number;
+  }>({ top: 40, bottom: null, right: 8 });
+
+  constructor() {
+    effect(() => {
+      const id = this.renamingTabId();
+      const inputEl = this.renameInputRef()?.nativeElement;
+      if (id && inputEl) {
+        queueMicrotask(() => {
+          inputEl.focus();
+          inputEl.select();
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.profileMenuOpen()) {
+        this.updateProfileMenuPosition();
+      }
+    });
+
+    effect(() => {
+      if (this.aiMenuOpen()) {
+        this.updateAiMenuPosition();
+      }
+    });
+  }
+
+  private updateProfileMenuPosition(): void {
+    const trigger = this.profileTriggerRef()?.nativeElement;
+    if (!trigger || typeof window === 'undefined') {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < 220 && rect.top > spaceBelow;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 240));
+    this.profileMenuPos.set({
+      top: openUpward ? null : Math.round(rect.bottom + 4),
+      bottom: openUpward ? Math.max(8, Math.round(window.innerHeight - rect.top + 4)) : null,
+      left: Math.round(left),
+    });
+  }
+
+  private updateAiMenuPosition(): void {
+    const trigger = this.aiTriggerRef()?.nativeElement;
+    if (!trigger || typeof window === 'undefined') {
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < 240 && rect.top > spaceBelow;
+    const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+    this.aiMenuPos.set({
+      top: openUpward ? null : Math.round(rect.bottom + 4),
+      bottom: openUpward ? Math.max(8, Math.round(window.innerHeight - rect.top + 4)) : null,
+      right,
+    });
+  }
 
   inputValue(event: Event): string {
     return (event.target as HTMLInputElement).value;

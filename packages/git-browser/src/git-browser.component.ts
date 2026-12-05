@@ -1,14 +1,16 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
-import { FileCompareComponent } from '@dev-commander/file-compare';
+import { FileCompareComponent, FileCompareSaveEvent } from '@dev-commander/file-compare';
 import {
   DataGridComponent,
   DcFileIconComponent,
@@ -30,7 +32,7 @@ import {
   px100,
   px130,
   px140,
-  px300,
+  px400,
   px80,
 } from '@guiexpert/table';
 import {
@@ -47,6 +49,7 @@ import {
   GitFileDiffPair,
   GitHunkPatchRequest,
   GitStatusSummary,
+  RemoteInfo,
   ResetMode,
   StashEntry,
   WorkingTreeFile,
@@ -271,15 +274,22 @@ class CommitSubjectCellRenderer implements CellRendererIf {
     const remoteNames = this.getRemoteNames();
 
     if (isCommitGridRow(rawRow) && rawRow.graphRow.commit.refs.length > 0) {
-      for (const refName of rawRow.graphRow.commit.refs) {
+      const refs = rawRow.graphRow.commit.refs;
+      const visibleRefs = refs.slice(0, 2);
+      const hiddenRefs = refs.slice(2);
+      for (const refName of visibleRefs) {
         const pill = document.createElement('span');
         pill.textContent = refName;
+        pill.title = refName;
         pill.style.fontSize = '11px';
         pill.style.lineHeight = '16px';
-        pill.style.padding = '0 6px';
+        pill.style.padding = '0 5px';
         pill.style.borderRadius = '4px';
         pill.style.fontWeight = '600';
         pill.style.flexShrink = '0';
+        pill.style.maxWidth = '96px';
+        pill.style.overflow = 'hidden';
+        pill.style.textOverflow = 'ellipsis';
         pill.style.border = '1px solid var(--dc-border)';
 
         if (refName === 'HEAD') {
@@ -298,10 +308,28 @@ class CommitSubjectCellRenderer implements CellRendererIf {
         }
         wrap.appendChild(pill);
       }
+      if (hiddenRefs.length > 0) {
+        const more = document.createElement('span');
+        more.textContent = `+${hiddenRefs.length}`;
+        more.title = hiddenRefs.join(', ');
+        more.style.fontSize = '10px';
+        more.style.lineHeight = '16px';
+        more.style.padding = '0 4px';
+        more.style.borderRadius = '4px';
+        more.style.fontWeight = '600';
+        more.style.flexShrink = '0';
+        more.style.background = 'var(--dc-bg-surface-alt)';
+        more.style.color = 'var(--dc-text-muted)';
+        more.style.border = '1px solid var(--dc-border-subtle)';
+        wrap.appendChild(more);
+      }
     }
 
     const subject = document.createElement('span');
     subject.textContent = typeof cellValue === 'string' ? cellValue : String(cellValue ?? '');
+    subject.title = subject.textContent;
+    subject.style.minWidth = '140px';
+    subject.style.flex = '1 1 140px';
     subject.style.overflow = 'hidden';
     subject.style.textOverflow = 'ellipsis';
     subject.style.color = 'var(--dc-text)';
@@ -442,8 +470,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
         <div class="dc-gb-top-actions">
           <span class="dc-gb-head-pill" title="Current checked-out branch">
-            <dc-icon name="git-branch" [size]="13" tone="accent" />
-            <span>HEAD: {{ status().branch ?? 'detached' }}</span>
+            <dc-icon name="git-branch" [size]="13" [tone]="isGitRepo() ? 'accent' : 'muted'" />
+            @if (isGitRepo()) {
+              <span>HEAD: {{ status().branch ?? 'detached' }}</span>
+            } @else {
+              <span>No Git repo</span>
+            }
           </span>
           @if (status().ahead > 0 || status().behind > 0) {
             <span class="dc-gb-sync-pill" title="Commits ahead / behind upstream">
@@ -533,8 +565,27 @@ function statusBadgeLetter(status: FileStatusKind): string {
         </div>
       }
 
+      @if (!isGitRepo()) {
+        <div class="dc-gb-non-git-empty" role="status" aria-live="polite">
+          <dc-icon name="git-branch" [size]="28" tone="muted" />
+          <h3>Not a Git repository</h3>
+          <p class="dc-gb-non-git-detail">
+            {{
+              nonGitReason() ||
+                'The active folder does not contain a Git repository. Open a Git repository or initialize one from the terminal ("git init").'
+            }}
+          </p>
+          @if (repoPath().trim()) {
+            <button type="button" class="dc-gb-btn" (click)="refreshAll()">
+              <dc-icon name="refresh" [size]="13" />
+              <span>Retry</span>
+            </button>
+          }
+        </div>
+      }
+
       <!-- TAB 1: 3-COLUMN GIT LOG (img_git.png) -->
-      @if (activeTab() === 'log') {
+      @if (isGitRepo() && activeTab() === 'log') {
         <div
           class="dc-gb-log-layout"
           [style.--dc-gb-branch-w.px]="branchPaneWidth()"
@@ -546,6 +597,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
               <div class="dc-gb-search-box">
                 <dc-icon name="search" [size]="13" tone="muted" />
                 <input
+                  #branchSearchInput
                   type="search"
                   class="dc-gb-input"
                   aria-label="Filter branches and tags"
@@ -568,6 +620,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             @if (showNewBranchForm()) {
               <div class="dc-gb-inline-form">
                 <input
+                  #newBranchInput
                   type="text"
                   class="dc-gb-input"
                   aria-label="New branch name"
@@ -575,6 +628,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
                   [value]="newBranchName()"
                   (input)="onNewBranchInput($event)"
                   (keydown.enter)="createNewBranch()"
+                  (keydown.escape)="showNewBranchForm.set(false)"
                 />
                 <div class="dc-gb-inline-actions">
                   <button
@@ -656,40 +710,44 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       <span class="dc-gb-tree-label">{{ item.node.label }}</span>
                     </button>
                     @if (item.node.kind === 'local' && !item.node.isHead && item.node.fullName) {
-                      <button
-                        type="button"
-                        class="dc-gb-tree-action"
-                        title="Checkout {{ item.node.fullName }}"
-                        (click)="checkoutBranch(item.node.fullName)"
-                      >
-                        Checkout
-                      </button>
-                      <button
-                        type="button"
-                        class="dc-gb-tree-action"
-                        title="Merge {{ item.node.fullName }} into HEAD"
-                        (click)="mergeSelectedBranch(item.node.fullName)"
-                      >
-                        Merge
-                      </button>
-                      <button
-                        type="button"
-                        class="dc-gb-tree-action"
-                        title="Delete branch {{ item.node.fullName }}"
-                        (click)="requestDeleteBranch(item.node.fullName)"
-                      >
-                        Del
-                      </button>
+                      <div class="dc-gb-tree-actions" role="group" aria-label="Branch actions">
+                        <button
+                          type="button"
+                          class="dc-gb-tree-action"
+                          title="Checkout {{ item.node.fullName }}"
+                          (click)="checkoutBranch(item.node.fullName)"
+                        >
+                          Checkout
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-gb-tree-action"
+                          title="Merge {{ item.node.fullName }} into HEAD"
+                          (click)="mergeSelectedBranch(item.node.fullName)"
+                        >
+                          Merge
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-gb-tree-action"
+                          title="Delete branch {{ item.node.fullName }}"
+                          (click)="requestDeleteBranch(item.node.fullName)"
+                        >
+                          Del
+                        </button>
+                      </div>
                     }
                     @if (item.node.kind === 'tag' && item.node.fullName) {
-                      <button
-                        type="button"
-                        class="dc-gb-tree-action"
-                        title="Delete tag {{ item.node.fullName }}"
-                        (click)="deleteTag(item.node.fullName)"
-                      >
-                        Del
-                      </button>
+                      <div class="dc-gb-tree-actions" role="group" aria-label="Tag actions">
+                        <button
+                          type="button"
+                          class="dc-gb-tree-action"
+                          title="Delete tag {{ item.node.fullName }}"
+                          (click)="deleteTag(item.node.fullName)"
+                        >
+                          Del
+                        </button>
+                      </div>
                     }
                   }
                 </div>
@@ -771,6 +829,20 @@ function statusBadgeLetter(status: FileStatusKind): string {
                   <option [value]="author">{{ author }}</option>
                 }
               </select>
+
+              @if (filterFilePath()) {
+                <span class="dc-gb-file-filter-chip" title="Filtered by file history">
+                  <span>File: {{ filterFilePath() }}</span>
+                  <button
+                    type="button"
+                    class="dc-gb-chip-clear"
+                    aria-label="Clear file history filter"
+                    (click)="filterFilePath.set('')"
+                  >
+                    <dc-icon name="close" [size]="11" />
+                  </button>
+                </span>
+              }
 
               @if (hasActiveFilters()) {
                 <button
@@ -988,7 +1060,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 2: COMMIT / UNCOMMITTED CHANGES PANEL -->
-      @if (activeTab() === 'commit') {
+      @if (isGitRepo() && activeTab() === 'commit') {
         <div class="dc-gb-commit-layout" [style.--dc-gb-staging-w.px]="stagingPaneWidth()">
           <div class="dc-gb-staging-pane">
             <div class="dc-gb-section-bar">
@@ -1311,10 +1383,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     [mode]="'sideBySide'"
                     [leftLabel]="pair.leftLabel"
                     [rightLabel]="pair.rightLabel"
+                    [rightPath]="resolveWorkingFileFullPath(pair.path)"
                     [leftContent]="pair.leftContent"
                     [rightContent]="pair.rightContent"
                     (leftContentChange)="onWorkingCompareLeftChange($event)"
                     (rightContentChange)="onWorkingCompareRightChange($event)"
+                    (saveFileRequested)="onWorkingCompareSave($event)"
                   />
                 </div>
               }
@@ -1329,7 +1403,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 3: WORKTREES PANEL -->
-      @if (activeTab() === 'worktrees') {
+      @if (isGitRepo() && activeTab() === 'worktrees') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
             <h2 class="dc-gb-card-title">
@@ -1410,7 +1484,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 4: STASH & PATCH PANEL -->
-      @if (activeTab() === 'stash') {
+      @if (isGitRepo() && activeTab() === 'stash') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
             <h2 class="dc-gb-card-title">
@@ -1529,7 +1603,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 5-7: CHANGELISTS/SHELF, INTERACTIVE REBASE & PULL REQUESTS (Prompts 031 & 052) -->
-      @if (activeTab() === 'changelists' || activeTab() === 'rebase' || activeTab() === 'prs') {
+      @if (
+        isGitRepo() &&
+        (activeTab() === 'changelists' || activeTab() === 'rebase' || activeTab() === 'prs')
+      ) {
         <dc-git-advanced-panels
           [panel]="
             activeTab() === 'changelists'
@@ -1581,8 +1658,10 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <label class="dc-gb-field">
             <span>Tag Name</span>
             <input
+              #tagNameInput
               type="text"
               class="dc-gb-input"
+              aria-label="Tag name"
               placeholder="v1.0.0"
               [value]="newTagName()"
               (input)="onNewTagNameInput($event)"
@@ -1597,6 +1676,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
               placeholder="Release notes..."
               [value]="newTagMessage()"
               (input)="onNewTagMessageInput($event)"
+              (keydown.enter)="submitCreateTag()"
             />
           </label>
           <div class="dc-gb-inline-actions">
@@ -1610,6 +1690,165 @@ function statusBadgeLetter(status: FileStatusKind): string {
         </div>
       </dc-modal-dialog>
 
+      <!-- Merge Branch Modal -->
+      <dc-modal-dialog
+        [open]="mergeModalOpen()"
+        title="Merge Branch into HEAD"
+        width="420px"
+        (closed)="mergeModalOpen.set(false)"
+      >
+        <div class="dc-gb-confirm-body">
+          <label class="dc-gb-field">
+            <span>Branch to merge into {{ status().branch ?? 'HEAD' }}</span>
+            <select
+              #mergeBranchSelect
+              class="dc-gb-select"
+              aria-label="Branch to merge"
+              [value]="mergeTargetBranch()"
+              (change)="onMergeTargetChange($event)"
+            >
+              @for (br of mergeableBranches(); track br.kind + ':' + br.name) {
+                <option [value]="br.name">{{ br.name }}</option>
+              } @empty {
+                <option value="">No other branches available</option>
+              }
+            </select>
+          </label>
+          <div class="dc-gb-inline-actions">
+            <button type="button" class="dc-gb-btn" (click)="mergeModalOpen.set(false)">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="dc-gb-btn primary"
+              [disabled]="!mergeTargetBranch()"
+              (click)="submitMergeDialog()"
+            >
+              Merge
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
+
+      <!-- Reset HEAD Modal -->
+      <dc-modal-dialog
+        [open]="resetModalOpen()"
+        title="Reset Current Branch to Here"
+        width="440px"
+        (closed)="resetModalOpen.set(false)"
+      >
+        <div class="dc-gb-confirm-body">
+          <label class="dc-gb-field">
+            <span>Target Commit / Reference</span>
+            <input
+              #resetTargetInput
+              type="text"
+              class="dc-gb-input"
+              aria-label="Reset target reference"
+              placeholder="HEAD~1"
+              [value]="resetTargetRef()"
+              (input)="onResetTargetInput($event)"
+              (keydown.enter)="submitResetDialog()"
+            />
+          </label>
+          <label class="dc-gb-field">
+            <span>Reset Mode</span>
+            <select
+              class="dc-gb-select"
+              aria-label="Git reset mode"
+              [value]="resetMode()"
+              (change)="onResetModeChange($event)"
+            >
+              <option value="soft">Soft (keep changes staged)</option>
+              <option value="mixed">Mixed (keep changes unstaged)</option>
+              <option value="hard">Hard (discard all local changes)</option>
+            </select>
+          </label>
+          <div class="dc-gb-inline-actions">
+            <button type="button" class="dc-gb-btn" (click)="resetModalOpen.set(false)">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="dc-gb-btn danger"
+              [disabled]="!resetTargetRef().trim()"
+              (click)="submitResetDialog()"
+            >
+              Reset (--{{ resetMode() }})
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
+
+      <!-- Manage Remotes Modal -->
+      <dc-modal-dialog
+        [open]="remotesModalOpen()"
+        title="Manage Git Remotes"
+        width="500px"
+        (closed)="remotesModalOpen.set(false)"
+      >
+        <div class="dc-gb-confirm-body">
+          <div class="dc-gb-list">
+            @for (remote of remotes(); track remote.name) {
+              <div class="dc-gb-list-row">
+                <div class="dc-gb-vcs-item-main">
+                  <span class="dc-gb-vcs-label">{{ remote.name }}</span>
+                  <span class="dc-gb-vcs-desc">{{ remote.fetchUrl }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="dc-gb-btn compact danger"
+                  (click)="removeGitRemote(remote.name)"
+                >
+                  Remove
+                </button>
+              </div>
+            } @empty {
+              <div class="dc-gb-empty">No Git remotes configured.</div>
+            }
+          </div>
+          <div class="dc-gb-form-grid">
+            <label class="dc-gb-field">
+              <span>Remote Name</span>
+              <input
+                #newRemoteNameInput
+                type="text"
+                class="dc-gb-input"
+                aria-label="Remote name"
+                placeholder="upstream"
+                [value]="newRemoteName()"
+                (input)="onNewRemoteNameInput($event)"
+              />
+            </label>
+            <label class="dc-gb-field grow">
+              <span>Remote URL</span>
+              <input
+                type="text"
+                class="dc-gb-input"
+                aria-label="Remote URL"
+                placeholder="https://github.com/org/repo.git"
+                [value]="newRemoteUrl()"
+                (input)="onNewRemoteUrlInput($event)"
+                (keydown.enter)="addGitRemote()"
+              />
+            </label>
+          </div>
+          <div class="dc-gb-inline-actions">
+            <button type="button" class="dc-gb-btn" (click)="remotesModalOpen.set(false)">
+              Close
+            </button>
+            <button
+              type="button"
+              class="dc-gb-btn primary"
+              [disabled]="!newRemoteName().trim() || !newRemoteUrl().trim()"
+              (click)="addGitRemote()"
+            >
+              Add Remote
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
+
       <!-- VCS OPERATIONS POPUP (Ctrl+V) -->
       <dc-modal-dialog
         [open]="vcsPopupOpen()"
@@ -1617,10 +1856,11 @@ function statusBadgeLetter(status: FileStatusKind): string {
         width="480px"
         (closed)="closeVcsPopup()"
       >
-        <div class="dc-gb-vcs-popup">
+        <div class="dc-gb-vcs-popup" (keydown)="onVcsPopupKeydown($event)">
           <div class="dc-gb-search-box">
             <dc-icon name="search" [size]="13" tone="muted" />
             <input
+              #vcsQueryInput
               type="search"
               class="dc-gb-input"
               aria-label="Filter VCS operations"
@@ -1631,11 +1871,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
           </div>
 
           <div class="dc-gb-vcs-list" role="menu" aria-label="Git VCS operations">
-            @for (op of filteredVcsOperations(); track op.id) {
+            @for (op of filteredVcsOperations(); track op.id; let idx = $index) {
               <button
                 type="button"
                 role="menuitem"
                 class="dc-gb-vcs-item"
+                [class.active]="idx === vcsActiveIndex()"
+                (mouseenter)="vcsActiveIndex.set(idx)"
                 (click)="executeVcsOperation(op)"
               >
                 <div class="dc-gb-vcs-item-lead">
@@ -2094,12 +2336,80 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-tree-item {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 3px;
       padding-right: 6px;
       min-width: 0;
       overflow: hidden;
+    }
+
+    .dc-gb-tree-actions {
+      position: absolute;
+      right: 4px;
+      top: 50%;
+      transform: translateY(-50%);
+      display: none;
+      align-items: center;
+      gap: 3px;
+      padding-left: 6px;
+      background: var(--dc-bg-surface-alt);
+      box-shadow: -8px 0 8px var(--dc-bg-surface-alt);
+    }
+
+    .dc-gb-tree-item:hover .dc-gb-tree-actions,
+    .dc-gb-tree-item:focus-within .dc-gb-tree-actions {
+      display: inline-flex;
+    }
+
+    .dc-gb-non-git-empty {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 24px;
+      text-align: center;
+      color: var(--dc-text);
+    }
+
+    .dc-gb-non-git-empty h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .dc-gb-non-git-detail {
+      margin: 0;
+      max-width: 420px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-file-filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
+      font-size: 11px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .dc-gb-chip-clear {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 1px;
     }
 
     .dc-gb-tree-row {
@@ -2712,7 +3022,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       cursor: pointer;
     }
 
-    .dc-gb-vcs-item:hover {
+    .dc-gb-vcs-item:hover,
+    .dc-gb-vcs-item.active {
       background: var(--dc-bg-selected);
       border-color: var(--dc-accent);
     }
@@ -2826,6 +3137,19 @@ export class GitBrowserComponent {
   readonly branchChanged = output<string>();
   readonly openFileRequested = output<string>();
   readonly resolveConflictRequested = output<GitConflictThreeWayPayload>();
+  readonly saveFileRequested = output<FileCompareSaveEvent>();
+
+  private readonly branchSearchInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('branchSearchInput');
+  private readonly newBranchInputRef = viewChild<ElementRef<HTMLInputElement>>('newBranchInput');
+  private readonly tagNameInputRef = viewChild<ElementRef<HTMLInputElement>>('tagNameInput');
+  private readonly vcsQueryInputRef = viewChild<ElementRef<HTMLInputElement>>('vcsQueryInput');
+  private readonly mergeBranchSelectRef =
+    viewChild<ElementRef<HTMLSelectElement>>('mergeBranchSelect');
+  private readonly resetTargetInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('resetTargetInput');
+  private readonly newRemoteNameInputRef =
+    viewChild<ElementRef<HTMLInputElement>>('newRemoteNameInput');
 
   readonly activeTab = signal<GitBrowserTab>('log');
   readonly branchPaneWidth = signal<number>(185);
@@ -2895,8 +3219,10 @@ export class GitBrowserComponent {
     }
     this.commitTableApi()?.repaintHard();
   }
+  readonly isGitRepo = signal<boolean>(true);
+  readonly nonGitReason = signal<string | null>(null);
   readonly status = signal<GitStatusSummary>({
-    branch: 'main',
+    branch: undefined,
     detached: false,
     ahead: 0,
     behind: 0,
@@ -2918,6 +3244,7 @@ export class GitBrowserComponent {
   readonly filterCaseSensitive = signal<boolean>(false);
   readonly selectedBranchFilter = signal<string>('');
   readonly filterAuthor = signal<string>('');
+  readonly filterFilePath = signal<string>('');
 
   readonly commitTableApi = signal<TableApi | undefined>(undefined);
   readonly copiedHash = signal<string | null>(null);
@@ -2937,6 +3264,15 @@ export class GitBrowserComponent {
   readonly tagModalTarget = signal<string | null>(null);
   readonly newTagName = signal<string>('');
   readonly newTagMessage = signal<string>('');
+  readonly mergeModalOpen = signal<boolean>(false);
+  readonly mergeTargetBranch = signal<string>('');
+  readonly resetModalOpen = signal<boolean>(false);
+  readonly resetTargetRef = signal<string>('HEAD');
+  readonly resetMode = signal<ResetMode>('mixed');
+  readonly remotesModalOpen = signal<boolean>(false);
+  readonly remotes = signal<readonly RemoteInfo[]>([]);
+  readonly newRemoteName = signal<string>('');
+  readonly newRemoteUrl = signal<string>('');
 
   // Worktrees & Stash state
   readonly worktrees = signal<readonly WorktreeInfo[]>([]);
@@ -2952,6 +3288,11 @@ export class GitBrowserComponent {
   // VCS Operations Popup (Ctrl+V)
   readonly vcsPopupOpen = signal<boolean>(false);
   readonly vcsQuery = signal<string>('');
+  readonly vcsActiveIndex = signal<number>(0);
+
+  private lastLoadedRepo: string | null = null;
+  private repoLoadSeq = 0;
+  private logLoadSeq = 0;
 
   readonly feedbackMessage = signal<string>('');
   readonly feedbackError = signal<boolean>(false);
@@ -3001,8 +3342,16 @@ export class GitBrowserComponent {
     () =>
       this.filterText().trim().length > 0 ||
       this.selectedBranchFilter().length > 0 ||
-      this.filterAuthor().length > 0,
+      this.filterAuthor().length > 0 ||
+      this.filterFilePath().length > 0,
   );
+
+  readonly mergeableBranches = computed<readonly BranchRef[]>(() => {
+    const current = this.status().branch;
+    return this.branches().filter(
+      (b) => (b.kind === 'local' || b.kind === 'remote') && !b.isHead && b.name !== current,
+    );
+  });
 
   readonly uniqueAuthors = computed<readonly string[]>(() => {
     const names = new Set<string>(this.knownAuthors());
@@ -3069,7 +3418,7 @@ export class GitBrowserComponent {
         ColumnDef.create({
           property: 'subject',
           headerLabel: 'Commit Message',
-          width: px300,
+          width: px400,
           bodyRenderer: this.subjectRenderer,
         }),
         ColumnDef.create({
@@ -3224,14 +3573,78 @@ export class GitBrowserComponent {
     });
 
     effect(() => {
-      const repo = this.repoPath();
+      const repo = this.repoPath().trim();
+      if (!repo) {
+        this.lastLoadedRepo = '';
+        this.resetRepositoryState();
+        this.isGitRepo.set(false);
+        this.nonGitReason.set('Open a folder with a Git repository to view commits and changes.');
+        return;
+      }
+      if (this.lastLoadedRepo !== null && this.lastLoadedRepo !== repo) {
+        this.resetRepositoryState();
+      }
+      this.lastLoadedRepo = repo;
       this.logLimit.set(500);
       void this.loadRepositoryState(repo);
     });
 
     effect(() => {
-      const repo = this.repoPath();
-      void this.loadCommitLog(repo, this.currentCommitFilter());
+      const repo = this.repoPath().trim();
+      const filter = this.currentCommitFilter();
+      if (!repo || !this.isGitRepo()) {
+        return;
+      }
+      void this.loadCommitLog(repo, filter);
+    });
+
+    effect(() => {
+      if (this.showNewBranchForm()) {
+        queueMicrotask(() => this.newBranchInputRef()?.nativeElement.focus());
+      }
+    });
+
+    effect(() => {
+      if (this.tagModalTarget() !== null) {
+        queueMicrotask(() => {
+          const el = this.tagNameInputRef()?.nativeElement;
+          el?.focus();
+          el?.select();
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.vcsPopupOpen()) {
+        this.vcsActiveIndex.set(0);
+        queueMicrotask(() => {
+          const el = this.vcsQueryInputRef()?.nativeElement;
+          el?.focus();
+          el?.select();
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.mergeModalOpen()) {
+        queueMicrotask(() => this.mergeBranchSelectRef()?.nativeElement.focus());
+      }
+    });
+
+    effect(() => {
+      if (this.resetModalOpen()) {
+        queueMicrotask(() => {
+          const el = this.resetTargetInputRef()?.nativeElement;
+          el?.focus();
+          el?.select();
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.remotesModalOpen()) {
+        queueMicrotask(() => this.newRemoteNameInputRef()?.nativeElement.focus());
+      }
     });
 
     effect((onCleanup) => {
@@ -3327,6 +3740,169 @@ export class GitBrowserComponent {
     return 'git-branch';
   }
 
+  resetRepositoryState(): void {
+    this.status.set({
+      branch: undefined,
+      headHash: undefined,
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      files: [],
+      hasConflicts: false,
+    });
+    this.branches.set([]);
+    this.commitRows.set([]);
+    this.selectedDetail.set(null);
+    this.activeLogDiff.set(null);
+    this.branchSearch.set('');
+    this.showNewBranchForm.set(false);
+    this.newBranchName.set('');
+    this.filterText.set('');
+    this.filterRegex.set(false);
+    this.filterCaseSensitive.set(false);
+    this.selectedBranchFilter.set('');
+    this.filterAuthor.set('');
+    this.filterFilePath.set('');
+    this.knownAuthors.set([]);
+    this.logLimit.set(500);
+    this.activeWorkingDiff.set(null);
+    this.blameLines.set([]);
+    this.activeWorkingHunks.set([]);
+    this.selectedHunkLines.set({});
+    this.commitMessage.set('');
+    this.amendCommit.set(false);
+    this.generatedPatch.set('');
+    this.worktrees.set([]);
+    this.stashes.set([]);
+    this.remotes.set([]);
+    this.pendingConfirm.set(null);
+    this.tagModalTarget.set(null);
+    this.mergeModalOpen.set(false);
+    this.resetModalOpen.set(false);
+    this.remotesModalOpen.set(false);
+    this.vcsPopupOpen.set(false);
+    this.nonGitReason.set(null);
+    this.clearFeedback();
+  }
+
+  openNewBranchFlow(): void {
+    this.setTab('log');
+    this.showNewBranchForm.set(true);
+    queueMicrotask(() => this.newBranchInputRef()?.nativeElement.focus());
+  }
+
+  focusBranchesPane(): void {
+    this.setTab('log');
+    queueMicrotask(() => this.branchSearchInputRef()?.nativeElement.focus());
+  }
+
+  openCreateTagDialog(targetHash?: string): void {
+    this.setTab('log');
+    const resolved =
+      targetHash?.trim() ||
+      this.selectedDetail()?.commit.hash ||
+      this.status().headHash ||
+      this.commitRows()[0]?.commit.hash ||
+      'HEAD';
+    this.openTagDialog(resolved);
+  }
+
+  openMergeDialog(): void {
+    this.setTab('log');
+    const first = this.selectedBranchFilter() || this.mergeableBranches()[0]?.name || '';
+    this.mergeTargetBranch.set(first);
+    this.mergeModalOpen.set(true);
+  }
+
+  onMergeTargetChange(event: Event): void {
+    this.mergeTargetBranch.set((event.target as HTMLSelectElement).value);
+  }
+
+  async submitMergeDialog(): Promise<void> {
+    const branch = this.mergeTargetBranch().trim();
+    if (!branch) return;
+    this.mergeModalOpen.set(false);
+    await this.mergeSelectedBranch(branch);
+  }
+
+  openResetHeadDialog(): void {
+    this.setTab('log');
+    const target = this.selectedDetail()?.commit.shortHash || this.status().headHash || 'HEAD';
+    this.resetTargetRef.set(target);
+    this.resetMode.set('mixed');
+    this.resetModalOpen.set(true);
+  }
+
+  onResetTargetInput(event: Event): void {
+    this.resetTargetRef.set((event.target as HTMLInputElement).value);
+  }
+
+  onResetModeChange(event: Event): void {
+    this.resetMode.set((event.target as HTMLSelectElement).value as ResetMode);
+  }
+
+  submitResetDialog(): void {
+    const target = this.resetTargetRef().trim();
+    if (!target) return;
+    const mode = this.resetMode();
+    this.resetModalOpen.set(false);
+    this.requestResetToCommit(target, mode);
+  }
+
+  filterByFilePath(filePath: string): void {
+    this.setTab('log');
+    this.filterFilePath.set(filePath.trim());
+  }
+
+  async openManageRemotesDialog(): Promise<void> {
+    this.setTab('log');
+    this.newRemoteName.set('');
+    this.newRemoteUrl.set('');
+    this.remotesModalOpen.set(true);
+    const repo = this.repoPath().trim();
+    if (!repo) return;
+    try {
+      const list = await this.backend.listRemotes(repo);
+      this.remotes.set(list);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to load remotes', true);
+    }
+  }
+
+  onNewRemoteNameInput(event: Event): void {
+    this.newRemoteName.set((event.target as HTMLInputElement).value);
+  }
+
+  onNewRemoteUrlInput(event: Event): void {
+    this.newRemoteUrl.set((event.target as HTMLInputElement).value);
+  }
+
+  async addGitRemote(): Promise<void> {
+    const name = this.newRemoteName().trim();
+    const url = this.newRemoteUrl().trim();
+    if (!name || !url || !this.backend.addRemote) return;
+    try {
+      await this.backend.addRemote(this.repoPath(), name, url);
+      this.newRemoteName.set('');
+      this.newRemoteUrl.set('');
+      this.remotes.set(await this.backend.listRemotes(this.repoPath()));
+      this.notify(`Added remote '${name}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to add remote', true);
+    }
+  }
+
+  async removeGitRemote(name: string): Promise<void> {
+    if (!this.backend.removeRemote) return;
+    try {
+      await this.backend.removeRemote(this.repoPath(), name);
+      this.remotes.set(await this.backend.listRemotes(this.repoPath()));
+      this.notify(`Removed remote '${name}'.`, false);
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to remove remote', true);
+    }
+  }
+
   private currentCommitFilter(): CommitFilter {
     return {
       text: this.filterText().trim() || undefined,
@@ -3334,6 +3910,7 @@ export class GitBrowserComponent {
       caseSensitive: this.filterCaseSensitive(),
       branch: this.selectedBranchFilter() || undefined,
       author: this.filterAuthor() || undefined,
+      path: this.filterFilePath() || undefined,
       limit: this.logLimit(),
     };
   }
@@ -3640,6 +4217,7 @@ export class GitBrowserComponent {
     this.filterCaseSensitive.set(false);
     this.selectedBranchFilter.set('');
     this.filterAuthor.set('');
+    this.filterFilePath.set('');
   }
 
   // Commit detail & diff handlers
@@ -3854,6 +4432,32 @@ export class GitBrowserComponent {
     if (cur) this.activeWorkingDiff.set({ ...cur, rightContent: nextRight });
   }
 
+  resolveWorkingFileFullPath(relPath: string): string {
+    const trimmed = relPath.trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return trimmed;
+    }
+    const base = this.repoPath()
+      .trim()
+      .replace(/[\\/]+$/, '');
+    return base ? `${base}/${trimmed}` : trimmed;
+  }
+
+  onWorkingCompareSave(event: FileCompareSaveEvent): void {
+    this.saveFileRequested.emit(event);
+    const cur = this.activeWorkingDiff();
+    if (cur) {
+      void this.reloadStatus();
+      if (this.workingPreviewMode() === 'hunks') {
+        void this.reloadWorkingHunks(cur.path);
+      }
+    }
+    this.notify(`Saved changes to ${event.path}.`, false);
+  }
+
   applyConventionalTemplate(prefix: string): void {
     const current = this.commitMessage().trim();
     const stripped = current.replace(/^(feat|fix|refactor|docs|test|chore)(\([^)]*\))?:\s*/i, '');
@@ -4013,6 +4617,7 @@ export class GitBrowserComponent {
   // VCS Operations Popup handlers
   openVcsPopup(): void {
     this.vcsQuery.set('');
+    this.vcsActiveIndex.set(0);
     this.vcsPopupOpen.set(true);
   }
 
@@ -4022,6 +4627,27 @@ export class GitBrowserComponent {
 
   onVcsQueryInput(event: Event): void {
     this.vcsQuery.set((event.target as HTMLInputElement).value);
+    this.vcsActiveIndex.set(0);
+  }
+
+  onVcsPopupKeydown(event: KeyboardEvent): void {
+    const ops = this.filteredVcsOperations();
+    if (ops.length === 0) {
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.vcsActiveIndex.update((i) => (i + 1) % ops.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.vcsActiveIndex.update((i) => (i - 1 + ops.length) % ops.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const chosen = ops[Math.min(this.vcsActiveIndex(), ops.length - 1)];
+      if (chosen) {
+        this.executeVcsOperation(chosen);
+      }
+    }
   }
 
   executeVcsOperation(op: VcsOperationItem): void {
@@ -4030,42 +4656,97 @@ export class GitBrowserComponent {
   }
 
   private async loadRepositoryState(repo: string): Promise<void> {
-    const [status, branches, worktrees, stashes] = await Promise.all([
-      this.backend.getStatus(repo),
-      this.backend.listBranchesAndTags(repo),
-      this.backend.listWorktrees(repo),
-      this.backend.stashList(repo),
-    ]);
-    this.status.set(status);
-    this.branches.set(branches);
-    this.worktrees.set(worktrees);
-    this.stashes.set(stashes);
+    const trimmed = repo.trim();
+    if (!trimmed) {
+      this.resetRepositoryState();
+      this.isGitRepo.set(false);
+      this.nonGitReason.set('Open a folder with a Git repository to view commits and changes.');
+      return;
+    }
+    const seq = ++this.repoLoadSeq;
+    try {
+      const [status, branches, worktrees, stashes] = await Promise.all([
+        this.backend.getStatus(trimmed),
+        this.backend.listBranchesAndTags(trimmed),
+        this.backend.listWorktrees(trimmed),
+        this.backend.stashList(trimmed),
+      ]);
+      if (seq !== this.repoLoadSeq || this.repoPath().trim() !== trimmed) {
+        return;
+      }
+      this.isGitRepo.set(true);
+      this.nonGitReason.set(null);
+      this.status.set(status);
+      this.branches.set(branches);
+      this.worktrees.set(worktrees);
+      this.stashes.set(stashes);
+    } catch (err) {
+      if (seq !== this.repoLoadSeq) {
+        return;
+      }
+      this.resetRepositoryState();
+      this.isGitRepo.set(false);
+      this.nonGitReason.set(err instanceof Error ? err.message : 'Folder is not a Git repository.');
+    }
   }
 
   private async reloadStatus(): Promise<void> {
-    const next = await this.backend.getStatus(this.repoPath());
-    this.status.set(next);
+    const trimmed = this.repoPath().trim();
+    if (!trimmed) {
+      return;
+    }
+    try {
+      const next = await this.backend.getStatus(trimmed);
+      if (this.repoPath().trim() === trimmed) {
+        this.status.set(next);
+      }
+    } catch (err) {
+      this.notify(err instanceof Error ? err.message : 'Failed to refresh Git status', true);
+    }
   }
 
   private async loadCommitLog(repo: string, filter: CommitFilter): Promise<void> {
-    const rows = await this.backend.logCommits(repo, filter);
-    this.commitRows.set(rows);
-    if (!filter.author) {
-      const nextAuthors = new Set<string>(this.knownAuthors());
-      for (const r of rows) {
-        nextAuthors.add(r.commit.author);
-      }
-      this.knownAuthors.set([...nextAuthors].sort((a, b) => a.localeCompare(b)));
-    }
-    if (rows.length > 0) {
-      const current = this.selectedDetail();
-      const stillPresent = current && rows.some((r) => r.commit.hash === current.commit.hash);
-      if (!stillPresent) {
-        await this.selectCommit(rows[0].commit.hash);
-      }
-    } else {
+    const trimmed = repo.trim();
+    if (!trimmed) {
+      this.commitRows.set([]);
       this.selectedDetail.set(null);
       this.activeLogDiff.set(null);
+      return;
+    }
+    const seq = ++this.logLoadSeq;
+    try {
+      const rows = await this.backend.logCommits(trimmed, filter);
+      if (seq !== this.logLoadSeq || this.repoPath().trim() !== trimmed) {
+        return;
+      }
+      this.commitRows.set(rows);
+      if (!filter.author) {
+        const nextAuthors = new Set<string>(this.knownAuthors());
+        for (const r of rows) {
+          nextAuthors.add(r.commit.author);
+        }
+        this.knownAuthors.set([...nextAuthors].sort((a, b) => a.localeCompare(b)));
+      }
+      if (rows.length > 0) {
+        const current = this.selectedDetail();
+        const stillPresent = current && rows.some((r) => r.commit.hash === current.commit.hash);
+        if (!stillPresent) {
+          await this.selectCommit(rows[0].commit.hash);
+        }
+      } else {
+        this.selectedDetail.set(null);
+        this.activeLogDiff.set(null);
+      }
+    } catch (err) {
+      if (seq !== this.logLoadSeq) {
+        return;
+      }
+      this.commitRows.set([]);
+      this.selectedDetail.set(null);
+      this.activeLogDiff.set(null);
+      if (this.isGitRepo()) {
+        this.notify(err instanceof Error ? err.message : 'Failed to load Git log', true);
+      }
     }
   }
 

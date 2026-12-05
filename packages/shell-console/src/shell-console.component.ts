@@ -32,6 +32,7 @@ import {
   TerminalPaneViewportComponent,
   TerminalSearchStatus,
   TerminalViewportSize,
+  classifyTerminalShortcut,
 } from './terminal-pane-viewport.component';
 
 const MAX_RECENT_CONTEXT_LINES = 200;
@@ -755,9 +756,24 @@ export class ShellConsoleComponent {
   private readonly lineInputTrackers = new Map<string, string>();
   private defaultCols = 120;
   private defaultRows = 32;
+  private lastKnownInitialCwd: string | null = null;
+  private profileDetectSeq = 0;
 
   constructor() {
     void this.initialize();
+
+    effect(() => {
+      const nextCwd = this.initialCwd().trim();
+      if (this.lastKnownInitialCwd === null) {
+        this.lastKnownInitialCwd = nextCwd;
+        return;
+      }
+      if (!nextCwd || nextCwd === this.lastKnownInitialCwd) {
+        return;
+      }
+      this.lastKnownInitialCwd = nextCwd;
+      void this.refreshProfilesForCwd(nextCwd);
+    });
 
     effect(() => {
       this.activeCwdChanged.emit(this.activeCwd());
@@ -791,6 +807,10 @@ export class ShellConsoleComponent {
   }
 
   async openDefaultTab(): Promise<void> {
+    await this.spawnNewTab(this.resolveDefaultShellProfile());
+  }
+
+  private resolveDefaultShellProfile(): ShellProfile | undefined {
     const preferredId = this.defaultProfileId().trim().toLowerCase();
     const allProfiles = this.profiles();
     const shells = this.shellProfiles();
@@ -811,9 +831,7 @@ export class ShellConsoleComponent {
         );
       });
     };
-    const defaultShell =
-      matchByPreferred(allProfiles) ?? shells.find((p) => p.available) ?? shells[0] ?? null;
-    await this.spawnNewTab(defaultShell ?? undefined);
+    return matchByPreferred(allProfiles) ?? shells.find((p) => p.available) ?? shells[0];
   }
 
   async launchProfile(profile: ShellProfile): Promise<void> {
@@ -854,10 +872,15 @@ export class ShellConsoleComponent {
   }
 
   async runCommandInActiveTab(command: string, cwd?: string): Promise<void> {
-    if (this.tabs().length === 0) {
-      const defaultShell =
-        this.shellProfiles().find((p) => p.available) ?? this.shellProfiles()[0] ?? undefined;
-      await this.spawnNewTab(defaultShell, cwd);
+    const requestedCwd = cwd?.trim() || undefined;
+    const currentPane = this.focusedPaneState();
+    const cwdMismatch =
+      Boolean(requestedCwd) &&
+      (!currentPane ||
+        normalizePathForCompare(currentPane.cwd) !== normalizePathForCompare(requestedCwd!));
+
+    if (this.tabs().length === 0 || cwdMismatch) {
+      await this.spawnNewTab(this.resolveDefaultShellProfile(), requestedCwd);
     }
     const tab = this.activeTab();
     if (!tab) {
@@ -940,7 +963,7 @@ export class ShellConsoleComponent {
     }
 
     const inheritCwd = this.activeCwd();
-    const defaultShell = this.shellProfiles().find((p) => p.available);
+    const defaultShell = this.resolveDefaultShellProfile();
     const pane = await this.createPaneSession(defaultShell, inheritCwd);
     this.updateTab(current.id, (tab) => ({
       ...tab,
@@ -1252,6 +1275,17 @@ export class ShellConsoleComponent {
       return;
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && key === 'f') {
+      const pane = this.focusedPaneState();
+      const viewport = pane ? this.findViewport(pane.sessionId) : undefined;
+      const decision = classifyTerminalShortcut(event, {
+        isMac: isMacPlatformEnv(),
+        hasSelection: Boolean(viewport?.getSelectionText()),
+        isAlternateBuffer: viewport?.isAlternateBuffer() ?? false,
+      });
+      if (decision !== 'host') {
+        // Inside alternate-screen TUIs (vim, less, tmux) Ctrl+F belongs to the PTY.
+        return;
+      }
       event.preventDefault();
       this.searchOpen.set(true);
       queueMicrotask(() => {
@@ -1277,29 +1311,49 @@ export class ShellConsoleComponent {
   }
 
   private async initialize(): Promise<void> {
-    const detected = await this.backend.detectProfiles(this.customProfiles(), this.initialCwd());
-    this.profiles.set(detected);
+    await this.refreshProfilesForCwd(this.initialCwd());
     if (this.autoStart() && this.tabs().length === 0) {
       await this.openDefaultTab();
     }
   }
 
+  private async refreshProfilesForCwd(cwd: string): Promise<void> {
+    const seq = ++this.profileDetectSeq;
+    const detected = await this.backend.detectProfiles(this.customProfiles(), cwd);
+    if (seq !== this.profileDetectSeq) {
+      return;
+    }
+    this.profiles.set(detected);
+  }
+
   private async spawnNewTab(profile?: ShellProfile, cwdOverride?: string): Promise<void> {
-    const cwd = cwdOverride ?? this.activeCwd();
+    const cwd = cwdOverride?.trim() || this.initialCwd().trim() || this.activeCwd();
     const pane = await this.createPaneSession(profile, cwd);
     const id = `term-tab-${nextTabSeq++}`;
-    const existingLocalCount = this.tabs().filter((t) => t.kind === 'shell').length;
-    const defaultTitle =
-      profile?.kind === 'aiAgent'
-        ? profile.label
-        : existingLocalCount === 0
-          ? 'Local'
-          : `Local (${existingLocalCount + 1})`;
+    const explicitLabel = profile?.label?.trim() ?? '';
+    let defaultTitle: string;
+    let customTitle = false;
+
+    if (profile?.kind === 'aiAgent' && explicitLabel) {
+      defaultTitle = explicitLabel;
+    } else if (profile?.custom && explicitLabel) {
+      defaultTitle = explicitLabel;
+      customTitle = true;
+    } else if (explicitLabel) {
+      const sameLabelCount = this.tabs().filter(
+        (t) => t.title === explicitLabel || t.title.startsWith(`${explicitLabel} (`),
+      ).length;
+      defaultTitle =
+        sameLabelCount === 0 ? explicitLabel : `${explicitLabel} (${sameLabelCount + 1})`;
+    } else {
+      const existingLocalCount = this.tabs().filter((t) => t.kind === 'shell').length;
+      defaultTitle = existingLocalCount === 0 ? 'Local' : `Local (${existingLocalCount + 1})`;
+    }
 
     const tab: TerminalTabState = {
       id,
       title: defaultTitle,
-      customTitle: false,
+      customTitle,
       kind: profile?.kind ?? 'shell',
       primary: pane,
       splitMode: 'none',
@@ -1503,4 +1557,15 @@ function applyChunkMetadataToPane(
     exitCode: chunk.exitCode ?? pane.exitCode,
     lastExitCode: chunk.exitCode !== undefined ? chunk.exitCode : pane.lastExitCode,
   };
+}
+
+function normalizePathForCompare(path: string): string {
+  return path.trim().replace(/[\\/]+$/, '');
+}
+
+function isMacPlatformEnv(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false;
+  }
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 }

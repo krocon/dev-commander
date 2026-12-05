@@ -304,6 +304,7 @@ export class TerminalPaneViewportComponent {
   private lastCols = 0;
   private lastRows = 0;
   private lastSearchQuery = '';
+  private fallbackAlternateScreen = false;
   private destroyed = false;
 
   constructor() {
@@ -350,6 +351,7 @@ export class TerminalPaneViewportComponent {
     if (!raw || this.destroyed) {
       return;
     }
+    this.updateFallbackAlternateScreen(raw);
     if (this.fallbackMode()) {
       this.appendFallbackText(raw);
       return;
@@ -393,6 +395,13 @@ export class TerminalPaneViewportComponent {
 
   getSelectionText(): string {
     return this.terminal?.getSelection() ?? '';
+  }
+
+  isAlternateBuffer(): boolean {
+    if (this.terminal) {
+      return this.terminal.buffer.active.type === 'alternate';
+    }
+    return this.fallbackAlternateScreen;
   }
 
   fitAndSyncSize(): void {
@@ -797,7 +806,25 @@ export class TerminalPaneViewportComponent {
     return resolved || 'monospace';
   }
 
+  private updateFallbackAlternateScreen(raw: string): void {
+    // Track standard VT100/xterm alternate screen enter/leave sequences for TUI shortcut routing.
+    const enterIdx = Math.max(
+      raw.lastIndexOf('\x1b[?1049h'),
+      raw.lastIndexOf('\x1b[?1047h'),
+      raw.lastIndexOf('\x1b[?47h'),
+    );
+    const leaveIdx = Math.max(
+      raw.lastIndexOf('\x1b[?1049l'),
+      raw.lastIndexOf('\x1b[?1047l'),
+      raw.lastIndexOf('\x1b[?47l'),
+    );
+    if (enterIdx >= 0 || leaveIdx >= 0) {
+      this.fallbackAlternateScreen = enterIdx > leaveIdx;
+    }
+  }
+
   private appendFallbackText(raw: string): void {
+    this.updateFallbackAlternateScreen(raw);
     if (raw.includes('\x1b[2J')) {
       this.fallbackLines.set([]);
     }

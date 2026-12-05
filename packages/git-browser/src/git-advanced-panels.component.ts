@@ -51,6 +51,25 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
   imports: [DcIconComponent, DcFileIconComponent],
   template: `
     <div class="ga-shell">
+      @if (panelStatus(); as banner) {
+        <div
+          class="ga-status"
+          [class.error]="panelStatusError()"
+          [attr.role]="panelStatusError() ? 'alert' : 'status'"
+          aria-live="polite"
+        >
+          <span>{{ banner }}</span>
+          <button
+            type="button"
+            class="ga-status-dismiss"
+            aria-label="Dismiss status message"
+            (click)="clearPanelStatus()"
+          >
+            <dc-icon name="close" [size]="11" />
+          </button>
+        </div>
+      }
+
       @if (panel() === 'changelists') {
         <div class="ga-split">
           <section class="ga-col" aria-label="Changelists">
@@ -743,10 +762,38 @@ const REBASE_ACTIONS: readonly RebaseActionKind[] = [
     }
 
     .ga-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       padding: 5px 10px;
       background: var(--dc-bg-selected);
       border-bottom: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text);
       font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .ga-status.error {
+      background: color-mix(in srgb, var(--dc-danger) 12%, var(--dc-bg-surface-alt));
+      border-bottom-color: var(--dc-danger);
+      color: var(--dc-danger);
+    }
+
+    .ga-status-dismiss {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 2px;
+      border-radius: var(--dc-radius-sm);
+    }
+
+    .ga-status-dismiss:hover {
+      background: var(--dc-bg-hover);
     }
 
     .ga-comment-body {
@@ -788,6 +835,8 @@ export class GitAdvancedPanelsComponent {
   readonly rebaseActions = REBASE_ACTIONS;
   readonly busy = signal<boolean>(false);
   readonly newChangelistName = signal<string>('');
+  readonly panelStatus = signal<string | null>(null);
+  readonly panelStatusError = signal<boolean>(false);
   readonly rebaseStatus = signal<string | null>(null);
   readonly rebasePaused = signal<boolean>(false);
   readonly prStatus = signal<string | null>(null);
@@ -811,12 +860,21 @@ export class GitAdvancedPanelsComponent {
 
   private readonly shelfPreviewCache = new Map<string, string>();
   private lastCommitSignature: string | null = null;
+  private lastRepoPath: string | null = null;
 
   constructor() {
     effect(() => {
-      const repo = this.repoPath();
+      const repo = this.repoPath().trim();
       const mode = this.panel();
-      if (!repo) return;
+      if (!repo) {
+        this.lastRepoPath = '';
+        this.resetPanelState();
+        return;
+      }
+      if (this.lastRepoPath !== null && this.lastRepoPath !== repo) {
+        this.resetPanelState();
+      }
+      this.lastRepoPath = repo;
       if (mode === 'changelists') {
         void this.refreshChangelists();
       } else if (mode === 'prs') {
@@ -834,13 +892,46 @@ export class GitAdvancedPanelsComponent {
     });
   }
 
+  resetPanelState(): void {
+    this.changelists.set([]);
+    this.shelf.set([]);
+    this.pullRequests.set([]);
+    this.selectedPrNumber.set(null);
+    this.selectedPrDetail.set(null);
+    this.prDiffText.set('');
+    this.commentDraft.set('');
+    this.rebasePlan.set([]);
+    this.rebasePaused.set(false);
+    this.rebaseStatus.set(null);
+    this.prStatus.set(null);
+    this.panelStatus.set(null);
+    this.panelStatusError.set(false);
+    this.newChangelistName.set('');
+    this.shelfPreviewCache.clear();
+    this.lastCommitSignature = null;
+  }
+
+  clearPanelStatus(): void {
+    this.panelStatus.set(null);
+    this.panelStatusError.set(false);
+  }
+
+  private reportStatus(message: string, isError: boolean): void {
+    this.panelStatus.set(message);
+    this.panelStatusError.set(isError);
+  }
+
   async refreshChangelists(): Promise<void> {
-    if (!this.backend.loadChangelists) return;
+    const repo = this.repoPath().trim();
+    if (!repo || !this.backend.loadChangelists) return;
     try {
-      const state = await this.backend.loadChangelists(this.repoPath());
+      const state = await this.backend.loadChangelists(repo);
+      if (this.repoPath().trim() !== repo) return;
       this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
     } catch (err) {
-      this.rebaseStatus.set(err instanceof Error ? err.message : 'Failed to load changelists');
+      const msg = err instanceof Error ? err.message : 'Failed to load changelists';
+      this.rebaseStatus.set(msg);
+      this.reportStatus(msg, true);
     }
   }
 
@@ -884,6 +975,9 @@ export class GitAdvancedPanelsComponent {
       const state = await this.backend.createChangelist(this.repoPath(), name);
       this.newChangelistName.set('');
       this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.clearPanelStatus();
+    } catch (err) {
+      this.reportStatus(err instanceof Error ? err.message : 'Failed to create changelist', true);
     } finally {
       this.busy.set(false);
     }
@@ -895,6 +989,9 @@ export class GitAdvancedPanelsComponent {
     try {
       const state = await this.backend.deleteChangelist(this.repoPath(), id);
       this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.clearPanelStatus();
+    } catch (err) {
+      this.reportStatus(err instanceof Error ? err.message : 'Failed to delete changelist', true);
     } finally {
       this.busy.set(false);
     }
@@ -911,9 +1008,12 @@ export class GitAdvancedPanelsComponent {
         true,
       );
       this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.reportStatus(`Shelved changelist "${cl.name}".`, false);
       this.stateChanged.emit();
     } catch (err) {
-      this.rebaseStatus.set(err instanceof Error ? err.message : 'Shelve failed');
+      const msg = err instanceof Error ? err.message : 'Shelve failed';
+      this.rebaseStatus.set(msg);
+      this.reportStatus(msg, true);
     } finally {
       this.busy.set(false);
     }
@@ -921,11 +1021,15 @@ export class GitAdvancedPanelsComponent {
 
   async previewShelf(id: string): Promise<void> {
     if (!this.backend.readShelvedPatch) return;
-    const text = await this.backend.readShelvedPatch(this.repoPath(), id);
-    this.shelfPreviewCache.set(id, text);
-    this.shelf.update((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, preview: text } : item)),
-    );
+    try {
+      const text = await this.backend.readShelvedPatch(this.repoPath(), id);
+      this.shelfPreviewCache.set(id, text);
+      this.shelf.update((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, preview: text } : item)),
+      );
+    } catch (err) {
+      this.reportStatus(err instanceof Error ? err.message : 'Failed to read shelved patch', true);
+    }
   }
 
   async unshelve(id: string): Promise<void> {
@@ -935,9 +1039,12 @@ export class GitAdvancedPanelsComponent {
       const state = await this.backend.unshelvePatch(this.repoPath(), id, undefined, true);
       this.shelfPreviewCache.delete(id);
       this.applyChangelistState(state.activeChangelistId, state.changelists, state.shelf);
+      this.reportStatus('Unshelved patch into working tree.', false);
       this.stateChanged.emit();
     } catch (err) {
-      this.rebaseStatus.set(err instanceof Error ? err.message : 'Unshelve failed');
+      const msg = err instanceof Error ? err.message : 'Unshelve failed';
+      this.rebaseStatus.set(msg);
+      this.reportStatus(msg, true);
     } finally {
       this.busy.set(false);
     }
@@ -1057,11 +1164,13 @@ export class GitAdvancedPanelsComponent {
   }
 
   async refreshPrs(): Promise<void> {
-    if (!this.backend.listPullRequests) return;
+    const repo = this.repoPath().trim();
+    if (!repo || !this.backend.listPullRequests) return;
     this.busy.set(true);
     this.prStatus.set(null);
     try {
-      const list = await this.backend.listPullRequests(this.repoPath());
+      const list = await this.backend.listPullRequests(repo);
+      if (this.repoPath().trim() !== repo) return;
       this.pullRequests.set(list);
       if (list.length > 0) {
         const keep = list.find((p) => p.number === this.selectedPrNumber());
@@ -1071,7 +1180,9 @@ export class GitAdvancedPanelsComponent {
         this.selectedPrDetail.set(null);
       }
     } catch (err) {
-      this.prStatus.set(err instanceof Error ? err.message : 'Failed to list Pull Requests');
+      const msg = err instanceof Error ? err.message : 'Failed to list Pull Requests';
+      this.prStatus.set(msg);
+      this.reportStatus(msg, true);
     } finally {
       this.busy.set(false);
     }

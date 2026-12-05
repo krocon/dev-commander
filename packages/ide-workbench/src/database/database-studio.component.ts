@@ -1,4 +1,14 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnInit,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DataGridComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -21,8 +31,10 @@ import {
 import {
   DatabaseService,
   defaultDialectPort,
+  formatConnectionOptionLabel,
   formatSqlCell,
   getSqlDialectLabel,
+  resolveSqlStatementAtSelection,
 } from './database.service';
 
 interface NewConnectionFormState {
@@ -103,7 +115,7 @@ function createEmptyConnectionForm(): NewConnectionFormState {
             (change)="onConnectionChange($event)"
           >
             @for (conn of db.connections(); track conn.id) {
-              <option [value]="conn.id">{{ conn.name }} ({{ dialectLabel(conn.dialect) }})</option>
+              <option [value]="conn.id">{{ connectionOptionLabel(conn) }}</option>
             }
           </select>
 
@@ -472,7 +484,7 @@ function createEmptyConnectionForm(): NewConnectionFormState {
                   type="button"
                   class="dc-btn-primary"
                   [disabled]="db.executing() || !selectedConnection()"
-                  (click)="runPrimaryStatement()"
+                  (click)="runSelectedOrCurrent()"
                 >
                   {{ db.executing() ? 'Running...' : 'Run (Cmd+Enter)' }}
                 </button>
@@ -514,6 +526,7 @@ function createEmptyConnectionForm(): NewConnectionFormState {
             }
 
             <textarea
+              #sqlEditor
               id="dc-sql-editor"
               name="sqlQuery"
               class="dc-sql-textarea"
@@ -524,6 +537,9 @@ function createEmptyConnectionForm(): NewConnectionFormState {
               placeholder="Write SQL query here and press Cmd+Enter..."
               [value]="db.sqlText()"
               (input)="onSqlInput($event)"
+              (select)="syncSqlSelection($event)"
+              (keyup)="syncSqlSelection($event)"
+              (mouseup)="syncSqlSelection($event)"
               (keydown)="onSqlKeydown($event)"
             ></textarea>
           </div>
@@ -1423,6 +1439,9 @@ function createEmptyConnectionForm(): NewConnectionFormState {
 })
 export class DatabaseStudioComponent implements OnInit {
   readonly db = inject(DatabaseService);
+  private readonly sqlEditorRef = viewChild<ElementRef<HTMLTextAreaElement>>('sqlEditor');
+  private lastSelectionStart = 0;
+  private lastSelectionEnd = 0;
 
   readonly autoInitialize = input<boolean>(true);
   readonly queryExecuted = output<string>();
@@ -1536,6 +1555,10 @@ export class DatabaseStudioComponent implements OnInit {
     return getSqlDialectLabel(dialect);
   }
 
+  connectionOptionLabel(conn: ConnectionConfig): string {
+    return formatConnectionOptionLabel(conn);
+  }
+
   isTableExpanded(tableName: string): boolean {
     return this.db.expandedTables().has(tableName);
   }
@@ -1598,8 +1621,8 @@ export class DatabaseStudioComponent implements OnInit {
   }
 
   async explainPrimaryStatement(): Promise<void> {
-    const first = this.db.statements()[0]?.sql;
-    await this.db.explainActiveStatement(first);
+    const targetSql = this.resolveCurrentOrSelectedSql();
+    await this.db.explainActiveStatement(targetSql);
   }
 
   onCellEditDraftInput(event: Event): void {
@@ -1635,8 +1658,16 @@ export class DatabaseStudioComponent implements OnInit {
   }
 
   onSqlInput(event: Event): void {
-    const value = (event.target as HTMLTextAreaElement).value;
-    this.db.setSqlText(value);
+    const target = event.target as HTMLTextAreaElement;
+    this.db.setSqlText(target.value);
+    this.lastSelectionStart = target.selectionStart ?? 0;
+    this.lastSelectionEnd = target.selectionEnd ?? this.lastSelectionStart;
+  }
+
+  syncSqlSelection(event: Event): void {
+    const target = event.target as HTMLTextAreaElement;
+    this.lastSelectionStart = target.selectionStart ?? 0;
+    this.lastSelectionEnd = target.selectionEnd ?? this.lastSelectionStart;
   }
 
   async onSqlKeydown(event: KeyboardEvent): Promise<void> {
@@ -1645,14 +1676,34 @@ export class DatabaseStudioComponent implements OnInit {
     }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
-      await this.runPrimaryStatement();
+      await this.runSelectedOrCurrent();
     }
   }
 
-  async runPrimaryStatement(): Promise<void> {
-    const first = this.db.statements()[0]?.sql;
-    await this.db.runQuery(first);
+  async runSelectedOrCurrent(): Promise<void> {
+    const targetSql = this.resolveCurrentOrSelectedSql();
+    await this.db.runQuery(targetSql);
     this.queryExecuted.emit(this.db.lastExecutedSql());
+  }
+
+  async runPrimaryStatement(): Promise<void> {
+    await this.runSelectedOrCurrent();
+  }
+
+  private resolveCurrentOrSelectedSql(): string | undefined {
+    const fullText = this.db.sqlText();
+    const textarea = this.sqlEditorRef()?.nativeElement;
+    if (textarea) {
+      const hasLiveSelection =
+        typeof textarea.selectionStart === 'number' && typeof textarea.selectionEnd === 'number';
+      const start = hasLiveSelection ? textarea.selectionStart : this.lastSelectionStart;
+      const end = hasLiveSelection ? textarea.selectionEnd : this.lastSelectionEnd;
+      const resolved = resolveSqlStatementAtSelection(fullText, start, end);
+      if (resolved) {
+        return resolved;
+      }
+    }
+    return this.db.statements()[0]?.sql;
   }
 
   async runStatement(stmt: SqlStatementSpan): Promise<void> {
