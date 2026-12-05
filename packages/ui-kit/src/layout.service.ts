@@ -44,12 +44,22 @@ export interface BottomDockState {
   readonly activeToolId: string;
 }
 
+export const DEFAULT_PINNED_LEFT_TOOLS: readonly string[] = [
+  'project',
+  'structure',
+  'npm',
+  'docker',
+  'tests',
+  'bookmarks',
+];
+
 export interface WorkspaceLayout {
   readonly leftDock: SideDockState;
   readonly rightDock: SideDockState;
   readonly bottomDock: BottomDockState;
   readonly editorTree: SplitPaneNode;
   readonly activePaneId: string;
+  readonly pinnedLeftTools?: readonly string[];
 }
 
 export interface LayoutPersistenceAdapter {
@@ -88,6 +98,7 @@ export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
     activeTabId: 'package.json',
   },
   activePaneId: 'pane-main',
+  pinnedLeftTools: DEFAULT_PINNED_LEFT_TOOLS,
 };
 
 let paneSequence = 1;
@@ -105,6 +116,10 @@ export class LayoutService {
   readonly bottomDock = computed(() => this.state().bottomDock);
   readonly editorTree = computed(() => this.state().editorTree);
   readonly activePaneId = computed(() => this.state().activePaneId);
+  readonly pinnedLeftTools = computed<readonly string[]>(() => {
+    const raw = this.state().pinnedLeftTools;
+    return raw && raw.length > 0 ? raw : DEFAULT_PINNED_LEFT_TOOLS;
+  });
 
   constructor() {
     void this.hydrateFromPersistence();
@@ -246,6 +261,29 @@ export class LayoutService {
         activeTabId: tabId,
       })),
     }));
+  }
+
+  isLeftToolPinned(toolId: string): boolean {
+    return this.pinnedLeftTools().includes(toolId);
+  }
+
+  togglePinLeftTool(toolId: string): void {
+    this.state.update((prev) => {
+      const current =
+        prev.pinnedLeftTools && prev.pinnedLeftTools.length > 0
+          ? [...prev.pinnedLeftTools]
+          : [...DEFAULT_PINNED_LEFT_TOOLS];
+      const idx = current.indexOf(toolId);
+      if (idx >= 0) {
+        if (current.length <= 1) {
+          return prev;
+        }
+        current.splice(idx, 1);
+      } else {
+        current.push(toolId);
+      }
+      return { ...prev, pinnedLeftTools: current };
+    });
   }
 
   resetLayout(): void {

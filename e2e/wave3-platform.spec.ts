@@ -7,38 +7,54 @@ test.describe('Dev Commander Wave-3 Platform E2E Journeys (Prompts 034 - 045)', 
   }) => {
     await page.goto('/');
 
-    // 1. Verify Wave-3 Status Bar pills are visible
+    // 1. Verify honest status bar pills (no fabricated CPU/Indexed pills without live backend)
     await expect(page.getByRole('button', { name: 'Remote workspace transport' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Workspace Trust status' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'IDE resource monitor' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Workspace indexer status' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'IDE resource monitor' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Workspace indexer status' })).toHaveCount(0);
 
-    // 2. Open Left Wave-3 Tool Windows (Security, Analysis, Architecture, Marketplace)
-    await page.getByRole('button', { name: 'Security, Recovery and Diagnostics' }).click();
-    await expect(page.getByText('Security & Diagnostics')).toBeVisible();
+    // 2. Open Left Overflow Pro Tool Windows via More Tool Windows (...) menu
+    await page.getByRole('button', { name: 'More Tool Windows' }).click();
+    await page.getByRole('menuitem', { name: 'Security', exact: true }).click();
+    await expect(page.locator('section[aria-label="Security and Diagnostics"]')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Code Analysis, Metrics and Indexer' }).click();
+    await page.getByRole('button', { name: 'More Tool Windows' }).click();
+    await page.getByRole('menuitem', { name: 'Analysis', exact: true }).click();
     await expect(page.getByText('Code Analysis & Indexer')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Architecture and Dependency Graph' }).click();
-    await expect(page.getByText('Architecture & Dependencies')).toBeVisible();
+    await page.getByRole('button', { name: 'More Tool Windows' }).click();
+    await page.getByRole('menuitem', { name: 'Arch', exact: true }).click();
+    await expect(
+      page.locator('section[aria-label="Architecture and Dependency Graph"]'),
+    ).toBeVisible();
 
-    await page.getByRole('button', { name: 'Plugin Marketplace and Extension Host' }).click();
-    await expect(page.getByText('Plugin Marketplace')).toBeVisible();
+    await page.getByRole('button', { name: 'More Tool Windows' }).click();
+    await page.getByRole('menuitem', { name: 'Market', exact: true }).click();
+    await expect(
+      page.locator('section[aria-label="Extension Marketplace and Sandbox Host"]'),
+    ).toBeVisible();
 
-    // 3. Open Bottom Wave-3 Tool Windows (Web Studio, Profiler, Remote / K8s)
-    await page.getByRole('tab', { name: /Web Studio/i }).click();
-    await expect(page.getByText('Web Studio')).toBeVisible();
+    // 3. Open Bottom Overflow Pro Tool Windows via More bottom tool windows menu
+    await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+    await page.getByRole('menuitem', { name: 'Web Studio' }).click();
+    await expect(page.locator('section[aria-label="Frontend Web Studio"]')).toBeVisible();
 
-    await page.getByRole('tab', { name: /Profiler/i }).click();
-    await expect(page.getByText('Performance Profiler')).toBeVisible();
+    await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+    await page.getByRole('menuitem', { name: 'Profiler' }).click();
+    await expect(page.locator('section[aria-label="Performance Profiler"]')).toBeVisible();
 
-    await page.getByRole('tab', { name: /Remote \/ K8s/i }).click();
-    await expect(page.getByText('Kubernetes')).toBeVisible();
+    await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+    await page.getByRole('menuitem', { name: 'Remote / K8s' }).click();
+    await expect(page.getByRole('tab', { name: 'Kubernetes' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Kubernetes' }).click();
+    // Verify K8s workloads grid gets real visible height inside the default bottom dock (never 0px!)
+    const k8sGridBox = await page.locator('.bottom-island dc-data-grid').first().boundingBox();
+    expect(k8sGridBox).not.toBeNull();
+    expect(k8sGridBox!.height).toBeGreaterThanOrEqual(80);
 
     // 4. Open Right Wave-3 Tool Windows (AI Agent, Live Share)
     await page.getByRole('button', { name: 'AI Agent Mode and Code Review' }).click();
-    await expect(page.getByText('AI Agent Mode')).toBeVisible();
+    await expect(page.locator('section[aria-label="AI Agent Mode"]')).toBeVisible();
 
     await page.getByRole('button', { name: 'Live Share Collaboration' }).click();
     await expect(page.getByText('Live Share')).toBeVisible();

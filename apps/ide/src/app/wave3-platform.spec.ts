@@ -205,7 +205,10 @@ describe('Wave-3 Platform Integration (Prompts 034 - 045)', () => {
 
     const fixture = TestBed.createComponent(SecurityDiagnosticsPanelComponent);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Security & Diagnostics');
+    expect(fixture.nativeElement.textContent).toContain('Security');
+    expect(
+      fixture.nativeElement.querySelector('section[aria-label="Security and Diagnostics"]'),
+    ).toBeTruthy();
   });
 
   it('tracks background indexing, complexity hotspots, clone comparison, and dead code (Prompt 037)', () => {
@@ -261,7 +264,8 @@ describe('Wave-3 Platform Integration (Prompts 034 - 045)', () => {
 
     const fixture = TestBed.createComponent(AiAgentPanelComponent);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('AI Agent Mode');
+    expect(fixture.nativeElement.textContent).toContain('AI Agent');
+    expect(fixture.nativeElement.querySelector('section[aria-label="AI Agent Mode"]')).toBeTruthy();
   });
 
   it('renders Web Studio Live Preview, CDP DevTools, OpenAPI Explorer, and sanitized SVG preview (Prompt 039)', () => {
@@ -448,10 +452,19 @@ describe('Wave-3 Platform Integration (Prompts 034 - 045)', () => {
     });
     expect(app.historyLabelDialogOpen()).toBe(true);
 
-    // Status bar pills present in DOM
-    const statusBarText = fixture.nativeElement.querySelector('.status-bar')?.textContent ?? '';
-    expect(statusBarText).toContain('Trusted');
-    expect(statusBarText).toContain('CPU');
-    expect(statusBarText).toContain('Indexed');
+    // Status bar stays honest by default (no fabricated CPU/RAM or Indexed numbers)
+    const initialStatusBarText =
+      fixture.nativeElement.querySelector('.status-bar')?.textContent ?? '';
+    expect(initialStatusBarText).toContain('Trusted');
+    expect(initialStatusBarText).not.toContain('CPU');
+    expect(initialStatusBarText).not.toContain('Indexed');
+
+    // Once real backend telemetry & index status arrive, status bar exposes them
+    app.securityService.hasLiveTelemetry.set(true);
+    app.codeAnalysisService.hasLiveIndex.set(true);
+    fixture.detectChanges();
+    const liveStatusBarText = fixture.nativeElement.querySelector('.status-bar')?.textContent ?? '';
+    expect(liveStatusBarText).toContain('CPU');
+    expect(liveStatusBarText).toContain('Indexed');
   });
 });

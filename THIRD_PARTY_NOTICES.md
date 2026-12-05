@@ -16,3 +16,4 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `notify` | CC0-1.0 / Artistic-2.0 | Cross-platform filesystem watcher |
 | `rusqlite` (bundled SQLite) | MIT / Public Domain | Native embedded SQLite engine |
 | `tokio`, `serde`, `serde_json`, `sha2` | MIT / Apache-2.0 | Async runtime, serialization, content hashing |
+| Playwright (`@playwright/test`) & `axe-core` (`@axe-core/playwright`) | Apache-2.0 / MPL-2.0 | End-to-end browser verification & automated WCAG AA accessibility auditing |

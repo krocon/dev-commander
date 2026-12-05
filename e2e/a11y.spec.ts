@@ -1,7 +1,14 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
-const REPRESENTATIVE_THEMES = ['islands-light', 'islands-dark', 'high-contrast-dark'] as const;
+const REPRESENTATIVE_THEMES = [
+  'islands-light',
+  'islands-dark',
+  'dracula',
+  'nord',
+  'high-contrast-light',
+  'high-contrast-dark',
+] as const;
 
 test.describe('Dev Commander WCAG AA / AXE Accessibility Suite', () => {
   for (const themeId of REPRESENTATIVE_THEMES) {

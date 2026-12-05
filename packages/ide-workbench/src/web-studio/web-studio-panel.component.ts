@@ -69,17 +69,39 @@ const API_PROTOCOLS: readonly {
     class: 'dc-web-studio-panel-host',
   },
   template: `
-    <section
-      class="dc-ws-panel"
-      aria-label="Frontend Web Studio, Live Preview, Component Preview, DevTools, and API Explorer"
-    >
+    <section class="dc-ws-panel" aria-label="Frontend Web Studio">
       <header class="dc-ws-header">
         <div class="dc-ws-title-group">
-          <dc-icon name="globe" [size]="15" tone="accent" />
+          <dc-icon name="globe" [size]="14" tone="accent" />
           <span class="dc-ws-title">Web Studio</span>
           <span class="dc-ws-pill" [attr.data-live]="studio.cdpConnected() ? 'on' : 'off'">
             CDP: {{ studio.cdpConnected() ? 'Connected' : 'Offline' }}
           </span>
+          <span
+            class="dc-ws-demo-badge"
+            title="Simulated preview until real CDP/server is attached"
+          >
+            Preview
+          </span>
+        </div>
+
+        <div class="dc-ws-tabs" role="tablist" aria-label="Web Studio sections">
+          @for (tab of tabs; track tab.id) {
+            <button
+              type="button"
+              role="tab"
+              class="dc-ws-tab"
+              [id]="'dc-ws-tab-' + tab.id"
+              [attr.aria-selected]="activeTab() === tab.id"
+              [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+              (click)="activeTab.set(tab.id)"
+              (keydown)="onTabsKeydown($event)"
+            >
+              <dc-icon [name]="tab.icon" [size]="12" />
+              <span>{{ tab.label }}</span>
+              <span class="dc-ws-badge">{{ tabBadge(tab.id) }}</span>
+            </button>
+          }
         </div>
 
         <div class="dc-ws-header-actions">
@@ -91,36 +113,10 @@ const API_PROTOCOLS: readonly {
             (click)="studio.toggleStaticServer()"
           >
             <dc-icon [name]="studio.staticServerRunning() ? 'stop' : 'play'" [size]="11" />
-            <span>{{ studio.staticServerRunning() ? 'Static :8088 On' : 'Static Server' }}</span>
+            <span>{{ studio.staticServerRunning() ? ':8088 On' : 'Static Server' }}</span>
           </button>
         </div>
       </header>
-
-      @if (studio.statusMessage(); as status) {
-        <div class="dc-ws-status" role="status" aria-live="polite">
-          <dc-icon name="info" [size]="12" tone="accent" />
-          <span>{{ status }}</span>
-        </div>
-      }
-
-      <div class="dc-ws-tabs" role="tablist" aria-label="Web Studio sections">
-        @for (tab of tabs; track tab.id) {
-          <button
-            type="button"
-            role="tab"
-            class="dc-ws-tab"
-            [id]="'dc-ws-tab-' + tab.id"
-            [attr.aria-selected]="activeTab() === tab.id"
-            [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
-            (click)="activeTab.set(tab.id)"
-            (keydown)="onTabsKeydown($event)"
-          >
-            <dc-icon [name]="tab.icon" [size]="13" />
-            <span>{{ tab.label }}</span>
-            <span class="dc-ws-badge">{{ tabBadge(tab.id) }}</span>
-          </button>
-        }
-      </div>
 
       <div class="dc-ws-body" role="tabpanel" [attr.aria-labelledby]="'dc-ws-tab-' + activeTab()">
         @switch (activeTab()) {
@@ -808,11 +804,24 @@ const API_PROTOCOLS: readonly {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 10px;
+      padding: 3px 8px;
+      min-height: 28px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
+    }
+
+    .dc-ws-demo-badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+      background: var(--dc-bg-control);
+      white-space: nowrap;
     }
 
     .dc-ws-header {
@@ -829,8 +838,8 @@ const API_PROTOCOLS: readonly {
     .dc-ws-row {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 5px;
+      flex-shrink: 0;
     }
 
     .dc-ws-title,
@@ -864,24 +873,21 @@ const API_PROTOCOLS: readonly {
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
-      background: var(--dc-bg-surface-alt);
-      border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
     .dc-ws-tab {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 5px 9px;
-      border: 1px solid transparent;
-      border-bottom: 2px solid transparent;
-      border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
+      gap: 4px;
+      padding: 3px 7px;
+      border: none;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
-      font-size: 11px;
+      font-size: 11.5px;
       cursor: pointer;
       white-space: nowrap;
       flex: none;

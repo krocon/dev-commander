@@ -148,6 +148,7 @@ export interface DockerBackendApi {
   saveRegistry(registry: RegistryConfig): Promise<readonly RegistryConfig[]>;
   removeRegistry(registryId: string): Promise<readonly RegistryConfig[]>;
   browseRegistryRepositories(registryId: string): Promise<readonly RegistryRepository[]>;
+  readonly isBrowserFake?: boolean;
 }
 
 export const DOCKER_BACKEND_API = new InjectionToken<DockerBackendApi>('DC_DOCKER_BACKEND_API');

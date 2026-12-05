@@ -59,7 +59,7 @@ let modalIdSeq = 0;
     }
 
     .dc-modal::backdrop {
-      background: color-mix(in oklab, var(--dc-bg-canvas) 65%, black 35%);
+      background: var(--dc-backdrop);
       backdrop-filter: blur(2px);
     }
 

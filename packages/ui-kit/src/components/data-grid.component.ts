@@ -1,4 +1,4 @@
-import { Component, computed, input, model } from '@angular/core';
+import { Component, ElementRef, computed, effect, input, model, viewChild } from '@angular/core';
 import { TableSignalComponent } from '@guiexpert/angular-table';
 import { TableApi, TableModelIf, TableOptions } from '@guiexpert/table';
 
@@ -6,7 +6,7 @@ import { TableApi, TableModelIf, TableOptions } from '@guiexpert/table';
   selector: 'dc-data-grid',
   imports: [TableSignalComponent],
   template: `
-    <div class="dc-grid-host" [attr.aria-label]="ariaLabel()">
+    <div #gridHost class="dc-grid-host" role="region" [attr.aria-label]="ariaLabel()">
       <guiexpert-table-signal
         [tableModel]="tableModel()"
         [tableOptions]="resolvedOptions()"
@@ -24,6 +24,8 @@ import { TableApi, TableModelIf, TableOptions } from '@guiexpert/table';
   `,
 })
 export class DataGridComponent {
+  private readonly gridHost = viewChild<ElementRef<HTMLElement>>('gridHost');
+
   readonly tableModel = input.required<TableModelIf>();
   readonly tableOptions = input<Partial<TableOptions> | null>(null);
   readonly ariaLabel = input<string>('Data table');
@@ -43,4 +45,40 @@ export class DataGridComponent {
       ...(custom ?? {}),
     };
   });
+
+  constructor() {
+    effect((onCleanup) => {
+      const host = this.gridHost()?.nativeElement;
+      // Re-run whenever table model or tableApi updates.
+      this.tableModel();
+      this.tableApi();
+      if (!host) {
+        return;
+      }
+      const patchViewportA11y = (): void => {
+        for (const vp of Array.from(host.querySelectorAll('.ge-table-scroll-viewport'))) {
+          // Keep the scroll viewport purely presentational (not an invalid child of role="grid"),
+          // while ensuring a descendant rowgroup/row is keyboard-focusable for scrollable-region-focusable.
+          if (vp.getAttribute('role') !== 'presentation') {
+            vp.setAttribute('role', 'presentation');
+          }
+          if (vp.hasAttribute('tabindex')) {
+            vp.removeAttribute('tabindex');
+          }
+          const focusTarget =
+            vp.querySelector('[role="row"]') ?? vp.querySelector('[role="rowgroup"]');
+          if (focusTarget && focusTarget.getAttribute('tabindex') !== '0') {
+            focusTarget.setAttribute('tabindex', '0');
+          }
+        }
+      };
+      patchViewportA11y();
+      queueMicrotask(patchViewportA11y);
+      if (typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver(() => patchViewportA11y());
+        obs.observe(host, { childList: true, subtree: true });
+        onCleanup(() => obs.disconnect());
+      }
+    });
+  }
 }

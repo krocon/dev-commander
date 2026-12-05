@@ -1,10 +1,12 @@
 <div class="workbench">
-  <!-- In-App Application Menu Bar -->
-  <dc-menu-bar />
+  <!-- In-App Application Menu Bar (hidden on macOS desktop where native menu bar is active) -->
+  @if (showInAppMenuBar()) {
+    <dc-menu-bar />
+  }
 
   <!-- Top Islands Toolbar -->
   <header class="toolbar" role="banner">
-    <div class="toolbar-group">
+    <div class="toolbar-group toolbar-group-left">
       <button
         type="button"
         class="project-badge-btn"
@@ -12,11 +14,7 @@
         dcTooltip="Active Workspace - Click to switch or open project"
         (click)="openProjectMenu($event)"
       >
-        <span
-          class="monogram"
-          aria-hidden="true"
-          [style.background]="activeProject()?.accentColor ?? 'var(--dc-project-accent)'"
-        >
+        <span class="monogram" aria-hidden="true">
           {{ activeProjectMonogram() }}
         </span>
         <span class="project-name">{{ activeProjectName() }}</span>
@@ -32,19 +30,21 @@
         (click)="openProjectFolder(false)"
       >
         <dc-icon name="folder-open" [size]="14" tone="accent" />
-        <span>Open Folder</span>
+        <span class="tb-btn-label">Open Folder</span>
       </button>
       <span class="pill branch-pill" dcTooltip="Current Git Branch">
         <dc-icon name="git-branch" [size]="13" tone="accent" />
         <span>{{ gitBranchLabel() }}</span>
       </span>
-      <span class="active-file-chip" [title]="activeFileDisplayPath()">
-        <dc-file-icon [path]="activeFileDisplayPath()" [size]="13" />
-        <span>{{ activeFileDisplayPath() }}</span>
-      </span>
+      @if (!showWelcomeScreen()) {
+        <span class="active-file-chip" [title]="activeFileDisplayPath()">
+          <dc-file-icon [path]="activeFileDisplayPath()" [size]="13" />
+          <span class="active-file-chip-text">{{ activeFileDisplayPath() }}</span>
+        </span>
+      }
     </div>
 
-    <div class="toolbar-group">
+    <div class="toolbar-group toolbar-group-right">
       <label class="sr-only" for="run-config-select">Run configuration</label>
       <select
         id="run-config-select"
@@ -62,10 +62,11 @@
         type="button"
         class="icon-btn run-btn"
         aria-label="Run selected script"
+        dcTooltip="Run Selected Script"
         (click)="runScript(activeRunConfig())"
       >
         <dc-icon name="play" [size]="13" />
-        <span>Run</span>
+        <span class="tb-btn-label">Run</span>
       </button>
       <button
         type="button"
@@ -75,13 +76,13 @@
         (click)="startDebugSelected()"
       >
         <dc-icon name="debug" [size]="13" tone="success" />
-        <span>Debug</span>
+        <span class="tb-btn-label">Debug</span>
       </button>
 
       <label class="sr-only" for="quick-theme-select">IDE Theme</label>
       <select
         id="quick-theme-select"
-        class="toolbar-select"
+        class="toolbar-select toolbar-theme-select"
         [value]="themeService.ideThemeId()"
         (change)="onIdeThemeChange($event)"
       >
@@ -102,7 +103,7 @@
           dcTooltip="Toggle Left Sidebar (Cmd+1)"
           (click)="toggleLeftDock()"
         >
-          <dc-icon name="panel-left" [size]="17" />
+          <dc-icon name="panel-left" [size]="16" />
         </button>
         <button
           type="button"
@@ -113,7 +114,7 @@
           dcTooltip="Toggle Bottom Panel (Shift+Esc)"
           (click)="toggleBottomPanel()"
         >
-          <dc-icon name="panel-bottom" [size]="17" />
+          <dc-icon name="panel-bottom" [size]="16" />
         </button>
         <button
           type="button"
@@ -124,7 +125,7 @@
           dcTooltip="Toggle Right Sidebar"
           (click)="toggleRightDock()"
         >
-          <dc-icon name="panel-right" [size]="17" />
+          <dc-icon name="panel-right" [size]="16" />
         </button>
       </div>
 
@@ -135,8 +136,8 @@
         dcTooltip="Search Everywhere (Double-Shift / Cmd+Shift+P)"
         (click)="openCommandPalette()"
       >
-        <dc-icon name="search" [size]="17" />
-        <span>Search</span>
+        <dc-icon name="search" [size]="16" />
+        <span class="tb-btn-label">Search</span>
       </button>
 
       <button
@@ -146,187 +147,56 @@
         dcTooltip="Settings (Cmd+,)"
         (click)="openSettings()"
       >
-        <dc-icon name="settings" [size]="17" />
-        <span>Settings</span>
+        <dc-icon name="settings" [size]="16" />
+        <span class="tb-btn-label">Settings</span>
       </button>
     </div>
   </header>
 
   <!-- Main Islands Workbench -->
   <div class="workspace-body">
-    <!-- Left Tool Window Stripe -->
+    <!-- Left Tool Window Stripe (Max 6 Pinned Core Tools + More Overflow) -->
     <nav class="tool-stripe" aria-label="Left Tool Windows">
+      @for (tool of pinnedLeftToolItems(); track tool.id) {
+        <button
+          type="button"
+          class="stripe-btn"
+          [attr.aria-label]="tool.ariaLabel"
+          [dcTooltip]="tool.tooltip + ' (Right-click to pin/unpin)'"
+          [class.active]="
+            layoutService.leftDock().open && layoutService.leftDock().primaryToolId === tool.id
+          "
+          (click)="selectLeftTool(tool.id)"
+          (contextmenu)="onLeftStripeContextMenu($event, tool)"
+        >
+          <dc-icon
+            [name]="
+              tool.id === 'security' && securityService.restrictedMode()
+                ? 'shield-alert'
+                : tool.icon
+            "
+            [size]="19"
+            [tone]="
+              tool.id === 'security' && securityService.restrictedMode() ? 'warning' : 'default'
+            "
+          />
+          <span class="stripe-label">{{ tool.label }}</span>
+        </button>
+      }
+
       <button
         type="button"
         class="stripe-btn"
-        aria-label="Project Explorer"
-        dcTooltip="Project Explorer (Cmd+1)"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'project'
-        "
-        (click)="selectLeftTool('project')"
+        aria-label="More Tool Windows"
+        aria-haspopup="menu"
+        dcTooltip="More Tool Windows (Security, Analysis, Architecture, Marketplace, Power Tools, Extensions)"
+        [class.active]="isOverflowLeftToolActive()"
+        (click)="openLeftToolMoreMenu($event)"
       >
-        <dc-icon name="folder" [size]="20" />
-        <span class="stripe-label">Project</span>
+        <dc-icon name="more-horizontal" [size]="19" />
+        <span class="stripe-label">More</span>
       </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Structure Outline"
-        dcTooltip="Structure Outline (Cmd+7)"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'structure'
-        "
-        (click)="selectLeftTool('structure')"
-      >
-        <dc-icon name="structure" [size]="20" />
-        <span class="stripe-label">Outline</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="npm and pnpm Scripts"
-        dcTooltip="npm / pnpm Scripts"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'npm'
-        "
-        (click)="selectLeftTool('npm')"
-      >
-        <dc-icon name="package" [size]="20" />
-        <span class="stripe-label">pnpm</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Docker and Registry Explorer"
-        dcTooltip="Docker & Registry Explorer"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'docker'
-        "
-        (click)="selectLeftTool('docker')"
-      >
-        <dc-icon name="docker" [size]="20" />
-        <span class="stripe-label">Docker</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Bookmarks"
-        dcTooltip="Bookmarks"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'bookmarks'
-        "
-        (click)="selectLeftTool('bookmarks')"
-      >
-        <dc-icon name="bookmark" [size]="20" />
-        <span class="stripe-label">Marks</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Test Explorer and Coverage"
-        dcTooltip="Test Explorer & Live Unit Testing (Cmd+4)"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'tests'
-        "
-        (click)="selectLeftTool('tests')"
-      >
-        <dc-icon name="flask" [size]="20" />
-        <span class="stripe-label">Tests</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Power Tools (Scratches, SSR, TODOs, Timeline)"
-        dcTooltip="Power Tools (Scratches, SSR, TODOs, Hierarchy, Timeline, Macros)"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'power-tools'
-        "
-        (click)="selectLeftTool('power-tools')"
-      >
-        <dc-icon name="layers" [size]="20" />
-        <span class="stripe-label">Tools</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Extensions and VS Code Importer"
-        dcTooltip="Extensions & VS Code / WebStorm Importer (Cmd+Shift+X)"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'extensions'
-        "
-        (click)="selectLeftTool('extensions')"
-      >
-        <dc-icon name="puzzle" [size]="20" />
-        <span class="stripe-label">Ext</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Security, Recovery and Diagnostics"
-        dcTooltip="Security Center, Workspace Trust, Recovery & Diagnostics"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'security'
-        "
-        (click)="selectLeftTool('security')"
-      >
-        <dc-icon
-          [name]="securityService.restrictedMode() ? 'shield-alert' : 'shield'"
-          [size]="20"
-          [tone]="securityService.restrictedMode() ? 'warning' : 'default'"
-        />
-        <span class="stripe-label">Security</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Code Analysis, Metrics and Indexer"
-        dcTooltip="Code Analysis, Complexity, Clones, Dead Code & Indexer"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'analysis'
-        "
-        (click)="selectLeftTool('analysis')"
-      >
-        <dc-icon name="activity" [size]="20" />
-        <span class="stripe-label">Analysis</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Architecture and Dependency Graph"
-        dcTooltip="Architecture, Dependency Graph, Cycles & Impact Analysis"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'arch'
-        "
-        (click)="selectLeftTool('arch')"
-      >
-        <dc-icon name="network" [size]="20" />
-        <span class="stripe-label">Arch</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Plugin Marketplace and Extension Host"
-        dcTooltip="Plugin Marketplace (Open VSX) & Sandboxed Extension Host"
-        [class.active]="
-          layoutService.leftDock().open && layoutService.leftDock().primaryToolId === 'marketplace'
-        "
-        (click)="selectLeftTool('marketplace')"
-      >
-        <dc-icon name="store" [size]="20" />
-        <span class="stripe-label">Market</span>
-      </button>
-      <button
-        type="button"
-        class="stripe-btn"
-        aria-label="Toggle split sidebar"
-        dcTooltip="Toggle secondary bottom split in left dock"
-        [class.active]="layoutService.leftDock().secondaryToolId === 'structure'"
-        (click)="toggleLeftSecondary('structure')"
-      >
-        <dc-icon name="split-vertical" [size]="20" />
-        <span class="stripe-label">Split</span>
-      </button>
+
       <button
         type="button"
         class="stripe-btn stripe-btn-bottom"
@@ -342,7 +212,7 @@
       >
         <dc-icon
           [name]="layoutService.bottomDock().open ? 'panel-bottom' : 'chevron-up'"
-          [size]="20"
+          [size]="19"
         />
         <span class="stripe-label">{{ layoutService.bottomDock().open ? 'Panel' : 'Open' }}</span>
       </button>
@@ -500,6 +370,7 @@
                     <dc-architecture-panel
                       (openLocation)="onArchOpenLocation($event)"
                       (runAffectedTests)="onArchRunAffectedTests($event)"
+                      (openInEditorTab)="openPanelInEditorTab('arch')"
                     />
                   } @placeholder {
                     <p class="panel-hint">Loading Architecture Graph...</p>
@@ -536,6 +407,147 @@
         <!-- Center Editor Island -->
         <main class="editor-stage">
           <section class="island editor-island" aria-label="Super-Editor">
+            @if (activeEditorWorkspacePanel(); as expandedPanel) {
+              <div class="editor-panel-tab-shell">
+                <header class="editor-panel-tab-header">
+                  <div class="editor-panel-tab-title">
+                    <dc-icon
+                      [name]="activeEditorWorkspacePanelMeta()?.icon ?? 'layers'"
+                      [size]="14"
+                      tone="accent"
+                    />
+                    <span>{{ activeEditorWorkspacePanelMeta()?.title }}</span>
+                  </div>
+                  <div class="editor-panel-tab-actions">
+                    <button type="button" class="mini-btn" (click)="dockEditorWorkspacePanelBack()">
+                      Dock Back
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      aria-label="Return to Editor"
+                      (click)="closeEditorWorkspacePanel()"
+                    >
+                      <dc-icon name="close" [size]="12" />
+                      <span>Return to Editor</span>
+                    </button>
+                  </div>
+                </header>
+                <div class="editor-panel-tab-body">
+                  @switch (expandedPanel) {
+                    @case ('git') {
+                      <dc-git-browser
+                        [repoPath]="activeProjectRoot()"
+                        (branchChanged)="gitBranchLabel.set($event)"
+                        (openFileRequested)="
+                          onTerminalFileLink({ target: $event, cwd: activeProjectRoot() })
+                        "
+                      />
+                    }
+                    @case ('compare') {
+                      @if (hasCustomCompare()) {
+                        <dc-file-compare
+                          [leftLabel]="compareLeftLabel()"
+                          [rightLabel]="compareRightLabel()"
+                          [leftContent]="compareLeftContent()"
+                          [rightContent]="compareRightContent()"
+                        />
+                      } @else {
+                        <dc-file-compare />
+                      }
+                    }
+                    @case ('web-studio') {
+                      <dc-web-studio-panel
+                        (openLocation)="onWebStudioOpenLocation($event)"
+                        (openInHttpClient)="onWebStudioOpenHttpRequest($event)"
+                        (generatedHttpRequest)="onWebStudioOpenHttpRequest($event)"
+                      />
+                    }
+                    @case ('profiler') {
+                      <dc-profiler-panel
+                        (openLocation)="onProfilerOpenLocation($event)"
+                        (attachProcessRequested)="onProfilerAttachProcess($event)"
+                      />
+                    }
+                    @case ('remote') {
+                      <dc-remote-k8s-panel
+                        (openSshTerminal)="onRemoteSshTerminal($event)"
+                        (openPodShell)="onRemotePodShell($event)"
+                        (openYamlDiff)="onRemoteYamlDiff($event)"
+                        (compareRemoteFile)="onRemoteFileCompare($event)"
+                      />
+                    }
+                    @case ('arch') {
+                      <dc-architecture-panel
+                        (openLocation)="onArchOpenLocation($event)"
+                        (runAffectedTests)="onArchRunAffectedTests($event)"
+                      />
+                    }
+                  }
+                </div>
+              </div>
+            }
+
+            @if (showWelcomeScreen()) {
+              <div class="welcome-screen" aria-label="Welcome to Dev Commander">
+                <div class="welcome-card">
+                  <div class="welcome-brand">
+                    <span class="monogram welcome-monogram" aria-hidden="true">DC</span>
+                    <div>
+                      <h1 class="welcome-title">Dev Commander</h1>
+                      <p class="welcome-subtitle">
+                        Open a local project, clone a repository, or create a scratch file to get
+                        started.
+                      </p>
+                    </div>
+                  </div>
+                  <div class="welcome-actions">
+                    <button
+                      type="button"
+                      class="icon-btn run-btn"
+                      (click)="openProjectFolder(false)"
+                    >
+                      <dc-icon name="folder-open" [size]="14" />
+                      <span>Open Folder...</span>
+                    </button>
+                    <button type="button" class="icon-btn" (click)="openWelcomeClone()">
+                      <dc-icon name="git-branch" [size]="14" tone="accent" />
+                      <span>Clone Repository...</span>
+                    </button>
+                    <button type="button" class="icon-btn" (click)="openWelcomeNewScratch()">
+                      <dc-icon name="file-plus" [size]="14" tone="accent" />
+                      <span>New Scratch File</span>
+                    </button>
+                  </div>
+                  @if (recentWelcomeProjects().length > 0) {
+                    <div class="welcome-recent">
+                      <h2 class="welcome-section-title">Recent Projects</h2>
+                      <ul class="welcome-recent-list">
+                        @for (proj of recentWelcomeProjects(); track proj.rootPath) {
+                          <li>
+                            <button
+                              type="button"
+                              class="welcome-recent-btn"
+                              (click)="loadProjectAtPath(proj.rootPath, false)"
+                            >
+                              <dc-icon name="folder" [size]="14" tone="accent" />
+                              <span class="welcome-recent-name">{{ proj.name }}</span>
+                              <span class="welcome-recent-path">{{ proj.rootPath }}</span>
+                            </button>
+                          </li>
+                        }
+                      </ul>
+                    </div>
+                  }
+                  <div class="welcome-shortcuts">
+                    <span><kbd>Cmd+O</kbd> Open Folder</span>
+                    <span><kbd>Shift+Shift</kbd> Search Everywhere</span>
+                    <span><kbd>Cmd+,</kbd> Settings</span>
+                  </div>
+                </div>
+              </div>
+            }
+
             @if (inlineAiOpen()) {
               <dc-inline-ai-prompt
                 [filePath]="activeFileDisplayPath()"
@@ -547,6 +559,8 @@
               />
             }
             <dc-super-editor
+              [hidden]="showWelcomeScreen() || activeEditorWorkspacePanel() !== null"
+              [showStatusBar]="false"
               [initialBuffers]="initialEditorBuffers"
               [(fontSize)]="editorFontSize"
               [breakpoints]="activeEditorBreakpoints()"
@@ -668,119 +682,62 @@
         <section class="island toolwindow-island bottom-island" aria-label="Bottom Tool Window">
           <div class="bottom-header">
             <div class="bottom-tabs" role="tablist" aria-label="Tool Windows">
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'git'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'git'"
-                (click)="activateBottomTool('git')"
-              >
-                <dc-icon name="git-branch" [size]="13" />
-                <span>Git Log (GuiExpert Table)</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'terminal'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'terminal'"
-                (click)="activateBottomTool('terminal')"
-              >
-                <dc-icon name="terminal" [size]="13" />
-                <span>Terminal &amp; AI Agents</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'find'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'find'"
-                (click)="activateBottomTool('find')"
-              >
-                <dc-icon name="search" [size]="13" />
-                <span>Find in Files</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'compare'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'compare'"
-                (click)="activateBottomTool('compare')"
-              >
-                <dc-icon name="git-diff" [size]="13" />
-                <span>File Compare</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'problems'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'problems'"
-                (click)="activateBottomTool('problems')"
-              >
-                <dc-icon name="warning" [size]="13" />
-                <span>Problems ({{ lspService.errorCount() + lspService.warningCount() }})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'debug'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'debug'"
-                (click)="activateBottomTool('debug')"
-              >
-                <dc-icon name="debug" [size]="13" />
-                <span>Debug</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'services'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'services'"
-                (click)="activateBottomTool('services')"
-              >
-                <dc-icon name="server" [size]="13" />
-                <span>Services &amp; Ports</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'web-studio'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'web-studio'"
-                (click)="activateBottomTool('web-studio')"
-              >
-                <dc-icon name="globe" [size]="13" />
-                <span>Web Studio</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'profiler'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'profiler'"
-                (click)="activateBottomTool('profiler')"
-              >
-                <dc-icon name="flame" [size]="13" />
-                <span>Profiler</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="bottom-tab"
-                [class.active]="layoutService.bottomDock().activeToolId === 'remote'"
-                [attr.aria-selected]="layoutService.bottomDock().activeToolId === 'remote'"
-                (click)="activateBottomTool('remote')"
-              >
-                <dc-icon name="cloud" [size]="13" />
-                <span>Remote / K8s</span>
-              </button>
+              @for (tool of bottomPrimaryTools; track tool.id) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="bottom-tab"
+                  [class.active]="layoutService.bottomDock().activeToolId === tool.id"
+                  [attr.aria-selected]="layoutService.bottomDock().activeToolId === tool.id"
+                  (click)="activateBottomTool(tool.id)"
+                >
+                  <dc-icon [name]="tool.icon" [size]="13" />
+                  <span>
+                    {{ tool.label
+                    }}{{
+                      tool.id === 'problems' &&
+                      lspService.errorCount() + lspService.warningCount() > 0
+                        ? ' (' + (lspService.errorCount() + lspService.warningCount()) + ')'
+                        : ''
+                    }}
+                  </span>
+                </button>
+              }
+              @if (activeOverflowBottomTool(); as overflowActive) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="bottom-tab active"
+                  [attr.aria-selected]="true"
+                  (click)="activateBottomTool(overflowActive.id)"
+                >
+                  <dc-icon [name]="overflowActive.icon" [size]="13" />
+                  <span>{{ overflowActive.label }}</span>
+                </button>
+              }
             </div>
+            <button
+              type="button"
+              class="bottom-tab bottom-overflow-btn"
+              aria-label="More bottom tool windows"
+              aria-haspopup="menu"
+              dcTooltip="More Tool Windows (Web Studio, Profiler, Remote / K8s)"
+              (click)="openBottomOverflowMenu($event)"
+            >
+              <dc-icon name="more-horizontal" [size]="14" />
+            </button>
             <div class="bottom-header-actions">
-              <span class="status-note" [title]="lastRunMessage()">{{ lastRunMessage() }}</span>
+              @if (canOpenActiveBottomInEditorTab()) {
+                <button
+                  type="button"
+                  class="bottom-hide-btn"
+                  aria-label="Open panel in Editor Tab"
+                  dcTooltip="Open in Editor Tab for full workspace height"
+                  (click)="openActiveBottomInEditorTab()"
+                >
+                  <dc-icon name="external-link" [size]="14" />
+                </button>
+              }
               <button
                 type="button"
                 class="bottom-hide-btn"
@@ -1059,28 +1016,32 @@
       />
     </div>
     <div class="status-right">
-      <button
-        type="button"
-        class="status-pill"
-        aria-label="IDE resource monitor"
-        dcTooltip="Open Process Monitor & Diagnostics"
-        (click)="openSecuritySection('processes-logs')"
-      >
-        <dc-icon name="cpu" [size]="11" />
-        <span>
-          CPU {{ securityService.totalCpuPct() }}% | RAM {{ securityService.totalRamMb() }} MB
-        </span>
-      </button>
-      <button
-        type="button"
-        class="status-pill"
-        aria-label="Workspace indexer status"
-        dcTooltip="Open Background Indexer & Code Analysis"
-        (click)="openAnalysisSection('indexer')"
-      >
-        <dc-icon name="activity" [size]="11" />
-        <span>Indexed {{ codeAnalysisService.indexedFiles() }} files</span>
-      </button>
+      @if (securityService.hasLiveTelemetry()) {
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="IDE resource monitor"
+          dcTooltip="Open Process Monitor & Diagnostics"
+          (click)="openSecuritySection('processes-logs')"
+        >
+          <dc-icon name="cpu" [size]="11" />
+          <span>
+            CPU {{ securityService.totalCpuPct() }}% | RAM {{ securityService.totalRamMb() }} MB
+          </span>
+        </button>
+      }
+      @if (codeAnalysisService.hasLiveIndex()) {
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="Workspace indexer status"
+          dcTooltip="Open Background Indexer & Code Analysis"
+          (click)="openAnalysisSection('indexer')"
+        >
+          <dc-icon name="activity" [size]="11" />
+          <span>Indexed {{ codeAnalysisService.indexedFiles() }} files</span>
+        </button>
+      }
       @if (collabService.sessionActive()) {
         <button
           type="button"
@@ -1093,15 +1054,44 @@
           <span>Live: {{ collabService.participants().length }}</span>
         </button>
       }
-      <span>{{ statusCaretLabel() }}</span>
-      <span>{{ statusLineEndingLabel() }}</span>
-      <span>{{ statusEncodingLabel() }}</span>
-      <span>{{ statusIndentLabel() }}</span>
-      <span>{{ activeFileDisplayLanguage() }}</span>
-      <span>UI: {{ themeService.activeIdeTheme().name }}</span>
-      <span>Editor: {{ themeService.activeEditorScheme().name }}</span>
-      @if (appInfo(); as info) {
-        <span>{{ info.os }} / {{ info.tauriVersion }}</span>
+      @if (!showWelcomeScreen()) {
+        <span class="status-meta">{{ statusCaretLabel() }}</span>
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="Toggle line ending"
+          dcTooltip="Click to cycle LF / CRLF / CR"
+          (click)="cycleEditorLineEnding()"
+        >
+          {{ statusLineEndingLabel() }}
+        </button>
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="Change file encoding"
+          dcTooltip="Reopen or Save with Encoding"
+          (click)="toggleEditorEncoding()"
+        >
+          {{ statusEncodingLabel() }}
+        </button>
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="Toggle indentation style"
+          dcTooltip="Click to toggle spaces and tabs"
+          (click)="toggleEditorIndentStyle()"
+        >
+          {{ statusIndentLabel() }}
+        </button>
+        <button
+          type="button"
+          class="status-pill"
+          aria-label="Override file type"
+          dcTooltip="Click to override file type"
+          (click)="openEditorFileTypePicker()"
+        >
+          {{ activeFileDisplayLanguage() }}
+        </button>
       }
     </div>
   </footer>

@@ -2118,9 +2118,13 @@ export function buildSafeHtmlPreview(html: string, options?: Partial<HtmlPreview
   }
 
   const scheme = darkMode ? 'dark' : 'light';
-  const bg = darkMode ? '#1e1f22' : '#ffffff';
-  const fg = darkMode ? '#e6edf3' : '#1f2328';
-  const border = darkMode ? '#383c44' : '#d8dde6';
+  const rootStyle =
+    typeof document !== 'undefined' && typeof getComputedStyle === 'function'
+      ? getComputedStyle(document.documentElement)
+      : null;
+  const bg = rootStyle?.getPropertyValue('--ed-bg').trim() || 'Canvas';
+  const fg = rootStyle?.getPropertyValue('--ed-text').trim() || 'CanvasText';
+  const border = rootStyle?.getPropertyValue('--dc-border').trim() || 'ButtonBorder';
   const widthCss = viewportWidth ? `max-width: ${viewportWidth}px; margin: 0 auto;` : '';
 
   return [

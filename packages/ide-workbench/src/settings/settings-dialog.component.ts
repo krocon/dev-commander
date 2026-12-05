@@ -21,10 +21,10 @@ import {
   TableFactory,
   TableModelIf,
   TableOptions,
+  px100,
   px120,
-  px160,
-  px220,
-  px90,
+  px180,
+  px280,
 } from '@guiexpert/table';
 import {
   AiProviderKind,
@@ -442,7 +442,9 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                         (change)="onUiZoomChange($event)"
                       >
                         @for (z of zoomOptions; track z) {
-                          <option [value]="z">{{ z }}%</option>
+                          <option [value]="z" [selected]="z === draft().appearance.uiZoom">
+                            {{ z }}%
+                          </option>
                         }
                       </select>
                     </div>
@@ -467,7 +469,12 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                         (change)="onCustomUiFontChange($event)"
                       >
                         @for (font of uiFontOptions; track font) {
-                          <option [value]="font">{{ font }}</option>
+                          <option
+                            [value]="font"
+                            [selected]="font === (draft().appearance.customUiFont ?? 'Inter')"
+                          >
+                            {{ font }}
+                          </option>
                         }
                       </select>
                       <label class="dc-label-inline" for="dc-set-font-size">Size:</label>
@@ -1749,9 +1756,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                   <div class="dc-live-preview-shell" aria-label="Interactive color scheme preview">
                     <div class="dc-preview-caption">
                       <span>Interactive Live Code Preview (click any token to inspect/edit)</span>
-                      <span class="dc-mono-val">{{
-                        draft().colorSchemeOverrides.activeSchemeName
-                      }}</span>
+                      <span class="dc-mono-val">{{ activePreviewSchemeLabel() }}</span>
                     </div>
 
                     <div class="dc-preview-code-frame">
@@ -2940,6 +2945,11 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
       background: var(--dc-bg-surface);
     }
 
+    .dc-keymap-grid-wrap :is(.ge-table-col-div-0, .ge-table-header .ge-table-col-div-0) {
+      text-align: start;
+      padding-inline-start: 10px;
+    }
+
     .dc-keymap-editor {
       display: flex;
       flex-direction: column;
@@ -3420,6 +3430,14 @@ export class SettingsDialogComponent {
     return cfg.baseSchemeId;
   });
 
+  readonly activePreviewSchemeLabel = computed(() => {
+    const cfg = this.draft().colorSchemeOverrides;
+    if (cfg.customSchemes[cfg.activeSchemeName]) {
+      return cfg.activeSchemeName;
+    }
+    return this.themeService.activeEditorScheme().name;
+  });
+
   readonly tokensInActiveCategory = computed<readonly ColorTokenDescriptor[]>(() =>
     COLOR_SCHEME_TOKENS.filter((token) => token.category === this.activeColorCategory()),
   );
@@ -3520,10 +3538,10 @@ export class SettingsDialogComponent {
     return TableFactory.createTableModel({
       rows,
       columnDefs: [
-        ColumnDef.create({ property: 'title', headerLabel: 'Action', width: px220 }),
+        ColumnDef.create({ property: 'title', headerLabel: 'Action', width: px280 }),
         ColumnDef.create({ property: 'category', headerLabel: 'Category', width: px120 }),
-        ColumnDef.create({ property: 'when', headerLabel: 'Context', width: px90 }),
-        ColumnDef.create({ property: 'shortcut', headerLabel: 'Shortcut', width: px160 }),
+        ColumnDef.create({ property: 'when', headerLabel: 'Context', width: px100 }),
+        ColumnDef.create({ property: 'shortcut', headerLabel: 'Shortcut', width: px180 }),
       ],
     });
   });
@@ -4026,6 +4044,8 @@ export class SettingsDialogComponent {
   }
 
   getTokenStyle(tokenId: string): ColorTokenStyleOverride {
+    const overrides = this.draft().colorSchemeOverrides.tokenOverrides;
+    const explicit = overrides[tokenId];
     const token = COLOR_SCHEME_TOKENS.find((t) => t.id === tokenId);
     if (!token) {
       return {
@@ -4037,7 +4057,75 @@ export class SettingsDialogComponent {
         errorStripe: null,
       };
     }
-    return resolveColorTokenStyle(token, this.draft().colorSchemeOverrides.tokenOverrides);
+    if (explicit) {
+      return resolveColorTokenStyle(token, overrides);
+    }
+    // Theme-aware semantic defaults so the live preview stays WCAG-AA legible across all 24 light & dark schemes.
+    switch (tokenId) {
+      case 'general.todo':
+        return { ...token.defaults, foreground: 'var(--dc-accent)', background: null };
+      case 'general.hyperlink':
+        return { ...token.defaults, foreground: 'var(--dc-accent)', background: null };
+      case 'general.hyperlinkFollowed':
+        return { ...token.defaults, foreground: 'var(--syn-property)', background: null };
+      case 'general.searchResult':
+        return {
+          ...token.defaults,
+          foreground: 'var(--ed-text)',
+          background: 'color-mix(in oklab, var(--dc-warning) 28%, transparent)',
+        };
+      case 'general.identifierUnderCaret':
+        return {
+          ...token.defaults,
+          foreground: 'var(--ed-text)',
+          background: 'color-mix(in oklab, var(--dc-accent) 22%, transparent)',
+        };
+      case 'general.foldedText':
+        return {
+          ...token.defaults,
+          foreground: 'var(--dc-text-muted)',
+          background: 'var(--dc-bg-control)',
+        };
+      case 'general.liveTemplateActive':
+        return {
+          ...token.defaults,
+          foreground: 'var(--dc-accent)',
+          background: 'var(--dc-bg-selected)',
+        };
+      case 'general.injectedLanguage':
+        return {
+          ...token.defaults,
+          foreground: 'var(--syn-string)',
+          background: 'var(--ed-diff-added)',
+        };
+      case 'general.error':
+        return { ...token.defaults, foreground: 'var(--dc-danger)', background: null };
+      case 'general.warning':
+        return {
+          ...token.defaults,
+          foreground: 'var(--dc-warning)',
+          background: 'color-mix(in oklab, var(--dc-warning) 18%, transparent)',
+        };
+      case 'general.weakWarning':
+        return { ...token.defaults, foreground: 'var(--dc-text-muted)', background: null };
+      case 'general.deprecated':
+      case 'general.unused':
+        return { ...token.defaults, foreground: 'var(--syn-comment)', background: null };
+      case 'general.unknownSymbol':
+        return { ...token.defaults, foreground: 'var(--dc-danger)', background: null };
+      case 'lang.keyword':
+        return { ...token.defaults, foreground: 'var(--syn-keyword)', background: null };
+      case 'lang.function':
+        return { ...token.defaults, foreground: 'var(--syn-function)', background: null };
+      case 'lang.number':
+        return { ...token.defaults, foreground: 'var(--syn-number)', background: null };
+      case 'lang.string':
+        return { ...token.defaults, foreground: 'var(--syn-string)', background: null };
+      case 'lang.comment':
+        return { ...token.defaults, foreground: 'var(--syn-comment)', background: null };
+      default:
+        return resolveColorTokenStyle(token, overrides);
+    }
   }
 
   toggleTokenColor(channel: 'foreground' | 'background' | 'errorStripe', event: Event): void {

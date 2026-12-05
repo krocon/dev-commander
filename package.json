@@ -23,6 +23,7 @@
     "notices:check": "node scripts/check-notices.mjs",
     "bench:rust": "cargo test --release -- --ignored measure_ --nocapture",
     "test": "pnpm --filter @dev-commander/ide test",
+    "test:e2e": "playwright test",
     "test:watch": "pnpm --filter @dev-commander/ide test:watch",
     "lint": "pnpm --filter @dev-commander/ide lint",
     "format": "prettier --write \"packages/**/*.{ts,html,css}\" \"apps/ide/src/**/*.{ts,html,css}\"",
@@ -34,7 +35,9 @@
   },
   "devDependencies": {
     "@angular-eslint/builder": "^22.6.0",
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "@tauri-apps/cli": "^2.13.0",
     "angular-eslint": "^22.6.0",
     "eslint": "^10.12.0",

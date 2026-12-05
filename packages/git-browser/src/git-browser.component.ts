@@ -213,7 +213,7 @@ class MetroGraphCellRenderer implements CellRendererIf {
     circle.setAttribute('stroke-width', isMerge ? '2.2' : '1.5');
     svg.appendChild(circle);
 
-    cellDiv.appendChild(svg);
+    cellDiv.replaceChildren(svg);
     return undefined;
   }
 }
@@ -260,7 +260,7 @@ class CommitSubjectCellRenderer implements CellRendererIf {
           pill.style.color = 'var(--dc-text)';
         } else if (refName.startsWith('v')) {
           pill.style.background = 'var(--ed-diff-added)';
-          pill.style.color = 'var(--dc-success)';
+          pill.style.color = 'var(--dc-text)';
         } else {
           pill.style.background = 'var(--dc-bg-selected)';
           pill.style.color = 'var(--dc-text)';
@@ -276,7 +276,7 @@ class CommitSubjectCellRenderer implements CellRendererIf {
     subject.style.color = 'var(--dc-text)';
     wrap.appendChild(subject);
 
-    cellDiv.appendChild(wrap);
+    cellDiv.replaceChildren(wrap);
     return undefined;
   }
 }
@@ -343,7 +343,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (click)="setTab('commit')"
           >
             <dc-icon name="git-commit" [size]="14" />
-            <span>Commit / Changes</span>
+            <span>Changes</span>
             @if (dirtyCount() > 0) {
               <span class="dc-gb-badge">{{ dirtyCount() }}</span>
             }
@@ -383,7 +383,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (click)="setTab('changelists')"
           >
             <dc-icon name="layers" [size]="14" />
-            <span>Changelists &amp; Shelf</span>
+            <span>Shelf</span>
           </button>
           <button
             type="button"
@@ -394,7 +394,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (click)="setTab('rebase')"
           >
             <dc-icon name="git-merge" [size]="14" />
-            <span>Interactive Rebase</span>
+            <span>Rebase</span>
           </button>
           <button
             type="button"
@@ -405,7 +405,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             (click)="setTab('prs')"
           >
             <dc-icon name="git-pull-request" [size]="14" />
-            <span>Pull Requests</span>
+            <span>PRs</span>
           </button>
         </div>
 
@@ -533,16 +533,22 @@ function statusBadgeLetter(status: FileStatusKind): string {
             }
 
             <div class="dc-gb-branch-tree" role="tree" aria-label="Branch hierarchy">
-              <button
-                type="button"
-                class="dc-gb-tree-row"
-                [class.selected]="selectedBranchFilter() === ''"
-                (click)="selectBranchFilter('')"
+              <div
+                class="dc-gb-tree-item"
+                role="treeitem"
+                [attr.aria-selected]="selectedBranchFilter() === ''"
               >
-                <dc-icon name="git-branch" [size]="13" tone="muted" />
-                <span class="dc-gb-tree-label">All Branches</span>
-                <span class="dc-gb-tree-meta">{{ branches().length }}</span>
-              </button>
+                <button
+                  type="button"
+                  class="dc-gb-tree-row"
+                  [class.selected]="selectedBranchFilter() === ''"
+                  (click)="selectBranchFilter('')"
+                >
+                  <dc-icon name="git-branch" [size]="13" tone="muted" />
+                  <span class="dc-gb-tree-label">All Branches</span>
+                  <span class="dc-gb-tree-meta">{{ branches().length }}</span>
+                </button>
+              </div>
 
               @for (item of visibleBranchTree(); track item.node.id) {
                 <div
@@ -780,22 +786,24 @@ function statusBadgeLetter(status: FileStatusKind): string {
                 </div>
                 <div class="dc-gb-file-list" role="list">
                   @for (file of detail.changedFiles; track file.path) {
-                    <button
-                      type="button"
-                      class="dc-gb-file-row"
-                      [class.selected]="activeLogDiff()?.path === file.path"
-                      (click)="openCommitFileDiff(detail.commit.hash, file)"
-                    >
-                      <span class="dc-gb-status-chip" [attr.data-status]="file.status">
-                        {{ statusLetter(file.status) }}
-                      </span>
-                      <dc-file-icon [path]="file.path" [size]="14" />
-                      <span class="dc-gb-file-path" [title]="file.path">{{ file.path }}</span>
-                      <span class="dc-gb-diffstat">
-                        <span class="add">+{{ file.additions }}</span>
-                        <span class="del">-{{ file.deletions }}</span>
-                      </span>
-                    </button>
+                    <div role="listitem">
+                      <button
+                        type="button"
+                        class="dc-gb-file-row"
+                        [class.selected]="activeLogDiff()?.path === file.path"
+                        (click)="openCommitFileDiff(detail.commit.hash, file)"
+                      >
+                        <span class="dc-gb-status-chip" [attr.data-status]="file.status">
+                          {{ statusLetter(file.status) }}
+                        </span>
+                        <dc-file-icon [path]="file.path" [size]="14" />
+                        <span class="dc-gb-file-path" [title]="file.path">{{ file.path }}</span>
+                        <span class="dc-gb-diffstat">
+                          <span class="add">+{{ file.additions }}</span>
+                          <span class="del">-{{ file.deletions }}</span>
+                        </span>
+                      </button>
+                    </div>
                   }
                 </div>
               </div>
@@ -1306,30 +1314,40 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 3px 8px;
+      min-height: 30px;
       background: var(--dc-bg-surface);
+      border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow: hidden;
     }
 
     .dc-gb-tabs {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
 
     .dc-gb-tab {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
+      gap: 4px;
+      padding: 3px 8px;
       border: none;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
       font: inherit;
+      font-size: 12px;
       font-weight: 500;
+      white-space: nowrap;
+      flex-shrink: 0;
       cursor: pointer;
     }
 
@@ -1376,8 +1394,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-top-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 4px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
     }
 
     .dc-gb-head-pill,
@@ -1563,14 +1582,17 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-filter-bar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
+      gap: 4px;
+      padding: 3px 6px;
       background: transparent;
       flex-shrink: 0;
     }
 
     .dc-gb-filter-bar {
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      border-bottom: 1px solid var(--dc-border-subtle);
     }
 
     .dc-gb-input,
@@ -2333,9 +2355,9 @@ export class GitBrowserComponent {
   readonly openFileRequested = output<string>();
 
   readonly activeTab = signal<GitBrowserTab>('log');
-  readonly branchPaneWidth = signal<number>(230);
-  readonly detailPaneWidth = signal<number>(360);
-  readonly stagingPaneWidth = signal<number>(380);
+  readonly branchPaneWidth = signal<number>(185);
+  readonly detailPaneWidth = signal<number>(280);
+  readonly stagingPaneWidth = signal<number>(340);
 
   startPaneResize(event: PointerEvent, pane: 'branch' | 'detail' | 'staging'): void {
     event.preventDefault();

@@ -242,7 +242,7 @@ class FolderPathCellRenderer implements CellRendererIf {
     label.style.color = 'var(--dc-text)';
     wrap.appendChild(label);
 
-    cellDiv.appendChild(wrap);
+    cellDiv.replaceChildren(wrap);
     return undefined;
   }
 }
@@ -375,7 +375,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             (click)="setMode('merge')"
           >
             <dc-icon name="git-merge" [size]="14" />
-            <span>3-Way Merge</span>
+            <span>3-Way</span>
           </button>
           <button
             type="button"
@@ -386,7 +386,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             (click)="setMode('folder')"
           >
             <dc-icon name="folder" [size]="14" />
-            <span>Folder Compare</span>
+            <span>Folder</span>
           </button>
         </div>
 
@@ -402,10 +402,9 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 (click)="prevDifference()"
               >
                 <dc-icon name="arrow-up" [size]="13" />
-                <span>Prev (Shift+F7)</span>
               </button>
               <span class="dc-fc-counter" aria-live="polite">
-                {{ hunkCount() === 0 ? '0 / 0' : activeHunkIndex() + 1 + ' / ' + hunkCount() }}
+                {{ hunkCount() === 0 ? '0/0' : activeHunkIndex() + 1 + '/' + hunkCount() }}
               </span>
               <button
                 type="button"
@@ -416,14 +415,14 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                 (click)="nextDifference()"
               >
                 <dc-icon name="arrow-down" [size]="13" />
-                <span>Next (F7)</span>
               </button>
             </div>
 
             <label class="dc-fc-field">
-              <span>Algo</span>
+              <span class="dc-fc-sr">Algorithm</span>
               <select
                 class="dc-fc-select"
+                aria-label="Diff algorithm"
                 [value]="options().algorithm"
                 (change)="onAlgorithmChange($event)"
               >
@@ -434,34 +433,35 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
             </label>
 
             <label class="dc-fc-field">
-              <span>Whitespace</span>
+              <span class="dc-fc-sr">Whitespace</span>
               <select
                 class="dc-fc-select"
+                aria-label="Whitespace handling"
                 [value]="options().whitespace"
                 (change)="onWhitespaceChange($event)"
               >
-                <option value="exact">Exact</option>
-                <option value="ignoreTrim">Ignore Trim</option>
-                <option value="ignoreAll">Ignore All</option>
+                <option value="exact">WS: Exact</option>
+                <option value="ignoreTrim">WS: Trim</option>
+                <option value="ignoreAll">WS: Ignore</option>
               </select>
             </label>
 
-            <label class="dc-fc-check">
+            <label class="dc-fc-check" title="Ignore Case">
               <input
                 type="checkbox"
                 [checked]="options().ignoreCase"
                 (change)="toggleOption('ignoreCase')"
               />
-              <span>Ignore Case</span>
+              <span>Case</span>
             </label>
 
-            <label class="dc-fc-check">
+            <label class="dc-fc-check" title="Ignore EOL">
               <input
                 type="checkbox"
                 [checked]="options().ignoreEol"
                 (change)="toggleOption('ignoreEol')"
               />
-              <span>Ignore EOL</span>
+              <span>EOL</span>
             </label>
 
             @if (mode() === 'sideBySide') {
@@ -1084,31 +1084,48 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-toolbar {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 3px 8px;
+      min-height: 30px;
       background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+
+    .dc-fc-sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
     }
 
     .dc-fc-tabs {
       display: inline-flex;
-      gap: 4px;
+      gap: 2px;
+      flex-shrink: 0;
     }
 
     .dc-fc-tab {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--dc-text-muted);
-      padding: 4px 10px;
+      padding: 3px 7px;
       border-radius: var(--dc-radius-sm);
       cursor: pointer;
       font: inherit;
+      font-size: 12px;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .dc-fc-tab:hover {

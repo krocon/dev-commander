@@ -71,15 +71,6 @@ interface PendingDeleteState {
           <button
             type="button"
             class="dc-icon-btn"
-            title="Open Project Folder..."
-            aria-label="Open Project Folder"
-            (click)="openFolderRequested.emit()"
-          >
-            <dc-icon name="folder-open" [size]="14" />
-          </button>
-          <button
-            type="button"
-            class="dc-icon-btn"
             title="New File"
             aria-label="New File"
             (click)="startCreateInSelection('newFile')"
@@ -98,20 +89,11 @@ interface PendingDeleteState {
           <button
             type="button"
             class="dc-icon-btn"
-            title="Collapse All"
-            aria-label="Collapse All"
-            (click)="explorer.collapseAll()"
+            title="More Explorer Actions"
+            aria-label="More Explorer Actions"
+            (click)="openHeaderOverflowMenu($event)"
           >
-            <dc-icon name="collapse-all" [size]="14" />
-          </button>
-          <button
-            type="button"
-            class="dc-icon-btn"
-            title="Reload from Disk"
-            aria-label="Reload from Disk"
-            (click)="explorer.reloadAll()"
-          >
-            <dc-icon name="refresh" [size]="14" />
+            <dc-icon name="more-horizontal" [size]="14" />
           </button>
         </div>
       </header>
@@ -628,7 +610,8 @@ interface PendingDeleteState {
 
     .dc-tree-row.excluded,
     .dc-tree-row.ignored {
-      opacity: 0.65;
+      color: var(--dc-text-muted);
+      font-style: italic;
     }
 
     .dc-tree-chevron {
@@ -1156,6 +1139,37 @@ export class ProjectExplorerComponent implements OnInit {
       default:
         break;
     }
+  }
+
+  openHeaderOverflowMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    this.contextMenu.openAt(
+      rect ? rect.left : event.clientX,
+      rect ? rect.bottom + 4 : event.clientY,
+      [
+        {
+          id: 'explorer.openFolder',
+          label: 'Open Project Folder...',
+          icon: 'folder-open',
+          action: () => this.openFolderRequested.emit(),
+        },
+        {
+          id: 'explorer.collapseAll',
+          label: 'Collapse All',
+          icon: 'collapse-all',
+          action: () => this.explorer.collapseAll(),
+        },
+        {
+          id: 'explorer.reloadAll',
+          label: 'Reload from Disk',
+          icon: 'refresh',
+          action: () => void this.explorer.reloadAll(),
+        },
+      ],
+      'Explorer Actions',
+    );
   }
 
   onRowContextMenu(event: MouseEvent, row: FlatTreeRow): void {

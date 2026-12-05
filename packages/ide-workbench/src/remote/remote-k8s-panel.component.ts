@@ -56,12 +56,35 @@ function formatBytes(sizeBytes: number): string {
     <section class="dc-rk-panel" aria-label="Remote Development and Kubernetes Explorer">
       <header class="dc-rk-header">
         <div class="dc-rk-title-group">
-          <dc-icon name="cloud" [size]="15" tone="accent" />
+          <dc-icon name="cloud" [size]="14" tone="accent" />
           <span class="dc-rk-title">Remote &amp; K8s</span>
           <span class="dc-transport-badge" [attr.data-mode]="remote.transportMode()">
             {{ remote.activeTransportLabel() }}
           </span>
+          <span
+            class="dc-demo-badge"
+            title="Simulated preview until real SSH/kubectl backend is connected"
+          >
+            Offline Preview
+          </span>
         </div>
+
+        <nav class="dc-tabs" role="tablist" aria-label="Remote and cloud workspaces">
+          @for (tab of tabs; track tab.id) {
+            <button
+              type="button"
+              role="tab"
+              class="dc-tab"
+              [id]="'dc-rk-tab-' + tab.id"
+              [class.active]="remote.activeTab() === tab.id"
+              [attr.aria-selected]="remote.activeTab() === tab.id"
+              [attr.aria-controls]="'dc-rk-panel-' + tab.id"
+              (click)="remote.setActiveTab(tab.id)"
+            >
+              {{ tab.label }}
+            </button>
+          }
+        </nav>
 
         <div class="dc-rk-actions" role="toolbar" aria-label="Workspace trust and transport">
           <button
@@ -72,7 +95,7 @@ function formatBytes(sizeBytes: number): string {
           >
             <dc-icon
               [name]="remote.workspaceTrusted() ? 'shield' : 'shield-alert'"
-              [size]="13"
+              [size]="12"
               [tone]="remote.workspaceTrusted() ? 'success' : 'warning'"
             />
             <span>{{ remote.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
@@ -86,34 +109,10 @@ function formatBytes(sizeBytes: number): string {
         </div>
       </header>
 
-      <nav class="dc-tabs" role="tablist" aria-label="Remote and cloud workspaces">
-        @for (tab of tabs; track tab.id) {
-          <button
-            type="button"
-            role="tab"
-            class="dc-tab"
-            [id]="'dc-rk-tab-' + tab.id"
-            [class.active]="remote.activeTab() === tab.id"
-            [attr.aria-selected]="remote.activeTab() === tab.id"
-            [attr.aria-controls]="'dc-rk-panel-' + tab.id"
-            (click)="remote.setActiveTab(tab.id)"
-          >
-            {{ tab.label }}
-          </button>
-        }
-      </nav>
-
       @if (remote.securityWarning(); as warn) {
         <div class="dc-alert-banner" data-tone="warning" role="alert">
-          <dc-icon name="shield-alert" [size]="14" tone="warning" />
+          <dc-icon name="shield-alert" [size]="13" tone="warning" />
           <span>{{ warn }}</span>
-        </div>
-      }
-
-      @if (remote.statusMessage(); as status) {
-        <div class="dc-status-banner" role="status" aria-live="polite">
-          <dc-icon name="info" [size]="13" tone="accent" />
-          <span>{{ status }}</span>
         </div>
       }
 
@@ -317,6 +316,21 @@ function formatBytes(sizeBytes: number): string {
               }
 
               <div class="dc-k8s-bar">
+                <div class="dc-subtabs" role="tablist" aria-label="Kubernetes resource categories">
+                  @for (sub of k8sSubTabs; track sub.id) {
+                    <button
+                      type="button"
+                      role="tab"
+                      class="dc-chip"
+                      [class.active]="remote.k8sSubTab() === sub.id"
+                      [attr.aria-selected]="remote.k8sSubTab() === sub.id"
+                      (click)="remote.setK8sSubTab(sub.id)"
+                    >
+                      {{ sub.label }}
+                    </button>
+                  }
+                </div>
+
                 <label class="dc-sr-only" for="dc-k8s-ctx">Kubernetes context</label>
                 <select
                   id="dc-k8s-ctx"
@@ -325,7 +339,7 @@ function formatBytes(sizeBytes: number): string {
                   (change)="onContextChange($event)"
                 >
                   @for (ctx of remote.kubeContexts(); track ctx.name) {
-                    <option [value]="ctx.name">
+                    <option [value]="ctx.name" [selected]="ctx.name === remote.activeContextName()">
                       {{ ctx.isProduction ? '[PROD] ' : '' }}{{ ctx.name }}
                     </option>
                   }
@@ -339,7 +353,9 @@ function formatBytes(sizeBytes: number): string {
                   (change)="onNamespaceChange($event)"
                 >
                   @for (ns of remote.availableNamespaces(); track ns) {
-                    <option [value]="ns">ns/{{ ns }}</option>
+                    <option [value]="ns" [selected]="ns === remote.activeNamespace()">
+                      ns/{{ ns }}
+                    </option>
                   }
                 </select>
 
@@ -348,85 +364,78 @@ function formatBytes(sizeBytes: number): string {
                   id="dc-k8s-filter"
                   type="search"
                   class="dc-filter-input"
-                  placeholder="Filter workloads, secrets, releases..."
+                  placeholder="Filter..."
                   [value]="remote.k8sFilterQuery()"
                   (input)="onK8sFilterInput($event)"
                 />
-              </div>
 
-              <div class="dc-subtabs" role="tablist" aria-label="Kubernetes resource categories">
-                @for (sub of k8sSubTabs; track sub.id) {
-                  <button
-                    type="button"
-                    role="tab"
-                    class="dc-chip"
-                    [class.active]="remote.k8sSubTab() === sub.id"
-                    [attr.aria-selected]="remote.k8sSubTab() === sub.id"
-                    (click)="remote.setK8sSubTab(sub.id)"
-                  >
-                    {{ sub.label }}
-                  </button>
+                @if (remote.k8sSubTab() === 'workloads') {
+                  <div class="dc-action-bar" role="toolbar" aria-label="Workload actions">
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Pod Logs"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="openSelectedPodLogs()"
+                    >
+                      <dc-icon name="file-code" [size]="12" />
+                      <span>Logs</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn-primary"
+                      title="Exec Shell"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="emitPodShell()"
+                    >
+                      <dc-icon name="terminal" [size]="12" />
+                      <span>Exec</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Port Forward"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="portForwardSelected()"
+                    >
+                      <dc-icon name="network" [size]="12" />
+                      <span>Fwd</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Live YAML Diff"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="emitYamlDiff()"
+                    >
+                      <dc-icon name="git-diff" [size]="12" />
+                      <span>Diff</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Scale +1"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="scaleSelected(1)"
+                    >
+                      <span>+1</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Restart Workload"
+                      aria-label="Restart Workload"
+                      [disabled]="!remote.selectedWorkload()"
+                      (click)="restartSelected()"
+                    >
+                      <dc-icon name="refresh" [size]="12" />
+                    </button>
+                  </div>
                 }
               </div>
 
               @switch (remote.k8sSubTab()) {
                 @case ('workloads') {
-                  <div class="dc-action-bar" role="toolbar" aria-label="Workload actions">
-                    <button
-                      type="button"
-                      class="dc-btn"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="openSelectedPodLogs()"
-                    >
-                      <dc-icon name="file-code" [size]="13" />
-                      <span>Pod Logs</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-btn-primary"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="emitPodShell()"
-                    >
-                      <dc-icon name="terminal" [size]="13" />
-                      <span>Exec Shell</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-btn"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="portForwardSelected()"
-                    >
-                      <dc-icon name="network" [size]="13" />
-                      <span>Port Forward</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-btn"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="emitYamlDiff()"
-                    >
-                      <dc-icon name="git-diff" [size]="13" />
-                      <span>Live YAML Diff</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-btn"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="scaleSelected(1)"
-                    >
-                      <span>Scale +1</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-btn"
-                      [disabled]="!remote.selectedWorkload()"
-                      (click)="restartSelected()"
-                    >
-                      <dc-icon name="refresh" [size]="13" />
-                      <span>Restart</span>
-                    </button>
-                  </div>
-
                   <div class="dc-grid-wrap">
                     @if (remote.filteredWorkloads().length === 0) {
                       <div class="dc-empty">No Kubernetes workloads in this namespace.</div>
@@ -558,11 +567,24 @@ function formatBytes(sizeBytes: number): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 3px 8px;
+      min-height: 30px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .dc-demo-badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+      background: var(--dc-bg-control);
+      white-space: nowrap;
     }
 
     .dc-rk-title-group,
@@ -571,21 +593,25 @@ function formatBytes(sizeBytes: number): string {
     .dc-dc-id {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       min-width: 0;
+      flex-shrink: 0;
     }
 
     .dc-rk-title {
       font-weight: 600;
+      font-size: 12px;
+      white-space: nowrap;
     }
 
     .dc-transport-badge {
-      padding: 1px 7px;
+      padding: 1px 6px;
       border-radius: 999px;
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 600;
       background: var(--dc-bg-surface-alt);
       border: 1px solid var(--dc-border);
+      white-space: nowrap;
     }
 
     .dc-transport-badge[data-mode='SshRemote'],
@@ -597,28 +623,27 @@ function formatBytes(sizeBytes: number): string {
 
     .dc-tabs {
       display: flex;
+      align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
-      background: var(--dc-bg-header);
-      border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }
 
     .dc-tab {
-      min-block-size: 26px;
-      padding: 4px 10px;
+      min-block-size: 24px;
+      padding: 2px 8px;
       border: none;
-      border-bottom: 2px solid transparent;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
       font: inherit;
-      font-size: 12px;
+      font-size: 11.5px;
+      white-space: nowrap;
       cursor: pointer;
     }
 
     .dc-tab.active {
-      color: var(--dc-text);
-      border-bottom-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
       font-weight: 600;
     }
 
@@ -745,12 +770,26 @@ function formatBytes(sizeBytes: number): string {
 
     .dc-tunnel-strip,
     .dc-subtabs,
-    .dc-action-bar,
+    .dc-action-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+    }
+
     .dc-k8s-bar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 5px;
+      padding: 3px 8px;
+      min-height: 28px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
     }
 
     .dc-k8s-bar,

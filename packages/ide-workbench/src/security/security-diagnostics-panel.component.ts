@@ -39,10 +39,10 @@ interface SecurityTabDescriptor {
 }
 
 const SECURITY_TABS: readonly SecurityTabDescriptor[] = [
-  { id: 'trust-security', label: 'Trust & Security', icon: 'shield' },
-  { id: 'recovery-backups', label: 'Recovery & Backups', icon: 'history' },
-  { id: 'processes-logs', label: 'Processes & Logs', icon: 'activity' },
-  { id: 'env-workspaces', label: '.env & Workspaces', icon: 'layers' },
+  { id: 'trust-security', label: 'Trust', icon: 'shield' },
+  { id: 'recovery-backups', label: 'Recovery', icon: 'history' },
+  { id: 'processes-logs', label: 'Processes', icon: 'activity' },
+  { id: 'env-workspaces', label: '.env & WS', icon: 'layers' },
 ];
 
 const SEVERITY_FILTERS: readonly ('all' | SecuritySeverity)[] = [
@@ -76,31 +76,33 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
     class: 'dc-sec-panel-host',
   },
   template: `
-    <section class="dc-sec-panel" aria-label="Security, Recovery, Processes, Logs, and Workspaces">
+    <section class="dc-sec-panel" aria-label="Security and Diagnostics">
       <header class="dc-sec-header">
         <div class="dc-sec-title">
           <dc-icon
             [name]="store.restrictedMode() ? 'shield-alert' : 'shield'"
             [tone]="store.restrictedMode() ? 'warning' : 'success'"
-            [size]="15"
+            [size]="14"
           />
-          <span>Security &amp; Diagnostics</span>
+          <span>Security</span>
           <span
             class="dc-sec-pill"
             [class.dc-sec-pill-warn]="store.restrictedMode()"
             [class.dc-sec-pill-ok]="!store.restrictedMode()"
           >
-            {{ store.restrictedMode() ? 'Restricted Mode' : 'Trusted Workspace' }}
-          </span>
-          <span class="dc-sec-pill">
-            CPU {{ store.totalCpuPct() }}% | RAM {{ store.totalRamMb() }} MB
+            {{ store.restrictedMode() ? 'Restricted' : 'Trusted' }}
           </span>
         </div>
 
         <div class="dc-sec-row">
-          <button type="button" class="dc-sec-btn" (click)="triggerExportDiagnostics()">
+          <button
+            type="button"
+            class="dc-sec-btn"
+            title="Export Sanitized Diagnostics Bundle"
+            (click)="triggerExportDiagnostics()"
+          >
             <dc-icon name="download" [size]="12" />
-            <span>Export Sanitized Bundle</span>
+            <span>Export</span>
           </button>
         </div>
       </header>
@@ -179,38 +181,40 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
 
             <div class="dc-sec-split">
               <div class="dc-sec-pane">
-                <div class="dc-sec-toolbar">
+                <div class="dc-sec-toolbar dc-sec-wrap">
                   <span class="dc-sec-subhead">
                     <dc-icon name="shield-alert" [size]="13" tone="danger" />
-                    <span>Secret Scanner ({{ store.activeSecretAlertCount() }} active)</span>
+                    <span>Secrets ({{ store.activeSecretAlertCount() }})</span>
                   </span>
-                  <button type="button" class="dc-sec-btn" (click)="runSampleSecretScan()">
-                    <dc-icon name="search" [size]="12" />
-                    <span>Scan Sample</span>
-                  </button>
-                  @if (selectedSecret(); as secret) {
-                    <button
-                      type="button"
-                      class="dc-sec-btn"
-                      (click)="
-                        openLocation.emit({
-                          filePath: secret.filePath,
-                          line: secret.line,
-                          column: secret.column,
-                        })
-                      "
-                    >
-                      <dc-icon name="file-code" [size]="12" />
-                      <span>Open</span>
+                  <div class="dc-sec-row">
+                    <button type="button" class="dc-sec-btn" (click)="runSampleSecretScan()">
+                      <dc-icon name="search" [size]="12" />
+                      <span>Scan</span>
                     </button>
-                    <button
-                      type="button"
-                      class="dc-sec-btn"
-                      (click)="store.toggleIgnoreSecretAlert(secret.id)"
-                    >
-                      <span>{{ secret.ignored ? 'Unignore' : 'Ignore' }}</span>
-                    </button>
-                  }
+                    @if (selectedSecret(); as secret) {
+                      <button
+                        type="button"
+                        class="dc-sec-btn"
+                        (click)="
+                          openLocation.emit({
+                            filePath: secret.filePath,
+                            line: secret.line,
+                            column: secret.column,
+                          })
+                        "
+                      >
+                        <dc-icon name="file-code" [size]="12" />
+                        <span>Open</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-sec-btn"
+                        (click)="store.toggleIgnoreSecretAlert(secret.id)"
+                      >
+                        <span>{{ secret.ignored ? 'Unignore' : 'Ignore' }}</span>
+                      </button>
+                    }
+                  </div>
                 </div>
                 <div class="dc-sec-grid-wrap">
                   <dc-data-grid
@@ -639,17 +643,18 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-sec-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 5px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       flex-shrink: 0;
     }
 
@@ -697,27 +702,28 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
+      padding: 3px 6px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
     .dc-sec-tab {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 5px 9px;
+      gap: 4px;
+      padding: 3px 7px;
       border: 1px solid transparent;
-      border-bottom: 2px solid transparent;
-      border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
       font-size: 11px;
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .dc-sec-tab:hover {
@@ -726,10 +732,9 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
     }
 
     .dc-sec-tab.active {
-      background: var(--dc-bg-toolwindow);
-      color: var(--dc-text);
-      border-color: var(--dc-border-subtle);
-      border-bottom-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
+      border-color: transparent;
       font-weight: 600;
     }
 
@@ -752,13 +757,21 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
 
     .dc-sec-banner {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px 10px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+      padding: 7px 8px;
       border-bottom: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface-alt);
-      font-size: 12px;
+      font-size: 11.5px;
       flex-shrink: 0;
+    }
+
+    @container (min-width: 480px) {
+      .dc-sec-banner {
+        flex-direction: row;
+        align-items: center;
+      }
     }
 
     .dc-sec-banner-warn {
@@ -776,6 +789,7 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       display: flex;
       flex-direction: column;
       gap: 2px;
+      overflow-wrap: anywhere;
     }
 
     .dc-sec-split {
@@ -783,23 +797,27 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       min-height: 0;
       display: grid;
       grid-template-rows: minmax(140px, 1fr) minmax(140px, 1fr);
+      overflow-y: auto;
     }
 
     .dc-sec-pane {
       display: flex;
       flex-direction: column;
       min-height: 0;
+      min-width: 0;
       border-bottom: 1px solid var(--dc-border-subtle);
     }
 
     .dc-sec-toolbar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 5px 10px;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 4px 8px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
+      min-width: 0;
     }
 
     .dc-sec-wrap {

@@ -70,20 +70,40 @@ function isJsdomEnvironment(): boolean {
     <section class="dc-arch-panel" aria-label="Architecture and Dependency Graph">
       <header class="dc-arch-header">
         <div class="dc-arch-title-group">
-          <dc-icon name="network" [size]="15" tone="accent" />
-          <span class="dc-arch-title">Architecture Graph</span>
-          <span class="dc-pill">{{ arch.visibleNodes().length }} nodes</span>
-          <span class="dc-pill">{{ arch.visibleEdges().length }} edges</span>
+          <dc-icon name="network" [size]="14" tone="accent" />
+          <span class="dc-arch-title">Architecture</span>
+          <span class="dc-pill"
+            >{{ arch.visibleNodes().length }}n / {{ arch.visibleEdges().length }}e</span
+          >
         </div>
 
         <div class="dc-arch-actions" role="toolbar" aria-label="Graph export actions">
-          <button type="button" class="dc-btn" (click)="copyMermaid()">
-            <dc-icon name="copy" [size]="13" />
-            <span>Copy Mermaid</span>
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Open Architecture Graph in Editor Tab"
+            aria-label="Open Architecture Graph in Editor Tab"
+            (click)="openInEditorTab.emit()"
+          >
+            <dc-icon name="external-link" [size]="13" />
           </button>
-          <button type="button" class="dc-btn-primary" (click)="exportSvg()">
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Copy Mermaid"
+            aria-label="Copy Mermaid"
+            (click)="copyMermaid()"
+          >
+            <dc-icon name="copy" [size]="13" />
+          </button>
+          <button
+            type="button"
+            class="dc-icon-btn"
+            title="Export SVG"
+            aria-label="Export SVG"
+            (click)="exportSvg()"
+          >
             <dc-icon name="download" [size]="13" />
-            <span>Export SVG</span>
           </button>
         </div>
       </header>
@@ -339,6 +359,7 @@ function isJsdomEnvironment(): boolean {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-arch-header,
@@ -346,9 +367,11 @@ function isJsdomEnvironment(): boolean {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      flex-wrap: wrap;
-      padding: 6px 10px;
+      gap: 4px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 4px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -448,9 +471,17 @@ function isJsdomEnvironment(): boolean {
     .dc-arch-split {
       flex: 1;
       display: grid;
-      grid-template-columns: minmax(260px, 56%) 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(200px, 1.35fr) minmax(140px, 1fr);
       min-height: 0;
       overflow: hidden;
+    }
+
+    @container (min-width: 560px) {
+      .dc-arch-split {
+        grid-template-columns: minmax(260px, 58%) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
     }
 
     .dc-canvas-pane {
@@ -479,10 +510,13 @@ function isJsdomEnvironment(): boolean {
     .dc-legend {
       display: flex;
       align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding: 4px 8px;
-      font-size: 11px;
+      gap: 8px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 3px 6px;
+      font-size: 10.5px;
+      white-space: nowrap;
       background: var(--dc-bg-surface-alt);
       border-top: 1px solid var(--dc-border-subtle);
       color: var(--dc-text-muted);
@@ -578,6 +612,7 @@ export class ArchitecturePanelComponent implements AfterViewInit {
 
   readonly openLocation = output<ArchOpenLocationEvent>();
   readonly runAffectedTests = output<ArchRunAffectedTestsEvent>();
+  readonly openInEditorTab = output<void>();
 
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>('graphCanvas');
 

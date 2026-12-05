@@ -825,7 +825,8 @@ class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
   }
 }
 
-class TauriDockerBackend extends BrowserDockerBackendFake implements DockerBackendApi {
+export class TauriDockerBackend extends BrowserDockerBackendFake implements DockerBackendApi {
+  override readonly isBrowserFake = false;
   override async getDaemonStatus(): Promise<DaemonStatus> {
     return invokeCommand<DaemonStatus>('docker_daemon_status');
   }
@@ -1142,26 +1143,36 @@ class TauriDebugBackend extends BrowserDebugBackendFake implements DebugBackendA
   }
 }
 
-class TauriTestBackend extends BrowserTestBackendFake implements TestBackendApi {
+export class TauriTestBackend extends BrowserTestBackendFake implements TestBackendApi {
   override async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
     if (!workspaceRoot) {
-      return super.discoverTests(workspaceRoot);
+      return {
+        workspaceRoot: '',
+        frameworks: [],
+        roots: [],
+        totalFiles: 0,
+        totalSuites: 0,
+        totalTests: 0,
+      };
     }
     try {
-      const discovered = await invokeCommand<TestDiscoveryResult>('test_discover_workspace', {
+      return await invokeCommand<TestDiscoveryResult>('test_discover_workspace', {
         workspaceRoot,
       });
-      if (discovered.totalTests > 0) {
-        return discovered;
-      }
-      return super.discoverTests(workspaceRoot);
     } catch {
-      return super.discoverTests(workspaceRoot);
+      return {
+        workspaceRoot,
+        frameworks: [],
+        roots: [],
+        totalFiles: 0,
+        totalSuites: 0,
+        totalTests: 0,
+      };
     }
   }
 }
 
-class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClientBackendApi {
+export class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClientBackendApi {
   override async parseDocument(content: string): Promise<HttpDocument> {
     try {
       return await invokeCommand<HttpDocument>('http_parse_document', { source: content });
@@ -1175,8 +1186,36 @@ class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClient
     options?: Partial<HttpExecutionOptions>,
   ): Promise<HttpResponseData> {
     const trimmedUrl = draft.url.trim();
+    const zeroTiming = {
+      dnsMs: 0,
+      connectMs: 0,
+      tlsMs: 0,
+      ttfbMs: 0,
+      transferMs: 0,
+      totalMs: 0,
+    };
     if (!/^https?:\/\//i.test(trimmedUrl)) {
-      return super.executeRequest(draft, options);
+      const errBody = JSON.stringify({
+        error: 'URL must begin with http:// or https://',
+        url: trimmedUrl,
+      });
+      return {
+        status: 0,
+        statusText: 'Invalid URL',
+        httpVersion: 'HTTP/1.1',
+        finalUrl: trimmedUrl,
+        headers: [],
+        cookies: [],
+        body: errBody,
+        contentType: 'application/json',
+        isJson: true,
+        headersSizeBytes: 0,
+        bodySizeBytes: errBody.length,
+        totalSizeBytes: errBody.length,
+        redirectCount: 0,
+        timing: zeroTiming,
+        assertions: [],
+      };
     }
     try {
       return await invokeCommand<HttpResponseData>('http_execute_request', {
@@ -1206,8 +1245,26 @@ class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClient
         },
         options: options ?? null,
       });
-    } catch {
-      return super.executeRequest(draft, options);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      const errBody = JSON.stringify({ error: detail, url: trimmedUrl }, null, 2);
+      return {
+        status: 0,
+        statusText: 'Request Failed',
+        httpVersion: 'HTTP/1.1',
+        finalUrl: trimmedUrl,
+        headers: [],
+        cookies: [],
+        body: errBody,
+        contentType: 'application/json',
+        isJson: true,
+        headersSizeBytes: 0,
+        bodySizeBytes: errBody.length,
+        totalSizeBytes: errBody.length,
+        redirectCount: 0,
+        timing: zeroTiming,
+        assertions: [],
+      };
     }
   }
 
@@ -1221,27 +1278,25 @@ class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClient
 
   override async listHistory(): Promise<readonly HttpHistoryEntry[]> {
     try {
-      const native = await invokeCommand<HttpHistoryEntry[]>('http_load_history', {
+      return await invokeCommand<HttpHistoryEntry[]>('http_load_history', {
         configDir: null,
       });
-      return native.length > 0 ? native : super.listHistory();
     } catch {
-      return super.listHistory();
+      return [];
     }
   }
 }
 
-class TauriExtensionsBackend extends BrowserExtensionsFake implements ExtensionsBackendApi {
+export class TauriExtensionsBackend extends BrowserExtensionsFake implements ExtensionsBackendApi {
   override async listExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
     try {
-      const native = await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
+      return await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
         workspaceRoot: null,
         profileId: profileId ?? 'default',
         configDir: null,
       });
-      return native.length > 0 ? native : super.listExtensions(profileId);
     } catch {
-      return super.listExtensions(profileId);
+      return [];
     }
   }
 

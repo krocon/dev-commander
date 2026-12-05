@@ -158,9 +158,10 @@ export class EditorMinimapComponent {
       ctx.clearRect(0, 0, width, height);
 
       const style = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
-      const textColor = style?.getPropertyValue('--ed-gutter-fg').trim() || '#6b7280';
-      const accentColor = style?.getPropertyValue('--dc-accent').trim() || '#2563eb';
-      const commentColor = style?.getPropertyValue('--syn-comment').trim() || '#6e7781';
+      const textColor =
+        style?.getPropertyValue('--ed-gutter-fg').trim() || style?.color || 'GrayText';
+      const accentColor = style?.getPropertyValue('--dc-accent').trim() || 'Highlight';
+      const commentColor = style?.getPropertyValue('--syn-comment').trim() || textColor;
 
       const maxRender = Math.min(sampleLines.length, Math.floor(height / 3));
       for (let i = 0; i < maxRender; i += 1) {

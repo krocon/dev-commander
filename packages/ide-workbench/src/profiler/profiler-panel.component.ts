@@ -75,15 +75,33 @@ const ROW_GAP = 2;
     class: 'dc-profiler-panel-host',
   },
   template: `
-    <section
-      class="dc-pf-panel"
-      aria-label="Performance Profiler, CPU Flamegraph, Heap Delta, and Advanced Debugging"
-    >
+    <section class="dc-pf-panel" aria-label="Performance Profiler">
       <header class="dc-pf-header">
         <div class="dc-pf-title-group">
-          <dc-icon name="flame" [size]="15" tone="accent" />
-          <span class="dc-pf-title">Performance Profiler</span>
-          <span class="dc-pf-tag">{{ profiler.profileSourceLabel() }}</span>
+          <dc-icon name="flame" [size]="14" tone="accent" />
+          <span class="dc-pf-title">Profiler</span>
+          <span class="dc-pf-tag" title="Sample profile until live capture or file load is run">
+            {{ profiler.profileSourceLabel() }}
+          </span>
+        </div>
+
+        <div class="dc-pf-tabs" role="tablist" aria-label="Profiler views">
+          @for (tab of tabs; track tab.id) {
+            <button
+              type="button"
+              role="tab"
+              class="dc-pf-tab"
+              [id]="'dc-pf-tab-' + tab.id"
+              [attr.aria-selected]="activeTab() === tab.id"
+              [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+              (click)="activeTab.set(tab.id)"
+              (keydown)="onTabsKeydown($event)"
+            >
+              <dc-icon [name]="tab.icon" [size]="12" />
+              <span>{{ tab.label }}</span>
+              <span class="dc-pf-badge">{{ tabBadge(tab.id) }}</span>
+            </button>
+          }
         </div>
 
         <div class="dc-pf-row">
@@ -94,8 +112,8 @@ const ROW_GAP = 2;
             [class.dc-pf-btn-accent]="!profiler.recording()"
             (click)="profiler.toggleRecording()"
           >
-            <dc-icon [name]="profiler.recording() ? 'stop' : 'play'" [size]="12" />
-            <span>{{ profiler.recording() ? 'Stop Capture' : 'Record Profile' }}</span>
+            <dc-icon [name]="profiler.recording() ? 'stop' : 'play'" [size]="11" />
+            <span>{{ profiler.recording() ? 'Stop' : 'Record' }}</span>
           </button>
 
           <button
@@ -105,37 +123,11 @@ const ROW_GAP = 2;
             [attr.aria-pressed]="profiler.diffMode()"
             (click)="profiler.toggleDiffMode()"
           >
-            <dc-icon name="activity" [size]="12" />
-            <span>Diff Mode</span>
+            <dc-icon name="activity" [size]="11" />
+            <span>Diff</span>
           </button>
         </div>
       </header>
-
-      @if (profiler.statusMessage(); as status) {
-        <div class="dc-pf-status" role="status" aria-live="polite">
-          <dc-icon name="info" [size]="12" tone="accent" />
-          <span>{{ status }}</span>
-        </div>
-      }
-
-      <div class="dc-pf-tabs" role="tablist" aria-label="Profiler views">
-        @for (tab of tabs; track tab.id) {
-          <button
-            type="button"
-            role="tab"
-            class="dc-pf-tab"
-            [id]="'dc-pf-tab-' + tab.id"
-            [attr.aria-selected]="activeTab() === tab.id"
-            [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
-            (click)="activeTab.set(tab.id)"
-            (keydown)="onTabsKeydown($event)"
-          >
-            <dc-icon [name]="tab.icon" [size]="13" />
-            <span>{{ tab.label }}</span>
-            <span class="dc-pf-badge">{{ tabBadge(tab.id) }}</span>
-          </button>
-        }
-      </div>
 
       <div class="dc-pf-body" role="tabpanel" [attr.aria-labelledby]="'dc-pf-tab-' + activeTab()">
         @switch (activeTab()) {
@@ -539,10 +531,13 @@ const ROW_GAP = 2;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 6px 10px;
+      padding: 3px 8px;
+      min-height: 28px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
@@ -559,8 +554,8 @@ const ROW_GAP = 2;
     .dc-pf-row {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
+      gap: 5px;
+      flex-shrink: 0;
     }
 
     .dc-pf-title,
@@ -585,24 +580,21 @@ const ROW_GAP = 2;
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
-      background: var(--dc-bg-surface-alt);
-      border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
     .dc-pf-tab {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 5px 9px;
-      border: 1px solid transparent;
-      border-bottom: 2px solid transparent;
-      border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
+      gap: 4px;
+      padding: 3px 7px;
+      border: none;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
-      font-size: 11px;
+      font-size: 11.5px;
       cursor: pointer;
       white-space: nowrap;
       flex: none;
@@ -614,10 +606,9 @@ const ROW_GAP = 2;
     }
 
     .dc-pf-tab[aria-selected='true'] {
-      background: var(--dc-bg-toolwindow);
-      color: var(--dc-text);
-      border-color: var(--dc-border-subtle);
-      border-bottom-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
+      font-weight: 600;
     }
 
     .dc-pf-badge {

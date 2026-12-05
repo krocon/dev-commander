@@ -39,29 +39,8 @@ input:focus-visible {
   box-shadow: var(--dc-focus-ring);
 }
 
-/* GuiExpert Table theme token bridge */
+/* GuiExpert Table theme token bridge (full token set lives in @dev-commander/ui-kit themes.css) */
 .dc-grid-host {
   height: 100%;
   width: 100%;
-  --ge-table-bg: var(--dc-bg-surface);
-  --ge-table-header-bg: var(--dc-bg-surface-alt);
-  --ge-table-header-text: var(--dc-text-muted);
-  --ge-table-body-text: var(--dc-text);
-  --ge-table-border: var(--dc-border-subtle);
-  --ge-table-hover-bg: var(--dc-bg-hover);
-  --ge-table-selected-bg: var(--dc-bg-selected);
-}
-
-.dc-grid-host .ge-table-label,
-.dc-grid-host .ge-table-col-div {
-  color: var(--dc-text);
-  border-color: var(--dc-border-subtle);
-}
-
-.dc-grid-host .ge-table-header {
-  background-color: var(--dc-bg-surface-alt);
-}
-
-.dc-grid-host .ge-table-body {
-  background-color: var(--dc-bg-surface);
 }

@@ -16,11 +16,11 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await themeSelect.selectOption('islands-dark');
     await expect(page.locator('html')).toHaveAttribute('data-dc-theme', 'islands-dark');
 
-    // 3. Open Git Log, Terminal, File Compare, and Find in Files bottom tabs
-    await page.getByRole('tab', { name: /Git Log/i }).click();
-    await page.getByRole('tab', { name: /Terminal/i }).click();
-    await page.getByRole('tab', { name: /Find in Files/i }).click();
-    await page.getByRole('tab', { name: /File Compare/i }).click();
+    // 3. Open Git, Terminal, Find, and Compare bottom tabs
+    await page.getByRole('tab', { name: /^Git$/i }).click();
+    await page.getByRole('tab', { name: /^Terminal$/i }).click();
+    await page.getByRole('tab', { name: /^Find$/i }).click();
+    await page.getByRole('tab', { name: /^Compare$/i }).click();
 
     // 4. Hide and restore the bottom tool window via header hide button, status bar pill, and toolbar button
     await page.getByRole('button', { name: 'Hide bottom tool window' }).click();
@@ -153,5 +153,50 @@ test.describe('Dev Commander Core IDE Journeys', () => {
     await dialog.getByRole('button', { name: 'Load Disk Version' }).click();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     await expect(page.locator('.se-viewport')).toContainText('External Editor V2');
+  });
+
+  test('Prompt 047: keeps toolbar, stripe, bottom tabs, and panel data unclipped at 1440x900 and 1100x760 in Light & Dark modes', async ({
+    page,
+  }) => {
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1100, height: 760 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+
+      for (const themeId of ['islands-light', 'islands-dark'] as const) {
+        await page.locator('#quick-theme-select').selectOption(themeId);
+        await expect(page.locator('html')).toHaveAttribute('data-dc-theme', themeId);
+
+        // Top toolbar Settings button must stay completely inside the viewport
+        const settingsBox = await page
+          .getByRole('button', { name: 'Open Appearance Settings' })
+          .boundingBox();
+        expect(settingsBox).not.toBeNull();
+        expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(vp.width + 1);
+
+        // Left stripe buttons must stay strictly inside the viewport height (above status bar)
+        const statusBox = await page.locator('footer.status-bar').boundingBox();
+        expect(statusBox).not.toBeNull();
+        const lastLeftBtnBox = await page
+          .locator('nav[aria-label="Left Tool Windows"] .stripe-btn')
+          .last()
+          .boundingBox();
+        expect(lastLeftBtnBox).not.toBeNull();
+        expect(lastLeftBtnBox!.y + lastLeftBtnBox!.height).toBeLessThanOrEqual(statusBox!.y + 2);
+
+        // Status bar stays honest: no fabricated CPU/RAM or Indexed numbers
+        const statusText = (await page.locator('footer.status-bar').textContent()) ?? '';
+        expect(statusText).not.toContain('CPU ');
+        expect(statusText).not.toContain('Indexed 2412');
+
+        // Default 230px bottom dock leaves generous data height in Git & Remote/K8s
+        await page.getByRole('tab', { name: /^Git$/i }).click();
+        const gitGridBox = await page.locator('.bottom-island dc-data-grid').first().boundingBox();
+        expect(gitGridBox).not.toBeNull();
+        expect(gitGridBox!.height).toBeGreaterThanOrEqual(100);
+      }
+    }
   });
 });

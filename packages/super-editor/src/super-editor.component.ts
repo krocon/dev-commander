@@ -574,11 +574,10 @@ function buildRenderedLines(
     <div class="se-shell">
       <!-- Multi-Tab Bar & Split / View Controls -->
       <div class="se-tabbar">
-        <div class="se-tabs" role="tablist" aria-label="Open editor buffers">
+        <div class="se-tabs" role="region" aria-label="Open editor buffers">
           @for (tab of orderedBuffers(); track tab.id) {
             <div
               class="se-tab"
-              role="presentation"
               draggable="true"
               [class.active]="tab.id === activeBufferId()"
               [class.pinned]="isTabPinned(tab.id)"
@@ -591,9 +590,8 @@ function buildRenderedLines(
             >
               <button
                 type="button"
-                role="tab"
                 class="se-tab-select"
-                [attr.aria-selected]="tab.id === activeBufferId()"
+                [attr.aria-current]="tab.id === activeBufferId() ? 'page' : null"
                 [title]="tab.path ?? tab.title"
                 (click)="onTabSelect(tab.id)"
                 (dblclick)="promotePreviewTab(tab.id)"
@@ -622,16 +620,16 @@ function buildRenderedLines(
               </button>
             </div>
           }
-          <button
-            type="button"
-            class="se-icon-btn"
-            aria-label="New untitled buffer"
-            title="New buffer"
-            (click)="createUntitledBuffer()"
-          >
-            <dc-icon name="plus" [size]="13" />
-          </button>
         </div>
+        <button
+          type="button"
+          class="se-icon-btn se-new-tab-btn"
+          aria-label="New untitled buffer"
+          title="New buffer"
+          (click)="createUntitledBuffer()"
+        >
+          <dc-icon name="plus" [size]="13" />
+        </button>
 
         <div class="se-tab-actions" role="toolbar" aria-label="Editor view controls">
           @if (isSvgActiveBuffer()) {
@@ -1268,89 +1266,91 @@ function buildRenderedLines(
         }
       </div>
 
-      <!-- Clickable Status Strip -->
-      <footer class="se-status" aria-label="Editor status bar">
-        <div class="se-status-left">
-          <span class="se-status-item">{{ caretLabel() }}</span>
-          @if (selectionLabel(); as selInfo) {
-            <span class="se-status-item se-status-accent">{{ selInfo }}</span>
-          }
-        </div>
-        <div class="se-status-right">
-          <button
-            type="button"
-            class="se-status-btn se-lock-btn"
-            [class.active]="readOnly()"
-            [attr.aria-pressed]="readOnly()"
-            [attr.aria-label]="readOnly() ? 'Disable read-only mode' : 'Enable read-only mode'"
-            [title]="readOnly() ? 'Read-Only (click to unlock)' : 'Writable (click to lock)'"
-            (click)="toggleReadOnly()"
-          >
-            <dc-icon
-              [name]="readOnly() ? 'lock' : 'unlock'"
-              [size]="11"
-              [tone]="readOnly() ? 'warning' : 'muted'"
-            />
-            <span>{{ readOnly() ? 'Read-Only' : 'RW' }}</span>
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            aria-label="Cycle line number mode"
-            title="Cycle Absolute / Relative / Hybrid line numbers"
-            (click)="cycleLineNumberMode()"
-          >
-            Ln: {{ lineNumberMode() }}
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            [class.active]="activeBufferHasFileTypeOverride()"
-            aria-label="Override file type"
-            title="Click to Override File Type"
-            (click)="openActiveFileTypePicker()"
-          >
-            {{ languageLabel() }}
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            [class.active]="encodingPickerOpen()"
-            aria-label="Change file encoding"
-            title="Reopen or Save with Encoding"
-            (click)="toggleEncodingPicker()"
-          >
-            {{ encodingLabel() }}
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            aria-label="Toggle line ending"
-            title="Click to cycle LF / CRLF / CR"
-            (click)="cycleLineEnding()"
-          >
-            {{ lineEndingLabel() }}
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            aria-label="Toggle indentation style"
-            title="Click to toggle spaces and tabs"
-            (click)="toggleIndentStyle()"
-          >
-            {{ indentLabel() }}
-          </button>
-          <button
-            type="button"
-            class="se-status-btn"
-            aria-label="Reset editor font size"
-            title="Cmd/Ctrl+Wheel to zoom; click to reset"
-            (click)="fontSize.set(13)"
-          >
-            {{ fontSize() }}px
-          </button>
-        </div>
-      </footer>
+      <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
+      @if (showStatusBar()) {
+        <footer class="se-status" aria-label="Editor status bar">
+          <div class="se-status-left">
+            <span class="se-status-item">{{ caretLabel() }}</span>
+            @if (selectionLabel(); as selInfo) {
+              <span class="se-status-item se-status-accent">{{ selInfo }}</span>
+            }
+          </div>
+          <div class="se-status-right">
+            <button
+              type="button"
+              class="se-status-btn se-lock-btn"
+              [class.active]="readOnly()"
+              [attr.aria-pressed]="readOnly()"
+              [attr.aria-label]="readOnly() ? 'Disable read-only mode' : 'Enable read-only mode'"
+              [title]="readOnly() ? 'Read-Only (click to unlock)' : 'Writable (click to lock)'"
+              (click)="toggleReadOnly()"
+            >
+              <dc-icon
+                [name]="readOnly() ? 'lock' : 'unlock'"
+                [size]="11"
+                [tone]="readOnly() ? 'warning' : 'muted'"
+              />
+              <span>{{ readOnly() ? 'Read-Only' : 'RW' }}</span>
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              aria-label="Cycle line number mode"
+              title="Cycle Absolute / Relative / Hybrid line numbers"
+              (click)="cycleLineNumberMode()"
+            >
+              Ln: {{ lineNumberMode() }}
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              [class.active]="activeBufferHasFileTypeOverride()"
+              aria-label="Override file type"
+              title="Click to Override File Type"
+              (click)="openActiveFileTypePicker()"
+            >
+              {{ languageLabel() }}
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              [class.active]="encodingPickerOpen()"
+              aria-label="Change file encoding"
+              title="Reopen or Save with Encoding"
+              (click)="toggleEncodingPicker()"
+            >
+              {{ encodingLabel() }}
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              aria-label="Toggle line ending"
+              title="Click to cycle LF / CRLF / CR"
+              (click)="cycleLineEnding()"
+            >
+              {{ lineEndingLabel() }}
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              aria-label="Toggle indentation style"
+              title="Click to toggle spaces and tabs"
+              (click)="toggleIndentStyle()"
+            >
+              {{ indentLabel() }}
+            </button>
+            <button
+              type="button"
+              class="se-status-btn"
+              aria-label="Reset editor font size"
+              title="Cmd/Ctrl+Wheel to zoom; click to reset"
+              (click)="fontSize.set(13)"
+            >
+              {{ fontSize() }}px
+            </button>
+          </div>
+        </footer>
+      }
     </div>
   `,
   styles: `
@@ -1409,6 +1409,7 @@ function buildRenderedLines(
     .se-tabs {
       display: flex;
       align-items: flex-end;
+      flex: 1 1 auto;
       gap: 0;
       height: 36px;
       overflow-x: auto;
@@ -1417,6 +1418,11 @@ function buildRenderedLines(
       min-width: 0;
       padding: 0;
       margin: 0;
+    }
+
+    .se-new-tab-btn {
+      align-self: center;
+      flex-shrink: 0;
     }
 
     .se-tabs::-webkit-scrollbar {
@@ -1576,7 +1582,7 @@ function buildRenderedLines(
     .se-md-mode-btn.active {
       background: var(--dc-bg-surface);
       color: var(--dc-text);
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      box-shadow: var(--dc-shadow-sm);
     }
 
     .se-md-preview-pane {
@@ -2293,19 +2299,23 @@ function buildRenderedLines(
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 2px 14px 4px;
+      gap: 10px;
+      padding: 2px 12px 3px;
       min-height: var(--dc-statusbar-h);
       font-size: 11px;
       color: var(--dc-text-muted);
       background: var(--ed-bg);
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
 
     .se-status-left,
     .se-status-right {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+      flex-shrink: 0;
     }
 
     .se-status-accent {
@@ -2385,6 +2395,7 @@ export class SuperEditorComponent {
   readonly fontLigatures = model<boolean>(true);
   readonly blockCaret = model<boolean>(false);
   readonly colorCodedTabs = model<boolean>(true);
+  readonly showStatusBar = input<boolean>(true);
   readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();

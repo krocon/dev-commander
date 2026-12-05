@@ -274,6 +274,8 @@ export class CodeAnalysisService {
   private seq = 300;
 
   // --- Background Indexer ---
+  /** Only true once real Rust dc-index stats have been hydrated for an active workspace. */
+  readonly hasLiveIndex = signal<boolean>(false);
   readonly indexStatus = signal<IndexStatusSummary>(INITIAL_INDEX_STATUS);
 
   readonly indexedFiles = computed<number>(() => this.indexStatus().indexedFiles);

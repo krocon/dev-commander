@@ -73,3 +73,12 @@ Zweigeteilter Dialog mit Suchfeld links (Baum-Navigation), Breadcrumb-Header rec
    - **Interaktive Live-Vorschau** mit Beispielcode fuer TODOs, Links, Suche, Folding, Live-Templates, Injected Languages und Code-Inspections (Error, Warning, Weak Warning, Deprecated, Unused, Unknown) inkl. Scrollbar-Markierungen.
 6. **Weitere Bereiche im Einstellungsbaum:**
    - Version Control (Git, Diff & Merge), Directories (Mark Sources/Excluded), Build/Execution/Deployment (Docker, Run), Languages & Frameworks (JavaScript/TypeScript, Node/npm/pnpm, Angular, NestJS, React, Vue, Rust/Cargo, SQL), Tools (Terminal, AI Assistants: Claude Code, ChatGPT, Gemini).
+
+---
+
+## 5. Wave-4 Usability- & Islands-Chrome-Standard (Prompt 047)
+
+- **Left Stripe:** Standardmaessig max. 6 gepinnte Kern-Tools (`Project`, `Outline`, `pnpm`, `Docker`, `Tests`, `Marks`) + `More (...)` Overflow-Menue fuer weitere Pro-Tools (`Security`, `Analysis`, `Arch`, `Market`, `Tools`, `Ext`), inkl. Rechtsklick `Pin to Stripe` / `Unpin from Stripe` (im Layout persistiert).
+- **Bottom Dock:** Kompakte, jargonfreie Tab-Labels (`Git`, `Terminal`, `Find`, `Compare`, `Problems`, `Debug`, `Services`) + `More (...)` Overflow (`Web Studio`, `Profiler`, `Remote / K8s`) und **`Open in Editor Tab`**-Aktion fuer grosse Arbeitsflaechen (`Git`, `Compare`, `Web Studio`, `Profiler`, `Remote / K8s`, `Architecture`).
+- **Responsive Chrome (`1100x760` bis `4K`):** Top-Toolbar klappt sekundaere Button-Labels unter `1260px` ein; einheitliche IDE-Statusleiste ohne doppelte Editor-Statusleiste und ohne erfundene CPU-/RAM-/Index-Zahlen; doppelte HTML-Menueleiste wird auf macOS-Desktop automatisch ausgeblendet; Welcome Screen bei 0 offenen Tabs/Desktop-Start ohne Projekt.
+- **24 Themes & GuiExpert Table:** Vollstaendige `[data-ed-scheme]`-Bloecke fuer alle 24 Schemata (inkl. 5 ergaenzter Light-Schemata und `--syn-operator`/`--ed-diff-*` fuer alle 9 Dark-Schemata), vollstaendige `--ge-table-*`-Token-Bruecke + `data-theme`-Sync, wirksamer `--dc-ui-zoom`, Theme-bewusste Color-Scheme-Live-Vorschau und `cellDiv.replaceChildren()` in allen Custom Cell Renderern.

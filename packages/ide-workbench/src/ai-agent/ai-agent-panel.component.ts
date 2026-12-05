@@ -7,10 +7,11 @@ import {
   TableModelIf,
   TableOptions,
   px120,
+  px140,
   px180,
   px220,
+  px70,
   px80,
-  px90,
 } from '@guiexpert/table';
 import {
   AgentApprovalPolicy,
@@ -33,10 +34,10 @@ interface AiAgentTabDescriptor {
 }
 
 const AGENT_TABS: readonly AiAgentTabDescriptor[] = [
-  { id: 'agent', label: 'Agent Mode', icon: 'bot' },
-  { id: 'diffReview', label: 'Diff Review', icon: 'git-diff' },
-  { id: 'codeReview', label: 'Code Review', icon: 'shield' },
-  { id: 'codebaseQa', label: 'Codebase Q&A', icon: 'search' },
+  { id: 'agent', label: 'Agent', icon: 'bot' },
+  { id: 'diffReview', label: 'Diff', icon: 'git-diff' },
+  { id: 'codeReview', label: 'Review', icon: 'shield' },
+  { id: 'codebaseQa', label: 'Q&A', icon: 'search' },
 ];
 
 const SEVERITY_OPTIONS: readonly ('all' | AiReviewSeverity)[] = [
@@ -60,17 +61,20 @@ const QUICK_GOALS: readonly string[] = [
     class: 'dc-ai-agent-panel-host',
   },
   template: `
-    <section
-      class="dc-ag-panel"
-      aria-label="AI Agent Mode, Diff Review, Code Review, and Codebase Q&A"
-    >
+    <section class="dc-ag-panel" aria-label="AI Agent Mode">
       <header class="dc-ag-header">
         <div class="dc-ag-title-row">
           <span class="dc-ag-title">
-            <dc-icon name="bot" [size]="15" tone="accent" />
-            <span>AI Agent Mode</span>
+            <dc-icon name="bot" [size]="14" tone="accent" />
+            <span>AI Agent</span>
             <span class="dc-ag-pill" [attr.data-status]="agent.runStatus()">
               {{ runStatusLabel() }}
+            </span>
+            <span
+              class="dc-ag-pill"
+              title="Offline preview until a live LLM provider is configured"
+            >
+              Preview
             </span>
           </span>
 
@@ -734,10 +738,11 @@ const QUICK_GOALS: readonly string[] = [
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
+      padding: 3px 6px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
@@ -745,11 +750,10 @@ const QUICK_GOALS: readonly string[] = [
       position: relative;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 5px 9px;
+      gap: 4px;
+      padding: 3px 7px;
       border: 1px solid transparent;
-      border-bottom: 2px solid transparent;
-      border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
+      border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text-muted);
       font-size: 11px;
@@ -1142,10 +1146,10 @@ export class AiAgentPanelComponent {
     return TableFactory.createTableModel({
       rows,
       columnDefs: [
-        ColumnDef.create({ property: 'file', headerLabel: 'File', width: px220 }),
-        ColumnDef.create({ property: 'diff', headerLabel: '+ / -', width: px90 }),
-        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px90 }),
-        ColumnDef.create({ property: 'summary', headerLabel: 'Summary', width: px220 }),
+        ColumnDef.create({ property: 'file', headerLabel: 'File', width: px140 }),
+        ColumnDef.create({ property: 'diff', headerLabel: '+ / -', width: px70 }),
+        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px70 }),
+        ColumnDef.create({ property: 'summary', headerLabel: 'Summary', width: px140 }),
       ],
     });
   });

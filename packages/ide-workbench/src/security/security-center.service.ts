@@ -560,6 +560,9 @@ export class SecurityCenterService {
       .reduce((acc, proc) => acc + proc.ramMb, 0),
   );
 
+  /** Only true once real OS process telemetry has been hydrated from the Rust backend. */
+  readonly hasLiveTelemetry = signal<boolean>(false);
+
   readonly totalCpuPct = computed<number>(() => {
     const sum = this.processes()
       .filter((proc) => proc.status !== 'stopped')

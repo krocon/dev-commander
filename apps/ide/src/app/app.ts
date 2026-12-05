@@ -146,6 +146,7 @@ import {
   ContextMenuService,
   DcFileIconComponent,
   DcIconComponent,
+  DcIconName,
   IconThemeService,
   KeyboardDispatcherService,
   LayoutService,
@@ -160,6 +161,134 @@ import {
 } from '@dev-commander/ui-kit';
 import { AppInfo, IdeBackendApi, ShellProfile } from './core/backend/ide-backend.api';
 import { listenDesktopEvent } from './core/backend/ipc';
+
+interface LeftToolDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly ariaLabel: string;
+  readonly tooltip: string;
+  readonly icon: DcIconName;
+}
+
+interface BottomToolDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: DcIconName;
+}
+
+export type EditorWorkspacePanelKind =
+  'git' | 'compare' | 'web-studio' | 'profiler' | 'remote' | 'arch';
+
+const LEFT_STRIPE_TOOLS: readonly LeftToolDescriptor[] = [
+  {
+    id: 'project',
+    label: 'Project',
+    ariaLabel: 'Project Explorer',
+    tooltip: 'Project Explorer (Cmd+1)',
+    icon: 'folder',
+  },
+  {
+    id: 'structure',
+    label: 'Outline',
+    ariaLabel: 'Structure Outline',
+    tooltip: 'Structure Outline (Cmd+7)',
+    icon: 'structure',
+  },
+  {
+    id: 'npm',
+    label: 'pnpm',
+    ariaLabel: 'npm and pnpm Scripts',
+    tooltip: 'npm / pnpm Scripts',
+    icon: 'package',
+  },
+  {
+    id: 'docker',
+    label: 'Docker',
+    ariaLabel: 'Docker and Registry Explorer',
+    tooltip: 'Docker & Registry Explorer',
+    icon: 'docker',
+  },
+  {
+    id: 'tests',
+    label: 'Tests',
+    ariaLabel: 'Test Explorer and Coverage',
+    tooltip: 'Test Explorer & Live Unit Testing (Cmd+4)',
+    icon: 'flask',
+  },
+  {
+    id: 'bookmarks',
+    label: 'Marks',
+    ariaLabel: 'Bookmarks',
+    tooltip: 'Bookmarks',
+    icon: 'bookmark',
+  },
+  {
+    id: 'power-tools',
+    label: 'Tools',
+    ariaLabel: 'Power Tools (Scratches, SSR, TODOs, Timeline)',
+    tooltip: 'Power Tools (Scratches, SSR, TODOs, Hierarchy, Timeline, Macros)',
+    icon: 'layers',
+  },
+  {
+    id: 'extensions',
+    label: 'Ext',
+    ariaLabel: 'Extensions and VS Code Importer',
+    tooltip: 'Extensions & VS Code / WebStorm Importer (Cmd+Shift+X)',
+    icon: 'puzzle',
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    ariaLabel: 'Security, Recovery and Diagnostics',
+    tooltip: 'Security Center, Workspace Trust, Recovery & Diagnostics',
+    icon: 'shield',
+  },
+  {
+    id: 'analysis',
+    label: 'Analysis',
+    ariaLabel: 'Code Analysis, Metrics and Indexer',
+    tooltip: 'Code Analysis, Complexity, Clones, Dead Code & Indexer',
+    icon: 'activity',
+  },
+  {
+    id: 'arch',
+    label: 'Arch',
+    ariaLabel: 'Architecture and Dependency Graph',
+    tooltip: 'Architecture, Dependency Graph, Cycles & Impact Analysis',
+    icon: 'network',
+  },
+  {
+    id: 'marketplace',
+    label: 'Market',
+    ariaLabel: 'Plugin Marketplace and Extension Host',
+    tooltip: 'Plugin Marketplace (Open VSX) & Sandboxed Extension Host',
+    icon: 'store',
+  },
+];
+
+const BOTTOM_PRIMARY_TOOLS: readonly BottomToolDescriptor[] = [
+  { id: 'git', label: 'Git', icon: 'git-branch' },
+  { id: 'terminal', label: 'Terminal', icon: 'terminal' },
+  { id: 'find', label: 'Find', icon: 'search' },
+  { id: 'compare', label: 'Compare', icon: 'git-diff' },
+  { id: 'problems', label: 'Problems', icon: 'warning' },
+  { id: 'debug', label: 'Debug', icon: 'debug' },
+  { id: 'services', label: 'Services', icon: 'server' },
+];
+
+const BOTTOM_OVERFLOW_TOOLS: readonly BottomToolDescriptor[] = [
+  { id: 'web-studio', label: 'Web Studio', icon: 'globe' },
+  { id: 'profiler', label: 'Profiler', icon: 'flame' },
+  { id: 'remote', label: 'Remote / K8s', icon: 'cloud' },
+];
+
+const EXPANDABLE_BOTTOM_PANELS = new Set<string>([
+  'git',
+  'compare',
+  'web-studio',
+  'profiler',
+  'remote',
+]);
 
 interface EditorFileTab {
   readonly id: string;
@@ -540,11 +669,97 @@ export class App implements OnInit {
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
 
-  readonly initialEditorBuffers: readonly CreateBufferOptions[] = INITIAL_FILES.map((file) => ({
-    title: file.name,
-    path: file.path,
-    text: file.lines.map((l) => l.text).join('\n'),
-  }));
+  readonly initialEditorBuffers: readonly CreateBufferOptions[] = this.backend.isDesktop
+    ? []
+    : INITIAL_FILES.map((file) => ({
+        title: file.name,
+        path: file.path,
+        text: file.lines.map((l) => l.text).join('\n'),
+      }));
+
+  readonly leftStripeCatalog = LEFT_STRIPE_TOOLS;
+  readonly bottomPrimaryTools = BOTTOM_PRIMARY_TOOLS;
+  readonly bottomOverflowTools = BOTTOM_OVERFLOW_TOOLS;
+
+  readonly pinnedLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
+    const pinnedIds = this.layoutService.pinnedLeftTools();
+    return pinnedIds
+      .map((id) => LEFT_STRIPE_TOOLS.find((t) => t.id === id))
+      .filter((t): t is LeftToolDescriptor => t !== undefined);
+  });
+
+  readonly overflowLeftToolItems = computed<readonly LeftToolDescriptor[]>(() => {
+    const pinnedSet = new Set(this.layoutService.pinnedLeftTools());
+    return LEFT_STRIPE_TOOLS.filter((t) => !pinnedSet.has(t.id));
+  });
+
+  readonly isOverflowLeftToolActive = computed<boolean>(() => {
+    const dock = this.layoutService.leftDock();
+    if (!dock.open) {
+      return false;
+    }
+    return this.overflowLeftToolItems().some((t) => t.id === dock.primaryToolId);
+  });
+
+  readonly activeOverflowBottomTool = computed<BottomToolDescriptor | null>(() => {
+    const activeId = this.layoutService.bottomDock().activeToolId;
+    return BOTTOM_OVERFLOW_TOOLS.find((t) => t.id === activeId) ?? null;
+  });
+
+  readonly canOpenActiveBottomInEditorTab = computed<boolean>(() =>
+    EXPANDABLE_BOTTOM_PANELS.has(this.layoutService.bottomDock().activeToolId),
+  );
+
+  readonly activeEditorWorkspacePanel = signal<EditorWorkspacePanelKind | null>(null);
+
+  readonly activeEditorWorkspacePanelMeta = computed<{
+    readonly title: string;
+    readonly icon: DcIconName;
+  } | null>(() => {
+    switch (this.activeEditorWorkspacePanel()) {
+      case 'git':
+        return { title: 'Git Log & Changes', icon: 'git-branch' };
+      case 'compare':
+        return { title: 'File Compare & Merge', icon: 'git-diff' };
+      case 'web-studio':
+        return { title: 'Web Studio', icon: 'globe' };
+      case 'profiler':
+        return { title: 'Performance Profiler', icon: 'flame' };
+      case 'remote':
+        return { title: 'Remote & Kubernetes', icon: 'cloud' };
+      case 'arch':
+        return { title: 'Architecture & Dependency Graph', icon: 'network' };
+      default:
+        return null;
+    }
+  });
+
+  readonly isMacPlatform = computed<boolean>(() => {
+    const infoOs = this.appInfo()?.os?.toLowerCase() ?? '';
+    if (infoOs.includes('mac') || infoOs.includes('darwin')) {
+      return true;
+    }
+    return (
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
+    );
+  });
+
+  /** On macOS Desktop, hide the duplicate HTML menu bar since native macOS menu bar is installed. */
+  readonly showInAppMenuBar = computed<boolean>(
+    () => !this.backend.isDesktop || !this.isMacPlatform(),
+  );
+
+  readonly openEditorBufferCount = computed<number>(
+    () => this.editorRef()?.buffers().length ?? this.initialEditorBuffers.length,
+  );
+
+  readonly showWelcomeScreen = computed<boolean>(
+    () => this.activeEditorWorkspacePanel() === null && this.openEditorBufferCount() === 0,
+  );
+
+  readonly recentWelcomeProjects = computed(() =>
+    this.explorerService.recentProjects().slice(0, 5),
+  );
 
   readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
     const text = this.activeBufferText();
@@ -1150,6 +1365,7 @@ export class App implements OnInit {
   }
 
   private async openFileInEditor(path: string, line = 1, column = 1): Promise<void> {
+    this.activeEditorWorkspacePanel.set(null);
     const editor = this.editorRef();
     if (editor) {
       await editor.openFileAt(path, line, column);
@@ -1800,12 +2016,150 @@ export class App implements OnInit {
   }
 
   selectFile(fileId: string): void {
+    this.activeEditorWorkspacePanel.set(null);
     this.activeFileId.set(fileId);
     this.layoutService.openTabInPane(this.layoutService.activePaneId(), fileId);
     const tab = this.files().find((f) => f.id === fileId);
     if (tab) {
       void this.editorRef()?.openFileAt(tab.path, 1, 1, tab.lines.map((l) => l.text).join('\n'));
     }
+  }
+
+  openLeftToolMoreMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const overflow = this.overflowLeftToolItems();
+    const items: ContextMenuItem[] = [
+      ...overflow.map((tool) => ({
+        id: `left-more.${tool.id}`,
+        label: tool.label,
+        icon: tool.icon,
+        action: () => this.selectLeftTool(tool.id),
+      })),
+      ...overflow.map((tool, index) => ({
+        id: `left-pin.${tool.id}`,
+        label: `Pin ${tool.label} to Stripe`,
+        icon: 'pin' as DcIconName,
+        separatorBefore: index === 0,
+        action: () => this.layoutService.togglePinLeftTool(tool.id),
+      })),
+      {
+        id: 'left-more.split',
+        label:
+          this.layoutService.leftDock().secondaryToolId === 'structure'
+            ? 'Close Split Outline'
+            : 'Split Sidebar (Outline)',
+        icon: 'split-vertical',
+        separatorBefore: true,
+        action: () => this.toggleLeftSecondary('structure'),
+      },
+    ];
+    this.contextMenu.openAt(
+      rect ? rect.right + 4 : event.clientX,
+      rect ? rect.top : event.clientY,
+      items,
+      'More Tool Windows',
+    );
+  }
+
+  onLeftStripeContextMenu(event: MouseEvent, tool: LeftToolDescriptor): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const pinned = this.layoutService.isLeftToolPinned(tool.id);
+    this.contextMenu.openAt(
+      event.clientX,
+      event.clientY,
+      [
+        {
+          id: `stripe.open.${tool.id}`,
+          label: `Open ${tool.label}`,
+          icon: tool.icon,
+          action: () => this.selectLeftTool(tool.id),
+        },
+        {
+          id: `stripe.pin.${tool.id}`,
+          label: pinned ? `Unpin ${tool.label} from Stripe` : `Pin ${tool.label} to Stripe`,
+          icon: 'pin',
+          action: () => this.layoutService.togglePinLeftTool(tool.id),
+        },
+      ],
+      tool.label,
+    );
+  }
+
+  openBottomOverflowMenu(event: MouseEvent): void {
+    event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    const items: ContextMenuItem[] = this.bottomOverflowTools.map((tool) => ({
+      id: `bottom-more.${tool.id}`,
+      label: tool.label,
+      icon: tool.icon,
+      action: () => this.activateBottomTool(tool.id),
+    }));
+    this.contextMenu.openAt(
+      rect ? rect.left : event.clientX,
+      rect ? Math.max(12, rect.top - 110) : event.clientY,
+      items,
+      'More Bottom Tool Windows',
+    );
+  }
+
+  openPanelInEditorTab(panel: EditorWorkspacePanelKind): void {
+    this.activeEditorWorkspacePanel.set(panel);
+  }
+
+  openActiveBottomInEditorTab(): void {
+    const active = this.layoutService.bottomDock().activeToolId;
+    if (EXPANDABLE_BOTTOM_PANELS.has(active)) {
+      this.activeEditorWorkspacePanel.set(active as EditorWorkspacePanelKind);
+    }
+  }
+
+  closeEditorWorkspacePanel(): void {
+    this.activeEditorWorkspacePanel.set(null);
+  }
+
+  dockEditorWorkspacePanelBack(): void {
+    const panel = this.activeEditorWorkspacePanel();
+    this.activeEditorWorkspacePanel.set(null);
+    if (!panel) {
+      return;
+    }
+    if (panel === 'arch') {
+      this.ensureLeftTool('arch');
+    } else {
+      this.ensureBottomTool(panel);
+    }
+  }
+
+  openWelcomeNewScratch(): void {
+    this.activeEditorWorkspacePanel.set(null);
+    void this.editorRef()?.createUntitledBuffer();
+  }
+
+  openWelcomeClone(): void {
+    this.ensureBottomTool('terminal');
+    this.toastService.show('Run `git clone <url>` in the Terminal to clone a repository', {
+      severity: 'info',
+    });
+  }
+
+  cycleEditorLineEnding(): void {
+    void this.editorRef()?.cycleLineEnding();
+  }
+
+  toggleEditorEncoding(): void {
+    this.editorRef()?.toggleEncodingPicker();
+  }
+
+  toggleEditorIndentStyle(): void {
+    void this.editorRef()?.toggleIndentStyle();
+  }
+
+  openEditorFileTypePicker(): void {
+    this.editorRef()?.openActiveFileTypePicker();
   }
 
   selectLeftTool(tool: string): void {

@@ -77,6 +77,7 @@ export function defaultRegistryUrl(kind: RegistryKind): string {
  * In-memory browser fallback backend so `pnpm start` and Vitest run without a Tauri/Docker daemon.
  */
 export class BrowserDockerBackendFake implements DockerBackendApi {
+  readonly isBrowserFake: boolean = true;
   private simulatedOffline = false;
   private containers: ContainerInfo[] = [
     {
@@ -755,7 +756,7 @@ export class DockerService {
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
 
-  readonly usingBrowserFake = computed(() => this.injectedBackend === null);
+  readonly usingBrowserFake = computed(() => this.backend.isBrowserFake === true);
 
   readonly runningContainerCount = computed(
     () => this.containersSignal().filter((c) => c.state === 'running').length,

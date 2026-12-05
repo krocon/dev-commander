@@ -192,6 +192,11 @@ dev-commander/
 - **Workspace Trust Backend Enforcement**: `BackendState::ensure_workspace_trusted` guards write/delete/replace/generate/shell/preview-server/LSP-discovery IPC commands; `dc-lsp` defaults to untrusted (`node_modules/.bin` skipped) and `dc-remote` blocks all 6 DevContainer lifecycle hooks, `features`, `mounts`, and dangerous `runArgs` unless trusted.
 - **Data-Loss & XSS Guards**: `read_text_file` rejects >16 MB files (use `read_text_file_safe` for read-only truncated previews); `dc://close-requested` + `beforeunload` guard dirty buffers; `ProjectExplorerComponent` requires explicit modal confirmation before deletion; `packages/super-editor/src/safe-html.ts` enforces allowlist DOM sanitization for Markdown, HTML, and SVG previews; `tauri.conf.json` enforces explicit `devCsp` and hardened `csp`.
 
+### Wave-4 Islands UI, Themes & Honest Backends (Prompt 047)
+- **Theme & GuiExpert Table Integration**: All 24 IDE themes and 24 Editor color schemes are explicitly defined in `packages/ui-kit/styles/themes.css`; `ThemeService` synchronizes `data-theme="light|dark"` for `@guiexpert/table`, maps all `--ge-table-*` color tokens on `.dc-grid-host`, couples `--term-ansi-0..15` and `--ed-minimap-slider` to `[data-ed-scheme-mode]`, and activates `--dc-ui-zoom` on `.workbench`.
+- **Honest Adapters & Telemetry**: Status bar CPU/RAM and Indexer pills are gated behind `hasLiveTelemetry` / `hasLiveIndex`; `TauriHttpClientBackend`, `TauriTestBackend`, and `TauriExtensionsBackend` never silently fall back to fabricated `200 OK` responses or demo rows; `DockerService.usingBrowserFake` reflects `backend.isBrowserFake`.
+- **Layout & Accessibility**: `LayoutService` persists `pinnedLeftTools`; `DataGridComponent` exposes `role="region"` and ensures keyboard-focusable virtual scroll rows; all custom GuiExpert cell renderers call `cellDiv.replaceChildren(...)` to prevent virtual-scroll DOM duplication.
+
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
 
 ---

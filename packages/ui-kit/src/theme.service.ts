@@ -125,6 +125,7 @@ export class ThemeService {
 
       root.setAttribute('data-dc-theme', ideTheme.id);
       root.setAttribute('data-dc-theme-mode', ideTheme.mode);
+      root.setAttribute('data-theme', ideTheme.mode);
       root.setAttribute('data-ed-scheme', editorScheme.id);
       root.setAttribute('data-ed-scheme-mode', editorScheme.mode);
       root.setAttribute('data-dc-compact', String(current.compactMode));

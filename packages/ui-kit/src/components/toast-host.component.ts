@@ -7,11 +7,12 @@ import { ToastService } from './toast.service';
   selector: 'dc-toast-host',
   imports: [DcIconComponent],
   template: `
-    <div class="dc-toast-stack" aria-live="polite" aria-atomic="false">
+    <div class="dc-toast-stack" aria-atomic="false">
       @for (toast of toastService.toasts(); track toast.id) {
         <div
           class="dc-toast"
-          role="status"
+          [attr.role]="toast.severity === 'error' ? 'alert' : 'status'"
+          [attr.aria-live]="toast.severity === 'error' ? 'assertive' : 'polite'"
           [class.info]="toast.severity === 'info'"
           [class.success]="toast.severity === 'success'"
           [class.warning]="toast.severity === 'warning'"
