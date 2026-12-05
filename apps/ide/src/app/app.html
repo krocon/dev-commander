@@ -1106,6 +1106,40 @@
     </div>
   </footer>
 
+  <!-- Unsaved Changes Window Close Guard (Prompt 046) -->
+  <dc-modal-dialog
+    [open]="unsavedCloseModalOpen()"
+    title="Unsaved Changes"
+    width="480px"
+    [lightDismiss]="false"
+    (closed)="cancelCloseWindow()"
+  >
+    <div class="conflict-modal-body">
+      <p class="conflict-modal-desc">
+        You have {{ dirtyBuffers().length }} unsaved file(s). Save your changes before closing Dev
+        Commander?
+      </p>
+      @if (dirtyBuffers().length > 0) {
+        <ul class="conflict-modal-path">
+          @for (buf of dirtyBuffers(); track buf.id) {
+            <li>{{ buf.path || buf.title }}</li>
+          }
+        </ul>
+      }
+    </div>
+    <div dcModalFooter class="folder-modal-actions">
+      <button #unsavedCancelBtn type="button" class="icon-btn" (click)="cancelCloseWindow()">
+        Cancel
+      </button>
+      <button type="button" class="icon-btn" (click)="discardChangesAndCloseWindow()">
+        Discard Changes
+      </button>
+      <button type="button" class="icon-btn run-btn" (click)="saveAllAndCloseWindow()">
+        Save All &amp; Close
+      </button>
+    </div>
+  </dc-modal-dialog>
+
   <!-- External File Change Conflict Dialog -->
   <dc-modal-dialog
     [open]="externalFileConflict() !== null"

@@ -84,6 +84,10 @@ pub struct FsChangeEvent {
     pub kind: FsChangeKind,
 }
 
+fn entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Safely creates a new file without overwriting an existing entry.
 pub fn create_file(path: &Path, content: Option<&[u8]>) -> DcResult<()> {
     if path.as_os_str().is_empty() {
@@ -92,7 +96,7 @@ pub fn create_file(path: &Path, content: Option<&[u8]>) -> DcResult<()> {
             "File path must not be empty",
         ));
     }
-    if path.exists() {
+    if entry_exists(path) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidInput,
             "Target path already exists",
@@ -110,7 +114,7 @@ pub fn create_directory(path: &Path) -> DcResult<()> {
             "Directory path must not be empty",
         ));
     }
-    if path.exists() {
+    if entry_exists(path) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidInput,
             "Target directory already exists",
@@ -120,40 +124,65 @@ pub fn create_directory(path: &Path) -> DcResult<()> {
     std::fs::create_dir_all(path).map_err(|err| DcError::from_io(err, path))
 }
 
-/// Safely renames a file or directory, refusing to overwrite an existing destination.
+/// Safely renames a file or directory (including broken symlinks), refusing to overwrite an existing destination.
 pub fn rename_entry(from: &Path, to: &Path) -> DcResult<()> {
-    if !from.exists() {
+    if !entry_exists(from) {
         return Err(DcError::with_path(
             DcErrorCode::NotFound,
             "Source path does not exist",
             from,
         ));
     }
-    if to.exists() {
+    if entry_exists(to) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidInput,
             "Destination path already exists",
             to,
         ));
     }
-    if let Some(parent) = to.parent() {
+    if let Ok(meta) = std::fs::symlink_metadata(from)
+        && meta.file_type().is_dir()
+    {
+        ensure_not_descendant(from, to)?;
+    }
+    if let Some(parent) = to.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
     }
     std::fs::rename(from, to).map_err(|err| DcError::from_io(err, to))
 }
 
-fn ensure_not_descendant(from: &Path, to: &Path) -> DcResult<()> {
-    let from_canon = std::fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
-    let to_parent = to
-        .parent()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| match to.file_name() {
-            Some(name) => p.join(name),
-            None => p,
-        })
-        .unwrap_or_else(|| to.to_path_buf());
+fn resolve_path_via_nearest_ancestor(path: &Path) -> PathBuf {
+    let mut current = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(current) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        let Some(name) = current.file_name() else {
+            return path.to_path_buf();
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            return path.to_path_buf();
+        };
+        if parent.as_os_str().is_empty() {
+            return path.to_path_buf();
+        }
+        current = parent;
+    }
+}
 
-    if to_parent.starts_with(&from_canon) {
+fn ensure_not_descendant(from: &Path, to: &Path) -> DcResult<()> {
+    let from_canon = resolve_path_via_nearest_ancestor(from);
+    let to_canon = resolve_path_via_nearest_ancestor(to);
+
+    if to_canon == from_canon || to_canon.starts_with(&from_canon) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidPath,
             "Cannot copy or move a directory into itself",
@@ -173,6 +202,10 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> DcResult<()> {
         let file_type = entry
             .file_type()
             .map_err(|err| DcError::from_io(err, &src_child))?;
+        if file_type.is_symlink() {
+            // Do not follow symlinks recursively during directory copies.
+            continue;
+        }
         if file_type.is_dir() {
             copy_dir_recursive(&src_child, &dst_child)?;
         } else {
@@ -185,25 +218,30 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> DcResult<()> {
 
 /// Copies a file or directory recursively to `to`, refusing to overwrite an existing destination.
 pub fn copy_entry(from: &Path, to: &Path) -> DcResult<()> {
-    if !from.exists() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "Source path does not exist",
-            from,
-        ));
-    }
-    if to.exists() {
+    let meta = std::fs::symlink_metadata(from).map_err(|_| {
+        DcError::with_path(DcErrorCode::NotFound, "Source path does not exist", from)
+    })?;
+    if entry_exists(to) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidInput,
             "Destination path already exists",
             to,
         ));
     }
-    if from.is_dir() {
+    if meta.file_type().is_symlink() {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Refusing to copy symlink target directly",
+            from,
+        ));
+    }
+    if meta.file_type().is_dir() {
         ensure_not_descendant(from, to)?;
         return copy_dir_recursive(from, to);
     }
-    if let Some(parent) = to.parent() {
+    if let Some(parent) = to.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
     }
     std::fs::copy(from, to).map_err(|err| DcError::from_io(err, to))?;
@@ -212,32 +250,33 @@ pub fn copy_entry(from: &Path, to: &Path) -> DcResult<()> {
 
 /// Moves a file or directory to `to`, falling back to recursive copy + delete across volumes.
 pub fn move_entry(from: &Path, to: &Path) -> DcResult<()> {
-    if !from.exists() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "Source path does not exist",
-            from,
-        ));
-    }
-    if to.exists() {
+    let meta = std::fs::symlink_metadata(from).map_err(|_| {
+        DcError::with_path(DcErrorCode::NotFound, "Source path does not exist", from)
+    })?;
+    if entry_exists(to) {
         return Err(DcError::with_path(
             DcErrorCode::InvalidInput,
             "Destination path already exists",
             to,
         ));
     }
-    if from.is_dir() {
+    if meta.file_type().is_dir() {
         ensure_not_descendant(from, to)?;
     }
-    if let Some(parent) = to.parent() {
+    if let Some(parent) = to.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
     }
 
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
-        Err(_) => {
+        Err(rename_err) => {
+            if meta.file_type().is_symlink() {
+                return Err(DcError::from_io(rename_err, to));
+            }
             copy_entry(from, to)?;
-            if from.is_dir() {
+            if meta.file_type().is_dir() {
                 std::fs::remove_dir_all(from).map_err(|err| DcError::from_io(err, from))?;
             } else {
                 std::fs::remove_file(from).map_err(|err| DcError::from_io(err, from))?;
@@ -247,25 +286,21 @@ pub fn move_entry(from: &Path, to: &Path) -> DcResult<()> {
     }
 }
 
-/// Deletes a file or directory either permanently or into a workspace-local trash directory.
+/// Deletes a file, symlink, or directory either permanently or into a workspace-local trash directory.
 pub fn delete_entry(
     path: &Path,
     permanent: bool,
     trash_dir: Option<&Path>,
 ) -> DcResult<DeleteResult> {
-    if !path.exists() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "Path to delete does not exist",
-            path,
-        ));
-    }
+    let meta = std::fs::symlink_metadata(path).map_err(|_| {
+        DcError::with_path(DcErrorCode::NotFound, "Path to delete does not exist", path)
+    })?;
 
     let deleted_path = path.to_string_lossy().into_owned();
-    let is_dir = path.is_dir();
+    let is_real_dir = meta.file_type().is_dir();
 
     if permanent {
-        if is_dir {
+        if is_real_dir {
             std::fs::remove_dir_all(path).map_err(|err| DcError::from_io(err, path))?;
         } else {
             std::fs::remove_file(path).map_err(|err| DcError::from_io(err, path))?;
@@ -949,5 +984,31 @@ mod tests {
         );
 
         drop(watcher);
+    }
+
+    #[test]
+    fn copy_entry_blocks_nested_nonexistent_descendant_and_handles_broken_symlinks() {
+        let root = TempDir::new().expect("temp root");
+        let dir_a = root.path().join("a");
+        fs::create_dir(&dir_a).expect("create a");
+        fs::write(dir_a.join("file.txt"), "hello").expect("write file");
+
+        let nested_dst = dir_a.join("x").join("y");
+        let err = copy_entry(&dir_a, &nested_dst).expect_err("must reject copy into descendant");
+        assert_eq!(err.code, DcErrorCode::InvalidPath);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let broken = root.path().join("broken-link");
+            symlink(root.path().join("missing-target"), &broken).expect("create broken symlink");
+            let renamed = root.path().join("broken-link-renamed");
+            rename_entry(&broken, &renamed).expect("rename broken symlink");
+            assert!(fs::symlink_metadata(&renamed).is_ok());
+
+            let deleted = delete_entry(&renamed, true, None).expect("delete broken symlink");
+            assert!(deleted.permanent);
+            assert!(fs::symlink_metadata(&renamed).is_err());
+        }
     }
 }

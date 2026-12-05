@@ -2954,7 +2954,7 @@ export class SuperEditorComponent {
   }
 
   async saveAllBuffers(): Promise<number> {
-    const dirtyBuffers = this.buffers().filter((b) => b.dirty);
+    const dirtyBuffers = this.buffers().filter((b) => b.dirty && !b.readOnly && !b.truncated);
     for (const buf of dirtyBuffers) {
       const saved = await this.backend.saveBuffer(buf.id);
       this.bufferSaved.emit(saved);
@@ -2996,6 +2996,14 @@ export class SuperEditorComponent {
     this.peekLocations.set([]);
     this.completionOpen.set(false);
     this.hoverCard.set(null);
+    await this.refreshBufferList();
+    const targetBuf = this.buffers().find((b) => b.id === bufferId);
+    if (targetBuf?.truncated || targetBuf?.readOnly) {
+      this.readOnly.set(true);
+      this.readOnlyHint.set(
+        targetBuf.largeFileWarning ?? 'Buffer is opened in read-only mode to prevent data loss.',
+      );
+    }
     await this.refreshPrimaryFrame();
     await this.syncActiveBufferText();
     if (!this.destroyed) {
@@ -3108,12 +3116,20 @@ export class SuperEditorComponent {
   }
 
   toggleReadOnly(): void {
+    const active = this.activeBuffer();
+    if (active?.truncated) {
+      this.readOnly.set(true);
+      this.readOnlyHint.set(
+        active.largeFileWarning ??
+          'Truncated large-file preview is locked read-only to prevent overwriting the full file on disk.',
+      );
+      return;
+    }
     const next = !this.readOnly();
     this.readOnly.set(next);
     if (!next) {
       this.readOnlyHint.set(null);
     }
-    const active = this.activeBuffer();
     if (active) {
       this.emitTabAction('toggleReadOnly', active, next ? 'readonly' : 'writable');
     }

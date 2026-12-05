@@ -139,6 +139,9 @@ export interface BufferSummary {
   lineEnding: LineEnding;
   encoding: EncodingKind;
   indentStyle: IndentStyle;
+  readOnly?: boolean;
+  truncated?: boolean;
+  largeFileWarning?: string | null;
 }
 
 export interface DecorationItem {
@@ -159,6 +162,9 @@ export interface CreateBufferOptions {
   path?: string | null;
   text?: string;
   language?: LanguageId;
+  readOnly?: boolean;
+  truncated?: boolean;
+  largeFileWarning?: string | null;
 }
 
 export type EditOperation =
@@ -313,6 +319,9 @@ interface MemoryBuffer {
   redoStack: BufferSnapshot[];
   decorations: DecorationItem[];
   lastViewport: { firstLine: number; visibleRows: number; firstCol: number; visibleCols: number };
+  readOnly: boolean;
+  truncated: boolean;
+  largeFileWarning: string | null;
 }
 
 export function detectLanguageFromPath(path: string | null | undefined): LanguageId {
@@ -935,6 +944,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       redoStack: [],
       decorations: [],
       lastViewport: { firstLine: 1, visibleRows: 40, firstCol: 0, visibleCols: 160 },
+      readOnly: Boolean(options.readOnly || options.truncated),
+      truncated: Boolean(options.truncated),
+      largeFileWarning: options.largeFileWarning ?? null,
     };
     this.buffers.set(id, buf);
     return this.toSummary(buf);
@@ -957,6 +969,14 @@ export class InMemoryEditorBackend implements EditorBackendApi {
 
   async saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary> {
     const buf = this.requireBuffer(bufferId);
+    if (buf.truncated) {
+      throw new Error(
+        'Refusing to save truncated large-file preview to disk to prevent data loss.',
+      );
+    }
+    if (buf.readOnly) {
+      throw new Error('Buffer is read-only and cannot be saved.');
+    }
     if (targetPath) {
       buf.path = targetPath;
       const normalized = targetPath.replace(/\\/g, '/');
@@ -2237,6 +2257,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       lineEnding: buf.lineEnding,
       encoding: buf.encoding,
       indentStyle: { ...buf.indentStyle },
+      readOnly: buf.readOnly,
+      truncated: buf.truncated,
+      largeFileWarning: buf.largeFileWarning,
     };
   }
 

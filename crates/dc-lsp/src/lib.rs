@@ -16,7 +16,8 @@ pub use client::{
 };
 pub use discovery::{
     DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
-    detect_cargo_workspace_root, detect_language_servers, detect_language_servers_with_env,
+    detect_cargo_workspace_root, detect_language_servers, detect_language_servers_for_trust,
+    detect_language_servers_with_env, detect_language_servers_with_env_and_trust,
     extract_rust_runnable_targets,
 };
 pub use protocol::{

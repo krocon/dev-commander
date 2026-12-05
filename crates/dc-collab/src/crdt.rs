@@ -42,6 +42,16 @@ pub enum CrdtOp {
     },
 }
 
+impl CrdtOp {
+    /// Returns the authenticated replica `SiteId` claiming authorship of this operation.
+    pub const fn author_site(&self) -> SiteId {
+        match self {
+            Self::Insert { id, .. } => id.site,
+            Self::Delete { actor, .. } | Self::Undelete { actor, .. } => *actor,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct RgaNode {
     id: OpId,

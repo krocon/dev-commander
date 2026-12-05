@@ -53,7 +53,8 @@ pub use external_terminal::{
 };
 pub use fs::{
     DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
-    read_directory, read_json_optional, read_text_preview,
+    read_directory, read_json_optional, read_text_preview, resolve_confined_path,
+    resolve_confined_relative_path,
 };
 pub use fs_ops::{
     DeleteResult, FileKind, FsChangeEvent, FsChangeKind, ProjectTreeNode, WorkspaceWatcher,

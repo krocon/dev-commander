@@ -382,7 +382,7 @@ pub fn reparse_after_edit(
                 };
 
                 let mut suffix_nodes = Vec::with_capacity(suffix_raw.len());
-                let old_bytes = compute_byte_len(&tree.lines);
+                let old_bytes = tree.root.end_byte;
                 let byte_delta = new_text.len() as isize - old_bytes as isize;
                 for mut node in suffix_raw.into_iter().rev() {
                     shift_node(&mut node, line_delta, byte_delta);
@@ -1860,6 +1860,7 @@ fn parse_json(slices: &[LineSlice<'_>], text: &str) -> Vec<AstNode> {
         if b == b'"' {
             let start = i;
             i += 1;
+            let mut closed = false;
             while i < len {
                 if bytes[i] == b'\\' && i + 1 < len {
                     i += 2;
@@ -1867,11 +1868,17 @@ fn parse_json(slices: &[LineSlice<'_>], text: &str) -> Vec<AstNode> {
                 }
                 if bytes[i] == b'"' {
                     i += 1;
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
-            let raw_str = &text[start + 1..i.saturating_sub(1).max(start + 1)];
+            let content_end = if closed {
+                i.saturating_sub(1).max(start + 1)
+            } else {
+                i
+            };
+            let raw_str = &text[start + 1..content_end];
             let mut look = i;
             while look < len && bytes[look].is_ascii_whitespace() {
                 look += 1;
@@ -2281,13 +2288,6 @@ fn hash_line(line: &str) -> u64 {
     hasher.finish()
 }
 
-fn compute_byte_len(lines: &[String]) -> usize {
-    if lines.is_empty() {
-        return 0;
-    }
-    lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1)
-}
-
 fn lines_hashes_match(
     old_hashes: &[u64],
     new_hashes: &[u64],
@@ -2473,9 +2473,12 @@ fn byte_to_line_col(slices: &[LineSlice<'_>], byte_offset: usize) -> (usize, usi
     let Some(slice) = slices.get(idx) else {
         return (1, 0);
     };
-    let rel = byte_offset
+    let mut rel = byte_offset
         .saturating_sub(slice.start_byte)
         .min(slice.text.len());
+    while rel > 0 && !slice.text.is_char_boundary(rel) {
+        rel -= 1;
+    }
     let col = slice.text[..rel].chars().count();
     (slice.line_number, col)
 }
@@ -3138,5 +3141,23 @@ Intro text.
         assert_eq!(hits[0].line, 1);
         assert_eq!(hits[1].line, 4);
         assert_eq!(hits[2].line, 4);
+    }
+
+    #[test]
+    fn parse_json_handles_unclosed_multibyte_string_and_crlf_reparse_without_panicking() {
+        let tree = parse_syntax_tree("\"\u{00E4}", LanguageId::Json);
+        assert_eq!(tree.line_count, 1);
+
+        let crlf_before = "function alpha() {\r\n  return '\u{20AC}';\r\n}\r\n\r\nfunction beta() {\r\n  return '\u{00E4}';\r\n}\r\n";
+        let initial = parse_syntax_tree(crlf_before, LanguageId::TypeScript);
+        let crlf_after = "function alpha() {\r\n  return '\u{20AC}\u{20AC}';\r\n}\r\n\r\nfunction beta() {\r\n  return '\u{00E4}';\r\n}\r\n";
+        let reparsed = reparse_after_edit(&initial, crlf_after, 2, 2);
+        let full = parse_syntax_tree(crlf_after, LanguageId::TypeScript);
+        assert_eq!(reparsed.root.children.len(), full.root.children.len());
+        assert_eq!(reparsed.root.end_byte, full.root.end_byte);
+        assert_eq!(
+            reparsed.root.children.last().map(|n| n.start_byte),
+            full.root.children.last().map(|n| n.start_byte)
+        );
     }
 }

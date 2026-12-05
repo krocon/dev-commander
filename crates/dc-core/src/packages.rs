@@ -1,5 +1,7 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::{atomic_write_bytes, atomic_write_json, read_json_optional};
+use crate::fs::{
+    atomic_write_bytes, atomic_write_json, read_json_optional, resolve_confined_relative_path,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -1185,8 +1187,8 @@ pub fn write_generated_files(
     let mut written = Vec::with_capacity(files.len());
     for file in files {
         let rel = sanitize_rel_file_path(&file.rel_path)?;
-        let full_path = workspace_root.join(&rel);
-        if full_path.exists() {
+        let full_path = resolve_confined_relative_path(workspace_root, &rel)?;
+        if std::fs::symlink_metadata(&full_path).is_ok() {
             return Err(DcError::with_path(
                 DcErrorCode::InvalidInput,
                 "Target file already exists",
@@ -1199,18 +1201,34 @@ pub fn write_generated_files(
     Ok(written)
 }
 
+fn has_drive_prefix(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 fn sanitize_target_dir(target_dir: &str) -> DcResult<String> {
-    let normalized = target_dir.trim().replace('\\', "/");
+    let trimmed = target_dir.trim();
+    if trimmed.contains('\0')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_drive_prefix(trimmed)
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Target directory must be a relative workspace path without drive prefixes",
+        ));
+    }
+    let normalized = trimmed.replace('\\', "/");
     let mut parts = Vec::new();
     for segment in normalized.split('/') {
         let seg = segment.trim();
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
+        if seg == ".." || has_drive_prefix(seg) {
             return Err(DcError::new(
                 DcErrorCode::InvalidPath,
-                "Target directory must not contain '..' traversal segments",
+                "Target directory must not contain '..' traversal or drive segments",
             ));
         }
         parts.push(seg);
@@ -1219,16 +1237,27 @@ fn sanitize_target_dir(target_dir: &str) -> DcResult<String> {
 }
 
 fn sanitize_rel_file_path(rel_path: &str) -> DcResult<PathBuf> {
-    let normalized = rel_path.trim().replace('\\', "/");
+    let trimmed = rel_path.trim();
+    if trimmed.contains('\0')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_drive_prefix(trimmed)
+    {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Generated file path must be relative and must not contain drive prefixes",
+        ));
+    }
+    let normalized = trimmed.replace('\\', "/");
     let mut out = PathBuf::new();
     for segment in normalized.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
         }
-        if segment == ".." {
+        if segment == ".." || has_drive_prefix(segment) {
             return Err(DcError::new(
                 DcErrorCode::InvalidPath,
-                "Generated file path must not contain '..'",
+                "Generated file path must not contain '..' or drive prefixes",
             ));
         }
         out.push(segment);
@@ -1690,5 +1719,14 @@ mod tests {
 
         let duplicate = write_generated_files(dir.path(), &files);
         assert!(duplicate.is_err());
+
+        let drive_err = write_generated_files(
+            dir.path(),
+            &[GeneratedFile {
+                rel_path: "C:\\Windows\\evil.ts".to_string(),
+                content: "export {};".to_string(),
+            }],
+        );
+        assert!(drive_err.is_err());
     }
 }

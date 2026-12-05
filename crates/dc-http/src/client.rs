@@ -237,9 +237,10 @@ impl HttpClient {
 
         let mut resolved = interpolate_request(request, &ctx);
 
-        // Load external body file (`< ./payload.json` or `<@ ./payload.json`) if present.
+        // Load external body file (`< ./payload.json` or `<@ ./payload.json`) confined to base_dir.
         if let Some(body_file) = &resolved.body_file {
-            let file_path = resolve_relative_path(body_file, options.base_dir.as_deref());
+            let file_path =
+                resolve_confined_directive_path(body_file, options.base_dir.as_deref())?;
             let path_clone = file_path.clone();
             let raw_body = tokio::task::spawn_blocking(move || {
                 std::fs::read_to_string(&path_clone)
@@ -269,9 +270,9 @@ impl HttpClient {
             response.assertions = evaluate_assertions(&response, &all_assertions);
         }
 
-        // Handle output file directive (`>> ./out.json` / `>>! ./out.json`).
+        // Handle output file directive (`>> ./out.json` / `>>! ./out.json`) confined to base_dir.
         if let Some(output_file) = &resolved.output_file {
-            let target = resolve_relative_path(output_file, options.base_dir.as_deref());
+            let target = resolve_confined_directive_path(output_file, options.base_dir.as_deref())?;
             let overwrite = resolved.output_overwrite;
             let body_bytes = response.body.as_bytes().to_vec();
             let written_path = tokio::task::spawn_blocking(move || {
@@ -482,24 +483,13 @@ async fn execute_with_redirects(
 
     loop {
         let parsed = ParsedUrl::parse(&current_url)?;
-        if parsed.scheme == "https" {
-            let curl_cfg = RedirectExecConfig {
-                max_redirects: cfg.max_redirects.saturating_sub(redirect_count),
-                ..cfg
-            };
-            let mut resp = execute_https_curl(&current_url, &payload, curl_cfg).await?;
-            resp.redirect_count += redirect_count;
-            resp.timing.dns_ms += total_dns_ms;
-            resp.timing.connect_ms += total_connect_ms;
-            resp.timing.tls_ms += total_tls_ms;
-            resp.timing.ttfb_ms += total_ttfb_ms;
-            resp.timing.transfer_ms += total_transfer_ms;
-            resp.timing.total_ms = overall_start.elapsed().as_millis() as u64;
-            return Ok(resp);
-        }
-
-        let mut resp =
-            execute_http_direct(&parsed, &current_url, &payload, cfg.max_response_bytes).await?;
+        // Execute single-hop HTTP or HTTPS so redirect handling (and cross-origin stripping of
+        // Authorization, Cookie, Proxy-Authorization, X-API-Key, etc.) is enforced uniformly.
+        let mut resp = if parsed.scheme == "https" {
+            execute_https_curl(&current_url, &payload, cfg).await?
+        } else {
+            execute_http_direct(&parsed, &current_url, &payload, cfg.max_response_bytes).await?
+        };
 
         total_dns_ms += resp.timing.dns_ms;
         total_connect_ms += resp.timing.connect_ms;
@@ -722,6 +712,70 @@ async fn execute_http_direct(
     ))
 }
 
+fn escape_curl_config_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => {}
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn build_curl_stdin_config(headers: &[HttpHeader], body_file_path: Option<&Path>) -> String {
+    let mut cfg = String::new();
+    for header in headers.iter().filter(|h| h.enabled) {
+        let name = escape_curl_config_value(&header.name);
+        let value = escape_curl_config_value(&header.value);
+        cfg.push_str(&format!("header = \"{name}: {value}\"\n"));
+    }
+    if let Some(path) = body_file_path {
+        let escaped_path = escape_curl_config_value(&path.to_string_lossy());
+        cfg.push_str(&format!("data-binary = \"@{escaped_path}\"\n"));
+    }
+    cfg
+}
+
+struct TempBodyGuard(PathBuf);
+
+impl Drop for TempBodyGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_restricted_temp_body(bytes: &[u8]) -> DcResult<TempBodyGuard> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BODY_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = BODY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(".dc-http-body-{}-{seq}.tmp", std::process::id()));
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|err| DcError::from_io(err, &path))?
+    };
+    #[cfg(not(unix))]
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(|err| DcError::from_io(err, &path))?;
+
+    file.write_all(bytes)
+        .map_err(|err| DcError::from_io(err, &path))?;
+    Ok(TempBodyGuard(path))
+}
+
 async fn execute_https_curl(
     url: &str,
     payload: &WirePayload,
@@ -730,11 +784,33 @@ async fn execute_https_curl(
     let wire_method = payload.method.as_str();
     let headers = payload.headers.as_slice();
     let body = payload.body.as_deref();
-    let follow_redirects = cfg.follow_redirects;
-    let max_redirects = cfg.max_redirects;
     let timeout_ms = cfg.timeout_ms;
     let max_response_bytes = cfg.max_response_bytes;
     let start = Instant::now();
+
+    let send_body = body.filter(|b| !b.is_empty() && !wire_method.eq_ignore_ascii_case("HEAD"));
+    let body_guard = if let Some(body_bytes) = send_body {
+        let owned = body_bytes.to_vec();
+        Some(
+            tokio::task::spawn_blocking(move || write_restricted_temp_body(&owned))
+                .await
+                .map_err(|err| {
+                    DcError::new(
+                        DcErrorCode::Internal,
+                        format!("Failed to create temporary body file: {err}"),
+                    )
+                })??,
+        )
+    } else {
+        None
+    };
+
+    // Pass all headers (including Authorization/Cookie/X-API-Key) via `--config -` on stdin
+    // so secrets NEVER appear in OS process command lines (`ps` / `/proc/<pid>/cmdline`).
+    // Redirects are intentionally NOT handled by curl `-L`; `execute_with_redirects` handles
+    // every hop and strips sensitive headers across origins.
+    let stdin_config = build_curl_stdin_config(headers, body_guard.as_ref().map(|g| g.0.as_path()));
+
     let mut cmd = Command::new("curl");
     cmd.arg("-sS").arg("-i");
 
@@ -744,35 +820,16 @@ async fn execute_https_curl(
         cmd.arg("-X").arg(wire_method);
     }
 
-    if follow_redirects {
-        cmd.arg("-L")
-            .arg("--max-redirs")
-            .arg(max_redirects.to_string());
-    }
-
     let max_time_secs = (timeout_ms as f64 / 1_000.0).max(0.001);
     cmd.arg("--max-time").arg(format!("{max_time_secs:.3}"));
-
-    for header in headers.iter().filter(|h| h.enabled) {
-        cmd.arg("-H")
-            .arg(format!("{}: {}", header.name, header.value));
-    }
-
-    let send_body = body.filter(|b| !b.is_empty() && !wire_method.eq_ignore_ascii_case("HEAD"));
-    if send_body.is_some() {
-        cmd.arg("--data-binary").arg("@-");
-    }
+    cmd.arg("--config").arg("-");
 
     let write_out = format!(
         "\n{CURL_SENTINEL}%{{http_code}}|%{{time_namelookup}}|%{{time_connect}}|%{{time_appconnect}}|%{{time_starttransfer}}|%{{time_total}}|%{{url_effective}}|%{{num_redirects}}"
     );
     cmd.arg("-w").arg(write_out).arg("--").arg(url);
 
-    cmd.stdin(if send_body.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
+    cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
@@ -790,15 +847,16 @@ async fn execute_https_curl(
         }
     })?;
 
-    if let Some(payload) = send_body
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(payload).await.map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed writing request body to curl stdin: {err}"),
-            )
-        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_config.as_bytes())
+            .await
+            .map_err(|err| {
+                DcError::new(
+                    DcErrorCode::IoError,
+                    format!("Failed writing curl config to stdin: {err}"),
+                )
+            })?;
         drop(stdin);
     }
 
@@ -808,6 +866,7 @@ async fn execute_https_curl(
             format!("Failed waiting for curl HTTPS execution: {err}"),
         )
     })?;
+    drop(body_guard);
 
     if !output.status.success() {
         let stderr_msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -1511,15 +1570,17 @@ fn secs_to_ms(secs: f64) -> u64 {
     }
 }
 
-fn resolve_relative_path(raw: &str, base_dir: Option<&str>) -> PathBuf {
-    let p = PathBuf::from(raw);
-    if p.is_absolute() {
-        p
-    } else if let Some(base) = base_dir {
-        Path::new(base).join(p)
-    } else {
-        p
-    }
+fn resolve_confined_directive_path(raw: &str, base_dir: Option<&str>) -> DcResult<PathBuf> {
+    let root = match base_dir {
+        Some(base) if !base.trim().is_empty() => PathBuf::from(base),
+        _ => std::env::current_dir().map_err(|err| {
+            DcError::new(
+                DcErrorCode::InvalidPath,
+                format!("Unable to resolve base directory for file directive: {err}"),
+            )
+        })?,
+    };
+    dc_core::resolve_confined_path(&root, Path::new(raw))
 }
 
 fn write_output_file(target: &Path, bytes: &[u8], overwrite: bool) -> DcResult<PathBuf> {
@@ -2004,5 +2065,36 @@ mod tests {
         assert_eq!(resp.timing.ttfb_ms, 40);
         assert_eq!(resp.timing.transfer_ms, 20);
         assert_eq!(resp.timing.total_ms, 120);
+    }
+
+    #[test]
+    fn confines_file_directives_and_serializes_curl_headers_via_stdin_config() {
+        let base = tempfile::TempDir::new().expect("base dir");
+        assert!(
+            resolve_confined_directive_path(
+                "../outside.json",
+                Some(&base.path().to_string_lossy())
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_confined_directive_path("/etc/passwd", Some(&base.path().to_string_lossy()))
+                .is_err()
+        );
+        assert!(
+            resolve_confined_directive_path("./payload.json", Some(&base.path().to_string_lossy()))
+                .is_ok()
+        );
+
+        let cfg = build_curl_stdin_config(
+            &[HttpHeader {
+                name: "Authorization".to_string(),
+                value: "Bearer \"secret\"\r\nInjected: bad".to_string(),
+                enabled: true,
+            }],
+            None,
+        );
+        assert!(cfg.contains("header = \"Authorization: Bearer \\\"secret\\\"Injected: bad\""));
+        assert_eq!(cfg.lines().count(), 1);
     }
 }

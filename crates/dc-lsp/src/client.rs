@@ -1,6 +1,6 @@
 //! Generic async LSP client and multi-server workspace orchestrator.
 
-use crate::discovery::{DetectedServer, detect_language_servers};
+use crate::discovery::DetectedServer;
 use crate::protocol::{
     LspCodeAction, LspCompletionItem, LspDiagnostic, LspHover, LspInlayHint, LspLocation,
     LspPosition, LspProgressStatus, LspRange, LspServerKind, LspServerState, LspServerStatus,
@@ -982,24 +982,48 @@ impl LspOrchestrator {
         guard.get(&kind).cloned()
     }
 
-    /// Discovers, spawns, and initializes the requested language server for `workspace_root`.
+    /// Discovers, spawns, and initializes the requested language server for `workspace_root`
+    /// in Restricted Mode (`workspace_trusted = false`) by default.
     pub async fn start_server(
         &self,
         workspace_root: &Path,
         kind: LspServerKind,
     ) -> DcResult<LspServerStatus> {
-        let detected = detect_language_servers(workspace_root)
-            .into_iter()
-            .find(|s| s.kind == kind)
-            .ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::NotFound,
-                    format!(
-                        "language server '{}' not found in workspace or PATH",
-                        kind.display_name()
-                    ),
-                )
-            })?;
+        self.start_server_with_trust(workspace_root, kind, false)
+            .await
+    }
+
+    /// Discovers, spawns, and initializes the requested language server while enforcing
+    /// Workspace Trust for workspace-local binaries (`node_modules/.bin`).
+    pub async fn start_server_with_trust(
+        &self,
+        workspace_root: &Path,
+        kind: LspServerKind,
+        workspace_trusted: bool,
+    ) -> DcResult<LspServerStatus> {
+        let detected =
+            crate::discovery::detect_language_servers_for_trust(workspace_root, workspace_trusted)
+                .into_iter()
+                .find(|s| s.kind == kind)
+                .ok_or_else(|| {
+                    DcError::new(
+                        DcErrorCode::NotFound,
+                        format!(
+                            "language server '{}' not found in trusted paths or PATH",
+                            kind.display_name()
+                        ),
+                    )
+                })?;
+
+        if !workspace_trusted
+            && detected.source == crate::discovery::ServerDiscoverySource::WorkspaceNodeModules
+        {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Refusing to spawn workspace-local language server in Restricted Mode",
+                &detected.command,
+            ));
+        }
 
         let restart_count = {
             let guard = match self.restart_counts.read() {
@@ -1023,6 +1047,17 @@ impl LspOrchestrator {
         workspace_root: &Path,
         kind: LspServerKind,
     ) -> DcResult<LspServerStatus> {
+        self.restart_server_with_trust(workspace_root, kind, false)
+            .await
+    }
+
+    /// Restarts the language server for `kind` with explicit Workspace Trust status.
+    pub async fn restart_server_with_trust(
+        &self,
+        workspace_root: &Path,
+        kind: LspServerKind,
+        workspace_trusted: bool,
+    ) -> DcResult<LspServerStatus> {
         let _ = self.stop_server(kind).await;
         {
             let mut guard = match self.restart_counts.write() {
@@ -1032,7 +1067,8 @@ impl LspOrchestrator {
             let entry = guard.entry(kind).or_insert(0);
             *entry = entry.saturating_add(1);
         }
-        self.start_server(workspace_root, kind).await
+        self.start_server_with_trust(workspace_root, kind, workspace_trusted)
+            .await
     }
 
     /// Stops and removes the active language server for `kind`.

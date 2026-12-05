@@ -9,6 +9,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { DataGridComponent, SplitPaneComponent } from '@dev-commander/ui-kit';
+import { mountSanitizedHtml } from './safe-html';
 import {
   ColumnDef,
   TableApi,
@@ -147,6 +148,20 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
                   </button>
                 }
               </div>
+              <button
+                type="button"
+                class="se-chip-btn"
+                [class.active]="allowInlineScripts()"
+                [attr.aria-pressed]="allowInlineScripts()"
+                [title]="
+                  allowInlineScripts()
+                    ? 'Warning: Inline scripts are enabled in the sandboxed HTML preview'
+                    : 'Scripts are blocked in HTML preview (safe default). Click to opt in.'
+                "
+                (click)="allowInlineScripts.set(!allowInlineScripts())"
+              >
+                {{ allowInlineScripts() ? 'Scripts: ON (Unsafe)' : 'Scripts: Blocked' }}
+              </button>
             }
             @case ('markdown') {
               <span class="se-meta-pill"> {{ markdownResult().toc.length }} headings </span>
@@ -1158,13 +1173,15 @@ export class StructuredEditorComponent {
     }
     return max;
   });
+  readonly allowInlineScripts = signal<boolean>(false);
+
   readonly safeHtmlSrcdoc = computed<string>(() => {
     const widthVal =
       this.htmlViewport() === '375px' ? 375 : this.htmlViewport() === '768px' ? 768 : null;
     return buildSafeHtmlPreview(this.content(), {
       darkMode: this.darkMode(),
       viewportWidth: widthVal,
-      allowInlineScripts: true,
+      allowInlineScripts: this.allowInlineScripts(),
     });
   });
 
@@ -1186,7 +1203,7 @@ export class StructuredEditorComponent {
     effect(() => {
       const previewEl = this.previewRef()?.nativeElement;
       if (previewEl && this.mode() === 'markdown') {
-        previewEl.innerHTML = this.markdownResult().html;
+        mountSanitizedHtml(previewEl, this.markdownResult().html);
       }
     });
   }

@@ -246,6 +246,7 @@ impl EditorSession {
     }
 
     pub fn atomic_save(&mut self, target: Option<&Path>) -> DcResult<()> {
+        self.enforce_writable()?;
         self.document.atomic_save(target)?;
         if let Some(path) = self.document.path() {
             let detected = LanguageId::from_path(path);
@@ -876,5 +877,25 @@ mod tests {
             elapsed.as_millis() < 250,
             "100k-line viewport_frame should be O(viewport), took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn read_only_blocks_atomic_save_and_convert_indents() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("locked.txt");
+        std::fs::write(&path, "    indented\n").expect("write");
+
+        let mut session = EditorSession::open_file(&path, None).expect("open");
+        session.set_read_only(true);
+        assert!(!session.indent_style().use_tabs);
+
+        session.convert_indents(true);
+        assert!(!session.indent_style().use_tabs);
+        assert_eq!(session.document().text(), "    indented\n");
+
+        let err = session
+            .atomic_save(None)
+            .expect_err("read-only buffer must reject save");
+        assert_eq!(err.code, dc_core::DcErrorCode::PermissionDenied);
     }
 }

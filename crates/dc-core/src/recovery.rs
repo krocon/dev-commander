@@ -1,5 +1,7 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::{atomic_write_bytes, atomic_write_json, read_json_optional};
+use crate::fs::{
+    atomic_write_bytes, atomic_write_json, read_json_optional, resolve_confined_relative_path,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -357,9 +359,20 @@ impl RecoveryJournal {
 
     fn prune_config_backups(&self, max_generations: usize) -> DcResult<()> {
         let backups = self.list_config_backups()?;
+        let backups_root = self.backups_dir();
         for obsolete in backups.into_iter().skip(max_generations) {
-            let dir = self.backups_dir().join(&obsolete.id);
-            if dir.is_dir() {
+            let Ok(safe_id) = sanitize_identifier(&obsolete.id) else {
+                continue;
+            };
+            if safe_id != obsolete.id {
+                continue;
+            }
+            let Ok(dir) = resolve_confined_relative_path(&backups_root, Path::new(&safe_id)) else {
+                continue;
+            };
+            if let Ok(meta) = std::fs::symlink_metadata(&dir)
+                && meta.file_type().is_dir()
+            {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }

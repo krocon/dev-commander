@@ -208,17 +208,41 @@ fn parse_ordered_item(line: &str) -> Option<&str> {
 }
 
 fn is_safe_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
+    // Strip ASCII control characters and whitespace before scheme validation to defeat
+    // obfuscation such as `java\tscript:alert(1)` or `java\nscript:...`.
+    let cleaned: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    let lower = cleaned.to_ascii_lowercase();
     if lower.is_empty() {
         return false;
     }
     if lower.starts_with("javascript:")
         || lower.starts_with("vbscript:")
         || lower.starts_with("data:text/html")
+        || lower.starts_with("data:image/svg+xml")
     {
         return false;
     }
-    true
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with('#')
+        || lower.starts_with('/')
+        || lower.starts_with("./")
+        || lower.starts_with("../")
+        || lower.starts_with("data:image/png;")
+        || lower.starts_with("data:image/jpeg;")
+        || lower.starts_with("data:image/jpg;")
+        || lower.starts_with("data:image/gif;")
+        || lower.starts_with("data:image/webp;")
+    {
+        return true;
+    }
+    // Allow relative paths without a URI scheme before the first `/` or `?` or `#`.
+    let before_delim = lower.split(['/', '?', '#']).next().unwrap_or(&lower);
+    !before_delim.contains(':')
 }
 
 fn render_inline(text: &str) -> String {
@@ -698,5 +722,14 @@ graph LR
         assert_eq!(toc[0].text, "Top");
         assert_eq!(toc[1].slug, "real-section");
         assert_eq!(toc[2].slug, "real-section-1");
+    }
+
+    #[test]
+    fn blocks_control_char_obfuscated_javascript_and_svg_data_urls() {
+        let md = "[x](java\tscript:alert(1)) ![s](data:image/svg+xml;base64,PHN2Zz4=)";
+        let res = render_markdown_to_html(md);
+        assert!(!res.html.contains("javascript:"));
+        assert!(!res.html.contains("java\tscript:"));
+        assert!(!res.html.contains("data:image/svg+xml"));
     }
 }

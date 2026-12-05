@@ -158,11 +158,28 @@ fn default_cargo_home() -> Option<PathBuf> {
 /// Detects available JS/TS (vtsls, typescript-language-server, ngserver, vue-language-server)
 /// and Rust (`rust-analyzer`) language servers for the given workspace.
 ///
-/// Workspace-local `node_modules/.bin` binaries take precedence over global `PATH` entries.
+/// Secure by default: workspace-local `node_modules/.bin` binaries are ONLY discovered when
+/// `workspace_trusted` is `true` via [`detect_language_servers_for_trust`].
 pub fn detect_language_servers(workspace_root: &Path) -> Vec<DetectedServer> {
+    detect_language_servers_for_trust(workspace_root, false)
+}
+
+/// Detects available language servers while enforcing Workspace Trust.
+///
+/// When `workspace_trusted` is `false` (Restricted Mode), workspace-local `node_modules/.bin`
+/// executables are strictly skipped to prevent untrusted repository RCE.
+pub fn detect_language_servers_for_trust(
+    workspace_root: &Path,
+    workspace_trusted: bool,
+) -> Vec<DetectedServer> {
     let path_env = std::env::var_os("PATH");
     let cargo_home = default_cargo_home();
-    detect_language_servers_with_env(workspace_root, path_env.as_deref(), cargo_home.as_deref())
+    detect_language_servers_with_env_and_trust(
+        workspace_root,
+        path_env.as_deref(),
+        cargo_home.as_deref(),
+        workspace_trusted,
+    )
 }
 
 /// Deterministic variant of [`detect_language_servers`] accepting explicit `PATH` and `CARGO_HOME`
@@ -172,12 +189,22 @@ pub fn detect_language_servers_with_env(
     path_env: Option<&OsStr>,
     cargo_home: Option<&Path>,
 ) -> Vec<DetectedServer> {
+    detect_language_servers_with_env_and_trust(workspace_root, path_env, cargo_home, true)
+}
+
+/// Deterministic variant of [`detect_language_servers_for_trust`] with explicit environment inputs.
+pub fn detect_language_servers_with_env_and_trust(
+    workspace_root: &Path,
+    path_env: Option<&OsStr>,
+    cargo_home: Option<&Path>,
+    workspace_trusted: bool,
+) -> Vec<DetectedServer> {
     let mut detected = Vec::new();
     let mut resolved_kinds: HashSet<LspServerKind> = HashSet::new();
     let local_bin = workspace_root.join("node_modules").join(".bin");
 
-    // Pass 1: Workspace-local node_modules/.bin takes highest priority.
-    if local_bin.is_dir() {
+    // Pass 1: Workspace-local node_modules/.bin ONLY when workspace is explicitly trusted.
+    if workspace_trusted && local_bin.is_dir() {
         for candidate in SERVER_CANDIDATES {
             if !candidate.check_node_modules || resolved_kinds.contains(&candidate.kind) {
                 continue;
@@ -688,5 +715,35 @@ mod tests {
 
         let found = detect_cargo_workspace_root(&file).expect("workspace root");
         assert_eq!(found, root);
+    }
+
+    #[test]
+    fn skips_workspace_node_modules_binaries_when_untrusted() {
+        let tmp = TempDir::new().expect("tempdir");
+        let workspace = tmp.path().join("untrusted-repo");
+        let node_bin = workspace.join("node_modules").join(".bin");
+        let global_bin = tmp.path().join("global-bin");
+
+        let _evil_vtsls = create_fake_executable(&node_bin, "vtsls");
+        let safe_global_ts = create_fake_executable(&global_bin, "typescript-language-server");
+
+        let path_env = std::env::join_paths([global_bin.as_path()]).expect("join paths");
+        let restricted = detect_language_servers_with_env_and_trust(
+            &workspace,
+            Some(path_env.as_os_str()),
+            None,
+            false,
+        );
+        assert!(
+            restricted
+                .iter()
+                .all(|s| s.source != ServerDiscoverySource::WorkspaceNodeModules)
+        );
+        let ts = restricted
+            .iter()
+            .find(|s| s.kind == LspServerKind::TypeScript)
+            .expect("global fallback");
+        assert_eq!(ts.command, safe_global_ts);
+        assert_eq!(ts.source, ServerDiscoverySource::SystemPath);
     }
 }

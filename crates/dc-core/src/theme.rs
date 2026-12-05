@@ -59,7 +59,7 @@ fn theme(
 /// Parses a `#RRGGBB` hex string into `(r, g, b)` components.
 pub fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let stripped = hex.strip_prefix('#')?;
-    if stripped.len() != 6 {
+    if stripped.len() != 6 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&stripped[0..2], 16).ok()?;
@@ -530,5 +530,12 @@ mod tests {
                 accent_fg_on_accent
             );
         }
+    }
+
+    #[test]
+    fn parse_hex_color_rejects_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_hex_color("#\u{20AC}\u{20AC}"), None);
+        assert_eq!(parse_hex_color("#aabbcc"), Some((0xaa, 0xbb, 0xcc)));
+        assert_eq!(parse_hex_color("#zzzzzz"), None);
     }
 }

@@ -734,11 +734,11 @@ fn tokenize_sql(sql: &str) -> Vec<SqlToken> {
 
         // Multi-char operators: `<=`, `>=`, `<>`, `!=`, `||`
         if pos + 1 < len {
-            let pair = &sql[pos..pos + 2];
-            if matches!(pair, "<=" | ">=" | "<>" | "!=" | "||") {
+            let pair_bytes = &bytes[pos..pos + 2];
+            if matches!(pair_bytes, b"<=" | b">=" | b"<>" | b"!=" | b"||") {
                 tokens.push(SqlToken {
                     kind: SqlTokenKind::Symbol,
-                    text: pair.to_owned(),
+                    text: sql[pos..pos + 2].to_owned(),
                 });
                 pos += 2;
                 continue;
@@ -1065,5 +1065,17 @@ fn push_keywords(
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod p0_panic_regression_tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_and_format_sql_handles_multibyte_utf8_without_panicking() {
+        let formatted = format_sql("SELECT \u{20AC}, 'caf\u{00E9}' FROM prices WHERE price >= 10");
+        assert!(formatted.contains('\u{20AC}'));
+        assert!(formatted.contains(">="));
     }
 }

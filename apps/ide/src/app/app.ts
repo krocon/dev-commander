@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
   OnInit,
   computed,
   effect,
@@ -664,6 +665,15 @@ export class App implements OnInit {
     })),
   );
 
+  readonly unsavedCloseModalOpen = signal<boolean>(false);
+  private readonly unsavedCancelBtn = viewChild<ElementRef<HTMLButtonElement>>('unsavedCancelBtn');
+  readonly dirtyBuffers = computed(() =>
+    (this.editorRef()?.buffers() ?? []).filter((b) => b.dirty),
+  );
+  readonly hasDirtyBuffers = computed(() => this.dirtyBuffers().length > 0);
+  private syncedTrustWorkspace: string | null = null;
+  private syncingTrustFromBackend = false;
+
   constructor() {
     effect(() => {
       const root = this.activeProjectRoot();
@@ -673,12 +683,54 @@ export class App implements OnInit {
       this.securityService.setCurrentWorkspace(root);
       void this.backend.watchWorkspaceFiles(root);
       void this.refreshProjectContext(root);
+      if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
+        this.syncedTrustWorkspace = root;
+        this.syncingTrustFromBackend = true;
+        void this.backend
+          .checkWorkspaceTrusted(root)
+          .then((backendTrusted) => {
+            if (backendTrusted === true) {
+              this.securityService.trustFolder(root);
+            } else if (backendTrusted === false) {
+              this.securityService.revokeFolderTrust(root);
+            }
+          })
+          .catch(() => {
+            // Keep existing trust state if backend query fails.
+          })
+          .finally(() => {
+            this.syncingTrustFromBackend = false;
+          });
+      }
     });
 
     effect(() => {
       const trusted = this.securityService.workspaceTrusted();
+      const root = this.activeProjectRoot();
       this.aiAgentService.setWorkspaceTrusted(trusted);
       this.remoteService.setWorkspaceTrusted(trusted);
+      if (this.backend.isDesktop && root && !this.syncingTrustFromBackend) {
+        void (
+          trusted
+            ? this.backend.trustWorkspaceFolder(root)
+            : this.backend.revokeWorkspaceTrust(root)
+        ).catch(() => {
+          // Non-fatal persistence error; backend trust check enforces state on next call.
+        });
+      }
+    });
+
+    effect(() => {
+      const dirty = this.hasDirtyBuffers();
+      void this.backend.setUnsavedChangesState(dirty).catch(() => {
+        // Ignore when running outside Tauri desktop runtime.
+      });
+    });
+
+    effect(() => {
+      if (this.unsavedCloseModalOpen()) {
+        queueMicrotask(() => this.unsavedCancelBtn()?.nativeElement.focus());
+      }
     });
 
     effect(() => {
@@ -695,6 +747,14 @@ export class App implements OnInit {
       void this.actionCatalog.execute(actionId);
     });
     this.destroyRef.onDestroy(() => unlistenMenu());
+    const unlistenCloseReq = await listenDesktopEvent<unknown>('dc://close-requested', () => {
+      if (this.hasDirtyBuffers()) {
+        this.unsavedCloseModalOpen.set(true);
+      } else {
+        void this.backend.confirmCloseWindow();
+      }
+    });
+    this.destroyRef.onDestroy(() => unlistenCloseReq());
     const unlistenFsWatch = await listenDesktopEvent<
       readonly { readonly path: string; readonly kind: string }[]
     >('dc://file-changed', (events) => {
@@ -705,6 +765,17 @@ export class App implements OnInit {
     });
     this.destroyRef.onDestroy(() => unlistenFsWatch());
     if (typeof window !== 'undefined') {
+      const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+        if (this.hasDirtyBuffers()) {
+          event.preventDefault();
+          event.returnValue = '';
+        }
+      };
+      window.addEventListener('beforeunload', onBeforeUnload);
+      this.destroyRef.onDestroy(() => {
+        window.removeEventListener('beforeunload', onBeforeUnload);
+      });
+
       const onSimulatedExternalChange = (event: Event): void => {
         const custom = event as CustomEvent<{
           readonly path?: string;
@@ -2339,5 +2410,29 @@ export class App implements OnInit {
 
   closeSettings(): void {
     this.settingsOpen.set(false);
+  }
+
+  cancelCloseWindow(): void {
+    this.unsavedCloseModalOpen.set(false);
+  }
+
+  async saveAllAndCloseWindow(): Promise<void> {
+    try {
+      await this.editorRef()?.saveAllBuffers();
+      this.unsavedCloseModalOpen.set(false);
+      await this.backend.setUnsavedChangesState(false);
+      await this.backend.confirmCloseWindow();
+    } catch (err) {
+      this.toastService.show('Failed to save all modified files', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async discardChangesAndCloseWindow(): Promise<void> {
+    this.unsavedCloseModalOpen.set(false);
+    await this.backend.setUnsavedChangesState(false);
+    await this.backend.confirmCloseWindow();
   }
 }

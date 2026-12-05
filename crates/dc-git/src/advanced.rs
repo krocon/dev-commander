@@ -563,7 +563,9 @@ pub fn read_shelved_patch(storage_dir: &Path, shelf_id: &str) -> DcResult<String
                 format!("Shelved patch not found: {shelf_id}"),
             )
         })?;
-    let patch_path = storage_dir.join(SHELF_DIR_NAME).join(&entry.patch_file);
+    let shelf_root = storage_dir.join(SHELF_DIR_NAME);
+    let patch_path =
+        dc_core::resolve_confined_relative_path(&shelf_root, Path::new(&entry.patch_file))?;
     std::fs::read_to_string(&patch_path).map_err(|err| DcError::from_io(err, &patch_path))
 }
 
@@ -589,9 +591,11 @@ pub fn unshelve_patch(
             )
         })?;
 
-    let patch_path = storage_dir
-        .join(SHELF_DIR_NAME)
-        .join(&state.shelf[idx].patch_file);
+    let shelf_root = storage_dir.join(SHELF_DIR_NAME);
+    let patch_path = dc_core::resolve_confined_relative_path(
+        &shelf_root,
+        Path::new(&state.shelf[idx].patch_file),
+    )?;
     let raw_patch =
         std::fs::read_to_string(&patch_path).map_err(|err| DcError::from_io(err, &patch_path))?;
 
@@ -1065,15 +1069,33 @@ fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> DcResult<
         .spawn()
         .map_err(|err| DcError::from_io(err, repo))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_data.as_bytes())
-            .map_err(|err| DcError::from_io(err, repo))?;
-    }
+    // Write stdin on a dedicated thread while `wait_with_output` concurrently drains stdout/stderr
+    // so large patches (>64 KB OS pipe buffer) can never deadlock.
+    let writer_handle = child.stdin.take().map(|mut stdin| {
+        let payload = stdin_data.as_bytes().to_vec();
+        std::thread::spawn(move || stdin.write_all(&payload))
+    });
 
     let output = child
         .wait_with_output()
         .map_err(|err| DcError::from_io(err, repo))?;
+
+    if let Some(handle) = writer_handle {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) if !output.status.success() => {
+                // Child exited early with an error (e.g., EPIPE); prefer git's stderr below.
+                let _ = err;
+            }
+            Ok(Err(err)) => return Err(DcError::from_io(err, repo)),
+            Err(_) => {
+                return Err(DcError::new(
+                    DcErrorCode::Internal,
+                    "git stdin writer thread panicked",
+                ));
+            }
+        }
+    }
 
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -1434,5 +1456,18 @@ mod tests {
         assert!(scopes.contains(&"git-browser".to_string()));
         assert!(scopes.contains(&"docs".to_string()));
         assert!(scopes.contains(&"ci".to_string()));
+    }
+
+    #[test]
+    fn run_git_with_stdin_handles_large_256kb_payload_without_pipe_deadlock() {
+        let dir = TempDir::new().expect("temp repo");
+        run_git_capture(dir.path(), &["init"]).expect("git init");
+        // 300 KB payload > typical 64 KB OS pipe buffer; `git hash-object --stdin` reads all stdin
+        // and outputs a hash to stdout.
+        let large_payload = "line of content for pipe deadlock test\n".repeat(8_000);
+        assert!(large_payload.len() > 256 * 1024);
+        let hash = run_git_with_stdin(dir.path(), &["hash-object", "--stdin"], &large_payload)
+            .expect("hash-object must not deadlock");
+        assert_eq!(hash.trim().len(), 40);
     }
 }

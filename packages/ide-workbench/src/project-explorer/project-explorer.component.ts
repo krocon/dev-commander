@@ -15,6 +15,7 @@ import {
   ContextMenuService,
   DcFileIconComponent,
   DcIconComponent,
+  ModalDialogComponent,
 } from '@dev-commander/ui-kit';
 import {
   DirectoryMark,
@@ -42,9 +43,16 @@ interface InlinePromptState {
   readonly value: string;
 }
 
+interface PendingDeleteState {
+  readonly path: string;
+  readonly name: string;
+  readonly isDir: boolean;
+  readonly permanent: boolean;
+}
+
 @Component({
   selector: 'dc-project-explorer',
-  imports: [DcIconComponent, DcFileIconComponent],
+  imports: [DcIconComponent, DcFileIconComponent, ModalDialogComponent],
   host: {
     class: 'dc-project-explorer-host',
   },
@@ -315,6 +323,59 @@ interface InlinePromptState {
       @if (statusMessage(); as status) {
         <footer class="dc-explorer-status" aria-live="polite">{{ status }}</footer>
       }
+
+      <dc-modal-dialog
+        [open]="pendingDelete() !== null"
+        [title]="pendingDelete()?.permanent ? 'Delete Permanently?' : 'Delete Item?'"
+        width="440px"
+        [lightDismiss]="false"
+        (closed)="cancelDeleteConfirmation()"
+      >
+        @if (pendingDelete(); as target) {
+          <div class="dc-delete-confirm-body">
+            <p class="dc-delete-confirm-text">
+              @if (target.permanent) {
+                Permanently delete
+                <strong>{{ target.name }}</strong>
+                {{ target.isDir ? 'and all files inside this folder' : '' }}? This action cannot be
+                undone.
+              } @else {
+                Move <strong>{{ target.name }}</strong> {{ target.isDir ? '(folder)' : '' }} to the
+                workspace trash?
+              }
+            </p>
+            <div class="dc-delete-confirm-path">{{ target.path }}</div>
+          </div>
+        }
+        @if (pendingDelete(); as target) {
+          <div dcModalFooter class="dc-delete-confirm-actions">
+            <button
+              #deleteCancelBtn
+              type="button"
+              class="dc-prompt-btn"
+              (click)="cancelDeleteConfirmation()"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="dc-prompt-btn dc-prompt-confirm"
+              (click)="confirmPendingDelete(false)"
+            >
+              Move to Trash
+            </button>
+            @if (target.permanent) {
+              <button
+                type="button"
+                class="dc-prompt-btn dc-prompt-danger"
+                (click)="confirmPendingDelete(true)"
+              >
+                Delete Permanently
+              </button>
+            }
+          </div>
+        }
+      </dc-modal-dialog>
     </section>
   `,
   styles: `
@@ -821,6 +882,43 @@ interface InlinePromptState {
       text-overflow: ellipsis;
       flex-shrink: 0;
     }
+
+    .dc-delete-confirm-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .dc-delete-confirm-text {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--dc-text);
+    }
+
+    .dc-delete-confirm-path {
+      padding: 6px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-code);
+      font-size: 11px;
+      word-break: break-all;
+    }
+
+    .dc-delete-confirm-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .dc-prompt-danger {
+      background: var(--dc-danger);
+      border-color: var(--dc-danger);
+      color: var(--dc-accent-fg);
+    }
   `,
 })
 export class ProjectExplorerComponent implements OnInit {
@@ -1051,7 +1149,7 @@ export class ProjectExplorerComponent implements OnInit {
       case 'Delete': {
         event.preventDefault();
         if (row.depth > 0) {
-          void this.explorer.deleteEntry(row.node.path, false);
+          this.requestDeleteConfirmation(row, false);
         }
         break;
       }
@@ -1109,14 +1207,14 @@ export class ProjectExplorerComponent implements OnInit {
         shortcut: 'Del',
         danger: true,
         disabled: row.depth === 0,
-        action: () => void this.explorer.deleteEntry(row.node.path, false),
+        action: () => this.requestDeleteConfirmation(row, false),
       },
       {
         id: 'explorer.deletePermanent',
         label: 'Delete Permanently',
         danger: true,
         disabled: row.depth === 0,
-        action: () => void this.explorer.deleteEntry(row.node.path, true),
+        action: () => this.requestDeleteConfirmation(row, true),
       },
       {
         id: 'explorer.copyPath',
@@ -1341,6 +1439,32 @@ export class ProjectExplorerComponent implements OnInit {
     const mm = String(date.getMinutes()).padStart(2, '0');
     const ss = String(date.getSeconds()).padStart(2, '0');
     return `${hh}:${mm}:${ss}`;
+  }
+
+  readonly pendingDelete = signal<PendingDeleteState | null>(null);
+  private readonly deleteCancelBtn = viewChild<ElementRef<HTMLButtonElement>>('deleteCancelBtn');
+
+  requestDeleteConfirmation(row: FlatTreeRow, permanent: boolean): void {
+    this.pendingDelete.set({
+      path: row.node.path,
+      name: row.node.name,
+      isDir: row.node.isDir,
+      permanent,
+    });
+    queueMicrotask(() => this.deleteCancelBtn()?.nativeElement.focus());
+  }
+
+  cancelDeleteConfirmation(): void {
+    this.pendingDelete.set(null);
+  }
+
+  async confirmPendingDelete(permanent: boolean): Promise<void> {
+    const target = this.pendingDelete();
+    if (!target) {
+      return;
+    }
+    this.pendingDelete.set(null);
+    await this.explorer.deleteEntry(target.path, permanent);
   }
 
   private parentDirectory(path: string): string {

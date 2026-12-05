@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// Version identifier of the programmatic sandboxed extension host API.
 pub const EXTENSION_HOST_API_VERSION: &str = "dc-ext-api/v1";
@@ -503,67 +503,13 @@ impl SandboxedExtensionHost {
         &self,
         requested_path: &str,
     ) -> Result<PathBuf, SandboxExecutionError> {
-        let trimmed = requested_path.trim();
-        if trimmed.is_empty()
-            || trimmed.contains('\0')
-            || trimmed.starts_with('/')
-            || trimmed.starts_with('\\')
-            || has_windows_drive_prefix(trimmed)
-        {
-            return Err(SandboxExecutionError::PathEscapeDenied {
-                requested_path: requested_path.to_string(),
-            });
-        }
-
-        let normalized_str = trimmed.replace('\\', "/");
-        let rel = Path::new(&normalized_str);
-        if rel.is_absolute() {
-            return Err(SandboxExecutionError::PathEscapeDenied {
-                requested_path: requested_path.to_string(),
-            });
-        }
-
-        for comp in rel.components() {
-            match comp {
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(SandboxExecutionError::PathEscapeDenied {
-                        requested_path: requested_path.to_string(),
-                    });
-                }
-                Component::Normal(_) | Component::CurDir => {}
-            }
-        }
-
-        let joined = self.limits.workspace_root.join(rel);
-        if let Ok(canon_root) = fs::canonicalize(&self.limits.workspace_root) {
-            if joined.exists() {
-                let canon_target = fs::canonicalize(&joined).map_err(|_| {
-                    SandboxExecutionError::PathEscapeDenied {
-                        requested_path: requested_path.to_string(),
-                    }
-                })?;
-                if !canon_target.starts_with(&canon_root) {
-                    return Err(SandboxExecutionError::PathEscapeDenied {
-                        requested_path: requested_path.to_string(),
-                    });
-                }
-            } else if let Some(parent) = joined.parent()
-                && parent.exists()
-            {
-                let canon_parent = fs::canonicalize(parent).map_err(|_| {
-                    SandboxExecutionError::PathEscapeDenied {
-                        requested_path: requested_path.to_string(),
-                    }
-                })?;
-                if !canon_parent.starts_with(&canon_root) {
-                    return Err(SandboxExecutionError::PathEscapeDenied {
-                        requested_path: requested_path.to_string(),
-                    });
-                }
-            }
-        }
-
-        Ok(joined)
+        dc_core::resolve_confined_relative_path(
+            &self.limits.workspace_root,
+            Path::new(requested_path),
+        )
+        .map_err(|_| SandboxExecutionError::PathEscapeDenied {
+            requested_path: requested_path.to_string(),
+        })
     }
 }
 
@@ -580,11 +526,6 @@ fn require_capability(
             detail: format!("Missing declared capability for {detail}"),
         })
     }
-}
-
-fn has_windows_drive_prefix(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Returns a reference sample WASM extension package that registers a command,
@@ -1253,6 +1194,23 @@ mod tests {
             };
             assert!(matches!(
                 host.execute(&symlink_pkg),
+                Err(SandboxExecutionError::PathEscapeDenied { .. })
+            ));
+
+            // Multi-level non-existent subdir through directory symlink must also be blocked.
+            symlink(outside.path(), ws.path().join("dir-link")).expect("dir symlink");
+            let write_escape_pkg = SandboxedExtensionPackage {
+                extension_id: "evil.symlink.write".to_string(),
+                api_version: EXTENSION_HOST_API_VERSION.to_string(),
+                wasm_bytes: WASM_MINIMAL_MODULE.to_vec(),
+                declared_capabilities: vec![HostCapability::FsWrite],
+                ops: vec![ExtensionOp::WriteWorkspaceFile {
+                    relative_path: "dir-link/nested/new/pwn.txt".to_string(),
+                    content: "pwned".to_string(),
+                }],
+            };
+            assert!(matches!(
+                host.execute(&write_escape_pkg),
                 Err(SandboxExecutionError::PathEscapeDenied { .. })
             ));
         }

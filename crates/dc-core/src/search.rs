@@ -1,5 +1,5 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::atomic_write_bytes;
+use crate::fs::{atomic_write_bytes, resolve_confined_path};
 use crate::local_history::{HistoryAction, LocalHistoryStore};
 use ignore::{WalkBuilder, WalkState};
 use regex::{NoExpand, Regex, RegexBuilder};
@@ -151,7 +151,7 @@ where
                     was_cancelled.store(true, Ordering::Relaxed);
                     break;
                 }
-                let path = resolve_scoped_path(root, raw);
+                let path = resolve_scoped_path(root, raw)?;
                 if !path.is_file() {
                     continue;
                 }
@@ -500,7 +500,7 @@ fn collect_scoped_files(
                 if is_cancelled(cancel) {
                     break;
                 }
-                let path = resolve_scoped_path(root, raw);
+                let path = resolve_scoped_path(root, raw)?;
                 if !path.is_file() {
                     continue;
                 }
@@ -638,7 +638,7 @@ fn resolve_walk_root(root: &Path, scope: &SearchScope) -> DcResult<PathBuf> {
             if trimmed.is_empty() {
                 return Ok(root.to_path_buf());
             }
-            let target = resolve_scoped_path(root, trimmed);
+            let target = resolve_scoped_path(root, trimmed)?;
             if !target.exists() {
                 return Err(DcError::with_path(
                     DcErrorCode::NotFound,
@@ -658,18 +658,20 @@ fn resolve_walk_root(root: &Path, scope: &SearchScope) -> DcResult<PathBuf> {
     }
 }
 
-fn resolve_scoped_path(root: &Path, raw: &str) -> PathBuf {
-    let candidate = Path::new(raw);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        root.join(candidate)
-    }
+fn resolve_scoped_path(root: &Path, raw: &str) -> DcResult<PathBuf> {
+    resolve_confined_path(root, Path::new(raw))
 }
 
 fn compute_rel_path(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    normalize_slashes(&rel.to_string_lossy())
+    if let Ok(rel) = path.strip_prefix(root) {
+        return normalize_slashes(&rel.to_string_lossy());
+    }
+    if let Ok(canon_root) = std::fs::canonicalize(root)
+        && let Ok(rel) = path.strip_prefix(&canon_root)
+    {
+        return normalize_slashes(&rel.to_string_lossy());
+    }
+    normalize_slashes(&path.to_string_lossy())
 }
 
 fn normalize_slashes(raw: &str) -> String {
@@ -1165,6 +1167,32 @@ mod tests {
         assert!(
             elapsed.as_millis() < 2_000,
             "parallel search over 2,000 files took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn blocks_path_traversal_in_search_and_replace_scopes() {
+        let root = TempDir::new().expect("ws root");
+        let outside = TempDir::new().expect("outside dir");
+        let secret_file = outside.path().join("secret.txt");
+        fs::write(&secret_file, "SECRET_TOKEN").expect("write secret");
+
+        let opts_dir = WorkspaceSearchOptions {
+            query: "SECRET_TOKEN".to_string(),
+            scope: SearchScope::Directory(outside.path().to_string_lossy().into_owned()),
+            ..WorkspaceSearchOptions::default()
+        };
+        assert!(search_workspace(root.path(), &opts_dir, None, |_| {}).is_err());
+
+        let opts_open = WorkspaceSearchOptions {
+            query: "SECRET_TOKEN".to_string(),
+            scope: SearchScope::OpenFiles(vec![secret_file.to_string_lossy().into_owned()]),
+            ..WorkspaceSearchOptions::default()
+        };
+        assert!(replace_in_files(root.path(), &opts_open, "REDACTED", None, None, None).is_err());
+        assert_eq!(
+            fs::read_to_string(&secret_file).expect("read secret"),
+            "SECRET_TOKEN"
         );
     }
 }

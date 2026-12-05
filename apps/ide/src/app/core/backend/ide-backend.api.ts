@@ -223,4 +223,39 @@ export class IdeBackendApi {
     }
     await invokeCommand<void>('save_ide_settings_doc', { settingsJson });
   }
+
+  async setUnsavedChangesState(hasUnsaved: boolean): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('set_unsaved_changes_state', { hasUnsaved });
+  }
+
+  async confirmCloseWindow(): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('confirm_close_window');
+  }
+
+  async checkWorkspaceTrusted(folderPath: string): Promise<boolean | null> {
+    if (!this.isDesktop || !folderPath.trim()) {
+      return null;
+    }
+    return invokeCommand<boolean>('security_check_path_trusted', { folderPath });
+  }
+
+  async trustWorkspaceFolder(folderPath: string): Promise<void> {
+    if (!this.isDesktop || !folderPath.trim()) {
+      return;
+    }
+    await invokeCommand<unknown>('security_trust_folder', { folderPath });
+  }
+
+  async revokeWorkspaceTrust(folderPath: string): Promise<void> {
+    if (!this.isDesktop || !folderPath.trim()) {
+      return;
+    }
+    await invokeCommand<unknown>('security_revoke_trust', { folderPath });
+  }
 }

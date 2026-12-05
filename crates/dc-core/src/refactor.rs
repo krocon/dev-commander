@@ -1,5 +1,5 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
-use crate::fs::atomic_write_bytes;
+use crate::fs::{atomic_write_bytes, resolve_confined_path};
 use crate::local_history::{HistoryAction, LocalHistoryStore};
 use ignore::WalkBuilder;
 use regex::Regex;
@@ -106,7 +106,8 @@ pub fn apply_safe_move_file(
     )?;
     snapshot_ids.push(move_snap.id);
 
-    // 2. Snapshot every referencing file before modifying it.
+    // 2. Snapshot every referencing file before modifying it and keep originals for rollback.
+    let mut original_refs: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(plan.rewritten_files.len());
     for target_file in plan.rewritten_files.keys() {
         let before =
             std::fs::read(target_file).map_err(|err| DcError::from_io(err, target_file))?;
@@ -117,20 +118,33 @@ pub fn apply_safe_move_file(
             Some(format!("Update imports for move to {new_rel}")),
         )?;
         snapshot_ids.push(snap.id);
+        original_refs.push((target_file.clone(), before));
     }
 
-    // 3. Write destination file atomically and remove original file.
+    // 3. Write destination file atomically FIRST (keep source intact until all writes succeed).
     if let Some(updated_content) = &plan.moved_file_updated_content {
         atomic_write_bytes(&plan.new_abs, updated_content.as_bytes())?;
     } else {
         atomic_write_bytes(&plan.new_abs, &original_bytes)?;
     }
-    std::fs::remove_file(&plan.old_abs).map_err(|err| DcError::from_io(err, &plan.old_abs))?;
 
-    // 4. Write all updated referencing files atomically.
+    // 4. Write all updated referencing files atomically; roll back on error so source is never lost.
+    let mut written_refs: Vec<PathBuf> = Vec::new();
     for (target_file, updated) in &plan.rewritten_files {
-        atomic_write_bytes(target_file, updated.as_bytes())?;
+        if let Err(err) = atomic_write_bytes(target_file, updated.as_bytes()) {
+            let _ = std::fs::remove_file(&plan.new_abs);
+            for rolled_path in written_refs {
+                if let Some((_, orig)) = original_refs.iter().find(|(p, _)| p == &rolled_path) {
+                    let _ = atomic_write_bytes(&rolled_path, orig);
+                }
+            }
+            return Err(err);
+        }
+        written_refs.push(target_file.clone());
     }
+
+    // 5. Only remove original file after destination and all import updates succeeded.
+    std::fs::remove_file(&plan.old_abs).map_err(|err| DcError::from_io(err, &plan.old_abs))?;
 
     plan.preview.history_snapshot_ids = snapshot_ids;
     Ok(plan.preview)
@@ -140,8 +154,14 @@ pub fn apply_safe_move_file(
 /// before deleting the file.
 pub fn check_safe_delete(workspace_root: &Path, target_path: &Path) -> DcResult<SafeDeleteReport> {
     validate_workspace_root(workspace_root)?;
+    let canon_root = std::fs::canonicalize(workspace_root)
+        .map_err(|err| DcError::from_io(err, workspace_root))?;
+    let confined_target = resolve_confined_path(workspace_root, target_path)?;
     let root = normalize_lexical_path(workspace_root);
-    let target_abs = resolve_against_root(&root, target_path);
+    let target_abs = match confined_target.strip_prefix(&canon_root) {
+        Ok(rel) => root.join(rel),
+        Err(_) => confined_target,
+    };
 
     if !target_abs.exists() {
         return Err(DcError::with_path(
@@ -215,9 +235,19 @@ fn compute_safe_move_plan(
     new_path: &Path,
 ) -> DcResult<ComputedMovePlan> {
     validate_workspace_root(workspace_root)?;
+    let canon_root = std::fs::canonicalize(workspace_root)
+        .map_err(|err| DcError::from_io(err, workspace_root))?;
+    let confined_old = resolve_confined_path(workspace_root, old_path)?;
+    let confined_new = resolve_confined_path(workspace_root, new_path)?;
     let root = normalize_lexical_path(workspace_root);
-    let old_abs = resolve_against_root(&root, old_path);
-    let new_abs = resolve_against_root(&root, new_path);
+    let old_abs = match confined_old.strip_prefix(&canon_root) {
+        Ok(rel) => root.join(rel),
+        Err(_) => confined_old,
+    };
+    let new_abs = match confined_new.strip_prefix(&canon_root) {
+        Ok(rel) => root.join(rel),
+        Err(_) => confined_new,
+    };
 
     if !old_abs.exists() {
         return Err(DcError::with_path(
@@ -926,14 +956,6 @@ fn validate_workspace_root(root: &Path) -> DcResult<()> {
         ));
     }
     Ok(())
-}
-
-fn resolve_against_root(root: &Path, candidate: &Path) -> PathBuf {
-    if candidate.is_absolute() {
-        normalize_lexical_path(candidate)
-    } else {
-        normalize_lexical_path(&root.join(candidate))
-    }
 }
 
 fn normalize_lexical_path(path: &Path) -> PathBuf {

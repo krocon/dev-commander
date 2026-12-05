@@ -1,9 +1,10 @@
 use crate::error::{DcError, DcErrorCode, DcResult};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
@@ -60,19 +61,222 @@ pub fn default_config_dir() -> PathBuf {
     std::env::temp_dir().join("dev-commander-config")
 }
 
-/// Atomically writes `bytes` to `path` by writing to a sibling temp file, syncing, and renaming.
-pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
-    let parent = path.parent().ok_or_else(|| {
-        DcError::with_path(
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Resolves `candidate` within `root`, rejecting `..`, null bytes, Windows drive prefixes on
+/// relative paths, broken symlinks, and symlink escapes (even when intermediate directories
+/// do not yet exist).
+pub fn resolve_confined_path(root: &Path, candidate: &Path) -> DcResult<PathBuf> {
+    if !root.exists() || !root.is_dir() {
+        return Err(DcError::with_path(
             DcErrorCode::InvalidPath,
-            "Target path has no parent directory",
-            path,
-        )
-    })?;
-    std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+            "Confinement root must be an existing directory",
+            root,
+        ));
+    }
+    let canon_root = std::fs::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
+
+    let raw = candidate.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.contains('\0') {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Path must not be empty or contain NUL bytes",
+            candidate,
+        ));
+    }
+
+    if raw.split(['/', '\\']).any(|seg| seg == "..")
+        || candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Path traversal ('..') is not allowed outside workspace root",
+            candidate,
+        ));
+    }
+
+    let joined = if candidate.is_absolute() {
+        #[cfg(not(windows))]
+        if has_windows_drive_prefix(trimmed) {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Windows drive-letter paths are not allowed here",
+                candidate,
+            ));
+        }
+        candidate.to_path_buf()
+    } else {
+        if trimmed.starts_with('/')
+            || trimmed.starts_with('\\')
+            || has_windows_drive_prefix(trimmed)
+        {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Relative path must not start with a root or drive prefix",
+                candidate,
+            ));
+        }
+        let normalized = trimmed.replace('\\', "/");
+        let mut rel = PathBuf::new();
+        for segment in normalized.split('/') {
+            if segment.is_empty() || segment == "." {
+                continue;
+            }
+            if segment == ".." || has_windows_drive_prefix(segment) {
+                return Err(DcError::with_path(
+                    DcErrorCode::PermissionDenied,
+                    "Path segment escapes confinement root",
+                    candidate,
+                ));
+            }
+            rel.push(segment);
+        }
+        canon_root.join(rel)
+    };
+
+    // Walk upwards until the nearest existing ancestor (checked via symlink_metadata so
+    // dangling symlinks are detected rather than skipped).
+    let mut current = joined.as_path();
+    let mut tail: Vec<OsString> = Vec::new();
+    let canon_ancestor = loop {
+        match std::fs::symlink_metadata(current) {
+            Ok(_) => {
+                let canonical = std::fs::canonicalize(current).map_err(|_| {
+                    DcError::with_path(
+                        DcErrorCode::PermissionDenied,
+                        "Unable to verify symlink or ancestor target inside root",
+                        candidate,
+                    )
+                })?;
+                break canonical;
+            }
+            Err(_) => {
+                let Some(file_name) = current.file_name() else {
+                    return Err(DcError::with_path(
+                        DcErrorCode::PermissionDenied,
+                        "Path has no verifiable ancestor inside root",
+                        candidate,
+                    ));
+                };
+                tail.push(file_name.to_os_string());
+                let Some(parent) = current.parent() else {
+                    return Err(DcError::with_path(
+                        DcErrorCode::PermissionDenied,
+                        "Path has no verifiable ancestor inside root",
+                        candidate,
+                    ));
+                };
+                if parent.as_os_str().is_empty() {
+                    return Err(DcError::with_path(
+                        DcErrorCode::PermissionDenied,
+                        "Path has no verifiable ancestor inside root",
+                        candidate,
+                    ));
+                }
+                current = parent;
+            }
+        }
+    };
+
+    if !canon_ancestor.starts_with(&canon_root) {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Resolved path escapes workspace root",
+            candidate,
+        ));
+    }
+
+    let mut resolved = canon_ancestor;
+    for seg in tail.into_iter().rev() {
+        resolved.push(seg);
+    }
+    Ok(resolved)
+}
+
+/// Strictly resolves a non-empty relative path inside `root`, forbidding absolute paths,
+/// leading slashes, Windows drive prefixes, `..`, null bytes, and symlink escapes.
+pub fn resolve_confined_relative_path(root: &Path, candidate: &Path) -> DcResult<PathBuf> {
+    let raw = candidate.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || raw.contains('\0')
+        || candidate.is_absolute()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_windows_drive_prefix(trimmed)
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Expected a relative path inside root",
+            candidate,
+        ));
+    }
+    for comp in candidate.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "Path traversal or root prefix is not allowed",
+                candidate,
+            ));
+        }
+    }
+    let resolved = resolve_confined_path(root, candidate)?;
+    let canon_root = std::fs::canonicalize(root).map_err(|err| DcError::from_io(err, root))?;
+    if resolved == canon_root {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Relative path must name an entry inside root",
+            candidate,
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Atomically writes `bytes` to `path` by writing to a sibling temp file, preserving Unix
+/// permissions and symlinks, syncing file + parent directory, and renaming.
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
+    if path.as_os_str().is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Target path must not be empty",
+        ));
+    }
+
+    let effective_path = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|_| {
+            DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "Refusing to overwrite through a dangling symlink",
+                path,
+            )
+        })?,
+        _ => path.to_path_buf(),
+    };
+
+    let parent = match effective_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if parent != Path::new(".") {
+        std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+    }
+
+    #[cfg(unix)]
+    let existing_perms = std::fs::metadata(&effective_path)
+        .ok()
+        .map(|meta| meta.permissions());
 
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
+    let file_name = effective_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("tmpfile");
@@ -80,6 +284,11 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
 
     let write_res = (|| -> DcResult<()> {
         let mut file = File::create(&tmp_path).map_err(|err| DcError::from_io(err, &tmp_path))?;
+        #[cfg(unix)]
+        if let Some(perms) = existing_perms {
+            file.set_permissions(perms)
+                .map_err(|err| DcError::from_io(err, &tmp_path))?;
+        }
         file.write_all(bytes)
             .map_err(|err| DcError::from_io(err, &tmp_path))?;
         file.sync_all()
@@ -92,10 +301,18 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> DcResult<()> {
         return Err(err);
     }
 
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
+    if let Err(err) = std::fs::rename(&tmp_path, &effective_path) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(DcError::from_io(err, path));
+        return Err(DcError::from_io(err, &effective_path));
     }
+
+    #[cfg(unix)]
+    {
+        if let Ok(dir_file) = File::open(parent) {
+            let _ = dir_file.sync_all();
+        }
+    }
+
     Ok(())
 }
 
@@ -206,7 +423,12 @@ pub fn read_text_preview(path: &Path, max_bytes: Option<usize>) -> DcResult<File
     let content = if is_binary {
         String::new()
     } else {
-        String::from_utf8_lossy(&buf).into_owned()
+        let slice = if truncated {
+            trim_incomplete_utf8_tail(&buf)
+        } else {
+            &buf
+        };
+        String::from_utf8_lossy(slice).into_owned()
     };
 
     Ok(FilePreview {
@@ -216,6 +438,36 @@ pub fn read_text_preview(path: &Path, max_bytes: Option<usize>) -> DcResult<File
         is_binary,
         byte_len,
     })
+}
+
+fn trim_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
+    if bytes.is_empty() {
+        return bytes;
+    }
+    // Inspect at most the last 3 bytes for an incomplete multi-byte UTF-8 sequence.
+    let mut lead_idx = bytes.len() - 1;
+    let floor = bytes.len().saturating_sub(4);
+    while lead_idx > floor && (bytes[lead_idx] & 0xC0) == 0x80 {
+        lead_idx -= 1;
+    }
+    let lead = bytes[lead_idx];
+    let expected_len = if lead < 0x80 {
+        1
+    } else if (0xC2..=0xDF).contains(&lead) {
+        2
+    } else if (0xE0..=0xEF).contains(&lead) {
+        3
+    } else if (0xF0..=0xF4).contains(&lead) {
+        4
+    } else {
+        return bytes;
+    };
+    let actual_len = bytes.len() - lead_idx;
+    if actual_len < expected_len {
+        &bytes[..lead_idx]
+    } else {
+        bytes
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +524,93 @@ mod tests {
         let none_val: Option<serde_json::Value> =
             read_json_optional(&missing).expect("read missing");
         assert!(none_val.is_none());
+    }
+
+    #[test]
+    fn read_text_preview_trims_incomplete_utf8_multibyte_tail() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("utf8.txt");
+        // "a€b" -> 'a' (1 byte), '€' (3 bytes: E2 82 AC), 'b' (1 byte)
+        fs::write(&path, "a\u{20AC}b").expect("write utf8");
+
+        let preview = read_text_preview(&path, Some(2)).expect("preview at 2 bytes");
+        assert!(preview.truncated);
+        assert_eq!(preview.content, "a");
+        assert!(!preview.content.contains('\u{FFFD}'));
+
+        let preview3 = read_text_preview(&path, Some(3)).expect("preview at 3 bytes");
+        assert!(preview3.truncated);
+        assert_eq!(preview3.content, "a");
+
+        let preview4 = read_text_preview(&path, Some(4)).expect("preview at 4 bytes");
+        assert!(preview4.truncated);
+        assert_eq!(preview4.content, "a\u{20AC}");
+    }
+
+    #[test]
+    fn resolve_confined_path_rejects_traversal_drive_prefix_null_and_symlink_escape() {
+        let root_dir = TempDir::new().expect("root dir");
+        let outside_dir = TempDir::new().expect("outside dir");
+        fs::write(outside_dir.path().join("secret.txt"), "top-secret").expect("write outside");
+
+        assert!(resolve_confined_relative_path(root_dir.path(), Path::new("src/main.rs")).is_ok());
+        assert!(resolve_confined_path(root_dir.path(), Path::new("../outside.txt")).is_err());
+        assert!(resolve_confined_path(root_dir.path(), Path::new("a\0b.txt")).is_err());
+        assert!(
+            resolve_confined_relative_path(root_dir.path(), Path::new("C:\\Windows\\win.ini"))
+                .is_err()
+        );
+        assert!(resolve_confined_relative_path(root_dir.path(), Path::new("/etc/passwd")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let escape_link = root_dir.path().join("escape");
+            symlink(outside_dir.path(), &escape_link).expect("create symlink");
+            // Multi-level non-existent path through symlink must be rejected.
+            let err = resolve_confined_relative_path(
+                root_dir.path(),
+                Path::new("escape/new_dir/deep/evil.txt"),
+            )
+            .expect_err("must block symlink escape with missing parent dirs");
+            assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+            // Dangling symlink must also be rejected.
+            let dangling = root_dir.path().join("dangling");
+            symlink(outside_dir.path().join("does-not-exist"), &dangling)
+                .expect("create dangling symlink");
+            assert!(
+                resolve_confined_relative_path(root_dir.path(), Path::new("dangling")).is_err()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_unix_permissions_and_symlink_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = TempDir::new().expect("temp dir");
+        let script = dir.path().join("run.sh");
+        fs::write(&script, "#!/bin/sh\necho old\n").expect("write script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+        atomic_write_bytes(&script, b"#!/bin/sh\necho new\n").expect("atomic save");
+        let mode = fs::metadata(&script).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let link = dir.path().join("run-link.sh");
+        symlink(&script, &link).expect("create symlink");
+        atomic_write_bytes(&link, b"#!/bin/sh\necho via-link\n").expect("atomic save symlink");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("lstat link")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(&script).expect("read target"),
+            "#!/bin/sh\necho via-link\n"
+        );
     }
 }

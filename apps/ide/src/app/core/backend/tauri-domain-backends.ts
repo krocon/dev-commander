@@ -285,22 +285,62 @@ class TauriWorkspaceBackend implements WorkspaceBackendApi {
   }
 }
 
+interface SafeTextFileReadDto {
+  readonly path: string;
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly readOnly: boolean;
+  readonly isBinary: boolean;
+  readonly byteLen: number;
+  readonly warning?: string | null;
+}
+
 class TauriEditorBackend extends InMemoryEditorBackend {
   override async openBuffer(path: string, initialText?: string): Promise<BufferSummary> {
+    const existing = (await this.listBuffers()).find((b) => b.path === path);
+    if (existing) {
+      return existing;
+    }
     let text = initialText;
+    let readOnly = false;
+    let truncated = false;
+    let largeFileWarning: string | null = null;
+
     if (text === undefined || text === '') {
       try {
-        text = await invokeCommand<string>('read_text_file', { path });
+        const safe = await invokeCommand<SafeTextFileReadDto>('read_text_file_safe', { path });
+        text = safe.content;
+        readOnly = Boolean(safe.readOnly || safe.truncated);
+        truncated = Boolean(safe.truncated);
+        largeFileWarning = safe.warning ?? null;
       } catch {
         text = initialText ?? '';
       }
     }
-    return super.openBuffer(path, text);
+
+    const normalized = path.replace(/\\/g, '/');
+    const title = normalized.slice(normalized.lastIndexOf('/') + 1) || path;
+    return this.createBuffer({
+      title,
+      path,
+      text,
+      readOnly,
+      truncated,
+      largeFileWarning,
+    });
   }
 
   override async saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary> {
     const buffers = await this.listBuffers();
     const existing = buffers.find((b) => b.id === bufferId);
+    if (existing?.truncated) {
+      throw new Error(
+        'Refusing to overwrite disk file from a truncated large-file preview to prevent data loss.',
+      );
+    }
+    if (existing?.readOnly) {
+      throw new Error('Buffer is read-only and cannot be saved.');
+    }
     const savePath = targetPath ?? existing?.path ?? null;
     if (savePath && (savePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(savePath))) {
       const content = await this.getBufferText(bufferId);

@@ -185,7 +185,7 @@ impl LocalHistoryStore {
                 )
             })?;
 
-        let object_path = self.object_path(&snapshot.sha256);
+        let object_path = self.validated_object_path(&snapshot.sha256)?;
         if !object_path.exists() {
             return Err(DcError::with_path(
                 DcErrorCode::NotFound,
@@ -217,7 +217,7 @@ impl LocalHistoryStore {
                 )
             })?;
 
-        let object_path = self.object_path(&snapshot.sha256);
+        let object_path = self.validated_object_path(&snapshot.sha256)?;
         let bytes =
             std::fs::read(&object_path).map_err(|err| DcError::from_io(err, &object_path))?;
         atomic_write_bytes(target_path, &bytes)?;
@@ -266,6 +266,16 @@ impl LocalHistoryStore {
 
     fn object_path(&self, sha256: &str) -> PathBuf {
         self.objects_dir().join(sha256)
+    }
+
+    fn validated_object_path(&self, sha256: &str) -> DcResult<PathBuf> {
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(DcError::new(
+                DcErrorCode::InvalidPath,
+                "Invalid snapshot content hash in local history index",
+            ));
+        }
+        Ok(self.object_path(sha256))
     }
 
     fn load_index_locked(&self) -> DcResult<HistoryIndex> {
@@ -497,5 +507,29 @@ mod tests {
                 .expect("read labeled content"),
             b"fn main() { /* v1 */ }"
         );
+    }
+
+    #[test]
+    fn rejects_corrupted_sha256_path_traversal_in_history_index() {
+        let store_root = TempDir::new().expect("store temp dir");
+        let store = LocalHistoryStore::new(store_root.path());
+        let evil_index = HistoryIndex {
+            snapshots: vec![HistorySnapshot {
+                id: "evil-1".to_string(),
+                file_path: "src/a.ts".to_string(),
+                timestamp_ms: 1,
+                byte_len: 10,
+                sha256: "../../etc/passwd".to_string(),
+                action: HistoryAction::Save,
+                label: None,
+            }],
+        };
+        atomic_write_json(&store_root.path().join(INDEX_FILE_NAME), &evil_index)
+            .expect("write evil index");
+
+        let err = store
+            .read_snapshot_content("evil-1")
+            .expect_err("must reject invalid sha256");
+        assert_eq!(err.code, DcErrorCode::InvalidPath);
     }
 }

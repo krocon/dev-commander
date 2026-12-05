@@ -227,6 +227,7 @@ pub fn build_external_terminal_command(
             args: vec![
                 "-a".to_string(),
                 profile.executable.clone(),
+                "--".to_string(),
                 dir_str.clone(),
             ],
             working_dir: dir_str,
@@ -267,12 +268,29 @@ pub fn build_external_terminal_command(
                 }
             }
         }
-        "kitty" => ExternalTerminalCommandSpec {
-            program: profile.executable.clone(),
-            args: vec!["--directory".to_string(), dir_str.clone()],
-            working_dir: dir_str,
-            profile_id: profile.id.clone(),
-        },
+        "kitty" => {
+            if is_macos_app_executable(&profile.executable) {
+                ExternalTerminalCommandSpec {
+                    program: "open".to_string(),
+                    args: vec![
+                        "-a".to_string(),
+                        profile.executable.clone(),
+                        "--args".to_string(),
+                        "--directory".to_string(),
+                        dir_str.clone(),
+                    ],
+                    working_dir: dir_str,
+                    profile_id: profile.id.clone(),
+                }
+            } else {
+                ExternalTerminalCommandSpec {
+                    program: profile.executable.clone(),
+                    args: vec!["--directory".to_string(), dir_str.clone()],
+                    working_dir: dir_str,
+                    profile_id: profile.id.clone(),
+                }
+            }
+        }
         "wezterm" => {
             if is_macos_app_executable(&profile.executable) {
                 ExternalTerminalCommandSpec {
@@ -310,29 +328,26 @@ pub fn build_external_terminal_command(
             profile_id: profile.id.clone(),
         },
         "pwsh" | "powershell" => {
-            let escaped = dir_str.replace('\'', "''");
+            // Never pass untrusted working directory paths into `-Command`: spawn with
+            // `Command::current_dir(&spec.working_dir)` instead to prevent shell injection
+            // via ASCII or Unicode curly single quotes.
             ExternalTerminalCommandSpec {
                 program: profile.executable.clone(),
-                args: vec![
-                    "-NoExit".to_string(),
-                    "-Command".to_string(),
-                    format!("Set-Location -LiteralPath '{escaped}'"),
-                ],
+                args: vec!["-NoExit".to_string()],
                 working_dir: dir_str,
                 profile_id: profile.id.clone(),
             }
         }
-        "cmd" => ExternalTerminalCommandSpec {
-            program: profile.executable.clone(),
-            args: vec![
-                "/K".to_string(),
-                "cd".to_string(),
-                "/d".to_string(),
-                dir_str.clone(),
-            ],
-            working_dir: dir_str,
-            profile_id: profile.id.clone(),
-        },
+        "cmd" => {
+            // Never concatenate `cd /d <dir>` into `cmd.exe /K`: metacharacters like `&`, `|`,
+            // or `%VAR%` would execute arbitrary commands. Callers set `Command::current_dir`.
+            ExternalTerminalCommandSpec {
+                program: profile.executable.clone(),
+                args: vec!["/K".to_string()],
+                working_dir: dir_str,
+                profile_id: profile.id.clone(),
+            }
+        }
         _ => ExternalTerminalCommandSpec {
             program: profile.executable.clone(),
             args: profile
@@ -347,7 +362,21 @@ pub fn build_external_terminal_command(
 }
 
 fn is_macos_app_executable(exe: &str) -> bool {
-    exe.chars().next().is_some_and(char::is_uppercase) || exe.ends_with(".app")
+    let trimmed = exe.trim();
+    if trimmed.ends_with(".app") {
+        return true;
+    }
+    if cfg!(target_os = "macos")
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "terminal" | "iterm" | "warp" | "ghostty" | "wezterm" | "alacritty" | "kitty"
+        )
+    {
+        return true;
+    }
+    trimmed.chars().next().is_some_and(char::is_uppercase)
 }
 
 /// Loads `ExternalTerminalConfig` from `config_dir/external-terminal.json`.
@@ -447,7 +476,7 @@ mod tests {
         assert_eq!(mac_spec.program, "open");
         assert_eq!(
             mac_spec.args,
-            vec!["-a", "Terminal", "/workspace/dev-commander/apps/ide"]
+            vec!["-a", "Terminal", "--", "/workspace/dev-commander/apps/ide"]
         );
 
         let gnome = ExternalTerminalProfile {
@@ -518,5 +547,52 @@ mod tests {
         let after_reset =
             reset_default_terminal_dir(config_dir.path(), project).expect("reset default dir");
         assert!(after_reset.project_default_dirs.is_empty());
+    }
+
+    #[test]
+    fn prevents_shell_injection_in_cmd_powershell_and_leading_dash_dirs() {
+        let evil_dir = Path::new("/tmp/-evil & calc.exe | 'test'\u{2019}; whoami");
+
+        let cmd_profile = ExternalTerminalProfile {
+            id: "cmd".to_string(),
+            name: "Command Prompt".to_string(),
+            executable: "cmd.exe".to_string(),
+            args: Vec::new(),
+            available: true,
+            is_custom: false,
+        };
+        let cmd_spec = build_external_terminal_command(&cmd_profile, evil_dir);
+        assert_eq!(cmd_spec.program, "cmd.exe");
+        assert_eq!(cmd_spec.args, vec!["/K"]);
+        assert_eq!(cmd_spec.working_dir, evil_dir.to_string_lossy());
+
+        let pwsh_profile = ExternalTerminalProfile {
+            id: "pwsh".to_string(),
+            name: "PowerShell 7".to_string(),
+            executable: "pwsh.exe".to_string(),
+            args: Vec::new(),
+            available: true,
+            is_custom: false,
+        };
+        let pwsh_spec = build_external_terminal_command(&pwsh_profile, evil_dir);
+        assert_eq!(pwsh_spec.args, vec!["-NoExit"]);
+        assert!(
+            !pwsh_spec
+                .args
+                .iter()
+                .any(|a| a.contains("Set-Location") || a.contains("whoami"))
+        );
+
+        let mac_term = ExternalTerminalProfile {
+            id: "macos-terminal".to_string(),
+            name: "Terminal.app".to_string(),
+            executable: "Terminal".to_string(),
+            args: Vec::new(),
+            available: true,
+            is_custom: false,
+        };
+        let mac_spec = build_external_terminal_command(&mac_term, evil_dir);
+        assert_eq!(mac_spec.args[0], "-a");
+        assert_eq!(mac_spec.args[2], "--");
     }
 }

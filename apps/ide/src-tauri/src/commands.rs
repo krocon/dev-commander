@@ -36,7 +36,8 @@ use dc_git::{
     GutterDiffHunk, MergeBranchResult, RemoteInfo, StashEntry, WorktreeInfo,
 };
 use dc_lsp::{
-    DetectedServer, RustRunnableTarget, detect_language_servers, extract_rust_runnable_targets,
+    DetectedServer, RustRunnableTarget, detect_language_servers_for_trust,
+    extract_rust_runnable_targets,
 };
 use dc_shell::{
     PtyManager, ShellOutputChunk, ShellProfile, ShellSessionInfo, ShellSignal, SpawnShellRequest,
@@ -52,7 +53,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 struct ActiveWorkspaceWatcher {
@@ -84,6 +85,8 @@ pub struct StaticServerInfo {
 pub struct BackendState {
     pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
     pub pty: Arc<PtyManager>,
+    pub has_unsaved_changes: AtomicBool,
+    pub allow_close: AtomicBool,
     watcher: Mutex<Option<ActiveWorkspaceWatcher>>,
     static_server: Mutex<Option<ActiveStaticServer>>,
     next_editor_id: AtomicU64,
@@ -94,6 +97,8 @@ impl Default for BackendState {
         Self {
             editors: Arc::new(Mutex::new(HashMap::new())),
             pty: Arc::new(PtyManager::new()),
+            has_unsaved_changes: AtomicBool::new(false),
+            allow_close: AtomicBool::new(false),
             watcher: Mutex::new(None),
             static_server: Mutex::new(None),
             next_editor_id: AtomicU64::new(1),
@@ -106,6 +111,52 @@ impl BackendState {
         let id = self.next_editor_id.fetch_add(1, Ordering::Relaxed);
         format!("buf-{id}")
     }
+
+    pub fn has_any_unsaved_changes(&self) -> bool {
+        if self.has_unsaved_changes.load(Ordering::SeqCst) {
+            return true;
+        }
+        self.editors
+            .lock()
+            .map(|guard| guard.values().any(EditorSession::is_dirty))
+            .unwrap_or(false)
+    }
+}
+
+pub(crate) fn ensure_workspace_trusted(
+    target: &std::path::Path,
+    config_dir: Option<&str>,
+) -> DcResult<()> {
+    let dir = resolve_config_dir(config_dir.map(str::to_owned));
+    let state = dc_core::load_workspace_trust(&dir)?;
+    if dc_core::is_path_trusted(&state, target) {
+        return Ok(());
+    }
+    Err(DcError::with_path(
+        DcErrorCode::PermissionDenied,
+        "Workspace is in Restricted Mode. Trust this folder in Security Center before modifying files or running commands.",
+        target,
+    ))
+}
+
+#[tauri::command]
+pub async fn set_unsaved_changes_state(
+    has_unsaved: bool,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    state
+        .has_unsaved_changes
+        .store(has_unsaved, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn confirm_close_window(app: AppHandle, state: State<'_, BackendState>) -> DcResult<()> {
+    state.allow_close.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+    Ok(())
 }
 
 fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
@@ -257,9 +308,14 @@ pub async fn read_directory_tree(
 }
 
 #[tauri::command]
-pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
+pub async fn create_fs_entry(
+    path: String,
+    is_dir: bool,
+    config_dir: Option<String>,
+) -> DcResult<()> {
     let target = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&target, config_dir.as_deref())?;
         if is_dir {
             dc_core::create_directory(&target)
         } else {
@@ -271,12 +327,16 @@ pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
 }
 
 #[tauri::command]
-pub async fn rename_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn rename_fs_entry(from: String, to: String, config_dir: Option<String>) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
-    tokio::task::spawn_blocking(move || dc_core::rename_entry(&src, &dst))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&src, config_dir.as_deref())?;
+        ensure_workspace_trusted(&dst, config_dir.as_deref())?;
+        dc_core::rename_entry(&src, &dst)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -284,12 +344,17 @@ pub async fn delete_fs_entry(
     path: String,
     workspace_root: String,
     permanent: bool,
+    config_dir: Option<String>,
 ) -> DcResult<DeleteResult> {
     let target = PathBuf::from(path);
     let root = PathBuf::from(workspace_root);
-    tokio::task::spawn_blocking(move || dc_core::delete_entry(&target, permanent, Some(&root)))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&root, config_dir.as_deref())?;
+        let confined_target = dc_core::resolve_confined_path(&root, &target)?;
+        dc_core::delete_entry(&confined_target, permanent, Some(&root))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -493,8 +558,10 @@ pub async fn workspace_replace_in_files(
     config_dir: Option<String>,
 ) -> DcResult<ReplaceSummary> {
     let root_path = PathBuf::from(root);
+    let cfg_opt = config_dir.clone();
     let history_dir = resolve_config_dir(config_dir).join("local-history");
     tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&root_path, cfg_opt.as_deref())?;
         let history = LocalHistoryStore::new(&history_dir);
         dc_core::replace_in_files(
             &root_path,
@@ -723,11 +790,20 @@ pub async fn framework_generate_preview(
 // --- Prompt 013: LSP JS/TS & Rust ---
 
 #[tauri::command]
-pub async fn lsp_detect_servers(workspace_root: String) -> DcResult<Vec<DetectedServer>> {
+pub async fn lsp_detect_servers(
+    workspace_root: String,
+    config_dir: Option<String>,
+) -> DcResult<Vec<DetectedServer>> {
     let root = PathBuf::from(workspace_root);
-    tokio::task::spawn_blocking(move || detect_language_servers(&root))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
+    let cfg = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || {
+        let trusted = dc_core::load_workspace_trust(&cfg)
+            .map(|state| dc_core::is_path_trusted(&state, &root))
+            .unwrap_or(false);
+        detect_language_servers_for_trust(&root, trusted)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
 }
 
 #[tauri::command]
@@ -833,9 +909,18 @@ pub async fn shell_spawn_session(
     request: SpawnShellRequest,
     on_chunk: Channel<ShellOutputChunk>,
     state: State<'_, BackendState>,
+    config_dir: Option<String>,
 ) -> DcResult<ShellSessionInfo> {
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || {
+        let cwd_check = request
+            .cwd
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        ensure_workspace_trusted(&cwd_check, config_dir.as_deref())?;
         pty.spawn_session(request, move |chunk| {
             let _ = on_chunk.send(chunk);
         })
@@ -976,11 +1061,26 @@ pub async fn pick_file_dialog(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeTextFileRead {
+    pub path: String,
+    pub content: String,
+    pub truncated: bool,
+    pub read_only: bool,
+    pub is_binary: bool,
+    pub byte_len: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
+const LARGE_FILE_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn read_text_file(path: String) -> DcResult<String> {
     let file_path = PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
-        const MAX_DIRECT_READ_BYTES: u64 = 16 * 1024 * 1024;
         let meta = std::fs::metadata(&file_path).map_err(|err| {
             DcError::new(
                 DcErrorCode::IoError,
@@ -988,8 +1088,14 @@ pub async fn read_text_file(path: String) -> DcResult<String> {
             )
         })?;
         if meta.len() > MAX_DIRECT_READ_BYTES {
-            let preview = dc_core::read_text_preview(&file_path, Some(2 * 1024 * 1024))?;
-            return Ok(preview.content);
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "File size ({} bytes) exceeds 16 MB direct-read limit; use read_text_file_safe or streaming editor to prevent data loss",
+                    meta.len()
+                ),
+                &file_path,
+            ));
         }
         let bytes = std::fs::read(&file_path).map_err(|err| {
             DcError::new(
@@ -1004,14 +1110,79 @@ pub async fn read_text_file(path: String) -> DcResult<String> {
 }
 
 #[tauri::command]
+pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
+    let file_path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&file_path).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to stat {}: {err}", file_path.display()),
+            )
+        })?;
+        if !meta.is_file() {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "Path is not a regular file",
+                &file_path,
+            ));
+        }
+        let byte_len = meta.len();
+        if byte_len > MAX_DIRECT_READ_BYTES {
+            let preview = dc_core::read_text_preview(&file_path, Some(LARGE_FILE_PREVIEW_BYTES))?;
+            let size_mb = byte_len as f64 / (1024.0 * 1024.0);
+            return Ok(SafeTextFileRead {
+                path: preview.path,
+                content: preview.content,
+                truncated: true,
+                read_only: true,
+                is_binary: preview.is_binary,
+                byte_len,
+                warning: Some(format!(
+                    "Large file ({size_mb:.1} MB > 16 MB) opened as a 2 MB read-only preview to prevent accidental truncation on save."
+                )),
+            });
+        }
+        let bytes = std::fs::read(&file_path).map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to read {}: {err}", file_path.display()),
+            )
+        })?;
+        let is_binary = bytes.iter().take(8192).any(|&b| b == 0);
+        let content = if is_binary {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        Ok(SafeTextFileRead {
+            path: file_path.to_string_lossy().into_owned(),
+            content,
+            truncated: false,
+            read_only: is_binary,
+            is_binary,
+            byte_len,
+            warning: if is_binary {
+                Some("Binary file detected; opened in read-only mode.".to_string())
+            } else {
+                None
+            },
+        })
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
 pub async fn write_text_file(
     path: String,
     content: String,
     config_dir: Option<String>,
 ) -> DcResult<()> {
     let file_path = PathBuf::from(path);
+    let cfg_opt = config_dir.clone();
     let history_dir = resolve_config_dir(config_dir).join("local-history");
     tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&file_path, cfg_opt.as_deref())?;
         let bytes = content.as_bytes();
         atomic_write_bytes(&file_path, bytes)?;
         let store = LocalHistoryStore::new(&history_dir);
@@ -1085,21 +1256,28 @@ pub async fn rename_project(
 }
 
 #[tauri::command]
-pub async fn copy_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn copy_fs_entry(from: String, to: String, config_dir: Option<String>) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
-    tokio::task::spawn_blocking(move || dc_core::copy_entry(&src, &dst))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&dst, config_dir.as_deref())?;
+        dc_core::copy_entry(&src, &dst)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn move_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn move_fs_entry(from: String, to: String, config_dir: Option<String>) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
-    tokio::task::spawn_blocking(move || dc_core::move_entry(&src, &dst))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&src, config_dir.as_deref())?;
+        ensure_workspace_trusted(&dst, config_dir.as_deref())?;
+        dc_core::move_entry(&src, &dst)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -1429,9 +1607,11 @@ pub async fn start_static_web_server(
     state: State<'_, BackendState>,
     root_dir: String,
     entry_file: String,
+    config_dir: Option<String>,
 ) -> DcResult<StaticServerInfo> {
     let target_root = PathBuf::from(root_dir.trim());
     let canonical_target = tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&target_root, config_dir.as_deref())?;
         if !target_root.exists() || !target_root.is_dir() {
             return Err(DcError::with_path(
                 DcErrorCode::InvalidPath,
@@ -1937,9 +2117,11 @@ pub async fn framework_write_generated_files(
     kind: FrameworkGeneratorKind,
     name: String,
     target_dir: String,
+    config_dir: Option<String>,
 ) -> DcResult<Vec<GeneratedFile>> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&root, config_dir.as_deref())?;
         let files = generate_framework_files(kind, &name, &target_dir)?;
         write_generated_files(&root, &files)?;
         Ok(files)
@@ -2075,5 +2257,61 @@ mod tests {
             bad_resp.starts_with("HTTP/1.1 403") || bad_resp.starts_with("HTTP/1.1 404"),
             "unexpected traversal response: {bad_resp}"
         );
+    }
+
+    #[tokio::test]
+    async fn read_text_file_blocks_silent_truncation_over_16mb_and_safe_variant_sets_read_only() {
+        let dir = TempDir::new().expect("temp dir");
+        let huge_path = dir.path().join("huge.log");
+        // Create a sparse/filled >16 MB file (16.5 MB).
+        let payload = vec![b'A'; 16 * 1024 * 1024 + 512 * 1024];
+        std::fs::write(&huge_path, &payload).expect("write >16MB file");
+        let huge_str = huge_path.to_string_lossy().into_owned();
+
+        let err = read_text_file(huge_str.clone())
+            .await
+            .expect_err("read_text_file must reject >16MB files");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+
+        let safe = read_text_file_safe(huge_str)
+            .await
+            .expect("read_text_file_safe succeeds");
+        assert!(safe.truncated);
+        assert!(safe.read_only);
+        assert!(safe.warning.is_some());
+        assert_eq!(safe.byte_len, payload.len() as u64);
+        assert!(safe.content.len() <= LARGE_FILE_PREVIEW_BYTES);
+    }
+
+    #[tokio::test]
+    async fn backend_workspace_trust_blocks_writes_and_deletes_until_trusted() {
+        let ws = TempDir::new().expect("ws dir");
+        let cfg = TempDir::new().expect("cfg dir");
+        let cfg_str = cfg.path().to_string_lossy().into_owned();
+        let file_path = ws.path().join("notes.txt");
+        let file_str = file_path.to_string_lossy().into_owned();
+        let ws_str = ws.path().to_string_lossy().into_owned();
+
+        // Untrusted workspace must reject writes and deletes.
+        let write_err =
+            write_text_file(file_str.clone(), "hello".to_string(), Some(cfg_str.clone()))
+                .await
+                .expect_err("untrusted write must fail");
+        assert_eq!(write_err.code, DcErrorCode::PermissionDenied);
+
+        // After trusting folder, writes and deletes succeed.
+        dc_core::trust_folder(cfg.path(), ws.path()).expect("trust folder");
+        write_text_file(file_str.clone(), "hello".to_string(), Some(cfg_str.clone()))
+            .await
+            .expect("trusted write succeeds");
+        assert_eq!(std::fs::read_to_string(&file_path).expect("read"), "hello");
+
+        // After revoking trust, delete is blocked again.
+        dc_core::revoke_trust(cfg.path(), ws.path()).expect("revoke trust");
+        let del_err = delete_fs_entry(file_str, ws_str, true, Some(cfg_str))
+            .await
+            .expect_err("revoked trust delete must fail");
+        assert_eq!(del_err.code, DcErrorCode::PermissionDenied);
+        assert!(file_path.exists());
     }
 }

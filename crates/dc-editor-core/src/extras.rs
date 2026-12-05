@@ -369,6 +369,9 @@ pub fn extract_css_colors(line: &str) -> Vec<ColorSwatch> {
 fn normalize_hex_color(raw: &str) -> Option<String> {
     let digits = raw.strip_prefix('#')?;
     let bytes = digits.as_bytes();
+    if !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
     match bytes.len() {
         3 | 4 => {
             let r = bytes[0] as char;
@@ -404,7 +407,9 @@ fn parse_rgb_literal(chars: &[char], start: usize) -> Option<(usize, String, Str
     let r = parts[0].parse::<u8>().ok()?;
     let g = parts[1].parse::<u8>().ok()?;
     let b = parts[2].parse::<u8>().ok()?;
-    let end_idx = start + prefix_len + close_rel + 1;
+    // Convert byte offset `close_rel` to Unicode scalar count before indexing `chars`.
+    let inner_chars = inner.chars().count();
+    let end_idx = (start + prefix_len + inner_chars + 1).min(chars.len());
     let raw: String = chars[start..end_idx].iter().collect();
     Some((end_idx, format!("#{r:02x}{g:02x}{b:02x}"), raw))
 }
@@ -552,5 +557,13 @@ mod tests {
         assert_eq!(items[0].count, 2);
         assert_eq!(items[1].label, "viewport_height");
         assert_eq!(items[2].label, "ViewportFrame");
+    }
+
+    #[test]
+    fn parse_rgb_literal_handles_multibyte_utf8_without_panicking() {
+        let swatches =
+            extract_css_colors("color: rgba(1,2,3,\u{00E4}); background: #\u{20AC}\u{20AC};");
+        assert_eq!(swatches.len(), 1);
+        assert_eq!(swatches[0].hex, "#010203");
     }
 }

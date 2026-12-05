@@ -149,7 +149,32 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
             "Workspace trust path must not be empty",
         ));
     }
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Walk up to the nearest existing ancestor so new files inside symlinked roots
+    // (such as macOS `/var` -> `/private/var` or `/tmp` -> `/private/tmp`) inherit trust.
+    let resolved = {
+        let mut current = path;
+        let mut tail = Vec::new();
+        loop {
+            if let Ok(canon) = std::fs::canonicalize(current) {
+                let mut out = canon;
+                for seg in tail.into_iter().rev() {
+                    out.push(seg);
+                }
+                break out;
+            }
+            let Some(name) = current.file_name() else {
+                break path.to_path_buf();
+            };
+            tail.push(name.to_os_string());
+            let Some(parent) = current.parent() else {
+                break path.to_path_buf();
+            };
+            if parent.as_os_str().is_empty() {
+                break path.to_path_buf();
+            }
+            current = parent;
+        }
+    };
     let unified = resolved.to_string_lossy().replace('\\', "/");
     let trimmed = unified.trim_end_matches('/');
     if trimmed.is_empty() {

@@ -272,7 +272,8 @@ impl WorkspaceIndexStore {
             ));
         }
 
-        let abs_path = workspace_root.join(&norm_rel);
+        let abs_path =
+            dc_core::resolve_confined_relative_path(workspace_root, Path::new(&norm_rel))?;
         let existing_hash: Option<String> = self
             .conn
             .query_row(
@@ -1683,5 +1684,10 @@ impl SuperEngine {
             .index_workspace(&missing, None)
             .expect_err("missing workspace must error");
         assert_eq!(err.code, DcErrorCode::NotFound);
+
+        let traversal_err = reopened
+            .reindex_file(ws.path(), "../../etc/passwd")
+            .expect_err("reindex_file must reject traversal");
+        assert_eq!(traversal_err.code, DcErrorCode::PermissionDenied);
     }
 }

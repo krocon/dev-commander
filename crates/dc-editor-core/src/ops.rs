@@ -342,6 +342,9 @@ impl EditorSession {
 
     /// Converts leading indentation between spaces and tabs across selected lines or entire document.
     pub fn convert_indents(&mut self, to_tabs: bool) {
+        if self.enforce_writable().is_err() {
+            return;
+        }
         let tab_width = usize::from(self.indent_style.size.max(1));
         let (first_line, last_line) = self.target_line_span_for_bulk_op();
         let mut edits = Vec::new();

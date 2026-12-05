@@ -564,40 +564,58 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 fn glob_match_slice(pattern: &[char], text: &[char]) -> bool {
-    if pattern.is_empty() {
-        return text.is_empty();
+    // O(P * T) dynamic programming matcher to guarantee zero exponential ReDoS backtracking.
+    let p_len = pattern.len();
+    let t_len = text.len();
+    let mut dp = vec![vec![false; t_len + 1]; p_len + 1];
+    dp[p_len][t_len] = true;
+
+    for pi in (0..p_len).rev() {
+        let is_double_star = pi + 1 < p_len && pattern[pi] == '*' && pattern[pi + 1] == '*';
+        if is_double_star {
+            let next_pi = if pi + 2 < p_len && pattern[pi + 2] == '/' {
+                pi + 3
+            } else {
+                pi + 2
+            };
+            // `**` (or `**/`) matches 0..=remaining characters in `text`.
+            let mut suffix_any = false;
+            for ti in (0..=t_len).rev() {
+                if dp[next_pi][ti] {
+                    suffix_any = true;
+                }
+                dp[pi][ti] = suffix_any;
+            }
+            continue;
+        }
+
+        match pattern[pi] {
+            '*' => {
+                // Single `*` matches zero or more non-'/' characters.
+                for ti in (0..=t_len).rev() {
+                    let match_empty = dp[pi + 1][ti];
+                    let match_one = ti < t_len && text[ti] != '/' && dp[pi][ti + 1];
+                    dp[pi][ti] = match_empty || match_one;
+                }
+            }
+            '?' => {
+                for ti in 0..t_len {
+                    if text[ti] != '/' {
+                        dp[pi][ti] = dp[pi + 1][ti + 1];
+                    }
+                }
+            }
+            ch => {
+                for ti in 0..t_len {
+                    if text[ti] == ch {
+                        dp[pi][ti] = dp[pi + 1][ti + 1];
+                    }
+                }
+            }
+        }
     }
 
-    // Handle `**/` (zero or more directory segments) and trailing `**`.
-    if pattern.len() >= 2 && pattern[0] == '*' && pattern[1] == '*' {
-        let mut next_p = &pattern[2..];
-        if next_p.first() == Some(&'/') {
-            next_p = &next_p[1..];
-        }
-        if glob_match_slice(next_p, text) {
-            return true;
-        }
-        for split in 1..=text.len() {
-            if glob_match_slice(next_p, &text[split..]) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    match pattern[0] {
-        '*' => {
-            if glob_match_slice(&pattern[1..], text) {
-                return true;
-            }
-            if !text.is_empty() && text[0] != '/' {
-                return glob_match_slice(pattern, &text[1..]);
-            }
-            false
-        }
-        '?' => !text.is_empty() && text[0] != '/' && glob_match_slice(&pattern[1..], &text[1..]),
-        ch => !text.is_empty() && text[0] == ch && glob_match_slice(&pattern[1..], &text[1..]),
-    }
+    dp[0][0]
 }
 
 /// Redacts AWS, GitHub, OpenAI, Anthropic, Google, Slack, generic bearer/key tokens,
@@ -2421,18 +2439,7 @@ fn resolve_workspace_path(workspace_root: &Path, relative_path: &str) -> DcResul
         }
     }
 
-    let joined = workspace_root.join(rel);
-    if let Ok(canon_root) = fs::canonicalize(workspace_root)
-        && let Ok(canon_target) = fs::canonicalize(&joined)
-        && !canon_target.starts_with(&canon_root)
-    {
-        return Err(DcError::with_path(
-            DcErrorCode::PermissionDenied,
-            "Resolved path escapes workspace root",
-            rel,
-        ));
-    }
-
+    let joined = dc_core::resolve_confined_relative_path(workspace_root, rel)?;
     Ok(joined)
 }
 
@@ -3028,5 +3035,16 @@ mod tests {
             .read_workspace_file_sanitized("../outside.txt")
             .expect_err("path traversal must fail");
         assert_eq!(escape_err.code, DcErrorCode::PermissionDenied);
+
+        // ReDoS regression: pathological nested `**` glob must finish in milliseconds.
+        let started = std::time::Instant::now();
+        let pathological = "**/**/**/**/**/**/**/needle.txt";
+        let haystack = format!("{}/nope.rs", "a/".repeat(40));
+        assert!(!glob_match(pathological, &haystack));
+        assert!(
+            started.elapsed().as_millis() < 200,
+            "glob_match took too long: {:?}",
+            started.elapsed()
+        );
     }
 }

@@ -208,10 +208,35 @@ pub fn is_file_allowed_for_collab(rel_path: &str, extra_ignore_patterns: &[Strin
     if file_name == ".env" || file_name.starts_with(".env.") {
         return false;
     }
-    if file_name.ends_with(".pem") || file_name.ends_with(".key") {
+    if file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".p12")
+        || file_name.ends_with(".pfx")
+        || file_name.ends_with(".jks")
+        || file_name.ends_with(".keystore")
+    {
         return false;
     }
-    if lower_path == ".git/config" || lower_path.ends_with("/.git/config") {
+    if file_name == "id_rsa"
+        || file_name.starts_with("id_rsa.")
+        || file_name == "id_ed25519"
+        || file_name.starts_with("id_ed25519.")
+        || file_name == "id_ecdsa"
+        || file_name.starts_with("id_ecdsa.")
+        || file_name == "id_dsa"
+        || file_name == ".npmrc"
+        || file_name == ".netrc"
+        || file_name == ".pypirc"
+        || file_name == ".dockercfg"
+        || file_name == "http-client.private.env.json"
+    {
+        return false;
+    }
+    if lower_path == ".git"
+        || lower_path.starts_with(".git/")
+        || lower_path.contains("/.git/")
+        || lower_path.ends_with("/.git")
+    {
         return false;
     }
 
@@ -335,6 +360,28 @@ fn mix_u64(mut x: u64) -> u64 {
     x
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Constant-time byte slice equality to prevent timing side-channels on invite tokens.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let len_diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = if len_diff == 0 { 0 } else { 1 };
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= ba ^ bb;
+    }
+    diff == 0
+}
+
 /// Authoritative host controller for a Dev Commander Live Share session.
 ///
 /// Enforces short-lived invite tokens, explicit host approval for guests,
@@ -364,17 +411,31 @@ impl CollabSessionHost {
         Self::new_at(host_name, security_policy, current_epoch_ms())
     }
 
-    /// Deterministic constructor accepting an explicit timestamp for tests.
+    /// Constructor accepting an explicit timestamp for TTL tests while generating
+    /// cryptographically random session/invite identifiers via OS CSPRNG (`getrandom`).
     pub fn new_at(
         host_name: impl Into<String>,
         security_policy: CollabSecurityPolicy,
         now_ms: u64,
     ) -> Self {
         let host_name = host_name.into();
-        let seed_a = mix_u64(now_ms ^ 0xDC04_4001);
-        let seed_b = mix_u64(seed_a ^ (host_name.len() as u64).wrapping_mul(0x9E37_79B9));
-        let session_id = format!("collab-{:08x}", (seed_a & 0xffff_ffff) as u32);
-        let invite_token = format!("dc-live-{seed_a:08x}-{seed_b:08x}");
+        let mut entropy = [0u8; 24];
+        if getrandom::fill(&mut entropy).is_err() {
+            // Fallback mixing only if OS CSPRNG is unavailable in exotic sandboxes.
+            let seed_a = mix_u64(now_ms ^ 0xDC04_4001);
+            let seed_b = mix_u64(seed_a ^ (host_name.len() as u64).wrapping_mul(0x9E37_79B9));
+            let seed_c = mix_u64(seed_b ^ 0xA5A5_5A5A_1234_5678);
+            entropy[0..8].copy_from_slice(&seed_a.to_le_bytes());
+            entropy[8..16].copy_from_slice(&seed_b.to_le_bytes());
+            entropy[16..24].copy_from_slice(&seed_c.to_le_bytes());
+        }
+        let session_hex = encode_hex(&entropy[0..4]);
+        let token_part_a = encode_hex(&entropy[4..12]);
+        let token_part_b = encode_hex(&entropy[12..20]);
+        let fp_hex = encode_hex(&entropy[20..24]);
+
+        let session_id = format!("collab-{session_hex}");
+        let invite_token = format!("dc-live-{token_part_a}-{token_part_b}");
 
         let host_participant = CollabParticipant {
             id: "host".to_string(),
@@ -383,7 +444,7 @@ impl CollabSessionHost {
             role: ParticipantRole::Host,
             permissions: ParticipantPermissions::for_role(ParticipantRole::Host),
             color_token: COLLAB_COLOR_TOKENS[0].to_string(),
-            fingerprint: format!("fp-host-{:08x}", (seed_b & 0xffff_ffff) as u32),
+            fingerprint: format!("fp-host-{fp_hex}"),
             following_id: None,
         };
 
@@ -458,7 +519,7 @@ impl CollabSessionHost {
                 "Collaboration session is not active",
             ));
         }
-        if invite_token != self.invite_token {
+        if !constant_time_eq(invite_token.as_bytes(), self.invite_token.as_bytes()) {
             return Err(DcError::new(
                 DcErrorCode::PermissionDenied,
                 "Invalid collaboration invite token",
@@ -716,6 +777,16 @@ impl CollabSessionHost {
                 format!(
                     "Participant '{}' does not have edit permission (role: {:?})",
                     participant.name, participant.role
+                ),
+            ));
+        }
+        if op.author_site() != participant.site_id {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                format!(
+                    "CRDT operation site_id {} does not match authenticated participant site_id {}",
+                    op.author_site(),
+                    participant.site_id
                 ),
             ));
         }
@@ -1366,5 +1437,55 @@ config/**/local-creds.json
                 .code,
             DcErrorCode::PermissionDenied
         );
+    }
+
+    #[test]
+    fn csprng_tokens_differ_at_same_timestamp_blocks_site_spoofing_and_extended_secrets() {
+        let now = 1_733_300_000_000;
+        let host_a = CollabSessionHost::new_at("Marc", CollabSecurityPolicy::default(), now);
+        let host_b = CollabSessionHost::new_at("Marc", CollabSecurityPolicy::default(), now);
+        assert_ne!(host_a.invite_token(), host_b.invite_token());
+        assert!(constant_time_eq(b"abc123", b"abc123"));
+        assert!(!constant_time_eq(b"abc123", b"abc124"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+
+        let policy = CollabSecurityPolicy::default();
+        for secret in [
+            "id_rsa",
+            ".ssh/id_ed25519",
+            "cert.p12",
+            ".npmrc",
+            ".netrc",
+            "http-client.private.env.json",
+            ".git/HEAD",
+            "sub/.git/objects/pack",
+        ] {
+            assert!(
+                !policy.is_file_allowed(secret),
+                "expected '{secret}' to be hard-blocked"
+            );
+        }
+
+        let mut host = host_a;
+        host.share_file("src/main.rs", "fn main() {}")
+            .expect("share");
+        let token = host.invite_token().to_string();
+        let req = host
+            .request_join(&token, "Alice", "fp-a", ParticipantRole::ReadWrite, now + 1)
+            .expect("request");
+        let alice = host
+            .approve_guest(&req.request_id, ParticipantRole::ReadWrite, None)
+            .expect("approve");
+
+        // Spoofed op claiming host site_id (1) from Alice (site_id 2) must be rejected.
+        let spoofed = CrdtOp::Insert {
+            id: OpId { clock: 1, site: 1 },
+            after: None,
+            ch: 'X',
+        };
+        let err = host
+            .apply_guest_op(&alice.id, "src/main.rs", spoofed)
+            .expect_err("must reject site spoofing");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
     }
 }

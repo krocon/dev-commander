@@ -185,6 +185,12 @@ dev-commander/
 | `remote_parse_ssh_config` / `remote_list_sftp` / `remote_parse_devcontainer` / `k8s_parse_kubeconfig` / `k8s_list_workloads` / `k8s_diff_dry_run` | `configText`, `trusted`, `context`, `namespace` | `SshHost[]` / `SftpEntry[]` / `DevContainerSpec` / `K8sWorkload[]` / `YamlDiff` | `dc-remote`, `dc-k8s` |
 | `arch_build_graph` / `arch_find_cycles` / `arch_check_boundary_rules` / `arch_impact_analysis` / `arch_export_mermaid` / `arch_export_svg` | `workspaceRoot`, `nodeId`, `ArchRule[]` | `ArchGraph` / `ArchCycle[]` / `RuleViolation[]` / `ImpactReport` / `string` | `dc-arch` |
 | `collab_create_session` / `collab_apply_crdt_ops` / `collab_check_ignore_exclusion` | `sessionName`, `CrdtOp[]`, `filePath` | `CollabSessionState` / `CrdtDocumentView` / `bool` | `dc-collab` |
+| `read_text_file_safe` / `set_unsaved_changes_state` / `confirm_close_window` / `security_revoke_trust` (Prompt 046) | `path`, `dirty: bool`, `workspaceRoot` | `SafeTextFileRead` / `()` / `TrustDecision` | `dc-core`, `apps/ide` |
+
+### Wave-4 P0 Security & Data-Loss Hardening (Prompt 046)
+- **Path & Symlink Confinement**: `dc_core::resolve_confined_path` / `resolve_confined_relative_path` enforce canonical ancestor-walk containment across FS ops, Search/Replace, Refactoring, Recovery, Local History, Packages, Extension Host (`dc-ext`), AI Agent (`dc-ai`), Indexer (`dc-index`), Directory Diff (`dc-diff`), Git Shelves (`dc-git`), and HTTP file directives (`dc-http`).
+- **Workspace Trust Backend Enforcement**: `BackendState::ensure_workspace_trusted` guards write/delete/replace/generate/shell/preview-server/LSP-discovery IPC commands; `dc-lsp` defaults to untrusted (`node_modules/.bin` skipped) and `dc-remote` blocks all 6 DevContainer lifecycle hooks, `features`, `mounts`, and dangerous `runArgs` unless trusted.
+- **Data-Loss & XSS Guards**: `read_text_file` rejects >16 MB files (use `read_text_file_safe` for read-only truncated previews); `dc://close-requested` + `beforeunload` guard dirty buffers; `ProjectExplorerComponent` requires explicit modal confirmation before deletion; `packages/super-editor/src/safe-html.ts` enforces allowlist DOM sanitization for Markdown, HTML, and SVG previews; `tauri.conf.json` enforces explicit `devCsp` and hardened `csp`.
 
 Jeder weitere Feature-Prompt dokumentiert seine neuen Commands und Channel-Events in diesem Abschnitt sowie in `.prompts/NNN-<slug>.design.md`.
 

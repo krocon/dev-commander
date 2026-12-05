@@ -2092,14 +2092,29 @@ export function expandEmmet(abbr: string): { html: string; error: string | null 
 
 export function buildSafeHtmlPreview(html: string, options?: Partial<HtmlPreviewOptions>): string {
   const darkMode = options?.darkMode ?? false;
-  const allowInlineScripts = options?.allowInlineScripts ?? true;
+  const allowInlineScripts = options?.allowInlineScripts ?? false;
   const viewportWidth = options?.viewportWidth ?? null;
 
   const scriptPolicy = allowInlineScripts ? "script-src 'unsafe-inline'" : "script-src 'none'";
   const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; ${scriptPolicy};`;
-  let cleaned = html.replace(/<base\b/gi, '<!-- blocked-base ');
-  if (!allowInlineScripts) {
-    cleaned = cleaned.replace(/javascript:/gi, 'blocked:');
+  let cleaned = html;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const prev = cleaned;
+    cleaned = cleaned.replace(/<base\b[^>]*>/gi, '');
+    cleaned = cleaned.replace(/<meta\b[^>]*http-equiv\s*=\s*['"]?refresh[^>]*>/gi, '');
+    if (!allowInlineScripts) {
+      cleaned = cleaned.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+      cleaned = cleaned.replace(/<\/?script\b[^>]*>/gi, '');
+      cleaned = cleaned.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+      cleaned = cleaned.replace(
+        // eslint-disable-next-line no-control-regex
+        /(?:j[\s\u0000-\u001f]*a[\s\u0000-\u001f]*v[\s\u0000-\u001f]*a[\s\u0000-\u001f]*s[\s\u0000-\u001f]*c[\s\u0000-\u001f]*r[\s\u0000-\u001f]*i[\s\u0000-\u001f]*p[\s\u0000-\u001f]*t|v[\s\u0000-\u001f]*b[\s\u0000-\u001f]*s[\s\u0000-\u001f]*c[\s\u0000-\u001f]*r[\s\u0000-\u001f]*i[\s\u0000-\u001f]*p[\s\u0000-\u001f]*t|data\s*:\s*(?:text\/html|image\/svg\+xml))\s*:?/gi,
+        'blocked:',
+      );
+    }
+    if (cleaned === prev) {
+      break;
+    }
   }
 
   const scheme = darkMode ? 'dark' : 'light';
@@ -2146,15 +2161,34 @@ function slugifyHeading(text: string, seen: Map<string, number>): string {
 }
 
 function isSafeMarkdownUrl(url: string): boolean {
-  const lower = url.trim().toLowerCase();
-  if (!lower) {
+  // Strip ASCII control characters and whitespace before checking URL scheme.
+  // eslint-disable-next-line no-control-regex
+  const cleaned = url.replace(/[\u0000-\u001f\u007f\s]+/g, '').toLowerCase();
+  if (!cleaned) {
     return false;
   }
-  return !(
-    lower.startsWith('javascript:') ||
-    lower.startsWith('vbscript:') ||
-    lower.startsWith('data:text/html')
-  );
+  if (
+    cleaned.startsWith('javascript:') ||
+    cleaned.startsWith('vbscript:') ||
+    cleaned.startsWith('data:text/html') ||
+    cleaned.startsWith('data:image/svg+xml')
+  ) {
+    return false;
+  }
+  if (
+    cleaned.startsWith('http://') ||
+    cleaned.startsWith('https://') ||
+    cleaned.startsWith('mailto:') ||
+    cleaned.startsWith('#') ||
+    cleaned.startsWith('/') ||
+    cleaned.startsWith('./') ||
+    cleaned.startsWith('../') ||
+    /^data:image\/(?:png|jpeg|jpg|gif|webp);/i.test(cleaned)
+  ) {
+    return true;
+  }
+  const beforeDelim = cleaned.split(/[/?#]/, 1)[0] ?? cleaned;
+  return !beforeDelim.includes(':');
 }
 
 function renderMarkdownInline(text: string): string {

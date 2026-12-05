@@ -81,7 +81,7 @@ impl AppearanceSettings {
         self.project_accent_color = self
             .project_accent_color
             .map(|c| c.trim().to_string())
-            .filter(|c| c.starts_with('#') && c.len() == 7);
+            .filter(|c| crate::theme::parse_hex_color(c).is_some());
         self
     }
 }
@@ -161,5 +161,11 @@ mod tests {
         let clean = dirty.sanitized();
         assert_eq!(clean.icon_theme_id, "islands");
         assert_eq!(clean.tool_window_stripe_style, "iconsAndLabels");
+
+        let utf8_accent = AppearanceSettings {
+            project_accent_color: Some("#\u{20AC}\u{20AC}".to_string()),
+            ..AppearanceSettings::default()
+        };
+        assert_eq!(utf8_accent.sanitized().project_accent_color, None);
     }
 }

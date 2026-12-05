@@ -20,22 +20,12 @@ pub struct HtmlTagDepthSpan {
 }
 
 /// Options for wrapping an HTML document or fragment for sandboxed preview.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlPreviewOptions {
     pub dark_mode: bool,
     pub viewport_width: Option<u32>,
     pub allow_inline_scripts: bool,
-}
-
-impl Default for HtmlPreviewOptions {
-    fn default() -> Self {
-        Self {
-            dark_mode: false,
-            viewport_width: None,
-            allow_inline_scripts: true,
-        }
-    }
 }
 
 /// Returns `true` for HTML5 void elements that do not have a closing tag.
@@ -578,14 +568,53 @@ pub fn expand_emmet(abbr: &str) -> Result<String, String> {
 }
 
 fn strip_dangerous_preview_tags(html: &str, allow_scripts: bool) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static BASE_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static META_REFRESH_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SCRIPT_BLOCK_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static SCRIPT_OPEN_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static EVENT_HANDLER_RE: OnceLock<Option<Regex>> = OnceLock::new();
+    static DANGEROUS_SCHEME_RE: OnceLock<Option<Regex>> = OnceLock::new();
+
     let mut cleaned = html.to_string();
-    // Neutralize meta-refresh and base href hijacking
-    for pattern in ["<base", "<BASE"] {
-        cleaned = cleaned.replace(pattern, "<!-- blocked-base ");
-    }
-    if !allow_scripts {
-        cleaned = cleaned.replace("javascript:", "blocked:");
-        cleaned = cleaned.replace("JAVASCRIPT:", "blocked:");
+    // Iteratively sanitize to defeat nested tag tricks such as `<scr<script>ipt>`.
+    for _ in 0..4 {
+        let prev = cleaned.clone();
+        if let Some(re) = BASE_RE.get_or_init(|| Regex::new(r"(?is)<base\b[^>]*>").ok()) {
+            cleaned = re.replace_all(&cleaned, "").into_owned();
+        }
+        if let Some(re) = META_REFRESH_RE.get_or_init(|| {
+            Regex::new(r#"(?is)<meta\b[^>]*http-equiv\s*=\s*['"]?refresh[^>]*>"#).ok()
+        }) {
+            cleaned = re.replace_all(&cleaned, "").into_owned();
+        }
+        if !allow_scripts {
+            if let Some(re) = SCRIPT_BLOCK_RE
+                .get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>").ok())
+            {
+                cleaned = re.replace_all(&cleaned, "").into_owned();
+            }
+            if let Some(re) =
+                SCRIPT_OPEN_RE.get_or_init(|| Regex::new(r"(?is)</?script\b[^>]*>").ok())
+            {
+                cleaned = re.replace_all(&cleaned, "").into_owned();
+            }
+            if let Some(re) = EVENT_HANDLER_RE.get_or_init(|| {
+                Regex::new(r#"(?is)\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#).ok()
+            }) {
+                cleaned = re.replace_all(&cleaned, "").into_owned();
+            }
+            if let Some(re) = DANGEROUS_SCHEME_RE.get_or_init(|| {
+                Regex::new(r"(?is)(?:j[\s\x00-\x1f]*a[\s\x00-\x1f]*v[\s\x00-\x1f]*a[\s\x00-\x1f]*s[\s\x00-\x1f]*c[\s\x00-\x1f]*r[\s\x00-\x1f]*i[\s\x00-\x1f]*p[\s\x00-\x1f]*t|v[\s\x00-\x1f]*b[\s\x00-\x1f]*s[\s\x00-\x1f]*c[\s\x00-\x1f]*r[\s\x00-\x1f]*i[\s\x00-\x1f]*p[\s\x00-\x1f]*t|data\s*:\s*(?:text/html|image/svg\+xml))\s*:?").ok()
+            }) {
+                cleaned = re.replace_all(&cleaned, "blocked:").into_owned();
+            }
+        }
+        if cleaned == prev {
+            break;
+        }
     }
     cleaned
 }
@@ -664,5 +693,21 @@ mod tests {
         assert!(preview.contains("script-src 'none'"));
         assert!(preview.contains("max-width: 375px"));
         assert!(preview.contains("<h1>Hello</h1>"));
+    }
+
+    #[test]
+    fn defaults_inline_scripts_off_and_blocks_mixed_case_xss_bypass() {
+        let defaults = HtmlPreviewOptions::default();
+        assert!(!defaults.allow_inline_scripts);
+
+        let preview = build_safe_html_preview(
+            "<Base href=\"https://evil.test\"><scr<script>ipt>alert(1)</script><a href=\"jAvA\tScRiPt:alert(2)\" ONCLICK=\"evil()\">x</a>",
+            &defaults,
+        );
+        assert!(preview.contains("script-src 'none'"));
+        assert!(!preview.to_ascii_lowercase().contains("<base"));
+        assert!(!preview.to_ascii_lowercase().contains("<script"));
+        assert!(!preview.to_ascii_lowercase().contains("onclick"));
+        assert!(!preview.to_ascii_lowercase().contains("javascript:"));
     }
 }

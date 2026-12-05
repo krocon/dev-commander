@@ -203,6 +203,8 @@ pub enum CoalesceKind {
 pub struct EditTransaction {
     pub changes: Vec<EditChange>,
     pub coalesce: CoalesceKind,
+    pub before_state_id: u64,
+    pub after_state_id: u64,
 }
 
 /// `(from_char, to_char, inserted_char_len)` edit delta used for range tracking.
@@ -263,6 +265,7 @@ impl UndoStack {
                 (prev.changes.first_mut(), tx.changes.first())
             && Self::try_coalesce(prev_change, next_change, tx.coalesce)
         {
+            prev.after_state_id = tx.after_state_id;
             return;
         }
 
@@ -340,7 +343,9 @@ pub struct Document {
     line_ending: LineEnding,
     path: Option<PathBuf>,
     revision: u64,
-    saved_revision: u64,
+    state_id: u64,
+    saved_state_id: u64,
+    next_state_id: u64,
     undo: UndoStack,
 }
 
@@ -354,7 +359,9 @@ impl Document {
             line_ending,
             path: None,
             revision: 0,
-            saved_revision: 0,
+            state_id: 0,
+            saved_state_id: 0,
+            next_state_id: 1,
             undo: UndoStack::new(),
         }
     }
@@ -425,7 +432,9 @@ impl Document {
             line_ending,
             path: Some(path.to_path_buf()),
             revision: 0,
-            saved_revision: 0,
+            state_id: 0,
+            saved_state_id: 0,
+            next_state_id: 1,
             undo: UndoStack::new(),
         })
     }
@@ -447,7 +456,8 @@ impl Document {
         atomic_write_bytes(&save_path, &bytes)?;
 
         self.path = Some(save_path);
-        self.saved_revision = self.revision;
+        self.saved_state_id = self.state_id;
+        self.undo.break_group();
         Ok(())
     }
 
@@ -466,6 +476,7 @@ impl Document {
     pub fn set_encoding(&mut self, encoding: EncodingKind) {
         if self.encoding != encoding {
             self.encoding = encoding;
+            self.state_id = self.mint_state_id();
             self.revision = self.revision.saturating_add(1);
         }
     }
@@ -477,12 +488,19 @@ impl Document {
     pub fn set_line_ending(&mut self, line_ending: LineEnding) {
         if self.line_ending != line_ending {
             self.line_ending = line_ending;
+            self.state_id = self.mint_state_id();
             self.revision = self.revision.saturating_add(1);
         }
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.state_id != self.saved_state_id
+    }
+
+    fn mint_state_id(&mut self) -> u64 {
+        let id = self.next_state_id;
+        self.next_state_id = self.next_state_id.saturating_add(1);
+        id
     }
 
     pub fn revision(&self) -> u64 {
@@ -645,11 +663,25 @@ impl Document {
         }
         edits.sort_by_key(|(start, end, _)| (*start, *end));
 
-        let mut deltas = Vec::with_capacity(edits.len());
-        let mut recorded = Vec::with_capacity(edits.len());
+        // Coalesce/clamp overlapping ranges so back-to-front rope mutations can never
+        // observe out-of-bounds indices.
+        let mut normalized_edits: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+        for (start, end, text) in edits {
+            if let Some(prev) = normalized_edits.last_mut()
+                && start < prev.1
+            {
+                prev.1 = prev.1.max(end);
+                prev.2.push_str(&text);
+            } else {
+                normalized_edits.push((start, end, text));
+            }
+        }
+
+        let mut deltas = Vec::with_capacity(normalized_edits.len());
+        let mut recorded = Vec::with_capacity(normalized_edits.len());
 
         // Apply back-to-front so earlier char indices remain valid during batch application.
-        for (start, end, new_text) in edits.into_iter().rev() {
+        for (start, end, new_text) in normalized_edits.into_iter().rev() {
             let old_text = self.rope.slice(start..end).to_string();
             let inserted_chars = new_text.chars().count();
             if start < end {
@@ -670,9 +702,14 @@ impl Document {
         deltas.reverse();
         recorded.reverse();
 
+        let before_state_id = self.state_id;
+        let after_state_id = self.mint_state_id();
+        self.state_id = after_state_id;
         self.undo.push(EditTransaction {
             changes: recorded,
             coalesce,
+            before_state_id,
+            after_state_id,
         });
         self.revision = self.revision.saturating_add(1);
         deltas
@@ -706,6 +743,7 @@ impl Document {
         }
 
         deltas.reverse();
+        self.state_id = tx.before_state_id;
         self.revision = self.revision.saturating_add(1);
         Some(deltas)
     }
@@ -729,6 +767,7 @@ impl Document {
         }
 
         deltas.reverse();
+        self.state_id = tx.after_state_id;
         self.revision = self.revision.saturating_add(1);
         Some(deltas)
     }
@@ -838,5 +877,40 @@ mod tests {
         assert_eq!(doc.text(), "abc");
         doc.redo();
         assert_eq!(doc.text(), "abcd");
+    }
+
+    #[test]
+    fn undo_to_saved_state_clears_dirty_and_overlapping_edits_do_not_panic() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("clean.txt");
+        fs::write(&path, "hello world").expect("write file");
+
+        let mut doc = Document::open_file(&path, None).expect("open");
+        assert!(!doc.is_dirty());
+
+        doc.replace_range(5, 5, "!", CoalesceKind::Insert);
+        assert!(doc.is_dirty());
+        doc.undo();
+        assert!(!doc.is_dirty());
+        doc.redo();
+        assert!(doc.is_dirty());
+
+        doc.atomic_save(None).expect("save");
+        assert!(!doc.is_dirty());
+        doc.replace_range(6, 6, "?", CoalesceKind::Insert);
+        assert!(doc.is_dirty());
+        doc.undo();
+        assert!(!doc.is_dirty());
+
+        // Overlapping ranges must coalesce safely without panicking.
+        doc.apply_edits(
+            vec![
+                (0, 6, "AA".to_string()),
+                (3, 9, "BB".to_string()),
+                (1, 4, "CC".to_string()),
+            ],
+            CoalesceKind::None,
+        );
+        assert!(doc.text().starts_with("AACCBB"));
     }
 }

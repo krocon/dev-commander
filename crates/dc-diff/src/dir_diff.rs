@@ -310,18 +310,36 @@ fn sync_entry(src_root: &Path, dst_root: &Path, rel_path: &str) -> DcResult<()> 
     validate_dir(src_root)?;
     validate_dir(dst_root)?;
 
-    let src_path = resolve_safe_relative(src_root, rel_path)?;
-    let dst_path = resolve_safe_relative(dst_root, rel_path)?;
+    let _ = resolve_safe_relative(src_root, rel_path)?;
+    let _ = resolve_safe_relative(dst_root, rel_path)?;
+    let src_path = dc_core::resolve_confined_relative_path(src_root, Path::new(rel_path))?;
+    let dst_path = dc_core::resolve_confined_relative_path(dst_root, Path::new(rel_path))?;
 
-    if !src_path.exists() {
-        return Err(DcError::with_path(
+    let src_meta = fs::symlink_metadata(&src_path).map_err(|_| {
+        DcError::with_path(
             DcErrorCode::NotFound,
             "Source entry does not exist",
             &src_path,
+        )
+    })?;
+    if src_meta.file_type().is_symlink() {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to sync symlink source entry",
+            &src_path,
+        ));
+    }
+    if let Ok(dst_meta) = fs::symlink_metadata(&dst_path)
+        && dst_meta.file_type().is_symlink()
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::PermissionDenied,
+            "Refusing to overwrite symlink destination entry",
+            &dst_path,
         ));
     }
 
-    if src_path.is_dir() {
+    if src_meta.file_type().is_dir() {
         fs::create_dir_all(&dst_path).map_err(|err| DcError::from_io(err, &dst_path))?;
         let mut stack = vec![(src_path, dst_path)];
         while let Some((cur_src, cur_dst)) = stack.pop() {
@@ -334,6 +352,15 @@ fn sync_entry(src_root: &Path, dst_root: &Path, rel_path: &str) -> DcResult<()> 
                     .map_err(|err| DcError::from_io(err, &child_src))?;
                 if meta.file_type().is_symlink() {
                     continue;
+                }
+                if let Ok(dst_child_meta) = fs::symlink_metadata(&child_dst)
+                    && dst_child_meta.file_type().is_symlink()
+                {
+                    return Err(DcError::with_path(
+                        DcErrorCode::PermissionDenied,
+                        "Refusing to overwrite symlink destination entry",
+                        &child_dst,
+                    ));
                 }
                 if meta.file_type().is_dir() {
                     fs::create_dir_all(&child_dst)
@@ -468,5 +495,17 @@ mod tests {
         let err = sync_entry_left_to_right(left.path(), right.path(), "../escape.txt")
             .expect_err("reject path traversal");
         assert_eq!(err.code, DcErrorCode::InvalidPath);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = TempDir::new().expect("outside dir");
+            let secret = outside.path().join("secret.txt");
+            fs::write(&secret, "top-secret").expect("write secret");
+            symlink(&secret, left.path().join("linked.txt")).expect("symlink src");
+            let sym_err = sync_entry_left_to_right(left.path(), right.path(), "linked.txt")
+                .expect_err("must reject symlink source");
+            assert_eq!(sym_err.code, DcErrorCode::PermissionDenied);
+        }
     }
 }

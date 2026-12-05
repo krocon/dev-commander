@@ -17,7 +17,7 @@ use dc_core::{
     collect_process_snapshots, default_config_dir, detect_external_terminals,
     discover_build_systems, export_sanitized_diagnostics_bundle, inspect_ignore_status,
     is_path_trusted, load_editor_tabs_settings, load_file_type_overrides, load_workspace_trust,
-    mock_dependency_vulnerabilities, parse_dotenv_file, remove_or_unignore,
+    mock_dependency_vulnerabilities, parse_dotenv_file, remove_or_unignore, revoke_trust,
     save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override, trust_folder,
 };
 use dc_debug::{
@@ -239,6 +239,18 @@ pub async fn security_trust_folder(
     let cfg = resolve_config_dir(config_dir);
     let folder = PathBuf::from(folder_path);
     tokio::task::spawn_blocking(move || trust_folder(&cfg, &folder))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn security_revoke_trust(
+    folder_path: String,
+    config_dir: Option<String>,
+) -> DcResult<WorkspaceTrustState> {
+    let cfg = resolve_config_dir(config_dir);
+    let folder = PathBuf::from(folder_path);
+    tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
         .await
         .map_err(join_err)?
 }

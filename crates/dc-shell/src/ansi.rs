@@ -313,11 +313,14 @@ fn parse_escape_sequence(slice: &str) -> EscapeOutcome<'_> {
         b'(' | b')' | b'*' | b'+' => {
             if bytes.len() < 3 {
                 EscapeOutcome::Incomplete
-            } else {
+            } else if (0x20..=0x7E).contains(&bytes[2]) {
                 EscapeOutcome::Complete {
                     consumed: 3,
                     action: EscapeAction::Ignore,
                 }
+            } else {
+                // Only consume ESC + intermediate ASCII byte so multi-byte UTF-8 starts cleanly.
+                EscapeOutcome::Invalid { consumed: 2 }
             }
         }
         // DCS / APC / PM / SOS terminated by ST (ESC \)
@@ -344,7 +347,8 @@ fn parse_escape_sequence(slice: &str) -> EscapeOutcome<'_> {
             consumed: 2,
             action: EscapeAction::Ignore,
         },
-        _ => EscapeOutcome::Invalid { consumed: 2 },
+        // Only consume the single ASCII ESC byte so following multi-byte UTF-8 is never split.
+        _ => EscapeOutcome::Invalid { consumed: 1 },
     }
 }
 
@@ -993,5 +997,20 @@ Time: 12:34:56 should not match.";
             l.kind == DetectedLinkKind::Url && l.target == "http://localhost:1460/shell"
         }));
         assert!(!links.iter().any(|l| l.text.contains("12:34:56")));
+    }
+
+    #[test]
+    fn handles_invalid_escape_sequences_followed_by_multibyte_utf8_without_panicking() {
+        let parsed1 = parse_ansi("\x1b\u{00E4}hello");
+        assert!(parsed1.plain_text.contains('\u{00E4}'));
+        assert!(parsed1.plain_text.contains("hello"));
+
+        let parsed2 = parse_ansi("\x1b(\u{00E4}world");
+        assert!(parsed2.plain_text.contains('\u{00E4}'));
+        assert!(parsed2.plain_text.contains("world"));
+
+        let parsed3 = parse_ansi("before\x1b\u{20AC}\x1b(\u{20AC}after");
+        assert!(parsed3.plain_text.contains("before"));
+        assert!(parsed3.plain_text.contains("after"));
     }
 }

@@ -10,6 +10,7 @@ import {
   signal,
 } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
+import { sanitizeSvgDocument } from './safe-html';
 
 export type SvgPreviewMode = 'source' | 'split' | 'preview';
 export type SvgBackdropMode = 'checkerboard' | 'light' | 'dark' | 'theme';
@@ -27,52 +28,14 @@ const MIN_ZOOM_PCT = 25;
 const MAX_ZOOM_PCT = 1600;
 const ZOOM_STEPS = [25, 50, 75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600];
 
-const UNSAFE_TAG_BLOCKS = [
-  /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,
-  /<script\b[^>]*\/\s*>/gi,
-  /<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject\s*>/gi,
-  /<foreignObject\b[^>]*\/\s*>/gi,
-  /<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi,
-  /<iframe\b[^>]*\/\s*>/gi,
-  /<object\b[^>]*>[\s\S]*?<\/object\s*>/gi,
-  /<embed\b[^>]*\/?>/gi,
-];
-
 const SVG_SHAPE_TAG_RE = /<(?:path|circle|rect|line|polyline|polygon|ellipse|text|use|image|g)\b/gi;
 
 /**
- * Strictly sanitizes raw SVG markup before encoding into a safe `<img [src]>` URI.
- * Never mounts raw SVG markup directly into the DOM.
+ * Strictly sanitizes raw SVG markup via an allowlist DOM walk before encoding into a safe
+ * `<img [src]>` URI. Never mounts raw SVG markup directly into the DOM.
  */
 export function sanitizeSvgSource(raw: string): string {
-  let clean = raw.trim();
-  if (!clean) {
-    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>';
-  }
-
-  for (const pattern of UNSAFE_TAG_BLOCKS) {
-    clean = clean.replace(pattern, '');
-  }
-
-  // Strip inline event handlers (onload, onclick, onmouseover, etc.)
-  clean = clean.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-
-  // Neutralize javascript:, vbscript:, and data:text/html links in href / xlink:href
-  clean = clean.replace(
-    /\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi,
-    '',
-  );
-
-  // Ensure root <svg> has the standard SVG XML namespace so <img> renders reliably
-  if (/<svg\b/i.test(clean) && !/<svg\b[^>]*\bxmlns\s*=/i.test(clean)) {
-    clean = clean.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
-
-  if (!/<svg\b/i.test(clean)) {
-    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>';
-  }
-
-  return clean;
+  return sanitizeSvgDocument(raw);
 }
 
 export function buildSvgDataUri(raw: string): string {
@@ -742,7 +705,7 @@ export class EditorSvgPreviewComponent {
   }
 
   async onCopyDataUri(): Promise<void> {
-    const uri = this.rawDataUri();
+    const uri = buildSvgDataUri(this.source());
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(uri);
@@ -750,7 +713,7 @@ export class EditorSvgPreviewComponent {
         // Ignore permission failures in headless browsers.
       }
     }
-    this.flashNotice('Copied Data URI');
+    this.flashNotice('Copied Sanitized Data URI');
   }
 
   private flashNotice(message: string): void {

@@ -1,3 +1,6 @@
+use std::sync::atomic::Ordering;
+use tauri::{Emitter, Manager};
+
 mod commands;
 mod menu;
 mod wave2_commands;
@@ -11,6 +14,15 @@ pub fn run() {
             let native_menu = menu::build_native_menu(app.handle())?;
             app.set_menu(native_menu)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<commands::BackendState>();
+                if !state.allow_close.load(Ordering::SeqCst) && state.has_any_unsaved_changes() {
+                    api.prevent_close();
+                    let _ = window.emit("dc://close-requested", ());
+                }
+            }
         })
         .on_menu_event(|app, event| {
             menu::emit_menu_action(app, event.id().as_ref());
@@ -48,7 +60,10 @@ pub fn run() {
             commands::pick_folder_dialog,
             commands::pick_file_dialog,
             commands::read_text_file,
+            commands::read_text_file_safe,
             commands::write_text_file,
+            commands::set_unsaved_changes_state,
+            commands::confirm_close_window,
             commands::load_ide_settings_doc,
             commands::save_ide_settings_doc,
             commands::editor_open_file,
@@ -185,6 +200,7 @@ pub fn run() {
             wave3_commands::recovery_list_buffers,
             wave3_commands::security_load_trust,
             wave3_commands::security_trust_folder,
+            wave3_commands::security_revoke_trust,
             wave3_commands::security_check_path_trusted,
             wave3_commands::security_scan_secrets,
             wave3_commands::security_list_vulnerabilities,
