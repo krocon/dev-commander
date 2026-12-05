@@ -72,9 +72,13 @@ const QUICK_GOALS: readonly string[] = [
             </span>
             <span
               class="dc-ag-pill"
-              title="Offline preview until a live LLM provider is configured"
+              [title]="
+                agent.isLiveMode()
+                  ? 'Connected to live Rust AI/MCP runtime'
+                  : 'Browser preview mode'
+              "
             >
-              Preview
+              {{ agent.isLiveMode() ? 'Live' : 'Preview' }}
             </span>
           </span>
 
@@ -149,6 +153,30 @@ const QUICK_GOALS: readonly string[] = [
           }
         </div>
       </header>
+
+      @if (agent.needsProviderSetup()) {
+        <div class="dc-ag-setup" role="status" aria-live="polite">
+          <div class="dc-ag-approval-copy">
+            <dc-icon name="sparkles" [size]="14" tone="accent" />
+            <span class="dc-ag-approval-title">
+              Connect Claude, OpenAI, Gemini or Local Ollama
+            </span>
+            <span class="dc-ag-muted">
+              Configure an API key env var (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY),
+              enable Local Ollama, or launch a CLI agent in Terminal.
+            </span>
+          </div>
+          <div class="dc-ag-row-actions">
+            <button
+              type="button"
+              class="dc-ag-btn dc-ag-btn-accent"
+              (click)="openAiSetupRequested.emit()"
+            >
+              Configure Provider
+            </button>
+          </div>
+        </div>
+      }
 
       @if (agent.pendingApproval(); as pending) {
         <div class="dc-ag-approval" role="alert">
@@ -343,6 +371,18 @@ const QUICK_GOALS: readonly string[] = [
                 <dc-icon name="check" [size]="12" />
                 <span>Keep All</span>
               </button>
+              @if (agent.isLiveMode()) {
+                <button
+                  type="button"
+                  class="dc-ag-btn dc-ag-btn-accent"
+                  [disabled]="agent.acceptedChangesCount() === 0"
+                  title="Write accepted hunks/files atomically with Local History checkpoint and rollback on error"
+                  (click)="agent.applyAcceptedChanges()"
+                >
+                  <dc-icon name="save" [size]="12" />
+                  <span>Apply Accepted ({{ agent.acceptedChangesCount() }})</span>
+                </button>
+              }
               <button
                 type="button"
                 class="dc-ag-btn dc-ag-btn-danger"
@@ -1074,6 +1114,19 @@ const QUICK_GOALS: readonly string[] = [
     .dc-ag-push-right {
       margin-left: auto;
     }
+
+    .dc-ag-setup {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-elevated);
+      color: var(--dc-text);
+      flex-shrink: 0;
+    }
   `,
 })
 export class AiAgentPanelComponent {
@@ -1081,9 +1134,11 @@ export class AiAgentPanelComponent {
 
   readonly initialTab = input<AiAgentPanelTab>('agent');
   readonly workspaceName = input<string>('dev-commander');
+  readonly workspaceRoot = input<string>('');
 
   readonly openLocation = output<AiAgentLocationEvent>();
   readonly openDiffReview = output<AiDiffReviewRequest>();
+  readonly openAiSetupRequested = output<void>();
 
   readonly tabs = AGENT_TABS;
   readonly severityOptions = SEVERITY_OPTIONS;
@@ -1184,6 +1239,12 @@ export class AiAgentPanelComponent {
   constructor() {
     effect(() => {
       this.activeTab.set(this.initialTab());
+    });
+    effect(() => {
+      const root = this.workspaceRoot().trim();
+      if (root) {
+        this.agent.setWorkspaceRoot(root);
+      }
     });
   }
 

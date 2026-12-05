@@ -27,6 +27,7 @@ import {
   AiAgentPanelTab,
   AiAgentService,
   AiAssistantPanelComponent,
+  AiAssistantService,
   AiCodeApplyRequest,
   AiDiffReviewRequest,
   AnalysisLocationEvent,
@@ -517,6 +518,7 @@ export class App implements OnInit {
   readonly securityService = inject(SecurityCenterService);
   readonly codeAnalysisService = inject(CodeAnalysisService);
   readonly aiAgentService = inject(AiAgentService);
+  readonly aiAssistantService = inject(AiAssistantService);
   readonly webStudioService = inject(WebStudioService);
   readonly profilerService = inject(ProfilerService);
   readonly marketplaceService = inject(MarketplaceService);
@@ -2552,17 +2554,30 @@ export class App implements OnInit {
     this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
   }
 
-  onInlineAiAccepted(ev: InlineAiAcceptEvent): void {
-    this.inlineAiOpen.set(false);
+  onAiInsertCodeAtCaret(code: string): void {
     void this.editorRef()
-      ?.insertTextAtCaret(ev.acceptedCode)
+      ?.insertTextAtCaret(code)
       .then((applied) => {
         if (applied) {
           void this.editorRef()
             ?.getActiveBufferText()
             .then((text) => this.activeBufferText.set(text));
+          this.toastService.show('Inserted AI code at caret', { severity: 'success' });
         }
       });
+  }
+
+  onInlineAiAccepted(ev: InlineAiAcceptEvent): void {
+    this.inlineAiOpen.set(false);
+    const editor = this.editorRef();
+    const applyPromise = editor?.applyInlineReplacement
+      ? editor.applyInlineReplacement(ev.originalCode, ev.acceptedCode)
+      : editor?.insertTextAtCaret(ev.acceptedCode);
+    void applyPromise?.then((applied) => {
+      if (applied) {
+        void editor?.getActiveBufferText().then((text) => this.activeBufferText.set(text));
+      }
+    });
     this.lastRunMessage.set(`Applied AI change to ${ev.filePath}`);
     this.toastService.show(`Applied AI change to ${ev.filePath}`, { severity: 'success' });
   }
@@ -3643,6 +3658,14 @@ export class App implements OnInit {
     this.aiAgentInitialTab.set('agent');
     this.ensureRightTool('ai-agent');
     const outputSummary = ev.recentOutput.join('\n');
+    const terminalContext = `Command: ${ev.command}\nExit code: ${ev.exitCode}\nWorking dir: ${ev.cwd}\n\nOutput:\n${outputSummary}`;
+    this.aiAssistantService.addContextItem(
+      'terminalError',
+      `@terminal (exit ${ev.exitCode})`,
+      terminalContext,
+      ev.cwd || null,
+      true,
+    );
     const goal = `Explain terminal failure (exit ${ev.exitCode}) for "${ev.command}" in ${ev.cwd}:\n${outputSummary}`;
     this.aiAgentService.runGoal(goal);
     this.lastRunMessage.set(`AI explaining exit code ${ev.exitCode} for: ${ev.command}`);

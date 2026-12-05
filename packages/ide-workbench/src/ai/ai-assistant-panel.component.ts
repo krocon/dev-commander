@@ -244,7 +244,33 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         }
       </div>
 
-      <!-- Error / Status Banners -->
+      <!-- Error / Setup Onboarding Banners -->
+      @if (ai.activeProviderNeedsSetup()) {
+        <div class="dc-ai-setup-banner" role="status" aria-live="polite">
+          <div class="dc-ai-setup-copy">
+            <strong>Connect Claude, OpenAI, Gemini or Local Ollama</strong>
+            <span class="dc-ai-muted">
+              @if (ai.activeProvider(); as provider) {
+                Configure environment variable
+                <code>{{ provider.apiKeyEnvVar ?? 'API_KEY' }}</code> / API settings, switch to
+                Local Ollama, or launch a CLI agent in Terminal.
+              } @else {
+                Configure an API key environment variable or launch a CLI agent in Terminal.
+              }
+            </span>
+          </div>
+          <div class="dc-ai-setup-actions">
+            <button type="button" class="dc-ai-mini-btn primary" (click)="ai.selectLocalOllama()">
+              Use Local Ollama
+            </button>
+            @if (firstAvailableCliAgent(); as cli) {
+              <button type="button" class="dc-ai-mini-btn" (click)="onLaunchCliAgent(cli)">
+                Launch {{ cli.label }}
+              </button>
+            }
+          </div>
+        </div>
+      }
       @if (ai.errorMessage(); as err) {
         <div class="dc-ai-error" role="alert">{{ err }}</div>
       }
@@ -365,12 +391,41 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 
           <div class="dc-ai-mcp-list">
             @for (srv of ai.mcpServers(); track srv.id) {
+              @let status = ai.mcpStatusFor(srv.id);
               <div class="dc-ai-mcp-row">
                 <div class="dc-ai-mcp-info">
-                  <strong>{{ srv.name }}</strong>
-                  <code class="dc-ai-mcp-cmd">{{ srv.command }} {{ srv.args.join(' ') }}</code>
+                  <div class="dc-ai-mcp-title-line">
+                    <strong>{{ srv.name }}</strong>
+                    <span class="dc-ai-mcp-health" [attr.data-health]="status?.health ?? 'stopped'">
+                      {{ status?.health ?? 'stopped' }}
+                      @if (status && status.health === 'running') {
+                        ({{ status.toolCount }} tools)
+                      }
+                    </span>
+                  </div>
+                  <code class="dc-ai-mcp-cmd">
+                    {{
+                      srv.transport === 'sse' && srv.url
+                        ? srv.url
+                        : srv.command + ' ' + srv.args.join(' ')
+                    }}
+                  </code>
                 </div>
                 <div class="dc-ai-mcp-controls">
+                  @if (status?.health === 'running') {
+                    <button type="button" class="dc-ai-mini-btn" (click)="ai.stopMcpServer(srv.id)">
+                      Stop
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      class="dc-ai-mini-btn primary"
+                      [disabled]="!srv.enabled"
+                      (click)="ai.startMcpServer(srv.id)"
+                    >
+                      Start
+                    </button>
+                  }
                   <label class="dc-ai-check">
                     <input
                       type="checkbox"
@@ -975,6 +1030,58 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       display: flex;
       gap: 6px;
     }
+
+    .dc-ai-setup-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      margin: 6px 10px 0;
+      border-radius: var(--dc-radius-md);
+      border: 1px solid var(--dc-warning);
+      background: var(--dc-bg-elevated);
+      color: var(--dc-text);
+      flex-shrink: 0;
+    }
+
+    .dc-ai-setup-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 11px;
+    }
+
+    .dc-ai-setup-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dc-ai-mcp-title-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dc-ai-mcp-health {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text-muted);
+      text-transform: capitalize;
+    }
+
+    .dc-ai-mcp-health[data-health='running'] {
+      border-color: var(--dc-success);
+      color: var(--dc-success);
+    }
+
+    .dc-ai-mcp-health[data-health='error'] {
+      border-color: var(--dc-danger);
+      color: var(--dc-danger);
+    }
   `,
 })
 export class AiAssistantPanelComponent implements OnInit {
@@ -1011,6 +1118,10 @@ export class AiAssistantPanelComponent implements OnInit {
     }
     return this.ai.contextItems().find((item) => item.id === id) ?? null;
   });
+
+  protected readonly firstAvailableCliAgent = computed<CliAgentProfile | null>(
+    () => this.ai.cliAgents().find((a) => a.available) ?? this.ai.cliAgents()[0] ?? null,
+  );
 
   ngOnInit(): void {
     void this.ai.initialize(this.workspaceRoot());

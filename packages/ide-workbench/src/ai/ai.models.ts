@@ -35,6 +35,9 @@ export interface ApiProviderConfig {
   readonly baseUrl: string;
   readonly apiKeyEnvVar: string | null;
   readonly enabled: boolean;
+  readonly hasCredentials?: boolean;
+  readonly ready?: boolean;
+  readonly credentialSource?: string;
 }
 
 export type ContextItemKind =
@@ -69,6 +72,9 @@ export interface AiStreamChunk {
   readonly done: boolean;
   readonly finishReason: string | null;
   readonly usageTokens: number | null;
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly estimatedCostUsd?: number | null;
 }
 
 export type QuickAiActionKind =
@@ -78,6 +84,8 @@ export type QuickAiActionKind =
   | 'generateCommitMessage'
   | 'generateInlineCode';
 
+export type McpTransportKind = 'stdio' | 'sse';
+
 export interface McpServerConfig {
   readonly id: string;
   readonly name: string;
@@ -85,6 +93,52 @@ export interface McpServerConfig {
   readonly args: readonly string[];
   readonly enabled: boolean;
   readonly exposeIdeContextOptIn: boolean;
+  readonly transport?: McpTransportKind;
+  readonly url?: string | null;
+}
+
+export type McpServerHealth = 'stopped' | 'starting' | 'running' | 'error';
+
+export interface McpServerStatus {
+  readonly serverId: string;
+  readonly transport: McpTransportKind;
+  readonly health: McpServerHealth;
+  readonly serverName?: string | null;
+  readonly serverVersion?: string | null;
+  readonly protocolVersion?: string | null;
+  readonly toolCount: number;
+  readonly resourceCount: number;
+  readonly lastError?: string | null;
+  readonly recentStderr: readonly string[];
+}
+
+export interface McpToolInfo {
+  readonly serverId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+export interface McpToolCallResult {
+  readonly serverId: string;
+  readonly toolName: string;
+  readonly isError: boolean;
+  readonly contentText: string;
+}
+
+export interface McpResourceInfo {
+  readonly serverId: string;
+  readonly uri: string;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly mimeType?: string | null;
+}
+
+export interface McpResourceContent {
+  readonly serverId: string;
+  readonly uri: string;
+  readonly mimeType?: string | null;
+  readonly text: string;
 }
 
 export interface McpIdeToolDescriptor {
@@ -109,6 +163,7 @@ export interface AiSendChatRequest {
   readonly model: string;
   readonly messages: readonly ChatMessage[];
   readonly context: ContextBundle;
+  readonly workspaceRoot?: string | null;
 }
 
 export interface InlineCodeRequest {
@@ -119,6 +174,7 @@ export interface InlineCodeRequest {
   readonly originalCode: string;
   readonly prompt: string;
   readonly previousProposal?: string;
+  readonly workspaceRoot?: string | null;
 }
 
 export interface InlineCodeProposal {
@@ -156,6 +212,7 @@ export type AiMarkdownSegment =
 
 export interface AiBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
+  saveProviders?(providers: readonly ApiProviderConfig[]): Promise<readonly ApiProviderConfig[]>;
   detectCliAgents(): Promise<readonly CliAgentProfile[]>;
   collectProjectRules(workspaceRoot: string): Promise<ContextBundle>;
   streamChat(
@@ -167,6 +224,22 @@ export interface AiBackendApi {
   loadMcpServers(): Promise<readonly McpServerConfig[]>;
   saveMcpServers(servers: readonly McpServerConfig[]): Promise<readonly McpServerConfig[]>;
   listExposedIdeTools(optIn: boolean): Promise<readonly McpIdeToolDescriptor[]>;
+  startMcpServer?(serverId: string, workspaceRoot: string): Promise<McpServerStatus>;
+  stopMcpServer?(serverId: string): Promise<void>;
+  listMcpStatuses?(): Promise<readonly McpServerStatus[]>;
+  listMcpTools?(serverId: string): Promise<readonly McpToolInfo[]>;
+  callMcpTool?(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    workspaceRoot: string,
+  ): Promise<McpToolCallResult>;
+  listMcpResources?(serverId: string): Promise<readonly McpResourceInfo[]>;
+  readMcpResource?(
+    serverId: string,
+    uri: string,
+    workspaceRoot: string,
+  ): Promise<McpResourceContent>;
 }
 
 export const AI_BACKEND_API = new InjectionToken<AiBackendApi>('DC_AI_BACKEND_API');

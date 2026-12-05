@@ -37,6 +37,7 @@ dc-k8s.workspace = true
 dc-arch.workspace = true
 dc-collab.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tokio.workspace = true

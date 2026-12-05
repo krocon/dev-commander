@@ -290,6 +290,7 @@ export class IdeBackendApi {
       goal,
       shell,
       os,
+      cwd: cwd || null,
     });
   }
 

@@ -1,5 +1,7 @@
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Supported direct LLM API provider protocols.
@@ -109,6 +111,7 @@ impl ApiProviderConfig {
                 "Provider base_url must not embed raw API credentials",
             ));
         }
+        validate_provider_base_url(&self.base_url)?;
         if let Some(env_var) = &self.api_key_env_var {
             let trimmed = env_var.trim();
             if trimmed.is_empty() {
@@ -126,6 +129,96 @@ impl ApiProviderConfig {
         }
         Ok(())
     }
+}
+
+/// Validates that an AI provider or remote MCP endpoint uses `https://`, or `http://` strictly
+/// for loopback addresses (`localhost`, `127.0.0.1`, `[::1]`), with zero embedded credentials.
+pub fn validate_provider_base_url(raw_url: &str) -> DcResult<()> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Provider base_url must be a valid URL without control characters",
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid provider base_url '{trimmed}': {err}"),
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Provider base_url must not contain embedded username/password credentials",
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Provider base_url must include a host",
+        ));
+    };
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            if is_loopback_host(host) {
+                Ok(())
+            } else {
+                Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!(
+                        "Insecure http:// provider base_url is only allowed for loopback hosts (localhost / 127.0.0.1 / [::1]); use https:// for '{host}'"
+                    ),
+                ))
+            }
+        }
+        other => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Unsupported URL scheme '{other}' for provider base_url; use https://"),
+        )),
+    }
+}
+
+/// Returns `true` if `host` refers to the local loopback interface.
+pub fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "localhost"
+        || lower == "127.0.0.1"
+        || lower == "::1"
+        || lower == "[::1]"
+        || lower.starts_with("127.")
+}
+
+/// Runtime credential & readiness status for an API provider (never contains raw secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCredentialStatus {
+    pub id: String,
+    pub kind: AiProviderKind,
+    pub label: String,
+    pub model: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_env_var: Option<String>,
+    pub enabled: bool,
+    pub has_credentials: bool,
+    pub ready: bool,
+    pub credential_source: String,
+}
+
+/// Aggregated token & estimated cost usage returned after a completed LLM request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 /// Redacts a secret string so zero raw characters ever appear in logs or diagnostics.
@@ -213,15 +306,15 @@ fn match_secret_prefix(text: &str) -> Option<(usize, &str)> {
     None
 }
 
-fn is_valid_env_var_name(name: &str) -> bool {
+pub fn is_valid_env_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
     };
-    if !(first.is_ascii_uppercase() || first == '_') {
+    if !(first.is_ascii_alphabetic() || first == '_') {
         return false;
     }
-    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Kind of transparent context item attached to an AI request.
@@ -366,15 +459,33 @@ pub struct ChatMessage {
 }
 
 /// Incremental SSE stream chunk delivered over IPC channels to the frontend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStreamChunk {
     pub delta_text: String,
     pub done: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+}
+
+/// Structured result of an inline code generation request (`Cmd+#`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineCodeResult {
+    pub original_code: String,
+    pub proposed_code: String,
+    pub summary: String,
+    pub provider_label: String,
+    pub model: String,
+    pub usage: AiUsageMetrics,
 }
 
 /// Built-in IDE Quick AI workflow actions.
@@ -388,6 +499,15 @@ pub enum QuickAiActionKind {
     GenerateInlineCode,
 }
 
+/// Transport protocol used to communicate with an external MCP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpTransportKind {
+    #[default]
+    Stdio,
+    Sse,
+}
+
 /// Persistent configuration for an external MCP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -398,6 +518,90 @@ pub struct McpServerConfig {
     pub args: Vec<String>,
     pub enabled: bool,
     pub expose_ide_context_opt_in: bool,
+    #[serde(default)]
+    pub transport: McpTransportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Lifecycle state of a managed MCP server connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpServerHealth {
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+/// Live status snapshot of a managed MCP server connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerStatus {
+    pub server_id: String,
+    pub transport: McpTransportKind,
+    pub health: McpServerHealth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    pub tool_count: usize,
+    pub resource_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub recent_stderr: Vec<String>,
+}
+
+/// Tool descriptor returned by an MCP server's `tools/list` JSON-RPC method.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolInfo {
+    pub server_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+}
+
+/// Result returned by an MCP server's `tools/call` JSON-RPC method.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolCallResult {
+    pub server_id: String,
+    pub tool_name: String,
+    pub is_error: bool,
+    pub content_text: String,
+    pub raw_content: Value,
+}
+
+/// Resource descriptor returned by an MCP server's `resources/list` JSON-RPC method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResourceInfo {
+    pub server_id: String,
+    pub uri: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+/// Content returned by an MCP server's `resources/read` JSON-RPC method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResourceContent {
+    pub server_id: String,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub text: String,
 }
 
 /// Descriptor for an IDE context tool optionally exposed to opted-in MCP servers.

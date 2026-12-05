@@ -3644,6 +3644,50 @@ export class SuperEditorComponent {
     return true;
   }
 
+  /**
+   * Applies an accepted inline AI diff cleanly: replaces active selection if non-empty,
+   * otherwise locates and replaces the matching `originalCode` span in a single undoable edit,
+   * falling back to inserting at the caret.
+   */
+  async applyInlineReplacement(originalCode: string, replacement: string): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const selected = await this.backend.getSelectedText(id);
+    if (!selected.wholeLine && selected.text.length > 0) {
+      return this.insertTextAtCaret(replacement);
+    }
+    if (originalCode.length > 0) {
+      const fullText = await this.backend.getBufferText(id);
+      const matchIdx = fullText.indexOf(originalCode);
+      if (matchIdx >= 0) {
+        const before = fullText.slice(0, matchIdx);
+        const beforeLines = before.split('\n');
+        const startLine = beforeLines.length;
+        const startColumn = beforeLines[beforeLines.length - 1].length + 1;
+        const origLines = originalCode.split('\n');
+        const endLine = startLine + origLines.length - 1;
+        const endColumn =
+          origLines.length === 1
+            ? startColumn + origLines[0].length
+            : origLines[origLines.length - 1].length + 1;
+        const frame = await this.backend.replaceRange(
+          id,
+          { line: startLine, column: startColumn },
+          { line: endLine, column: endColumn },
+          replacement,
+        );
+        this.primaryFrame.set(frame);
+        this.ensureCaretVisible(frame.caret.line);
+        this.promotePreviewTab(id);
+        this.pauseFollowIfActive();
+        await this.syncActiveBufferText();
+        await this.refreshBufferList();
+        return true;
+      }
+    }
+    return this.insertTextAtCaret(replacement);
+  }
+
   async shrinkSelection(): Promise<boolean> {
     const id = this.activeBufferId();
     const frame = this.primaryFrame();

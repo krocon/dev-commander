@@ -17,6 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// File name of the workspace AI exclusion file (`.gitignore`-like patterns).
 pub const DCAIIGNORE_FILE_NAME: &str = ".dcaiignore";
 
+/// Alternate workspace AI exclusion file supported alongside `.dcaiignore`.
+pub const AIIGNORE_FILE_NAME: &str = ".aiignore";
+
 const MAX_QA_FILES: usize = 500;
 const MAX_QA_FILE_BYTES: usize = 256 * 1024;
 const MAX_QA_CITATIONS: usize = 8;
@@ -490,15 +493,25 @@ impl AiIgnoreRules {
         Self { patterns }
     }
 
-    /// Loads `<workspace_root>/.dcaiignore` if present; returns empty rules if absent.
+    /// Loads `<workspace_root>/.aiignore` and `<workspace_root>/.dcaiignore` if present;
+    /// returns empty rules if neither exists.
     pub fn load_from_workspace(workspace_root: &Path) -> DcResult<Self> {
-        let ignore_path = workspace_root.join(DCAIIGNORE_FILE_NAME);
-        if !ignore_path.is_file() {
+        let mut combined = String::new();
+        for file_name in [AIIGNORE_FILE_NAME, DCAIIGNORE_FILE_NAME] {
+            let ignore_path = workspace_root.join(file_name);
+            if ignore_path.is_file() {
+                let content = fs::read_to_string(&ignore_path)
+                    .map_err(|err| DcError::from_io(err, &ignore_path))?;
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(&content);
+            }
+        }
+        if combined.is_empty() {
             return Ok(Self::default());
         }
-        let content =
-            fs::read_to_string(&ignore_path).map_err(|err| DcError::from_io(err, &ignore_path))?;
-        Ok(Self::parse(&content))
+        Ok(Self::parse(&combined))
     }
 
     /// Returns `true` if `relative_path` is excluded by the `.dcaiignore` rules.
@@ -1039,6 +1052,12 @@ impl AgentSessionEngine {
         (out, summary)
     }
 
+    /// Resolves a workspace-confined relative path for trusted tools inside `dc-ai`.
+    pub fn resolve_confined_path(&self, relative_path: &str) -> DcResult<PathBuf> {
+        let normalized = normalize_rel_path_str(relative_path);
+        resolve_workspace_path(&self.workspace_root, &normalized)
+    }
+
     /// Reads a workspace file safely (rejecting path escape and `.dcaiignore` matches)
     /// and redacts any secrets before the text can enter an AI prompt.
     pub fn read_workspace_file_sanitized(&self, relative_path: &str) -> DcResult<(String, usize)> {
@@ -1157,7 +1176,21 @@ impl AgentSessionEngine {
         let checkpoint = self.create_checkpoint(label, &accepted_paths)?;
 
         for (abs_path, content) in planned_writes {
-            atomic_write_bytes(&abs_path, content.as_bytes())?;
+            if let Err(write_err) = atomic_write_bytes(&abs_path, content.as_bytes()) {
+                // Atomic multi-file guarantee: roll back every previously written file to pre-apply state.
+                let rollback_note = match self.restore_checkpoint(&checkpoint.id) {
+                    Ok(restored) => format!("rolled back {restored} file(s) cleanly"),
+                    Err(rb_err) => format!("rollback encountered an error: {}", rb_err.message),
+                };
+                return Err(DcError::with_path(
+                    write_err.code,
+                    format!(
+                        "Atomic multi-file apply failed ({}; {rollback_note})",
+                        write_err.message
+                    ),
+                    &abs_path,
+                ));
+            }
         }
 
         change_set.checkpoint_id = Some(checkpoint.id.clone());
@@ -1190,7 +1223,7 @@ impl AgentSessionEngine {
                 self.history_store
                     .restore_snapshot(snapshot_id, &abs_path)?;
                 restored_count = restored_count.saturating_add(1);
-            } else if abs_path.exists() {
+            } else if abs_path.is_file() {
                 fs::remove_file(&abs_path).map_err(|err| DcError::from_io(err, &abs_path))?;
                 restored_count = restored_count.saturating_add(1);
             }
@@ -3045,6 +3078,61 @@ mod tests {
             started.elapsed().as_millis() < 200,
             "glob_match took too long: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn atomic_multi_file_apply_rolls_back_all_prior_writes_on_partial_failure() {
+        let ws = TempDir::new().expect("ws temp dir");
+        let hist = TempDir::new().expect("hist temp dir");
+        let src_dir = ws.path().join("src");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        let file1 = src_dir.join("first.rs");
+        fs::write(&file1, "pub const V: u32 = 1;\n").expect("write first");
+        // Make target #3 a directory so writing a file at that path fails deterministically on all OSes!
+        let colliding_dir = src_dir.join("third_is_dir");
+        fs::create_dir_all(&colliding_dir).expect("mkdir colliding_dir");
+
+        let mut engine = AgentSessionEngine::new(
+            ws.path(),
+            hist.path(),
+            true,
+            AgentApprovalPolicy::SupervisedWorkspaceOnly,
+        )
+        .expect("init engine");
+
+        let mut cs = AiChangeSet::new(
+            "Atomic batch",
+            "Should roll back file 1 and remove file 2 when file 3 fails",
+            vec![
+                AiFilePatch::from_contents(
+                    "src/first.rs",
+                    "pub const V: u32 = 1;\n",
+                    "pub const V: u32 = 99;\n",
+                ),
+                AiFilePatch::from_contents("src/second_new.rs", "", "pub fn created() {}\n"),
+                AiFilePatch::from_contents("src/third_is_dir", "", "cannot overwrite directory\n"),
+            ],
+        );
+        cs.accept_all();
+
+        let err = engine
+            .apply_change_set(&mut cs, Some("Before atomic batch"))
+            .expect_err("write to directory target must fail");
+        assert!(
+            err.message.contains("rolled back"),
+            "error should report rollback: {}",
+            err.message
+        );
+        // File #1 MUST have its original content restored!
+        assert_eq!(
+            fs::read_to_string(&file1).expect("read first after rollback"),
+            "pub const V: u32 = 1;\n"
+        );
+        // Newly created file #2 MUST have been removed during rollback!
+        assert!(
+            !src_dir.join("second_new.rs").exists(),
+            "newly created second file must be removed on rollback"
         );
     }
 }

@@ -1,14 +1,19 @@
 use crate::models::{
-    AiProviderKind, AiStreamChunk, ApiProviderConfig, ChatMessage, ChatRole, CliAgentKind,
-    CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, QuickAiActionKind, redact_secret,
-    redact_secrets_in_text,
+    AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole,
+    CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind,
+    ProviderCredentialStatus, QuickAiActionKind, redact_secret, redact_secrets_in_text,
 };
-use dc_core::{DcError, DcErrorCode, DcResult, read_text_preview};
+use dc_core::{
+    DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional, read_text_preview,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
+
+/// Persistent provider configuration filename inside Dev Commander config dir (zero raw keys).
+pub const AI_PROVIDERS_FILE_NAME: &str = "ai_providers.json";
 
 /// Project-level AI instruction files discovered automatically as transparent context.
 pub const PROJECT_RULE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
@@ -178,6 +183,25 @@ impl AiProvider for AnthropicProvider {
         let val: Value = parse_json_payload("Anthropic", trimmed)?;
         let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
         match event_type {
+            "message_start" => {
+                let input_tokens = val
+                    .get("message")
+                    .and_then(|m| m.get("usage"))
+                    .and_then(|u| u.get("input_tokens"))
+                    .and_then(Value::as_u64);
+                if input_tokens.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some(AiStreamChunk {
+                    delta_text: String::new(),
+                    done: false,
+                    finish_reason: None,
+                    usage_tokens: None,
+                    input_tokens,
+                    output_tokens: None,
+                    estimated_cost_usd: None,
+                }))
+            }
             "content_block_delta" => {
                 let text = val
                     .get("delta")
@@ -192,6 +216,9 @@ impl AiProvider for AnthropicProvider {
                     done: false,
                     finish_reason: None,
                     usage_tokens: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    estimated_cost_usd: None,
                 }))
             }
             "message_delta" => {
@@ -200,7 +227,7 @@ impl AiProvider for AnthropicProvider {
                     .and_then(|d| d.get("stop_reason"))
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
-                let usage_tokens = val
+                let output_tokens = val
                     .get("usage")
                     .and_then(|u| u.get("output_tokens"))
                     .and_then(Value::as_u64);
@@ -208,7 +235,10 @@ impl AiProvider for AnthropicProvider {
                     delta_text: String::new(),
                     done: false,
                     finish_reason: stop_reason,
-                    usage_tokens,
+                    usage_tokens: output_tokens,
+                    input_tokens: None,
+                    output_tokens,
+                    estimated_cost_usd: None,
                 }))
             }
             "message_stop" => Ok(Some(AiStreamChunk {
@@ -216,6 +246,9 @@ impl AiProvider for AnthropicProvider {
                 done: true,
                 finish_reason: None,
                 usage_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: None,
             })),
             "error" => {
                 let msg = val
@@ -359,6 +392,9 @@ impl AiProvider for GeminiProvider {
                 done: true,
                 finish_reason: Some("STOP".to_string()),
                 usage_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: None,
             }));
         }
         let val: Value = parse_json_payload("Gemini", trimmed)?;
@@ -397,8 +433,14 @@ impl AiProvider for GeminiProvider {
             .filter(|reason| !reason.is_empty())
             .map(ToOwned::to_owned);
 
-        let usage_tokens = val
-            .get("usageMetadata")
+        let usage_meta = val.get("usageMetadata");
+        let input_tokens = usage_meta
+            .and_then(|u| u.get("promptTokenCount"))
+            .and_then(Value::as_u64);
+        let output_tokens = usage_meta
+            .and_then(|u| u.get("candidatesTokenCount"))
+            .and_then(Value::as_u64);
+        let usage_tokens = usage_meta
             .and_then(|u| u.get("totalTokenCount"))
             .and_then(Value::as_u64);
 
@@ -412,6 +454,9 @@ impl AiProvider for GeminiProvider {
             done,
             finish_reason,
             usage_tokens,
+            input_tokens,
+            output_tokens,
+            estimated_cost_usd: None,
         }))
     }
 }
@@ -447,6 +492,9 @@ impl AiProvider for LocalOpenAiProvider {
                 done: true,
                 finish_reason: Some("stop".to_string()),
                 usage_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: None,
             }));
         }
         let val: Value = parse_json_payload("LocalOpenAi", trimmed)?;
@@ -467,7 +515,14 @@ impl AiProvider for LocalOpenAiProvider {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .or_else(|| if done { Some("stop".to_string()) } else { None });
-        let usage_tokens = val.get("eval_count").and_then(Value::as_u64);
+        let input_tokens = val.get("prompt_eval_count").and_then(Value::as_u64);
+        let output_tokens = val.get("eval_count").and_then(Value::as_u64);
+        let usage_tokens = match (input_tokens, output_tokens) {
+            (Some(i), Some(o)) => Some(i.saturating_add(o)),
+            (None, Some(o)) => Some(o),
+            (Some(i), None) => Some(i),
+            (None, None) => None,
+        };
 
         if delta_text.is_empty() && !done && usage_tokens.is_none() {
             return Ok(None);
@@ -478,6 +533,9 @@ impl AiProvider for LocalOpenAiProvider {
             done,
             finish_reason,
             usage_tokens,
+            input_tokens,
+            output_tokens,
+            estimated_cost_usd: None,
         }))
     }
 }
@@ -549,6 +607,15 @@ fn build_openai_compatible_request(
         "stream": request.stream,
         "messages": messages,
     });
+    if request.stream
+        && config.kind == AiProviderKind::OpenAi
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
+    }
     if let Some(max_tokens) = request.max_tokens
         && let Some(obj) = body.as_object_mut()
     {
@@ -593,6 +660,9 @@ fn parse_openai_sse_data(provider: &str, data: &str) -> DcResult<Option<AiStream
             done: true,
             finish_reason: Some("stop".to_string()),
             usage_tokens: None,
+            input_tokens: None,
+            output_tokens: None,
+            estimated_cost_usd: None,
         }));
     }
     let val: Value = parse_json_payload(provider, trimmed)?;
@@ -620,6 +690,12 @@ fn parse_openai_value(val: &Value) -> DcResult<Option<AiStreamChunk>> {
         .and_then(|c| c.get("delta"))
         .and_then(|d| d.get("content"))
         .and_then(Value::as_str)
+        .or_else(|| {
+            choice
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+        })
         .unwrap_or("")
         .to_string();
 
@@ -629,10 +705,20 @@ fn parse_openai_value(val: &Value) -> DcResult<Option<AiStreamChunk>> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    let usage_tokens = val
-        .get("usage")
-        .and_then(|u| u.get("total_tokens"))
+    let usage = val.get("usage");
+    let input_tokens = usage
+        .and_then(|u| u.get("prompt_tokens"))
         .and_then(Value::as_u64);
+    let output_tokens = usage
+        .and_then(|u| u.get("completion_tokens"))
+        .and_then(Value::as_u64);
+    let usage_tokens = usage
+        .and_then(|u| u.get("total_tokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| match (input_tokens, output_tokens) {
+            (Some(i), Some(o)) => Some(i.saturating_add(o)),
+            _ => None,
+        });
 
     if delta_text.is_empty() && finish_reason.is_none() && usage_tokens.is_none() {
         return Ok(None);
@@ -643,34 +729,229 @@ fn parse_openai_value(val: &Value) -> DcResult<Option<AiStreamChunk>> {
         done: false,
         finish_reason,
         usage_tokens,
+        input_tokens,
+        output_tokens,
+        estimated_cost_usd: None,
     }))
 }
 
+/// Parses a complete non-streaming JSON response from any supported provider into a final [`AiStreamChunk`].
+pub fn parse_non_stream_response(kind: AiProviderKind, val: &Value) -> DcResult<AiStreamChunk> {
+    if let Some(err_msg) = val
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+    {
+        return Err(DcError::new(
+            DcErrorCode::Internal,
+            redact_secrets_in_text(err_msg),
+        ));
+    }
+
+    match kind {
+        AiProviderKind::Anthropic => {
+            let mut text = String::new();
+            if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+                for block in blocks {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(t);
+                    }
+                }
+            }
+            let input_tokens = val
+                .get("usage")
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(Value::as_u64);
+            let output_tokens = val
+                .get("usage")
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(Value::as_u64);
+            let usage_tokens = match (input_tokens, output_tokens) {
+                (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                (_, Some(o)) => Some(o),
+                (Some(i), None) => Some(i),
+                _ => None,
+            };
+            let finish_reason = val
+                .get("stop_reason")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Ok(AiStreamChunk {
+                delta_text: text,
+                done: true,
+                finish_reason,
+                usage_tokens,
+                input_tokens,
+                output_tokens,
+                estimated_cost_usd: None,
+            })
+        }
+        AiProviderKind::OpenAi | AiProviderKind::LocalOpenAi => {
+            if let Some(chunk) = parse_openai_value(val)? {
+                return Ok(AiStreamChunk {
+                    done: true,
+                    ..chunk
+                });
+            }
+            // Fallback for native Ollama JSON response (`message.content`)
+            let text = val
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let input_tokens = val.get("prompt_eval_count").and_then(Value::as_u64);
+            let output_tokens = val.get("eval_count").and_then(Value::as_u64);
+            let usage_tokens = match (input_tokens, output_tokens) {
+                (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                (_, Some(o)) => Some(o),
+                (Some(i), None) => Some(i),
+                _ => None,
+            };
+            Ok(AiStreamChunk {
+                delta_text: text,
+                done: true,
+                finish_reason: val
+                    .get("done_reason")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| Some("stop".to_string())),
+                usage_tokens,
+                input_tokens,
+                output_tokens,
+                estimated_cost_usd: None,
+            })
+        }
+        AiProviderKind::Gemini => {
+            let serialized = val.to_string();
+            let provider = GeminiProvider;
+            let mut chunk = provider
+                .parse_sse_data(&serialized)?
+                .unwrap_or(AiStreamChunk {
+                    delta_text: String::new(),
+                    done: true,
+                    finish_reason: Some("STOP".to_string()),
+                    usage_tokens: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    estimated_cost_usd: None,
+                });
+            chunk.done = true;
+            Ok(chunk)
+        }
+    }
+}
+
+/// Estimates USD cost for common provider models from input/output token counts.
+pub fn estimate_cost_usd(
+    model: &str,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+) -> Option<f64> {
+    let lower = model.trim().to_ascii_lowercase();
+    let (in_per_m, out_per_m) = if lower.contains("claude-opus") {
+        (15.0, 75.0)
+    } else if lower.contains("claude-sonnet") {
+        (3.0, 15.0)
+    } else if lower.contains("claude-haiku") {
+        (0.8, 4.0)
+    } else if lower.contains("gpt-5") || lower.contains("gpt-4.1") || lower.contains("gpt-4o") {
+        (2.5, 10.0)
+    } else if lower.contains("o4-mini") || lower.contains("mini") {
+        (1.1, 4.4)
+    } else if lower.contains("gemini-2.5-pro") {
+        (1.25, 10.0)
+    } else if lower.contains("gemini-2.5-flash") || lower.contains("flash") {
+        (0.15, 0.6)
+    } else {
+        // Local / unknown pricing models report 0.0 for local or None for unknown
+        return None;
+    };
+
+    let i = input_tokens.unwrap_or(0) as f64;
+    let o = output_tokens.unwrap_or(0) as f64;
+    if i == 0.0 && o == 0.0 {
+        return None;
+    }
+    Some(((i * in_per_m) + (o * out_per_m)) / 1_000_000.0)
+}
+
 /// Incremental SSE frame assembler shared across all direct API providers.
+///
+/// Properly buffers incomplete multi-byte UTF-8 sequences across TCP chunk boundaries so
+/// characters split mid-codepoint are never corrupted into U+FFFD replacement characters.
 pub struct SseStreamAssembler {
     provider: Box<dyn AiProvider>,
+    utf8_pending: Vec<u8>,
     buffer: String,
     assembled_text: String,
     done: bool,
     finish_reason: Option<String>,
     usage_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
 }
 
 impl SseStreamAssembler {
     pub fn new(kind: AiProviderKind) -> Self {
         Self {
             provider: provider_for_kind(kind),
+            utf8_pending: Vec::new(),
             buffer: String::new(),
             assembled_text: String::new(),
             done: false,
             finish_reason: None,
             usage_tokens: None,
+            input_tokens: None,
+            output_tokens: None,
         }
     }
 
+    /// Feeds raw TCP/HTTP bytes while preserving incomplete trailing multi-byte UTF-8 sequences
+    /// until the remaining continuation bytes arrive in the next chunk.
     pub fn push_bytes(&mut self, bytes: &[u8]) -> DcResult<Vec<AiStreamChunk>> {
-        let text = String::from_utf8_lossy(bytes);
-        self.push_str(&text)
+        if bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.utf8_pending.extend_from_slice(bytes);
+        let mut decoded = String::new();
+
+        loop {
+            match std::str::from_utf8(&self.utf8_pending) {
+                Ok(valid) => {
+                    decoded.push_str(valid);
+                    self.utf8_pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0 {
+                        // Safe because `valid_up_to` is guaranteed to be a valid UTF-8 boundary.
+                        if let Ok(prefix) = std::str::from_utf8(&self.utf8_pending[..valid_up_to]) {
+                            decoded.push_str(prefix);
+                        }
+                        self.utf8_pending.drain(..valid_up_to);
+                    }
+                    match err.error_len() {
+                        Some(invalid_len) => {
+                            // Truly invalid byte sequence in stream: replace only the invalid bytes.
+                            decoded.push('\u{FFFD}');
+                            let drop_len = invalid_len.min(self.utf8_pending.len());
+                            self.utf8_pending.drain(..drop_len);
+                        }
+                        None => {
+                            // Incomplete trailing multi-byte UTF-8 codepoint: keep bytes for next chunk!
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if decoded.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.push_str(&decoded)
     }
 
     pub fn push_str(&mut self, chunk: &str) -> DcResult<Vec<AiStreamChunk>> {
@@ -688,14 +969,19 @@ impl SseStreamAssembler {
         Ok(emitted)
     }
 
-    /// Flushes any trailing buffered frame (e.g., NDJSON or SSE frame without trailing blank line).
+    /// Flushes any trailing buffered bytes or frames (e.g., NDJSON or SSE frame without trailing blank line).
     pub fn finish(&mut self) -> DcResult<Vec<AiStreamChunk>> {
+        let mut emitted = Vec::new();
+        if !self.utf8_pending.is_empty() {
+            let trailing_bytes = std::mem::take(&mut self.utf8_pending);
+            let lossy = String::from_utf8_lossy(&trailing_bytes).into_owned();
+            emitted.extend(self.push_str(&lossy)?);
+        }
         let remaining = std::mem::take(&mut self.buffer);
         let trimmed = remaining.trim();
         if trimmed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(emitted);
         }
-        let mut emitted = Vec::new();
         if let Some(parsed) = self.process_frame(trimmed)? {
             emitted.push(parsed);
         }
@@ -716,6 +1002,31 @@ impl SseStreamAssembler {
 
     pub fn usage_tokens(&self) -> Option<u64> {
         self.usage_tokens
+    }
+
+    pub fn input_tokens(&self) -> Option<u64> {
+        self.input_tokens
+    }
+
+    pub fn output_tokens(&self) -> Option<u64> {
+        self.output_tokens
+    }
+
+    pub fn usage_metrics(&self, model: &str) -> AiUsageMetrics {
+        let total = self
+            .usage_tokens
+            .or_else(|| match (self.input_tokens, self.output_tokens) {
+                (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                (_, Some(o)) => Some(o),
+                (Some(i), None) => Some(i),
+                _ => None,
+            });
+        AiUsageMetrics {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            total_tokens: total,
+            estimated_cost_usd: estimate_cost_usd(model, self.input_tokens, self.output_tokens),
+        }
     }
 
     fn process_frame(&mut self, frame: &str) -> DcResult<Option<AiStreamChunk>> {
@@ -760,12 +1071,93 @@ impl SseStreamAssembler {
         if let Some(reason) = &chunk.finish_reason {
             self.finish_reason = Some(reason.clone());
         }
+        if let Some(tokens) = chunk.input_tokens {
+            self.input_tokens = Some(tokens);
+        }
+        if let Some(tokens) = chunk.output_tokens {
+            self.output_tokens = Some(tokens);
+        }
         if let Some(tokens) = chunk.usage_tokens {
             self.usage_tokens = Some(tokens);
         }
 
         Ok(Some(chunk))
     }
+}
+
+/// Loads persisted API provider configs from `<config_dir>/ai_providers.json`, falling back to
+/// [`default_api_providers`] if no file exists yet. Never stores or reads plaintext API keys.
+pub fn load_api_providers(config_dir: &Path) -> DcResult<Vec<ApiProviderConfig>> {
+    let target = config_dir.join(AI_PROVIDERS_FILE_NAME);
+    let stored: Option<Vec<ApiProviderConfig>> = read_json_optional(&target)?;
+    match stored {
+        Some(list) if !list.is_empty() => Ok(list),
+        _ => Ok(default_api_providers()),
+    }
+}
+
+/// Validates and atomically persists API provider configs to `<config_dir>/ai_providers.json`.
+/// Rejects any raw secret accidentally entered in `api_key_env_var` or `base_url`.
+pub fn save_api_providers(config_dir: &Path, providers: &[ApiProviderConfig]) -> DcResult<()> {
+    for cfg in providers {
+        cfg.validate()?;
+    }
+    let target = config_dir.join(AI_PROVIDERS_FILE_NAME);
+    atomic_write_json(&target, &providers)
+}
+
+/// Resolves a provider's API key securely from its configured environment variable (never persisted).
+pub fn resolve_provider_api_key(config: &ApiProviderConfig) -> Option<String> {
+    let env_name = config.api_key_env_var.as_deref()?.trim();
+    if env_name.is_empty() {
+        return None;
+    }
+    std::env::var(env_name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Computes non-sensitive credential readiness status for every configured API provider.
+pub fn provider_credential_statuses(
+    providers: &[ApiProviderConfig],
+) -> Vec<ProviderCredentialStatus> {
+    providers
+        .iter()
+        .map(|cfg| {
+            let (has_credentials, credential_source) = match cfg.kind {
+                AiProviderKind::LocalOpenAi => {
+                    if let Some(env_var) = cfg.api_key_env_var.as_deref()
+                        && resolve_provider_api_key(cfg).is_some()
+                    {
+                        (true, format!("env:{env_var}"))
+                    } else {
+                        (true, "local-no-key".to_string())
+                    }
+                }
+                _ => match cfg.api_key_env_var.as_deref() {
+                    Some(env_var) if resolve_provider_api_key(cfg).is_some() => {
+                        (true, format!("env:{env_var}"))
+                    }
+                    Some(env_var) => (false, format!("missing:{env_var}")),
+                    None => (false, "missing".to_string()),
+                },
+            };
+            let ready = cfg.enabled && has_credentials && cfg.validate().is_ok();
+            ProviderCredentialStatus {
+                id: cfg.id.clone(),
+                kind: cfg.kind,
+                label: cfg.label.clone(),
+                model: cfg.model.clone(),
+                base_url: cfg.base_url.clone(),
+                api_key_env_var: cfg.api_key_env_var.clone(),
+                enabled: cfg.enabled,
+                has_credentials,
+                ready,
+                credential_source,
+            }
+        })
+        .collect()
 }
 
 /// Built-in default API provider configurations (zero raw API keys).

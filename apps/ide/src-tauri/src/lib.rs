@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
+mod ai_commands;
 mod commands;
 mod debug_test_http_commands;
 mod editor_commands;
@@ -206,6 +207,27 @@ pub fn run() {
             commands::ai_load_mcp_servers,
             commands::ai_save_mcp_servers,
             commands::ai_list_exposed_mcp_tools,
+            ai_commands::ai_list_providers,
+            ai_commands::ai_save_providers,
+            ai_commands::ai_stream_chat,
+            ai_commands::ai_cancel_stream,
+            ai_commands::ai_generate_inline_code,
+            ai_commands::ai_agent_run,
+            ai_commands::ai_agent_respond_approval,
+            ai_commands::ai_agent_cancel,
+            ai_commands::ai_agent_apply_changeset,
+            ai_commands::ai_agent_restore_checkpoint,
+            ai_commands::ai_code_review_live,
+            ai_commands::ai_generate_docs_live,
+            ai_commands::ai_suggest_terminal_command_live,
+            ai_commands::ai_codebase_qa_live,
+            ai_commands::mcp_start_server,
+            ai_commands::mcp_stop_server,
+            ai_commands::mcp_server_statuses,
+            ai_commands::mcp_list_tools,
+            ai_commands::mcp_call_tool,
+            ai_commands::mcp_list_resources,
+            ai_commands::mcp_read_resource,
             commands::detect_shell_profiles,
             commands::shell_spawn_session,
             commands::shell_write_input,

@@ -18,6 +18,8 @@ import {
   InlineCodeProposal,
   McpIdeToolDescriptor,
   McpServerConfig,
+  McpServerStatus,
+  McpToolInfo,
   QuickAiActionKind,
 } from './ai.models';
 
@@ -458,7 +460,13 @@ export class AiAssistantService {
   private readonly activeSessionIdSignal = signal<string>('session-1');
   private readonly isStreamingSignal = signal<boolean>(false);
   private readonly lastUsageTokensSignal = signal<number | null>(null);
+  private readonly lastEstimatedCostUsdSignal = signal<number | null>(null);
+  private readonly workspaceRootSignal = signal<string>('');
   private readonly mcpServersSignal = signal<readonly McpServerConfig[]>([]);
+  private readonly mcpStatusesSignal = signal<readonly McpServerStatus[]>([]);
+  private readonly mcpToolsByServerSignal = signal<
+    Readonly<Record<string, readonly McpToolInfo[]>>
+  >({});
   private readonly exposedIdeToolsSignal = signal<readonly McpIdeToolDescriptor[]>([]);
   private readonly errorMessageSignal = signal<string | null>(null);
   private readonly statusMessageSignal = signal<string | null>(null);
@@ -472,7 +480,10 @@ export class AiAssistantService {
   readonly activeSessionId = this.activeSessionIdSignal.asReadonly();
   readonly isStreaming = this.isStreamingSignal.asReadonly();
   readonly lastUsageTokens = this.lastUsageTokensSignal.asReadonly();
+  readonly lastEstimatedCostUsd = this.lastEstimatedCostUsdSignal.asReadonly();
   readonly mcpServers = this.mcpServersSignal.asReadonly();
+  readonly mcpStatuses = this.mcpStatusesSignal.asReadonly();
+  readonly mcpToolsByServer = this.mcpToolsByServerSignal.asReadonly();
   readonly exposedIdeTools = this.exposedIdeToolsSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
@@ -481,6 +492,22 @@ export class AiAssistantService {
     const id = this.activeProviderIdSignal();
     const list = this.providersSignal();
     return list.find((p) => p.id === id) ?? list[0] ?? null;
+  });
+
+  readonly activeProviderReady = computed<boolean>(() => {
+    const provider = this.activeProvider();
+    if (!provider) {
+      return false;
+    }
+    return provider.ready !== false && provider.hasCredentials !== false;
+  });
+
+  readonly activeProviderNeedsSetup = computed<boolean>(() => {
+    const providers = this.providersSignal();
+    if (providers.length === 0) {
+      return false;
+    }
+    return !this.activeProviderReady();
   });
 
   readonly availableModelsForActiveProvider = computed<readonly string[]>(() => {
@@ -516,19 +543,22 @@ export class AiAssistantService {
   );
 
   async initialize(workspaceRoot = '/workspace/dev-commander'): Promise<void> {
+    this.workspaceRootSignal.set(workspaceRoot);
     this.errorMessageSignal.set(null);
     try {
       const [providers, cliAgents, rulesBundle, mcpServers] = await Promise.all([
         this.backend.listProviders(),
         this.backend.detectCliAgents(),
-        this.backend.collectProjectRules(workspaceRoot),
+        this.backend.collectProjectRules(workspaceRoot).catch(() => ({ items: [], totalBytes: 0 })),
         this.backend.loadMcpServers(),
       ]);
 
       this.providersSignal.set(providers);
       if (providers.length > 0) {
         const current =
-          providers.find((p) => p.id === this.activeProviderIdSignal()) ?? providers[0];
+          providers.find((p) => p.id === this.activeProviderIdSignal()) ??
+          providers.find((p) => p.enabled && p.ready !== false) ??
+          providers[0];
         this.activeProviderIdSignal.set(current.id);
         this.activeModelSignal.set(current.model);
       }
@@ -537,8 +567,17 @@ export class AiAssistantService {
       this.mergeContextItems(rulesBundle.items);
       this.mcpServersSignal.set(mcpServers);
       await this.refreshExposedIdeTools();
+      await this.refreshMcpStatuses();
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  selectLocalOllama(): void {
+    const local = this.providersSignal().find((p) => p.kind === 'localOpenAi');
+    if (local) {
+      this.selectProvider(local.id);
+      this.statusMessageSignal.set(`Switched to ${local.label} (${local.baseUrl}).`);
     }
   }
 
@@ -700,6 +739,7 @@ export class AiAssistantService {
           model: this.activeModelSignal(),
           messages: requestMessages,
           context: this.contextBundle(),
+          workspaceRoot: this.workspaceRootSignal() || null,
         },
         (chunk) => {
           if (chunk.deltaText.length > 0) {
@@ -707,6 +747,9 @@ export class AiAssistantService {
           }
           if (chunk.usageTokens !== null) {
             this.lastUsageTokensSignal.set(chunk.usageTokens);
+          }
+          if (chunk.estimatedCostUsd !== undefined && chunk.estimatedCostUsd !== null) {
+            this.lastEstimatedCostUsdSignal.set(chunk.estimatedCostUsd);
           }
         },
         abortController.signal,
@@ -754,6 +797,7 @@ export class AiAssistantService {
       originalCode,
       prompt,
       previousProposal,
+      workspaceRoot: this.workspaceRootSignal() || null,
     });
   }
 
@@ -819,8 +863,69 @@ export class AiAssistantService {
   }
 
   async removeMcpServer(serverId: string): Promise<void> {
+    if (this.backend.stopMcpServer) {
+      await this.backend.stopMcpServer(serverId).catch(() => undefined);
+    }
     const next = this.mcpServersSignal().filter((srv) => srv.id !== serverId);
     await this.persistMcpServers(next);
+    await this.refreshMcpStatuses();
+  }
+
+  async startMcpServer(serverId: string): Promise<void> {
+    if (!this.backend.startMcpServer) {
+      this.statusMessageSignal.set('MCP process spawning requires Dev Commander desktop runtime.');
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const status = await this.backend.startMcpServer(serverId, this.workspaceRootSignal() || '.');
+      await this.refreshMcpStatuses();
+      if (this.backend.listMcpTools) {
+        const tools = await this.backend.listMcpTools(serverId).catch(() => []);
+        this.mcpToolsByServerSignal.update((map) => ({ ...map, [serverId]: tools }));
+      }
+      this.statusMessageSignal.set(
+        `MCP server "${status.serverName ?? serverId}" running (${status.toolCount} tools).`,
+      );
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      await this.refreshMcpStatuses();
+    }
+  }
+
+  async stopMcpServer(serverId: string): Promise<void> {
+    if (!this.backend.stopMcpServer) {
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      await this.backend.stopMcpServer(serverId);
+      this.mcpToolsByServerSignal.update((map) => {
+        const copy = { ...map };
+        delete copy[serverId];
+        return copy;
+      });
+      await this.refreshMcpStatuses();
+      this.statusMessageSignal.set(`MCP server "${serverId}" stopped.`);
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async refreshMcpStatuses(): Promise<void> {
+    if (!this.backend.listMcpStatuses) {
+      return;
+    }
+    try {
+      const statuses = await this.backend.listMcpStatuses();
+      this.mcpStatusesSignal.set(statuses);
+    } catch {
+      // Ignore transient status refresh failures.
+    }
+  }
+
+  mcpStatusFor(serverId: string): McpServerStatus | null {
+    return this.mcpStatusesSignal().find((s) => s.serverId === serverId) ?? null;
   }
 
   private async persistMcpServers(servers: readonly McpServerConfig[]): Promise<void> {

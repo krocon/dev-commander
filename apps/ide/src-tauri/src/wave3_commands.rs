@@ -1,7 +1,8 @@
-use dc_ai::{
-    AiCodeReviewFinding, TerminalAiSuggestion, generate_doc_comment, run_ai_code_review,
-    suggest_terminal_command,
+use crate::ai_commands::{
+    ai_code_review_live, ai_generate_docs_live, ai_suggest_terminal_command_live,
 };
+use crate::commands::BackendState;
+use dc_ai::{AiCodeReviewFinding, TerminalAiSuggestion};
 use dc_arch::{
     ArchGraphReport, export_graph_to_mermaid, export_graph_to_svg, extract_workspace_graph,
 };
@@ -489,8 +490,22 @@ pub async fn lsp_detect_web_servers(
 pub async fn ai_code_review(
     diff_or_code: String,
     file_path: String,
+    workspace_root: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<AiCodeReviewFinding>> {
-    Ok(run_ai_code_review(&diff_or_code, &file_path))
+    ai_code_review_live(
+        workspace_root.unwrap_or_else(|| ".".to_string()),
+        "activeFile".to_string(),
+        Some(file_path),
+        Some(diff_or_code),
+        provider_id,
+        model,
+        None,
+        state,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -498,8 +513,22 @@ pub async fn ai_generate_docs(
     code: String,
     language: String,
     symbol_name: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
-    Ok(generate_doc_comment(&code, &language, &symbol_name))
+    ai_generate_docs_live(
+        code,
+        language,
+        symbol_name,
+        provider_id,
+        model,
+        workspace_root,
+        None,
+        state,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -507,8 +536,12 @@ pub async fn ai_suggest_terminal_command(
     goal: String,
     shell: String,
     os: String,
+    cwd: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<TerminalAiSuggestion> {
-    Ok(suggest_terminal_command(&goal, &shell, &os))
+    ai_suggest_terminal_command_live(goal, shell, os, cwd, provider_id, model, None, state).await
 }
 
 // ---------------------------------------------------------------------------

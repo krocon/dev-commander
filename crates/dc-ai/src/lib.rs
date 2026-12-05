@@ -1,13 +1,15 @@
 //! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
 
 pub mod agent;
+pub mod live_workflows;
 pub mod mcp;
 pub mod models;
 pub mod providers;
+pub mod transport;
 
 pub use agent::{
-    AgentApprovalPolicy, AgentCheckpoint, AgentCheckpointFile, AgentEvent, AgentPlanStep,
-    AgentSessionEngine, AgentStepStatus, AgentToolCall, AgentToolKind, AiChangeSet,
+    AIIGNORE_FILE_NAME, AgentApprovalPolicy, AgentCheckpoint, AgentCheckpointFile, AgentEvent,
+    AgentPlanStep, AgentSessionEngine, AgentStepStatus, AgentToolCall, AgentToolKind, AiChangeSet,
     AiCodeReviewFinding, AiFilePatch, AiIgnoreRules, AiPatchHunk, CodeCitation, CodebaseQaAnswer,
     CommandRiskLevel, DCAIIGNORE_FILE_NAME, MockAgentSessionResult, PatchReviewStatus,
     ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
@@ -16,22 +18,37 @@ pub use agent::{
     suggest_terminal_command,
 };
 
+pub use live_workflows::{
+    AsyncToolApprover, LiveAgentSessionResult, answer_codebase_question_live,
+    generate_doc_comment_live, generate_inline_code_live, run_ai_code_review_live,
+    run_live_agent_session, suggest_terminal_command_live,
+};
+
 pub use mcp::{
-    MCP_SERVERS_FILE_NAME, list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers,
-    save_mcp_servers, validate_mcp_server,
+    IdeMcpBridgeSnapshot, MCP_SERVERS_FILE_NAME, McpClientManager, handle_ide_bridge_jsonrpc,
+    list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers, save_mcp_servers,
+    validate_mcp_server,
 };
 pub use models::{
-    AiProviderKind, AiStreamChunk, ApiProviderConfig, ChatMessage, ChatRole, CliAgentKind,
-    CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, McpIdeToolDescriptor,
-    McpServerConfig, QuickAiActionKind, looks_like_raw_secret, redact_secret,
-    redact_secrets_in_text,
+    AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole,
+    CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, InlineCodeResult,
+    McpIdeToolDescriptor, McpResourceContent, McpResourceInfo, McpServerConfig, McpServerHealth,
+    McpServerStatus, McpToolCallResult, McpToolInfo, McpTransportKind, ProviderCredentialStatus,
+    QuickAiActionKind, is_loopback_host, is_valid_env_var_name, looks_like_raw_secret,
+    redact_secret, redact_secrets_in_text, validate_provider_base_url,
 };
 pub use providers::{
-    AiChatRequest, AiHttpRequest, AiProvider, AnthropicProvider, CliAgentCommand, CliAgentMode,
-    GeminiProvider, LocalOpenAiProvider, OpenAiProvider, PROJECT_RULE_FILES, SseStreamAssembler,
-    build_cli_agent_command, build_quick_action_prompt, collect_project_rule_files,
-    default_api_providers, default_cli_agent_profiles, detect_cli_agents,
-    detect_cli_agents_in_path, provider_for_kind,
+    AI_PROVIDERS_FILE_NAME, AiChatRequest, AiHttpRequest, AiProvider, AnthropicProvider,
+    CliAgentCommand, CliAgentMode, GeminiProvider, LocalOpenAiProvider, OpenAiProvider,
+    PROJECT_RULE_FILES, SseStreamAssembler, build_cli_agent_command, build_quick_action_prompt,
+    collect_project_rule_files, default_api_providers, default_cli_agent_profiles,
+    detect_cli_agents, detect_cli_agents_in_path, estimate_cost_usd, load_api_providers,
+    parse_non_stream_response, provider_credential_statuses, provider_for_kind,
+    resolve_provider_api_key, save_api_providers,
+};
+pub use transport::{
+    AiHttpTransport, AiStreamResult, AiTransportConfig, CancellationHandle, LlmToolCallRequest,
+    LlmToolSpec, LlmTurnOutput, SanitizationStats, sanitize_chat_request,
 };
 
 #[cfg(test)]
@@ -393,6 +410,9 @@ mod tests {
                 ],
                 enabled: true,
                 expose_ide_context_opt_in: false,
+                transport: McpTransportKind::Stdio,
+                url: None,
+                env: std::collections::BTreeMap::new(),
             },
             McpServerConfig {
                 id: "mcp-ide".to_string(),
@@ -401,6 +421,9 @@ mod tests {
                 args: vec!["--stdio".to_string()],
                 enabled: true,
                 expose_ide_context_opt_in: true,
+                transport: McpTransportKind::Stdio,
+                url: None,
+                env: std::collections::BTreeMap::new(),
             },
         ];
 
@@ -419,6 +442,9 @@ mod tests {
             args: vec!["--token".to_string(), "sk-ant-api03-leak".to_string()],
             enabled: true,
             expose_ide_context_opt_in: false,
+            transport: McpTransportKind::Stdio,
+            url: None,
+            env: std::collections::BTreeMap::new(),
         }];
         assert!(save_mcp_servers(dir.path(), &leaky).is_err());
     }

@@ -39,10 +39,17 @@ import {
   WorktreeInfo,
 } from '@dev-commander/git-browser';
 import {
+  AgentApprovalPolicy,
+  AiAgentBackendApi,
   AiBackendApi,
+  AiReviewFindingItem,
+  AiReviewScope,
   AiSendChatRequest,
   AiStreamChunk,
   ApiProviderConfig,
+  BackendAgentCheckpoint,
+  BackendAgentEvent,
+  BackendAiChangeSet,
   BookmarkEntry,
   BreakpointSpec,
   BrowserAiBackendFake,
@@ -110,6 +117,7 @@ import {
   InlineUpdatePreview,
   InstalledExtension,
   LaunchConfiguration,
+  LiveAgentRunResult,
   LiveTestingPlan,
   LspBackendApi,
   LspCodeAction,
@@ -130,7 +138,12 @@ import {
   LspTextEdit,
   LspWorkspaceEdit,
   McpIdeToolDescriptor,
+  McpResourceContent,
+  McpResourceInfo,
   McpServerConfig,
+  McpServerStatus,
+  McpToolCallResult,
+  McpToolInfo,
   MigrationPreviewItem,
   NetworkInfo,
   ProjectMetadata,
@@ -2167,45 +2180,299 @@ export class TauriDatabaseBackend implements DatabaseBackendApi {
   }
 }
 
-class TauriAiBackend extends BrowserAiBackendFake implements AiBackendApi {
-  override async detectCliAgents(): Promise<readonly CliAgentProfile[]> {
-    return invokeCommand<CliAgentProfile[]>('ai_detect_cli_agents');
+/**
+ * Direct Tauri IPC implementation of `AiBackendApi` backed by Rust `crates/dc-ai`
+ * (real `reqwest` SSE streaming + real async MCP JSON-RPC 2.0 client runtime).
+ * Never extends `BrowserAiBackendFake` and never falls back to mock replies on desktop.
+ */
+export class TauriAiBackend implements AiBackendApi {
+  private streamSeq = 0;
+
+  async listProviders(): Promise<readonly ApiProviderConfig[]> {
+    try {
+      return await invokeCommand<ApiProviderConfig[]>('ai_list_providers');
+    } catch {
+      return [];
+    }
   }
 
-  override async collectProjectRules(workspaceRoot: string): Promise<ContextBundle> {
+  async saveProviders(
+    providers: readonly ApiProviderConfig[],
+  ): Promise<readonly ApiProviderConfig[]> {
+    return invokeCommand<ApiProviderConfig[]>('ai_save_providers', { providers });
+  }
+
+  async detectCliAgents(): Promise<readonly CliAgentProfile[]> {
+    try {
+      return await invokeCommand<CliAgentProfile[]>('ai_detect_cli_agents');
+    } catch {
+      return [];
+    }
+  }
+
+  async collectProjectRules(workspaceRoot: string): Promise<ContextBundle> {
     return invokeCommand<ContextBundle>('ai_collect_project_rules', { workspaceRoot });
   }
 
-  override async loadMcpServers(): Promise<readonly McpServerConfig[]> {
-    return invokeCommand<McpServerConfig[]>('ai_load_mcp_servers');
-  }
-
-  override async saveMcpServers(
-    servers: readonly McpServerConfig[],
-  ): Promise<readonly McpServerConfig[]> {
-    await invokeCommand<void>('ai_save_mcp_servers', { servers });
-    return servers;
-  }
-
-  override async listExposedIdeTools(optIn: boolean): Promise<readonly McpIdeToolDescriptor[]> {
-    return invokeCommand<McpIdeToolDescriptor[]>('ai_list_exposed_mcp_tools', { optIn });
-  }
-
-  override async listProviders(): Promise<readonly ApiProviderConfig[]> {
-    return super.listProviders();
-  }
-
-  override async streamChat(
+  async streamChat(
     request: AiSendChatRequest,
     onChunk: (chunk: AiStreamChunk) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    return super.streamChat(request, onChunk, signal);
+    this.streamSeq += 1;
+    const streamId = `ai-stream-${Date.now()}-${this.streamSeq}`;
+    const channel = createIpcChannel<AiStreamChunk>((chunk) => onChunk(chunk));
+
+    const onAbort = (): void => {
+      void invokeCommand<boolean>('ai_cancel_stream', { streamId }).catch(() => undefined);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onChunk({ deltaText: '', done: true, finishReason: 'cancelled', usageTokens: null });
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      await invokeCommand<unknown>('ai_stream_chat', {
+        streamId,
+        providerId: request.providerId,
+        model: request.model,
+        messages: request.messages,
+        context: request.context,
+        workspaceRoot: request.workspaceRoot ?? null,
+        onChunk: channel,
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
-  override async generateInlineCode(request: InlineCodeRequest): Promise<InlineCodeProposal> {
-    return super.generateInlineCode(request);
+  async generateInlineCode(request: InlineCodeRequest): Promise<InlineCodeProposal> {
+    return invokeCommand<InlineCodeProposal>('ai_generate_inline_code', {
+      providerId: request.providerId,
+      model: request.model,
+      filePath: request.filePath,
+      language: request.language,
+      originalCode: request.originalCode,
+      prompt: request.prompt,
+      previousProposal: request.previousProposal ?? null,
+      workspaceRoot: request.workspaceRoot ?? null,
+    });
   }
+
+  async loadMcpServers(): Promise<readonly McpServerConfig[]> {
+    try {
+      return await invokeCommand<McpServerConfig[]>('ai_load_mcp_servers');
+    } catch {
+      return [];
+    }
+  }
+
+  async saveMcpServers(servers: readonly McpServerConfig[]): Promise<readonly McpServerConfig[]> {
+    await invokeCommand<void>('ai_save_mcp_servers', { servers });
+    return servers;
+  }
+
+  async listExposedIdeTools(optIn: boolean): Promise<readonly McpIdeToolDescriptor[]> {
+    try {
+      return await invokeCommand<McpIdeToolDescriptor[]>('ai_list_exposed_mcp_tools', { optIn });
+    } catch {
+      return [];
+    }
+  }
+
+  async startMcpServer(serverId: string, workspaceRoot: string): Promise<McpServerStatus> {
+    return invokeCommand<McpServerStatus>('mcp_start_server', { serverId, workspaceRoot });
+  }
+
+  async stopMcpServer(serverId: string): Promise<void> {
+    await invokeCommand<void>('mcp_stop_server', { serverId });
+  }
+
+  async listMcpStatuses(): Promise<readonly McpServerStatus[]> {
+    try {
+      return await invokeCommand<McpServerStatus[]>('mcp_server_statuses');
+    } catch {
+      return [];
+    }
+  }
+
+  async listMcpTools(serverId: string): Promise<readonly McpToolInfo[]> {
+    return invokeCommand<McpToolInfo[]>('mcp_list_tools', { serverId });
+  }
+
+  async callMcpTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    workspaceRoot: string,
+  ): Promise<McpToolCallResult> {
+    return invokeCommand<McpToolCallResult>('mcp_call_tool', {
+      serverId,
+      toolName,
+      arguments: args,
+      workspaceRoot,
+    });
+  }
+
+  async listMcpResources(serverId: string): Promise<readonly McpResourceInfo[]> {
+    return invokeCommand<McpResourceInfo[]>('mcp_list_resources', { serverId });
+  }
+
+  async readMcpResource(
+    serverId: string,
+    uri: string,
+    workspaceRoot: string,
+  ): Promise<McpResourceContent> {
+    return invokeCommand<McpResourceContent>('mcp_read_resource', {
+      serverId,
+      uri,
+      workspaceRoot,
+    });
+  }
+}
+
+interface RawCodeReviewFinding {
+  readonly id: string;
+  readonly filePath: string;
+  readonly line: number;
+  readonly category: AiReviewFindingItem['category'];
+  readonly severity: AiReviewFindingItem['severity'];
+  readonly title: string;
+  readonly message: string;
+  readonly suggestedFix?: string | null;
+  readonly dismissed: boolean;
+}
+
+/**
+ * Direct Tauri IPC implementation of `AiAgentBackendApi` backed by Rust `crates/dc-ai`
+ * (live multi-step tool-calling agent, atomic checkpoint apply/rollback, live Code Review,
+ * and `dc-index`-grounded Codebase Q&A).
+ */
+export class TauriAiAgentBackend implements AiAgentBackendApi {
+  async listProviders(): Promise<readonly ApiProviderConfig[]> {
+    try {
+      return await invokeCommand<ApiProviderConfig[]>('ai_list_providers');
+    } catch {
+      return [];
+    }
+  }
+
+  async runAgent(
+    request: {
+      readonly sessionId: string;
+      readonly workspaceRoot: string;
+      readonly goal: string;
+      readonly providerId?: string | null;
+      readonly model?: string | null;
+      readonly approvalPolicy: AgentApprovalPolicy;
+      readonly maxTokens?: number;
+    },
+    onEvent: (event: BackendAgentEvent) => void,
+  ): Promise<LiveAgentRunResult> {
+    const channel = createIpcChannel<BackendAgentEvent>((ev) => onEvent(ev));
+    return invokeCommand<LiveAgentRunResult>('ai_agent_run', {
+      sessionId: request.sessionId,
+      workspaceRoot: request.workspaceRoot,
+      goal: request.goal,
+      providerId: request.providerId ?? null,
+      model: request.model ?? null,
+      approvalPolicy: request.approvalPolicy,
+      maxTokens: request.maxTokens ?? null,
+      onEvent: channel,
+    });
+  }
+
+  async respondApproval(sessionId: string, callId: string, approved: boolean): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_approval', { sessionId, callId, approved });
+  }
+
+  async cancelAgent(sessionId: string): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_cancel', { sessionId });
+  }
+
+  async applyChangeSet(
+    workspaceRoot: string,
+    changeSet: BackendAiChangeSet,
+    checkpointLabel?: string | null,
+  ): Promise<BackendAgentCheckpoint> {
+    return invokeCommand<BackendAgentCheckpoint>('ai_agent_apply_changeset', {
+      workspaceRoot,
+      changeSet,
+      checkpointLabel: checkpointLabel ?? null,
+    });
+  }
+
+  async restoreCheckpoint(workspaceRoot: string, checkpointId: string): Promise<number> {
+    return invokeCommand<number>('ai_agent_restore_checkpoint', { workspaceRoot, checkpointId });
+  }
+
+  async runCodeReview(request: {
+    readonly workspaceRoot: string;
+    readonly scope: AiReviewScope;
+    readonly filePath?: string | null;
+    readonly diffOrCode?: string | null;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+  }): Promise<readonly AiReviewFindingItem[]> {
+    const raw = await invokeCommand<RawCodeReviewFinding[]>('ai_code_review_live', {
+      workspaceRoot: request.workspaceRoot,
+      scope: request.scope,
+      filePath: request.filePath ?? null,
+      diffOrCode: request.diffOrCode ?? null,
+      providerId: request.providerId ?? null,
+      model: request.model ?? null,
+    });
+    const base = request.workspaceRoot.replace(/\/$/, '');
+    return raw.map((item) => ({
+      id: item.id,
+      filePath: item.filePath.startsWith('/') ? item.filePath : `${base}/${item.filePath}`,
+      relPath: item.filePath,
+      line: item.line,
+      category: item.category,
+      severity: item.severity,
+      title: item.title,
+      description: item.message,
+      suggestedFix: item.suggestedFix ?? '',
+      status: item.dismissed ? 'dismissed' : 'open',
+    }));
+  }
+
+  async askCodebase(request: {
+    readonly workspaceRoot: string;
+    readonly question: string;
+    readonly maxTokens?: number;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+  }): Promise<{
+    readonly question: string;
+    readonly answer: string;
+    readonly citations: readonly {
+      readonly filePath: string;
+      readonly line: number;
+      readonly snippet: string;
+    }[];
+    readonly budget: {
+      readonly usedTokens: number;
+      readonly maxTokens: number;
+      readonly excludedByIgnore: number;
+      readonly redactedSecrets: number;
+    };
+  }> {
+    return invokeCommand('ai_codebase_qa_live', {
+      workspaceRoot: request.workspaceRoot,
+      question: request.question,
+      maxTokens: request.maxTokens ?? null,
+      providerId: request.providerId ?? null,
+      model: request.model ?? null,
+    });
+  }
+}
+
+export function createAiAgentBackend(): AiAgentBackendApi | null {
+  return isDesktopRuntime() ? new TauriAiAgentBackend() : null;
 }
 
 export function createWorkspaceBackend(): WorkspaceBackendApi {

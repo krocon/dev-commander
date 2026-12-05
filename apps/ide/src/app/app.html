@@ -670,8 +670,10 @@
             } @else if (layoutService.rightDock().primaryToolId === 'ai') {
               @defer (on immediate) {
                 <dc-ai-assistant-panel
+                  [workspaceRoot]="activeProjectRoot()"
                   [activeFilePath]="activeFileDisplayPath()"
                   (launchCliAgent)="onAiLaunchCli($event)"
+                  (insertCodeAtCaret)="onAiInsertCodeAtCaret($event)"
                   (applyCodeViaDiff)="onAiApplyDiff($event)"
                 />
               } @placeholder {
@@ -682,8 +684,10 @@
                 <dc-ai-agent-panel
                   [initialTab]="aiAgentInitialTab()"
                   [workspaceName]="activeProjectName()"
+                  [workspaceRoot]="activeProjectRoot()"
                   (openLocation)="onAiAgentOpenLocation($event)"
                   (openDiffReview)="onAiAgentDiffReview($event)"
+                  (openAiSetupRequested)="ensureRightTool('ai')"
                 />
               } @placeholder {
                 <p class="panel-hint">Loading AI Agent Mode...</p>

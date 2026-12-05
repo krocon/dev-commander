@@ -1,3 +1,4 @@
+use crate::ai_commands::AiRuntimeRegistry;
 use crate::debug_test_http_commands::{DebugSessionRegistry, TestRuntimeRegistry};
 use crate::sql_docker_commands::{DockerStreamRegistry, SqlRuntimeRegistry};
 use dc_ai::{
@@ -92,6 +93,7 @@ pub struct BackendState {
     pub test_registry: TestRuntimeRegistry,
     pub sql_registry: SqlRuntimeRegistry,
     pub docker_stream_registry: DockerStreamRegistry,
+    pub ai_registry: AiRuntimeRegistry,
     pub http_cookie_jar: dc_http::HttpCookieJar,
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
@@ -112,6 +114,7 @@ impl Default for BackendState {
             test_registry: TestRuntimeRegistry::default(),
             sql_registry: SqlRuntimeRegistry::default(),
             docker_stream_registry: DockerStreamRegistry::default(),
+            ai_registry: AiRuntimeRegistry::default(),
             http_cookie_jar: dc_http::new_cookie_jar(),
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),

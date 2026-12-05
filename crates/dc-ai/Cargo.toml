@@ -10,8 +10,11 @@ repository.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+dc-index.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

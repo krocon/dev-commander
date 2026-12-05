@@ -1,3 +1,6 @@
+import { InjectionToken } from '@angular/core';
+import { ApiProviderConfig } from '../ai/ai.models';
+
 export type AiAgentPanelTab = 'agent' | 'diffReview' | 'codeReview' | 'codebaseQa';
 
 export type AgentApprovalPolicy = 'askEvery' | 'autoSafeAskCommands' | 'supervisedWorkspace';
@@ -140,3 +143,171 @@ export interface AiDiffReviewRequest {
   readonly originalContent: string;
   readonly proposedContent: string;
 }
+
+/** Rust `dc_ai::AgentPlanStep` wire contract. */
+export interface BackendAgentPlanStep {
+  readonly id: string;
+  readonly title: string;
+  readonly status: 'pending' | 'inProgress' | 'completed' | 'skipped' | 'failed' | 'cancelled';
+  readonly tool?: string;
+  readonly detail?: string;
+}
+
+/** Rust `dc_ai::AgentToolCall` wire contract. */
+export interface BackendAgentToolCall {
+  readonly id: string;
+  readonly tool: string;
+  readonly arguments: Record<string, unknown>;
+  readonly approved: boolean;
+  readonly blockedReason?: string;
+  readonly outputPreview?: string;
+}
+
+/** Rust `dc_ai::AiPatchHunk` wire contract. */
+export interface BackendAiPatchHunk {
+  readonly id: string;
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly oldText: string;
+  readonly newText: string;
+  readonly status: 'pending' | 'accepted' | 'rejected' | 'edited';
+}
+
+/** Rust `dc_ai::AiFilePatch` wire contract. */
+export interface BackendAiFilePatch {
+  readonly filePath: string;
+  readonly originalContent: string;
+  readonly proposedContent: string;
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly hunks: readonly BackendAiPatchHunk[];
+  readonly status: 'pending' | 'accepted' | 'rejected' | 'edited';
+}
+
+/** Rust `dc_ai::AiChangeSet` wire contract. */
+export interface BackendAiChangeSet {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly createdAtMs: number;
+  readonly files: readonly BackendAiFilePatch[];
+  readonly checkpointId?: string;
+}
+
+/** Rust `dc_ai::AgentCheckpoint` wire contract. */
+export interface BackendAgentCheckpoint {
+  readonly id: string;
+  readonly label: string;
+  readonly createdAtMs: number;
+  readonly files: readonly {
+    readonly relativePath: string;
+    readonly existedBefore: boolean;
+    readonly snapshotId?: string;
+  }[];
+}
+
+/** Rust `dc_ai::AgentEvent` wire union streamed over Tauri Channel. */
+export type BackendAgentEvent =
+  | { readonly kind: 'planUpdated'; readonly steps: readonly BackendAgentPlanStep[] }
+  | {
+      readonly kind: 'stepStatusChanged';
+      readonly stepId: string;
+      readonly status: BackendAgentPlanStep['status'];
+      readonly detail?: string;
+    }
+  | { readonly kind: 'toolCallRequested'; readonly call: BackendAgentToolCall }
+  | { readonly kind: 'toolCallCompleted'; readonly call: BackendAgentToolCall }
+  | {
+      readonly kind: 'toolCallBlocked';
+      readonly callId: string;
+      readonly tool: string;
+      readonly reason: string;
+    }
+  | { readonly kind: 'changeSetProposed'; readonly changeSet: BackendAiChangeSet }
+  | { readonly kind: 'checkpointCreated'; readonly checkpoint: BackendAgentCheckpoint }
+  | { readonly kind: 'messageDelta'; readonly text: string }
+  | { readonly kind: 'completed'; readonly summary: string }
+  | { readonly kind: 'cancelled'; readonly reason: string }
+  | { readonly kind: 'error'; readonly message: string };
+
+/** Rust `dc_ai::LiveAgentSessionResult` wire contract. */
+export interface LiveAgentRunResult {
+  readonly plan: readonly BackendAgentPlanStep[];
+  readonly events: readonly BackendAgentEvent[];
+  readonly changeSet?: BackendAiChangeSet | null;
+  readonly budget: {
+    readonly usedTokens: number;
+    readonly maxTokens: number;
+    readonly excludedByIgnore: number;
+    readonly redactedSecrets: number;
+  };
+  readonly usage: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly totalTokens?: number;
+    readonly estimatedCostUsd?: number;
+  };
+  readonly blockedTools: readonly string[];
+  readonly cancelled: boolean;
+  readonly assistantSummary: string;
+}
+
+/** Typed Tauri IPC facade for live AI Agent, Diff Apply, Code Review, and Codebase Q&A. */
+export interface AiAgentBackendApi {
+  listProviders(): Promise<readonly ApiProviderConfig[]>;
+  runAgent(
+    request: {
+      readonly sessionId: string;
+      readonly workspaceRoot: string;
+      readonly goal: string;
+      readonly providerId?: string | null;
+      readonly model?: string | null;
+      readonly approvalPolicy: AgentApprovalPolicy;
+      readonly maxTokens?: number;
+    },
+    onEvent: (event: BackendAgentEvent) => void,
+  ): Promise<LiveAgentRunResult>;
+  respondApproval(sessionId: string, callId: string, approved: boolean): Promise<boolean>;
+  cancelAgent(sessionId: string): Promise<boolean>;
+  applyChangeSet(
+    workspaceRoot: string,
+    changeSet: BackendAiChangeSet,
+    checkpointLabel?: string | null,
+  ): Promise<BackendAgentCheckpoint>;
+  restoreCheckpoint(workspaceRoot: string, checkpointId: string): Promise<number>;
+  runCodeReview(request: {
+    readonly workspaceRoot: string;
+    readonly scope: AiReviewScope;
+    readonly filePath?: string | null;
+    readonly diffOrCode?: string | null;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+  }): Promise<readonly AiReviewFindingItem[]>;
+  askCodebase(request: {
+    readonly workspaceRoot: string;
+    readonly question: string;
+    readonly maxTokens?: number;
+    readonly providerId?: string | null;
+    readonly model?: string | null;
+  }): Promise<{
+    readonly question: string;
+    readonly answer: string;
+    readonly citations: readonly {
+      readonly filePath: string;
+      readonly line: number;
+      readonly snippet: string;
+    }[];
+    readonly budget: {
+      readonly usedTokens: number;
+      readonly maxTokens: number;
+      readonly excludedByIgnore: number;
+      readonly redactedSecrets: number;
+    };
+  }>;
+}
+
+export const AI_AGENT_BACKEND_API = new InjectionToken<AiAgentBackendApi | null>(
+  'DC_AI_AGENT_BACKEND_API',
+);

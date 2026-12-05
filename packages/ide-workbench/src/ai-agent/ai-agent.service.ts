@@ -1,8 +1,11 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import {
+  AI_AGENT_BACKEND_API,
   AgentApprovalPolicy,
   AgentRunStatus,
   AgentStepItem,
+  AgentStepStatus,
+  AgentToolRisk,
   AgentToolTraceItem,
   AiChangeSetFile,
   AiChangeSetStatus,
@@ -12,6 +15,9 @@ import {
   AiReviewScope,
   AiReviewSeverity,
   AiTokenBudget,
+  BackendAgentEvent,
+  BackendAgentPlanStep,
+  BackendAiChangeSet,
   CodebaseQaCitation,
   CodebaseQaEntry,
 } from './ai-agent.models';
@@ -338,21 +344,103 @@ function nowTimestamp(): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+const LIVE_INITIAL_TOKEN_BUDGET: AiTokenBudget = {
+  modelName: 'No provider configured',
+  usedTokens: 0,
+  maxTokens: 128_000,
+  contextFilesCount: 0,
+  pinnedItems: [],
+  ignoredPatterns: ['.dcaiignore', '.aiignore'],
+  redactedSecretsCount: 0,
+};
+
+function mapBackendStepStatus(status: BackendAgentPlanStep['status']): AgentStepStatus {
+  switch (status) {
+    case 'inProgress':
+      return 'running';
+    case 'completed':
+      return 'completed';
+    case 'failed':
+      return 'failed';
+    case 'skipped':
+    case 'cancelled':
+      return 'skipped';
+    default:
+      return 'pending';
+  }
+}
+
+function mapToolRisk(tool: string): AgentToolRisk {
+  const lower = tool.toLowerCase();
+  if (
+    lower.includes('shell') ||
+    lower.includes('command') ||
+    lower.includes('test') ||
+    lower.includes('mcp')
+  ) {
+    return 'command';
+  }
+  if (lower.includes('edit') || lower.includes('patch')) {
+    return 'modifiesFiles';
+  }
+  return 'readOnly';
+}
+
+function guessLanguage(relPath: string): string {
+  const ext = relPath.split('.').pop()?.toLowerCase() ?? '';
+  switch (ext) {
+    case 'rs':
+      return 'rust';
+    case 'ts':
+    case 'tsx':
+      return 'typescript';
+    case 'js':
+    case 'jsx':
+      return 'javascript';
+    case 'css':
+    case 'scss':
+      return 'css';
+    case 'html':
+      return 'html';
+    case 'json':
+      return 'json';
+    case 'sql':
+      return 'sql';
+    default:
+      return 'plaintext';
+  }
+}
+
 @Injectable({ providedIn: 'root' })
 export class AiAgentService {
+  private readonly backend = inject(AI_AGENT_BACKEND_API, { optional: true }) ?? null;
   private seq = 200;
+  private activeSessionId: string | null = null;
+  private lastBackendChangeSet: BackendAiChangeSet | null = null;
+
+  readonly isLiveMode = computed<boolean>(() => this.backend !== null);
+  readonly workspaceRoot = signal<string>('');
+  readonly needsProviderSetup = signal<boolean>(false);
+  readonly activeProviderId = signal<string | null>(null);
+  readonly activeModel = signal<string | null>(null);
+  readonly errorMessage = signal<string | null>(null);
 
   // --- Autonomous Agent Mode ---
-  readonly runStatus = signal<AgentRunStatus>('awaitingApproval');
+  // Desktop live mode starts completely clean (zero fake demo runs); browser preview keeps demos.
+  readonly runStatus = signal<AgentRunStatus>(this.backend ? 'idle' : 'awaitingApproval');
   readonly activeGoal = signal<string>(
-    'Harden agent tool approval gate, respect Workspace Trust, and normalize keymap collisions',
+    this.backend
+      ? ''
+      : 'Harden agent tool approval gate, respect Workspace Trust, and normalize keymap collisions',
   );
   readonly approvalPolicy = signal<AgentApprovalPolicy>('autoSafeAskCommands');
   readonly workspaceTrusted = signal<boolean>(true);
-  readonly planSteps = signal<readonly AgentStepItem[]>(INITIAL_PLAN_STEPS);
-  readonly toolTrace = signal<readonly AgentToolTraceItem[]>(INITIAL_TOOL_TRACE);
+  readonly planSteps = signal<readonly AgentStepItem[]>(this.backend ? [] : INITIAL_PLAN_STEPS);
+  readonly toolTrace = signal<readonly AgentToolTraceItem[]>(
+    this.backend ? [] : INITIAL_TOOL_TRACE,
+  );
   readonly statusMessage = signal<string | null>(
-    'Checkpoint cp-101 created. Waiting for approval on run_tests.',
+    this.backend ? null : 'Checkpoint cp-101 created. Waiting for approval on run_tests.',
   );
 
   readonly pendingApproval = computed<AgentToolTraceItem | null>(
@@ -360,21 +448,29 @@ export class AiAgentService {
   );
 
   // --- Multi-File AI Change Set & Checkpoints ---
-  readonly changeSetFiles = signal<readonly AiChangeSetFile[]>(INITIAL_CHANGE_SET);
-  readonly checkpoints = signal<readonly AiCheckpointItem[]>(INITIAL_CHECKPOINTS);
+  readonly changeSetFiles = signal<readonly AiChangeSetFile[]>(
+    this.backend ? [] : INITIAL_CHANGE_SET,
+  );
+  readonly checkpoints = signal<readonly AiCheckpointItem[]>(
+    this.backend ? [] : INITIAL_CHECKPOINTS,
+  );
 
   readonly pendingChangesCount = computed<number>(
     () => this.changeSetFiles().filter((file) => file.status === 'pending').length,
   );
 
   readonly acceptedChangesCount = computed<number>(
-    () => this.changeSetFiles().filter((file) => file.status === 'accepted').length,
+    () =>
+      this.changeSetFiles().filter((file) => file.status === 'accepted' || file.status === 'edited')
+        .length,
   );
 
   // --- AI Code Review ---
   readonly reviewScope = signal<AiReviewScope>('uncommitted');
   readonly reviewSeverityFilter = signal<'all' | AiReviewSeverity>('all');
-  readonly reviewFindings = signal<readonly AiReviewFindingItem[]>(INITIAL_REVIEW_FINDINGS);
+  readonly reviewFindings = signal<readonly AiReviewFindingItem[]>(
+    this.backend ? [] : INITIAL_REVIEW_FINDINGS,
+  );
 
   readonly filteredReviewFindings = computed<readonly AiReviewFindingItem[]>(() => {
     const severity = this.reviewSeverityFilter();
@@ -390,8 +486,10 @@ export class AiAgentService {
   );
 
   // --- Codebase Q&A & Token Budget ---
-  readonly qaHistory = signal<readonly CodebaseQaEntry[]>(INITIAL_QA_HISTORY);
-  readonly tokenBudget = signal<AiTokenBudget>(INITIAL_TOKEN_BUDGET);
+  readonly qaHistory = signal<readonly CodebaseQaEntry[]>(this.backend ? [] : INITIAL_QA_HISTORY);
+  readonly tokenBudget = signal<AiTokenBudget>(
+    this.backend ? LIVE_INITIAL_TOKEN_BUDGET : INITIAL_TOKEN_BUDGET,
+  );
 
   readonly tokenUsagePercent = computed<number>(() => {
     const budget = this.tokenBudget();
@@ -400,6 +498,47 @@ export class AiAgentService {
     }
     return Math.min(100, Math.round((budget.usedTokens / budget.maxTokens) * 100));
   });
+
+  constructor() {
+    if (this.backend) {
+      void this.refreshProviderReadiness();
+    }
+  }
+
+  setWorkspaceRoot(root: string): void {
+    const clean = root.trim();
+    if (clean) {
+      this.workspaceRoot.set(clean);
+    }
+  }
+
+  async refreshProviderReadiness(): Promise<void> {
+    if (!this.backend) {
+      this.needsProviderSetup.set(false);
+      return;
+    }
+    try {
+      const providers = await this.backend.listProviders();
+      const cloudReady = providers.find(
+        (p) => p.enabled && p.kind !== 'localOpenAi' && p.hasCredentials === true,
+      );
+      const localReady = providers.find(
+        (p) => p.enabled && p.kind === 'localOpenAi' && p.ready !== false,
+      );
+      const active = cloudReady ?? localReady ?? null;
+      // Show onboarding banner if zero cloud API keys are configured (users can still switch to Local Ollama).
+      this.needsProviderSetup.set(cloudReady === undefined && localReady === undefined);
+      if (active) {
+        this.activeProviderId.set(active.id);
+        this.activeModel.set(active.model);
+        this.tokenBudget.update((b) => ({ ...b, modelName: active.model }));
+      } else {
+        this.tokenBudget.update((b) => ({ ...b, modelName: 'Setup required' }));
+      }
+    } catch {
+      this.needsProviderSetup.set(true);
+    }
+  }
 
   // --- Agent Loop Actions ---
   setApprovalPolicy(policy: AgentApprovalPolicy): void {
@@ -435,6 +574,11 @@ export class AiAgentService {
   runGoal(goal: string): void {
     const trimmed = goal.trim();
     if (!trimmed) {
+      return;
+    }
+
+    if (this.backend) {
+      void this.runGoalLive(trimmed);
       return;
     }
 
@@ -588,6 +732,25 @@ export class AiAgentService {
       return false;
     }
 
+    if (this.backend && this.activeSessionId) {
+      if (
+        !this.workspaceTrusted() &&
+        (pending.risk === 'command' || pending.risk === 'destructive')
+      ) {
+        this.runStatus.set('blocked');
+        this.statusMessage.set('Cannot approve command tool while Workspace Trust is disabled.');
+        return false;
+      }
+      const sid = this.activeSessionId;
+      this.toolTrace.update((list) =>
+        list.map((item) => (item.id === pending.id ? { ...item, status: 'approved' } : item)),
+      );
+      this.runStatus.set('running');
+      this.statusMessage.set(`Approved ${pending.toolName}; resuming live agent...`);
+      void this.backend.respondApproval(sid, pending.id, true);
+      return true;
+    }
+
     if (
       !this.workspaceTrusted() &&
       (pending.risk === 'command' || pending.risk === 'destructive')
@@ -652,6 +815,19 @@ export class AiAgentService {
       return false;
     }
 
+    if (this.backend && this.activeSessionId) {
+      const sid = this.activeSessionId;
+      this.toolTrace.update((list) =>
+        list.map((item) =>
+          item.id === pending.id ? { ...item, status: 'rejected', outputPreview: reason } : item,
+        ),
+      );
+      this.runStatus.set('running');
+      this.statusMessage.set(`Rejected tool "${pending.toolName}".`);
+      void this.backend.respondApproval(sid, pending.id, false);
+      return true;
+    }
+
     this.toolTrace.update((list) =>
       list.map((item) =>
         item.id === pending.id ? { ...item, status: 'rejected', outputPreview: reason } : item,
@@ -670,6 +846,10 @@ export class AiAgentService {
   }
 
   cancelRun(): void {
+    if (this.backend && this.activeSessionId) {
+      const sid = this.activeSessionId;
+      void this.backend.cancelAgent(sid);
+    }
     this.toolTrace.update((list) =>
       list.map((item) =>
         item.status === 'pending'
@@ -754,10 +934,84 @@ export class AiAgentService {
     return checkpoint;
   }
 
+  async applyAcceptedChanges(): Promise<boolean> {
+    if (!this.backend) {
+      this.keepAll();
+      return true;
+    }
+    const ws = this.workspaceRoot().trim();
+    if (!ws || !this.lastBackendChangeSet) {
+      this.statusMessage.set('No staged multi-file change set to apply.');
+      return false;
+    }
+    const uiFiles = this.changeSetFiles();
+    const updatedChangeSet: BackendAiChangeSet = {
+      ...this.lastBackendChangeSet,
+      files: this.lastBackendChangeSet.files.map((orig) => {
+        const match = uiFiles.find((f) => f.relPath === orig.filePath);
+        if (!match) {
+          return orig;
+        }
+        return {
+          ...orig,
+          status: match.status,
+          hunks: orig.hunks.map((h) => {
+            const mh = match.hunks.find((uh) => uh.id === h.id);
+            return mh ? { ...h, status: mh.status } : h;
+          }),
+        };
+      }),
+    };
+
+    try {
+      this.errorMessage.set(null);
+      const cp = await this.backend.applyChangeSet(ws, updatedChangeSet);
+      const uiCp: AiCheckpointItem = {
+        id: cp.id,
+        label: cp.label,
+        createdAt: nowTimestamp(),
+        filesAffected: cp.files.length,
+        goalSummary: updatedChangeSet.title,
+        restored: false,
+      };
+      this.checkpoints.update((list) => [uiCp, ...list]);
+      this.statusMessage.set(
+        `Applied accepted edits atomically to ${cp.files.length} file(s) (checkpoint ${cp.id}).`,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      this.statusMessage.set(`Apply failed: ${msg}`);
+      return false;
+    }
+  }
+
   restoreCheckpoint(checkpointId: string): boolean {
     const exists = this.checkpoints().some((cp) => cp.id === checkpointId);
     if (!exists) {
       return false;
+    }
+    if (this.backend) {
+      const ws = this.workspaceRoot().trim();
+      if (!ws) {
+        return false;
+      }
+      void this.backend
+        .restoreCheckpoint(ws, checkpointId)
+        .then((count) => {
+          this.checkpoints.update((list) =>
+            list.map((cp) => (cp.id === checkpointId ? { ...cp, restored: true } : cp)),
+          );
+          this.statusMessage.set(
+            `Restored Local History checkpoint ${checkpointId} (${count} file(s) restored on disk).`,
+          );
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.errorMessage.set(msg);
+        });
+      return true;
     }
     this.checkpoints.update((list) =>
       list.map((cp) => (cp.id === checkpointId ? { ...cp, restored: true } : cp)),
@@ -787,6 +1041,11 @@ export class AiAgentService {
   runReview(scope?: AiReviewScope): readonly AiReviewFindingItem[] {
     const activeScope = scope ?? this.reviewScope();
     this.reviewScope.set(activeScope);
+
+    if (this.backend) {
+      void this.runReviewLive(activeScope);
+      return this.reviewFindings();
+    }
 
     const scopedFinding: AiReviewFindingItem = {
       id: this.nextId('rev'),
@@ -857,6 +1116,11 @@ export class AiAgentService {
   askCodebase(rawQuestion: string): CodebaseQaEntry | null {
     const trimmed = rawQuestion.trim();
     if (!trimmed) {
+      return null;
+    }
+
+    if (this.backend) {
+      void this.askCodebaseLive(trimmed);
       return null;
     }
 
@@ -1034,6 +1298,296 @@ export class AiAgentService {
         return 'Auto-Approve Safe Reads & Edits / Ask Commands';
       case 'supervisedWorkspace':
         return 'Supervised Workspace Only';
+    }
+  }
+
+  private async runGoalLive(goal: string): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    const ws = this.workspaceRoot().trim() || '.';
+    const sessionId = this.nextId('agent-session');
+    this.activeSessionId = sessionId;
+    this.errorMessage.set(null);
+    this.activeGoal.set(goal);
+    this.runStatus.set('planning');
+    this.planSteps.set([]);
+    this.toolTrace.set([]);
+    this.statusMessage.set('Starting live AI Agent session...');
+
+    try {
+      const result = await this.backend.runAgent(
+        {
+          sessionId,
+          workspaceRoot: ws,
+          goal,
+          providerId: this.activeProviderId(),
+          model: this.activeModel(),
+          approvalPolicy: this.approvalPolicy(),
+          maxTokens: this.tokenBudget().maxTokens,
+        },
+        (ev) => this.handleBackendAgentEvent(ev, ws),
+      );
+
+      this.needsProviderSetup.set(false);
+      this.tokenBudget.update((b) => ({
+        ...b,
+        usedTokens: result.usage.totalTokens ?? result.budget.usedTokens,
+        maxTokens: result.budget.maxTokens,
+        redactedSecretsCount: b.redactedSecretsCount + result.budget.redactedSecrets,
+      }));
+      if (result.changeSet) {
+        this.ingestBackendChangeSet(result.changeSet, ws);
+      }
+      if (result.cancelled) {
+        this.runStatus.set('cancelled');
+      } else {
+        this.runStatus.set('completed');
+      }
+      this.statusMessage.set(result.assistantSummary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      if (
+        msg.toLowerCase().includes('no api key') ||
+        msg.toLowerCase().includes('no ai provider') ||
+        msg.toLowerCase().includes('permissiondenied')
+      ) {
+        this.needsProviderSetup.set(true);
+      }
+      this.runStatus.set('idle');
+      this.statusMessage.set(msg);
+    } finally {
+      if (this.activeSessionId === sessionId) {
+        this.activeSessionId = null;
+      }
+    }
+  }
+
+  private handleBackendAgentEvent(ev: BackendAgentEvent, workspaceRoot: string): void {
+    switch (ev.kind) {
+      case 'planUpdated':
+        this.runStatus.set('running');
+        this.planSteps.set(
+          ev.steps.map((s, idx) => ({
+            id: s.id,
+            index: idx + 1,
+            title: s.title,
+            detail: s.detail ?? '',
+            status: mapBackendStepStatus(s.status),
+            toolName: s.tool,
+          })),
+        );
+        break;
+      case 'stepStatusChanged':
+        this.planSteps.update((steps) =>
+          steps.map((s) =>
+            s.id === ev.stepId
+              ? {
+                  ...s,
+                  status: mapBackendStepStatus(ev.status),
+                  detail: ev.detail ?? s.detail,
+                }
+              : s,
+          ),
+        );
+        break;
+      case 'toolCallRequested':
+        this.runStatus.set('awaitingApproval');
+        this.toolTrace.update((list) => [
+          ...list,
+          {
+            id: ev.call.id,
+            toolName: ev.call.tool,
+            summary: `Approval requested for ${ev.call.tool}`,
+            argumentsPreview: JSON.stringify(ev.call.arguments),
+            risk: mapToolRisk(ev.call.tool),
+            status: 'pending',
+            timestamp: nowTimestamp(),
+            requiresApproval: true,
+          },
+        ]);
+        this.statusMessage.set(`Waiting for user approval on tool "${ev.call.tool}".`);
+        break;
+      case 'toolCallCompleted':
+        this.toolTrace.update((list) => {
+          const exists = list.some((t) => t.id === ev.call.id);
+          const item: AgentToolTraceItem = {
+            id: ev.call.id,
+            toolName: ev.call.tool,
+            summary: `Executed ${ev.call.tool}`,
+            argumentsPreview: JSON.stringify(ev.call.arguments),
+            risk: mapToolRisk(ev.call.tool),
+            status: 'completed',
+            timestamp: nowTimestamp(),
+            outputPreview: ev.call.outputPreview,
+            requiresApproval: false,
+          };
+          return exists ? list.map((t) => (t.id === ev.call.id ? item : t)) : [...list, item];
+        });
+        break;
+      case 'toolCallBlocked':
+        this.toolTrace.update((list) => [
+          ...list,
+          {
+            id: ev.callId,
+            toolName: ev.tool,
+            summary: ev.reason,
+            argumentsPreview: '{}',
+            risk: mapToolRisk(ev.tool),
+            status: 'blocked',
+            timestamp: nowTimestamp(),
+            outputPreview: ev.reason,
+            requiresApproval: false,
+          },
+        ]);
+        break;
+      case 'changeSetProposed':
+        this.ingestBackendChangeSet(ev.changeSet, workspaceRoot);
+        break;
+      case 'checkpointCreated':
+        this.checkpoints.update((list) => [
+          {
+            id: ev.checkpoint.id,
+            label: ev.checkpoint.label,
+            createdAt: nowTimestamp(),
+            filesAffected: ev.checkpoint.files.length,
+            goalSummary: this.activeGoal(),
+            restored: false,
+          },
+          ...list,
+        ]);
+        break;
+      case 'messageDelta':
+        this.statusMessage.set(ev.text);
+        break;
+      case 'completed':
+        this.runStatus.set('completed');
+        this.statusMessage.set(ev.summary);
+        break;
+      case 'cancelled':
+        this.runStatus.set('cancelled');
+        this.statusMessage.set(ev.reason);
+        break;
+      case 'error':
+        this.errorMessage.set(ev.message);
+        this.statusMessage.set(ev.message);
+        break;
+    }
+  }
+
+  private ingestBackendChangeSet(cs: BackendAiChangeSet, workspaceRoot: string): void {
+    this.lastBackendChangeSet = cs;
+    const base = workspaceRoot.replace(/\/$/, '');
+    const mapped: AiChangeSetFile[] = cs.files.map((f, idx) => ({
+      id: `${cs.id}-f-${idx}`,
+      filePath: f.filePath.startsWith('/') ? f.filePath : `${base}/${f.filePath}`,
+      relPath: f.filePath,
+      language: guessLanguage(f.filePath),
+      linesAdded: f.addedLines,
+      linesRemoved: f.removedLines,
+      status: f.status,
+      summary: cs.title,
+      originalContent: f.originalContent,
+      proposedContent: f.proposedContent,
+      hunks: f.hunks.map((h) => ({
+        id: h.id,
+        header: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`,
+        oldStart: h.oldStart,
+        newStart: h.newStart,
+        linesAdded: h.newLines,
+        linesRemoved: h.oldLines,
+        status:
+          h.status === 'accepted' ? 'accepted' : h.status === 'rejected' ? 'rejected' : 'pending',
+      })),
+    }));
+    this.changeSetFiles.set(mapped);
+  }
+
+  private async runReviewLive(scope: AiReviewScope): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    this.errorMessage.set(null);
+    this.statusMessage.set(`Running live AI Code Review on scope "${scope}"...`);
+    try {
+      const findings = await this.backend.runCodeReview({
+        workspaceRoot: this.workspaceRoot().trim() || '.',
+        scope,
+        providerId: this.activeProviderId(),
+        model: this.activeModel(),
+      });
+      this.needsProviderSetup.set(false);
+      this.reviewFindings.set(findings);
+      this.statusMessage.set(
+        findings.length === 0
+          ? `AI Code Review finished on "${scope}" with 0 findings (or no uncommitted diff).`
+          : `AI Code Review found ${findings.length} finding(s) on "${scope}".`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      if (
+        msg.toLowerCase().includes('no api key') ||
+        msg.toLowerCase().includes('no ai provider')
+      ) {
+        this.needsProviderSetup.set(true);
+      }
+      this.statusMessage.set(msg);
+    }
+  }
+
+  private async askCodebaseLive(question: string): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    this.errorMessage.set(null);
+    this.statusMessage.set('Searching dc-index FTS5 & symbols and querying LLM...');
+    const ws = this.workspaceRoot().trim() || '.';
+    const base = ws.replace(/\/$/, '');
+    try {
+      const res = await this.backend.askCodebase({
+        workspaceRoot: ws,
+        question,
+        maxTokens: this.tokenBudget().maxTokens,
+        providerId: this.activeProviderId(),
+        model: this.activeModel(),
+      });
+      this.needsProviderSetup.set(false);
+      const entry: CodebaseQaEntry = {
+        id: this.nextId('qa'),
+        question: res.question,
+        answer: res.answer,
+        askedAt: nowTimestamp(),
+        retrievalSources: ['dc-index FTS5', 'Symbol Index'],
+        citations: res.citations.map((c, idx) => ({
+          id: this.nextId(`cit-${idx}`),
+          filePath: c.filePath.startsWith('/') ? c.filePath : `${base}/${c.filePath}`,
+          relPath: c.filePath,
+          line: c.line,
+          excerpt: c.snippet,
+        })),
+        secretRedactionsCount: res.budget.redactedSecrets,
+      };
+      this.qaHistory.update((list) => [entry, ...list]);
+      this.tokenBudget.update((b) => ({
+        ...b,
+        usedTokens: res.budget.usedTokens,
+        redactedSecretsCount: b.redactedSecretsCount + res.budget.redactedSecrets,
+      }));
+      this.statusMessage.set(
+        `Codebase Q&A answered with ${entry.citations.length} verified citation(s).`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      if (
+        msg.toLowerCase().includes('no api key') ||
+        msg.toLowerCase().includes('no ai provider')
+      ) {
+        this.needsProviderSetup.set(true);
+      }
+      this.statusMessage.set(msg);
     }
   }
 
