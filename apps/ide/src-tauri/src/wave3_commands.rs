@@ -21,10 +21,7 @@ use dc_core::{
     revoke_trust, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
     spawn_external_terminal, trust_folder,
 };
-use dc_debug::{
-    DisassemblyInstruction, HexMemorySnapshot, OsProcessInfo, list_attachable_processes,
-    mock_disassembly_listing, mock_memory_snapshot,
-};
+use dc_debug::{OsProcessInfo, list_attachable_processes};
 use dc_devtools::{DevToolsSnapshot, MockCdpServer};
 use dc_editor_core::{
     ExtendedEncoding, SvgInspectInfo, SyntaxConversionResult, SyntaxConvertKind, convert_syntax,
@@ -552,16 +549,6 @@ pub async fn debug_list_attachable_processes() -> DcResult<Vec<OsProcessInfo>> {
     tokio::task::spawn_blocking(|| Ok(list_attachable_processes()))
         .await
         .map_err(join_err)?
-}
-
-#[tauri::command]
-pub async fn debug_mock_disassembly() -> DcResult<Vec<DisassemblyInstruction>> {
-    Ok(mock_disassembly_listing())
-}
-
-#[tauri::command]
-pub async fn debug_mock_memory() -> DcResult<HexMemorySnapshot> {
-    Ok(mock_memory_snapshot())
 }
 
 #[tauri::command]

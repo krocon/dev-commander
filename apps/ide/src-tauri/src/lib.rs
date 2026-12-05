@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
 mod commands;
+mod debug_test_http_commands;
 mod editor_commands;
 mod git_commands;
 mod lsp_commands;
@@ -334,8 +335,33 @@ pub fn run() {
             wave3_commands::http_parse_api_spec,
             wave3_commands::http_generate_endpoint_request,
             wave3_commands::debug_list_attachable_processes,
-            wave3_commands::debug_mock_disassembly,
-            wave3_commands::debug_mock_memory,
+            debug_test_http_commands::debug_start_session,
+            debug_test_http_commands::debug_control_session,
+            debug_test_http_commands::debug_sync_breakpoints,
+            debug_test_http_commands::debug_get_scopes,
+            debug_test_http_commands::debug_get_variables,
+            debug_test_http_commands::debug_set_variable,
+            debug_test_http_commands::debug_evaluate,
+            debug_test_http_commands::debug_get_inline_values,
+            debug_test_http_commands::debug_drain_console,
+            debug_test_http_commands::debug_disassemble,
+            debug_test_http_commands::debug_read_memory,
+            debug_test_http_commands::debug_write_memory,
+            debug_test_http_commands::debug_set_function_breakpoints,
+            debug_test_http_commands::debug_data_breakpoint_info,
+            debug_test_http_commands::debug_set_data_breakpoints,
+            debug_test_http_commands::debug_step_in_targets,
+            debug_test_http_commands::debug_goto_targets,
+            debug_test_http_commands::debug_goto,
+            debug_test_http_commands::debug_loaded_sources,
+            debug_test_http_commands::test_run_suite,
+            debug_test_http_commands::test_cancel_run,
+            debug_test_http_commands::test_load_workspace_coverage,
+            debug_test_http_commands::test_start_live_watch,
+            debug_test_http_commands::test_stop_live_watch,
+            debug_test_http_commands::http_list_environments,
+            debug_test_http_commands::http_clear_history,
+            debug_test_http_commands::http_execute_request_live,
             wave3_commands::profile_mock_cpu,
             wave3_commands::profile_mock_heap_delta,
             wave3_commands::profile_ide_self,

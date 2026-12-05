@@ -342,6 +342,17 @@ impl MockDapServer {
             "variables" => self.handle_variables(req, args),
             "setVariable" => self.handle_set_variable(req, args),
             "evaluate" => self.handle_evaluate(req, args),
+            "restart" => self.handle_restart(req),
+            "disassemble" => self.handle_disassemble(req, args),
+            "readMemory" => self.handle_read_memory(req, args),
+            "writeMemory" => self.handle_write_memory(req, args),
+            "setFunctionBreakpoints" => self.handle_set_function_breakpoints(req, args),
+            "dataBreakpointInfo" => self.handle_data_breakpoint_info(req, args),
+            "setDataBreakpoints" => self.handle_set_data_breakpoints(req, args),
+            "stepInTargets" => self.handle_step_in_targets(req),
+            "gotoTargets" => self.handle_goto_targets(req, args),
+            "goto" => self.handle_goto(req, args),
+            "loadedSources" => self.handle_loaded_sources(req),
             "terminate" => self.handle_terminate(req),
             "disconnect" => self.handle_disconnect(req),
             other => vec![DapMessage::response_err(
@@ -356,15 +367,22 @@ impl MockDapServer {
     fn handle_initialize(&mut self, req: &DapRequest) -> Vec<DapMessage> {
         let body = json!({
             "supportsConfigurationDoneRequest": true,
-            "supportsFunctionBreakpoints": false,
+            "supportsFunctionBreakpoints": true,
             "supportsConditionalBreakpoints": true,
             "supportsHitConditionalBreakpoints": true,
             "supportsEvaluateForHovers": true,
             "supportsSetVariable": true,
             "supportsLogPoints": true,
             "supportsTerminateRequest": true,
-            "supportsRestartRequest": false,
+            "supportsRestartRequest": true,
             "supportsExceptionOptions": true,
+            "supportsDisassembleRequest": true,
+            "supportsReadMemoryRequest": true,
+            "supportsWriteMemoryRequest": true,
+            "supportsDataBreakpoints": true,
+            "supportsStepInTargetsRequest": true,
+            "supportsGotoTargetsRequest": true,
+            "supportsLoadedSourcesRequest": true,
             "exceptionBreakpointFilters": [
                 {
                     "filter": "uncaught",
@@ -928,6 +946,214 @@ impl MockDapServer {
                 Some(json!({ "restart": false })),
             ),
         ]
+    }
+
+    fn handle_restart(&mut self, req: &DapRequest) -> Vec<DapMessage> {
+        self.current_step = 0;
+        self.started = true;
+        self.terminated = false;
+        let mut out = vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "restart",
+            Some(json!({})),
+        )];
+        out.push(DapMessage::event(
+            self.next_seq(),
+            "stopped",
+            Some(json!({ "reason": "entry", "threadId": 1, "allThreadsStopped": true })),
+        ));
+        out
+    }
+
+    fn handle_disassemble(&mut self, req: &DapRequest, args: Option<&Value>) -> Vec<DapMessage> {
+        let count = args
+            .and_then(|v| v.get("instructionCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(4)
+            .min(64) as usize;
+        let base_list = crate::advanced::mock_disassembly_listing();
+        let instructions: Vec<Value> = base_list
+            .into_iter()
+            .take(count)
+            .map(|ins| {
+                json!({
+                    "address": ins.address,
+                    "instructionBytes": ins.opcodes,
+                    "instruction": ins.instruction,
+                    "symbol": ins.symbol,
+                    "location": { "path": ins.source_file.unwrap_or_else(|| self.program_path.clone()) },
+                    "line": ins.line,
+                })
+            })
+            .collect();
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "disassemble",
+            Some(json!({ "instructions": instructions })),
+        )]
+    }
+
+    fn handle_read_memory(&mut self, req: &DapRequest, args: Option<&Value>) -> Vec<DapMessage> {
+        let mem_ref = args
+            .and_then(|v| v.get("memoryReference"))
+            .and_then(Value::as_str)
+            .unwrap_or("0x00007ff600104000");
+        // Base64 of "DevCommander\0\0\x02\0" (16 bytes -> 24 base64 chars)
+        let encoded = "RGV2Q29tbWFuZGVyAAACAA==";
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "readMemory",
+            Some(json!({
+                "address": mem_ref,
+                "unreadableBytes": 0,
+                "data": encoded,
+            })),
+        )]
+    }
+
+    fn handle_write_memory(&mut self, req: &DapRequest, args: Option<&Value>) -> Vec<DapMessage> {
+        let len = args
+            .and_then(|v| v.get("data"))
+            .and_then(Value::as_str)
+            .map(|s| (s.len() / 4) * 3)
+            .unwrap_or(0);
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "writeMemory",
+            Some(json!({ "bytesWritten": len })),
+        )]
+    }
+
+    fn handle_set_function_breakpoints(
+        &mut self,
+        req: &DapRequest,
+        args: Option<&Value>,
+    ) -> Vec<DapMessage> {
+        let count = args
+            .and_then(|v| v.get("breakpoints"))
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let bps: Vec<Value> = (0..count)
+            .map(|idx| json!({ "id": idx + 1, "verified": true }))
+            .collect();
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "setFunctionBreakpoints",
+            Some(json!({ "breakpoints": bps })),
+        )]
+    }
+
+    fn handle_data_breakpoint_info(
+        &mut self,
+        req: &DapRequest,
+        args: Option<&Value>,
+    ) -> Vec<DapMessage> {
+        let name = args
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("var");
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "dataBreakpointInfo",
+            Some(json!({
+                "dataId": format!("mem:{name}"),
+                "description": format!("Watch '{name}'"),
+                "accessTypes": ["read", "write", "readWrite"],
+                "canPersist": false,
+            })),
+        )]
+    }
+
+    fn handle_set_data_breakpoints(
+        &mut self,
+        req: &DapRequest,
+        args: Option<&Value>,
+    ) -> Vec<DapMessage> {
+        let count = args
+            .and_then(|v| v.get("breakpoints"))
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let bps: Vec<Value> = (0..count)
+            .map(|idx| json!({ "id": idx + 100, "verified": true }))
+            .collect();
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "setDataBreakpoints",
+            Some(json!({ "breakpoints": bps })),
+        )]
+    }
+
+    fn handle_step_in_targets(&mut self, req: &DapRequest) -> Vec<DapMessage> {
+        let targets: Vec<Value> = crate::advanced::mock_step_in_targets()
+            .into_iter()
+            .map(|t| json!({ "id": t.id, "label": t.label, "line": t.line, "column": t.column }))
+            .collect();
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "stepInTargets",
+            Some(json!({ "targets": targets })),
+        )]
+    }
+
+    fn handle_goto_targets(&mut self, req: &DapRequest, _args: Option<&Value>) -> Vec<DapMessage> {
+        let targets: Vec<Value> = crate::advanced::mock_goto_targets()
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "label": t.label,
+                    "line": t.line,
+                    "column": t.column,
+                    "instructionPointerReference": t.instruction_pointer_reference,
+                })
+            })
+            .collect();
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "gotoTargets",
+            Some(json!({ "targets": targets })),
+        )]
+    }
+
+    fn handle_goto(&mut self, req: &DapRequest, args: Option<&Value>) -> Vec<DapMessage> {
+        if let Some(target_id) = args.and_then(|v| v.get("targetId")).and_then(Value::as_u64) {
+            let idx = (target_id as usize)
+                .saturating_sub(1)
+                .min(self.steps.len().saturating_sub(1));
+            self.current_step = idx;
+        }
+        vec![
+            DapMessage::response_ok(self.next_seq(), req.seq, "goto", Some(json!({}))),
+            DapMessage::event(
+                self.next_seq(),
+                "stopped",
+                Some(json!({ "reason": "goto", "threadId": 1, "allThreadsStopped": true })),
+            ),
+        ]
+    }
+
+    fn handle_loaded_sources(&mut self, req: &DapRequest) -> Vec<DapMessage> {
+        vec![DapMessage::response_ok(
+            self.next_seq(),
+            req.seq,
+            "loadedSources",
+            Some(json!({
+                "sources": [
+                    { "name": "checkout.ts", "path": self.program_path.clone(), "origin": "workspace" }
+                ]
+            })),
+        )]
     }
 
     fn handle_disconnect(&mut self, req: &DapRequest) -> Vec<DapMessage> {

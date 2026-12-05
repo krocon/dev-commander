@@ -1,3 +1,4 @@
+use crate::debug_test_http_commands::{DebugSessionRegistry, TestRuntimeRegistry};
 use dc_ai::{
     CliAgentProfile, ContextBundle, McpIdeToolDescriptor, McpServerConfig,
     collect_project_rule_files, detect_cli_agents, list_exposed_ide_tools, load_mcp_servers,
@@ -84,6 +85,9 @@ pub struct BackendState {
     pub editor_titles: Arc<Mutex<HashMap<String, String>>>,
     pub pty: Arc<PtyManager>,
     pub lsp: Arc<dc_lsp::LspOrchestrator>,
+    pub debug_registry: DebugSessionRegistry,
+    pub test_registry: TestRuntimeRegistry,
+    pub http_cookie_jar: dc_http::HttpCookieJar,
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
     watcher: Mutex<Option<ActiveWorkspaceWatcher>>,
@@ -99,6 +103,9 @@ impl Default for BackendState {
             editor_titles: Arc::new(Mutex::new(HashMap::new())),
             pty: Arc::new(PtyManager::new()),
             lsp: Arc::new(dc_lsp::LspOrchestrator::new()),
+            debug_registry: DebugSessionRegistry::default(),
+            test_registry: TestRuntimeRegistry::default(),
+            http_cookie_jar: dc_http::new_cookie_jar(),
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
             watcher: Mutex::new(None),

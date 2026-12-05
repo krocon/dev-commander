@@ -1,3 +1,4 @@
+use crate::commands::BackendState;
 use dc_core::{
     CliLaunchAction, DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo,
     ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
@@ -27,7 +28,7 @@ use dc_git::{
 use dc_http::{
     CodeSnippetLanguage, HISTORY_FILE_NAME, HttpDocument, HttpExecutionOptions, HttpHistoryEntry,
     HttpHistoryStore, HttpRequestBlock, HttpResponseData, generate_snippet, import_curl,
-    parse_http_document, send_http_request,
+    parse_http_document, send_http_request_with_jar,
 };
 use dc_test::{
     CoverageReport, LiveTestingPlan, TestDiscoveryResult, TestNode, discover_workspace_tests,
@@ -137,9 +138,27 @@ pub async fn http_parse_document(source: String) -> DcResult<HttpDocument> {
 pub async fn http_execute_request(
     request: HttpRequestBlock,
     options: Option<HttpExecutionOptions>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<HttpResponseData> {
     let opts = options.unwrap_or_default();
-    send_http_request(&request, &opts).await
+    let response = send_http_request_with_jar(
+        &request,
+        &opts,
+        Some(std::sync::Arc::clone(&state.http_cookie_jar)),
+    )
+    .await?;
+
+    let dir = resolve_config_dir(None);
+    let req_clone = request.clone();
+    let resp_clone = response.clone();
+    let env_name = opts.environment.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let store = HttpHistoryStore::new(dir.join(HISTORY_FILE_NAME));
+        let _ = store.record(&req_clone, &resp_clone, env_name.as_deref(), &[]);
+    })
+    .await;
+
+    Ok(response)
 }
 
 #[tauri::command]

@@ -1284,3 +1284,469 @@ pub fn detect_regressions(entries: &[TestHistoryEntry]) -> Vec<FlakyTestEntry> {
     regressions.sort_by(|a, b| a.test_id.cmp(&b.test_id));
     regressions
 }
+
+// ---------------------------------------------------------------------------
+// Node.js Built-In Test Runner (`node --test`) Parser (TAP v13 + Spec)
+// ---------------------------------------------------------------------------
+
+/// Attempts to parse a single streaming line from `node --test` (TAP v13 or spec output).
+pub fn parse_node_test_line(line: &str) -> Option<TestCaseResult> {
+    let clean = strip_ansi_codes(line);
+    let trimmed = clean.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("TAP version")
+        || trimmed.starts_with("1..")
+        || trimmed.starts_with('#')
+    {
+        return None;
+    }
+
+    // TAP v13: `ok 1 - adds numbers` / `not ok 2 - fails # SKIP reason`
+    let (passed, rest) = if let Some(r) = trimmed.strip_prefix("ok ") {
+        (true, r.trim_start())
+    } else if let Some(r) = trimmed.strip_prefix("not ok ") {
+        (false, r.trim_start())
+    } else if let Some(r) = trimmed
+        .strip_prefix('\u{2714}')
+        .or_else(|| trimmed.strip_prefix('\u{2713}'))
+    {
+        return parse_node_spec_line(r.trim(), TestStatus::Passed);
+    } else if let Some(r) = trimmed
+        .strip_prefix('\u{2716}')
+        .or_else(|| trimmed.strip_prefix('\u{2717}'))
+    {
+        return parse_node_spec_line(r.trim(), TestStatus::Failed);
+    } else {
+        let r = trimmed.strip_prefix('\u{25CB}')?;
+        return parse_node_spec_line(r.trim(), TestStatus::Skipped);
+    };
+
+    // Strip leading test index number (`1 - title` or `1 title`)
+    let after_num = rest
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start();
+    let desc_raw = after_num.strip_prefix('-').unwrap_or(after_num).trim();
+    let (name_part, directive) = match desc_raw.split_once('#') {
+        Some((lhs, rhs)) => (lhs.trim(), Some(rhs.trim().to_ascii_uppercase())),
+        None => (desc_raw, None),
+    };
+    if name_part.is_empty() {
+        return None;
+    }
+
+    let status = if let Some(ref dir) = directive
+        && (dir.starts_with("SKIP") || dir.starts_with("TODO"))
+    {
+        TestStatus::Skipped
+    } else if passed {
+        TestStatus::Passed
+    } else {
+        TestStatus::Failed
+    };
+
+    let failure = if status == TestStatus::Failed {
+        Some(TestFailureDetail {
+            message: format!("Test '{name_part}' failed"),
+            diff: None,
+            stack_frames: Vec::new(),
+            line: None,
+            raw_trace: None,
+        })
+    } else {
+        None
+    };
+
+    Some(TestCaseResult {
+        test_id: format!("node:{name_part}"),
+        full_name: name_part.to_string(),
+        file_path: None,
+        line: None,
+        status,
+        duration_ms: 0,
+        failure,
+        stdout: None,
+        stderr: None,
+    })
+}
+
+fn parse_node_spec_line(rest: &str, status: TestStatus) -> Option<TestCaseResult> {
+    if rest.is_empty() {
+        return None;
+    }
+    let (name_part, duration_ms) = if let Some(open) = rest.rfind('(')
+        && rest.ends_with("ms)")
+    {
+        let dur_str = rest[open + 1..rest.len() - 3].trim();
+        let dur = dur_str
+            .parse::<f64>()
+            .map(|ms| ms.max(0.0).round() as u64)
+            .unwrap_or(0);
+        (rest[..open].trim(), dur)
+    } else {
+        (rest, 0)
+    };
+    if name_part.is_empty() {
+        return None;
+    }
+    Some(TestCaseResult {
+        test_id: format!("node:{name_part}"),
+        full_name: name_part.to_string(),
+        file_path: None,
+        line: None,
+        status,
+        duration_ms,
+        failure: if status == TestStatus::Failed {
+            Some(TestFailureDetail {
+                message: format!("Test '{name_part}' failed"),
+                diff: None,
+                stack_frames: Vec::new(),
+                line: None,
+                raw_trace: None,
+            })
+        } else {
+            None
+        },
+        stdout: None,
+        stderr: None,
+    })
+}
+
+/// Parses complete `node --test` output (TAP v13 with YAML diagnostic blocks or spec reporter).
+pub fn parse_node_test_output(run_id: &str, raw_output: &str) -> DcResult<ParsedTestRun> {
+    let clean = strip_ansi_codes(raw_output);
+    let lines: Vec<&str> = clean.lines().collect();
+    let mut results: Vec<TestCaseResult> = Vec::new();
+    let mut subtest_stack: Vec<(usize, String)> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let indent = line.len().saturating_sub(line.trim_start().len());
+        let trimmed = line.trim();
+
+        if let Some(sub) = trimmed.strip_prefix("# Subtest:") {
+            let title = sub.trim().to_string();
+            while subtest_stack.last().is_some_and(|(ind, _)| *ind >= indent) {
+                subtest_stack.pop();
+            }
+            subtest_stack.push((indent, title));
+            i += 1;
+            continue;
+        }
+
+        if let Some(mut case) = parse_node_test_line(line) {
+            // Skip parent summary line when its nested subtests were already recorded.
+            while subtest_stack.last().is_some_and(|(ind, _)| *ind > indent) {
+                subtest_stack.pop();
+            }
+            let prefix_parts: Vec<&str> = subtest_stack
+                .iter()
+                .filter(|(ind, name)| *ind < indent && name != &case.full_name)
+                .map(|(_, name)| name.as_str())
+                .collect();
+            if !prefix_parts.is_empty() {
+                case.full_name = format!("{} > {}", prefix_parts.join(" > "), case.full_name);
+                case.test_id = format!("node:{}", case.full_name);
+            }
+
+            // Parse optional TAP YAML block (`---` ... `...`) immediately following the result.
+            let mut j = i + 1;
+            if j < lines.len() && lines[j].trim() == "---" {
+                j += 1;
+                let mut err_msg: Option<String> = None;
+                let mut actual: Option<String> = None;
+                let mut expected: Option<String> = None;
+                let mut operator: Option<String> = None;
+                let mut stack_lines: Vec<String> = Vec::new();
+                let mut in_stack = false;
+                let mut diag_raw = String::new();
+
+                while j < lines.len() && lines[j].trim() != "..." {
+                    let yline = lines[j];
+                    let yt = yline.trim();
+                    diag_raw.push_str(yline);
+                    diag_raw.push('\n');
+
+                    if in_stack {
+                        if yt.contains(':') && !yt.starts_with("at ") && !yt.starts_with('|') {
+                            in_stack = false;
+                        } else {
+                            stack_lines.push(yt.to_string());
+                            j += 1;
+                            continue;
+                        }
+                    }
+
+                    if let Some(v) = yt.strip_prefix("duration_ms:") {
+                        if let Ok(ms) = v.trim().parse::<f64>() {
+                            case.duration_ms = ms.max(0.0).round() as u64;
+                        }
+                    } else if let Some(v) = yt.strip_prefix("error:") {
+                        let cleaned = v.trim().trim_matches('\'').trim_matches('"').to_string();
+                        if !cleaned.is_empty() {
+                            err_msg = Some(cleaned);
+                        }
+                    } else if let Some(v) = yt.strip_prefix("actual:") {
+                        actual = Some(v.trim().trim_matches('\'').trim_matches('"').to_string());
+                    } else if let Some(v) = yt.strip_prefix("expected:") {
+                        expected = Some(v.trim().trim_matches('\'').trim_matches('"').to_string());
+                    } else if let Some(v) = yt.strip_prefix("operator:") {
+                        operator = Some(v.trim().trim_matches('\'').trim_matches('"').to_string());
+                    } else if let Some(v) = yt.strip_prefix("stack:") {
+                        let rest = v.trim();
+                        if rest == "|-" || rest == "|" || rest.is_empty() {
+                            in_stack = true;
+                        } else {
+                            stack_lines.push(rest.trim_matches('\'').trim_matches('"').to_string());
+                        }
+                    }
+                    j += 1;
+                }
+                if j < lines.len() && lines[j].trim() == "..." {
+                    j += 1;
+                }
+
+                if case.status == TestStatus::Failed {
+                    let frames = extract_js_stack_frames(&stack_lines.join("\n"));
+                    let first_frame = frames.first();
+                    if let Some(frame) = first_frame {
+                        case.file_path = Some(frame.file_path.clone());
+                        case.line = frame.line;
+                    }
+                    let diff = match (expected, actual) {
+                        (Some(exp), Some(act)) => Some(AssertionDiff {
+                            expected: exp,
+                            actual: act,
+                            operator,
+                        }),
+                        _ => None,
+                    };
+                    case.failure = Some(TestFailureDetail {
+                        message: err_msg
+                            .unwrap_or_else(|| format!("Test '{}' failed", case.full_name)),
+                        diff,
+                        line: first_frame.and_then(|f| f.line),
+                        stack_frames: frames,
+                        raw_trace: if diag_raw.trim().is_empty() {
+                            None
+                        } else {
+                            Some(diag_raw.trim().to_string())
+                        },
+                    });
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+
+            // Avoid duplicating a parent suite summary line when child subtests already exist.
+            let is_parent_summary = results.iter().any(|existing| {
+                existing
+                    .full_name
+                    .starts_with(&format!("{} > ", case.full_name))
+            });
+            if !is_parent_summary {
+                results.push(case);
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+
+    if results.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "no node --test results found in output",
+        ));
+    }
+
+    Ok(build_parsed_run(run_id, TestFramework::Node, results, 0))
+}
+
+// ---------------------------------------------------------------------------
+// Cargo Nextest (`cargo nextest run`) Parser
+// ---------------------------------------------------------------------------
+
+/// Attempts to parse a single stdout/stderr line from `cargo nextest run` (standard or JSON).
+pub fn parse_nextest_line(line: &str) -> Option<CargoStreamLine> {
+    let clean = strip_ansi_codes(line);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return parse_libtest_json_line(trimmed);
+    }
+
+    // Nextest lines look like:
+    //   `START             dc-core::unit tests::my_test`
+    //   `PASS [   0.012s] dc-core::unit tests::my_test`
+    //   `FAIL [   0.034s] dc-core tests::broken`
+    //   `SKIP             dc-core tests::ignored_case`
+    //   `LEAK [   0.020s] dc-core tests::leaky`
+    //   `TIMEOUT [ 60.000s] dc-core tests::slow`
+    let mut parts = trimmed.split_whitespace();
+    let tag = parts.next()?;
+    let (is_start, status) = match tag {
+        "START" => (true, TestStatus::Running),
+        "PASS" | "LEAK" => (false, TestStatus::Passed),
+        "FAIL" | "TIMEOUT" | "ABORT" => (false, TestStatus::Failed),
+        "SKIP" => (false, TestStatus::Skipped),
+        _ => return None,
+    };
+
+    let rest = trimmed[tag.len()..].trim_start();
+    let (duration_ms, after_dur) = if let Some(bracketed) = rest.strip_prefix('[')
+        && let Some((inside, tail)) = bracketed.split_once(']')
+    {
+        let dur_clean = inside.trim().trim_end_matches('s').trim();
+        let ms = dur_clean
+            .parse::<f64>()
+            .map(|secs| (secs * 1000.0).max(0.0).round() as u64)
+            .unwrap_or(0);
+        (ms, tail.trim_start())
+    } else {
+        (0, rest)
+    };
+
+    if after_dur.is_empty() {
+        return None;
+    }
+
+    // Nextest prints `<binary_id> <test_name>` (e.g. `dc-core::dc-core tests::foo`).
+    let full_name = if let Some((bin_id, test_name)) = after_dur.split_once(char::is_whitespace) {
+        let tn = test_name.trim();
+        if tn.is_empty() {
+            bin_id.to_string()
+        } else {
+            format!("{bin_id}::{tn}")
+        }
+    } else {
+        after_dur.to_string()
+    };
+
+    if is_start {
+        return Some(CargoStreamLine::TestStarted { name: full_name });
+    }
+
+    Some(CargoStreamLine::TestFinished(Box::new(TestCaseResult {
+        test_id: format!("nextest:{full_name}"),
+        full_name,
+        file_path: None,
+        line: None,
+        status,
+        duration_ms,
+        failure: None,
+        stdout: None,
+        stderr: None,
+    })))
+}
+
+/// Parses complete `cargo nextest run` output (including stderr/stdout failure sections).
+pub fn parse_nextest_output(run_id: &str, raw_output: &str) -> DcResult<ParsedTestRun> {
+    let clean = strip_ansi_codes(raw_output);
+    let mut results: Vec<TestCaseResult> = Vec::new();
+    let mut failure_traces: HashMap<String, String> = HashMap::new();
+    let mut current_fail_key: Option<String> = None;
+    let mut current_fail_buf = String::new();
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        // Nextest prints failure output under `--- STDOUT:              <bin> <test> ---`
+        // or `--- STDERR:              <bin> <test> ---`.
+        if let Some(after_dash) = trimmed
+            .strip_prefix("--- STDOUT:")
+            .or_else(|| trimmed.strip_prefix("--- STDERR:"))
+        {
+            if let Some(prev_key) = current_fail_key.take() {
+                failure_traces
+                    .entry(prev_key)
+                    .and_modify(|e| {
+                        e.push('\n');
+                        e.push_str(current_fail_buf.trim());
+                    })
+                    .or_insert_with(|| current_fail_buf.trim().to_string());
+                current_fail_buf.clear();
+            }
+            let header = after_dash.trim_end_matches("---").trim();
+            let normalized_key =
+                if let Some((bin_id, test_name)) = header.split_once(char::is_whitespace) {
+                    format!("{}::{}", bin_id.trim(), test_name.trim())
+                } else {
+                    header.to_string()
+                };
+            current_fail_key = Some(normalized_key);
+            continue;
+        }
+
+        if let Some(CargoStreamLine::TestFinished(case)) = parse_nextest_line(line) {
+            if let Some(prev_key) = current_fail_key.take() {
+                failure_traces
+                    .entry(prev_key)
+                    .and_modify(|e| {
+                        e.push('\n');
+                        e.push_str(current_fail_buf.trim());
+                    })
+                    .or_insert_with(|| current_fail_buf.trim().to_string());
+                current_fail_buf.clear();
+            }
+            results.push(*case);
+            continue;
+        }
+
+        if trimmed.starts_with("Cancelling") || trimmed.starts_with("Summary [") {
+            if let Some(prev_key) = current_fail_key.take() {
+                failure_traces
+                    .entry(prev_key)
+                    .and_modify(|e| {
+                        e.push('\n');
+                        e.push_str(current_fail_buf.trim());
+                    })
+                    .or_insert_with(|| current_fail_buf.trim().to_string());
+                current_fail_buf.clear();
+            }
+            continue;
+        }
+
+        if current_fail_key.is_some() {
+            current_fail_buf.push_str(line);
+            current_fail_buf.push('\n');
+        }
+    }
+
+    if let Some(prev_key) = current_fail_key.take() {
+        failure_traces
+            .entry(prev_key)
+            .and_modify(|e| {
+                e.push('\n');
+                e.push_str(current_fail_buf.trim());
+            })
+            .or_insert_with(|| current_fail_buf.trim().to_string());
+    }
+
+    for case in &mut results {
+        if case.status == TestStatus::Failed {
+            let trace = failure_traces
+                .get(&case.full_name)
+                .cloned()
+                .unwrap_or_default();
+            let failure = parse_rust_failure_block(&case.full_name, &trace);
+            case.file_path = failure.stack_frames.first().map(|f| f.file_path.clone());
+            case.line = failure.line;
+            if !trace.is_empty() {
+                case.stderr = Some(trace);
+            }
+            case.failure = Some(failure);
+        }
+    }
+
+    if results.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "no cargo nextest results found in output",
+        ));
+    }
+
+    Ok(build_parsed_run(run_id, TestFramework::Nextest, results, 0))
+}

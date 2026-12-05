@@ -100,6 +100,7 @@ pub struct DapRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DapResponse {
     pub seq: u64,
+    #[serde(rename = "request_seq")]
     pub request_seq: u64,
     pub success: bool,
     pub command: String,
@@ -137,6 +138,7 @@ pub struct DapInitializeArgs {
     pub supports_run_in_terminal_request: bool,
     pub supports_memory_references: bool,
     pub supports_invalidated_event: bool,
+    pub supports_start_debugging_request: bool,
 }
 
 impl DapInitializeArgs {
@@ -152,9 +154,10 @@ impl DapInitializeArgs {
             path_format: "path".to_owned(),
             supports_variable_type: true,
             supports_variable_paging: true,
-            supports_run_in_terminal_request: false,
-            supports_memory_references: false,
+            supports_run_in_terminal_request: true,
+            supports_memory_references: true,
             supports_invalidated_event: true,
+            supports_start_debugging_request: true,
         }
     }
 }
@@ -187,6 +190,20 @@ pub struct DapCapabilities {
     pub supports_step_back: bool,
     #[serde(default)]
     pub supports_value_formatting_options: bool,
+    #[serde(default)]
+    pub supports_disassemble_request: bool,
+    #[serde(default)]
+    pub supports_read_memory_request: bool,
+    #[serde(default)]
+    pub supports_write_memory_request: bool,
+    #[serde(default)]
+    pub supports_data_breakpoints: bool,
+    #[serde(default)]
+    pub supports_step_in_targets_request: bool,
+    #[serde(default)]
+    pub supports_goto_targets_request: bool,
+    #[serde(default)]
+    pub supports_loaded_sources_request: bool,
     #[serde(default)]
     pub exception_breakpoint_filters: Vec<ExceptionBreakpointFilter>,
 }
@@ -471,13 +488,35 @@ mod tests {
     }
 
     #[test]
-    fn serializes_camel_case_wire_fields() {
+    fn serializes_spec_compliant_dap_wire_fields() {
         let resp = DapMessage::response_err(4, 2, "evaluate", "identifier not found");
         let raw = serde_json::to_string(&resp).expect("serialize response");
         assert!(raw.contains("\"type\":\"response\""));
-        assert!(raw.contains("\"requestSeq\":2"));
+        assert!(
+            raw.contains("\"request_seq\":2"),
+            "DAP 1.60 requires snake_case request_seq on the wire, got: {raw}"
+        );
+        assert!(!raw.contains("\"requestSeq\""));
         assert!(raw.contains("\"success\":false"));
         assert!(raw.contains("\"message\":\"identifier not found\""));
+
+        // Verify deserialization of authentic real-world DAP responses from vscode-js-debug & codelldb.
+        let codelldb_wire = r#"{"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true,"supportsDisassembleRequest":true,"supportsReadMemoryRequest":true,"supportsWriteMemoryRequest":true,"supportsDataBreakpoints":true,"supportsStepInTargetsRequest":true,"supportsGotoTargetsRequest":true,"supportsLoadedSourcesRequest":true}}"#;
+        let decoded: DapMessage =
+            serde_json::from_str(codelldb_wire).expect("parse real codelldb DAP response");
+        match decoded {
+            DapMessage::Response(r) => {
+                assert_eq!(r.request_seq, 1);
+                assert!(r.success);
+                assert_eq!(r.command, "initialize");
+                let caps: DapCapabilities =
+                    serde_json::from_value(r.body.expect("body")).expect("parse caps");
+                assert!(caps.supports_disassemble_request);
+                assert!(caps.supports_read_memory_request);
+                assert!(caps.supports_data_breakpoints);
+            }
+            other => panic!("expected response, got {other:?}"),
+        }
     }
 
     #[test]

@@ -826,6 +826,7 @@ mod tests {
             body: body.to_owned(),
             content_type: Some("application/json".to_owned()),
             is_json: true,
+            is_binary: false,
             headers_size_bytes: 20,
             body_size_bytes: body.len() as u64,
             total_size_bytes: 20 + body.len() as u64,
@@ -833,6 +834,7 @@ mod tests {
             timing: HttpTimingBreakdown::default(),
             assertions: Vec::new(),
             saved_output_path: None,
+            raw_body_bytes: None,
         }
     }
 

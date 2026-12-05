@@ -8,6 +8,7 @@ import {
   DebugConsoleEntry,
   DebugControlAction,
   DebugEvaluateContext,
+  DebugEvent,
   DebugScope,
   DebugSessionSnapshot,
   DebugSessionState,
@@ -32,6 +33,7 @@ export interface DebugBackendApi {
     config: LaunchConfiguration,
     breakpoints: readonly BreakpointSpec[],
     workspaceRoot?: string,
+    onEvent?: (event: DebugEvent) => void,
   ): Promise<DebugSessionSnapshot>;
   controlSession(
     sessionId: string,
@@ -63,6 +65,22 @@ export interface DebugBackendApi {
     activeLine: number,
   ): Promise<readonly InlineDebugValue[]>;
   drainConsoleEntries?(sessionId: string): Promise<readonly DebugConsoleEntry[]>;
+  disassemble?(
+    sessionId: string,
+    memoryReference: string,
+    instructionCount?: number,
+  ): Promise<readonly Record<string, unknown>[]>;
+  readMemory?(
+    sessionId: string,
+    memoryReference: string,
+    count?: number,
+  ): Promise<Record<string, unknown>>;
+  writeMemory?(
+    sessionId: string,
+    memoryReference: string,
+    bytes: readonly number[],
+  ): Promise<number>;
+  loadedSources?(sessionId: string): Promise<readonly Record<string, unknown>[]>;
 }
 
 export const DEBUG_BACKEND_API = new InjectionToken<DebugBackendApi>('DC_DEBUG_BACKEND_API');
@@ -1652,13 +1670,50 @@ export class DebugService {
     this.sessionState.set('initializing');
     try {
       const effectiveBps = this.computeEffectiveBreakpoints();
-      const snapshot = await this.api.startSession(config, effectiveBps, this.lastWorkspaceRoot);
+      const snapshot = await this.api.startSession(
+        config,
+        effectiveBps,
+        this.lastWorkspaceRoot,
+        (event) => this.handleStreamedDebugEvent(event),
+      );
       await this.applySnapshot(snapshot);
     } catch (err: unknown) {
       this.sessionState.set('error');
       this.errorMessage.set(err instanceof Error ? err.message : 'Failed to start debug session.');
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private handleStreamedDebugEvent(event: DebugEvent): void {
+    if (event.type === 'output') {
+      const text = event.output.replace(/\r?\n$/, '');
+      if (text.length === 0) {
+        return;
+      }
+      this.consoleCounter += 1;
+      const entry: DebugConsoleEntry = {
+        id: `dap-stream-${this.consoleCounter}`,
+        timestamp: new Date().toTimeString().slice(0, 8),
+        kind: event.category,
+        text,
+        source: event.source ?? null,
+        line: event.line ?? null,
+      };
+      this.consoleEntries.update((prev) => [...prev.slice(-499), entry]);
+    } else if (event.type === 'stopped') {
+      this.sessionState.set('paused');
+      this.stopReason.set(event.reason);
+      if (event.threadId !== null && event.threadId !== undefined) {
+        this.activeThreadId.set(event.threadId);
+      }
+    } else if (event.type === 'continued') {
+      this.sessionState.set('running');
+      this.stopReason.set(null);
+    } else if (event.type === 'terminated') {
+      this.sessionState.set('terminated');
+    } else if (event.type === 'stateChanged') {
+      this.sessionState.set(event.state);
     }
   }
 

@@ -1,11 +1,14 @@
+use crate::coverage::{load_coverage_file, parse_llvm_cov_json};
 use crate::discovery::extract_cargo_package_name;
 use crate::models::{
-    AssertionDiff, OutputStream, TestCaseResult, TestFailureDetail, TestFramework, TestNode,
-    TestRunEvent, TestRunRequest, TestRunScope, TestRunSummary, TestStatus, normalize_rel_path,
+    AssertionDiff, CoverageReport, OutputStream, TestCaseResult, TestFailureDetail, TestFramework,
+    TestNode, TestRunEvent, TestRunRequest, TestRunScope, TestRunSummary, TestStatus,
+    normalize_rel_path,
 };
 use crate::parsers::{
     CargoStreamLine, ParsedTestRun, parse_cargo_test_line, parse_cargo_test_output,
-    parse_jest_json, parse_playwright_json, parse_vitest_json,
+    parse_jest_json, parse_nextest_line, parse_nextest_output, parse_node_test_line,
+    parse_node_test_output, parse_playwright_json, parse_vitest_json,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::{BTreeSet, HashMap};
@@ -16,7 +19,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
+
+/// Rolling cap on captured stdout/stderr per test run so watch-mode or chatty suites never OOM.
+const MAX_CAPTURED_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const CARGO_LLVM_COV_REPORT_REL: &str = "target/dc-llvm-cov.json";
 
 /// Fully resolved OS process specification for executing a test framework.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +85,8 @@ fn build_vitest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<Strin
         args.push("--watch".to_string());
     } else {
         args.push("run".to_string());
+        args.push("--reporter=json".to_string());
     }
-    args.push("--reporter=json".to_string());
     if request.collect_coverage {
         args.push("--coverage".to_string());
     }
@@ -98,9 +105,10 @@ fn build_vitest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<Strin
 
 fn build_jest_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String>) {
     let (program, mut args) = resolve_node_bin(cwd, "jest");
-    args.push("--json".to_string());
     if request.watch {
         args.push("--watch".to_string());
+    } else {
+        args.push("--json".to_string());
     }
     if request.collect_coverage {
         args.push("--coverage".to_string());
@@ -163,6 +171,12 @@ fn build_cargo_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String
     if request.collect_coverage {
         args.push("llvm-cov".to_string());
         args.push("--json".to_string());
+        args.push("--output-path".to_string());
+        args.push(
+            cwd.join(CARGO_LLVM_COV_REPORT_REL)
+                .to_string_lossy()
+                .into_owned(),
+        );
     } else {
         args.push("test".to_string());
         args.push("--no-fail-fast".to_string());
@@ -173,15 +187,32 @@ fn build_cargo_args(request: &TestRunRequest, cwd: &Path) -> (String, Vec<String
         args.push(pkg);
     }
 
-    if let Some(ref pattern) = request.test_name_pattern
-        && !pattern.trim().is_empty()
-    {
-        args.push(pattern.clone());
-    }
+    if request.collect_coverage {
+        // `cargo llvm-cov` forwards test-name filters and libtest args after `--`.
+        let has_pattern = request
+            .test_name_pattern
+            .as_ref()
+            .is_some_and(|p| !p.trim().is_empty());
+        if has_pattern || !request.extra_args.is_empty() {
+            args.push("--".to_string());
+            if let Some(ref pattern) = request.test_name_pattern
+                && !pattern.trim().is_empty()
+            {
+                args.push(pattern.clone());
+            }
+            args.extend(request.extra_args.iter().cloned());
+        }
+    } else {
+        if let Some(ref pattern) = request.test_name_pattern
+            && !pattern.trim().is_empty()
+        {
+            args.push(pattern.clone());
+        }
 
-    if !request.extra_args.is_empty() {
-        args.push("--".to_string());
-        args.extend(request.extra_args.iter().cloned());
+        if !request.extra_args.is_empty() {
+            args.push("--".to_string());
+            args.extend(request.extra_args.iter().cloned());
+        }
     }
 
     (cargo_program().to_string(), args)
@@ -298,7 +329,179 @@ where
     run_command_streaming(request, &spec, cancel, emit).await
 }
 
-/// Executes an explicit `TestCommandSpec` asynchronously with line streaming and cancellation.
+fn push_bounded_line(buf: &mut String, line: &str) {
+    let needed = line.len() + 1;
+    if needed >= MAX_CAPTURED_OUTPUT_BYTES {
+        buf.clear();
+        let keep_start = line.len().saturating_sub(MAX_CAPTURED_OUTPUT_BYTES / 2);
+        let safe_start = line.ceil_char_boundary(keep_start);
+        buf.push_str(&line[safe_start..]);
+        buf.push('\n');
+        return;
+    }
+    if buf.len() + needed > MAX_CAPTURED_OUTPUT_BYTES {
+        let drop_target = (buf.len() + needed) - (MAX_CAPTURED_OUTPUT_BYTES / 2);
+        let safe_drop = buf.ceil_char_boundary(drop_target.min(buf.len()));
+        buf.drain(..safe_drop);
+    }
+    buf.push_str(line);
+    buf.push('\n');
+}
+
+#[cfg(unix)]
+async fn terminate_child_tree(child: &mut Child) {
+    if let Some(pid) = child.id()
+        && let Ok(pgid) = i32::try_from(pid)
+        && pgid > 0
+    {
+        // SAFETY: `pgid` is the process group leader created by `process_group(0)` on spawn.
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
+        let exited = tokio::time::timeout(Duration::from_millis(150), child.wait()).await;
+        if exited.is_ok() {
+            return;
+        }
+        // SAFETY: Escalate to SIGKILL for stubborn grandchildren in the isolated process group.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[cfg(windows)]
+async fn terminate_child_tree(child: &mut Child) {
+    if let Some(pid) = child.id() {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn terminate_child_tree(child: &mut Child) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+fn emit_streaming_line_events<F>(
+    run_id: &str,
+    framework: TestFramework,
+    watch: bool,
+    line: &str,
+    streamed_cases: &mut Vec<TestCaseResult>,
+    emit: &mut F,
+) where
+    F: FnMut(TestRunEvent),
+{
+    match framework {
+        TestFramework::Cargo => {
+            if let Some(item) = parse_cargo_test_line(line) {
+                match item {
+                    CargoStreamLine::TestStarted { name } => {
+                        emit(TestRunEvent::TestStarted {
+                            run_id: run_id.to_string(),
+                            test_id: format!("cargo:{name}"),
+                            full_name: name,
+                            file_path: None,
+                            line: None,
+                        });
+                    }
+                    CargoStreamLine::TestFinished(case) if watch => {
+                        emit_case_finished(run_id, &case, emit);
+                        streamed_cases.push(*case);
+                    }
+                    CargoStreamLine::TestFinished(_) => {}
+                }
+            }
+        }
+        TestFramework::Nextest => {
+            if let Some(item) = parse_nextest_line(line) {
+                match item {
+                    CargoStreamLine::TestStarted { name } => {
+                        emit(TestRunEvent::TestStarted {
+                            run_id: run_id.to_string(),
+                            test_id: format!("nextest:{name}"),
+                            full_name: name,
+                            file_path: None,
+                            line: None,
+                        });
+                    }
+                    CargoStreamLine::TestFinished(case) => {
+                        emit_case_finished(run_id, &case, emit);
+                        streamed_cases.push(*case);
+                    }
+                }
+            }
+        }
+        TestFramework::Node => {
+            if watch && let Some(case) = parse_node_test_line(line) {
+                emit_case_finished(run_id, &case, emit);
+                streamed_cases.push(case);
+            }
+        }
+        TestFramework::Vitest | TestFramework::Jest | TestFramework::Playwright => {
+            if watch && let Some(case) = parse_node_test_line(line) {
+                emit_case_finished(run_id, &case, emit);
+                streamed_cases.push(case);
+            }
+        }
+    }
+}
+
+fn emit_case_finished<F>(run_id: &str, case: &TestCaseResult, emit: &mut F)
+where
+    F: FnMut(TestRunEvent),
+{
+    emit(TestRunEvent::TestFinished {
+        run_id: run_id.to_string(),
+        test_id: case.test_id.clone(),
+        full_name: case.full_name.clone(),
+        file_path: case.file_path.clone(),
+        line: case.line,
+        status: case.status,
+        duration_ms: case.duration_ms,
+        failure: case.failure.clone(),
+        stdout: case.stdout.clone(),
+        stderr: case.stderr.clone(),
+    });
+}
+
+fn is_watch_cycle_boundary(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.contains("Waiting for file changes")
+        || trimmed.starts_with("Watch Usage")
+        || trimmed.starts_with("Test Files ")
+        || trimmed.starts_with("Test Suites:")
+}
+
+/// Discovers and parses the most recent coverage report present in a workspace.
+pub fn discover_workspace_coverage(workspace_root: &Path) -> DcResult<Option<CoverageReport>> {
+    let candidates = [
+        workspace_root.join(CARGO_LLVM_COV_REPORT_REL),
+        workspace_root.join("coverage/lcov.info"),
+        workspace_root.join("coverage/coverage-final.json"),
+        workspace_root.join("lcov.info"),
+        workspace_root.join("target/llvm-cov/lcov.info"),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            let report = load_coverage_file(&candidate)?;
+            return Ok(Some(report));
+        }
+    }
+    Ok(None)
+}
+
+/// Executes an explicit `TestCommandSpec` asynchronously with line streaming, bounded watch-mode
+/// memory, process-group cancellation, and real coverage report emission.
 pub async fn run_command_streaming<F>(
     request: &TestRunRequest,
     spec: &TestCommandSpec,
@@ -324,12 +527,22 @@ where
         total_planned: None,
     });
 
+    if request.collect_coverage && request.framework == TestFramework::Cargo {
+        let report_path = spec.cwd.join(CARGO_LLVM_COV_REPORT_REL);
+        if let Some(parent) = report_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(&report_path);
+    }
+
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
@@ -343,12 +556,12 @@ where
 
     let mut stdout_buf = String::new();
     let mut stderr_buf = String::new();
+    let mut streamed_cases: Vec<TestCaseResult> = Vec::new();
     let mut cancel_tick = tokio::time::interval(Duration::from_millis(40));
 
     loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            terminate_child_tree(&mut child).await;
             let elapsed = started_at.elapsed().as_millis() as u64;
             let summary = cancelled_summary(&request.run_id, request.framework, elapsed);
             emit(TestRunEvent::RunCancelled {
@@ -374,19 +587,22 @@ where
             } => {
                 match next_out {
                     Ok(Some(line)) => {
-                        if request.framework.is_rust()
-                            && let Some(CargoStreamLine::TestStarted { name }) = parse_cargo_test_line(&line)
-                        {
-                            emit(TestRunEvent::TestStarted {
-                                run_id: request.run_id.clone(),
-                                test_id: format!("cargo:{name}"),
-                                full_name: name,
-                                file_path: None,
-                                line: None,
-                            });
+                        emit_streaming_line_events(
+                            &request.run_id,
+                            request.framework,
+                            request.watch,
+                            &line,
+                            &mut streamed_cases,
+                            &mut emit,
+                        );
+                        if request.watch {
+                            if is_watch_cycle_boundary(&line) {
+                                stdout_buf.clear();
+                                stderr_buf.clear();
+                            }
+                        } else {
+                            push_bounded_line(&mut stdout_buf, &line);
                         }
-                        stdout_buf.push_str(&line);
-                        stdout_buf.push('\n');
                         emit(TestRunEvent::Output {
                             run_id: request.run_id.clone(),
                             stream: OutputStream::Stdout,
@@ -406,8 +622,25 @@ where
             } => {
                 match next_err {
                     Ok(Some(line)) => {
-                        stderr_buf.push_str(&line);
-                        stderr_buf.push('\n');
+                        // Cargo Nextest emits PASS/FAIL/START lines to stderr by default.
+                        if request.framework == TestFramework::Nextest || request.watch {
+                            emit_streaming_line_events(
+                                &request.run_id,
+                                request.framework,
+                                request.watch,
+                                &line,
+                                &mut streamed_cases,
+                                &mut emit,
+                            );
+                        }
+                        if request.watch {
+                            if is_watch_cycle_boundary(&line) {
+                                stdout_buf.clear();
+                                stderr_buf.clear();
+                            }
+                        } else {
+                            push_bounded_line(&mut stderr_buf, &line);
+                        }
                         emit(TestRunEvent::Output {
                             run_id: request.run_id.clone(),
                             stream: OutputStream::Stderr,
@@ -428,28 +661,87 @@ where
         .map_err(|err| DcError::from_io(err, &spec.program))?;
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
 
-    let parsed = parse_output_for_framework(
-        &request.run_id,
-        request.framework,
-        &stdout_buf,
-        &stderr_buf,
-        status.success(),
-        elapsed_ms,
-    );
+    // Emit CoverageReady if coverage collection was requested and either inline llvm-cov JSON or a
+    // generated workspace coverage report exists on disk.
+    let mut inline_llvm_cov_only = false;
+    if request.collect_coverage {
+        if let Ok(report) = parse_llvm_cov_json(&stdout_buf) {
+            inline_llvm_cov_only = true;
+            emit(TestRunEvent::CoverageReady {
+                run_id: request.run_id.clone(),
+                report,
+            });
+        } else if let Ok(Some(report)) = discover_workspace_coverage(&spec.cwd) {
+            emit(TestRunEvent::CoverageReady {
+                run_id: request.run_id.clone(),
+                report,
+            });
+        }
+    }
 
-    for case in &parsed.results {
-        emit(TestRunEvent::TestFinished {
-            run_id: request.run_id.clone(),
-            test_id: case.test_id.clone(),
-            full_name: case.full_name.clone(),
-            file_path: case.file_path.clone(),
-            line: case.line,
-            status: case.status,
-            duration_ms: case.duration_ms,
-            failure: case.failure.clone(),
-            stdout: case.stdout.clone(),
-            stderr: case.stderr.clone(),
-        });
+    let parsed = if request.watch && !streamed_cases.is_empty() {
+        let mut passed = 0usize;
+        let mut failed = 0usize;
+        let mut skipped = 0usize;
+        for c in &streamed_cases {
+            match c.status {
+                TestStatus::Passed => passed += 1,
+                TestStatus::Failed | TestStatus::Error => failed += 1,
+                TestStatus::Skipped => skipped += 1,
+                _ => {}
+            }
+        }
+        ParsedTestRun {
+            summary: TestRunSummary {
+                run_id: request.run_id.clone(),
+                framework: Some(request.framework),
+                total: streamed_cases.len(),
+                passed,
+                failed,
+                skipped,
+                errors: 0,
+                duration_ms: elapsed_ms,
+                cancelled: false,
+            },
+            results: Vec::new(),
+            events: Vec::new(),
+        }
+    } else if inline_llvm_cov_only && status.success() {
+        ParsedTestRun {
+            summary: TestRunSummary {
+                run_id: request.run_id.clone(),
+                framework: Some(request.framework),
+                total: 0,
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+                errors: 0,
+                duration_ms: elapsed_ms,
+                cancelled: false,
+            },
+            results: Vec::new(),
+            events: Vec::new(),
+        }
+    } else {
+        parse_output_for_framework(
+            &request.run_id,
+            request.framework,
+            &stdout_buf,
+            &stderr_buf,
+            status.success(),
+            elapsed_ms,
+        )
+    };
+
+    // For Nextest, streaming already emitted raw PASS/FAIL lines, but we still emit enriched
+    // failure details / final results when not already streamed identically.
+    let skip_batch_emit = request.framework == TestFramework::Nextest
+        && !streamed_cases.is_empty()
+        && parsed.results.iter().all(|r| r.failure.is_none());
+    if !skip_batch_emit {
+        for case in &parsed.results {
+            emit_case_finished(&request.run_id, case, &mut emit);
+        }
     }
 
     let mut summary = parsed.summary;
@@ -477,11 +769,19 @@ fn parse_output_for_framework(
         TestFramework::Vitest => parse_vitest_json(run_id, stdout),
         TestFramework::Jest => parse_jest_json(run_id, stdout),
         TestFramework::Playwright => parse_playwright_json(run_id, stdout),
-        TestFramework::Cargo | TestFramework::Nextest => parse_cargo_test_output(run_id, stdout),
-        TestFramework::Node => Err(DcError::new(
-            DcErrorCode::Internal,
-            "node runner output fallback",
-        )),
+        TestFramework::Cargo => parse_cargo_test_output(run_id, stdout),
+        TestFramework::Nextest => {
+            let combined = if stderr.is_empty() {
+                stdout.to_string()
+            } else if stdout.is_empty() {
+                stderr.to_string()
+            } else {
+                format!("{stdout}\n{stderr}")
+            };
+            parse_nextest_output(run_id, &combined)
+        }
+        TestFramework::Node => parse_node_test_output(run_id, stdout)
+            .or_else(|_| parse_node_test_output(run_id, stderr)),
     };
 
     if let Ok(parsed) = parsed_result

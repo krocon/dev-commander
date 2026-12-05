@@ -44,6 +44,7 @@ import {
   AiStreamChunk,
   ApiProviderConfig,
   BookmarkEntry,
+  BreakpointSpec,
   BrowserAiBackendFake,
   BrowserDatabaseBackendFake,
   BrowserDebugBackendFake,
@@ -55,6 +56,7 @@ import {
   BrowserWorkspaceBackendFake,
   BrowserWorkspacePackagesApiFake,
   BrowserWorkspaceSearchFake,
+  buildEffectiveHeaders,
   CliAgentProfile,
   CodeSnippetLanguage,
   ComposeAction,
@@ -65,10 +67,19 @@ import {
   ContainerInfo,
   ContainerStats,
   ContextBundle,
+  CoverageReport,
+  createEmptyAuthConfig,
   DaemonStatus,
   DatabaseBackendApi,
   DatabaseSchema,
   DebugBackendApi,
+  DebugConsoleEntry,
+  DebugControlAction,
+  DebugEvaluateContext,
+  DebugEvent,
+  DebugScope,
+  DebugSessionSnapshot,
+  DebugVariable,
   DeleteResult,
   DetectedDebugAdapter,
   DirectoryMark,
@@ -79,16 +90,23 @@ import {
   FrameworkGeneratorKind,
   GeneratedFile,
   HistorySnapshot,
+  HttpBodyMode,
   HttpClientBackendApi,
   HttpDocument,
+  HttpEnvConfig,
+  HttpEnvironment,
   HttpExecutionOptions,
   HttpHistoryEntry,
+  HttpRequestBlock,
   HttpRequestDraft,
   HttpResponseData,
   ImageInfo,
   InlineCodeProposal,
   InlineCodeRequest,
+  InlineDebugValue,
   InstalledExtension,
+  LaunchConfiguration,
+  LiveTestingPlan,
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
@@ -122,7 +140,12 @@ import {
   RustRunnableTarget,
   TestBackendApi,
   TestDiscoveryResult,
+  TestNode,
+  TestRunExecutionResult,
+  TestRunRequest,
+  TestRunStreamEvent,
   VolumeInfo,
+  WatchEvaluationResult,
   WorkspaceBackendApi,
   WorkspaceFileEntry,
   WorkspaceLaunchConfigs,
@@ -2042,34 +2065,195 @@ export function createAiBackend(): AiBackendApi {
   return isDesktopRuntime() ? new TauriAiBackend() : new BrowserAiBackendFake();
 }
 
-class TauriDebugBackend extends BrowserDebugBackendFake implements DebugBackendApi {
-  override async detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]> {
-    try {
-      return await invokeCommand<DetectedDebugAdapter[]>('debug_detect_adapters', {
-        workspaceRoot: workspaceRoot ?? null,
-      });
-    } catch {
-      return super.detectAdapters();
-    }
+/**
+ * Direct Tauri IPC implementation of `DebugBackendApi` backed by Rust `crates/dc-debug`
+ * (real DAP 1.60 client over stdio/TCP + `Channel<DebugEvent>` streaming).
+ * Never extends `BrowserDebugBackendFake` and never simulates fake stepping or variables.
+ */
+export class TauriDebugBackend implements DebugBackendApi {
+  async detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]> {
+    return invokeCommand<DetectedDebugAdapter[]>('debug_detect_adapters', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
   }
 
-  override async loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs> {
-    if (!workspaceRoot) {
-      return super.loadLaunchConfigs(workspaceRoot);
+  async loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs> {
+    if (!workspaceRoot?.trim()) {
+      return { entries: [], compounds: [], devCommanderPath: null, vscodePath: null };
     }
-    try {
-      return await invokeCommand<WorkspaceLaunchConfigs>('debug_load_launch_configs', {
-        workspaceRoot,
-      });
-    } catch {
-      return super.loadLaunchConfigs(workspaceRoot);
-    }
+    return invokeCommand<WorkspaceLaunchConfigs>('debug_load_launch_configs', {
+      workspaceRoot,
+    });
+  }
+
+  async startSession(
+    config: LaunchConfiguration,
+    breakpoints: readonly BreakpointSpec[],
+    workspaceRoot?: string,
+    onEvent?: (event: DebugEvent) => void,
+  ): Promise<DebugSessionSnapshot> {
+    const onEventChannel = createIpcChannel<DebugEvent>((ev) => {
+      onEvent?.(ev);
+    });
+    return invokeCommand<DebugSessionSnapshot>('debug_start_session', {
+      config,
+      breakpoints: [...breakpoints],
+      workspaceRoot: workspaceRoot ?? null,
+      onEvent: onEventChannel,
+    });
+  }
+
+  async controlSession(
+    sessionId: string,
+    action: DebugControlAction,
+    threadId?: number,
+  ): Promise<DebugSessionSnapshot> {
+    return invokeCommand<DebugSessionSnapshot>('debug_control_session', {
+      sessionId,
+      action,
+      threadId: threadId ?? null,
+    });
+  }
+
+  async syncBreakpoints(
+    sessionId: string | null,
+    filePath: string,
+    breakpoints: readonly BreakpointSpec[],
+  ): Promise<readonly BreakpointSpec[]> {
+    return invokeCommand<BreakpointSpec[]>('debug_sync_breakpoints', {
+      sessionId: sessionId ?? null,
+      filePath,
+      breakpoints: [...breakpoints],
+    });
+  }
+
+  async getScopes(sessionId: string, frameId: number): Promise<readonly DebugScope[]> {
+    return invokeCommand<DebugScope[]>('debug_get_scopes', { sessionId, frameId });
+  }
+
+  async getVariables(
+    sessionId: string,
+    variablesReference: number,
+  ): Promise<readonly DebugVariable[]> {
+    return invokeCommand<DebugVariable[]>('debug_get_variables', {
+      sessionId,
+      variablesReference,
+    });
+  }
+
+  async setVariable(
+    sessionId: string,
+    variablesReference: number,
+    name: string,
+    value: string,
+  ): Promise<DebugVariable> {
+    return invokeCommand<DebugVariable>('debug_set_variable', {
+      sessionId,
+      variablesReference,
+      name,
+      value,
+    });
+  }
+
+  async evaluate(
+    sessionId: string,
+    expression: string,
+    frameId?: number,
+    context?: DebugEvaluateContext,
+  ): Promise<WatchEvaluationResult> {
+    return invokeCommand<WatchEvaluationResult>('debug_evaluate', {
+      sessionId,
+      expression,
+      frameId: frameId ?? null,
+      context: context ?? 'repl',
+    });
+  }
+
+  async getInlineValues(
+    sessionId: string,
+    filePath: string,
+    activeLine: number,
+  ): Promise<readonly InlineDebugValue[]> {
+    return invokeCommand<InlineDebugValue[]>('debug_get_inline_values', {
+      sessionId,
+      filePath,
+      activeLine,
+    });
+  }
+
+  async drainConsoleEntries(sessionId: string): Promise<readonly DebugConsoleEntry[]> {
+    return invokeCommand<DebugConsoleEntry[]>('debug_drain_console', { sessionId });
+  }
+
+  async disassemble(
+    sessionId: string,
+    memoryReference: string,
+    instructionCount?: number,
+  ): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_disassemble', {
+      sessionId,
+      memoryReference,
+      offset: 0,
+      instructionOffset: 0,
+      instructionCount: instructionCount ?? 32,
+    });
+  }
+
+  async readMemory(
+    sessionId: string,
+    memoryReference: string,
+    count?: number,
+  ): Promise<Record<string, unknown>> {
+    return invokeCommand<Record<string, unknown>>('debug_read_memory', {
+      sessionId,
+      memoryReference,
+      offset: 0,
+      count: count ?? 256,
+    });
+  }
+
+  async writeMemory(
+    sessionId: string,
+    memoryReference: string,
+    bytes: readonly number[],
+  ): Promise<number> {
+    return invokeCommand<number>('debug_write_memory', {
+      sessionId,
+      memoryReference,
+      offset: 0,
+      bytes: [...bytes],
+    });
+  }
+
+  async loadedSources(sessionId: string): Promise<readonly Record<string, unknown>[]> {
+    return invokeCommand<Record<string, unknown>[]>('debug_loaded_sources', { sessionId });
   }
 }
 
-export class TauriTestBackend extends BrowserTestBackendFake implements TestBackendApi {
-  override async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
-    if (!workspaceRoot) {
+const EMPTY_COVERAGE_REPORT: CoverageReport = {
+  format: 'lcov',
+  files: [],
+  summaryRows: [],
+  totalLines: 0,
+  coveredLines: 0,
+  totalBranches: 0,
+  coveredBranches: 0,
+  totalFunctions: 0,
+  coveredFunctions: 0,
+  linePct: 0,
+  branchPct: 0,
+  functionPct: 0,
+};
+
+/**
+ * Direct Tauri IPC implementation of `TestBackendApi` backed by Rust `crates/dc-test`
+ * (real Vitest/Jest/Playwright/Node/Cargo/Nextest process-group execution, live streaming
+ * `Channel<TestRunEvent>`, `notify` Live Unit Testing watcher, and workspace coverage discovery).
+ * Never extends `BrowserTestBackendFake`.
+ */
+export class TauriTestBackend implements TestBackendApi {
+  async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
+    if (!workspaceRoot?.trim()) {
       return {
         workspaceRoot: '',
         frameworks: [],
@@ -2094,18 +2278,220 @@ export class TauriTestBackend extends BrowserTestBackendFake implements TestBack
       };
     }
   }
+
+  async runTests(
+    request: TestRunRequest,
+    onEvent?: (event: TestRunStreamEvent) => void,
+  ): Promise<TestRunExecutionResult> {
+    const onEventChannel = createIpcChannel<TestRunStreamEvent>((ev) => {
+      onEvent?.(ev);
+    });
+    return invokeCommand<TestRunExecutionResult>('test_run_suite', {
+      request,
+      onEvent: onEventChannel,
+    });
+  }
+
+  async cancelRun(runId: string): Promise<boolean> {
+    return invokeCommand<boolean>('test_cancel_run', { runId });
+  }
+
+  async loadCoverage(workspaceRoot?: string): Promise<CoverageReport> {
+    if (!workspaceRoot?.trim()) {
+      return EMPTY_COVERAGE_REPORT;
+    }
+    const report = await invokeCommand<CoverageReport | null>('test_load_workspace_coverage', {
+      workspaceRoot,
+    });
+    return report ?? EMPTY_COVERAGE_REPORT;
+  }
+
+  async planAffectedTests(
+    changedFiles: readonly string[],
+    workspaceRoot?: string,
+    discoveredTests?: readonly TestNode[],
+  ): Promise<LiveTestingPlan> {
+    if (!workspaceRoot?.trim()) {
+      return {
+        changedFiles: [...changedFiles],
+        affectedFiles: [],
+        affectedTestIds: [],
+        targets: [],
+        frameworks: [],
+        fullRerunRequired: false,
+        debounceMs: 200,
+      };
+    }
+    return invokeCommand<LiveTestingPlan>('test_plan_live_affected', {
+      changedFiles: [...changedFiles],
+      workspaceRoot,
+      discoveredTests: [...(discoveredTests ?? [])],
+    });
+  }
+
+  async startLiveWatch(
+    workspaceRoot: string,
+    onPlan: (plan: LiveTestingPlan) => void,
+    debounceMs = 200,
+  ): Promise<boolean> {
+    const onPlanChannel = createIpcChannel<LiveTestingPlan>((plan) => {
+      onPlan(plan);
+    });
+    return invokeCommand<boolean>('test_start_live_watch', {
+      workspaceRoot,
+      debounceMs,
+      onPlan: onPlanChannel,
+    });
+  }
+
+  async stopLiveWatch(): Promise<void> {
+    await invokeCommand<void>('test_stop_live_watch');
+  }
 }
 
-export class TauriHttpClientBackend extends BrowserHttpClientFake implements HttpClientBackendApi {
-  override async parseDocument(content: string): Promise<HttpDocument> {
+/**
+ * Direct Tauri IPC implementation of `HttpClientBackendApi` backed by Rust `crates/dc-http`
+ * (native `reqwest` + `rustls` TLS, persistent cookie jar, HTTP/2, streaming size caps,
+ * lossless binary `>> ./file` writes, and real `.http` / cURL / snippet engines).
+ * Never extends `BrowserHttpClientFake` and never fabricates `200 OK` responses on failure.
+ */
+export class TauriHttpClientBackend implements HttpClientBackendApi {
+  private draftToRequestBlock(
+    draft: HttpRequestDraft,
+    options?: Partial<HttpExecutionOptions>,
+  ): HttpRequestBlock {
+    let url = draft.url.trim();
+    if (
+      draft.auth.kind === 'apiKey' &&
+      draft.auth.apiKeyIn === 'query' &&
+      draft.auth.apiKeyName.trim() &&
+      draft.auth.apiKeyValue.trim()
+    ) {
+      const sep = url.includes('?') ? '&' : '?';
+      url = `${url}${sep}${encodeURIComponent(draft.auth.apiKeyName.trim())}=${encodeURIComponent(draft.auth.apiKeyValue.trim())}`;
+    }
+
+    const headers = buildEffectiveHeaders(draft).map((h) => ({
+      name: h.name.trim(),
+      value: h.value,
+      enabled: true,
+    }));
+    const queryParams = draft.queryParams
+      .filter((p) => p.enabled && p.key.trim().length > 0)
+      .map((p) => ({
+        key: p.key.trim(),
+        value: p.value,
+        enabled: true,
+      }));
+
+    return {
+      index: 0,
+      name: draft.name || null,
+      title: draft.title || null,
+      method: draft.method,
+      url,
+      httpVersion: null,
+      headers,
+      queryParams,
+      body: draft.bodyMode === 'none' ? null : draft.body || null,
+      graphqlVariables: draft.graphqlVariables || null,
+      bodyFile: null,
+      bodyFileInterpolate: false,
+      outputFile: null,
+      outputOverwrite: false,
+      noRedirect: draft.noRedirect,
+      timeoutMs: draft.timeoutMs ?? options?.timeoutMs ?? null,
+      assertions: [...draft.assertions],
+      startLine: 1,
+      endLine: 1,
+    };
+  }
+
+  private blockToDraft(block: HttpRequestBlock): HttpRequestDraft {
+    const contentType = block.headers
+      .find((h) => h.name.toLowerCase() === 'content-type')
+      ?.value.toLowerCase();
+    const body = block.body ?? '';
+    let bodyMode: HttpBodyMode = 'none';
+    if (block.method === 'GRAPHQL') {
+      bodyMode = 'graphql';
+    } else if (body.length > 0) {
+      if (
+        contentType?.includes('json') ||
+        body.trim().startsWith('{') ||
+        body.trim().startsWith('[')
+      ) {
+        bodyMode = 'json';
+      } else if (contentType?.includes('x-www-form-urlencoded')) {
+        bodyMode = 'form';
+      } else {
+        bodyMode = 'raw';
+      }
+    }
+
+    return {
+      id: `curl-${Date.now()}`,
+      name: block.name ?? null,
+      title: block.title ?? 'Imported from cURL',
+      method: block.method,
+      url: block.url,
+      queryParams: block.queryParams.map((p) => ({
+        key: p.key,
+        value: p.value,
+        enabled: p.enabled ?? true,
+      })),
+      headers: block.headers.map((h) => ({
+        name: h.name,
+        value: h.value,
+        enabled: h.enabled ?? true,
+      })),
+      auth: createEmptyAuthConfig(),
+      bodyMode,
+      body,
+      graphqlVariables: block.graphqlVariables ?? '',
+      assertions: [...block.assertions],
+      noRedirect: block.noRedirect,
+      timeoutMs: block.timeoutMs ?? null,
+    };
+  }
+
+  async parseDocument(content: string): Promise<HttpDocument> {
+    return invokeCommand<HttpDocument>('http_parse_document', { source: content });
+  }
+
+  async listEnvironments(baseDir?: string | null): Promise<readonly HttpEnvironment[]> {
     try {
-      return await invokeCommand<HttpDocument>('http_parse_document', { source: content });
+      const cfg = await invokeCommand<HttpEnvConfig>('http_list_environments', {
+        baseDir: baseDir ?? null,
+      });
+      const envNames = Object.keys(cfg.environments ?? {});
+      if (envNames.length === 0) {
+        const sharedKeys = Object.keys(cfg.shared ?? {});
+        if (sharedKeys.length === 0) {
+          return [];
+        }
+        return [
+          {
+            name: 'shared',
+            variables: { ...cfg.shared },
+            secretKeys: [...(cfg.secretKeys ?? [])],
+          },
+        ];
+      }
+      return envNames.map((name) => ({
+        name,
+        variables: {
+          ...(cfg.shared ?? {}),
+          ...(cfg.environments[name] ?? {}),
+        },
+        secretKeys: [...(cfg.secretKeys ?? [])],
+      }));
     } catch {
-      return super.parseDocument(content);
+      return [];
     }
   }
 
-  override async executeRequest(
+  async executeRequest(
     draft: HttpRequestDraft,
     options?: Partial<HttpExecutionOptions>,
   ): Promise<HttpResponseData> {
@@ -2118,7 +2504,7 @@ export class TauriHttpClientBackend extends BrowserHttpClientFake implements Htt
       transferMs: 0,
       totalMs: 0,
     };
-    if (!/^https?:\/\//i.test(trimmedUrl)) {
+    if (!/^https?:\/\//i.test(trimmedUrl) && !trimmedUrl.includes('{{')) {
       const errBody = JSON.stringify({
         error: 'URL must begin with http:// or https://',
         url: trimmedUrl,
@@ -2141,32 +2527,11 @@ export class TauriHttpClientBackend extends BrowserHttpClientFake implements Htt
         assertions: [],
       };
     }
+
+    const request = this.draftToRequestBlock(draft, options);
     try {
       return await invokeCommand<HttpResponseData>('http_execute_request', {
-        request: {
-          name: draft.name || null,
-          title: draft.title || null,
-          method: draft.method,
-          url: trimmedUrl,
-          httpVersion: null,
-          headers: draft.headers
-            .filter((h) => h.enabled && h.name.trim())
-            .map((h) => ({ name: h.name.trim(), value: h.value })),
-          queryParams: draft.queryParams
-            .filter((p) => p.enabled && p.key.trim())
-            .map((p) => ({ key: p.key.trim(), value: p.value })),
-          body: draft.body || null,
-          bodyFilePath: null,
-          interpolateBodyFile: false,
-          graphqlVariables: draft.graphqlVariables || null,
-          outputFilePath: null,
-          forceOverwriteOutput: false,
-          noRedirect: false,
-          timeoutMs: options?.timeoutMs ?? null,
-          assertions: [...draft.assertions],
-          startLine: 1,
-          endLine: 1,
-        },
+        request,
         options: options ?? null,
       });
     } catch (err) {
@@ -2192,15 +2557,17 @@ export class TauriHttpClientBackend extends BrowserHttpClientFake implements Htt
     }
   }
 
-  override async generateSnippet(
-    draft: HttpRequestDraft,
-    language: CodeSnippetLanguage,
-    environment?: string | null,
-  ): Promise<string> {
-    return super.generateSnippet(draft, language, environment);
+  async importCurl(curlCommand: string): Promise<HttpRequestDraft> {
+    const block = await invokeCommand<HttpRequestBlock>('http_import_curl', { curlCommand });
+    return this.blockToDraft(block);
   }
 
-  override async listHistory(): Promise<readonly HttpHistoryEntry[]> {
+  async generateSnippet(draft: HttpRequestDraft, language: CodeSnippetLanguage): Promise<string> {
+    const request = this.draftToRequestBlock(draft);
+    return invokeCommand<string>('http_generate_snippet', { request, language });
+  }
+
+  async listHistory(): Promise<readonly HttpHistoryEntry[]> {
     try {
       return await invokeCommand<HttpHistoryEntry[]>('http_load_history', {
         configDir: null,
@@ -2208,6 +2575,12 @@ export class TauriHttpClientBackend extends BrowserHttpClientFake implements Htt
     } catch {
       return [];
     }
+  }
+
+  async clearHistory(): Promise<void> {
+    await invokeCommand<void>('http_clear_history', {
+      configDir: null,
+    });
   }
 }
 

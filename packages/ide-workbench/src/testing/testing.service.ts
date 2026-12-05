@@ -20,15 +20,70 @@ import {
   TestStatusFilter,
 } from './testing.models';
 
+export type TestRunStreamEvent =
+  | {
+      readonly kind: 'runStarted';
+      readonly runId: string;
+      readonly framework: TestFramework;
+      readonly totalPlanned?: number | null;
+    }
+  | {
+      readonly kind: 'testStarted';
+      readonly runId: string;
+      readonly testId: string;
+      readonly fullName: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+    }
+  | {
+      readonly kind: 'testFinished';
+      readonly runId: string;
+      readonly testId: string;
+      readonly fullName: string;
+      readonly filePath?: string | null;
+      readonly line?: number | null;
+      readonly status: TestStatus;
+      readonly durationMs: number;
+      readonly failure?: TestCaseResult['failure'];
+      readonly stdout?: string | null;
+      readonly stderr?: string | null;
+    }
+  | {
+      readonly kind: 'output';
+      readonly runId: string;
+      readonly stream: 'stdout' | 'stderr';
+      readonly line: string;
+    }
+  | {
+      readonly kind: 'coverageReady';
+      readonly runId: string;
+      readonly report: CoverageReport;
+    }
+  | {
+      readonly kind: 'runFinished' | 'runCancelled';
+      readonly runId: string;
+      readonly summary: TestRunSummary;
+    };
+
 export interface TestBackendApi {
   discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult>;
-  runTests(request: TestRunRequest): Promise<TestRunExecutionResult>;
+  runTests(
+    request: TestRunRequest,
+    onEvent?: (event: TestRunStreamEvent) => void,
+  ): Promise<TestRunExecutionResult>;
   cancelRun(runId: string): Promise<boolean>;
   loadCoverage(workspaceRoot?: string): Promise<CoverageReport>;
   planAffectedTests(
     changedFiles: readonly string[],
     workspaceRoot?: string,
+    discoveredTests?: readonly TestNode[],
   ): Promise<LiveTestingPlan>;
+  startLiveWatch?(
+    workspaceRoot: string,
+    onPlan: (plan: LiveTestingPlan) => void,
+    debounceMs?: number,
+  ): Promise<boolean>;
+  stopLiveWatch?(): Promise<void>;
 }
 
 export const TEST_BACKEND_API = new InjectionToken<TestBackendApi>('DC_TEST_BACKEND_API');
@@ -1302,6 +1357,28 @@ export class TestRunnerService {
     const next = enabled !== undefined ? enabled : !this.liveTestingEnabled();
     this.liveTestingEnabled.set(next);
     this.liveTestingStatus.set(next ? 'watching' : 'idle');
+    if (next && this.api.startLiveWatch && this.lastWorkspaceRoot) {
+      void this.api
+        .startLiveWatch(this.lastWorkspaceRoot, (plan) => {
+          this.lastLivePlan.set(plan);
+          if (plan.affectedTestIds.length > 0 || plan.fullRerunRequired) {
+            void this.executeRun({
+              scope: plan.fullRerunRequired ? 'all' : 'affected',
+              testIds: plan.affectedTestIds,
+              targetFiles: plan.affectedFiles,
+              collectCoverage: true,
+              watch: false,
+            });
+          }
+        })
+        .catch((err: unknown) => {
+          this.errorMessage.set(
+            err instanceof Error ? err.message : 'Failed to start Live Unit Testing watcher.',
+          );
+        });
+    } else if (!next && this.api.stopLiveWatch) {
+      void this.api.stopLiveWatch().catch(() => undefined);
+    }
   }
 
   async notifyFilesChanged(changedFiles: readonly string[]): Promise<TestRunSummary | null> {
@@ -1310,7 +1387,11 @@ export class TestRunnerService {
     }
     this.liveTestingStatus.set('running');
     try {
-      const plan = await this.api.planAffectedTests(changedFiles, this.lastWorkspaceRoot);
+      const plan = await this.api.planAffectedTests(
+        changedFiles,
+        this.lastWorkspaceRoot,
+        this.roots(),
+      );
       this.lastLivePlan.set(plan);
       if (plan.affectedTestIds.length === 0 && !plan.fullRerunRequired) {
         return null;
@@ -1441,13 +1522,33 @@ export class TestRunnerService {
         collectCoverage: opts.collectCoverage,
         watch: opts.watch ?? false,
       };
-      const execution = await this.api.runTests(request);
+      const execution = await this.api.runTests(request, (event) => {
+        if (event.kind === 'output') {
+          this.outputLog.update((prev) => [...prev.slice(-199), event.line]);
+        } else if (event.kind === 'testFinished') {
+          this.applyRunResults([
+            {
+              testId: event.testId,
+              fullName: event.fullName,
+              filePath: event.filePath ?? null,
+              line: event.line ?? null,
+              status: event.status,
+              durationMs: event.durationMs,
+              failure: event.failure ?? null,
+              stdout: event.stdout ?? null,
+              stderr: event.stderr ?? null,
+            },
+          ]);
+        } else if (event.kind === 'coverageReady') {
+          this.coverageReport.set(event.report);
+        }
+      });
       this.applyRunResults(execution.results);
       this.lastSummary.set(execution.summary);
       if (execution.coverage) {
         this.coverageReport.set(execution.coverage);
       }
-      if (execution.outputLines.length > 0) {
+      if (execution.outputLines.length > 0 && this.outputLog().length === 0) {
         this.outputLog.update((prev) => [...prev.slice(-100), ...execution.outputLines]);
       }
 

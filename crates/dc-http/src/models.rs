@@ -298,6 +298,15 @@ pub struct HttpExecutionOptions {
     /// Upper bound in bytes when reading a response body.
     #[serde(default = "default_max_response_bytes")]
     pub max_response_bytes: usize,
+    /// Optional HTTP/HTTPS/SOCKS proxy URL (e.g. `http://127.0.0.1:8888`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    /// Optional PEM-encoded custom root CA certificate for private HTTPS endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_pem: Option<String>,
+    /// Allows connecting to self-signed HTTPS certificates when explicitly enabled.
+    #[serde(default)]
+    pub accept_invalid_certs: bool,
 }
 
 impl Default for HttpExecutionOptions {
@@ -311,6 +320,9 @@ impl Default for HttpExecutionOptions {
             extra_variables: BTreeMap::new(),
             assertions: Vec::new(),
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            proxy_url: None,
+            ca_cert_pem: None,
+            accept_invalid_certs: false,
         }
     }
 }
@@ -374,6 +386,8 @@ pub struct HttpResponseData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
     pub is_json: bool,
+    #[serde(default)]
+    pub is_binary: bool,
     pub headers_size_bytes: u64,
     pub body_size_bytes: u64,
     pub total_size_bytes: u64,
@@ -383,6 +397,9 @@ pub struct HttpResponseData {
     pub assertions: Vec<HttpAssertionResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_output_path: Option<String>,
+    /// Unmodified raw response payload bytes (not serialized over JSON; used for lossless `>>` writes).
+    #[serde(skip)]
+    pub raw_body_bytes: Option<Vec<u8>>,
 }
 
 /// Persisted request/response history record (with sensitive headers redacted).

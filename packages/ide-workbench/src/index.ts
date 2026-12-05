@@ -29,6 +29,8 @@ export * from './ai/ai-assistant-panel.component';
 export * from './ai/inline-ai-prompt.component';
 export * from './debug/debug.models';
 export * from './debug/debug.service';
+export * from './debug/debug-grids.helper';
+export * from './debug/debug-console.component';
 export * from './debug/debug-panel.component';
 export * from './testing/testing.models';
 export * from './testing/testing.service';

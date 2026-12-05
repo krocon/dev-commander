@@ -1,9 +1,9 @@
 //! Native Tauri-free HTTP, REST and GraphQL client engine for Dev Commander.
 //!
 //! Provides WebStorm/Visual Studio `.http` file parsing, public/private environment loading,
-//! dynamic & chained variable interpolation, pure-Rust async HTTP/1.1 execution with
-//! `curl`-backed HTTPS fallback, post-response assertions, redacted persistent history,
-//! cURL importing, and multi-language snippet generation.
+//! dynamic & chained variable interpolation, native Rust async HTTP/1.1, HTTP/2 & HTTPS
+//! execution (`reqwest` + `rustls`) with compression & cookie jar, post-response assertions,
+//! redacted persistent history, cURL importing, and multi-language snippet generation.
 
 pub mod api_explorer;
 pub mod client;
@@ -18,8 +18,9 @@ pub use api_explorer::{
 };
 
 pub use client::{
-    HISTORY_FILE_NAME, HttpClient, HttpHistoryStore, build_redacted_history_entry,
-    evaluate_assertions, parse_set_cookie, send_http_request,
+    HISTORY_FILE_NAME, HttpClient, HttpCookieJar, HttpHistoryStore, build_redacted_history_entry,
+    evaluate_assertions, new_cookie_jar, parse_set_cookie, send_http_request,
+    send_http_request_with_jar,
 };
 pub use codegen::{encode_base64, generate_snippet, import_curl, import_curl_as_http};
 pub use env::{

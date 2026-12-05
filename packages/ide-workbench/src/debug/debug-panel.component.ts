@@ -1,14 +1,25 @@
 import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { TableModelIf, TableOptions } from '@guiexpert/table';
+import { DebugConsoleComponent } from './debug-console.component';
 import {
-  DcFileIconComponent,
-  DcIconComponent,
-  DcIconName,
-  DcIconTone,
-} from '@dev-commander/ui-kit';
+  DebugBreakpointGridRow,
+  DebugFrameGridRow,
+  DebugVariableGridRow,
+  DebugWatchGridRow,
+  buildBreakpointGridRows,
+  buildCallStackGridRows,
+  buildVariableGridRows,
+  buildWatchGridRows,
+  createBreakpointsTableModel,
+  createCallStackTableModel,
+  createSingleRowSelectionOptions,
+  createVariablesTableModel,
+  createWatchTableModel,
+} from './debug-grids.helper';
 import {
   BreakpointKind,
   BreakpointSpec,
-  DebugConsoleEntry,
   DebugLocationEvent,
   DebugPanelTabId,
   DebugStackFrame,
@@ -16,7 +27,7 @@ import {
   LaunchConfigSource,
   resolveBreakpointKind,
 } from './debug.models';
-import { DebugService, formatDebugFileName, formatVariableDisplayValue } from './debug.service';
+import { DebugService, formatDebugFileName } from './debug.service';
 
 interface DebugTabDescriptor {
   readonly id: DebugPanelTabId;
@@ -53,7 +64,7 @@ interface NewBreakpointDraft {
 
 @Component({
   selector: 'dc-debug-panel',
-  imports: [DcIconComponent, DcFileIconComponent],
+  imports: [DataGridComponent, DcIconComponent, DebugConsoleComponent],
   host: {
     class: 'dc-debug-panel-host',
   },
@@ -247,238 +258,109 @@ interface NewBreakpointDraft {
               </button>
             </div>
 
-            <div class="dc-vars-scroll">
-              @if (!debug.isPaused()) {
-                <div class="dc-empty-state">
-                  Start a debug session and pause at a breakpoint to inspect Locals, Closures, and
-                  inline values.
-                </div>
-              } @else {
-                @for (group of debug.filteredScopeViews(); track group.scope.variablesReference) {
-                  <section class="dc-scope-section" [attr.aria-label]="group.scope.name + ' scope'">
-                    <div class="dc-scope-header">
-                      <span class="dc-scope-name">{{ group.scope.name }}</span>
-                      <span class="dc-scope-count">{{ group.variables.length }}</span>
+            <div class="dc-split-grids">
+              <section class="dc-grid-pane dc-grid-pane-main" aria-label="Variables table">
+                <div class="dc-scope-header">
+                  <span class="dc-scope-name">Variables</span>
+                  <span class="dc-scope-count">{{ variableGridRows().length }}</span>
+                  @if (selectedVariableRow(); as row) {
+                    <div class="dc-var-actions">
+                      @if (row.expandable) {
+                        <button
+                          type="button"
+                          class="dc-chip-btn"
+                          (click)="debug.toggleVariableExpanded(row.variable.variablesReference)"
+                        >
+                          {{ row.expanded ? 'Collapse' : 'Expand' }}
+                        </button>
+                      }
+                      <button
+                        type="button"
+                        class="dc-chip-btn"
+                        [attr.aria-pressed]="row.variable.pinned"
+                        (click)="debug.togglePinVariable(row.parentRef, row.variable.name)"
+                      >
+                        {{ row.variable.pinned ? 'Unpin' : 'Pin' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-chip-btn"
+                        (click)="startVariableEdit(row.parentRef, row.variable)"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        class="dc-chip-btn"
+                        (click)="addVariableToWatch(row.variable)"
+                      >
+                        Watch
+                      </button>
                     </div>
+                  }
+                </div>
 
-                    @if (group.variables.length === 0) {
-                      <div class="dc-scope-empty">No matching variables.</div>
-                    } @else {
-                      <ul class="dc-var-list">
-                        @for (variable of group.variables; track variable.name) {
-                          <li
-                            class="dc-var-row"
-                            [attr.data-changed]="variable.changed ? 'true' : null"
-                          >
-                            <div class="dc-var-main">
-                              @if (variable.variablesReference > 0) {
-                                <button
-                                  type="button"
-                                  class="dc-expand-btn"
-                                  [attr.aria-expanded]="isVarExpanded(variable.variablesReference)"
-                                  [attr.aria-label]="'Toggle ' + variable.name + ' properties'"
-                                  (click)="
-                                    debug.toggleVariableExpanded(variable.variablesReference)
-                                  "
-                                >
-                                  <dc-icon
-                                    [name]="
-                                      isVarExpanded(variable.variablesReference)
-                                        ? 'chevron-down'
-                                        : 'chevron-right'
-                                    "
-                                    [size]="12"
-                                  />
-                                </button>
-                              } @else {
-                                <span class="dc-expand-spacer" aria-hidden="true"></span>
-                              }
-
-                              <span class="dc-var-name">{{ variable.name }}</span>
-                              <span class="dc-var-sep">:</span>
-
-                              @if (
-                                isEditingVariable(group.scope.variablesReference, variable.name)
-                              ) {
-                                <form
-                                  class="dc-inline-edit-form"
-                                  (submit)="commitVariableEdit($event)"
-                                >
-                                  <input
-                                    type="text"
-                                    class="dc-inline-input"
-                                    [attr.aria-label]="'Edit value for ' + variable.name"
-                                    [value]="editingVar()?.value ?? ''"
-                                    (input)="onEditVariableInput($event)"
-                                    (keydown.escape)="cancelVariableEdit()"
-                                  />
-                                  <button type="submit" class="dc-mini-btn dc-mini-accent">
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="dc-mini-btn"
-                                    (click)="cancelVariableEdit()"
-                                  >
-                                    Cancel
-                                  </button>
-                                </form>
-                              } @else {
-                                <span
-                                  class="dc-var-value"
-                                  [class.dc-var-changed]="variable.changed"
-                                  [title]="variable.value"
-                                >
-                                  {{ formatVarValue(variable) }}
-                                </span>
-                                @if (variable.varType; as vt) {
-                                  <span class="dc-var-type">{{ vt }}</span>
-                                }
-                              }
-                            </div>
-
-                            <div class="dc-var-actions">
-                              <button
-                                type="button"
-                                class="dc-micro-btn"
-                                [attr.aria-pressed]="variable.pinned"
-                                [title]="variable.pinned ? 'Unpin variable' : 'Pin variable'"
-                                [attr.aria-label]="'Pin ' + variable.name"
-                                (click)="
-                                  debug.togglePinVariable(
-                                    group.scope.variablesReference,
-                                    variable.name
-                                  )
-                                "
-                              >
-                                <dc-icon
-                                  name="pin"
-                                  [size]="11"
-                                  [tone]="variable.pinned ? 'accent' : 'muted'"
-                                />
-                              </button>
-                              <button
-                                type="button"
-                                class="dc-micro-btn"
-                                title="Edit variable value"
-                                [attr.aria-label]="'Edit ' + variable.name"
-                                (click)="
-                                  startVariableEdit(group.scope.variablesReference, variable)
-                                "
-                              >
-                                <dc-icon name="edit" [size]="11" tone="muted" />
-                              </button>
-                              <button
-                                type="button"
-                                class="dc-micro-btn"
-                                title="Add to Watch"
-                                [attr.aria-label]="'Add ' + variable.name + ' to Watch'"
-                                (click)="addVariableToWatch(variable)"
-                              >
-                                <dc-icon name="eye" [size]="11" tone="muted" />
-                              </button>
-                            </div>
-                          </li>
-
-                          @if (
-                            variable.variablesReference > 0 &&
-                            isVarExpanded(variable.variablesReference)
-                          ) {
-                            @for (
-                              child of childVariables(variable.variablesReference);
-                              track child.name
-                            ) {
-                              <li
-                                class="dc-var-row dc-var-child"
-                                [attr.data-changed]="child.changed ? 'true' : null"
-                              >
-                                <div class="dc-var-main">
-                                  <span class="dc-expand-spacer" aria-hidden="true"></span>
-                                  <span class="dc-var-name">{{ child.name }}</span>
-                                  <span class="dc-var-sep">:</span>
-
-                                  @if (isEditingVariable(variable.variablesReference, child.name)) {
-                                    <form
-                                      class="dc-inline-edit-form"
-                                      (submit)="commitVariableEdit($event)"
-                                    >
-                                      <input
-                                        type="text"
-                                        class="dc-inline-input"
-                                        [attr.aria-label]="'Edit value for ' + child.name"
-                                        [value]="editingVar()?.value ?? ''"
-                                        (input)="onEditVariableInput($event)"
-                                        (keydown.escape)="cancelVariableEdit()"
-                                      />
-                                      <button type="submit" class="dc-mini-btn dc-mini-accent">
-                                        Save
-                                      </button>
-                                      <button
-                                        type="button"
-                                        class="dc-mini-btn"
-                                        (click)="cancelVariableEdit()"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </form>
-                                  } @else {
-                                    <span
-                                      class="dc-var-value"
-                                      [class.dc-var-changed]="child.changed"
-                                    >
-                                      {{ formatVarValue(child) }}
-                                    </span>
-                                    @if (child.varType; as cvt) {
-                                      <span class="dc-var-type">{{ cvt }}</span>
-                                    }
-                                  }
-                                </div>
-
-                                <div class="dc-var-actions">
-                                  <button
-                                    type="button"
-                                    class="dc-micro-btn"
-                                    title="Edit property value"
-                                    [attr.aria-label]="'Edit ' + child.name"
-                                    (click)="startVariableEdit(variable.variablesReference, child)"
-                                  >
-                                    <dc-icon name="edit" [size]="11" tone="muted" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="dc-micro-btn"
-                                    title="Add property to Watch"
-                                    [attr.aria-label]="
-                                      'Watch ' + (child.evaluateName ?? child.name)
-                                    "
-                                    (click)="addVariableToWatch(child)"
-                                  >
-                                    <dc-icon name="eye" [size]="11" tone="muted" />
-                                  </button>
-                                </div>
-                              </li>
-                            }
-                          }
-                        }
-                      </ul>
-                    }
-                  </section>
+                @if (editingVar(); as draft) {
+                  <form class="dc-inline-edit-bar" (submit)="commitVariableEdit($event)">
+                    <span class="dc-var-name">{{ draft.name }} =</span>
+                    <input
+                      type="text"
+                      class="dc-inline-input"
+                      [attr.aria-label]="'Edit value for ' + draft.name"
+                      [value]="draft.value"
+                      (input)="onEditVariableInput($event)"
+                      (keydown.escape)="cancelVariableEdit()"
+                    />
+                    <button type="submit" class="dc-mini-btn dc-mini-accent">Save</button>
+                    <button type="button" class="dc-mini-btn" (click)="cancelVariableEdit()">
+                      Cancel
+                    </button>
+                  </form>
                 }
-              }
 
-              <section class="dc-watch-section" aria-label="Watch expressions">
+                @if (!debug.isPaused()) {
+                  <div class="dc-empty-state">
+                    Start a debug session and pause at a breakpoint to inspect Locals, Closures, and
+                    inline values.
+                  </div>
+                } @else if (variableGridRows().length === 0) {
+                  <div class="dc-empty-state">No matching variables in active frame.</div>
+                } @else {
+                  <div class="dc-grid-wrapper">
+                    <dc-data-grid
+                      [tableModel]="variablesTableModel()"
+                      [tableOptions]="variablesTableOptions"
+                      ariaLabel="Debug variables"
+                    />
+                  </div>
+                }
+              </section>
+
+              <section class="dc-grid-pane dc-grid-pane-watch" aria-label="Watch expressions">
                 <div class="dc-scope-header">
                   <span class="dc-scope-name">Watch</span>
-                  <button
-                    type="button"
-                    class="dc-micro-btn"
-                    title="Re-evaluate all watches"
-                    aria-label="Refresh watch expressions"
-                    [disabled]="!debug.isPaused()"
-                    (click)="debug.refreshWatches()"
-                  >
-                    <dc-icon name="refresh" [size]="11" tone="muted" />
-                  </button>
+                  <span class="dc-scope-count">{{ watchGridRows().length }}</span>
+                  <div class="dc-var-actions">
+                    @if (selectedWatchRow(); as wRow) {
+                      <button
+                        type="button"
+                        class="dc-chip-btn dc-chip-danger"
+                        (click)="debug.removeWatch(wRow.watch.id)"
+                      >
+                        Remove
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="dc-micro-btn"
+                      title="Re-evaluate all watches"
+                      aria-label="Refresh watch expressions"
+                      [disabled]="!debug.isPaused()"
+                      (click)="debug.refreshWatches()"
+                    >
+                      <dc-icon name="refresh" [size]="11" tone="muted" />
+                    </button>
+                  </div>
                 </div>
 
                 <form class="dc-watch-form" (submit)="submitWatch($event)">
@@ -497,42 +379,16 @@ interface NewBreakpointDraft {
                   </button>
                 </form>
 
-                @if (debug.watches().length === 0) {
+                @if (watchGridRows().length === 0) {
                   <div class="dc-scope-empty">No watch expressions added.</div>
                 } @else {
-                  <ul class="dc-var-list">
-                    @for (watch of debug.watches(); track watch.id) {
-                      <li class="dc-var-row">
-                        <div class="dc-var-main">
-                          <span class="dc-var-name">{{ watch.expression }}</span>
-                          <span class="dc-var-sep">=</span>
-                          @if (watch.evaluation; as ev) {
-                            @if (ev.isError) {
-                              <span class="dc-watch-error" [title]="ev.errorMessage ?? 'Error'">
-                                {{ ev.errorMessage ?? 'Error' }}
-                              </span>
-                            } @else {
-                              <span class="dc-var-value">{{ ev.result }}</span>
-                              @if (ev.varType; as wvt) {
-                                <span class="dc-var-type">{{ wvt }}</span>
-                              }
-                            }
-                          } @else {
-                            <span class="dc-var-muted">not available</span>
-                          }
-                        </div>
-                        <button
-                          type="button"
-                          class="dc-micro-btn"
-                          title="Remove watch"
-                          [attr.aria-label]="'Remove watch ' + watch.expression"
-                          (click)="debug.removeWatch(watch.id)"
-                        >
-                          <dc-icon name="trash" [size]="11" tone="muted" />
-                        </button>
-                      </li>
-                    }
-                  </ul>
+                  <div class="dc-grid-wrapper">
+                    <dc-data-grid
+                      [tableModel]="watchTableModel()"
+                      [tableOptions]="watchTableOptions"
+                      ariaLabel="Debug watch expressions"
+                    />
+                  </div>
                 }
               </section>
             </div>
@@ -565,50 +421,19 @@ interface NewBreakpointDraft {
               </button>
             </div>
 
-            <div class="dc-list-scroll">
-              @if (debug.visibleStackFrames().length === 0) {
-                <div class="dc-empty-state">
-                  No active call stack. Pause execution to inspect frames.
-                </div>
-              } @else {
-                <ul class="dc-frame-list">
-                  @for (frame of debug.visibleStackFrames(); track frame.id) {
-                    @if (frame.isAsyncBoundary) {
-                      <li class="dc-async-divider" aria-label="Async stack boundary">
-                        <span class="dc-async-badge">{{ frame.name }}</span>
-                      </li>
-                    } @else {
-                      <li>
-                        <button
-                          type="button"
-                          class="dc-frame-btn"
-                          [class.active]="debug.activeFrameId() === frame.id"
-                          [class.library]="frame.isLibrary"
-                          (click)="onSelectFrame(frame)"
-                        >
-                          <span class="dc-frame-left">
-                            @if (frame.filePath; as fp) {
-                              <dc-file-icon [path]="fp" [size]="13" />
-                            } @else {
-                              <dc-icon name="layers" [size]="13" tone="muted" />
-                            }
-                            <span class="dc-frame-name">{{ frame.name }}</span>
-                            @if (frame.isLibrary) {
-                              <span class="dc-tag-muted">library</span>
-                            }
-                          </span>
-                          <span class="dc-frame-loc">
-                            {{ frame.sourceName ?? formatFile(frame.filePath ?? '') }}:{{
-                              frame.line
-                            }}:{{ frame.column }}
-                          </span>
-                        </button>
-                      </li>
-                    }
-                  }
-                </ul>
-              }
-            </div>
+            @if (frameGridRows().length === 0) {
+              <div class="dc-empty-state">
+                No active call stack. Pause execution to inspect frames.
+              </div>
+            } @else {
+              <div class="dc-grid-wrapper dc-grid-fill">
+                <dc-data-grid
+                  [tableModel]="callStackTableModel()"
+                  [tableOptions]="callStackTableOptions"
+                  ariaLabel="Debug call stack"
+                />
+              </div>
+            }
           }
 
           @case ('breakpoints') {
@@ -741,251 +566,136 @@ interface NewBreakpointDraft {
               </form>
             }
 
-            <div class="dc-list-scroll">
-              @for (group of debug.breakpointsByGroup(); track group.name) {
-                <section
-                  class="dc-bp-group"
-                  [class.muted]="debug.breakpointsMuted() || !group.enabled"
+            @if (debug.breakpointGroups().length > 0) {
+              <div class="dc-group-strip" aria-label="Breakpoint groups">
+                @for (grp of debug.breakpointGroups(); track grp.name) {
+                  <label class="dc-bp-group-chip">
+                    <input
+                      type="checkbox"
+                      [checked]="grp.enabled"
+                      [attr.aria-label]="'Toggle breakpoint group ' + grp.name"
+                      (change)="debug.toggleGroup(grp.name)"
+                    />
+                    <span>{{ grp.name }}</span>
+                  </label>
+                }
+              </div>
+            }
+
+            @if (selectedBreakpointRow(); as bpRow) {
+              <div class="dc-subbar dc-bp-action-bar">
+                <span class="dc-bp-selected-label">{{ bpRow.location }}</span>
+                <button
+                  type="button"
+                  class="dc-chip-btn"
+                  (click)="debug.toggleBreakpointEnabled(bpRow.breakpoint.id)"
                 >
-                  <div class="dc-bp-group-header">
-                    @if (!group.isUngrouped) {
-                      <label class="dc-bp-group-toggle">
-                        <input
-                          type="checkbox"
-                          [checked]="group.enabled"
-                          [attr.aria-label]="'Toggle breakpoint group ' + group.name"
-                          (change)="debug.toggleGroup(group.name)"
-                        />
-                        <span class="dc-bp-group-name">{{ group.name }}</span>
-                        <span class="dc-tab-count">
-                          {{ group.activeCount }}/{{ group.breakpoints.length }}
-                        </span>
-                      </label>
-                    } @else {
-                      <span class="dc-bp-group-toggle">
-                        <span class="dc-bp-group-name">{{ group.name }}</span>
-                        <span class="dc-tab-count">
-                          {{ group.activeCount }}/{{ group.breakpoints.length }}
-                        </span>
-                      </span>
+                  {{ bpRow.breakpoint.enabled ? 'Disable' : 'Enable' }}
+                </button>
+                <button
+                  type="button"
+                  class="dc-chip-btn"
+                  (click)="
+                    emitLocation(
+                      bpRow.breakpoint.filePath,
+                      bpRow.breakpoint.line,
+                      bpRow.breakpoint.column ?? 1
+                    )
+                  "
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  class="dc-chip-btn"
+                  (click)="toggleEditBreakpoint(bpRow.breakpoint)"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  class="dc-chip-btn dc-chip-danger"
+                  (click)="debug.removeBreakpoint(bpRow.breakpoint.id)"
+                >
+                  Remove
+                </button>
+              </div>
+            }
+
+            @if (editingBp(); as bpDraft) {
+              <form class="dc-inline-card-form" (submit)="commitBreakpointEdit($event)">
+                <div class="dc-form-grid">
+                  <select
+                    class="dc-inline-select"
+                    aria-label="Edit breakpoint kind"
+                    [value]="bpDraft.kind"
+                    (change)="updateEditBpKind($event)"
+                  >
+                    <option value="line">Line</option>
+                    <option value="conditional">Conditional</option>
+                    <option value="hitCount">Hit Count</option>
+                    <option value="logpoint">Logpoint</option>
+                  </select>
+                  <select
+                    class="dc-inline-select"
+                    aria-label="Assign breakpoint group"
+                    [value]="bpDraft.group"
+                    (change)="updateEditBpGroup($event)"
+                  >
+                    <option value="">Ungrouped</option>
+                    @for (grp of debug.breakpointGroups(); track grp.name) {
+                      <option [value]="grp.name">{{ grp.name }}</option>
                     }
-                    @if (!group.isUngrouped) {
-                      <button
-                        type="button"
-                        class="dc-micro-btn"
-                        title="Delete breakpoint group"
-                        [attr.aria-label]="'Delete group ' + group.name"
-                        (click)="debug.deleteBreakpointGroup(group.name)"
-                      >
-                        <dc-icon name="trash" [size]="11" tone="muted" />
-                      </button>
-                    }
-                  </div>
-
-                  @if (group.breakpoints.length === 0) {
-                    <div class="dc-scope-empty">No breakpoints in this group.</div>
-                  } @else {
-                    <ul class="dc-bp-list">
-                      @for (bp of group.breakpoints; track bp.id) {
-                        <li class="dc-bp-item">
-                          <div class="dc-bp-row">
-                            <input
-                              type="checkbox"
-                              [checked]="bp.enabled"
-                              [attr.aria-label]="
-                                'Toggle breakpoint at ' + formatFile(bp.filePath) + ':' + bp.line
-                              "
-                              (change)="debug.toggleBreakpointEnabled(bp.id)"
-                            />
-                            <dc-icon [name]="bpIconName(bp)" [size]="13" [tone]="bpIconTone(bp)" />
-                            <button
-                              type="button"
-                              class="dc-bp-link"
-                              (click)="emitLocation(bp.filePath, bp.line, bp.column ?? 1)"
-                            >
-                              <span class="dc-bp-file">{{ formatFile(bp.filePath) }}</span>
-                              <span class="dc-bp-line">:{{ bp.line }}</span>
-                            </button>
-
-                            @if (bpDetailBadge(bp); as detail) {
-                              <span class="dc-bp-detail" [title]="detail">{{ detail }}</span>
-                            }
-
-                            <div class="dc-var-actions">
-                              <button
-                                type="button"
-                                class="dc-micro-btn"
-                                title="Configure Condition, Hit Count, or Logpoint"
-                                [attr.aria-label]="
-                                  'Configure breakpoint at ' +
-                                  formatFile(bp.filePath) +
-                                  ':' +
-                                  bp.line
-                                "
-                                (click)="toggleEditBreakpoint(bp)"
-                              >
-                                <dc-icon name="edit" [size]="11" tone="muted" />
-                              </button>
-                              <button
-                                type="button"
-                                class="dc-micro-btn"
-                                title="Remove breakpoint"
-                                [attr.aria-label]="
-                                  'Remove breakpoint at ' + formatFile(bp.filePath) + ':' + bp.line
-                                "
-                                (click)="debug.removeBreakpoint(bp.id)"
-                              >
-                                <dc-icon name="close" [size]="11" tone="muted" />
-                              </button>
-                            </div>
-                          </div>
-
-                          @if (editingBp()?.id === bp.id) {
-                            <form class="dc-bp-editor" (submit)="commitBreakpointEdit($event)">
-                              <div class="dc-form-grid">
-                                <select
-                                  class="dc-inline-select"
-                                  aria-label="Edit breakpoint kind"
-                                  [value]="editingBp()?.kind ?? 'line'"
-                                  (change)="updateEditBpKind($event)"
-                                >
-                                  <option value="line">Line</option>
-                                  <option value="conditional">Conditional</option>
-                                  <option value="hitCount">Hit Count</option>
-                                  <option value="logpoint">Logpoint</option>
-                                </select>
-                                <select
-                                  class="dc-inline-select"
-                                  aria-label="Assign breakpoint group"
-                                  [value]="editingBp()?.group ?? ''"
-                                  (change)="updateEditBpGroup($event)"
-                                >
-                                  <option value="">Ungrouped</option>
-                                  @for (grp of debug.breakpointGroups(); track grp.name) {
-                                    <option [value]="grp.name">{{ grp.name }}</option>
-                                  }
-                                </select>
-                              </div>
-                              @if ((editingBp()?.kind ?? 'line') !== 'line') {
-                                <input
-                                  type="text"
-                                  class="dc-inline-input"
-                                  [attr.aria-label]="
-                                    expressionPlaceholder(editingBp()?.kind ?? 'conditional')
-                                  "
-                                  [placeholder]="
-                                    expressionPlaceholder(editingBp()?.kind ?? 'conditional')
-                                  "
-                                  [value]="editingBp()?.expression ?? ''"
-                                  (input)="updateEditBpExpression($event)"
-                                />
-                              }
-                              <div class="dc-form-actions">
-                                <button type="submit" class="dc-mini-btn dc-mini-accent">
-                                  Apply
-                                </button>
-                                <button
-                                  type="button"
-                                  class="dc-mini-btn"
-                                  (click)="editingBp.set(null)"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </form>
-                          }
-                        </li>
-                      }
-                    </ul>
-                  }
-                </section>
-              }
-
-              <section class="dc-bp-group" aria-label="Exception breakpoints">
-                <div class="dc-bp-group-header">
-                  <span class="dc-bp-group-name">Exception Breakpoints</span>
+                  </select>
                 </div>
-                <ul class="dc-bp-list">
-                  @for (flt of debug.exceptionFilters(); track flt.filter) {
-                    <li class="dc-bp-item">
-                      <label class="dc-exception-row">
-                        <input
-                          type="checkbox"
-                          [checked]="flt.enabled"
-                          (change)="debug.toggleExceptionFilter(flt.filter)"
-                        />
-                        <span>{{ flt.label }}</span>
-                      </label>
-                    </li>
-                  }
-                </ul>
-              </section>
+                @if (bpDraft.kind !== 'line') {
+                  <input
+                    type="text"
+                    class="dc-inline-input"
+                    [attr.aria-label]="expressionPlaceholder(bpDraft.kind)"
+                    [placeholder]="expressionPlaceholder(bpDraft.kind)"
+                    [value]="bpDraft.expression"
+                    (input)="updateEditBpExpression($event)"
+                  />
+                }
+                <div class="dc-form-actions">
+                  <button type="submit" class="dc-mini-btn dc-mini-accent">Apply</button>
+                  <button type="button" class="dc-mini-btn" (click)="editingBp.set(null)">
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            }
+
+            @if (breakpointGridRows().length === 0) {
+              <div class="dc-empty-state">No breakpoints configured.</div>
+            } @else {
+              <div class="dc-grid-wrapper dc-grid-fill">
+                <dc-data-grid
+                  [tableModel]="breakpointsTableModel()"
+                  [tableOptions]="breakpointsTableOptions"
+                  ariaLabel="Debug breakpoints"
+                />
+              </div>
+            }
+
+            <div class="dc-exception-bar" aria-label="Exception breakpoints">
+              <span class="dc-scope-name">Exceptions:</span>
+              @for (flt of debug.exceptionFilters(); track flt.filter) {
+                <label class="dc-bp-group-chip">
+                  <input
+                    type="checkbox"
+                    [checked]="flt.enabled"
+                    (change)="debug.toggleExceptionFilter(flt.filter)"
+                  />
+                  <span>{{ flt.label }}</span>
+                </label>
+              }
             </div>
           }
 
           @case ('console') {
-            <div class="dc-subbar">
-              <span class="dc-console-meta"> {{ debug.consoleEntries().length }} message(s) </span>
-              <button
-                type="button"
-                class="dc-chip-btn"
-                [disabled]="debug.consoleEntries().length === 0"
-                (click)="debug.clearConsole()"
-              >
-                Clear Console
-              </button>
-            </div>
-
-            <div
-              class="dc-console-log"
-              role="log"
-              aria-live="polite"
-              aria-label="Debug console output"
-            >
-              @if (debug.consoleEntries().length === 0) {
-                <div class="dc-empty-state">Debug console output and logpoints appear here.</div>
-              } @else {
-                @for (entry of debug.consoleEntries(); track entry.id) {
-                  <div class="dc-console-line" [attr.data-kind]="entry.kind">
-                    <span class="dc-console-time">{{ entry.timestamp }}</span>
-                    <span class="dc-console-prefix">{{ consolePrefix(entry) }}</span>
-                    <span class="dc-console-text">{{ entry.text }}</span>
-                    @if (entry.varType; as vt) {
-                      <span class="dc-var-type">{{ vt }}</span>
-                    }
-                    @if (entry.source && entry.line) {
-                      <button
-                        type="button"
-                        class="dc-link-btn dc-console-src"
-                        (click)="emitLocation(entry.source, entry.line, 1)"
-                      >
-                        {{ formatFile(entry.source) }}:{{ entry.line }}
-                      </button>
-                    }
-                  </div>
-                }
-              }
-            </div>
-
-            <form class="dc-repl-form" (submit)="submitRepl($event)">
-              <span class="dc-repl-prompt" aria-hidden="true">&gt;</span>
-              <label class="dc-sr-only" for="dc-repl-input"
-                >Evaluate expression in active frame</label
-              >
-              <input
-                id="dc-repl-input"
-                type="text"
-                class="dc-repl-input"
-                placeholder="Evaluate expression (e.g. user.name, subtotal * 0.1)..."
-                [value]="replInput()"
-                (input)="onReplInput($event)"
-                (keydown)="onReplKeydown($event)"
-              />
-              <button type="submit" class="dc-mini-btn dc-mini-accent">
-                <dc-icon name="send" [size]="11" />
-                <span>Eval</span>
-              </button>
-            </form>
+            <dc-debug-console (openLocation)="openLocation.emit($event)" />
           }
         }
       </div>
@@ -1013,7 +723,9 @@ interface NewBreakpointDraft {
     }
 
     .dc-debug-panel,
-    .dc-tab-body {
+    .dc-tab-body,
+    .dc-split-grids,
+    .dc-grid-pane {
       display: flex;
       flex-direction: column;
       min-height: 0;
@@ -1028,12 +740,34 @@ interface NewBreakpointDraft {
       font-size: var(--dc-font-size-ui);
     }
 
-    .dc-tab-body {
+    .dc-tab-body,
+    .dc-split-grids {
       flex: 1;
     }
 
+    .dc-grid-pane-main {
+      flex: 3 1 0;
+      border-bottom: 1px solid var(--dc-border);
+    }
+
+    .dc-grid-pane-watch {
+      flex: 2 1 0;
+    }
+
+    .dc-grid-wrapper {
+      flex: 1;
+      min-height: 96px;
+      overflow: hidden;
+    }
+
+    .dc-grid-fill {
+      min-height: 140px;
+    }
+
     .dc-debug-header,
-    .dc-subbar {
+    .dc-subbar,
+    .dc-group-strip,
+    .dc-exception-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -1048,15 +782,23 @@ interface NewBreakpointDraft {
       background: var(--dc-bg-header);
     }
 
-    .dc-subbar {
+    .dc-subbar,
+    .dc-group-strip,
+    .dc-exception-bar {
       padding: 5px 8px;
       background: var(--dc-bg-surface);
+    }
+
+    .dc-exception-bar {
+      border-top: 1px solid var(--dc-border-subtle);
+      border-bottom: none;
     }
 
     .dc-launch-group,
     .dc-debug-toolbar,
     .dc-form-grid,
-    .dc-form-actions {
+    .dc-form-actions,
+    .dc-var-actions {
       display: flex;
       align-items: center;
       gap: 6px;
@@ -1072,11 +814,15 @@ interface NewBreakpointDraft {
       flex-shrink: 0;
     }
 
+    .dc-var-actions {
+      margin-inline-start: auto;
+      gap: 4px;
+    }
+
     .dc-launch-select,
     .dc-thread-select,
     .dc-inline-select,
-    .dc-inline-input,
-    .dc-repl-input {
+    .dc-inline-input {
       min-height: 24px;
       padding: 2px 6px;
       border: 1px solid var(--dc-border);
@@ -1092,14 +838,9 @@ interface NewBreakpointDraft {
       flex: 1;
     }
 
-    .dc-inline-input,
-    .dc-repl-input {
+    .dc-inline-input {
       flex: 1;
       font-family: var(--dc-font-mono);
-    }
-
-    .dc-repl-input {
-      background: var(--dc-bg-surface-alt);
     }
 
     .dc-line-input {
@@ -1193,6 +934,26 @@ interface NewBreakpointDraft {
       color: var(--dc-accent-fg);
     }
 
+    .dc-micro-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      min-height: 24px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      cursor: pointer;
+      flex: none;
+    }
+
+    .dc-micro-btn:hover:not(:disabled) {
+      background: var(--dc-bg-hover);
+      border-color: var(--dc-border-subtle);
+    }
+
     .dc-exec-banner {
       display: flex;
       align-items: center;
@@ -1210,8 +971,7 @@ interface NewBreakpointDraft {
       white-space: nowrap;
     }
 
-    .dc-exec-inline-count,
-    .dc-console-src {
+    .dc-exec-inline-count {
       margin-inline-start: auto;
       font-family: var(--dc-font-mono);
       font-size: 10px;
@@ -1306,270 +1066,63 @@ interface NewBreakpointDraft {
       outline: none;
     }
 
-    .dc-vars-scroll,
-    .dc-list-scroll {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-    }
-
-    .dc-empty-state {
-      padding: 18px 14px;
-      text-align: center;
-      color: var(--dc-text-muted);
-      font-size: 12px;
-    }
-
-    .dc-scope-section,
-    .dc-watch-section,
-    .dc-bp-group,
-    .dc-bp-item {
-      border-bottom: 1px solid var(--dc-border-subtle);
-    }
-
-    .dc-bp-group.muted {
-      opacity: 0.6;
-    }
-
-    .dc-scope-header,
-    .dc-bp-group-header {
+    .dc-scope-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 4px 8px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       font-size: 11px;
       font-weight: 600;
-    }
-
-    .dc-scope-empty {
-      padding: 6px 12px;
-      font-size: 11px;
-      color: var(--dc-text-muted);
-    }
-
-    .dc-var-list,
-    .dc-frame-list,
-    .dc-bp-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-    }
-
-    .dc-var-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 3px 8px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-    }
-
-    .dc-var-row[data-changed='true'] {
-      background: color-mix(in oklab, var(--dc-accent) 10%, transparent);
-    }
-
-    .dc-var-child {
-      padding-inline-start: 26px;
-    }
-
-    .dc-var-main,
-    .dc-inline-edit-form,
-    .dc-watch-form {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .dc-var-main {
-      overflow: hidden;
-    }
-
-    .dc-watch-form {
-      padding: 6px 8px;
-      border-bottom: 1px solid var(--dc-border-subtle);
-    }
-
-    .dc-expand-btn,
-    .dc-micro-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 24px;
-      min-height: 24px;
-      padding: 0;
-      border: 1px solid transparent;
-      border-radius: var(--dc-radius-sm);
-      background: transparent;
-      color: var(--dc-text);
-      cursor: pointer;
-      flex: none;
-    }
-
-    .dc-expand-btn:hover,
-    .dc-micro-btn:hover:not(:disabled) {
-      background: var(--dc-bg-hover);
-      border-color: var(--dc-border-subtle);
-    }
-
-    .dc-expand-spacer {
-      width: 24px;
-      flex: none;
-    }
-
-    .dc-var-name {
-      color: var(--syn-property);
-      font-weight: 600;
-      white-space: nowrap;
-    }
-
-    .dc-var-sep,
-    .dc-bp-line,
-    .dc-console-time,
-    .dc-frame-loc,
-    .dc-console-meta {
-      color: var(--dc-text-muted);
-    }
-
-    .dc-var-value,
-    .dc-watch-error,
-    .dc-frame-name,
-    .dc-bp-detail {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .dc-var-value {
-      color: var(--syn-string);
-    }
-
-    .dc-var-changed {
-      color: var(--dc-accent);
-      font-weight: 600;
-    }
-
-    .dc-var-type {
-      color: var(--syn-type);
-      font-size: 10px;
-      white-space: nowrap;
-    }
-
-    .dc-var-muted {
-      color: var(--dc-text-muted);
-      font-style: italic;
-    }
-
-    .dc-watch-error {
-      color: var(--dc-danger);
-    }
-
-    .dc-var-actions {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
       flex-shrink: 0;
     }
 
-    .dc-frame-btn {
+    .dc-inline-edit-bar,
+    .dc-watch-form {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      width: 100%;
-      min-height: 28px;
-      padding: 4px 10px;
-      border: none;
-      border-bottom: 1px solid var(--dc-border-subtle);
-      background: transparent;
-      color: var(--dc-text);
-      text-align: left;
-      cursor: pointer;
-      font-size: 12px;
-    }
-
-    .dc-frame-btn:hover {
-      background: var(--dc-bg-hover);
-    }
-
-    .dc-frame-btn.active {
-      background: var(--dc-bg-selected);
-      font-weight: 600;
-    }
-
-    .dc-frame-btn.library {
-      opacity: 0.65;
-    }
-
-    .dc-frame-left {
-      display: inline-flex;
-      align-items: center;
       gap: 6px;
-      min-width: 0;
-      overflow: hidden;
-    }
-
-    .dc-frame-name,
-    .dc-frame-loc,
-    .dc-async-badge,
-    .dc-bp-detail {
-      font-family: var(--dc-font-mono);
-    }
-
-    .dc-frame-loc {
-      font-size: 11px;
-      white-space: nowrap;
-    }
-
-    .dc-tag-muted {
-      padding: 0 4px;
-      border-radius: var(--dc-radius-sm);
-      border: 1px solid var(--dc-border);
-      font-size: 10px;
-      color: var(--dc-text-muted);
-    }
-
-    .dc-async-divider {
-      padding: 3px 10px;
-      background: var(--dc-bg-surface-alt);
+      padding: 5px 8px;
+      background: var(--dc-bg-surface);
       border-bottom: 1px solid var(--dc-border-subtle);
-      text-align: center;
-      font-size: 10px;
-      color: var(--dc-text-muted);
+      flex-shrink: 0;
     }
 
-    .dc-inline-card-form,
-    .dc-bp-editor {
+    .dc-inline-card-form {
       display: flex;
       flex-direction: column;
       gap: 6px;
       padding: 8px 10px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border);
+      flex-shrink: 0;
     }
 
-    .dc-bp-group-toggle {
+    .dc-var-name,
+    .dc-bp-selected-label {
+      color: var(--syn-property);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 180px;
+    }
+
+    .dc-bp-group-chip {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-size: 11px;
       cursor: pointer;
     }
 
-    .dc-bp-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 10px;
-      min-height: 28px;
-    }
-
-    .dc-bp-link,
     .dc-link-btn {
       display: inline-flex;
       align-items: center;
@@ -1584,111 +1137,17 @@ interface NewBreakpointDraft {
       min-height: 24px;
     }
 
-    .dc-bp-link:hover,
     .dc-link-btn:hover {
       text-decoration: underline;
       background: var(--dc-bg-hover);
     }
 
-    .dc-bp-file {
-      font-weight: 600;
-    }
-
-    .dc-bp-detail {
-      flex: 1;
-      min-width: 0;
-      padding: 1px 6px;
-      border-radius: var(--dc-radius-sm);
-      background: var(--dc-bg-surface-alt);
-      border: 1px solid var(--dc-border-subtle);
+    .dc-empty-state,
+    .dc-scope-empty {
+      padding: 16px 12px;
+      text-align: center;
       color: var(--dc-text-muted);
-      font-size: 10px;
-    }
-
-    .dc-exception-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 10px;
       font-size: 12px;
-      cursor: pointer;
-    }
-
-    .dc-console-meta {
-      font-size: 11px;
-      margin-inline-end: auto;
-    }
-
-    .dc-console-log {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 6px 8px;
-      background: var(--ed-bg);
-      color: var(--ed-text);
-      font-family: var(--dc-font-mono);
-      font-size: 11px;
-      line-height: 1.5;
-    }
-
-    .dc-console-line {
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
-      padding: 2px 4px;
-      border-radius: var(--dc-radius-sm);
-    }
-
-    .dc-console-line[data-kind='error'],
-    .dc-console-line[data-kind='stderr'] {
-      color: var(--dc-danger);
-      background: var(--ed-diff-removed);
-    }
-
-    .dc-console-line[data-kind='logpoint'] {
-      color: var(--dc-accent);
-      background: color-mix(in oklab, var(--dc-accent) 10%, transparent);
-    }
-
-    .dc-console-line[data-kind='input'] {
-      color: var(--dc-text-muted);
-    }
-
-    .dc-console-line[data-kind='result'] {
-      color: var(--dc-success);
-    }
-
-    .dc-console-time {
-      font-size: 10px;
-      flex-shrink: 0;
-    }
-
-    .dc-console-prefix {
-      font-weight: 600;
-      flex-shrink: 0;
-    }
-
-    .dc-console-text {
-      flex: 1;
-      min-width: 0;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .dc-repl-form {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 8px;
-      background: var(--dc-bg-surface);
-      border-top: 1px solid var(--dc-border);
-      flex-shrink: 0;
-    }
-
-    .dc-repl-prompt {
-      font-family: var(--dc-font-mono);
-      font-weight: 700;
-      color: var(--dc-accent);
     }
 
     button:focus-visible,
@@ -1712,9 +1171,9 @@ export class DebugPanelComponent implements OnInit {
   readonly activeTab = signal<DebugPanelTabId>('variables');
 
   readonly watchInput = signal<string>('');
-  readonly replInput = signal<string>('');
-  readonly replHistory = signal<readonly string[]>([]);
-  readonly replHistoryIndex = signal<number>(-1);
+  readonly selectedVariableIndex = signal<number>(0);
+  readonly selectedWatchIndex = signal<number>(0);
+  readonly selectedBreakpointIndex = signal<number>(0);
 
   readonly editingVar = signal<VariableEditDraft | null>(null);
   readonly editingBp = signal<BreakpointEditorDraft | null>(null);
@@ -1729,6 +1188,85 @@ export class DebugPanelComponent implements OnInit {
     expression: '',
     group: 'Checkout Flow',
   });
+
+  readonly variableGridRows = computed<readonly DebugVariableGridRow[]>(() =>
+    buildVariableGridRows(
+      this.debug.filteredScopeViews(),
+      this.debug.variablesByRef(),
+      this.debug.expandedVarRefs(),
+      this.debug.numberFormat(),
+    ),
+  );
+
+  readonly selectedVariableRow = computed<DebugVariableGridRow | null>(() => {
+    const rows = this.variableGridRows();
+    return rows[this.selectedVariableIndex()] ?? rows[0] ?? null;
+  });
+
+  readonly variablesTableModel = computed<TableModelIf>(() =>
+    createVariablesTableModel(this.variableGridRows()),
+  );
+
+  readonly variablesTableOptions: Partial<TableOptions> = createSingleRowSelectionOptions(
+    (rowIndex) => {
+      this.selectedVariableIndex.set(rowIndex);
+    },
+  );
+
+  readonly watchGridRows = computed<readonly DebugWatchGridRow[]>(() =>
+    buildWatchGridRows(this.debug.watches()),
+  );
+
+  readonly selectedWatchRow = computed<DebugWatchGridRow | null>(() => {
+    const rows = this.watchGridRows();
+    return rows[this.selectedWatchIndex()] ?? rows[0] ?? null;
+  });
+
+  readonly watchTableModel = computed<TableModelIf>(() =>
+    createWatchTableModel(this.watchGridRows()),
+  );
+
+  readonly watchTableOptions: Partial<TableOptions> = createSingleRowSelectionOptions(
+    (rowIndex) => {
+      this.selectedWatchIndex.set(rowIndex);
+    },
+  );
+
+  readonly frameGridRows = computed<readonly DebugFrameGridRow[]>(() =>
+    buildCallStackGridRows(this.debug.visibleStackFrames(), this.debug.activeFrameId()),
+  );
+
+  readonly callStackTableModel = computed<TableModelIf>(() =>
+    createCallStackTableModel(this.frameGridRows()),
+  );
+
+  readonly callStackTableOptions: Partial<TableOptions> = createSingleRowSelectionOptions(
+    (rowIndex) => {
+      const row = this.frameGridRows()[rowIndex];
+      if (row && !row.frame.isAsyncBoundary) {
+        void this.onSelectFrame(row.frame);
+      }
+    },
+  );
+
+  readonly breakpointGridRows = computed<readonly DebugBreakpointGridRow[]>(() =>
+    buildBreakpointGridRows(this.debug.breakpoints(), this.debug.breakpointsMuted()),
+  );
+
+  readonly selectedBreakpointRow = computed<DebugBreakpointGridRow | null>(() => {
+    const rows = this.breakpointGridRows();
+    return rows[this.selectedBreakpointIndex()] ?? rows[0] ?? null;
+  });
+
+  readonly breakpointsTableModel = computed<TableModelIf>(() =>
+    createBreakpointsTableModel(this.breakpointGridRows()),
+  );
+
+  readonly breakpointsTableOptions: Partial<TableOptions> = createSingleRowSelectionOptions(
+    (rowIndex) => {
+      this.selectedBreakpointIndex.set(rowIndex);
+    },
+  );
 
   readonly sessionStateLabel = computed<string>(() => {
     switch (this.debug.sessionState()) {
@@ -1858,23 +1396,7 @@ export class DebugPanelComponent implements OnInit {
 
   onVariableSearchInput(event: Event): void {
     this.debug.setVariableSearchQuery((event.target as HTMLInputElement).value);
-  }
-
-  isVarExpanded(ref: number): boolean {
-    return this.debug.expandedVarRefs().has(ref);
-  }
-
-  childVariables(ref: number): readonly DebugVariable[] {
-    return this.debug.variablesByRef().get(ref) ?? [];
-  }
-
-  formatVarValue(variable: DebugVariable): string {
-    return formatVariableDisplayValue(variable, this.debug.numberFormat());
-  }
-
-  isEditingVariable(variablesReference: number, name: string): boolean {
-    const draft = this.editingVar();
-    return draft !== null && draft.variablesReference === variablesReference && draft.name === name;
+    this.selectedVariableIndex.set(0);
   }
 
   startVariableEdit(variablesReference: number, variable: DebugVariable): void {
@@ -2058,38 +1580,6 @@ export class DebugPanelComponent implements OnInit {
     this.editingBp.set(null);
   }
 
-  bpIconName(bp: BreakpointSpec): DcIconName {
-    return resolveBreakpointKind(bp) === 'logpoint' ? 'logpoint' : 'breakpoint';
-  }
-
-  bpIconTone(bp: BreakpointSpec): DcIconTone {
-    if (!bp.enabled || this.debug.breakpointsMuted()) {
-      return 'muted';
-    }
-    const kind = resolveBreakpointKind(bp);
-    if (kind === 'logpoint') {
-      return 'accent';
-    }
-    if (kind === 'conditional' || kind === 'hitCount') {
-      return 'warning';
-    }
-    return 'danger';
-  }
-
-  bpDetailBadge(bp: BreakpointSpec): string | null {
-    const kind = resolveBreakpointKind(bp);
-    if (kind === 'logpoint' && bp.logMessage) {
-      return `log: ${bp.logMessage}`;
-    }
-    if (kind === 'conditional' && bp.condition) {
-      return `when: ${bp.condition}`;
-    }
-    if (kind === 'hitCount' && bp.hitCondition) {
-      return `hit: ${bp.hitCondition}`;
-    }
-    return null;
-  }
-
   expressionPlaceholder(kind: BreakpointKind): string {
     switch (kind) {
       case 'conditional':
@@ -2101,66 +1591,6 @@ export class DebugPanelComponent implements OnInit {
       case 'line':
         return '';
     }
-  }
-
-  consolePrefix(entry: DebugConsoleEntry): string {
-    switch (entry.kind) {
-      case 'input':
-        return '>';
-      case 'result':
-        return '<';
-      case 'error':
-      case 'stderr':
-        return '!';
-      case 'logpoint':
-        return 'L';
-      default:
-        return '*';
-    }
-  }
-
-  onReplInput(event: Event): void {
-    this.replInput.set((event.target as HTMLInputElement).value);
-  }
-
-  onReplKeydown(event: KeyboardEvent): void {
-    const history = this.replHistory();
-    if (history.length === 0) {
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      const idx = this.replHistoryIndex();
-      const next = idx < 0 ? history.length - 1 : Math.max(0, idx - 1);
-      this.replHistoryIndex.set(next);
-      this.replInput.set(history[next] ?? '');
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      const idx = this.replHistoryIndex();
-      if (idx < 0) {
-        return;
-      }
-      if (idx >= history.length - 1) {
-        this.replHistoryIndex.set(-1);
-        this.replInput.set('');
-      } else {
-        const next = idx + 1;
-        this.replHistoryIndex.set(next);
-        this.replInput.set(history[next] ?? '');
-      }
-    }
-  }
-
-  async submitRepl(event: Event): Promise<void> {
-    event.preventDefault();
-    const expr = this.replInput().trim();
-    if (!expr) {
-      return;
-    }
-    this.replHistory.update((prev) => [...prev.slice(-49), expr]);
-    this.replHistoryIndex.set(-1);
-    this.replInput.set('');
-    await this.debug.evaluateRepl(expr);
   }
 
   formatFile(filePath: string): string {

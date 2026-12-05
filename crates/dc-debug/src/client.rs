@@ -1,5 +1,9 @@
 //! Asynchronous Debug Adapter Protocol (DAP 1.60+) client over stdio, TCP, or in-memory streams.
 
+use crate::advanced::{
+    DataBreakpoint, DataBreakpointAccess, DisassemblyInstruction, FunctionBreakpoint, GotoTarget,
+    HexMemorySnapshot, StepInTarget, build_hex_memory_rows,
+};
 use crate::models::{
     BreakpointSpec, DebugAdapterKind, DebugEvaluateContext, DebugEvent, DebugScope,
     DebugSessionSnapshot, DebugSessionState, DebugStackFrame, DebugThread, DebugVariable,
@@ -10,6 +14,7 @@ use crate::protocol::{
     encode_dap_message, read_dap_message,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -17,11 +22,37 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+/// Response from DAP `dataBreakpointInfo` describing whether a variable can be watched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataBreakpointInfoResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_id: Option<String>,
+    pub description: String,
+    #[serde(default)]
+    pub access_types: Vec<DataBreakpointAccess>,
+    #[serde(default)]
+    pub can_persist: bool,
+}
+
+/// Source entry returned by DAP `loadedSources`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedSourceInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_reference: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -183,7 +214,7 @@ impl DapClient {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -205,8 +236,28 @@ impl DapClient {
                 "debug adapter child process missing stdout handle",
             )
         })?;
+        let stderr = child.stderr.take();
 
         let client = Self::from_io(session_id, name, adapter_kind, stdout, stdin);
+        if let Some(stderr_pipe) = stderr {
+            let sid = client.session_id.clone();
+            let ev_tx = client.events.clone();
+            let stderr_handle = tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr_pipe).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let _ = ev_tx.send(DebugEvent::Output {
+                        session_id: sid.clone(),
+                        category: OutputCategory::Stderr,
+                        output: format!("{line}\n"),
+                        source: None,
+                        line: None,
+                    });
+                }
+            });
+            if let Ok(mut tasks) = client.tasks.try_lock() {
+                tasks.push(stderr_handle);
+            }
+        }
         if let Ok(mut guard) = client.child.try_lock() {
             *guard = Some(child);
         }
@@ -861,6 +912,417 @@ impl DapClient {
         Ok(())
     }
 
+    /// Requests a live debuggee restart via DAP `restart`.
+    pub async fn restart(&self, arguments: Option<Value>) -> DcResult<()> {
+        let epoch_before = self.state_epoch();
+        let _ = self
+            .send_checked_request("restart", arguments.or_else(|| Some(json!({}))))
+            .await?;
+        self.set_state_if_epoch(epoch_before, DebugSessionState::Running, None);
+        Ok(())
+    }
+
+    /// Disassembles instructions starting at `memory_reference` via DAP `disassemble`.
+    pub async fn disassemble(
+        &self,
+        memory_reference: &str,
+        offset: i64,
+        instruction_offset: i64,
+        instruction_count: u32,
+        resolve_symbols: bool,
+    ) -> DcResult<Vec<DisassemblyInstruction>> {
+        let args = json!({
+            "memoryReference": memory_reference,
+            "offset": offset,
+            "instructionOffset": instruction_offset,
+            "instructionCount": instruction_count.max(1),
+            "resolveSymbols": resolve_symbols,
+        });
+        let body = self.send_checked_request("disassemble", Some(args)).await?;
+        let items = body
+            .as_ref()
+            .and_then(|v| v.get("instructions"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let address = item.get("address").and_then(Value::as_str)?.to_owned();
+                let instruction = item
+                    .get("instruction")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let opcodes = item
+                    .get("instructionBytes")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let symbol = item
+                    .get("symbol")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let source_file = item
+                    .get("location")
+                    .and_then(|l| l.get("path").or_else(|| l.get("name")))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let line = item.get("line").and_then(Value::as_u64).map(|n| n as u32);
+                Some(DisassemblyInstruction {
+                    address,
+                    opcodes,
+                    instruction,
+                    symbol,
+                    source_file,
+                    line,
+                })
+            })
+            .collect())
+    }
+
+    /// Reads raw memory via DAP `readMemory` and formats a [`HexMemorySnapshot`] alongside raw bytes.
+    pub async fn read_memory(
+        &self,
+        memory_reference: &str,
+        offset: i64,
+        count: usize,
+        prev_bytes: Option<&[u8]>,
+    ) -> DcResult<(HexMemorySnapshot, Vec<u8>)> {
+        let args = json!({
+            "memoryReference": memory_reference,
+            "offset": offset,
+            "count": count.max(1),
+        });
+        let body = self.send_checked_request("readMemory", Some(args)).await?;
+        let address_str = body
+            .as_ref()
+            .and_then(|v| v.get("address"))
+            .and_then(Value::as_str)
+            .unwrap_or(memory_reference)
+            .to_owned();
+        let data_b64 = body
+            .as_ref()
+            .and_then(|v| v.get("data"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let raw_bytes = decode_base64_standard(data_b64)?;
+        let base_address = parse_hex_or_dec_address(&address_str);
+        let bytes_per_row = 16;
+        let rows = build_hex_memory_rows(base_address, &raw_bytes, prev_bytes, bytes_per_row);
+        let snapshot = HexMemorySnapshot {
+            memory_reference: address_str,
+            base_address,
+            bytes_per_row,
+            total_bytes: raw_bytes.len(),
+            rows,
+        };
+        Ok((snapshot, raw_bytes))
+    }
+
+    /// Writes raw bytes to target memory via DAP `writeMemory`, returning bytes written.
+    pub async fn write_memory(
+        &self,
+        memory_reference: &str,
+        offset: i64,
+        data: &[u8],
+        allow_partial: bool,
+    ) -> DcResult<usize> {
+        let args = json!({
+            "memoryReference": memory_reference,
+            "offset": offset,
+            "allowPartial": allow_partial,
+            "data": encode_base64_standard(data),
+        });
+        let body = self.send_checked_request("writeMemory", Some(args)).await?;
+        let written = body
+            .as_ref()
+            .and_then(|v| v.get("bytesWritten"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(data.len());
+        Ok(written)
+    }
+
+    /// Syncs function breakpoints via DAP `setFunctionBreakpoints`.
+    pub async fn set_function_breakpoints(
+        &self,
+        breakpoints: &[FunctionBreakpoint],
+    ) -> DcResult<Vec<FunctionBreakpoint>> {
+        let wire_bps: Vec<Value> = breakpoints
+            .iter()
+            .filter(|bp| bp.enabled)
+            .map(|bp| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("name".to_owned(), json!(bp.name));
+                if let Some(ref cond) = bp.condition {
+                    obj.insert("condition".to_owned(), json!(cond));
+                }
+                if let Some(ref hit) = bp.hit_condition {
+                    obj.insert("hitCondition".to_owned(), json!(hit));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        let body = self
+            .send_checked_request(
+                "setFunctionBreakpoints",
+                Some(json!({ "breakpoints": wire_bps })),
+            )
+            .await?;
+        let results = body
+            .as_ref()
+            .and_then(|v| v.get("breakpoints"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut merged = Vec::with_capacity(breakpoints.len());
+        let mut enabled_idx = 0usize;
+        for bp in breakpoints {
+            let mut next = bp.clone();
+            if bp.enabled {
+                if let Some(wire) = results.get(enabled_idx) {
+                    next.verified = wire
+                        .get("verified")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                enabled_idx += 1;
+            } else {
+                next.verified = false;
+            }
+            merged.push(next);
+        }
+        Ok(merged)
+    }
+
+    /// Queries DAP `dataBreakpointInfo` for a variable or expression to obtain a watchpoint `dataId`.
+    pub async fn data_breakpoint_info(
+        &self,
+        variables_reference: Option<u64>,
+        name: &str,
+        frame_id: Option<u64>,
+    ) -> DcResult<DataBreakpointInfoResponse> {
+        let mut args = serde_json::Map::new();
+        if let Some(vref) = variables_reference {
+            args.insert("variablesReference".to_owned(), json!(vref));
+        }
+        args.insert("name".to_owned(), json!(name));
+        if let Some(fid) = frame_id {
+            args.insert("frameId".to_owned(), json!(fid));
+        }
+        let body = self
+            .send_checked_request("dataBreakpointInfo", Some(Value::Object(args)))
+            .await?
+            .unwrap_or(Value::Null);
+        let data_id = body
+            .get("dataId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let description = body
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let access_types = body
+            .get("accessTypes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|s| match s {
+                        "read" => Some(DataBreakpointAccess::Read),
+                        "write" => Some(DataBreakpointAccess::Write),
+                        "readWrite" => Some(DataBreakpointAccess::ReadWrite),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let can_persist = body
+            .get("canPersist")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(DataBreakpointInfoResponse {
+            data_id,
+            description,
+            access_types,
+            can_persist,
+        })
+    }
+
+    /// Syncs data breakpoints (watchpoints) via DAP `setDataBreakpoints`.
+    pub async fn set_data_breakpoints(
+        &self,
+        breakpoints: &[DataBreakpoint],
+    ) -> DcResult<Vec<DataBreakpoint>> {
+        let wire_bps: Vec<Value> = breakpoints
+            .iter()
+            .filter(|bp| bp.enabled)
+            .map(|bp| {
+                let mut obj = serde_json::Map::new();
+                obj.insert("dataId".to_owned(), json!(bp.data_id));
+                obj.insert(
+                    "accessType".to_owned(),
+                    json!(bp.access_type.dap_wire_value()),
+                );
+                if let Some(ref cond) = bp.condition {
+                    obj.insert("condition".to_owned(), json!(cond));
+                }
+                if let Some(ref hit) = bp.hit_condition {
+                    obj.insert("hitCondition".to_owned(), json!(hit));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        let body = self
+            .send_checked_request(
+                "setDataBreakpoints",
+                Some(json!({ "breakpoints": wire_bps })),
+            )
+            .await?;
+        let results = body
+            .as_ref()
+            .and_then(|v| v.get("breakpoints"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut merged = Vec::with_capacity(breakpoints.len());
+        let mut enabled_idx = 0usize;
+        for bp in breakpoints {
+            let mut next = bp.clone();
+            if bp.enabled {
+                if let Some(wire) = results.get(enabled_idx) {
+                    next.verified = wire
+                        .get("verified")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+                enabled_idx += 1;
+            } else {
+                next.verified = false;
+            }
+            merged.push(next);
+        }
+        Ok(merged)
+    }
+
+    /// Queries callable targets on the active line via DAP `stepInTargets`.
+    pub async fn step_in_targets(&self, frame_id: u64) -> DcResult<Vec<StepInTarget>> {
+        let body = self
+            .send_checked_request("stepInTargets", Some(json!({ "frameId": frame_id })))
+            .await?;
+        let targets = body
+            .as_ref()
+            .and_then(|v| v.get("targets"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(targets
+            .iter()
+            .filter_map(|t| {
+                Some(StepInTarget {
+                    id: t.get("id").and_then(Value::as_u64)?,
+                    label: t.get("label").and_then(Value::as_str)?.to_owned(),
+                    line: t.get("line").and_then(Value::as_u64).map(|n| n as u32),
+                    column: t.get("column").and_then(Value::as_u64).map(|n| n as u32),
+                })
+            })
+            .collect())
+    }
+
+    /// Queries valid jump locations via DAP `gotoTargets`.
+    pub async fn goto_targets(
+        &self,
+        source_path: &str,
+        line: u32,
+        column: Option<u32>,
+    ) -> DcResult<Vec<GotoTarget>> {
+        let mut args = serde_json::Map::new();
+        args.insert("source".to_owned(), json!({ "path": source_path }));
+        args.insert("line".to_owned(), json!(line));
+        if let Some(col) = column {
+            args.insert("column".to_owned(), json!(col));
+        }
+        let body = self
+            .send_checked_request("gotoTargets", Some(Value::Object(args)))
+            .await?;
+        let targets = body
+            .as_ref()
+            .and_then(|v| v.get("targets"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(targets
+            .iter()
+            .filter_map(|t| {
+                Some(GotoTarget {
+                    id: t.get("id").and_then(Value::as_u64)?,
+                    label: t.get("label").and_then(Value::as_str)?.to_owned(),
+                    line: t.get("line").and_then(Value::as_u64)? as u32,
+                    column: t.get("column").and_then(Value::as_u64).map(|n| n as u32),
+                    instruction_pointer_reference: t
+                        .get("instructionPointerReference")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect())
+    }
+
+    /// Jumps execution to `target_id` on `thread_id` via DAP `goto`.
+    pub async fn goto(&self, thread_id: u64, target_id: u64) -> DcResult<()> {
+        let _ = self
+            .send_checked_request(
+                "goto",
+                Some(json!({ "threadId": thread_id, "targetId": target_id })),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Queries all currently loaded sources via DAP `loadedSources`.
+    pub async fn loaded_sources(&self) -> DcResult<Vec<LoadedSourceInfo>> {
+        let body = self
+            .send_checked_request("loadedSources", Some(json!({})))
+            .await?;
+        let sources = body
+            .as_ref()
+            .and_then(|v| v.get("sources"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(sources
+            .iter()
+            .filter_map(|s| {
+                let path = s.get("path").and_then(Value::as_str).map(str::to_owned);
+                let name = s
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| path.clone())?;
+                Some(LoadedSourceInfo {
+                    name,
+                    path,
+                    source_reference: s.get("sourceReference").and_then(Value::as_u64),
+                    origin: s.get("origin").and_then(Value::as_str).map(str::to_owned),
+                })
+            })
+            .collect())
+    }
+
+    /// Returns a snapshot of previously captured variable display values for inline-diff detection.
+    pub fn previous_variables_map(&self) -> BTreeMap<String, String> {
+        let rt = self
+            .runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        rt.previous_vars.clone()
+    }
+
     /// Sends DAP `disconnect` to end the debug adapter session.
     pub async fn disconnect(&self, terminate_debuggee: bool) -> DcResult<()> {
         let _ = self
@@ -974,29 +1436,222 @@ async fn dispatch_incoming_message(
             handle_dap_event(session_id, &event_msg, runtime, events);
         }
         DapMessage::Request(reverse_req) => {
-            handle_reverse_request(reverse_req, write_tx, next_seq);
+            handle_reverse_request(session_id, reverse_req, write_tx, next_seq, events);
         }
     }
 }
 
 fn handle_reverse_request(
+    session_id: &str,
     req: DapRequest,
     write_tx: &mpsc::UnboundedSender<Vec<u8>>,
     next_seq: &Arc<AtomicU64>,
+    events: &broadcast::Sender<DebugEvent>,
 ) {
     let seq = next_seq.fetch_add(1, Ordering::Relaxed);
-    let reply = DapMessage::response_err(
-        seq,
-        req.seq,
-        req.command.clone(),
-        format!(
-            "reverse request '{}' is not supported by client",
-            req.command
+    let reply = match req.command.as_str() {
+        "runInTerminal" => handle_run_in_terminal_reverse_request(session_id, seq, &req, events),
+        "startDebugging" => {
+            let child_name = req
+                .arguments
+                .as_ref()
+                .and_then(|v| v.get("configuration"))
+                .and_then(|c| c.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("child target");
+            let _ = events.send(DebugEvent::Output {
+                session_id: session_id.to_owned(),
+                category: OutputCategory::Console,
+                output: format!("[DAP] Accepted child debug target request: {child_name}\n"),
+                source: None,
+                line: None,
+            });
+            DapMessage::response_ok(seq, req.seq, "startDebugging", Some(json!({})))
+        }
+        _ => DapMessage::response_err(
+            seq,
+            req.seq,
+            req.command.clone(),
+            format!(
+                "reverse request '{}' is not supported by client",
+                req.command
+            ),
         ),
-    );
+    };
     if let Ok(framed) = encode_dap_message(&reply) {
         let _ = write_tx.send(framed);
     }
+}
+
+fn handle_run_in_terminal_reverse_request(
+    session_id: &str,
+    reply_seq: u64,
+    req: &DapRequest,
+    events: &broadcast::Sender<DebugEvent>,
+) -> DapMessage {
+    let Some(args_arr) = req
+        .arguments
+        .as_ref()
+        .and_then(|v| v.get("args"))
+        .and_then(Value::as_array)
+    else {
+        return DapMessage::response_err(
+            reply_seq,
+            req.seq,
+            "runInTerminal",
+            "runInTerminal reverse request missing 'args' array",
+        );
+    };
+    let argv: Vec<String> = args_arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let Some((program, rest)) = argv.split_first() else {
+        return DapMessage::response_err(
+            reply_seq,
+            req.seq,
+            "runInTerminal",
+            "runInTerminal reverse request 'args' array is empty",
+        );
+    };
+
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(cwd) = req
+        .arguments
+        .as_ref()
+        .and_then(|v| v.get("cwd"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        cmd.current_dir(cwd);
+    }
+    if let Some(env_map) = req
+        .arguments
+        .as_ref()
+        .and_then(|v| v.get("env"))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in env_map {
+            if let Some(val_str) = v.as_str() {
+                cmd.env(k, val_str);
+            } else if v.is_null() {
+                cmd.env_remove(k);
+            }
+        }
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            let _ = events.send(DebugEvent::Output {
+                session_id: session_id.to_owned(),
+                category: OutputCategory::Console,
+                output: format!(
+                    "[DAP runInTerminal] Spawned '{}' (pid={pid})\n",
+                    argv.join(" ")
+                ),
+                source: None,
+                line: None,
+            });
+            DapMessage::response_ok(
+                reply_seq,
+                req.seq,
+                "runInTerminal",
+                Some(json!({ "processId": pid })),
+            )
+        }
+        Err(err) => DapMessage::response_err(
+            reply_seq,
+            req.seq,
+            "runInTerminal",
+            format!("failed to spawn runInTerminal command '{program}': {err}"),
+        ),
+    }
+}
+
+fn parse_hex_or_dec_address(raw: &str) -> u64 {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).unwrap_or(0)
+    } else {
+        trimmed.parse::<u64>().unwrap_or(0)
+    }
+}
+
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn decode_base64_standard(input: &str) -> DcResult<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !clean.len().is_multiple_of(4) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "invalid base64 memory payload length",
+        ));
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let a = val(chunk[0])
+            .ok_or_else(|| DcError::new(DcErrorCode::InvalidInput, "invalid base64 character"))?;
+        let b = val(chunk[1])
+            .ok_or_else(|| DcError::new(DcErrorCode::InvalidInput, "invalid base64 character"))?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or_else(|| {
+                DcError::new(DcErrorCode::InvalidInput, "invalid base64 character")
+            })?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or_else(|| {
+                    DcError::new(DcErrorCode::InvalidInput, "invalid base64 character")
+                })?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn handle_dap_event(
@@ -1355,4 +2010,226 @@ fn parse_variable(item: &Value) -> Option<DebugVariable> {
         changed: false,
         pinned: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::MockDapSession;
+    use crate::protocol::encode_dap_bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn speaks_strict_dap_wire_protocol_and_handles_reverse_requests() {
+        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(&mut server_io);
+            let req = read_dap_message(&mut reader)
+                .await
+                .expect("read initialize")
+                .expect("request");
+            let req_seq = match req {
+                DapMessage::Request(r) => {
+                    assert_eq!(r.command, "initialize");
+                    let args = r.arguments.expect("initialize args");
+                    assert_eq!(
+                        args.get("supportsRunInTerminalRequest")
+                            .and_then(Value::as_bool),
+                        Some(true)
+                    );
+                    assert_eq!(
+                        args.get("supportsMemoryReferences")
+                            .and_then(Value::as_bool),
+                        Some(true)
+                    );
+                    r.seq
+                }
+                other => panic!("expected initialize request, got {other:?}"),
+            };
+
+            // Send an authentic raw wire JSON response using DAP-spec `"request_seq"` (NOT camelCase).
+            let raw_resp = format!(
+                r#"{{"seq":1,"type":"response","request_seq":{req_seq},"success":true,"command":"initialize","body":{{"supportsConfigurationDoneRequest":true,"supportsDisassembleRequest":true,"supportsReadMemoryRequest":true}}}}"#
+            );
+            let framed = encode_dap_bytes(raw_resp.as_bytes());
+            reader
+                .get_mut()
+                .write_all(&framed)
+                .await
+                .expect("write init resp");
+            reader.get_mut().flush().await.expect("flush init resp");
+
+            // Send a reverse `startDebugging` request from adapter -> client and verify `"request_seq"` in reply.
+            let rev = r#"{"seq":2,"type":"request","command":"startDebugging","arguments":{"request":"launch","configuration":{"name":"Child Node"}}}"#;
+            reader
+                .get_mut()
+                .write_all(&encode_dap_bytes(rev.as_bytes()))
+                .await
+                .expect("write reverse req");
+            reader.get_mut().flush().await.expect("flush reverse req");
+
+            // Read raw bytes of reverse-request reply to confirm exact wire format `"request_seq":2`.
+            let mut header_line = String::new();
+            reader
+                .read_line(&mut header_line)
+                .await
+                .expect("read header");
+            let content_len: usize = header_line
+                .trim()
+                .strip_prefix("Content-Length:")
+                .expect("content-length")
+                .trim()
+                .parse()
+                .expect("len");
+            let mut sep = String::new();
+            reader.read_line(&mut sep).await.expect("read sep");
+            let mut body_bytes = vec![0u8; content_len];
+            reader.read_exact(&mut body_bytes).await.expect("read body");
+            let reply_json = String::from_utf8(body_bytes).expect("utf8");
+            assert!(
+                reply_json.contains("\"request_seq\":2"),
+                "reverse reply must use snake_case request_seq: {reply_json}"
+            );
+            assert!(reply_json.contains("\"success\":true"));
+        });
+
+        let client = DapClient::from_io(
+            "strict-1",
+            "Strict",
+            DebugAdapterKind::CodeLldb,
+            client_r,
+            client_w,
+        );
+        let caps = client.initialize("codelldb").await.expect("initialize");
+        assert!(caps.supports_disassemble_request);
+        assert!(caps.supports_read_memory_request);
+
+        server_task
+            .await
+            .expect("server verified strict wire format");
+        client.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn executes_full_advanced_dap_commands_against_mock_adapter() {
+        let session = MockDapSession::spawn("adv-1");
+        let client = session.client();
+        let caps = client.initialize("mock").await.expect("initialize");
+        assert!(caps.supports_disassemble_request);
+        assert!(caps.supports_read_memory_request);
+        assert!(caps.supports_data_breakpoints);
+        assert!(caps.supports_loaded_sources_request);
+
+        let insns = client
+            .disassemble("0x100003f40", 0, 0, 4, true)
+            .await
+            .expect("disassemble");
+        assert!(!insns.is_empty());
+
+        let (mem, raw) = client
+            .read_memory("0x00007ff600104000", 0, 16, None)
+            .await
+            .expect("read_memory");
+        assert_eq!(mem.total_bytes, raw.len());
+        assert!(!mem.rows.is_empty());
+
+        let written = client
+            .write_memory("0x00007ff600104000", 0, b"TEST", false)
+            .await
+            .expect("write_memory");
+        assert!(written >= 3);
+
+        let fbps = client
+            .set_function_breakpoints(&[FunctionBreakpoint {
+                id: "f1".into(),
+                name: "calculateTotal".into(),
+                condition: None,
+                hit_condition: None,
+                enabled: true,
+                verified: false,
+            }])
+            .await
+            .expect("set_function_breakpoints");
+        assert_eq!(fbps.len(), 1);
+        assert!(fbps[0].verified);
+
+        let info = client
+            .data_breakpoint_info(Some(101), "total", Some(1))
+            .await
+            .expect("data_breakpoint_info");
+        assert_eq!(info.data_id.as_deref(), Some("mem:total"));
+
+        let dbps = client
+            .set_data_breakpoints(&[DataBreakpoint {
+                id: "d1".into(),
+                data_id: "mem:total".into(),
+                label: "total".into(),
+                access_type: DataBreakpointAccess::Write,
+                condition: None,
+                hit_condition: None,
+                enabled: true,
+                verified: false,
+            }])
+            .await
+            .expect("set_data_breakpoints");
+        assert!(dbps[0].verified);
+
+        let step_targets = client.step_in_targets(1).await.expect("step_in_targets");
+        assert!(!step_targets.is_empty());
+
+        let goto_targets = client
+            .goto_targets("/workspace/src/checkout.ts", 8, None)
+            .await
+            .expect("goto_targets");
+        assert!(!goto_targets.is_empty());
+        client.goto(1, goto_targets[0].id).await.expect("goto");
+
+        let sources = client.loaded_sources().await.expect("loaded_sources");
+        assert!(!sources.is_empty());
+
+        client.restart(None).await.expect("restart");
+        client.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streams_adapter_stderr_into_output_events() {
+        let client = DapClient::spawn_stdio(
+            "stderr-1",
+            "Stderr Test",
+            DebugAdapterKind::LldbDap,
+            Path::new("/bin/sh"),
+            &[
+                "-c".to_owned(),
+                "echo 'adapter diag error' >&2; sleep 0.05".to_owned(),
+            ],
+            None,
+            &BTreeMap::new(),
+        )
+        .expect("spawn sh");
+
+        let mut rx = client.subscribe();
+        let mut saw_stderr = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                && let DebugEvent::Output {
+                    category: OutputCategory::Stderr,
+                    output,
+                    ..
+                } = ev
+                && output.contains("adapter diag error")
+            {
+                saw_stderr = true;
+                break;
+            }
+        }
+        assert!(
+            saw_stderr,
+            "expected adapter stderr to be emitted as Output event"
+        );
+        client.shutdown().await.expect("shutdown");
+    }
 }

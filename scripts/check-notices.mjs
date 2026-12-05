@@ -22,6 +22,8 @@ const requiredAttributions = [
   '@xterm/xterm',
   'similar',
   'rusqlite',
+  'reqwest',
+  'rustls',
 ];
 
 const missing = requiredAttributions.filter(

@@ -1,14 +1,20 @@
 use crate::discovery::{
-    extract_cargo_package_name, is_js_ts_file, is_rust_source_file, workspace_walker,
+    discover_workspace_tests, extract_cargo_package_name, is_js_ts_file, is_rust_source_file,
+    workspace_walker,
 };
 use crate::models::{
     AffectedTestTarget, ImpactReason, LiveTestingPlan, TestFramework, TestNode, TestNodeKind,
     normalize_rel_path,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
+use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::sync::mpsc;
 
 /// Default file-save debounce window for Live Unit Testing background runs.
 pub const DEFAULT_LIVE_DEBOUNCE_MS: u64 = 300;
@@ -36,6 +42,32 @@ pub fn plan_affected_tests(
     changed_files: &[String],
     workspace_root: &Path,
     discovered_tests: &[TestNode],
+) -> DcResult<LiveTestingPlan> {
+    plan_affected_tests_inner(changed_files, workspace_root, discovered_tests, None)
+}
+
+/// Incremental variant of [`plan_affected_tests`] reusing a pre-built [`IncrementalImportGraph`]
+/// so file saves avoid full workspace rescans.
+pub fn plan_affected_tests_incremental(
+    changed_files: &[String],
+    workspace_root: &Path,
+    discovered_tests: &[TestNode],
+    graph: &mut IncrementalImportGraph,
+) -> DcResult<LiveTestingPlan> {
+    let rels: Vec<String> = changed_files
+        .iter()
+        .map(|p| to_workspace_rel_path(p, workspace_root))
+        .filter(|p| !p.is_empty())
+        .collect();
+    graph.update_files(&rels);
+    plan_affected_tests_inner(changed_files, workspace_root, discovered_tests, Some(graph))
+}
+
+fn plan_affected_tests_inner(
+    changed_files: &[String],
+    workspace_root: &Path,
+    discovered_tests: &[TestNode],
+    cached_graph: Option<&IncrementalImportGraph>,
 ) -> DcResult<LiveTestingPlan> {
     if !workspace_root.exists() || !workspace_root.is_dir() {
         return Err(DcError::with_path(
@@ -124,8 +156,15 @@ pub fn plan_affected_tests(
             }
         }
 
-        // Step 3: Transitive ES/TS import graph tracing
-        let reverse_graph = build_js_reverse_import_graph(workspace_root);
+        // Step 3: Transitive ES/TS import graph tracing (incremental graph if cached, else one-shot)
+        let owned_graph;
+        let reverse_graph: &HashMap<String, Vec<String>> = match cached_graph {
+            Some(g) => g.reverse_edges(),
+            None => {
+                owned_graph = IncrementalImportGraph::build(workspace_root);
+                owned_graph.reverse_edges()
+            }
+        };
         for changed in &js_changed {
             let mut visited: HashSet<String> = HashSet::new();
             let mut queue: VecDeque<String> = VecDeque::new();
@@ -576,69 +615,302 @@ fn read_string_literal(source: &str, start: usize) -> Option<(String, usize)> {
     None
 }
 
-fn build_js_reverse_import_graph(workspace_root: &Path) -> HashMap<String, Vec<String>> {
-    let mut js_files: HashSet<String> = HashSet::new();
-    let mut pkg_entries: HashMap<String, String> = HashMap::new();
-    let mut file_paths: Vec<(String, PathBuf)> = Vec::new();
-
-    for entry in workspace_walker(workspace_root).build().flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let rel = path
-            .strip_prefix(workspace_root)
-            .map(|p| normalize_rel_path(&p.to_string_lossy()))
-            .unwrap_or_default();
-        if rel.is_empty() {
-            continue;
-        }
-
-        if path.file_name().and_then(|n| n.to_str()) == Some("package.json") {
-            if let Ok(content) = fs::read_to_string(path)
-                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
-                && let Some(pkg_name) = val.get("name").and_then(serde_json::Value::as_str)
-            {
-                let pkg_dir = path
-                    .parent()
-                    .and_then(|d| d.strip_prefix(workspace_root).ok())
-                    .map(|p| normalize_rel_path(&p.to_string_lossy()))
-                    .unwrap_or_default();
-                pkg_entries.insert(pkg_name.to_string(), pkg_dir);
-            }
-            continue;
-        }
-
-        if is_js_ts_file(path) {
-            js_files.insert(rel.clone());
-            file_paths.push((rel, path.to_path_buf()));
-        }
-    }
-
-    let mut reverse_graph: HashMap<String, Vec<String>> = HashMap::new();
-
-    for (rel_file, abs_path) in file_paths {
-        let Ok(content) = fs::read_to_string(&abs_path) else {
-            continue;
-        };
-        for spec in extract_ts_js_imports(&content) {
-            if let Some(target) = resolve_js_import(&rel_file, &spec, &js_files, &pkg_entries) {
-                reverse_graph
-                    .entry(target)
-                    .or_default()
-                    .push(rel_file.clone());
-            }
-        }
-    }
-
-    reverse_graph
+#[derive(Debug, Clone)]
+struct TsPathAlias {
+    pattern: String,
+    targets: Vec<String>,
 }
 
-fn resolve_js_import(
+/// Incremental reverse-import graph supporting relative imports, workspace packages,
+/// and `tsconfig.json` / `tsconfig.base.json` `compilerOptions.paths` + `baseUrl`.
+#[derive(Debug, Clone)]
+pub struct IncrementalImportGraph {
+    workspace_root: PathBuf,
+    js_files: HashSet<String>,
+    pkg_entries: HashMap<String, String>,
+    tsconfig_base_url: String,
+    tsconfig_paths: Vec<TsPathAlias>,
+    forward_edges: HashMap<String, Vec<String>>,
+    reverse_edges: HashMap<String, Vec<String>>,
+}
+
+impl IncrementalImportGraph {
+    /// Builds an initial import graph by scanning `workspace_root` once.
+    pub fn build(workspace_root: &Path) -> Self {
+        let mut js_files: HashSet<String> = HashSet::new();
+        let mut pkg_entries: HashMap<String, String> = HashMap::new();
+        let mut file_paths: Vec<(String, PathBuf)> = Vec::new();
+
+        for entry in workspace_walker(workspace_root).build().flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(workspace_root)
+                .map(|p| normalize_rel_path(&p.to_string_lossy()))
+                .unwrap_or_default();
+            if rel.is_empty() {
+                continue;
+            }
+
+            if path.file_name().and_then(|n| n.to_str()) == Some("package.json") {
+                if let Ok(content) = fs::read_to_string(path)
+                    && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
+                    && let Some(pkg_name) = val.get("name").and_then(serde_json::Value::as_str)
+                {
+                    let pkg_dir = path
+                        .parent()
+                        .and_then(|d| d.strip_prefix(workspace_root).ok())
+                        .map(|p| normalize_rel_path(&p.to_string_lossy()))
+                        .unwrap_or_default();
+                    pkg_entries.insert(pkg_name.to_string(), pkg_dir);
+                }
+                continue;
+            }
+
+            if is_js_ts_file(path) {
+                js_files.insert(rel.clone());
+                file_paths.push((rel, path.to_path_buf()));
+            }
+        }
+
+        let (tsconfig_base_url, tsconfig_paths) = load_tsconfig_paths(workspace_root);
+        let mut graph = Self {
+            workspace_root: workspace_root.to_path_buf(),
+            js_files,
+            pkg_entries,
+            tsconfig_base_url,
+            tsconfig_paths,
+            forward_edges: HashMap::new(),
+            reverse_edges: HashMap::new(),
+        };
+
+        for (rel_file, abs_path) in file_paths {
+            graph.reindex_single_file(&rel_file, &abs_path);
+        }
+
+        graph
+    }
+
+    /// Incrementally refreshes forward and reverse import edges for only the modified `changed_rels`.
+    pub fn update_files(&mut self, changed_rels: &[String]) {
+        let mut reload_tsconfig = false;
+        for rel in changed_rels {
+            let norm = normalize_rel_path(rel);
+            if norm.ends_with("tsconfig.json") || norm.ends_with("tsconfig.base.json") {
+                reload_tsconfig = true;
+            }
+            let abs = self.workspace_root.join(&norm);
+            if !is_js_ts_file(&abs) {
+                continue;
+            }
+            if abs.is_file() {
+                self.js_files.insert(norm.clone());
+                self.reindex_single_file(&norm, &abs);
+            } else {
+                self.js_files.remove(&norm);
+                self.remove_edges_for(&norm);
+            }
+        }
+        if reload_tsconfig {
+            let (base_url, paths) = load_tsconfig_paths(&self.workspace_root);
+            self.tsconfig_base_url = base_url;
+            self.tsconfig_paths = paths;
+            let all_files: Vec<String> = self.js_files.iter().cloned().collect();
+            for rel in all_files {
+                let abs = self.workspace_root.join(&rel);
+                self.reindex_single_file(&rel, &abs);
+            }
+        }
+    }
+
+    /// Returns the reverse dependency map (`imported_file -> Vec<importing_files>`).
+    pub fn reverse_edges(&self) -> &HashMap<String, Vec<String>> {
+        &self.reverse_edges
+    }
+
+    fn remove_edges_for(&mut self, importer_rel: &str) {
+        if let Some(old_targets) = self.forward_edges.remove(importer_rel) {
+            for target in old_targets {
+                if let Some(importers) = self.reverse_edges.get_mut(&target) {
+                    importers.retain(|entry| entry != importer_rel);
+                    if importers.is_empty() {
+                        self.reverse_edges.remove(&target);
+                    }
+                }
+            }
+        }
+    }
+
+    fn reindex_single_file(&mut self, rel_file: &str, abs_path: &Path) {
+        self.remove_edges_for(rel_file);
+        let Ok(content) = fs::read_to_string(abs_path) else {
+            return;
+        };
+        let mut resolved_targets = Vec::new();
+        for spec in extract_ts_js_imports(&content) {
+            if let Some(target) = resolve_js_import_with_tsconfig(
+                rel_file,
+                &spec,
+                &self.js_files,
+                &self.pkg_entries,
+                &self.tsconfig_base_url,
+                &self.tsconfig_paths,
+            ) && !resolved_targets.contains(&target)
+            {
+                resolved_targets.push(target);
+            }
+        }
+        for target in &resolved_targets {
+            self.reverse_edges
+                .entry(target.clone())
+                .or_default()
+                .push(rel_file.to_string());
+        }
+        if !resolved_targets.is_empty() {
+            self.forward_edges
+                .insert(rel_file.to_string(), resolved_targets);
+        }
+    }
+}
+
+fn strip_jsonc_comments_and_trailing_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            out.push(b as char);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    // Strip trailing commas before `}` or `]`.
+    let mut cleaned = String::with_capacity(out.len());
+    let chars: Vec<char> = out.chars().collect();
+    let mut j = 0;
+    in_str = false;
+    escaped = false;
+    while j < chars.len() {
+        let ch = chars[j];
+        if in_str {
+            cleaned.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            j += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            cleaned.push(ch);
+            j += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut k = j + 1;
+            while k < chars.len() && chars[k].is_whitespace() {
+                k += 1;
+            }
+            if k < chars.len() && (chars[k] == '}' || chars[k] == ']') {
+                j += 1;
+                continue;
+            }
+        }
+        cleaned.push(ch);
+        j += 1;
+    }
+    cleaned
+}
+
+fn load_tsconfig_paths(workspace_root: &Path) -> (String, Vec<TsPathAlias>) {
+    let mut base_url = String::new();
+    let mut aliases = Vec::new();
+    for name in ["tsconfig.base.json", "tsconfig.json"] {
+        let path = workspace_root.join(name);
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let cleaned = strip_jsonc_comments_and_trailing_commas(&raw);
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+            continue;
+        };
+        let Some(opts) = val.get("compilerOptions") else {
+            continue;
+        };
+        if let Some(bu) = opts.get("baseUrl").and_then(serde_json::Value::as_str) {
+            let norm = normalize_rel_path(bu.trim_start_matches("./"));
+            if norm != "." {
+                base_url = norm;
+            }
+        }
+        if let Some(paths_obj) = opts.get("paths").and_then(serde_json::Value::as_object) {
+            for (pattern, targets_val) in paths_obj {
+                let targets: Vec<String> = targets_val
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(|s| normalize_rel_path(s.trim_start_matches("./")))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !targets.is_empty() {
+                    aliases.push(TsPathAlias {
+                        pattern: pattern.clone(),
+                        targets,
+                    });
+                }
+            }
+        }
+    }
+    (base_url, aliases)
+}
+
+fn resolve_js_import_with_tsconfig(
     from_rel: &str,
     specifier: &str,
     known_files: &HashSet<String>,
     pkg_entries: &HashMap<String, String>,
+    tsconfig_base_url: &str,
+    tsconfig_paths: &[TsPathAlias],
 ) -> Option<String> {
     if specifier.starts_with("./") || specifier.starts_with("../") {
         let base_dir = Path::new(from_rel)
@@ -646,6 +918,46 @@ fn resolve_js_import(
             .unwrap_or_else(|| Path::new(""));
         let joined = normalize_joined_path(base_dir, specifier)?;
         return match_js_candidate(&joined, known_files);
+    }
+
+    // Check `tsconfig.json` `compilerOptions.paths` aliases first (supports wildcard `*` and exact).
+    for alias in tsconfig_paths {
+        if let Some((prefix, suffix)) = alias.pattern.split_once('*') {
+            if let Some(rest) = specifier.strip_prefix(prefix)
+                && let Some(captured) = rest.strip_suffix(suffix)
+            {
+                for target_pat in &alias.targets {
+                    let expanded = target_pat.replace('*', captured);
+                    let joined = if tsconfig_base_url.is_empty() {
+                        normalize_rel_path(&expanded)
+                    } else {
+                        normalize_rel_path(&format!("{tsconfig_base_url}/{expanded}"))
+                    };
+                    if let Some(found) = match_js_candidate(&joined, known_files) {
+                        return Some(found);
+                    }
+                }
+            }
+        } else if specifier == alias.pattern {
+            for target in &alias.targets {
+                let joined = if tsconfig_base_url.is_empty() {
+                    normalize_rel_path(target)
+                } else {
+                    normalize_rel_path(&format!("{tsconfig_base_url}/{target}"))
+                };
+                if let Some(found) = match_js_candidate(&joined, known_files) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    // Check `baseUrl`-relative bare specifier if configured.
+    if !tsconfig_base_url.is_empty() {
+        let candidate = normalize_rel_path(&format!("{tsconfig_base_url}/{specifier}"));
+        if let Some(found) = match_js_candidate(&candidate, known_files) {
+            return Some(found);
+        }
     }
 
     // Workspace package import (for example `@dev-commander/ui-kit` or `@dev-commander/ui-kit/foo`)
@@ -899,4 +1211,189 @@ fn rust_source_references_crate(
         return true;
     }
     source.contains(&format!("{crate_ident}::")) || source.contains(&format!("use {crate_ident};"))
+}
+
+// ---------------------------------------------------------------------------
+// Real `notify`-backed Live Unit Testing File Watcher
+// ---------------------------------------------------------------------------
+
+fn is_ignored_watch_path(path: &Path) -> bool {
+    path.components().any(|comp| {
+        if let Component::Normal(seg) = comp
+            && let Some(name) = seg.to_str()
+        {
+            return matches!(
+                name,
+                ".git" | "node_modules" | "target" | "dist" | ".angular" | ".next" | "coverage"
+            );
+        }
+        false
+    })
+}
+
+/// Real filesystem watcher for Live Unit Testing powered by `notify::RecommendedWatcher`
+/// and [`IncrementalImportGraph`]. Debounces file edits and emits [`LiveTestingPlan`] updates.
+pub struct LiveTestWatcher {
+    _watcher: RecommendedWatcher,
+    stop_flag: Arc<AtomicBool>,
+}
+
+impl LiveTestWatcher {
+    /// Starts watching `workspace_root` recursively and returns `(LiveTestWatcher, receiver)`.
+    pub fn start(
+        workspace_root: PathBuf,
+        debounce_ms: u64,
+    ) -> DcResult<(Self, mpsc::UnboundedReceiver<LiveTestingPlan>)> {
+        if !workspace_root.is_dir() {
+            return Err(DcError::with_path(
+                DcErrorCode::NotFound,
+                "workspace root does not exist or is not a directory",
+                &workspace_root,
+            ));
+        }
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
+        let (plan_tx, plan_rx) = mpsc::unbounded_channel::<LiveTestingPlan>();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_flag);
+
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<NotifyEvent>| {
+            if let Ok(event) = res {
+                let paths: Vec<PathBuf> = event
+                    .paths
+                    .into_iter()
+                    .filter(|p| !is_ignored_watch_path(p))
+                    .collect();
+                if !paths.is_empty() {
+                    let _ = raw_tx.send(paths);
+                }
+            }
+        })
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("failed to initialize live test watcher: {err}"),
+            )
+        })?;
+
+        watcher
+            .watch(&workspace_root, RecursiveMode::Recursive)
+            .map_err(|err| {
+                DcError::new(
+                    DcErrorCode::IoError,
+                    format!(
+                        "failed to watch workspace '{}': {err}",
+                        workspace_root.display()
+                    ),
+                )
+            })?;
+
+        let debounce = Duration::from_millis(debounce_ms.clamp(50, 2_000));
+        tokio::spawn(async move {
+            let ws_init = workspace_root.clone();
+            let init_res = tokio::task::spawn_blocking(move || {
+                let graph = IncrementalImportGraph::build(&ws_init);
+                let discovered = discover_workspace_tests(&ws_init)
+                    .map(|d| d.roots)
+                    .unwrap_or_default();
+                (graph, discovered)
+            })
+            .await;
+            let Ok((mut graph, mut discovered_roots)) = init_res else {
+                return;
+            };
+
+            let mut pending: BTreeSet<String> = BTreeSet::new();
+            while !stop_bg.load(Ordering::Relaxed) {
+                if pending.is_empty() {
+                    match raw_rx.recv().await {
+                        Some(paths) => {
+                            for p in paths {
+                                let rel =
+                                    to_workspace_rel_path(&p.to_string_lossy(), &workspace_root);
+                                if !rel.is_empty() {
+                                    pending.insert(rel);
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                } else {
+                    match tokio::time::timeout(debounce, raw_rx.recv()).await {
+                        Ok(Some(paths)) => {
+                            for p in paths {
+                                let rel =
+                                    to_workspace_rel_path(&p.to_string_lossy(), &workspace_root);
+                                if !rel.is_empty() {
+                                    pending.insert(rel);
+                                }
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            let batch: Vec<String> =
+                                std::mem::take(&mut pending).into_iter().collect();
+                            let ws = workspace_root.clone();
+                            let need_rediscover = batch.iter().any(|f| {
+                                f.contains(".spec.")
+                                    || f.contains(".test.")
+                                    || f.ends_with(".rs")
+                                    || f.ends_with("Cargo.toml")
+                                    || f.ends_with("package.json")
+                            });
+                            let mut moved_graph = graph;
+                            let mut moved_roots = discovered_roots;
+                            let plan_res = tokio::task::spawn_blocking(move || {
+                                if need_rediscover && let Ok(d) = discover_workspace_tests(&ws) {
+                                    moved_roots = d.roots;
+                                }
+                                let plan = plan_affected_tests_incremental(
+                                    &batch,
+                                    &ws,
+                                    &moved_roots,
+                                    &mut moved_graph,
+                                );
+                                (plan, moved_graph, moved_roots)
+                            })
+                            .await;
+                            match plan_res {
+                                Ok((Ok(plan), next_graph, next_roots)) => {
+                                    graph = next_graph;
+                                    discovered_roots = next_roots;
+                                    if !plan.affected_files.is_empty()
+                                        && plan_tx.send(plan).is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Ok((Err(_), next_graph, next_roots)) => {
+                                    graph = next_graph;
+                                    discovered_roots = next_roots;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok((
+            Self {
+                _watcher: watcher,
+                stop_flag,
+            },
+            plan_rx,
+        ))
+    }
+
+    /// Signals the background debounce loop to terminate cleanly.
+    pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for LiveTestWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }

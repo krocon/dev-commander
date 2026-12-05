@@ -33,7 +33,7 @@ pub use breakpoints::{
     ToggleBreakpointResult, extract_inline_values, interpolate_logpoint,
     interpolate_logpoint_from_variables, matches_hit_condition,
 };
-pub use client::DapClient;
+pub use client::{DapClient, DataBreakpointInfoResponse, LoadedSourceInfo};
 pub use launch::{
     LaunchPresetKind, VariableExpansionContext, default_launch_presets, detect_debug_adapters,
     detect_debug_adapters_with_env, dev_commander_launch_path, expand_launch_configuration,

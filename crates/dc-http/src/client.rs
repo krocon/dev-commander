@@ -14,23 +14,30 @@ use dc_core::{
     read_json_optional,
 };
 use regex::Regex;
+use reqwest::cookie::Jar;
+use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::{Certificate, Client, Method, Proxy, Url, Version};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::process::Command;
+
+/// Shared persistent cookie jar type for HTTP/HTTPS sessions.
+pub type HttpCookieJar = Arc<Jar>;
+
+/// Creates a new empty shared cookie jar.
+#[must_use]
+pub fn new_cookie_jar() -> HttpCookieJar {
+    Arc::new(Jar::default())
+}
 
 /// Default filename for persisted HTTP request history inside the config directory.
 pub const HISTORY_FILE_NAME: &str = "http-history.json";
 
-const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_HISTORY_ENTRIES: usize = 500;
 const MAX_HISTORY_BODY_BYTES: usize = 256 * 1024;
-const CURL_SENTINEL: &str = "__DC_HTTP_META__";
 
 /// Persistent JSON store for redacted HTTP execution history.
 #[derive(Debug, Clone)]
@@ -140,18 +147,30 @@ impl HttpHistoryStore {
     }
 }
 
-/// Stateful HTTP / REST / GraphQL client maintaining chained responses and optional history.
-#[derive(Debug, Default)]
+/// Stateful native Rust HTTP/1.1, HTTP/2 & HTTPS (`rustls`) client maintaining chained responses,
+/// a persistent cookie jar across requests, and optional redacted history.
+#[derive(Debug)]
 pub struct HttpClient {
     responses: BTreeMap<String, HttpResponseData>,
     history_store: Option<HttpHistoryStore>,
+    cookie_jar: Arc<Jar>,
+}
+
+impl Default for HttpClient {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HttpClient {
     /// Creates a new `HttpClient` without persistent history storage.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            responses: BTreeMap::new(),
+            history_store: None,
+            cookie_jar: Arc::new(Jar::default()),
+        }
     }
 
     /// Attaches a persistent `HttpHistoryStore` for automatic redacted history recording.
@@ -159,6 +178,17 @@ impl HttpClient {
     pub fn with_history(mut self, store: HttpHistoryStore) -> Self {
         self.history_store = Some(store);
         self
+    }
+
+    /// Returns the shared cookie jar used across requests on this client instance.
+    #[must_use]
+    pub fn cookie_jar(&self) -> Arc<Jar> {
+        Arc::clone(&self.cookie_jar)
+    }
+
+    /// Resets the persistent cookie jar.
+    pub fn clear_cookies(&mut self) {
+        self.cookie_jar = Arc::new(Jar::default());
     }
 
     /// Stores a named response for downstream `{{name.response.body...}}` chaining.
@@ -198,8 +228,9 @@ impl HttpClient {
             .await
     }
 
-    /// Interpolates variables/chaining, executes the request, evaluates assertions,
-    /// writes any `>>` output file, caches named responses, and records redacted history.
+    /// Interpolates variables/chaining, executes the request via native `reqwest`/`rustls`,
+    /// evaluates assertions, writes any `>>` output file losslessly (preserving binary bytes),
+    /// caches named responses, and records redacted history.
     pub async fn execute_request(
         &mut self,
         request: &HttpRequestBlock,
@@ -261,7 +292,9 @@ impl HttpClient {
             });
         }
 
-        let mut response = send_http_request(&resolved, options).await?;
+        let mut response =
+            send_http_request_with_jar(&resolved, options, Some(Arc::clone(&self.cookie_jar)))
+                .await?;
 
         // Evaluate combined assertions from request directives and execution options.
         let mut all_assertions = resolved.assertions.clone();
@@ -270,11 +303,14 @@ impl HttpClient {
             response.assertions = evaluate_assertions(&response, &all_assertions);
         }
 
-        // Handle output file directive (`>> ./out.json` / `>>! ./out.json`) confined to base_dir.
+        // Handle output file directive (`>> ./out.bin` / `>>! ./out.bin`) using lossless raw bytes.
         if let Some(output_file) = &resolved.output_file {
             let target = resolve_confined_directive_path(output_file, options.base_dir.as_deref())?;
             let overwrite = resolved.output_overwrite;
-            let body_bytes = response.body.as_bytes().to_vec();
+            let body_bytes = response
+                .raw_body_bytes
+                .clone()
+                .unwrap_or_else(|| response.body.as_bytes().to_vec());
             let written_path = tokio::task::spawn_blocking(move || {
                 write_output_file(&target, &body_bytes, overwrite)
             })
@@ -314,11 +350,21 @@ impl HttpClient {
     }
 }
 
-/// Stateless async HTTP executor supporting pure-Rust HTTP/1.1 (`http://`) and
-/// `curl`-backed HTTPS (`https://`) with timeouts, redirects, GraphQL wrapping, and timings.
+/// Stateless async native Rust HTTP/1.1, HTTP/2 & HTTPS (`reqwest` + `rustls`) executor
+/// supporting gzip/brotli/deflate decompression, cookies, URL Basic Auth, proxy, custom CA,
+/// chunk-streamed `max_response_bytes` enforcement, and safe cross-origin redirect handling.
 pub async fn send_http_request(
     request: &HttpRequestBlock,
     options: &HttpExecutionOptions,
+) -> DcResult<HttpResponseData> {
+    send_http_request_with_jar(request, options, None).await
+}
+
+/// Executes a request using an optional shared [`reqwest::cookie::Jar`].
+pub async fn send_http_request_with_jar(
+    request: &HttpRequestBlock,
+    options: &HttpExecutionOptions,
+    cookie_jar: Option<Arc<Jar>>,
 ) -> DcResult<HttpResponseData> {
     let timeout_ms = request
         .timeout_ms
@@ -332,14 +378,16 @@ pub async fn send_http_request(
     let max_response_bytes = options.max_response_bytes.max(1);
 
     let payload = prepare_wire_payload(request)?;
+    let jar = cookie_jar.unwrap_or_else(|| Arc::new(Jar::default()));
+    let client = build_reqwest_client(options, timeout_ms, Arc::clone(&jar))?;
+
     let exec_cfg = RedirectExecConfig {
         follow_redirects,
         max_redirects,
-        timeout_ms,
         max_response_bytes,
     };
 
-    let fut = execute_with_redirects(effective_url, payload, exec_cfg);
+    let fut = execute_with_redirects(client, effective_url, payload, exec_cfg);
 
     tokio::time::timeout(Duration::from_millis(timeout_ms), fut)
         .await
@@ -349,6 +397,58 @@ pub async fn send_http_request(
                 format!("HTTP request timed out after {timeout_ms} ms"),
             )
         })?
+}
+
+fn build_reqwest_client(
+    options: &HttpExecutionOptions,
+    timeout_ms: u64,
+    cookie_jar: Arc<Jar>,
+) -> DcResult<Client> {
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .cookie_provider(cookie_jar)
+        .timeout(Duration::from_millis(timeout_ms))
+        .user_agent("DevCommander-HTTP/0.1")
+        .gzip(true)
+        .brotli(true)
+        .deflate(true);
+
+    if let Some(ref proxy_raw) = options.proxy_url {
+        let trimmed = proxy_raw.trim();
+        if !trimmed.is_empty() {
+            let proxy = Proxy::all(trimmed).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid proxy URL '{trimmed}': {err}"),
+                )
+            })?;
+            builder = builder.proxy(proxy);
+        }
+    }
+
+    if let Some(ref pem) = options.ca_cert_pem {
+        let trimmed = pem.trim();
+        if !trimmed.is_empty() {
+            let cert = Certificate::from_pem(trimmed.as_bytes()).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid custom CA certificate PEM: {err}"),
+                )
+            })?;
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+
+    if options.accept_invalid_certs {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+
+    builder.build().map_err(|err| {
+        DcError::new(
+            DcErrorCode::Internal,
+            format!("Failed to initialize native HTTP client: {err}"),
+        )
+    })
 }
 
 /// Evaluates a list of post-response assertion expressions against `response`.
@@ -463,44 +563,100 @@ struct WirePayload {
 struct RedirectExecConfig {
     follow_redirects: bool,
     max_redirects: usize,
-    timeout_ms: u64,
     max_response_bytes: usize,
 }
 
 async fn execute_with_redirects(
+    client: Client,
     initial_url: String,
     mut payload: WirePayload,
     cfg: RedirectExecConfig,
 ) -> DcResult<HttpResponseData> {
     let overall_start = Instant::now();
-    let mut current_url = initial_url;
+    let mut current_url = parse_and_validate_http_url(&initial_url)?;
     let mut redirect_count = 0usize;
-    let mut total_dns_ms = 0u64;
-    let mut total_connect_ms = 0u64;
-    let mut total_tls_ms = 0u64;
     let mut total_ttfb_ms = 0u64;
     let mut total_transfer_ms = 0u64;
 
     loop {
-        let parsed = ParsedUrl::parse(&current_url)?;
-        // Execute single-hop HTTP or HTTPS so redirect handling (and cross-origin stripping of
-        // Authorization, Cookie, Proxy-Authorization, X-API-Key, etc.) is enforced uniformly.
-        let mut resp = if parsed.scheme == "https" {
-            execute_https_curl(&current_url, &payload, cfg).await?
-        } else {
-            execute_http_direct(&parsed, &current_url, &payload, cfg.max_response_bytes).await?
-        };
+        let hop_start = Instant::now();
+        let method = Method::from_str(&payload.method).map_err(|err| {
+            DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("Unsupported HTTP wire method '{}': {err}", payload.method),
+            )
+        })?;
 
-        total_dns_ms += resp.timing.dns_ms;
-        total_connect_ms += resp.timing.connect_ms;
-        total_tls_ms += resp.timing.tls_ms;
-        total_ttfb_ms += resp.timing.ttfb_ms;
-        total_transfer_ms += resp.timing.transfer_ms;
+        // Extract optional URL embedded credentials (`user:pass@host`) and strip from wire URL.
+        let mut req_url = current_url.clone();
+        let url_username = req_url.username().to_owned();
+        let url_password = req_url.password().map(str::to_owned);
+        if !url_username.is_empty() || url_password.is_some() {
+            let _ = req_url.set_username("");
+            let _ = req_url.set_password(None);
+        }
 
-        let is_redirect = matches!(resp.status, 301 | 302 | 303 | 307 | 308);
+        let mut req_builder = client.request(method, req_url.clone());
+
+        let has_explicit_auth = payload
+            .headers
+            .iter()
+            .any(|h| h.enabled && h.name.eq_ignore_ascii_case("authorization"));
+        if !has_explicit_auth && !url_username.is_empty() {
+            req_builder = req_builder.basic_auth(url_username, url_password);
+        }
+
+        for header in payload.headers.iter().filter(|h| h.enabled) {
+            let clean_name = sanitize_header_part(&header.name);
+            let clean_val = sanitize_header_part(&header.value);
+            if clean_name.is_empty() {
+                continue;
+            }
+            let h_name = HeaderName::from_bytes(clean_name.as_bytes()).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid HTTP header name '{clean_name}': {err}"),
+                )
+            })?;
+            let h_val = HeaderValue::from_str(&clean_val).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid HTTP header value for '{clean_name}': {err}"),
+                )
+            })?;
+            req_builder = req_builder.header(h_name, h_val);
+        }
+
+        if let Some(ref body_bytes) = payload.body
+            && !payload.method.eq_ignore_ascii_case("HEAD")
+        {
+            req_builder = req_builder.body(body_bytes.clone());
+        }
+
+        let mut resp = req_builder.send().await.map_err(map_reqwest_error)?;
+        let ttfb_ms = hop_start.elapsed().as_millis() as u64;
+        total_ttfb_ms += ttfb_ms;
+
+        let status = resp.status();
+        let status_code = status.as_u16();
+        let status_text = status.canonical_reason().unwrap_or("").to_owned();
+        let http_version = format_http_version(resp.version());
+
+        let mut headers = Vec::new();
+        let mut headers_size_bytes: u64 = 0;
+        for (name, val) in resp.headers() {
+            let val_str = val
+                .to_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|_| String::from_utf8_lossy(val.as_bytes()).into_owned());
+            headers_size_bytes += name.as_str().len() as u64 + val_str.len() as u64 + 4;
+            headers.push(HttpHeader::new(name.as_str(), val_str));
+        }
+
+        let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if cfg.follow_redirects
             && is_redirect
-            && let Some(location) = find_header_value(&resp.headers, "location")
+            && let Some(location) = find_header_value(&headers, "location")
         {
             redirect_count += 1;
             if redirect_count > cfg.max_redirects {
@@ -510,16 +666,22 @@ async fn execute_with_redirects(
                 ));
             }
 
-            let next_url = parsed.resolve_redirect(location)?;
-            let next_parsed = ParsedUrl::parse(&next_url)?;
+            let next_url = current_url.join(location.trim()).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Invalid redirect Location '{location}': {err}"),
+                )
+            })?;
+            validate_http_scheme(&next_url)?;
 
-            // Strip sensitive credentials if redirect crosses origin boundaries.
-            if !parsed.same_origin(&next_parsed) {
+            // Strip sensitive headers if redirect crosses origin boundaries.
+            if !urls_same_origin(&current_url, &next_url) {
                 payload.headers.retain(|h| !is_sensitive_header(&h.name));
             }
 
-            if resp.status == 303
-                || ((resp.status == 301 || resp.status == 302) && payload.method == "POST")
+            // RFC 9110: 303 always switches to GET; 301/302 switch POST to GET and drop body.
+            if status_code == 303
+                || ((status_code == 301 || status_code == 302) && payload.method == "POST")
             {
                 payload.method = "GET".to_owned();
                 payload.body = None;
@@ -529,456 +691,137 @@ async fn execute_with_redirects(
                 });
             }
 
+            // Drop intermediate redirect response without buffering its HTML body.
+            drop(resp);
             current_url = next_url;
             continue;
         }
 
-        resp.redirect_count = redirect_count;
-        resp.timing = HttpTimingBreakdown {
-            dns_ms: total_dns_ms,
-            connect_ms: total_connect_ms,
-            tls_ms: total_tls_ms,
+        // Stream response body chunk-by-chunk enforcing `max_response_bytes` before allocation.
+        if let Some(cl) = resp.content_length()
+            && cl as usize > cfg.max_response_bytes
+        {
+            return Err(DcError::new(
+                DcErrorCode::IoError,
+                format!(
+                    "Response Content-Length ({cl}) exceeds limit ({} bytes)",
+                    cfg.max_response_bytes
+                ),
+            ));
+        }
+
+        let transfer_start = Instant::now();
+        let mut body_bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_error)? {
+            if body_bytes.len().saturating_add(chunk.len()) > cfg.max_response_bytes {
+                return Err(DcError::new(
+                    DcErrorCode::IoError,
+                    format!(
+                        "Response body exceeded max_response_bytes ({} bytes)",
+                        cfg.max_response_bytes
+                    ),
+                ));
+            }
+            body_bytes.extend_from_slice(&chunk);
+        }
+        let transfer_ms = transfer_start.elapsed().as_millis() as u64;
+        total_transfer_ms += transfer_ms;
+
+        let timing = HttpTimingBreakdown {
+            dns_ms: 0,
+            connect_ms: 0,
+            tls_ms: 0,
             ttfb_ms: total_ttfb_ms,
             transfer_ms: total_transfer_ms,
             total_ms: overall_start.elapsed().as_millis() as u64,
         };
-        return Ok(resp);
+
+        return Ok(assemble_response_data(
+            status_code,
+            status_text,
+            http_version,
+            headers,
+            body_bytes,
+            headers_size_bytes,
+            req_url.to_string(),
+            redirect_count,
+            timing,
+        ));
     }
 }
 
-async fn execute_http_direct(
-    parsed: &ParsedUrl,
-    original_url: &str,
-    payload: &WirePayload,
-    max_response_bytes: usize,
-) -> DcResult<HttpResponseData> {
-    let wire_method = payload.method.as_str();
-    let headers = payload.headers.as_slice();
-    let body = payload.body.as_deref();
-    let req_start = Instant::now();
-
-    // 1. DNS resolution
-    let dns_start = Instant::now();
-    let addrs: Vec<std::net::SocketAddr> =
-        tokio::net::lookup_host((parsed.host.as_str(), parsed.port))
-            .await
-            .map_err(|err| {
-                DcError::new(
-                    DcErrorCode::IoError,
-                    format!(
-                        "DNS lookup failed for '{}:{}': {err}",
-                        parsed.host, parsed.port
-                    ),
-                )
-            })?
-            .collect();
-    let dns_ms = dns_start.elapsed().as_millis() as u64;
-
-    if addrs.is_empty() {
+fn parse_and_validate_http_url(raw: &str) -> DcResult<Url> {
+    let trimmed = raw.trim();
+    if !trimmed.contains("://") {
         return Err(DcError::new(
-            DcErrorCode::IoError,
-            format!("DNS lookup returned no addresses for '{}'", parsed.host),
+            DcErrorCode::InvalidInput,
+            format!("URL must include http:// or https:// scheme: '{trimmed}'"),
         ));
     }
-
-    // 2. TCP connect
-    let connect_start = Instant::now();
-    let mut stream_result = None;
-    let mut last_err = None;
-    for addr in addrs {
-        match TcpStream::connect(addr).await {
-            Ok(s) => {
-                stream_result = Some(s);
-                break;
-            }
-            Err(err) => last_err = Some(err),
-        }
+    let parsed = Url::parse(trimmed).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Invalid URL '{trimmed}': {err}"),
+        )
+    })?;
+    validate_http_scheme(&parsed)?;
+    if parsed.host_str().is_none() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("URL is missing host: '{trimmed}'"),
+        ));
     }
-    let mut stream = match stream_result {
-        Some(s) => s,
-        None => {
-            let msg = last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "connection failed".to_owned());
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                format!(
-                    "TCP connect to '{}:{}' failed: {msg}",
-                    parsed.host, parsed.port
-                ),
-            ));
-        }
-    };
-    let connect_ms = connect_start.elapsed().as_millis() as u64;
+    Ok(parsed)
+}
 
-    // 3. Serialize & send HTTP/1.1 request
-    let raw_request = build_http1_request_bytes(parsed, wire_method, headers, body);
-    stream.write_all(&raw_request).await.map_err(|err| {
+fn validate_http_scheme(url: &Url) -> DcResult<()> {
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("Unsupported URL scheme '{scheme}' (expected http or https)"),
+        ));
+    }
+    Ok(())
+}
+
+fn urls_same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn format_http_version(version: Version) -> String {
+    match version {
+        Version::HTTP_09 => "HTTP/0.9".to_owned(),
+        Version::HTTP_10 => "HTTP/1.0".to_owned(),
+        Version::HTTP_11 => "HTTP/1.1".to_owned(),
+        Version::HTTP_2 => "HTTP/2".to_owned(),
+        Version::HTTP_3 => "HTTP/3".to_owned(),
+        _ => "HTTP/1.1".to_owned(),
+    }
+}
+
+fn map_reqwest_error(err: reqwest::Error) -> DcError {
+    if err.is_timeout() {
         DcError::new(
             DcErrorCode::IoError,
-            format!("Failed to send HTTP request: {err}"),
+            format!("HTTP request timed out: {err}"),
         )
-    })?;
-    stream.flush().await.map_err(|err| {
+    } else if err.is_connect() {
         DcError::new(
             DcErrorCode::IoError,
-            format!("Failed to flush HTTP request: {err}"),
+            format!("HTTP connection/DNS/TLS error: {err}"),
         )
-    })?;
-
-    // 4. Wait for first byte (TTFB) and read response head
-    let wait_start = Instant::now();
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0_u8; 4096];
-    let mut ttfb_ms = 0u64;
-    let mut transfer_start = Instant::now();
-    let mut first_byte_seen = false;
-
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buf) {
-            break pos;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                "HTTP response headers exceeded maximum allowed size",
-            ));
-        }
-        let n = stream.read(&mut tmp).await.map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed reading HTTP response headers: {err}"),
-            )
-        })?;
-        if n == 0 {
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                "Connection closed before complete HTTP response headers were received",
-            ));
-        }
-        if !first_byte_seen {
-            ttfb_ms = wait_start.elapsed().as_millis() as u64;
-            transfer_start = Instant::now();
-            first_byte_seen = true;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    };
-
-    let head_bytes = &buf[..header_end];
-    let leftover = &buf[header_end + 4..];
-    let head = parse_http_head(head_bytes)?;
-
-    // 5. Read response body according to framing headers
-    let no_body_status = wire_method.eq_ignore_ascii_case("HEAD")
-        || head.status == 204
-        || head.status == 304
-        || (100..200).contains(&head.status);
-
-    let is_chunked = head.headers.iter().any(|h| {
-        h.name.eq_ignore_ascii_case("transfer-encoding")
-            && h.value.to_ascii_lowercase().contains("chunked")
-    });
-
-    let content_length = find_header_value(&head.headers, "content-length")
-        .and_then(|v| v.trim().parse::<usize>().ok());
-
-    let body_bytes = if no_body_status {
-        Vec::new()
-    } else if is_chunked {
-        read_chunked_body(&mut stream, leftover, max_response_bytes).await?
-    } else if let Some(len) = content_length {
-        read_exact_length_body(&mut stream, leftover, len, max_response_bytes).await?
-    } else {
-        read_until_eof_body(&mut stream, leftover, max_response_bytes).await?
-    };
-
-    let transfer_ms = transfer_start.elapsed().as_millis() as u64;
-    let total_ms = req_start.elapsed().as_millis() as u64;
-
-    Ok(assemble_response_data(
-        head,
-        body_bytes,
-        head_bytes.len() as u64 + 4,
-        original_url.to_owned(),
-        0,
-        HttpTimingBreakdown {
-            dns_ms,
-            connect_ms,
-            tls_ms: 0,
-            ttfb_ms,
-            transfer_ms,
-            total_ms,
-        },
-    ))
-}
-
-fn escape_curl_config_value(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '\r' | '\n' | '\0' => {}
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn build_curl_stdin_config(headers: &[HttpHeader], body_file_path: Option<&Path>) -> String {
-    let mut cfg = String::new();
-    for header in headers.iter().filter(|h| h.enabled) {
-        let name = escape_curl_config_value(&header.name);
-        let value = escape_curl_config_value(&header.value);
-        cfg.push_str(&format!("header = \"{name}: {value}\"\n"));
-    }
-    if let Some(path) = body_file_path {
-        let escaped_path = escape_curl_config_value(&path.to_string_lossy());
-        cfg.push_str(&format!("data-binary = \"@{escaped_path}\"\n"));
-    }
-    cfg
-}
-
-struct TempBodyGuard(PathBuf);
-
-impl Drop for TempBodyGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-fn write_restricted_temp_body(bytes: &[u8]) -> DcResult<TempBodyGuard> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static BODY_SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = BODY_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(".dc-http-body-{}-{seq}.tmp", std::process::id()));
-
-    #[cfg(unix)]
-    let mut file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|err| DcError::from_io(err, &path))?
-    };
-    #[cfg(not(unix))]
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-        .map_err(|err| DcError::from_io(err, &path))?;
-
-    file.write_all(bytes)
-        .map_err(|err| DcError::from_io(err, &path))?;
-    Ok(TempBodyGuard(path))
-}
-
-async fn execute_https_curl(
-    url: &str,
-    payload: &WirePayload,
-    cfg: RedirectExecConfig,
-) -> DcResult<HttpResponseData> {
-    let wire_method = payload.method.as_str();
-    let headers = payload.headers.as_slice();
-    let body = payload.body.as_deref();
-    let timeout_ms = cfg.timeout_ms;
-    let max_response_bytes = cfg.max_response_bytes;
-    let start = Instant::now();
-
-    let send_body = body.filter(|b| !b.is_empty() && !wire_method.eq_ignore_ascii_case("HEAD"));
-    let body_guard = if let Some(body_bytes) = send_body {
-        let owned = body_bytes.to_vec();
-        Some(
-            tokio::task::spawn_blocking(move || write_restricted_temp_body(&owned))
-                .await
-                .map_err(|err| {
-                    DcError::new(
-                        DcErrorCode::Internal,
-                        format!("Failed to create temporary body file: {err}"),
-                    )
-                })??,
-        )
-    } else {
-        None
-    };
-
-    // Pass all headers (including Authorization/Cookie/X-API-Key) via `--config -` on stdin
-    // so secrets NEVER appear in OS process command lines (`ps` / `/proc/<pid>/cmdline`).
-    // Redirects are intentionally NOT handled by curl `-L`; `execute_with_redirects` handles
-    // every hop and strips sensitive headers across origins.
-    let stdin_config = build_curl_stdin_config(headers, body_guard.as_ref().map(|g| g.0.as_path()));
-
-    let mut cmd = Command::new("curl");
-    cmd.arg("-sS").arg("-i");
-
-    if wire_method.eq_ignore_ascii_case("HEAD") {
-        cmd.arg("-I");
-    } else {
-        cmd.arg("-X").arg(wire_method);
-    }
-
-    let max_time_secs = (timeout_ms as f64 / 1_000.0).max(0.001);
-    cmd.arg("--max-time").arg(format!("{max_time_secs:.3}"));
-    cmd.arg("--config").arg("-");
-
-    let write_out = format!(
-        "\n{CURL_SENTINEL}%{{http_code}}|%{{time_namelookup}}|%{{time_connect}}|%{{time_appconnect}}|%{{time_starttransfer}}|%{{time_total}}|%{{url_effective}}|%{{num_redirects}}"
-    );
-    cmd.arg("-w").arg(write_out).arg("--").arg(url);
-
-    cmd.stdin(Stdio::piped());
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            DcError::new(
-                DcErrorCode::NotFound,
-                "HTTPS execution requires 'curl' in PATH, but it was not found",
-            )
-        } else {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed to launch 'curl' for HTTPS request: {err}"),
-            )
-        }
-    })?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_config.as_bytes())
-            .await
-            .map_err(|err| {
-                DcError::new(
-                    DcErrorCode::IoError,
-                    format!("Failed writing curl config to stdin: {err}"),
-                )
-            })?;
-        drop(stdin);
-    }
-
-    let output = child.wait_with_output().await.map_err(|err| {
+    } else if err.is_builder() {
         DcError::new(
-            DcErrorCode::IoError,
-            format!("Failed waiting for curl HTTPS execution: {err}"),
+            DcErrorCode::InvalidInput,
+            format!("Invalid HTTP request configuration: {err}"),
         )
-    })?;
-    drop(body_guard);
-
-    if !output.status.success() {
-        let stderr_msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let detail = if stderr_msg.is_empty() {
-            format!("curl exited with status {}", output.status)
-        } else {
-            stderr_msg
-        };
-        return Err(DcError::new(
-            DcErrorCode::IoError,
-            format!("HTTPS request failed: {detail}"),
-        ));
-    }
-
-    parse_curl_output(
-        &output.stdout,
-        url,
-        start.elapsed().as_millis() as u64,
-        max_response_bytes,
-    )
-}
-
-fn parse_curl_output(
-    stdout: &[u8],
-    fallback_url: &str,
-    wall_total_ms: u64,
-    max_response_bytes: usize,
-) -> DcResult<HttpResponseData> {
-    let sentinel_bytes = CURL_SENTINEL.as_bytes();
-    let Some(sentinel_pos) = rfind_subslice(stdout, sentinel_bytes) else {
-        return Err(DcError::new(
-            DcErrorCode::IoError,
-            "Unexpected curl output format: missing timing metadata",
-        ));
-    };
-
-    let meta_str = String::from_utf8_lossy(&stdout[sentinel_pos + sentinel_bytes.len()..]);
-    let raw_response = stdout[..sentinel_pos]
-        .strip_suffix(b"\n")
-        .unwrap_or(&stdout[..sentinel_pos]);
-
-    let fields: Vec<&str> = meta_str.trim().split('|').collect();
-    let dns_s = parse_f64_field(fields.get(1).copied());
-    let connect_s = parse_f64_field(fields.get(2).copied());
-    let appconnect_s = parse_f64_field(fields.get(3).copied());
-    let starttransfer_s = parse_f64_field(fields.get(4).copied());
-    let total_s = parse_f64_field(fields.get(5).copied());
-    let effective_url = fields
-        .get(6)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| fallback_url.to_owned(), |s| (*s).to_owned());
-    let redirect_count = fields
-        .get(7)
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-
-    let dns_ms = secs_to_ms(dns_s);
-    let connect_ms = secs_to_ms((connect_s - dns_s).max(0.0));
-    let tls_ms = if appconnect_s > connect_s {
-        secs_to_ms(appconnect_s - connect_s)
     } else {
-        0
-    };
-    let handshake_end = appconnect_s.max(connect_s);
-    let ttfb_ms = secs_to_ms((starttransfer_s - handshake_end).max(0.0));
-    let transfer_ms = secs_to_ms((total_s - starttransfer_s).max(0.0));
-    let total_ms = secs_to_ms(total_s).max(wall_total_ms);
-
-    // Strip intermediate HTTP header blocks (e.g., 100 Continue, 301/302 redirect hops).
-    let (head_bytes, body_slice) = extract_final_http_response(raw_response)?;
-    if body_slice.len() > max_response_bytes {
-        return Err(DcError::new(
-            DcErrorCode::IoError,
-            format!("Response body exceeded max_response_bytes ({max_response_bytes})"),
-        ));
-    }
-    let head = parse_http_head(head_bytes)?;
-
-    Ok(assemble_response_data(
-        head,
-        body_slice.to_vec(),
-        head_bytes.len() as u64 + 4,
-        effective_url,
-        redirect_count,
-        HttpTimingBreakdown {
-            dns_ms,
-            connect_ms,
-            tls_ms,
-            ttfb_ms,
-            transfer_ms,
-            total_ms,
-        },
-    ))
-}
-
-fn extract_final_http_response(mut slice: &[u8]) -> DcResult<(&[u8], &[u8])> {
-    loop {
-        let Some((head_end, sep_len)) = find_header_end_any(slice) else {
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                "Malformed HTTP response headers from curl",
-            ));
-        };
-        let head = &slice[..head_end];
-        let rest = &slice[head_end + sep_len..];
-
-        // If another HTTP response header block immediately follows (100 Continue / redirects), advance.
-        if rest.starts_with(b"HTTP/") {
-            slice = rest;
-            continue;
-        }
-        return Ok((head, rest));
+        DcError::new(DcErrorCode::IoError, format!("HTTP transport error: {err}"))
     }
 }
 
@@ -1048,163 +891,67 @@ fn build_graphql_payload(query_text: &str, variables_json: Option<&str>) -> DcRe
     })
 }
 
-fn build_http1_request_bytes(
-    parsed: &ParsedUrl,
-    wire_method: &str,
-    headers: &[HttpHeader],
-    body: Option<&[u8]>,
-) -> Vec<u8> {
-    let mut head = String::with_capacity(256);
-    let _ = write!(head, "{wire_method} {} HTTP/1.1\r\n", parsed.path_and_query);
-
-    let has_host = headers.iter().any(|h| h.name.eq_ignore_ascii_case("host"));
-    if !has_host {
-        let _ = write!(head, "Host: {}\r\n", parsed.host_header());
-    }
-
-    let has_user_agent = headers
-        .iter()
-        .any(|h| h.name.eq_ignore_ascii_case("user-agent"));
-    if !has_user_agent {
-        head.push_str("User-Agent: DevCommander-HTTP/0.1\r\n");
-    }
-
-    let has_accept = headers
-        .iter()
-        .any(|h| h.name.eq_ignore_ascii_case("accept"));
-    if !has_accept {
-        head.push_str("Accept: */*\r\n");
-    }
-
-    let has_connection = headers
-        .iter()
-        .any(|h| h.name.eq_ignore_ascii_case("connection"));
-    if !has_connection {
-        head.push_str("Connection: close\r\n");
-    }
-
-    let has_content_length = headers
-        .iter()
-        .any(|h| h.name.eq_ignore_ascii_case("content-length"));
-
-    for header in headers.iter().filter(|h| h.enabled) {
-        let clean_name = sanitize_header_part(&header.name);
-        let clean_val = sanitize_header_part(&header.value);
-        if !clean_name.is_empty() {
-            let _ = write!(head, "{clean_name}: {clean_val}\r\n");
-        }
-    }
-
-    if let Some(bytes) = body {
-        if !has_content_length {
-            let _ = write!(head, "Content-Length: {}\r\n", bytes.len());
-        }
-    } else if matches!(wire_method, "POST" | "PUT" | "PATCH") && !has_content_length {
-        head.push_str("Content-Length: 0\r\n");
-    }
-
-    head.push_str("\r\n");
-
-    let mut out = head.into_bytes();
-    if let Some(bytes) = body {
-        out.extend_from_slice(bytes);
-    }
-    out
-}
-
 fn sanitize_header_part(value: &str) -> String {
     value.replace(['\r', '\n'], "")
 }
 
-struct ParsedHttpHead {
-    http_version: String,
+#[allow(clippy::too_many_arguments)]
+fn assemble_response_data(
     status: u16,
     status_text: String,
+    http_version: String,
     headers: Vec<HttpHeader>,
-}
-
-fn parse_http_head(head_bytes: &[u8]) -> DcResult<ParsedHttpHead> {
-    let head_str = String::from_utf8_lossy(head_bytes);
-    let mut lines = head_str.split('\n');
-    let status_line = lines
-        .next()
-        .ok_or_else(|| DcError::new(DcErrorCode::IoError, "Empty HTTP status line"))?
-        .trim_end_matches('\r');
-
-    let mut parts = status_line.splitn(3, ' ');
-    let http_version = parts
-        .next()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Invalid HTTP status line: '{status_line}'"),
-            )
-        })?
-        .to_owned();
-    let status = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Invalid HTTP status code in line: '{status_line}'"),
-            )
-        })?;
-    let status_text = parts.next().unwrap_or("").trim().to_owned();
-
-    let mut headers = Vec::new();
-    for raw_line in lines {
-        let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            let clean_name = name.trim();
-            if !clean_name.is_empty() {
-                headers.push(HttpHeader::new(clean_name, value.trim()));
-            }
-        }
-    }
-
-    Ok(ParsedHttpHead {
-        http_version,
-        status,
-        status_text,
-        headers,
-    })
-}
-
-fn assemble_response_data(
-    head: ParsedHttpHead,
     body_bytes: Vec<u8>,
     headers_size_bytes: u64,
     final_url: String,
     redirect_count: usize,
     timing: HttpTimingBreakdown,
 ) -> HttpResponseData {
-    let cookies: Vec<HttpCookie> = head
-        .headers
+    let cookies: Vec<HttpCookie> = headers
         .iter()
         .filter(|h| h.name.eq_ignore_ascii_case("set-cookie"))
         .filter_map(|h| parse_set_cookie(&h.value))
         .collect();
 
-    let content_type = find_header_value(&head.headers, "content-type").map(str::to_owned);
+    let content_type = find_header_value(&headers, "content-type").map(str::to_owned);
     let body_size_bytes = body_bytes.len() as u64;
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
-    let is_json = !body.trim().is_empty() && serde_json::from_str::<Value>(&body).is_ok();
+    let is_binary_ct = content_type.as_deref().is_some_and(|ct| {
+        let lower = ct.to_ascii_lowercase();
+        lower.starts_with("image/")
+            || lower.starts_with("audio/")
+            || lower.starts_with("video/")
+            || lower.starts_with("application/octet-stream")
+            || lower.starts_with("application/pdf")
+            || lower.starts_with("application/zip")
+    });
+    let (body, is_binary) = match std::str::from_utf8(&body_bytes) {
+        Ok(text) if !is_binary_ct => (text.to_owned(), false),
+        Ok(text) => (text.to_owned(), true),
+        Err(_) => (
+            format!(
+                "[Binary payload: {} bytes ({})]",
+                body_bytes.len(),
+                content_type
+                    .as_deref()
+                    .unwrap_or("application/octet-stream")
+            ),
+            true,
+        ),
+    };
+    let is_json =
+        !is_binary && !body.trim().is_empty() && serde_json::from_str::<Value>(&body).is_ok();
 
     HttpResponseData {
-        status: head.status,
-        status_text: head.status_text,
-        http_version: head.http_version,
+        status,
+        status_text,
+        http_version,
         final_url,
-        headers: head.headers,
+        headers,
         cookies,
         body,
         content_type,
         is_json,
+        is_binary,
         headers_size_bytes,
         body_size_bytes,
         total_size_bytes: headers_size_bytes + body_size_bytes,
@@ -1212,312 +959,7 @@ fn assemble_response_data(
         timing,
         assertions: Vec::new(),
         saved_output_path: None,
-    }
-}
-
-async fn read_exact_length_body(
-    stream: &mut TcpStream,
-    leftover: &[u8],
-    expected_len: usize,
-    max_bytes: usize,
-) -> DcResult<Vec<u8>> {
-    if expected_len > max_bytes {
-        return Err(DcError::new(
-            DcErrorCode::IoError,
-            format!("Response Content-Length ({expected_len}) exceeds limit ({max_bytes} bytes)"),
-        ));
-    }
-
-    let mut body = Vec::with_capacity(expected_len);
-    let take_initial = leftover.len().min(expected_len);
-    body.extend_from_slice(&leftover[..take_initial]);
-
-    let mut buf = [0_u8; 8192];
-    while body.len() < expected_len {
-        let remaining = expected_len - body.len();
-        let to_read = remaining.min(buf.len());
-        let n = stream.read(&mut buf[..to_read]).await.map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed reading HTTP response body: {err}"),
-            )
-        })?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&buf[..n]);
-    }
-
-    Ok(body)
-}
-
-async fn read_until_eof_body(
-    stream: &mut TcpStream,
-    leftover: &[u8],
-    max_bytes: usize,
-) -> DcResult<Vec<u8>> {
-    if leftover.len() > max_bytes {
-        return Err(DcError::new(
-            DcErrorCode::IoError,
-            format!("Response body exceeded limit ({max_bytes} bytes)"),
-        ));
-    }
-
-    let mut body = leftover.to_vec();
-    let mut buf = [0_u8; 8192];
-    loop {
-        let n = stream.read(&mut buf).await.map_err(|err| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Failed reading HTTP response body: {err}"),
-            )
-        })?;
-        if n == 0 {
-            break;
-        }
-        if body.len().saturating_add(n) > max_bytes {
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                format!("Response body exceeded limit ({max_bytes} bytes)"),
-            ));
-        }
-        body.extend_from_slice(&buf[..n]);
-    }
-    Ok(body)
-}
-
-async fn read_chunked_body(
-    stream: &mut TcpStream,
-    leftover: &[u8],
-    max_bytes: usize,
-) -> DcResult<Vec<u8>> {
-    let mut pending = leftover.to_vec();
-    let mut decoded = Vec::new();
-    let mut tmp = [0_u8; 8192];
-
-    loop {
-        let line_end = loop {
-            if let Some(pos) = find_crlf(&pending) {
-                break pos;
-            }
-            if pending.len() > 8192 {
-                return Err(DcError::new(
-                    DcErrorCode::IoError,
-                    "Chunked transfer-encoding size line too long",
-                ));
-            }
-            let n = stream.read(&mut tmp).await.map_err(|err| {
-                DcError::new(
-                    DcErrorCode::IoError,
-                    format!("Failed reading chunked response size: {err}"),
-                )
-            })?;
-            if n == 0 {
-                return Err(DcError::new(
-                    DcErrorCode::IoError,
-                    "Unexpected EOF while reading chunked response header",
-                ));
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        };
-
-        let size_line = String::from_utf8_lossy(&pending[..line_end]);
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_size = usize::from_str_radix(size_hex, 16).map_err(|_| {
-            DcError::new(
-                DcErrorCode::IoError,
-                format!("Invalid chunked encoding size: '{size_hex}'"),
-            )
-        })?;
-        pending.drain(..line_end + 2);
-
-        if chunk_size == 0 {
-            break;
-        }
-
-        if decoded.len().saturating_add(chunk_size) > max_bytes {
-            return Err(DcError::new(
-                DcErrorCode::IoError,
-                format!("Chunked response body exceeded limit ({max_bytes} bytes)"),
-            ));
-        }
-
-        while pending.len() < chunk_size + 2 {
-            let n = stream.read(&mut tmp).await.map_err(|err| {
-                DcError::new(
-                    DcErrorCode::IoError,
-                    format!("Failed reading chunked response payload: {err}"),
-                )
-            })?;
-            if n == 0 {
-                if pending.len() >= chunk_size {
-                    break;
-                }
-                return Err(DcError::new(
-                    DcErrorCode::IoError,
-                    "Unexpected EOF while reading chunked response payload",
-                ));
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        }
-
-        decoded.extend_from_slice(&pending[..chunk_size]);
-        pending.drain(..chunk_size);
-        if pending.starts_with(b"\r\n") {
-            pending.drain(..2);
-        } else if pending.starts_with(b"\n") {
-            pending.drain(..1);
-        }
-    }
-
-    Ok(decoded)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedUrl {
-    scheme: String,
-    host: String,
-    port: u16,
-    is_ipv6: bool,
-    path_and_query: String,
-}
-
-impl ParsedUrl {
-    fn parse(raw: &str) -> DcResult<Self> {
-        let trimmed = raw.trim();
-        let (scheme_raw, after_scheme) = trimmed.split_once("://").ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("URL must include http:// or https:// scheme: '{trimmed}'"),
-            )
-        })?;
-        let scheme = scheme_raw.to_ascii_lowercase();
-        if scheme != "http" && scheme != "https" {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("Unsupported URL scheme '{scheme}' (expected http or https)"),
-            ));
-        }
-
-        let default_port = if scheme == "https" { 443 } else { 80 };
-        let without_fragment = after_scheme.split('#').next().unwrap_or(after_scheme);
-
-        let authority_end = without_fragment
-            .find(['/', '?'])
-            .unwrap_or(without_fragment.len());
-        let authority = &without_fragment[..authority_end];
-        let tail = &without_fragment[authority_end..];
-
-        if authority.is_empty() {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("URL is missing host: '{trimmed}'"),
-            ));
-        }
-
-        // Strip optional userinfo (`user:pass@host`) if present.
-        let host_port = match authority.rsplit_once('@') {
-            Some((_, hp)) => hp,
-            None => authority,
-        };
-
-        let (host, port, is_ipv6) = if let Some(after_open) = host_port.strip_prefix('[') {
-            let (ipv6_host, rest) = after_open.split_once(']').ok_or_else(|| {
-                DcError::new(
-                    DcErrorCode::InvalidInput,
-                    format!("Malformed IPv6 host in URL: '{trimmed}'"),
-                )
-            })?;
-            let port = if let Some(port_str) = rest.strip_prefix(':') {
-                port_str.parse::<u16>().map_err(|_| {
-                    DcError::new(
-                        DcErrorCode::InvalidInput,
-                        format!("Invalid port in URL: '{trimmed}'"),
-                    )
-                })?
-            } else if rest.is_empty() {
-                default_port
-            } else {
-                return Err(DcError::new(
-                    DcErrorCode::InvalidInput,
-                    format!("Malformed authority in URL: '{trimmed}'"),
-                ));
-            };
-            (ipv6_host.to_owned(), port, true)
-        } else if let Some((h, p)) = host_port.rsplit_once(':') {
-            let port = p.parse::<u16>().map_err(|_| {
-                DcError::new(
-                    DcErrorCode::InvalidInput,
-                    format!("Invalid port '{p}' in URL: '{trimmed}'"),
-                )
-            })?;
-            (h.to_owned(), port, false)
-        } else {
-            (host_port.to_owned(), default_port, false)
-        };
-
-        if host.is_empty() {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("Empty host in URL: '{trimmed}'"),
-            ));
-        }
-
-        let path_and_query = if tail.is_empty() {
-            "/".to_owned()
-        } else if tail.starts_with('?') {
-            format!("/{tail}")
-        } else {
-            tail.to_owned()
-        };
-
-        Ok(Self {
-            scheme,
-            host,
-            port,
-            is_ipv6,
-            path_and_query,
-        })
-    }
-
-    fn host_header(&self) -> String {
-        let default_port = if self.scheme == "https" { 443 } else { 80 };
-        let formatted_host = if self.is_ipv6 {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.port == default_port {
-            formatted_host
-        } else {
-            format!("{formatted_host}:{}", self.port)
-        }
-    }
-
-    fn same_origin(&self, other: &Self) -> bool {
-        self.scheme == other.scheme
-            && self.host.eq_ignore_ascii_case(&other.host)
-            && self.port == other.port
-    }
-
-    fn resolve_redirect(&self, location: &str) -> DcResult<String> {
-        let loc = location.trim();
-        if loc.starts_with("http://") || loc.starts_with("https://") {
-            return Ok(loc.to_owned());
-        }
-        if loc.starts_with("//") {
-            return Ok(format!("{}:{loc}", self.scheme));
-        }
-        let origin = format!("{}://{}", self.scheme, self.host_header());
-        if loc.starts_with('/') {
-            return Ok(format!("{origin}{loc}"));
-        }
-        let base_path = self.path_and_query.split('?').next().unwrap_or("/");
-        let dir = match base_path.rfind('/') {
-            Some(idx) => &base_path[..=idx],
-            None => "/",
-        };
-        Ok(format!("{origin}{dir}{loc}"))
+        raw_body_bytes: Some(body_bytes),
     }
 }
 
@@ -1526,48 +968,6 @@ fn find_header_value<'a>(headers: &'a [HttpHeader], name: &str) -> Option<&'a st
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case(name))
         .map(|h| h.value.as_str())
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
-fn find_header_end_any(buf: &[u8]) -> Option<(usize, usize)> {
-    for i in 0..buf.len() {
-        if buf[i..].starts_with(b"\r\n\r\n") {
-            return Some((i, 4));
-        }
-        if buf[i..].starts_with(b"\n\n") {
-            return Some((i, 2));
-        }
-    }
-    None
-}
-
-fn find_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|w| w == b"\r\n")
-}
-
-fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return None;
-    }
-    (0..=haystack.len() - needle.len())
-        .rev()
-        .find(|&idx| &haystack[idx..idx + needle.len()] == needle)
-}
-
-fn parse_f64_field(raw: Option<&str>) -> f64 {
-    raw.and_then(|s| s.trim().replace(',', ".").parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
-fn secs_to_ms(secs: f64) -> u64 {
-    if secs <= 0.0 || !secs.is_finite() {
-        0
-    } else {
-        (secs * 1_000.0).round() as u64
-    }
 }
 
 fn resolve_confined_directive_path(raw: &str, base_dir: Option<&str>) -> DcResult<PathBuf> {
@@ -1892,28 +1292,19 @@ fn values_equal(actual: &EvalVal, rhs: &str) -> bool {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
-    fn parses_urls_and_resolves_redirects() {
-        let u = ParsedUrl::parse("http://127.0.0.1:8080/api/v1/items?a=1#section").expect("url");
-        assert_eq!(u.scheme, "http");
-        assert_eq!(u.host, "127.0.0.1");
-        assert_eq!(u.port, 8080);
-        assert_eq!(u.path_and_query, "/api/v1/items?a=1");
-        assert_eq!(u.host_header(), "127.0.0.1:8080");
-        assert_eq!(
-            u.resolve_redirect("/next").expect("abs redirect"),
-            "http://127.0.0.1:8080/next"
-        );
-        assert_eq!(
-            u.resolve_redirect("details").expect("rel redirect"),
-            "http://127.0.0.1:8080/api/v1/details"
-        );
-
-        let v6 = ParsedUrl::parse("http://[::1]:9090/ping").expect("ipv6 url");
-        assert!(v6.is_ipv6);
-        assert_eq!(v6.host, "::1");
-        assert_eq!(v6.host_header(), "[::1]:9090");
+    fn parses_urls_and_validates_origins() {
+        let a = parse_and_validate_http_url("http://127.0.0.1:8080/api/v1/items?a=1#sec")
+            .expect("url a");
+        let b = parse_and_validate_http_url("http://127.0.0.1:8080/other").expect("url b");
+        let c = parse_and_validate_http_url("http://127.0.0.1:9090/other").expect("url c");
+        assert!(urls_same_origin(&a, &b));
+        assert!(!urls_same_origin(&a, &c));
+        assert!(parse_and_validate_http_url("ftp://example.com/file").is_err());
+        assert!(parse_and_validate_http_url("example.com/no-scheme").is_err());
     }
 
     #[test]
@@ -1948,6 +1339,7 @@ mod tests {
                 .to_owned(),
             content_type: Some("application/json; charset=utf-8".to_owned()),
             is_json: true,
+            is_binary: false,
             headers_size_bytes: 40,
             body_size_bytes: 70,
             total_size_bytes: 110,
@@ -1958,6 +1350,7 @@ mod tests {
             },
             assertions: Vec::new(),
             saved_output_path: None,
+            raw_body_bytes: None,
         };
 
         let results = evaluate_assertions(
@@ -2013,6 +1406,7 @@ mod tests {
             body: r#"{"ok":true}"#.to_owned(),
             content_type: Some("application/json".to_owned()),
             is_json: true,
+            is_binary: false,
             headers_size_bytes: 32,
             body_size_bytes: 11,
             total_size_bytes: 43,
@@ -2023,6 +1417,7 @@ mod tests {
             },
             assertions: Vec::new(),
             saved_output_path: None,
+            raw_body_bytes: None,
         };
 
         let entry = store
@@ -2049,27 +1444,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_curl_output_with_redirect_and_timing_metadata() {
-        let fake_curl = b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://example.com/final\r\n\r\nHTTP/2 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: a=1; Secure\r\n\r\n{\"ok\":true}\n__DC_HTTP_META__200|0.010|0.025|0.060|0.100|0.120|https://example.com/final|1";
-        let resp = parse_curl_output(fake_curl, "https://example.com/", 120, 1024 * 1024)
-            .expect("parse curl");
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.final_url, "https://example.com/final");
-        assert_eq!(resp.redirect_count, 1);
-        assert_eq!(resp.body, "{\"ok\":true}");
-        assert!(resp.is_json);
-        assert_eq!(resp.cookies.len(), 1);
-        assert_eq!(resp.timing.dns_ms, 10);
-        assert_eq!(resp.timing.connect_ms, 15);
-        assert_eq!(resp.timing.tls_ms, 35);
-        assert_eq!(resp.timing.ttfb_ms, 40);
-        assert_eq!(resp.timing.transfer_ms, 20);
-        assert_eq!(resp.timing.total_ms, 120);
-    }
-
-    #[test]
-    fn confines_file_directives_and_serializes_curl_headers_via_stdin_config() {
-        let base = tempfile::TempDir::new().expect("base dir");
+    fn confines_file_directives_to_base_dir() {
+        let base = TempDir::new().expect("base dir");
         assert!(
             resolve_confined_directive_path(
                 "../outside.json",
@@ -2085,16 +1461,125 @@ mod tests {
             resolve_confined_directive_path("./payload.json", Some(&base.path().to_string_lossy()))
                 .is_ok()
         );
+    }
 
-        let cfg = build_curl_stdin_config(
-            &[HttpHeader {
-                name: "Authorization".to_string(),
-                value: "Bearer \"secret\"\r\nInjected: bad".to_string(),
-                enabled: true,
-            }],
-            None,
-        );
-        assert!(cfg.contains("header = \"Authorization: Bearer \\\"secret\\\"Injected: bad\""));
-        assert_eq!(cfg.lines().count(), 1);
+    #[tokio::test]
+    async fn handles_302_redirect_with_html_body_cookies_basic_auth_and_binary_downloads() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let binary_payload: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0x00, 0xAB,
+        ];
+        let bin_for_server = binary_payload.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = vec![0u8; 4096];
+                let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+
+                if first_line.starts_with("POST /submit ") {
+                    let html = "<html><body>Found -> /done</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /done\r\nSet-Cookie: sid=live42; Path=/\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                        html.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if first_line.starts_with("GET /done ") {
+                    let has_cookie = req_str.to_ascii_lowercase().contains("cookie: sid=live42");
+                    let body = format!(r#"{{"method":"GET","cookie":{has_cookie}}}"#);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if first_line.starts_with("GET /basic ") {
+                    let has_basic = req_str.lines().any(|l| {
+                        l.to_ascii_lowercase().starts_with("authorization:")
+                            && l.contains("Basic YWRtaW46c2VjcmV0")
+                    });
+                    let body = format!(r#"{{"basicOk":{has_basic}}}"#);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if first_line.starts_with("GET /binary ") {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bin_for_server.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&bin_for_server).await;
+                } else if first_line.starts_with("GET /oversize ") {
+                    let big = vec![b'x'; 2048];
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        big.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&big).await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let mut client = HttpClient::new();
+        let base_url = format!("http://{addr}");
+
+        // 1. 302 redirect with HTML body switches POST -> GET and persists Set-Cookie into Jar.
+        let mut post_req = HttpRequestBlock::new(HttpMethod::Post, format!("{base_url}/submit"));
+        post_req.body = Some("payload=1".to_owned());
+        let resp1 = client
+            .execute_request(
+                &post_req,
+                &BTreeMap::new(),
+                &HttpEnvConfig::default(),
+                &HttpExecutionOptions::default(),
+            )
+            .await
+            .expect("302 redirect with HTML body must succeed");
+        assert_eq!(resp1.status, 200);
+        assert_eq!(resp1.redirect_count, 1);
+        assert!(resp1.body.contains("\"method\":\"GET\""));
+        assert!(resp1.body.contains("\"cookie\":true"));
+
+        // 2. URL embedded Basic Auth (`admin:secret@host`) is sent properly.
+        let auth_req =
+            HttpRequestBlock::new(HttpMethod::Get, format!("http://admin:secret@{addr}/basic"));
+        let resp2 = send_http_request(&auth_req, &HttpExecutionOptions::default())
+            .await
+            .expect("basic auth");
+        assert!(resp2.body.contains("\"basicOk\":true"));
+
+        // 3. Binary response saves exact unmodified bytes via `>> ./out.png`.
+        let dir = TempDir::new().expect("dir");
+        let mut bin_req = HttpRequestBlock::new(HttpMethod::Get, format!("{base_url}/binary"));
+        bin_req.output_file = Some("./out.png".to_owned());
+        let opts = HttpExecutionOptions {
+            base_dir: Some(dir.path().to_string_lossy().into_owned()),
+            ..HttpExecutionOptions::default()
+        };
+        let resp3 = client
+            .execute_request(&bin_req, &BTreeMap::new(), &HttpEnvConfig::default(), &opts)
+            .await
+            .expect("binary download");
+        assert!(resp3.is_binary);
+        let saved = std::fs::read(dir.path().join("out.png")).expect("read saved png");
+        assert_eq!(saved, binary_payload);
+
+        // 4. Streaming `max_response_bytes` rejects oversized response cleanly.
+        let big_req = HttpRequestBlock::new(HttpMethod::Get, format!("{base_url}/oversize"));
+        let tiny_opts = HttpExecutionOptions {
+            max_response_bytes: 256,
+            ..HttpExecutionOptions::default()
+        };
+        assert!(send_http_request(&big_req, &tiny_opts).await.is_err());
+
+        server.abort();
     }
 }

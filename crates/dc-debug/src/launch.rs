@@ -695,6 +695,26 @@ fn find_codelldb_in_vscode_extensions(extensions_dir: &Path) -> Option<PathBuf> 
     matches.pop()
 }
 
+fn find_js_debug_in_vscode_extensions(extensions_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(extensions_dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name_str = name.to_str()?;
+            if name_str.starts_with("ms-vscode.js-debug-") {
+                let server = entry.path().join("src").join("dapDebugServer.js");
+                if server.is_file() {
+                    return Some(server);
+                }
+            }
+            None
+        })
+        .collect();
+    matches.sort();
+    matches.pop()
+}
+
 /// Discovers available debug adapters (`node`, `codelldb`, `lldb-dap`, `gdb`, and built-in `mock`)
 /// across workspace `node_modules/.bin`, system `PATH`, and VS Code extensions.
 pub fn detect_debug_adapters(workspace_root: &Path) -> Vec<DetectedDebugAdapter> {
@@ -712,27 +732,61 @@ pub fn detect_debug_adapters_with_env(
 ) -> Vec<DetectedDebugAdapter> {
     let mut adapters = Vec::new();
     let local_bin = workspace_root.join("node_modules").join(".bin");
+    let node_bin = path_env.and_then(|p| find_in_path_env(p, "node"));
 
-    // 1. Node / JS / TS debugger
-    if let Some(js_debug) = resolve_executable_in_dir(&local_bin, "js-debug-adapter") {
+    // 1. Node / JS / TS DAP server (never fall back to `node --inspect-brk=0`, which speaks CDP/WebSocket, not DAP).
+    if let Some(js_debug) = resolve_executable_in_dir(&local_bin, "js-debug-dap")
+        .or_else(|| resolve_executable_in_dir(&local_bin, "js-debug-adapter"))
+    {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::Node,
-            name: "js-debug-adapter (workspace)".to_owned(),
+            name: "js-debug-dap (workspace)".to_owned(),
             command: js_debug,
             args: Vec::new(),
             source: AdapterDiscoverySource::WorkspaceNodeModules,
             available: true,
             description: Some("Workspace-local JavaScript/TypeScript DAP server".to_owned()),
         });
-    } else if let Some(node_bin) = path_env.and_then(|p| find_in_path_env(p, "node")) {
+    } else if let Some(js_debug) = path_env.and_then(|p| {
+        find_in_path_env(p, "js-debug-dap").or_else(|| find_in_path_env(p, "js-debug-adapter"))
+    }) {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::Node,
-            name: "Node.js (--inspect)".to_owned(),
-            command: node_bin,
-            args: vec!["--inspect-brk=0".to_owned()],
+            name: "js-debug-dap".to_owned(),
+            command: js_debug,
+            args: Vec::new(),
             source: AdapterDiscoverySource::SystemPath,
             available: true,
-            description: Some("System Node.js runtime for JS/TS/Vitest debugging".to_owned()),
+            description: Some("System JavaScript/TypeScript DAP server via PATH".to_owned()),
+        });
+    } else if let (Some(node_exe), Some(dap_server_js)) = (
+        node_bin.as_ref(),
+        vscode_extensions_dir.and_then(find_js_debug_in_vscode_extensions),
+    ) {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Node,
+            name: "vscode-js-debug (VS Code extension)".to_owned(),
+            command: node_exe.clone(),
+            args: vec![dap_server_js.to_string_lossy().into_owned(), "0".to_owned()],
+            source: AdapterDiscoverySource::VsCodeExtension,
+            available: true,
+            description: Some(
+                "JavaScript/TypeScript DAP server from ~/.vscode/extensions/ms-vscode.js-debug"
+                    .to_owned(),
+            ),
+        });
+    } else {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Node,
+            name: "js-debug-dap (not installed)".to_owned(),
+            command: node_bin.unwrap_or_else(|| PathBuf::from("js-debug-dap")),
+            args: Vec::new(),
+            source: AdapterDiscoverySource::SystemPath,
+            available: false,
+            description: Some(
+                "Install 'js-debug-dap' (or VS Code's 'ms-vscode.js-debug' extension) for JS/TS DAP debugging; plain 'node --inspect-brk' speaks CDP, not DAP."
+                    .to_owned(),
+            ),
         });
     }
 
@@ -1003,5 +1057,35 @@ mod tests {
         assert!(kinds.contains(&DebugAdapterKind::LldbDap));
         assert!(kinds.contains(&DebugAdapterKind::Gdb));
         assert!(kinds.contains(&DebugAdapterKind::Mock));
+
+        // Node without js-debug-dap MUST NOT fall back to broken `node --inspect-brk=0`
+        let node_adapter = detected
+            .iter()
+            .find(|a| a.kind == DebugAdapterKind::Node)
+            .expect("node entry");
+        assert!(!node_adapter.available);
+        assert!(!node_adapter.args.iter().any(|a| a.contains("inspect-brk")));
+
+        // Installing VS Code ms-vscode.js-debug extension makes Node DAP available
+        let js_debug_dir = vscode_ext.join("ms-vscode.js-debug-1.93.0").join("src");
+        std::fs::create_dir_all(&js_debug_dir).expect("js-debug dir");
+        std::fs::write(js_debug_dir.join("dapDebugServer.js"), "// dap").expect("dap server");
+
+        let detected_with_ext = detect_debug_adapters_with_env(
+            temp.path(),
+            Some(path_env.as_os_str()),
+            Some(vscode_ext.as_path()),
+        );
+        let node_ext = detected_with_ext
+            .iter()
+            .find(|a| a.kind == DebugAdapterKind::Node)
+            .expect("node ext entry");
+        assert!(node_ext.available);
+        assert!(
+            node_ext
+                .args
+                .first()
+                .is_some_and(|a| a.ends_with("dapDebugServer.js"))
+        );
     }
 }

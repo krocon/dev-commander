@@ -23,19 +23,19 @@ import { TauriEditorBackend } from './core/backend/tauri-domain-backends';
 
 const invokeMock = vi.fn();
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (...args: unknown[]) => invokeMock(...args),
-  Channel: class MockChannel {
-    onmessage: ((msg: unknown) => void) | null = null;
-  },
-}));
-
 describe('Prompt 049: Super-Editor Rust Rope IPC & VS Code Usability', () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });
 
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'];
+  });
+
   it('TauriEditorBackend delegates directly to Rust dc-editor-core IPC without extending InMemoryEditorBackend', async () => {
+    (globalThis as Record<string, unknown>)['__TAURI_INTERNALS__'] = {
+      invoke: (...args: unknown[]) => invokeMock(...args),
+    };
     const backend = new TauriEditorBackend();
     expect(backend instanceof InMemoryEditorBackend).toBe(false);
 
