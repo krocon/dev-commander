@@ -239,3 +239,49 @@ impl ContainerAction {
         }
     }
 }
+
+/// Request payload for launching a container from an image (`docker run`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerRunRequest {
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub ports: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default = "default_detach")]
+    pub detach: bool,
+}
+
+const fn default_detach() -> bool {
+    true
+}
+
+/// Streaming event emitted during `docker logs -f`, `docker pull`, or `docker build`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DockerStreamEvent {
+    Stdout {
+        stream_id: String,
+        line: String,
+    },
+    Stderr {
+        stream_id: String,
+        line: String,
+    },
+    Progress {
+        stream_id: String,
+        message: String,
+    },
+    Done {
+        stream_id: String,
+        exit_code: i32,
+        message: String,
+    },
+    Error {
+        stream_id: String,
+        message: String,
+    },
+}

@@ -7,6 +7,7 @@ mod editor_commands;
 mod git_commands;
 mod lsp_commands;
 mod menu;
+mod sql_docker_commands;
 mod wave2_commands;
 mod wave3_commands;
 
@@ -362,6 +363,27 @@ pub fn run() {
             debug_test_http_commands::http_list_environments,
             debug_test_http_commands::http_clear_history,
             debug_test_http_commands::http_execute_request_live,
+            sql_docker_commands::sql_test_connection_live,
+            sql_docker_commands::sql_introspect_schema_live,
+            sql_docker_commands::sql_execute_query_live,
+            sql_docker_commands::sql_cancel_query,
+            sql_docker_commands::sql_explain_query,
+            sql_docker_commands::sql_preview_cell_update,
+            sql_docker_commands::sql_split_statements,
+            sql_docker_commands::sql_export_result_dialect,
+            sql_docker_commands::docker_pull_image,
+            sql_docker_commands::docker_remove_image,
+            sql_docker_commands::docker_prune_images,
+            sql_docker_commands::docker_remove_volume,
+            sql_docker_commands::docker_remove_network,
+            sql_docker_commands::docker_build_image,
+            sql_docker_commands::docker_stream_logs,
+            sql_docker_commands::docker_stream_stats,
+            sql_docker_commands::docker_cancel_stream,
+            sql_docker_commands::docker_build_exec_shell_args,
+            sql_docker_commands::docker_run_container,
+            sql_docker_commands::docker_registry_list_repos,
+            sql_docker_commands::docker_registry_list_tags,
             wave3_commands::profile_mock_cpu,
             wave3_commands::profile_mock_heap_delta,
             wave3_commands::profile_ide_self,

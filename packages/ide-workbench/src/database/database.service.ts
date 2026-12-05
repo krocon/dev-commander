@@ -6,8 +6,10 @@ import {
   DATABASE_BACKEND_API,
   DatabaseBackendApi,
   DatabaseSchema,
+  ExplainPlanResult,
   ExportFormat,
   ExportPreviewState,
+  InlineUpdatePreview,
   QueryResult,
   SelectedCellDetail,
   SqlCellValue,
@@ -1144,10 +1146,15 @@ export class DatabaseService {
   readonly expandedTables = signal<ReadonlySet<string>>(new Set<string>(['projects', 'builds']));
   readonly selectedCell = signal<SelectedCellDetail | null>(null);
   readonly exportPreview = signal<ExportPreviewState | null>(null);
+  readonly explainPlan = signal<ExplainPlanResult | null>(null);
+  readonly cellEditPreview = signal<InlineUpdatePreview | null>(null);
+  readonly securityWarnings = signal<readonly string[]>([]);
+  readonly activeQueryId = signal<string | null>(null);
   readonly loading = signal<boolean>(false);
   readonly executing = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
+  private queryCounter = 0;
 
   readonly selectedConnection = computed<ConnectionConfig | null>(() => {
     const id = this.selectedConnectionId();
@@ -1242,6 +1249,7 @@ export class DatabaseService {
     this.errorMessage.set(null);
     try {
       const result = await this.api.testConnection(target);
+      this.securityWarnings.set(result.warnings ?? []);
       if (result.ok) {
         this.statusMessage.set(`${result.message} (${result.elapsedMs} ms)`);
       } else {
@@ -1324,12 +1332,19 @@ export class DatabaseService {
       return;
     }
 
+    const queryId = `sql-q-${++this.queryCounter}-${Date.now()}`;
+    this.activeQueryId.set(queryId);
     this.executing.set(true);
     this.errorMessage.set(null);
     this.selectedCell.set(null);
     this.exportPreview.set(null);
+    this.cellEditPreview.set(null);
     try {
-      const result = await this.api.executeQuery(conn.id, statement, 500, 0);
+      const result = await this.api.executeQuery(conn.id, statement, 500, 0, {
+        queryId,
+        timeoutMs: conn.queryTimeoutMs ?? null,
+        readOnly: conn.readOnly ?? false,
+      });
       this.queryResult.set(result);
       this.lastExecutedSql.set(statement);
       if (result.columns.length > 0) {
@@ -1346,7 +1361,156 @@ export class DatabaseService {
       this.errorMessage.set(toErrorMessage(err));
     } finally {
       this.executing.set(false);
+      this.activeQueryId.set(null);
     }
+  }
+
+  async cancelActiveQuery(): Promise<void> {
+    const qid = this.activeQueryId();
+    if (!qid || !this.api.cancelQuery) {
+      return;
+    }
+    try {
+      const cancelled = await this.api.cancelQuery(qid);
+      if (cancelled) {
+        this.statusMessage.set('Cancellation signal sent to active SQL query.');
+      }
+    } catch (err) {
+      this.errorMessage.set(toErrorMessage(err));
+    }
+  }
+
+  async explainActiveStatement(sqlOverride?: string): Promise<void> {
+    const conn = this.selectedConnection();
+    if (!conn) {
+      this.errorMessage.set('No active database connection selected.');
+      return;
+    }
+    const statement = (sqlOverride ?? this.statements()[0]?.sql ?? this.sqlText()).trim();
+    if (!statement) {
+      this.errorMessage.set('Enter a SQL statement to explain.');
+      return;
+    }
+    this.executing.set(true);
+    this.errorMessage.set(null);
+    try {
+      if (this.api.explainQuery) {
+        const plan = await this.api.explainQuery(conn.id, statement);
+        this.explainPlan.set(plan);
+        this.statusMessage.set(
+          `EXPLAIN returned ${plan.planLines.length} plan step(s) in ${plan.elapsedMs} ms.`,
+        );
+      } else {
+        const prefix = conn.dialect === 'sqlite' ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ';
+        const res = await this.api.executeQuery(conn.id, `${prefix}${statement}`, 200, 0);
+        this.explainPlan.set({
+          dialect: conn.dialect,
+          planLines: res.rows.map((r) => r.map(formatSqlCell).join(' | ')),
+          elapsedMs: res.elapsedMs,
+          rawResult: res,
+        });
+      }
+    } catch (err) {
+      this.errorMessage.set(toErrorMessage(err));
+    } finally {
+      this.executing.set(false);
+    }
+  }
+
+  dismissExplainPlan(): void {
+    this.explainPlan.set(null);
+  }
+
+  async previewCellEdit(newRawValue: string): Promise<void> {
+    const cell = this.selectedCell();
+    const conn = this.selectedConnection();
+    const result = this.queryResult();
+    if (!cell || !conn || !result) {
+      return;
+    }
+    const row = this.filteredRows()[cell.rowIndex];
+    if (!row) {
+      return;
+    }
+    const tableName = inferPrimaryTableName(this.lastExecutedSql() || this.sqlText());
+    const tableSchema = this.schema()?.tables.find(
+      (t) => t.name.toLowerCase() === tableName.toLowerCase(),
+    );
+    const pkFilters: [string, SqlCellValue][] = [];
+    if (tableSchema) {
+      for (const pkCol of tableSchema.columns.filter((c) => c.isPrimaryKey)) {
+        const colIdx = result.columns.findIndex(
+          (c) => c.toLowerCase() === pkCol.name.toLowerCase(),
+        );
+        if (colIdx >= 0 && row[colIdx]) {
+          pkFilters.push([pkCol.name, row[colIdx]]);
+        }
+      }
+    }
+    const trimmed = newRawValue.trim();
+    const parsedCell: SqlCellValue =
+      trimmed.toUpperCase() === 'NULL'
+        ? { type: 'null' }
+        : /^-?\d+$/.test(trimmed) && cell.cell.type === 'integer'
+          ? { type: 'integer', value: Number.parseInt(trimmed, 10) }
+          : /^-?\d+(?:\.\d+)?$/.test(trimmed) && cell.cell.type === 'float'
+            ? { type: 'float', value: Number.parseFloat(trimmed) }
+            : { type: 'text', value: newRawValue };
+
+    try {
+      if (this.api.previewCellUpdate) {
+        const preview = await this.api.previewCellUpdate(
+          conn.dialect,
+          tableName,
+          cell.columnName,
+          parsedCell,
+          pkFilters,
+        );
+        this.cellEditPreview.set(preview);
+      } else {
+        const q = conn.dialect === 'mysql' ? '`' : '"';
+        const lit =
+          parsedCell.type === 'null'
+            ? 'NULL'
+            : parsedCell.type === 'text'
+              ? `'${parsedCell.value.replace(/'/g, "''")}'`
+              : String(parsedCell.value);
+        const where =
+          pkFilters.length > 0
+            ? pkFilters
+                .map(
+                  ([k, v]) =>
+                    `${q}${k}${q} = ${v.type === 'text' ? `'${v.value.replace(/'/g, "''")}'` : formatSqlCell(v)}`,
+                )
+                .join(' AND ')
+            : '1 = 0 /* Add primary key filter */';
+        this.cellEditPreview.set({
+          sql: `UPDATE ${q}${tableName}${q} SET ${q}${cell.columnName}${q} = ${lit} WHERE ${where};`,
+          dialect: conn.dialect,
+          tableName,
+          columnName: cell.columnName,
+          warnings:
+            pkFilters.length === 0
+              ? ['No primary key column found in result set; review WHERE clause before applying.']
+              : [],
+        });
+      }
+    } catch (err) {
+      this.errorMessage.set(toErrorMessage(err));
+    }
+  }
+
+  async commitCellEditPreview(): Promise<void> {
+    const preview = this.cellEditPreview();
+    if (!preview) {
+      return;
+    }
+    this.cellEditPreview.set(null);
+    await this.runQuery(preview.sql);
+  }
+
+  dismissCellEditPreview(): void {
+    this.cellEditPreview.set(null);
   }
 
   async previewTable(tableName: string): Promise<void> {
@@ -1400,8 +1564,9 @@ export class DatabaseService {
       return;
     }
     const tableName = inferPrimaryTableName(this.lastExecutedSql() || this.sqlText());
+    const dialect = this.selectedConnection()?.dialect ?? 'sqlite';
     try {
-      const content = await this.api.exportResult(result, tableName, format);
+      const content = await this.api.exportResult(result, tableName, format, dialect);
       const meta = exportFormatMeta(format, tableName);
       this.exportPreview.set({
         format,

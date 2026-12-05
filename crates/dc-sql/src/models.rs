@@ -31,10 +31,22 @@ impl SqlDialect {
     }
 }
 
+/// TLS / SSL transport mode for network SQL drivers (PostgreSQL & MySQL).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SqlSslMode {
+    Disable,
+    #[default]
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
+
 /// Persisted data source configuration.
 ///
 /// Security invariant: plaintext passwords are NEVER stored in this struct or serialized to JSON.
-/// Credentials are referenced indirectly via `credential_key` (OS keychain / secret store).
+/// Credentials are referenced indirectly via `credential_key` (OS keychain / environment variable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionConfig {
@@ -50,6 +62,12 @@ pub struct ConnectionConfig {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_key: Option<String>,
+    #[serde(default)]
+    pub ssl_mode: SqlSslMode,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_timeout_ms: Option<u64>,
 }
 
 /// Result of testing a database connection configuration.
@@ -62,6 +80,8 @@ pub struct ConnectionTestResult {
     pub server_version: Option<String>,
     pub elapsed_ms: u64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Metadata for a single column in a table or view.
@@ -137,6 +157,20 @@ impl SqlCellValue {
     }
 }
 
+/// Options controlling SQL execution pagination, timeouts, and read-only safety.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlQueryOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
 /// Result of executing a SQL query or DML/DDL statement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +181,28 @@ pub struct QueryResult {
     pub truncated: bool,
     pub elapsed_ms: u64,
     pub affected_rows: u64,
+}
+
+/// Result of running `EXPLAIN` / `EXPLAIN QUERY PLAN` against any supported dialect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainPlanResult {
+    pub dialect: SqlDialect,
+    pub plan_lines: Vec<String>,
+    pub elapsed_ms: u64,
+    pub raw_result: QueryResult,
+}
+
+/// Preview of an inline cell `UPDATE` statement before execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineUpdatePreview {
+    pub sql: String,
+    pub dialect: SqlDialect,
+    pub table_name: String,
+    pub column_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A single SQL statement slice with exact 1-based line numbers for editor gutter play buttons.

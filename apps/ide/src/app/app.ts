@@ -2486,8 +2486,24 @@ export class App implements OnInit {
   }
 
   onDockerExecShell(req: DockerExecShellRequest): void {
-    const cmd = `docker ${req.commandArgs.join(' ')}`;
-    this.executeCommandInTerminal(cmd);
+    this.ensureBottomTool('terminal');
+    const launch = () => {
+      const shell = this.shellRef();
+      if (shell) {
+        void shell.openCommandTab(
+          `Docker: ${req.containerName}`,
+          'docker',
+          req.commandArgs,
+          this.activeProjectRoot(),
+        );
+      }
+    };
+    if (this.shellRef()) {
+      launch();
+    } else {
+      setTimeout(launch, 80);
+    }
+    this.lastRunMessage.set(`Container shell: docker ${req.commandArgs.join(' ')}`);
     this.toastService.show(`Container shell: ${req.containerName}`, { severity: 'info' });
   }
 

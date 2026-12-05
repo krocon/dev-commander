@@ -22,6 +22,8 @@ const requiredAttributions = [
   '@xterm/xterm',
   'similar',
   'rusqlite',
+  'sqlx',
+  'yaml_serde',
   'reqwest',
   'rustls',
 ];

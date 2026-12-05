@@ -11,7 +11,13 @@ import {
   px160,
   px220,
 } from '@guiexpert/table';
-import { ConnectionConfig, ExportFormat, SqlDialect, SqlStatementSpan } from './database.models';
+import {
+  ConnectionConfig,
+  ExportFormat,
+  SqlDialect,
+  SqlSslMode,
+  SqlStatementSpan,
+} from './database.models';
 import {
   DatabaseService,
   defaultDialectPort,
@@ -27,7 +33,18 @@ interface NewConnectionFormState {
   readonly database: string;
   readonly username: string;
   readonly credentialKey: string;
+  readonly sslMode: SqlSslMode;
+  readonly readOnly: boolean;
+  readonly queryTimeoutMs: string;
 }
+
+const SSL_MODE_OPTIONS: readonly { readonly value: SqlSslMode; readonly label: string }[] = [
+  { value: 'disable', label: 'Disable' },
+  { value: 'prefer', label: 'Prefer TLS' },
+  { value: 'require', label: 'Require TLS' },
+  { value: 'verifyCa', label: 'Verify CA' },
+  { value: 'verifyFull', label: 'Verify Full' },
+];
 
 const DIALECT_OPTIONS: readonly { readonly value: SqlDialect; readonly label: string }[] = [
   { value: 'sqlite', label: 'SQLite (Local / In-Memory)' },
@@ -51,6 +68,9 @@ function createEmptyConnectionForm(): NewConnectionFormState {
     database: '',
     username: '',
     credentialKey: '',
+    sslMode: 'prefer',
+    readOnly: false,
+    queryTimeoutMs: '30000',
   };
 }
 
@@ -119,6 +139,14 @@ function createEmptyConnectionForm(): NewConnectionFormState {
 
       @if (db.errorMessage(); as err) {
         <div class="dc-error-banner" role="alert">{{ err }}</div>
+      }
+
+      @if (db.securityWarnings().length > 0) {
+        <div class="dc-error-banner" role="status">
+          @for (warn of db.securityWarnings(); track warn) {
+            <div>Security warning: {{ warn }}</div>
+          }
+        </div>
       }
 
       @if (addFormOpen()) {
@@ -229,13 +257,13 @@ function createEmptyConnectionForm(): NewConnectionFormState {
               </div>
 
               <div class="dc-field">
-                <label for="dc-conn-credkey">Keychain Credential Key</label>
+                <label for="dc-conn-credkey">Keychain / Env Credential Key</label>
                 <input
                   id="dc-conn-credkey"
                   name="credentialKey"
                   type="text"
                   class="dc-input"
-                  placeholder="keychain:my-db"
+                  placeholder="env:MY_DB_PASSWORD or keychain:my-db"
                   autocorrect="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -243,7 +271,49 @@ function createEmptyConnectionForm(): NewConnectionFormState {
                   (input)="updateFormField('credentialKey', $event)"
                 />
               </div>
+
+              <div class="dc-field">
+                <label for="dc-conn-ssl">TLS / SSL Mode</label>
+                <select
+                  id="dc-conn-ssl"
+                  name="sslMode"
+                  class="dc-select"
+                  [value]="newForm().sslMode"
+                  (change)="updateFormSslMode($event)"
+                >
+                  @for (opt of sslModeOptions; track opt.value) {
+                    <option [value]="opt.value">{{ opt.label }}</option>
+                  }
+                </select>
+              </div>
             }
+
+            <div class="dc-field">
+              <label for="dc-conn-timeout">Query Timeout (ms)</label>
+              <input
+                id="dc-conn-timeout"
+                name="queryTimeoutMs"
+                type="text"
+                inputmode="numeric"
+                class="dc-input"
+                placeholder="30000"
+                [value]="newForm().queryTimeoutMs"
+                (input)="updateFormField('queryTimeoutMs', $event)"
+              />
+            </div>
+
+            <div class="dc-field">
+              <label for="dc-conn-readonly">
+                <input
+                  id="dc-conn-readonly"
+                  name="readOnly"
+                  type="checkbox"
+                  [checked]="newForm().readOnly"
+                  (change)="updateFormReadOnly($event)"
+                />
+                Read-Only Connection
+              </label>
+            </div>
           </div>
 
           <div class="dc-form-actions">
@@ -406,6 +476,24 @@ function createEmptyConnectionForm(): NewConnectionFormState {
                 >
                   {{ db.executing() ? 'Running...' : 'Run (Cmd+Enter)' }}
                 </button>
+                @if (db.executing()) {
+                  <button
+                    type="button"
+                    class="dc-btn"
+                    aria-label="Cancel active SQL query"
+                    (click)="db.cancelActiveQuery()"
+                  >
+                    Cancel
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="dc-btn"
+                  [disabled]="db.executing() || !selectedConnection()"
+                  (click)="explainPrimaryStatement()"
+                >
+                  Explain
+                </button>
                 <button type="button" class="dc-btn" (click)="formatSql()">Format SQL</button>
               </div>
             </div>
@@ -549,6 +637,72 @@ function createEmptyConnectionForm(): NewConnectionFormState {
                 } @else {
                   <pre class="dc-inspector-value">{{ cell.formattedText }}</pre>
                 }
+
+                <form class="dc-form-actions" (submit)="requestCellUpdatePreview($event)">
+                  <label class="dc-sr-only" for="dc-cell-edit-input">Edit cell value</label>
+                  <input
+                    id="dc-cell-edit-input"
+                    type="text"
+                    class="dc-input"
+                    placeholder="New value (or NULL) for SQL UPDATE preview..."
+                    [value]="cellEditDraft()"
+                    (input)="onCellEditDraftInput($event)"
+                  />
+                  <button type="submit" class="dc-btn">Preview UPDATE</button>
+                </form>
+
+                @if (db.cellEditPreview(); as upd) {
+                  <div class="dc-export-drawer" aria-label="Inline UPDATE Preview">
+                    <div class="dc-inspector-header">
+                      <strong class="dc-inspector-title">SQL UPDATE Preview</strong>
+                      <div class="dc-export-drawer-actions">
+                        <button
+                          type="button"
+                          class="dc-btn-primary"
+                          [disabled]="upd.warnings.length > 0"
+                          (click)="db.commitCellEditPreview()"
+                        >
+                          Execute UPDATE
+                        </button>
+                        <button
+                          type="button"
+                          class="dc-btn-subtle"
+                          (click)="db.dismissCellEditPreview()"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                    @for (w of upd.warnings; track w) {
+                      <div class="dc-error-banner" role="alert">{{ w }}</div>
+                    }
+                    <pre class="dc-inspector-value">{{ upd.sql }}</pre>
+                  </div>
+                }
+              </aside>
+            }
+
+            @if (db.explainPlan(); as plan) {
+              <aside class="dc-export-drawer" aria-label="SQL Explain Query Plan">
+                <div class="dc-inspector-header">
+                  <strong class="dc-inspector-title">
+                    EXPLAIN Plan ({{ dialectLabel(plan.dialect) }} - {{ plan.elapsedMs }} ms)
+                  </strong>
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    aria-label="Close explain plan"
+                    (click)="db.dismissExplainPlan()"
+                  >
+                    Close
+                  </button>
+                </div>
+                <pre class="dc-inspector-value">{{
+                  plan.planLines.join(
+                    '
+'
+                  ) || 'Empty plan.'
+                }}</pre>
               </aside>
             }
 
@@ -1275,8 +1429,10 @@ export class DatabaseStudioComponent implements OnInit {
     const step = (event.shiftKey ? 40 : 16) * (event.key === 'ArrowRight' ? 1 : -1);
     this.schemaPaneWidth.set(Math.min(520, Math.max(160, this.schemaPaneWidth() + step)));
   }
+  readonly sslModeOptions = SSL_MODE_OPTIONS;
   readonly newForm = signal<NewConnectionFormState>(createEmptyConnectionForm());
   readonly copiedFeedback = signal<boolean>(false);
+  readonly cellEditDraft = signal<string>('');
 
   readonly selectedConnection = this.db.selectedConnection;
 
@@ -1386,9 +1542,36 @@ export class DatabaseStudioComponent implements OnInit {
     }));
   }
 
-  updateFormField(field: Exclude<keyof NewConnectionFormState, 'dialect'>, event: Event): void {
+  updateFormField(
+    field: Exclude<keyof NewConnectionFormState, 'dialect' | 'sslMode' | 'readOnly'>,
+    event: Event,
+  ): void {
     const value = (event.target as HTMLInputElement).value;
     this.newForm.update((prev) => ({ ...prev, [field]: value }));
+  }
+
+  updateFormSslMode(event: Event): void {
+    const sslMode = (event.target as HTMLSelectElement).value as SqlSslMode;
+    this.newForm.update((prev) => ({ ...prev, sslMode }));
+  }
+
+  updateFormReadOnly(event: Event): void {
+    const readOnly = (event.target as HTMLInputElement).checked;
+    this.newForm.update((prev) => ({ ...prev, readOnly }));
+  }
+
+  async explainPrimaryStatement(): Promise<void> {
+    const first = this.db.statements()[0]?.sql;
+    await this.db.explainActiveStatement(first);
+  }
+
+  onCellEditDraftInput(event: Event): void {
+    this.cellEditDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  async requestCellUpdatePreview(event: Event): Promise<void> {
+    event.preventDefault();
+    await this.db.previewCellEdit(this.cellEditDraft());
   }
 
   async testDraftConnection(): Promise<void> {
@@ -1483,6 +1666,12 @@ export class DatabaseStudioComponent implements OnInit {
         ? parsedPort
         : defaultDialectPort(draft.dialect);
 
+    const parsedTimeout = draft.queryTimeoutMs.trim() ? Number(draft.queryTimeoutMs.trim()) : null;
+    const validTimeout =
+      parsedTimeout !== null && Number.isFinite(parsedTimeout) && parsedTimeout >= 100
+        ? Math.round(parsedTimeout)
+        : null;
+
     return {
       id: `${draft.dialect}-${Date.now()}`,
       name,
@@ -1492,6 +1681,9 @@ export class DatabaseStudioComponent implements OnInit {
       database: draft.database.trim() || null,
       username: draft.username.trim() || null,
       credentialKey: draft.credentialKey.trim() || null,
+      sslMode: draft.dialect === 'sqlite' ? 'disable' : draft.sslMode,
+      readOnly: draft.readOnly,
+      queryTimeoutMs: validTimeout,
     };
   }
 

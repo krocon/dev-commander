@@ -17,6 +17,8 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `ignore` & `regex` | MIT / Apache-2.0 | Parallel `.gitignore`-aware workspace search |
 | `notify` | CC0-1.0 / Artistic-2.0 | Cross-platform filesystem watcher |
 | `rusqlite` (bundled SQLite) | MIT / Public Domain | Native embedded SQLite engine |
+| `sqlx` | MIT / Apache-2.0 | Pure-Rust async PostgreSQL & MySQL drivers with `rustls` TLS in `crates/dc-sql` |
+| `yaml_serde` | MIT / Apache-2.0 | Full YAML 1.2 Serde parser with anchor/merge-key support for Docker Compose in `crates/dc-docker` |
 | `reqwest` & `rustls` | MIT / Apache-2.0 / ISC | Native Rust async HTTP/1.1, HTTP/2, TLS (`rustls`), gzip/brotli/deflate, streaming, and cookie-jar client |
 | `tokio`, `serde`, `serde_json`, `sha2` | MIT / Apache-2.0 | Async runtime, serialization, content hashing |
 | Playwright (`@playwright/test`) & `axe-core` (`@axe-core/playwright`) | Apache-2.0 / MPL-2.0 | End-to-end browser verification & automated WCAG AA accessibility auditing |

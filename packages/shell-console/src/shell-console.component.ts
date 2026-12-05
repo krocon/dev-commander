@@ -815,6 +815,28 @@ export class ShellConsoleComponent {
     await this.spawnNewTab(profile, cwd);
   }
 
+  /**
+   * Opens a dedicated interactive PTY tab executing an explicit command + arguments
+   * (e.g., `docker exec -it <container> /bin/sh` or `ssh host`).
+   */
+  async openCommandTab(
+    label: string,
+    command: string,
+    args: readonly string[] = [],
+    cwd?: string,
+  ): Promise<void> {
+    const profile: ShellProfile = {
+      id: `cmd-${Date.now()}`,
+      label,
+      kind: 'shell',
+      command,
+      args: [...args],
+      available: true,
+      custom: true,
+    };
+    await this.spawnNewTab(profile, cwd);
+  }
+
   async runCommandInActiveTab(command: string, cwd?: string): Promise<void> {
     if (this.tabs().length === 0) {
       const defaultShell =

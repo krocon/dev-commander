@@ -123,7 +123,28 @@ export interface DockerComposeOpenFileEvent {
   readonly serviceName: string;
 }
 
+export interface ContainerRunRequest {
+  readonly image: string;
+  readonly name?: string | null;
+  readonly ports?: readonly string[];
+  readonly env?: readonly string[];
+  readonly detach?: boolean;
+}
+
+export type DockerStreamEvent =
+  | { readonly kind: 'stdout'; readonly streamId: string; readonly line: string }
+  | { readonly kind: 'stderr'; readonly streamId: string; readonly line: string }
+  | { readonly kind: 'progress'; readonly streamId: string; readonly message: string }
+  | {
+      readonly kind: 'done';
+      readonly streamId: string;
+      readonly exitCode: number;
+      readonly message: string;
+    }
+  | { readonly kind: 'error'; readonly streamId: string; readonly message: string };
+
 export interface DockerBackendApi {
+  readonly isBrowserFake?: boolean;
   getDaemonStatus(): Promise<DaemonStatus>;
   listContainers(includeAll?: boolean): Promise<readonly ContainerInfo[]>;
   performContainerAction(
@@ -132,10 +153,30 @@ export interface DockerBackendApi {
     force?: boolean,
   ): Promise<string>;
   getContainerLogs(containerId: string, tail?: number): Promise<string>;
+  streamContainerLogs?(
+    containerId: string,
+    tail: number,
+    follow: boolean,
+    streamId: string,
+    onEvent: (event: DockerStreamEvent) => void,
+  ): Promise<void>;
   getContainerStats(): Promise<readonly ContainerStats[]>;
+  streamContainerStats?(
+    intervalMs: number,
+    streamId: string,
+    onStats: (stats: readonly ContainerStats[]) => void,
+  ): Promise<void>;
+  cancelStream?(streamId: string): Promise<boolean>;
   buildExecShellArgs(containerId: string, shell?: string): Promise<readonly string[]>;
+  runContainer?(request: ContainerRunRequest): Promise<string>;
   listImages(): Promise<readonly ImageInfo[]>;
-  pullImage(imageRef: string): Promise<string>;
+  pullImage(imageRef: string, onEvent?: (event: DockerStreamEvent) => void): Promise<string>;
+  buildImage?(
+    dockerfilePath: string,
+    contextDir: string,
+    tag: string,
+    onEvent?: (event: DockerStreamEvent) => void,
+  ): Promise<string>;
   removeImage(imageId: string, force?: boolean): Promise<string>;
   pruneImages(): Promise<string>;
   listVolumes(): Promise<readonly VolumeInfo[]>;
@@ -147,8 +188,11 @@ export interface DockerBackendApi {
   listRegistries(): Promise<readonly RegistryConfig[]>;
   saveRegistry(registry: RegistryConfig): Promise<readonly RegistryConfig[]>;
   removeRegistry(registryId: string): Promise<readonly RegistryConfig[]>;
-  browseRegistryRepositories(registryId: string): Promise<readonly RegistryRepository[]>;
-  readonly isBrowserFake?: boolean;
+  browseRegistryRepositories(
+    registryId: string,
+    query?: string,
+  ): Promise<readonly RegistryRepository[]>;
+  listRegistryTags?(registryId: string, repository: string): Promise<readonly RegistryTag[]>;
 }
 
 export const DOCKER_BACKEND_API = new InjectionToken<DockerBackendApi>('DC_DOCKER_BACKEND_API');

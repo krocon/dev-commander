@@ -314,6 +314,22 @@ function formatBytes(sizeBytes: number | null): string {
                 type="button"
                 class="dc-action-btn"
                 [disabled]="!daemonStatus().available"
+                (click)="toggleBuildForm()"
+              >
+                Build
+              </button>
+              <button
+                type="button"
+                class="dc-action-btn"
+                [disabled]="!selectedImage() || !daemonStatus().available"
+                (click)="runSelectedImage()"
+              >
+                Run
+              </button>
+              <button
+                type="button"
+                class="dc-action-btn"
+                [disabled]="!daemonStatus().available"
                 (click)="docker.pruneImages()"
               >
                 Prune Unused
@@ -346,6 +362,45 @@ function formatBytes(sizeBytes: number | null): string {
                   />
                   <button type="submit" class="dc-btn-primary">Pull</button>
                   <button type="button" class="dc-btn-subtle" (click)="togglePullForm()">
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            }
+
+            @if (buildFormOpen()) {
+              <form
+                class="dc-inline-form"
+                aria-label="Build Docker image"
+                (submit)="submitBuildImage($event)"
+              >
+                <div class="dc-form-grid">
+                  <div class="dc-field">
+                    <label class="dc-form-label" for="dc-build-df">Dockerfile</label>
+                    <input
+                      id="dc-build-df"
+                      type="text"
+                      class="dc-form-input"
+                      placeholder="Dockerfile"
+                      [value]="buildDockerfileInput()"
+                      (input)="onBuildDockerfileInput($event)"
+                    />
+                  </div>
+                  <div class="dc-field">
+                    <label class="dc-form-label" for="dc-build-tag">Tag</label>
+                    <input
+                      id="dc-build-tag"
+                      type="text"
+                      class="dc-form-input"
+                      placeholder="my-app:local"
+                      [value]="buildTagInput()"
+                      (input)="onBuildTagInput($event)"
+                    />
+                  </div>
+                </div>
+                <div class="dc-form-actions">
+                  <button type="submit" class="dc-btn-primary">Build Image</button>
+                  <button type="button" class="dc-btn-subtle" (click)="toggleBuildForm()">
                     Cancel
                   </button>
                 </div>
@@ -725,6 +780,23 @@ function formatBytes(sizeBytes: number | null): string {
                 (input)="onLogsFilterInput($event)"
               />
               @if (docker.logsContainerId(); as cid) {
+                @if (docker.streamingLogs()) {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    (click)="docker.stopLiveContainerLogs()"
+                  >
+                    Stop Follow
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    class="dc-btn-subtle"
+                    (click)="docker.startLiveContainerLogs(cid)"
+                  >
+                    Follow Live
+                  </button>
+                }
                 <button type="button" class="dc-btn-subtle" (click)="docker.openContainerLogs(cid)">
                   Reload
                 </button>
@@ -1261,6 +1333,9 @@ export class DockerExplorerComponent implements OnInit {
 
   readonly pullFormOpen = signal<boolean>(false);
   readonly pullImageInput = signal<string>('');
+  readonly buildFormOpen = signal<boolean>(false);
+  readonly buildDockerfileInput = signal<string>('Dockerfile');
+  readonly buildTagInput = signal<string>('app:local');
   readonly registryForm = signal<RegistryFormState | null>(null);
   readonly selectedTagName = signal<string | null>(null);
 
@@ -1583,6 +1658,47 @@ export class DockerExplorerComponent implements OnInit {
 
   togglePullForm(): void {
     this.pullFormOpen.update((open) => !open);
+    if (this.pullFormOpen()) {
+      this.buildFormOpen.set(false);
+    }
+  }
+
+  toggleBuildForm(): void {
+    this.buildFormOpen.update((open) => !open);
+    if (this.buildFormOpen()) {
+      this.pullFormOpen.set(false);
+    }
+  }
+
+  onBuildDockerfileInput(event: Event): void {
+    this.buildDockerfileInput.set((event.target as HTMLInputElement).value);
+  }
+
+  onBuildTagInput(event: Event): void {
+    this.buildTagInput.set((event.target as HTMLInputElement).value);
+  }
+
+  async submitBuildImage(event: Event): Promise<void> {
+    event.preventDefault();
+    const df = this.buildDockerfileInput().trim();
+    const tag = this.buildTagInput().trim();
+    if (!df || !tag) {
+      return;
+    }
+    const ctx = this.workspaceRoot() ?? '.';
+    const fullDf =
+      df.startsWith('/') || df.includes(':\\') ? df : `${ctx.replace(/\/+$/, '')}/${df}`;
+    this.buildFormOpen.set(false);
+    await this.docker.buildImage(fullDf, ctx, tag);
+  }
+
+  async runSelectedImage(): Promise<void> {
+    const img = this.selectedImage();
+    if (!img) {
+      return;
+    }
+    const ref = img.tag && img.tag !== '<none>' ? `${img.repository}:${img.tag}` : img.repository;
+    await this.docker.runContainerFromImage({ image: ref, detach: true });
   }
 
   onPullImageInput(event: Event): void {

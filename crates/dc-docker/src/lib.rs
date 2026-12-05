@@ -7,22 +7,29 @@
 pub mod client;
 pub mod models;
 pub mod parser;
+pub mod registry;
 
 pub use client::{
-    DockerClient, REGISTRIES_FILE_NAME, build_compose_args, build_container_action_args,
-    build_dockerfile_build_args, build_exec_shell_args, default_registries_path,
-    detect_daemon_status, detect_daemon_status_with_probe, infer_runtime_from_endpoint,
-    load_registries, remove_registry, save_registries, upsert_registry,
+    CliOutput, DockerClient, REGISTRIES_FILE_NAME, build_compose_args, build_container_action_args,
+    build_dockerfile_build_args, build_exec_shell_args, build_run_container_args,
+    default_registries_path, detect_daemon_status, detect_daemon_status_with_probe,
+    infer_runtime_from_endpoint, load_registries, remove_registry, save_registries,
+    upsert_registry,
 };
 pub use models::{
-    ComposeAction, ComposeProject, ComposeService, ContainerAction, ContainerInfo, ContainerState,
-    ContainerStats, DaemonRuntime, DaemonStatus, ImageInfo, NetworkInfo, RegistryConfig,
-    RegistryKind, RegistryRepository, RegistryTag, VolumeInfo,
+    ComposeAction, ComposeProject, ComposeService, ContainerAction, ContainerInfo,
+    ContainerRunRequest, ContainerState, ContainerStats, DaemonRuntime, DaemonStatus,
+    DockerStreamEvent, ImageInfo, NetworkInfo, RegistryConfig, RegistryKind, RegistryRepository,
+    RegistryTag, VolumeInfo,
 };
 pub use parser::{
-    discover_compose_projects, parse_compose_yaml, parse_containers_json, parse_images_json,
-    parse_networks_json, parse_registry_catalog_json, parse_registry_tags_json, parse_stats_json,
-    parse_volumes_json,
+    DEFAULT_COMPOSE_SCAN_DEPTH, discover_compose_projects, discover_compose_projects_with_depth,
+    parse_compose_yaml, parse_containers_json, parse_images_json, parse_networks_json,
+    parse_registry_catalog_json, parse_registry_tags_json, parse_stats_json, parse_volumes_json,
+};
+pub use registry::{
+    BearerChallenge, RegistryCredentials, RegistryHttpClient, lookup_docker_config_auth,
+    parse_manifest_size_bytes, parse_www_authenticate_bearer, resolve_registry_credentials,
 };
 
 #[cfg(test)]
@@ -371,5 +378,271 @@ volumes:
         let after_remove = remove_registry(&path, "reg-hub").expect("remove hub");
         assert_eq!(after_remove.len(), 1);
         assert_eq!(after_remove[0].id, "reg-ghcr");
+    }
+
+    #[test]
+    fn parses_compose_yaml_anchors_merge_keys_flow_mappings_and_deep_discovery() {
+        let yaml = "\
+x-common: &common_svc
+    image: node:22-alpine
+    ports:
+        - published: 8080
+          target: 3000
+
+services:
+    api:
+        <<: *common_svc
+        build: { context: ./apps/api, dockerfile: Dockerfile }
+        command: |
+            node server.js
+            --port 3000
+    worker:
+        <<: *common_svc
+        depends_on: [api]
+";
+        let project =
+            parse_compose_yaml(Path::new("/repo/compose.yaml"), yaml).expect("parse yaml anchors");
+        assert_eq!(project.services.len(), 2);
+        let api = project
+            .services
+            .iter()
+            .find(|s| s.name == "api")
+            .expect("api svc");
+        assert_eq!(api.image.as_deref(), Some("node:22-alpine"));
+        assert_eq!(api.build_context.as_deref(), Some("./apps/api"));
+        assert_eq!(api.ports, vec!["8080:3000"]);
+        assert_eq!(api.line_number, 8);
+
+        let worker = project
+            .services
+            .iter()
+            .find(|s| s.name == "worker")
+            .expect("worker svc");
+        assert_eq!(worker.image.as_deref(), Some("node:22-alpine"));
+        assert_eq!(worker.depends_on, vec!["api"]);
+        assert_eq!(worker.line_number, 14);
+
+        // Multi-file + nested depth-3 discovery
+        let dir = TempDir::new().expect("temp dir");
+        fs::write(
+            dir.path().join("compose.yaml"),
+            "services:\n  web:\n    image: nginx:alpine\n",
+        )
+        .expect("write root compose");
+        fs::write(
+            dir.path().join("docker-compose.override.yml"),
+            "services:\n  web:\n    ports:\n      - '8080:80'\n",
+        )
+        .expect("write override compose");
+        let deep = dir.path().join("services").join("payments");
+        fs::create_dir_all(&deep).expect("mkdir deep");
+        fs::write(
+            deep.join("compose.yaml"),
+            "services:\n  stripe:\n    image: stripe/stripe-cli\n",
+        )
+        .expect("write deep compose");
+
+        let discovered = discover_compose_projects(dir.path()).expect("discover all");
+        assert_eq!(discovered.len(), 3);
+    }
+
+    #[test]
+    fn rejects_flag_injection_in_paths_and_extra_args_and_separates_stderr_from_stdout() {
+        assert!(build_compose_args(Path::new("-rf"), ComposeAction::Up, None, &[],).is_err());
+        assert!(
+            build_compose_args(
+                Path::new("/workspace/compose.yaml"),
+                ComposeAction::Up,
+                None,
+                &["--privileged"],
+            )
+            .is_err()
+        );
+        assert!(
+            build_compose_args(
+                Path::new("/workspace/compose.yaml"),
+                ComposeAction::Up,
+                None,
+                &["--remove-orphans"],
+            )
+            .is_ok()
+        );
+        assert!(
+            build_dockerfile_build_args(
+                Path::new("--network=host"),
+                Path::new("/workspace"),
+                "app:latest",
+            )
+            .is_err()
+        );
+
+        let run_args = build_run_container_args(&ContainerRunRequest {
+            image: "postgres:16-alpine".to_owned(),
+            name: Some("dc-pg".to_owned()),
+            ports: vec!["5432:5432".to_owned()],
+            env: vec!["POSTGRES_DB=dev".to_owned()],
+            detach: true,
+        })
+        .expect("valid run args");
+        assert_eq!(
+            run_args,
+            vec![
+                "run",
+                "-d",
+                "--name",
+                "dc-pg",
+                "-p",
+                "5432:5432",
+                "-e",
+                "POSTGRES_DB=dev",
+                "postgres:16-alpine"
+            ]
+        );
+
+        // Verify daemon_status respects custom socket_path and fails cleanly when unreachable.
+        let custom = DockerClient::with_endpoint(
+            "dc-missing-binary-for-test",
+            Some("tcp://127.0.0.1:1".to_owned()),
+        );
+        let st = custom.daemon_status();
+        assert!(!st.available);
+        assert_eq!(st.socket_path.as_deref(), Some("tcp://127.0.0.1:1"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Fake docker binary that outputs a CLI warning to stderr and empty stdout (0 containers).
+            let dir = TempDir::new().expect("temp dir");
+            let fake_bin = dir.path().join("fake-docker.sh");
+            fs::write(
+                &fake_bin,
+                "#!/bin/sh\necho 'WARNING: deprecated flag' >&2\nexit 0\n",
+            )
+            .expect("write script");
+            let mut perms = fs::metadata(&fake_bin).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_bin, perms).expect("chmod");
+
+            let cli = DockerClient::with_binary(fake_bin.to_string_lossy().into_owned());
+            let containers = cli
+                .list_containers(true)
+                .expect("empty stdout with stderr warning must parse as empty vec, not JSON error");
+            assert!(containers.is_empty());
+        }
+    }
+
+    #[test]
+    fn parses_bearer_challenge_and_docker_config_auth() {
+        let ch = parse_www_authenticate_bearer(
+            r#"Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/postgres:pull""#,
+        )
+        .expect("parse bearer");
+        assert_eq!(ch.realm, "https://auth.docker.io/token");
+        assert_eq!(ch.service.as_deref(), Some("registry.docker.io"));
+        assert_eq!(
+            ch.scope.as_deref(),
+            Some("repository:library/postgres:pull")
+        );
+
+        // base64("alice:s3cr3t") == "YWxpY2U6czNjcjN0"
+        let cfg = r#"{"auths":{"https://ghcr.io":{"auth":"YWxpY2U6czNjcjN0"}}}"#;
+        let creds = lookup_docker_config_auth(cfg, "https://ghcr.io").expect("lookup auth");
+        assert_eq!(creds.username, "alice");
+        assert_eq!(creds.password, "s3cr3t");
+    }
+
+    #[tokio::test]
+    async fn live_oci_registry_client_performs_bearer_token_exchange_catalog_tags_and_manifest_size()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let realm = format!("{base_url}/token");
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let realm_clone = realm.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let has_bearer = req
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer tok-123");
+
+                    let response = if path.starts_with("/token") {
+                        let body = r#"{"token":"tok-123"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if !has_bearer {
+                        format!(
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"{realm_clone}\",service=\"local-oci\",scope=\"registry:catalog:*\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    } else if path.starts_with("/v2/_catalog") {
+                        let body = r#"{"repositories":["acme/api"]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if path == "/v2/acme/api/tags/list" {
+                        let body = r#"{"name":"acme/api","tags":["1.0.0"]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if path == "/v2/acme/api/manifests/1.0.0" {
+                        let body =
+                            r#"{"config":{"size":1024},"layers":[{"size":4096},{"size":2048}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.oci.image.manifest.v1+json\r\nDocker-Content-Digest: sha256:abc123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    };
+                    let _ = sock.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = RegistryHttpClient::new();
+        let reg = RegistryConfig {
+            id: "local-oci".to_owned(),
+            name: "Local OCI".to_owned(),
+            kind: RegistryKind::Private,
+            url: base_url,
+            username: None,
+            namespace: None,
+            enabled: true,
+        };
+
+        let repos = client
+            .list_repositories(&reg, None)
+            .await
+            .expect("list repos via bearer token exchange");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].name, "acme/api");
+        assert_eq!(repos[0].tags.len(), 1);
+        assert_eq!(repos[0].tags[0].name, "1.0.0");
+        assert_eq!(repos[0].tags[0].digest.as_deref(), Some("sha256:abc123"));
+        assert_eq!(repos[0].tags[0].size_bytes, Some(7168));
+
+        server.abort();
     }
 }

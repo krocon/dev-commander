@@ -14,7 +14,18 @@ const COMPOSE_FILE_NAMES: &[&str] = &[
     "docker-compose.yml",
 ];
 
-const SKIP_SCAN_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", ".angular"];
+const SKIP_SCAN_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    ".angular",
+    ".venv",
+    "vendor",
+];
+
+/// Default maximum recursion depth when scanning a workspace for Compose files.
+pub const DEFAULT_COMPOSE_SCAN_DEPTH: usize = 4;
 
 /// Parses `docker ps --format json` (NDJSON lines or a JSON array) into `ContainerInfo` records.
 pub fn parse_containers_json(input: &str) -> DcResult<Vec<ContainerInfo>> {
@@ -173,197 +184,81 @@ pub fn parse_stats_json(input: &str) -> DcResult<Vec<ContainerStats>> {
     Ok(stats)
 }
 
-/// Parses a `docker-compose.yml` or `compose.yaml` file and extracts services with 1-based line numbers
-/// for editor gutter play icons.
+/// Parses a `docker-compose.yml` or `compose.yaml` file using `yaml_serde` (full YAML 1.2:
+/// anchors `&`, aliases `*`, merge keys `<<: *`, flow mappings, multi-line strings, and arbitrary
+/// indentation) while preserving exact 1-based line numbers for editor gutter play icons.
 pub fn parse_compose_yaml(file_path: &Path, content: &str) -> DcResult<ComposeProject> {
-    let mut explicit_project_name: Option<String> = None;
-    let mut services: Vec<ComposeService> = Vec::new();
+    let mut doc: yaml_serde::Value = yaml_serde::from_str(content).map_err(|err| {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Invalid Docker Compose YAML in '{}': {err}",
+                file_path.display()
+            ),
+        )
+    })?;
+    let _ = doc.apply_merge();
 
-    let mut in_services = false;
-    let mut service_indent: Option<usize> = None;
-    let mut current_service: Option<ComposeService> = None;
-    let mut active_subkey: Option<ActiveServiceSection> = None;
-    let mut subkey_indent: usize = 0;
+    let service_lines = collect_compose_service_line_numbers(content);
+    let root_map = doc.as_mapping();
 
-    for (idx, raw_line) in content.lines().enumerate() {
-        let line_number = idx + 1;
-        let cleaned = strip_yaml_comment(raw_line);
-        let trimmed = cleaned.trim();
-        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
-            continue;
-        }
+    let explicit_project_name = root_map
+        .and_then(|m| yaml_get_str(m, "name"))
+        .filter(|s| !s.trim().is_empty());
 
-        let indent = measure_indent(cleaned);
-
-        if indent == 0 {
-            if let Some(svc) = current_service.take() {
-                services.push(svc);
+    let mut services = Vec::new();
+    if let Some(services_map) = root_map
+        .and_then(|m| m.get(yaml_serde::Value::String("services".to_owned())))
+        .and_then(yaml_serde::Value::as_mapping)
+    {
+        for (key_val, svc_val) in services_map {
+            let Some(svc_name) = yaml_scalar_to_string(key_val) else {
+                continue;
+            };
+            if svc_name.is_empty() {
+                continue;
             }
-            active_subkey = None;
-            service_indent = None;
+            let svc_map = svc_val.as_mapping();
+            let image = svc_map
+                .and_then(|m| yaml_get_str(m, "image"))
+                .filter(|s| !s.is_empty());
+            let container_name = svc_map
+                .and_then(|m| yaml_get_str(m, "container_name"))
+                .filter(|s| !s.is_empty());
 
-            if let Some((key, val)) = split_yaml_key_value(trimmed) {
-                if key == "services" {
-                    in_services = true;
-                } else {
-                    in_services = false;
-                    if key == "name" && !val.is_empty() {
-                        explicit_project_name = Some(unquote_yaml_scalar(val));
-                    }
-                }
-            } else {
-                in_services = false;
-            }
-            continue;
-        }
-
-        if !in_services {
-            continue;
-        }
-
-        let svc_level = match service_indent {
-            Some(level) => level,
-            None => {
-                service_indent = Some(indent);
-                indent
-            }
-        };
-
-        if indent == svc_level && !trimmed.starts_with('-') {
-            if let Some(svc) = current_service.take() {
-                services.push(svc);
-            }
-            active_subkey = None;
-
-            if let Some((svc_name, _)) = split_yaml_key_value(trimmed) {
-                let clean_name = unquote_yaml_scalar(svc_name);
-                if !clean_name.is_empty() {
-                    current_service = Some(ComposeService {
-                        name: clean_name,
-                        image: None,
-                        build_context: None,
-                        ports: Vec::new(),
-                        line_number,
-                        container_name: None,
-                        depends_on: Vec::new(),
-                    });
-                }
-            }
-            continue;
-        }
-
-        let Some(svc) = current_service.as_mut() else {
-            continue;
-        };
-
-        // Handle items belonging to a nested section (ports, depends_on, build).
-        if let Some(section) = active_subkey {
-            if indent > subkey_indent || (indent == subkey_indent && trimmed.starts_with('-')) {
-                match section {
-                    ActiveServiceSection::Ports => {
-                        if let Some(port) = parse_yaml_list_item(trimmed) {
-                            if !port.is_empty() && !port.contains("target:") {
-                                svc.ports.push(port);
-                            } else if let Some(val) = port
-                                .strip_prefix("published:")
-                                .or_else(|| port.strip_prefix("target:"))
-                            {
-                                let clean = unquote_yaml_scalar(val.trim());
-                                if !clean.is_empty() {
-                                    svc.ports.push(clean);
-                                }
-                            }
-                        } else if let Some((k, v)) = split_yaml_key_value(trimmed)
-                            && (k == "published" || k == "target")
-                            && !v.is_empty()
-                        {
-                            let val = unquote_yaml_scalar(v);
-                            if k == "published" {
-                                svc.ports.push(val);
-                            } else if let Some(last) = svc.ports.last_mut()
-                                && !last.contains(':')
-                            {
-                                last.push(':');
-                                last.push_str(&val);
-                            } else {
-                                svc.ports.push(val);
-                            }
-                        }
-                        continue;
-                    }
-                    ActiveServiceSection::DependsOn => {
-                        if let Some(dep) = parse_yaml_list_item(trimmed) {
-                            if !dep.is_empty() {
-                                svc.depends_on.push(dep);
-                            }
-                        } else if indent == subkey_indent + 2
-                            && let Some((dep_key, _)) = split_yaml_key_value(trimmed)
-                        {
-                            let dep_name = unquote_yaml_scalar(dep_key);
-                            if !dep_name.is_empty() {
-                                svc.depends_on.push(dep_name);
-                            }
-                        }
-                        continue;
-                    }
-                    ActiveServiceSection::Build => {
-                        if let Some((k, v)) = split_yaml_key_value(trimmed)
-                            && k == "context"
-                            && !v.is_empty()
-                        {
-                            svc.build_context = Some(unquote_yaml_scalar(v));
-                        }
-                        continue;
-                    }
-                }
-            } else {
-                active_subkey = None;
-            }
-        }
-
-        if let Some((key, val)) = split_yaml_key_value(trimmed) {
-            match key {
-                "image" if !val.is_empty() => {
-                    svc.image = Some(unquote_yaml_scalar(val));
-                }
-                "container_name" if !val.is_empty() => {
-                    svc.container_name = Some(unquote_yaml_scalar(val));
-                }
-                "build" => {
-                    if val.is_empty() {
-                        active_subkey = Some(ActiveServiceSection::Build);
-                        subkey_indent = indent;
+            let build_context = svc_map
+                .and_then(|m| m.get(yaml_serde::Value::String("build".to_owned())))
+                .and_then(|b| {
+                    if let Some(s) = yaml_scalar_to_string(b) {
+                        Some(s)
                     } else {
-                        svc.build_context = Some(unquote_yaml_scalar(val));
+                        b.as_mapping().and_then(|bm| yaml_get_str(bm, "context"))
                     }
-                }
-                "ports" => {
-                    if val.starts_with('[') && val.ends_with(']') {
-                        for item in parse_inline_yaml_list(val) {
-                            svc.ports.push(item);
-                        }
-                    } else {
-                        active_subkey = Some(ActiveServiceSection::Ports);
-                        subkey_indent = indent;
-                    }
-                }
-                "depends_on" => {
-                    if val.starts_with('[') && val.ends_with(']') {
-                        for item in parse_inline_yaml_list(val) {
-                            svc.depends_on.push(item);
-                        }
-                    } else {
-                        active_subkey = Some(ActiveServiceSection::DependsOn);
-                        subkey_indent = indent;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+                })
+                .filter(|s| !s.is_empty());
 
-    if let Some(svc) = current_service.take() {
-        services.push(svc);
+            let ports = svc_map
+                .and_then(|m| m.get(yaml_serde::Value::String("ports".to_owned())))
+                .map(extract_yaml_ports)
+                .unwrap_or_default();
+
+            let depends_on = svc_map
+                .and_then(|m| m.get(yaml_serde::Value::String("depends_on".to_owned())))
+                .map(extract_yaml_depends_on)
+                .unwrap_or_default();
+
+            let line_number = service_lines.get(&svc_name).copied().unwrap_or(1);
+
+            services.push(ComposeService {
+                name: svc_name,
+                image,
+                build_context,
+                ports,
+                line_number,
+                container_name,
+                depends_on,
+            });
+        }
     }
 
     let project_name = explicit_project_name.unwrap_or_else(|| {
@@ -383,8 +278,16 @@ pub fn parse_compose_yaml(file_path: &Path, content: &str) -> DcResult<ComposePr
     })
 }
 
-/// Scans `workspace_root` and its immediate child directories for Docker Compose files.
+/// Scans `workspace_root` recursively (up to `DEFAULT_COMPOSE_SCAN_DEPTH`) for all Docker Compose files.
 pub fn discover_compose_projects(workspace_root: &Path) -> DcResult<Vec<ComposeProject>> {
+    discover_compose_projects_with_depth(workspace_root, DEFAULT_COMPOSE_SCAN_DEPTH)
+}
+
+/// Scans `workspace_root` recursively up to `max_depth` directory levels for all Docker Compose files.
+pub fn discover_compose_projects_with_depth(
+    workspace_root: &Path,
+    max_depth: usize,
+) -> DcResult<Vec<ComposeProject>> {
     if !workspace_root.exists() {
         return Err(DcError::with_path(
             DcErrorCode::NotFound,
@@ -394,15 +297,30 @@ pub fn discover_compose_projects(workspace_root: &Path) -> DcResult<Vec<ComposeP
     }
 
     let mut projects = Vec::new();
-    collect_compose_in_dir(workspace_root, &mut projects)?;
+    discover_compose_recursive(workspace_root, 0, max_depth, &mut projects)?;
+    Ok(projects)
+}
 
-    let entries =
-        std::fs::read_dir(workspace_root).map_err(|err| DcError::from_io(err, workspace_root))?;
+fn discover_compose_recursive(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    projects: &mut Vec<ComposeProject>,
+) -> DcResult<()> {
+    collect_compose_in_dir(dir, projects)?;
+    if depth >= max_depth {
+        return Ok(());
+    }
+
+    let entries = std::fs::read_dir(dir).map_err(|err| DcError::from_io(err, dir))?;
     let mut subdirs = Vec::new();
     for entry_res in entries {
-        let entry = entry_res.map_err(|err| DcError::from_io(err, workspace_root))?;
+        let entry = entry_res.map_err(|err| DcError::from_io(err, dir))?;
         let path = entry.path();
-        if !path.is_dir() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -414,10 +332,118 @@ pub fn discover_compose_projects(workspace_root: &Path) -> DcResult<Vec<ComposeP
     subdirs.sort();
 
     for subdir in subdirs {
-        collect_compose_in_dir(&subdir, &mut projects)?;
+        discover_compose_recursive(&subdir, depth + 1, max_depth, projects)?;
     }
 
-    Ok(projects)
+    Ok(())
+}
+
+fn is_compose_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if COMPOSE_FILE_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    let is_yaml = lower.ends_with(".yml") || lower.ends_with(".yaml");
+    is_yaml && (lower.starts_with("compose.") || lower.starts_with("docker-compose."))
+}
+
+fn yaml_scalar_to_string(val: &yaml_serde::Value) -> Option<String> {
+    match val {
+        yaml_serde::Value::String(s) => Some(s.trim().to_owned()),
+        yaml_serde::Value::Number(n) => Some(n.to_string()),
+        yaml_serde::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn yaml_get_str(map: &yaml_serde::Mapping, key: &str) -> Option<String> {
+    map.get(yaml_serde::Value::String(key.to_owned()))
+        .and_then(yaml_scalar_to_string)
+}
+
+fn extract_yaml_ports(val: &yaml_serde::Value) -> Vec<String> {
+    let Some(seq) = val.as_sequence() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in seq {
+        if let Some(s) = yaml_scalar_to_string(item) {
+            if !s.is_empty() {
+                out.push(s);
+            }
+        } else if let Some(map) = item.as_mapping() {
+            let published = yaml_get_str(map, "published");
+            let target = yaml_get_str(map, "target");
+            match (published, target) {
+                (Some(p), Some(t)) => out.push(format!("{p}:{t}")),
+                (None, Some(t)) => out.push(t),
+                (Some(p), None) => out.push(p),
+                (None, None) => {}
+            }
+        }
+    }
+    out
+}
+
+fn extract_yaml_depends_on(val: &yaml_serde::Value) -> Vec<String> {
+    if let Some(seq) = val.as_sequence() {
+        return seq
+            .iter()
+            .filter_map(yaml_scalar_to_string)
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Some(map) = val.as_mapping() {
+        return map
+            .keys()
+            .filter_map(yaml_scalar_to_string)
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    Vec::new()
+}
+
+/// Scans source lines to map each service key under `services:` to its exact 1-based line number.
+fn collect_compose_service_line_numbers(content: &str) -> BTreeMap<String, usize> {
+    let mut map = BTreeMap::new();
+    let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let cleaned = strip_yaml_comment(raw_line);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let indent = measure_indent(cleaned);
+        if indent == 0 {
+            in_services = split_yaml_key_value(trimmed)
+                .map(|(k, _)| unquote_yaml_scalar(k) == "services")
+                .unwrap_or(false);
+            service_indent = None;
+            continue;
+        }
+        if !in_services {
+            continue;
+        }
+        let target_indent = match service_indent {
+            Some(lvl) => lvl,
+            None => {
+                service_indent = Some(indent);
+                indent
+            }
+        };
+        if indent == target_indent
+            && !trimmed.starts_with('-')
+            && let Some((k, _)) = split_yaml_key_value(trimmed)
+        {
+            let clean = unquote_yaml_scalar(k);
+            if !clean.is_empty() {
+                map.entry(clean).or_insert(idx + 1);
+            }
+        }
+    }
+    map
 }
 
 /// Parses an OCI/Docker Registry v2 `/v2/_catalog` or Docker Hub repositories JSON response.
@@ -546,21 +572,29 @@ pub fn parse_registry_tags_json(input: &str) -> DcResult<(String, Vec<RegistryTa
     ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveServiceSection {
-    Ports,
-    DependsOn,
-    Build,
-}
-
 fn collect_compose_in_dir(dir: &Path, projects: &mut Vec<ComposeProject>) -> DcResult<()> {
-    for file_name in COMPOSE_FILE_NAMES {
-        let candidate = dir.join(file_name);
-        if candidate.is_file() {
-            let content = std::fs::read_to_string(&candidate)
-                .map_err(|err| DcError::from_io(err, &candidate))?;
-            projects.push(parse_compose_yaml(&candidate, &content)?);
-            break;
+    let entries = std::fs::read_dir(dir).map_err(|err| DcError::from_io(err, dir))?;
+    let mut compose_files = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|err| DcError::from_io(err, dir))?;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_compose_filename(&name) {
+            compose_files.push(entry.path());
+        }
+    }
+    compose_files.sort();
+
+    for candidate in compose_files {
+        let content =
+            std::fs::read_to_string(&candidate).map_err(|err| DcError::from_io(err, &candidate))?;
+        if let Ok(parsed) = parse_compose_yaml(&candidate, &content) {
+            projects.push(parsed);
         }
     }
     Ok(())
@@ -764,23 +798,6 @@ fn split_yaml_key_value(trimmed: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((clean_key, rest.trim()))
-}
-
-fn parse_yaml_list_item(trimmed: &str) -> Option<String> {
-    let rest = trimmed.strip_prefix('-')?;
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(unquote_yaml_scalar(rest.trim()))
-}
-
-fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
-    let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
-    inner
-        .split(',')
-        .map(|s| unquote_yaml_scalar(s.trim()))
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 fn unquote_yaml_scalar(raw: &str) -> String {

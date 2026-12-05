@@ -1,14 +1,17 @@
 use crate::models::{
-    ColumnSchema, ConnectionConfig, ConnectionTestResult, DatabaseSchema, IndexSchema, QueryResult,
-    SqlCellValue, SqlDialect, TableSchema,
+    ColumnSchema, ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExplainPlanResult,
+    IndexSchema, QueryResult, SqlCellValue, SqlDialect, SqlQueryOptions, TableSchema,
 };
+use crate::sql_tools::{split_sql_statements_for_dialect, wrap_query_with_pagination};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, Error as SqliteError, ErrorCode as SqliteErrorCode};
+use rusqlite::{
+    Connection, Error as SqliteError, ErrorCode as SqliteErrorCode, InterruptHandle, OpenFlags,
+};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Filename used to persist non-secret database connection definitions.
 pub const CONNECTIONS_FILE_NAME: &str = "connections.json";
@@ -19,25 +22,85 @@ pub const DEFAULT_QUERY_LIMIT: usize = 500;
 /// Hard upper bound for a single query page to protect IPC / UI memory.
 pub const MAX_QUERY_LIMIT: usize = 10_000;
 
+/// Inspects a `ConnectionConfig` for risky plaintext secret patterns in `path_or_host` or `credential_key`.
+#[must_use]
+pub fn check_connection_security_warnings(config: &ConnectionConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let host = config.path_or_host.trim();
+    let host_lower = host.to_ascii_lowercase();
+
+    // Detect embedded URI credentials like `postgres://user:secret@host` or `password=...`
+    if let Some(scheme_pos) = host.find("://") {
+        let rest = &host[scheme_pos + 3..];
+        let authority = rest.split('/').next().unwrap_or(rest);
+        if let Some(at_pos) = authority.rfind('@') {
+            let userinfo = &authority[..at_pos];
+            if userinfo.contains(':') {
+                warnings.push(
+                    "Connection host appears to contain a plaintext password in the URI. Move the secret to an environment variable or OS keychain and reference it via credentialKey."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    if host_lower.contains("password=") || host_lower.contains("pwd=") {
+        warnings.push(
+            "Connection string contains a plaintext 'password=' parameter. Use credentialKey instead of storing secrets in connection metadata."
+                .to_owned(),
+        );
+    }
+
+    if let Some(key) = config.credential_key.as_deref().map(str::trim)
+        && !key.is_empty()
+    {
+        let key_lower = key.to_ascii_lowercase();
+        let safe_ref = key_lower.starts_with("env:")
+            || key_lower.starts_with("keychain:")
+            || key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+        if !safe_ref
+            || key_lower.starts_with("pass:")
+            || key_lower.starts_with("plain:")
+            || key_lower.starts_with("raw:")
+        {
+            warnings.push(
+                "credentialKey looks like a raw password instead of a secret reference (use e.g. 'env:MY_DB_PASSWORD' or a keychain key name)."
+                    .to_owned(),
+            );
+        }
+    }
+
+    warnings
+}
+
 /// Native SQLite database engine backed by bundled `rusqlite`.
 pub struct SqliteEngine {
     conn: Connection,
     target_label: String,
+    read_only: bool,
 }
 
 impl SqliteEngine {
     /// Opens an isolated in-memory SQLite database.
     pub fn open_in_memory() -> DcResult<Self> {
         let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
+        let _ = conn.busy_timeout(Duration::from_secs(5));
         let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
         Ok(Self {
             conn,
             target_label: ":memory:".to_owned(),
+            read_only: false,
         })
     }
 
     /// Opens (or creates) a file-backed SQLite database at `path`.
     pub fn open_file(path: impl AsRef<Path>) -> DcResult<Self> {
+        Self::open_file_with_mode(path, false)
+    }
+
+    /// Opens a file-backed SQLite database with optional strict read-only mode (`SQLITE_OPEN_READ_ONLY`).
+    pub fn open_file_with_mode(path: impl AsRef<Path>, read_only: bool) -> DcResult<Self> {
         let path_ref = path.as_ref();
         if path_ref.as_os_str().is_empty() {
             return Err(DcError::new(
@@ -45,12 +108,25 @@ impl SqliteEngine {
                 "SQLite database file path cannot be empty",
             ));
         }
-        let conn = Connection::open(path_ref)
+        let flags = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        };
+        let conn = Connection::open_with_flags(path_ref, flags)
             .map_err(|err| map_sqlite_err_with_path(err, Some(path_ref)))?;
-        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        if read_only {
+            let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        } else {
+            let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        }
         Ok(Self {
             conn,
             target_label: path_ref.to_string_lossy().into_owned(),
+            read_only,
         })
     }
 
@@ -60,7 +136,7 @@ impl SqliteEngine {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
                 format!(
-                    "SqliteEngine cannot open {} connections directly",
+                    "SqliteEngine cannot open {} connections directly; use async dc_sql::drivers",
                     config.dialect.display_name()
                 ),
             ));
@@ -73,10 +149,27 @@ impl SqliteEngine {
             ));
         }
         if target.eq_ignore_ascii_case(":memory:") {
-            Self::open_in_memory()
+            let mut engine = Self::open_in_memory()?;
+            if config.read_only {
+                let _ = engine.conn.execute_batch("PRAGMA query_only = ON;");
+                engine.read_only = true;
+            }
+            Ok(engine)
         } else {
-            Self::open_file(Path::new(target))
+            Self::open_file_with_mode(Path::new(target), config.read_only)
         }
+    }
+
+    /// Returns a thread-safe `InterruptHandle` that cancels an in-flight SQLite query immediately.
+    #[must_use]
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
+
+    /// Returns whether this SQLite connection was opened in strict read-only mode.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Returns the display target (`:memory:` or file path) of this engine.
@@ -99,43 +192,46 @@ impl SqliteEngine {
             server_version: Some(version.clone()),
             elapsed_ms,
             message: format!("Connected to SQLite {version} ({})", self.target_label),
+            warnings: Vec::new(),
         })
     }
 
-    /// Tests any `ConnectionConfig` without panicking.
-    ///
-    /// SQLite connections are opened and probed live. Network dialects (`Postgres`, `Mysql`)
-    /// validate their configuration fields and report clear driver availability status.
+    /// Synchronous helper retained for direct SQLite tests; network dialects should use
+    /// `dc_sql::test_sql_connection` (async) which connects live via `sqlx`.
     pub fn test_config(config: &ConnectionConfig) -> DcResult<ConnectionTestResult> {
-        let started = Instant::now();
+        let warnings = check_connection_security_warnings(config);
         match config.dialect {
             SqlDialect::Sqlite => {
                 let engine = Self::open_config(config)?;
-                engine.test_connection()
+                let mut res = engine.test_connection()?;
+                res.warnings = warnings;
+                Ok(res)
             }
             SqlDialect::Postgres | SqlDialect::Mysql => {
-                let host = config.path_or_host.trim();
-                if host.is_empty() {
+                if config.path_or_host.trim().is_empty() {
                     return Err(DcError::new(
                         DcErrorCode::InvalidInput,
                         format!("{} host cannot be empty", config.dialect.display_name()),
                     ));
                 }
-                let port = config
-                    .port
-                    .or_else(|| config.dialect.default_port())
-                    .unwrap_or(0);
-                let db_name = config.database.as_deref().unwrap_or("default");
-                Ok(ConnectionTestResult {
-                    ok: false,
-                    dialect: config.dialect,
-                    server_version: None,
-                    elapsed_ms: elapsed_millis(&started),
-                    message: format!(
-                        "{} target {host}:{port}/{db_name} validated; remote driver runtime not active in offline core mode",
-                        config.dialect.display_name()
-                    ),
-                })
+                // Run the live async driver in a short-lived Tokio runtime if invoked synchronously.
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let cfg = config.clone();
+                    tokio::task::block_in_place(|| {
+                        handle.block_on(crate::drivers::test_sql_connection(&cfg))
+                    })
+                } else {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|err| {
+                            DcError::new(
+                                DcErrorCode::Internal,
+                                format!("Failed to create Tokio runtime: {err}"),
+                            )
+                        })?;
+                    rt.block_on(crate::drivers::test_sql_connection(config))
+                }
             }
         }
     }
@@ -199,12 +295,29 @@ impl SqliteEngine {
         })
     }
 
-    /// Executes a single SQL statement with optional pagination (`limit`, `offset`) and timing.
+    /// Executes one or more SQL statements with server-side pagination (`LIMIT`/`OFFSET`) and timing.
     pub fn execute_query(
         &self,
         sql: &str,
         limit: Option<usize>,
         offset: Option<usize>,
+    ) -> DcResult<QueryResult> {
+        self.execute_query_with_options(
+            sql,
+            &SqlQueryOptions {
+                limit,
+                offset,
+                timeout_ms: None,
+                read_only: self.read_only,
+            },
+        )
+    }
+
+    /// Executes SQL statements with full options (server-side `LIMIT`/`OFFSET`, multi-statement, read-only guard).
+    pub fn execute_query_with_options(
+        &self,
+        sql: &str,
+        options: &SqlQueryOptions,
     ) -> DcResult<QueryResult> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
@@ -214,58 +327,128 @@ impl SqliteEngine {
             ));
         }
 
-        let started = Instant::now();
-        let mut stmt = self.conn.prepare(trimmed).map_err(map_sqlite_err)?;
-        let col_count = stmt.column_count();
+        if options.read_only && !self.read_only {
+            let _ = self.conn.execute_batch("PRAGMA query_only = ON;");
+        }
 
-        if col_count == 0 {
-            let affected = stmt.execute([]).map_err(map_sqlite_err)?;
-            return Ok(QueryResult {
-                columns: Vec::new(),
-                rows: Vec::new(),
-                total_rows_returned: 0,
-                truncated: false,
+        let started = Instant::now();
+        let statements = split_sql_statements_for_dialect(trimmed, SqlDialect::Sqlite);
+        if statements.is_empty() {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "SQL query contains no executable statements",
+            ));
+        }
+
+        let max_rows = options
+            .limit
+            .unwrap_or(DEFAULT_QUERY_LIMIT)
+            .clamp(1, MAX_QUERY_LIMIT);
+        let skip = options.offset.unwrap_or(0);
+
+        let mut total_affected = 0u64;
+        let mut last_result: Option<QueryResult> = None;
+        let stmt_count = statements.len();
+
+        for (idx, span) in statements.iter().enumerate() {
+            let is_last = idx + 1 == stmt_count;
+            let raw_stmt = span.sql.trim();
+            if raw_stmt.is_empty() {
+                continue;
+            }
+
+            // Apply server-side SQL `LIMIT (max_rows+1) OFFSET skip` for eligible SELECT/WITH queries
+            // so high page offsets never read & discard skipped rows in Rust.
+            let wrapped = if is_last {
+                wrap_query_with_pagination(raw_stmt, SqlDialect::Sqlite, max_rows, skip)
+            } else {
+                None
+            };
+            let used_server_pagination = wrapped.is_some();
+            let effective_sql = wrapped.as_deref().unwrap_or(raw_stmt);
+
+            let mut stmt = self.conn.prepare(effective_sql).map_err(map_sqlite_err)?;
+            let col_count = stmt.column_count();
+
+            if col_count == 0 {
+                let affected = stmt.execute([]).map_err(map_sqlite_err)?;
+                total_affected = total_affected.saturating_add(affected as u64);
+                last_result = Some(QueryResult {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                    total_rows_returned: 0,
+                    truncated: false,
+                    elapsed_ms: elapsed_millis(&started),
+                    affected_rows: total_affected,
+                });
+                continue;
+            }
+
+            let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+            let mut rows_cursor = stmt.query([]).map_err(map_sqlite_err)?;
+            let mut skipped = 0usize;
+            let mut collected = Vec::new();
+            let mut truncated = false;
+
+            while let Some(row) = rows_cursor.next().map_err(map_sqlite_err)? {
+                if !used_server_pagination && skipped < skip {
+                    skipped += 1;
+                    continue;
+                }
+                if collected.len() >= max_rows {
+                    truncated = true;
+                    break;
+                }
+                let mut values = Vec::with_capacity(col_count);
+                for col_idx in 0..col_count {
+                    let raw = row.get_ref(col_idx).map_err(map_sqlite_err)?;
+                    values.push(convert_value_ref(raw));
+                }
+                collected.push(values);
+            }
+
+            let total_rows_returned = collected.len();
+            last_result = Some(QueryResult {
+                columns,
+                rows: collected,
+                total_rows_returned,
+                truncated,
                 elapsed_ms: elapsed_millis(&started),
-                affected_rows: affected as u64,
+                affected_rows: total_affected,
             });
         }
 
-        let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
-        let max_rows = limit
-            .unwrap_or(DEFAULT_QUERY_LIMIT)
-            .clamp(1, MAX_QUERY_LIMIT);
-        let skip = offset.unwrap_or(0);
+        last_result.ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::InvalidInput,
+                "SQL query produced no executable statements",
+            )
+        })
+    }
 
-        let mut rows_cursor = stmt.query([]).map_err(map_sqlite_err)?;
-        let mut skipped = 0usize;
-        let mut collected = Vec::new();
-        let mut truncated = false;
-
-        while let Some(row) = rows_cursor.next().map_err(map_sqlite_err)? {
-            if skipped < skip {
-                skipped += 1;
-                continue;
-            }
-            if collected.len() >= max_rows {
-                truncated = true;
-                break;
-            }
-            let mut values = Vec::with_capacity(col_count);
-            for col_idx in 0..col_count {
-                let raw = row.get_ref(col_idx).map_err(map_sqlite_err)?;
-                values.push(convert_value_ref(raw));
-            }
-            collected.push(values);
-        }
-
-        let total_rows_returned = collected.len();
-        Ok(QueryResult {
-            columns,
-            rows: collected,
-            total_rows_returned,
-            truncated,
-            elapsed_ms: elapsed_millis(&started),
-            affected_rows: 0,
+    /// Runs `EXPLAIN QUERY PLAN` on the first executable SQL statement.
+    pub fn explain_query(&self, sql: &str) -> DcResult<ExplainPlanResult> {
+        let statements = split_sql_statements_for_dialect(sql, SqlDialect::Sqlite);
+        let first = statements
+            .first()
+            .ok_or_else(|| DcError::new(DcErrorCode::InvalidInput, "SQL query cannot be empty"))?;
+        let explain_sql = format!("EXPLAIN QUERY PLAN {}", first.sql);
+        let raw = self.execute_query(&explain_sql, Some(MAX_QUERY_LIMIT), Some(0))?;
+        let plan_lines = raw
+            .rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(SqlCellValue::to_display_string)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .collect();
+        Ok(ExplainPlanResult {
+            dialect: SqlDialect::Sqlite,
+            plan_lines,
+            elapsed_ms: raw.elapsed_ms,
+            raw_result: raw,
         })
     }
 
@@ -413,7 +596,7 @@ pub fn remove_connection(
     Ok(list)
 }
 
-fn validate_connection_config(config: &ConnectionConfig) -> DcResult<()> {
+pub(crate) fn validate_connection_config(config: &ConnectionConfig) -> DcResult<()> {
     if config.id.trim().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
@@ -450,7 +633,7 @@ fn convert_value_ref(value: ValueRef<'_>) -> SqlCellValue {
     }
 }
 
-fn encode_hex_blob(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex_blob(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(2 + bytes.len() * 2);
     out.push_str("0x");
     for byte in bytes {
@@ -459,7 +642,7 @@ fn encode_hex_blob(bytes: &[u8]) -> String {
     out
 }
 
-fn elapsed_millis(started: &Instant) -> u64 {
+pub(crate) fn elapsed_millis(started: &Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 

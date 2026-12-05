@@ -2,6 +2,8 @@ import { InjectionToken } from '@angular/core';
 
 export type SqlDialect = 'sqlite' | 'postgres' | 'mysql';
 
+export type SqlSslMode = 'disable' | 'prefer' | 'require' | 'verifyCa' | 'verifyFull';
+
 /**
  * Persisted database connection metadata.
  * Plaintext passwords are never stored in this DTO; credentials are referenced by `credentialKey`.
@@ -15,6 +17,9 @@ export interface ConnectionConfig {
   readonly database?: string | null;
   readonly username?: string | null;
   readonly credentialKey?: string | null;
+  readonly sslMode?: SqlSslMode;
+  readonly readOnly?: boolean;
+  readonly queryTimeoutMs?: number | null;
 }
 
 export interface ConnectionTestResult {
@@ -23,6 +28,7 @@ export interface ConnectionTestResult {
   readonly serverVersion?: string | null;
   readonly elapsedMs: number;
   readonly message: string;
+  readonly warnings?: readonly string[];
 }
 
 export interface ColumnSchema {
@@ -59,6 +65,14 @@ export type SqlCellValue =
   | { readonly type: 'text'; readonly value: string }
   | { readonly type: 'blob'; readonly value: string };
 
+export interface SqlQueryOptions {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly queryId?: string;
+  readonly timeoutMs?: number | null;
+  readonly readOnly?: boolean;
+}
+
 export interface QueryResult {
   readonly columns: readonly string[];
   readonly rows: readonly (readonly SqlCellValue[])[];
@@ -66,6 +80,21 @@ export interface QueryResult {
   readonly truncated: boolean;
   readonly elapsedMs: number;
   readonly affectedRows: number;
+}
+
+export interface ExplainPlanResult {
+  readonly dialect: SqlDialect;
+  readonly planLines: readonly string[];
+  readonly elapsedMs: number;
+  readonly rawResult: QueryResult;
+}
+
+export interface InlineUpdatePreview {
+  readonly sql: string;
+  readonly dialect: SqlDialect;
+  readonly tableName: string;
+  readonly columnName: string;
+  readonly warnings: readonly string[];
 }
 
 export interface SqlStatementSpan {
@@ -114,9 +143,24 @@ export interface DatabaseBackendApi {
     sql: string,
     limit?: number,
     offset?: number,
+    options?: Partial<SqlQueryOptions>,
   ): Promise<QueryResult>;
+  cancelQuery?(queryId: string): Promise<boolean>;
+  explainQuery?(connectionId: string, sql: string, queryId?: string): Promise<ExplainPlanResult>;
+  previewCellUpdate?(
+    dialect: SqlDialect,
+    tableName: string,
+    columnName: string,
+    newValue: SqlCellValue,
+    pkFilters: readonly (readonly [string, SqlCellValue])[],
+  ): Promise<InlineUpdatePreview>;
   formatSql(sql: string): Promise<string>;
-  exportResult(result: QueryResult, tableName: string, format: ExportFormat): Promise<string>;
+  exportResult(
+    result: QueryResult,
+    tableName: string,
+    format: ExportFormat,
+    dialect?: SqlDialect,
+  ): Promise<string>;
 }
 
 export const DATABASE_BACKEND_API = new InjectionToken<DatabaseBackendApi>(

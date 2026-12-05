@@ -1,6 +1,6 @@
 use crate::models::{
-    ColumnSchema, DatabaseSchema, ExportFormat, QueryResult, SqlCellValue, SqlCompletionItem,
-    SqlCompletionKind, SqlStatementSpan, TableSchema,
+    ColumnSchema, DatabaseSchema, ExportFormat, InlineUpdatePreview, QueryResult, SqlCellValue,
+    SqlCompletionItem, SqlCompletionKind, SqlDialect, SqlStatementSpan, TableSchema,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -99,12 +99,136 @@ const SQL_FUNCTIONS: &[(&str, &str)] = &[
     ("JSON_EXTRACT", "JSON_EXTRACT(json, path) -> ANY"),
 ];
 
+#[derive(Debug, Clone)]
+struct StatementWithOffsets {
+    span: SqlStatementSpan,
+    start_byte: usize,
+    end_byte: usize,
+}
+
 /// Splits a SQL script into individual statements with exact 1-based `start_line` and `end_line`.
 ///
-/// Respects single-quoted strings (`'...'`), double-quoted identifiers (`"..."`),
-/// backtick identifiers (`` `...` ``), line comments (`-- ...`), and block comments (`/* ... */`).
+/// Respects single-quoted strings (`'...'` with `''` and backslash `\'` escapes),
+/// double-quoted identifiers (`"..."`), backtick identifiers (`` `...` ``),
+/// SQLite `[bracket]` identifiers, PostgreSQL dollar-quoted strings (`$$...$$` / `$tag$...$tag$`),
+/// line comments (`-- ...` and MySQL `# ...`), nested block comments (`/* ... */`),
+/// and `BEGIN ... END` compound trigger/routine blocks (tracking `CASE ... END` separately).
 #[must_use]
 pub fn split_sql_statements(text: &str) -> Vec<SqlStatementSpan> {
+    split_sql_statements_for_dialect(text, SqlDialect::Postgres)
+}
+
+/// Splits a SQL script into individual statements with dialect-specific lexing rules.
+#[must_use]
+pub fn split_sql_statements_for_dialect(text: &str, dialect: SqlDialect) -> Vec<SqlStatementSpan> {
+    split_sql_statements_with_offsets(text, dialect)
+        .into_iter()
+        .map(|item| item.span)
+        .collect()
+}
+
+fn parse_dollar_tag(bytes: &[u8], start: usize) -> Option<usize> {
+    if start >= bytes.len() || bytes[start] != b'$' {
+        return None;
+    }
+    let mut j = start + 1;
+    if j < bytes.len() && bytes[j] == b'$' {
+        return Some(j + 1);
+    }
+    if j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+        j += 1;
+        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'$' {
+            return Some(j + 1);
+        }
+    }
+    None
+}
+
+fn peek_next_word_upper(bytes: &[u8], mut pos: usize) -> Option<String> {
+    let len = bytes.len();
+    loop {
+        while pos < len && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos + 1 < len && bytes[pos] == b'-' && bytes[pos + 1] == b'-' {
+            pos += 2;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if pos < len && bytes[pos] == b'#' {
+            pos += 1;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            continue;
+        }
+        if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            pos += 2;
+            let mut depth = 1usize;
+            while pos + 1 < len && depth > 0 {
+                if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                    depth += 1;
+                    pos += 2;
+                } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+
+    if pos >= len || !(bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_') {
+        return None;
+    }
+    let start = pos;
+    while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+        pos += 1;
+    }
+    std::str::from_utf8(&bytes[start..pos])
+        .ok()
+        .map(str::to_ascii_uppercase)
+}
+
+fn peek_next_non_ws_byte(bytes: &[u8], mut pos: usize) -> Option<u8> {
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    bytes.get(pos).copied()
+}
+
+fn is_transaction_begin(bytes: &[u8], after_begin: usize, in_routine_header: bool) -> bool {
+    if in_routine_header {
+        return false;
+    }
+    if matches!(peek_next_non_ws_byte(bytes, after_begin), None | Some(b';')) {
+        return true;
+    }
+    if let Some(next_word) = peek_next_word_upper(bytes, after_begin) {
+        return matches!(
+            next_word.as_str(),
+            "TRANSACTION"
+                | "WORK"
+                | "DEFERRED"
+                | "IMMEDIATE"
+                | "EXCLUSIVE"
+                | "ISOLATION"
+                | "READ"
+                | "NOT"
+        );
+    }
+    false
+}
+
+fn split_sql_statements_with_offsets(text: &str, dialect: SqlDialect) -> Vec<StatementWithOffsets> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
@@ -116,11 +240,17 @@ pub fn split_sql_statements(text: &str) -> Vec<SqlStatementSpan> {
     let mut stmt_start_line = 1usize;
     let mut stmt_last_end = 0usize;
     let mut stmt_last_line = 1usize;
+    let mut begin_depth = 0usize;
+    let mut case_depth = 0usize;
+    let mut in_routine_header = false;
+    let mut prev_word_was_create_or_replace = false;
+    let mut prev_word_was_end = false;
+
+    let allow_backslash_escapes = matches!(dialect, SqlDialect::Mysql | SqlDialect::Postgres);
 
     while pos < len {
         let ch = bytes[pos];
 
-        // Track whitespace outside statements cleanly.
         if ch.is_ascii_whitespace() {
             if ch == b'\n' {
                 line += 1;
@@ -138,53 +268,106 @@ pub fn split_sql_statements(text: &str) -> Vec<SqlStatementSpan> {
             continue;
         }
 
-        // Block comment: `/* ... */`
-        if ch == b'/' && pos + 1 < len && bytes[pos + 1] == b'*' {
-            pos += 2;
-            while pos + 1 < len && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                if bytes[pos] == b'\n' {
-                    line += 1;
-                }
+        // MySQL `# ...` line comment
+        if ch == b'#' {
+            pos += 1;
+            while pos < len && bytes[pos] != b'\n' {
                 pos += 1;
-            }
-            if pos + 1 < len {
-                pos += 2;
-            } else {
-                pos = len;
             }
             continue;
         }
 
-        // Statement terminator `;` at top level.
-        if ch == b';' {
+        // Block comment: `/* ... */` (supports PostgreSQL nested block comments)
+        if ch == b'/' && pos + 1 < len && bytes[pos + 1] == b'*' {
+            pos += 2;
+            let mut depth = 1usize;
+            while pos < len && depth > 0 {
+                if bytes[pos] == b'\n' {
+                    line += 1;
+                }
+                if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                    depth += 1;
+                    pos += 2;
+                } else if pos + 1 < len && bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            continue;
+        }
+
+        // Statement terminator `;` at top level (outside compound `BEGIN ... END` blocks).
+        if ch == b';' && begin_depth == 0 {
             if let Some(start) = stmt_start.take() {
                 let raw = text[start..stmt_last_end].trim();
                 if !raw.is_empty() {
-                    spans.push(SqlStatementSpan {
-                        index: spans.len(),
-                        sql: raw.to_owned(),
-                        start_line: stmt_start_line,
-                        end_line: stmt_last_line,
+                    spans.push(StatementWithOffsets {
+                        span: SqlStatementSpan {
+                            index: spans.len(),
+                            sql: raw.to_owned(),
+                            start_line: stmt_start_line,
+                            end_line: stmt_last_line,
+                        },
+                        start_byte: start,
+                        end_byte: pos,
                     });
                 }
             }
+            case_depth = 0;
+            in_routine_header = false;
+            prev_word_was_create_or_replace = false;
+            prev_word_was_end = false;
             pos += 1;
             continue;
         }
 
-        // We have a real SQL token.
         if stmt_start.is_none() {
             stmt_start = Some(pos);
             stmt_start_line = line;
         }
 
-        // Quoted string or identifier.
+        // PostgreSQL dollar-quoted string: `$$...$$` or `$tag$...$tag$`
+        if ch == b'$'
+            && let Some(tag_end) = parse_dollar_tag(bytes, pos)
+        {
+            let tag = &bytes[pos..tag_end];
+            pos = tag_end;
+            while pos < len {
+                if bytes[pos] == b'\n' {
+                    line += 1;
+                }
+                if bytes[pos] == b'$'
+                    && pos + tag.len() <= len
+                    && &bytes[pos..pos + tag.len()] == tag
+                {
+                    pos += tag.len();
+                    break;
+                }
+                pos += 1;
+            }
+            stmt_last_end = pos;
+            stmt_last_line = line;
+            prev_word_was_end = false;
+            continue;
+        }
+
+        // Quoted string or identifier: `'...'`, `"..."`, `` `...` ``
         if ch == b'\'' || ch == b'"' || ch == b'`' {
             let quote = ch;
             pos += 1;
             while pos < len {
                 if bytes[pos] == b'\n' {
                     line += 1;
+                }
+                if quote == b'\'' && allow_backslash_escapes && bytes[pos] == b'\\' && pos + 1 < len
+                {
+                    if bytes[pos + 1] == b'\n' {
+                        line += 1;
+                    }
+                    pos += 2;
+                    continue;
                 }
                 if bytes[pos] == quote {
                     if pos + 1 < len && bytes[pos + 1] == quote {
@@ -198,24 +381,108 @@ pub fn split_sql_statements(text: &str) -> Vec<SqlStatementSpan> {
             }
             stmt_last_end = pos;
             stmt_last_line = line;
+            prev_word_was_end = false;
             continue;
         }
 
-        // Advance one UTF-8 scalar character safely.
+        // SQLite / T-SQL `[bracket]` identifier
+        if ch == b'[' {
+            pos += 1;
+            while pos < len {
+                if bytes[pos] == b'\n' {
+                    line += 1;
+                }
+                if bytes[pos] == b']' {
+                    pos += 1;
+                    break;
+                }
+                pos += 1;
+            }
+            stmt_last_end = pos;
+            stmt_last_line = line;
+            prev_word_was_end = false;
+            continue;
+        }
+
+        // SQL keyword/word tracking for `BEGIN ... END` triggers/routines and `CASE ... END`.
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let word_start = pos;
+            pos += 1;
+            while pos < len && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                pos += 1;
+            }
+            let word = &text[word_start..pos];
+            if word.eq_ignore_ascii_case("CREATE")
+                || word.eq_ignore_ascii_case("TEMP")
+                || word.eq_ignore_ascii_case("TEMPORARY")
+                || word.eq_ignore_ascii_case("OR")
+                || word.eq_ignore_ascii_case("REPLACE")
+            {
+                prev_word_was_create_or_replace = true;
+                prev_word_was_end = false;
+            } else if prev_word_was_create_or_replace
+                && (word.eq_ignore_ascii_case("TRIGGER")
+                    || word.eq_ignore_ascii_case("PROCEDURE")
+                    || word.eq_ignore_ascii_case("FUNCTION")
+                    || word.eq_ignore_ascii_case("EVENT"))
+            {
+                in_routine_header = true;
+                prev_word_was_create_or_replace = false;
+                prev_word_was_end = false;
+            } else if word.eq_ignore_ascii_case("BEGIN") {
+                if !is_transaction_begin(bytes, pos, in_routine_header) {
+                    begin_depth += 1;
+                }
+                prev_word_was_create_or_replace = false;
+                prev_word_was_end = false;
+            } else if word.eq_ignore_ascii_case("CASE") {
+                if !prev_word_was_end {
+                    case_depth += 1;
+                }
+                prev_word_was_create_or_replace = false;
+                prev_word_was_end = false;
+            } else if word.eq_ignore_ascii_case("END") {
+                // `END IF` / `END LOOP` / `END WHILE` / `END REPEAT` inside routines do not close `BEGIN`.
+                let next_w = peek_next_word_upper(bytes, pos);
+                let is_control_end =
+                    matches!(next_w.as_deref(), Some("IF" | "LOOP" | "WHILE" | "REPEAT"));
+                if !is_control_end {
+                    if case_depth > 0 {
+                        case_depth -= 1;
+                    } else {
+                        begin_depth = begin_depth.saturating_sub(1);
+                    }
+                }
+                prev_word_was_create_or_replace = false;
+                prev_word_was_end = true;
+            } else {
+                prev_word_was_create_or_replace = false;
+                prev_word_was_end = false;
+            }
+            stmt_last_end = pos;
+            stmt_last_line = line;
+            continue;
+        }
+
         let step = text[pos..].chars().next().map_or(1, char::len_utf8);
         pos += step;
         stmt_last_end = pos;
         stmt_last_line = line;
+        prev_word_was_end = false;
     }
 
     if let Some(start) = stmt_start {
         let raw = text[start..stmt_last_end].trim();
         if !raw.is_empty() {
-            spans.push(SqlStatementSpan {
-                index: spans.len(),
-                sql: raw.to_owned(),
-                start_line: stmt_start_line,
-                end_line: stmt_last_line,
+            spans.push(StatementWithOffsets {
+                span: SqlStatementSpan {
+                    index: spans.len(),
+                    sql: raw.to_owned(),
+                    start_line: stmt_start_line,
+                    end_line: stmt_last_line,
+                },
+                start_byte: start,
+                end_byte: stmt_last_end,
             });
         }
     }
@@ -489,15 +756,169 @@ pub fn complete_sql(
     items
 }
 
-/// Exports a `QueryResult` as CSV, JSON, Markdown table, or SQL `INSERT` statements.
+/// Exports a `QueryResult` as CSV, JSON, Markdown table, or SQL `INSERT` statements (ANSI/SQLite).
 #[must_use]
 pub fn export_query_result(result: &QueryResult, table_name: &str, format: ExportFormat) -> String {
+    export_query_result_for_dialect(result, table_name, format, SqlDialect::Sqlite)
+}
+
+/// Exports a `QueryResult` using dialect-appropriate quoting and binary literal syntax.
+#[must_use]
+pub fn export_query_result_for_dialect(
+    result: &QueryResult,
+    table_name: &str,
+    format: ExportFormat,
+    dialect: SqlDialect,
+) -> String {
     match format {
         ExportFormat::Csv => export_csv(result),
         ExportFormat::Json => export_json(result),
         ExportFormat::Markdown => export_markdown(result),
-        ExportFormat::SqlInsert => export_sql_insert(result, table_name),
+        ExportFormat::SqlInsert => export_sql_insert_for_dialect(result, table_name, dialect),
     }
+}
+
+/// Quotes a SQL identifier according to the target dialect (backticks for MySQL, ANSI double quotes otherwise).
+#[must_use]
+pub fn quote_identifier_for_dialect(ident: &str, dialect: SqlDialect) -> String {
+    match dialect {
+        SqlDialect::Mysql => {
+            let escaped = ident.replace('`', "``");
+            format!("`{escaped}`")
+        }
+        SqlDialect::Sqlite | SqlDialect::Postgres => {
+            let escaped = ident.replace('"', "\"\"");
+            format!("\"{escaped}\"")
+        }
+    }
+}
+
+/// Formats a typed `SqlCellValue` as a SQL literal valid for `dialect`.
+#[must_use]
+pub fn format_cell_literal_for_dialect(cell: &SqlCellValue, dialect: SqlDialect) -> String {
+    match cell {
+        SqlCellValue::Null => "NULL".to_owned(),
+        SqlCellValue::Integer(v) => v.to_string(),
+        SqlCellValue::Float(v) => {
+            if v.is_finite() {
+                v.to_string()
+            } else {
+                "NULL".to_owned()
+            }
+        }
+        SqlCellValue::Text(v) => {
+            let escaped = match dialect {
+                SqlDialect::Mysql => v.replace('\\', "\\\\").replace('\'', "''"),
+                SqlDialect::Sqlite | SqlDialect::Postgres => v.replace('\'', "''"),
+            };
+            format!("'{escaped}'")
+        }
+        SqlCellValue::Blob(v) => {
+            let hex = v
+                .strip_prefix("0x")
+                .or_else(|| v.strip_prefix("0X"))
+                .unwrap_or(v);
+            match dialect {
+                SqlDialect::Mysql => format!("0x{hex}"),
+                SqlDialect::Postgres => format!("decode('{hex}', 'hex')"),
+                SqlDialect::Sqlite => format!("X'{hex}'"),
+            }
+        }
+    }
+}
+
+/// Generates a preview of an inline cell `UPDATE` statement before execution, flagging missing primary keys.
+#[must_use]
+pub fn build_inline_update_preview(
+    dialect: SqlDialect,
+    table_name: &str,
+    column_name: &str,
+    new_value: &SqlCellValue,
+    pk_filters: &[(String, SqlCellValue)],
+) -> InlineUpdatePreview {
+    let mut warnings = Vec::new();
+    let quoted_table = quote_identifier_for_dialect(table_name.trim(), dialect);
+    let quoted_col = quote_identifier_for_dialect(column_name.trim(), dialect);
+    let value_lit = format_cell_literal_for_dialect(new_value, dialect);
+
+    let where_clause = if pk_filters.is_empty() {
+        warnings.push(
+            "Table has no primary key filter — refusing unbounded UPDATE without explicit WHERE condition."
+                .to_owned(),
+        );
+        "1 = 0 /* Add primary key condition before running */".to_owned()
+    } else {
+        pk_filters
+            .iter()
+            .map(|(col, val)| {
+                let qcol = quote_identifier_for_dialect(col, dialect);
+                if val.is_null() {
+                    format!("{qcol} IS NULL")
+                } else {
+                    format!("{qcol} = {}", format_cell_literal_for_dialect(val, dialect))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+
+    InlineUpdatePreview {
+        sql: format!("UPDATE {quoted_table} SET {quoted_col} = {value_lit} WHERE {where_clause};"),
+        dialect,
+        table_name: table_name.trim().to_owned(),
+        column_name: column_name.trim().to_owned(),
+        warnings,
+    }
+}
+
+/// Wraps a `SELECT`/`WITH` query in a server-side pagination subquery `LIMIT (limit+1) OFFSET offset`
+/// when the query does not already specify a top-level `LIMIT` or `FETCH` clause.
+///
+/// Returning `None` signals that the original SQL should be executed directly (e.g., DML/DDL,
+/// `PRAGMA`, `EXPLAIN`, or a query that already defines its own `LIMIT`).
+#[must_use]
+pub fn wrap_query_with_pagination(
+    sql: &str,
+    _dialect: SqlDialect,
+    limit: usize,
+    offset: usize,
+) -> Option<String> {
+    let trimmed = sql.trim().trim_end_matches(';').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tokens = tokenize_sql(trimmed);
+    let first_word = tokens
+        .iter()
+        .find(|t| t.kind != SqlTokenKind::Comment)
+        .filter(|t| t.kind == SqlTokenKind::Word)
+        .map(|t| t.text.to_ascii_uppercase())?;
+
+    if first_word != "SELECT" && first_word != "WITH" {
+        return None;
+    }
+
+    // Do not wrap if there is already a top-level LIMIT / FETCH / INTO / FOR UPDATE clause.
+    let mut depth = 0usize;
+    for tok in &tokens {
+        if tok.kind == SqlTokenKind::Symbol {
+            if tok.text == "(" {
+                depth += 1;
+            } else if tok.text == ")" {
+                depth = depth.saturating_sub(1);
+            }
+        } else if depth == 0 && tok.kind == SqlTokenKind::Word {
+            let up = tok.text.to_ascii_uppercase();
+            if matches!(up.as_str(), "LIMIT" | "FETCH" | "INTO") {
+                return None;
+            }
+        }
+    }
+
+    let fetch_limit = limit.saturating_add(1);
+    Some(format!(
+        "SELECT * FROM ({trimmed}) AS __dc_page LIMIT {fetch_limit} OFFSET {offset}"
+    ))
 }
 
 fn export_csv(result: &QueryResult) -> String {
@@ -596,7 +1017,11 @@ fn escape_markdown_cell(value: &str) -> String {
         .replace('\n', "<br>")
 }
 
-fn export_sql_insert(result: &QueryResult, table_name: &str) -> String {
+fn export_sql_insert_for_dialect(
+    result: &QueryResult,
+    table_name: &str,
+    dialect: SqlDialect,
+) -> String {
     if result.columns.is_empty() || result.rows.is_empty() {
         return String::new();
     }
@@ -605,11 +1030,11 @@ fn export_sql_insert(result: &QueryResult, table_name: &str) -> String {
     } else {
         table_name.trim()
     };
-    let quoted_table = quote_sql_identifier(safe_table);
+    let quoted_table = quote_identifier_for_dialect(safe_table, dialect);
     let quoted_cols: Vec<String> = result
         .columns
         .iter()
-        .map(|col| quote_sql_identifier(col))
+        .map(|col| quote_identifier_for_dialect(col, dialect))
         .collect();
     let cols_clause = quoted_cols.join(", ");
 
@@ -617,26 +1042,8 @@ fn export_sql_insert(result: &QueryResult, table_name: &str) -> String {
     for row in &result.rows {
         let values: Vec<String> = (0..result.columns.len())
             .map(|idx| match row.get(idx) {
-                None | Some(SqlCellValue::Null) => "NULL".to_owned(),
-                Some(SqlCellValue::Integer(v)) => v.to_string(),
-                Some(SqlCellValue::Float(v)) => {
-                    if v.is_finite() {
-                        v.to_string()
-                    } else {
-                        "NULL".to_owned()
-                    }
-                }
-                Some(SqlCellValue::Text(v)) => {
-                    let escaped = v.replace('\'', "''");
-                    format!("'{escaped}'")
-                }
-                Some(SqlCellValue::Blob(v)) => {
-                    let hex = v
-                        .strip_prefix("0x")
-                        .or_else(|| v.strip_prefix("0X"))
-                        .unwrap_or(v);
-                    format!("X'{hex}'")
-                }
+                None => "NULL".to_owned(),
+                Some(cell) => format_cell_literal_for_dialect(cell, dialect),
             })
             .collect();
         let _ = writeln!(
@@ -646,11 +1053,6 @@ fn export_sql_insert(result: &QueryResult, table_name: &str) -> String {
         );
     }
     out
-}
-
-fn quote_sql_identifier(ident: &str) -> String {
-    let escaped = ident.replace('"', "\"\"");
-    format!("\"{escaped}\"")
 }
 
 fn tokenize_sql(sql: &str) -> Vec<SqlToken> {
@@ -680,16 +1082,62 @@ fn tokenize_sql(sql: &str) -> Vec<SqlToken> {
             continue;
         }
 
-        // Block comment `/* ... */`
+        // MySQL `# ...` line comment
+        if ch == b'#' {
+            let start = pos;
+            pos += 1;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            tokens.push(SqlToken {
+                kind: SqlTokenKind::Comment,
+                text: sql[start..pos].to_owned(),
+            });
+            continue;
+        }
+
+        // Block comment `/* ... */` (supports nested comments)
         if ch == b'/' && pos + 1 < len && bytes[pos + 1] == b'*' {
             let start = pos;
             pos += 2;
-            while pos + 1 < len && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                pos += 1;
+            let mut depth = 1usize;
+            while pos < len && depth > 0 {
+                if pos + 1 < len && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                    depth += 1;
+                    pos += 2;
+                } else if pos + 1 < len && bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
             }
-            pos = if pos + 1 < len { pos + 2 } else { len };
             tokens.push(SqlToken {
                 kind: SqlTokenKind::Comment,
+                text: sql[start..pos].to_owned(),
+            });
+            continue;
+        }
+
+        // PostgreSQL dollar-quoted literal
+        if ch == b'$'
+            && let Some(tag_end) = parse_dollar_tag(bytes, pos)
+        {
+            let start = pos;
+            let tag = &bytes[pos..tag_end];
+            pos = tag_end;
+            while pos < len {
+                if bytes[pos] == b'$'
+                    && pos + tag.len() <= len
+                    && &bytes[pos..pos + tag.len()] == tag
+                {
+                    pos += tag.len();
+                    break;
+                }
+                pos += 1;
+            }
+            tokens.push(SqlToken {
+                kind: SqlTokenKind::Quoted,
                 text: sql[start..pos].to_owned(),
             });
             continue;
@@ -701,11 +1149,33 @@ fn tokenize_sql(sql: &str) -> Vec<SqlToken> {
             let quote = ch;
             pos += 1;
             while pos < len {
+                if quote == b'\'' && bytes[pos] == b'\\' && pos + 1 < len {
+                    pos += 2;
+                    continue;
+                }
                 if bytes[pos] == quote {
                     if pos + 1 < len && bytes[pos + 1] == quote {
                         pos += 2;
                         continue;
                     }
+                    pos += 1;
+                    break;
+                }
+                pos += 1;
+            }
+            tokens.push(SqlToken {
+                kind: SqlTokenKind::Quoted,
+                text: sql[start..pos].to_owned(),
+            });
+            continue;
+        }
+
+        // SQLite `[bracket]` quoted identifier
+        if ch == b'[' {
+            let start = pos;
+            pos += 1;
+            while pos < len {
+                if bytes[pos] == b']' {
                     pos += 1;
                     break;
                 }
@@ -846,13 +1316,25 @@ fn clamp_to_char_boundary(text: &str, offset: usize) -> usize {
 }
 
 fn extract_active_statement(text: &str, cursor_offset: usize) -> &str {
-    let before = &text[..cursor_offset];
-    let start = before.rfind(';').map_or(0, |pos| pos + 1);
-    let after = &text[cursor_offset..];
-    let end = after
-        .find(';')
-        .map_or(text.len(), |rel| cursor_offset + rel);
-    &text[start..end]
+    let clamped = clamp_to_char_boundary(text, cursor_offset);
+    let spans = split_sql_statements_with_offsets(text, SqlDialect::Postgres);
+    if spans.is_empty() {
+        return text;
+    }
+    for item in &spans {
+        if clamped >= item.start_byte && clamped <= item.end_byte {
+            return &text[item.start_byte..item.end_byte];
+        }
+    }
+    // Cursor sits on whitespace between statements: choose the statement immediately preceding it
+    // if cursor is right after it, otherwise the next statement.
+    let mut best = &spans[0];
+    for item in &spans {
+        if item.start_byte <= clamped {
+            best = item;
+        }
+    }
+    &text[best.start_byte..best.end_byte]
 }
 
 fn extract_table_aliases(

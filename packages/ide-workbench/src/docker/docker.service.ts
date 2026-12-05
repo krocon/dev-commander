@@ -5,12 +5,14 @@ import {
   ComposeService,
   ContainerAction,
   ContainerInfo,
+  ContainerRunRequest,
   ContainerStats,
   DOCKER_BACKEND_API,
   DaemonRuntime,
   DaemonStatus,
   DockerBackendApi,
   DockerExecShellRequest,
+  DockerStreamEvent,
   DockerTabId,
   ImageInfo,
   NetworkInfo,
@@ -755,6 +757,10 @@ export class DockerService {
 
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
+  private readonly streamingLogsSignal = signal<boolean>(false);
+  private readonly activeLogStreamIdSignal = signal<string | null>(null);
+  readonly streamingLogs = this.streamingLogsSignal.asReadonly();
+  readonly activeLogStreamId = this.activeLogStreamIdSignal.asReadonly();
 
   readonly usingBrowserFake = computed(() => this.backend.isBrowserFake === true);
 
@@ -958,7 +964,62 @@ export class DockerService {
   }
 
   closeLogs(): void {
+    void this.stopLiveContainerLogs();
     this.logsOpenSignal.set(false);
+  }
+
+  async startLiveContainerLogs(containerId: string, tail = 200): Promise<void> {
+    await this.stopLiveContainerLogs();
+    const container = this.containersSignal().find((c) => c.id === containerId);
+    this.logsContainerIdSignal.set(containerId);
+    this.logsTitleSignal.set(
+      container ? `Live Logs: ${container.name}` : `Live Logs: ${containerId}`,
+    );
+    this.logsContentSignal.set('');
+    this.logsOpenSignal.set(true);
+    this.errorMessageSignal.set(null);
+
+    if (!this.backend.streamContainerLogs) {
+      await this.openContainerLogs(containerId, tail);
+      return;
+    }
+
+    const streamId = `docker-logs-${containerId}-${Date.now()}`;
+    this.activeLogStreamIdSignal.set(streamId);
+    this.streamingLogsSignal.set(true);
+    try {
+      await this.backend.streamContainerLogs(containerId, tail, true, streamId, (ev) => {
+        if (ev.kind === 'stdout' || ev.kind === 'stderr') {
+          this.logsContentSignal.update((prev) => {
+            const next = prev ? `${prev}\n${ev.line}` : ev.line;
+            const lines = next.split('\n');
+            return lines.length > 2000 ? lines.slice(-2000).join('\n') : next;
+          });
+        } else if (ev.kind === 'error') {
+          this.errorMessageSignal.set(ev.message);
+        }
+      });
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    } finally {
+      if (this.activeLogStreamIdSignal() === streamId) {
+        this.streamingLogsSignal.set(false);
+        this.activeLogStreamIdSignal.set(null);
+      }
+    }
+  }
+
+  async stopLiveContainerLogs(): Promise<void> {
+    const sid = this.activeLogStreamIdSignal();
+    this.streamingLogsSignal.set(false);
+    this.activeLogStreamIdSignal.set(null);
+    if (sid && this.backend.cancelStream) {
+      try {
+        await this.backend.cancelStream(sid);
+      } catch {
+        // Stream already exited.
+      }
+    }
   }
 
   async initialize(workspaceRoot?: string): Promise<void> {
@@ -1084,10 +1145,63 @@ export class DockerService {
 
   async pullImage(imageRef: string): Promise<void> {
     this.errorMessageSignal.set(null);
+    this.statusMessageSignal.set(`Pulling ${imageRef}...`);
     try {
-      const msg = await this.backend.pullImage(imageRef);
-      this.statusMessageSignal.set(msg);
+      const msg = await this.backend.pullImage(imageRef, (ev: DockerStreamEvent) => {
+        if (ev.kind === 'stdout' || ev.kind === 'stderr') {
+          this.statusMessageSignal.set(ev.line);
+        } else if (ev.kind === 'progress') {
+          this.statusMessageSignal.set(ev.message);
+        }
+      });
+      this.statusMessageSignal.set(msg || `Pulled ${imageRef}`);
       this.imagesSignal.set(await this.backend.listImages());
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async buildImage(dockerfilePath: string, contextDir: string, tag: string): Promise<void> {
+    if (!this.backend.buildImage) {
+      this.errorMessageSignal.set('Image build is only available in desktop mode.');
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    this.logsContainerIdSignal.set(null);
+    this.logsTitleSignal.set(`Build: ${tag}`);
+    this.logsContentSignal.set('');
+    this.logsOpenSignal.set(true);
+    try {
+      const msg = await this.backend.buildImage(dockerfilePath, contextDir, tag, (ev) => {
+        if (ev.kind === 'stdout' || ev.kind === 'stderr') {
+          this.logsContentSignal.update((prev) => (prev ? `${prev}\n${ev.line}` : ev.line));
+        }
+      });
+      this.statusMessageSignal.set(`Built image ${tag}`);
+      if (!this.logsContentSignal() && msg) {
+        this.logsContentSignal.set(msg);
+      }
+      this.imagesSignal.set(await this.backend.listImages());
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async runContainerFromImage(request: ContainerRunRequest): Promise<void> {
+    if (!this.backend.runContainer) {
+      this.errorMessageSignal.set('Launching containers requires the desktop Docker runtime.');
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const id = await this.backend.runContainer(request);
+      this.statusMessageSignal.set(`Started container ${id.trim().slice(0, 12) || request.image}`);
+      const [containers, stats] = await Promise.all([
+        this.backend.listContainers(true),
+        this.backend.getContainerStats(),
+      ]);
+      this.containersSignal.set(containers);
+      this.statsSignal.set(stats);
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
     }

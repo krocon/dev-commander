@@ -4,21 +4,31 @@
 //! zero-secret connection metadata persistence, SQL statement splitting/formatting/completion,
 //! and multi-format query result export (CSV, JSON, Markdown, SQL `INSERT`).
 
+pub mod drivers;
 pub mod engine;
 pub mod models;
 pub mod sql_tools;
 
+pub use drivers::{
+    SqlCancelHandle, build_mysql_connect_options, build_pg_connect_options, execute_sql_query,
+    explain_sql_query, introspect_sql_schema, resolve_connection_secret, test_sql_connection,
+};
 pub use engine::{
     CONNECTIONS_FILE_NAME, DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT, SqliteEngine,
-    connections_file_path, load_connections, remove_connection, save_connections,
-    upsert_connection,
+    check_connection_security_warnings, connections_file_path, load_connections, remove_connection,
+    save_connections, upsert_connection,
 };
 pub use models::{
-    ColumnSchema, ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExportFormat,
-    IndexSchema, QueryResult, SqlCellValue, SqlCompletionItem, SqlCompletionKind, SqlDialect,
-    SqlStatementSpan, TableSchema,
+    ColumnSchema, ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExplainPlanResult,
+    ExportFormat, IndexSchema, InlineUpdatePreview, QueryResult, SqlCellValue, SqlCompletionItem,
+    SqlCompletionKind, SqlDialect, SqlQueryOptions, SqlSslMode, SqlStatementSpan, TableSchema,
 };
-pub use sql_tools::{complete_sql, export_query_result, format_sql, split_sql_statements};
+pub use sql_tools::{
+    build_inline_update_preview, complete_sql, export_query_result,
+    export_query_result_for_dialect, format_cell_literal_for_dialect, format_sql,
+    quote_identifier_for_dialect, split_sql_statements, split_sql_statements_for_dialect,
+    wrap_query_with_pagination,
+};
 
 #[cfg(test)]
 mod tests {
@@ -181,6 +191,9 @@ mod tests {
             database: None,
             username: None,
             credential_key: None,
+            ssl_mode: SqlSslMode::Prefer,
+            read_only: false,
+            query_timeout_ms: None,
         };
         let reopened = SqliteEngine::open_config(&cfg).expect("reopen config");
         let page1 = reopened
@@ -235,15 +248,23 @@ mod tests {
             id: "pg-1".to_owned(),
             name: "Analytics PG".to_owned(),
             dialect: SqlDialect::Postgres,
-            path_or_host: "localhost".to_owned(),
-            port: Some(5432),
+            path_or_host: "127.0.0.1".to_owned(),
+            port: Some(1),
             database: Some("analytics".to_owned()),
             username: Some("dev".to_owned()),
             credential_key: Some("keychain:dc-pg-1".to_owned()),
+            ssl_mode: SqlSslMode::Disable,
+            read_only: false,
+            query_timeout_ms: Some(1_000),
         };
         let pg_test = SqliteEngine::test_config(&pg_cfg).expect("test pg config");
         assert!(!pg_test.ok);
         assert_eq!(pg_test.dialect, SqlDialect::Postgres);
+        assert!(
+            !pg_test.message.contains("remote driver runtime not active"),
+            "must use live postgres driver instead of offline stub: {}",
+            pg_test.message
+        );
     }
 
     #[test]
@@ -258,6 +279,9 @@ mod tests {
             database: None,
             username: None,
             credential_key: None,
+            ssl_mode: SqlSslMode::Prefer,
+            read_only: false,
+            query_timeout_ms: None,
         };
         let pg_conn = ConnectionConfig {
             id: "prod-ro".to_owned(),
@@ -268,6 +292,9 @@ mod tests {
             database: Some("metrics".to_owned()),
             username: Some("readonly".to_owned()),
             credential_key: Some("keychain:prod-ro".to_owned()),
+            ssl_mode: SqlSslMode::Require,
+            read_only: true,
+            query_timeout_ms: Some(15_000),
         };
 
         let after_add = upsert_connection(dir.path(), sqlite_conn.clone()).expect("upsert 1");
@@ -439,5 +466,280 @@ WHERE name != 'a;b';
         assert!(json.contains("\"totalRowsReturned\":1"));
         assert!(json.contains("\"elapsedMs\":3"));
         assert!(json.contains("\"affectedRows\":0"));
+    }
+
+    #[test]
+    fn splits_dialect_constructs_dollar_quotes_mysql_comments_brackets_and_triggers() {
+        // 1. PostgreSQL dollar quotes with semicolons inside
+        let pg_script = "CREATE FUNCTION greet() RETURNS text AS $body$\nBEGIN\n  RETURN 'hi; there';\nEND;\n$body$ LANGUAGE plpgsql;\nSELECT greet();";
+        let pg_spans = split_sql_statements_for_dialect(pg_script, SqlDialect::Postgres);
+        assert_eq!(pg_spans.len(), 2);
+        assert!(pg_spans[0].sql.contains("$body$"));
+        assert_eq!(pg_spans[1].sql, "SELECT greet()");
+
+        // 2. MySQL `#` comments and `\'` escapes
+        let mysql_script = "# comment with ; semicolon\nSELECT 'it\\'s; fine' AS msg;\nSELECT 2;";
+        let mysql_spans = split_sql_statements_for_dialect(mysql_script, SqlDialect::Mysql);
+        assert_eq!(mysql_spans.len(), 2);
+        assert_eq!(mysql_spans[0].sql, "SELECT 'it\\'s; fine' AS msg");
+        assert_eq!(mysql_spans[1].sql, "SELECT 2");
+
+        // 3. SQLite `[bracket]` identifier containing `;` and `BEGIN ... END` trigger with `CASE ... END`
+        let sqlite_script = "\
+CREATE TRIGGER audit_proj AFTER INSERT ON [proj;table]
+BEGIN
+  INSERT INTO logs(msg) VALUES (CASE WHEN NEW.id > 0 THEN 'ok;1' ELSE 'no' END);
+  UPDATE counters SET n = n + 1;
+END;
+SELECT * FROM [proj;table];";
+        let sqlite_spans = split_sql_statements_for_dialect(sqlite_script, SqlDialect::Sqlite);
+        assert_eq!(sqlite_spans.len(), 2);
+        assert!(sqlite_spans[0].sql.starts_with("CREATE TRIGGER audit_proj"));
+        assert!(sqlite_spans[0].sql.ends_with("END"));
+        assert_eq!(sqlite_spans[1].sql, "SELECT * FROM [proj;table]");
+
+        // 4. Standalone `BEGIN TRANSACTION;` must NOT merge into following statements.
+        let tx_script = "BEGIN TRANSACTION; INSERT INTO t VALUES (1); COMMIT;";
+        let tx_spans = split_sql_statements_for_dialect(tx_script, SqlDialect::Sqlite);
+        assert_eq!(tx_spans.len(), 3);
+    }
+
+    #[test]
+    fn complete_sql_active_statement_ignores_semicolons_inside_strings_and_comments() {
+        let engine = SqliteEngine::open_in_memory().expect("open in-memory");
+        seed_sample_db(&engine);
+        let schema = engine.introspect_schema("mem-1").expect("schema");
+
+        let sql = "SELECT 'semi;colon', p.la FROM projects p WHERE p.name = 'a;b'";
+        let cursor = "SELECT 'semi;colon', p.la".len();
+        let items = complete_sql(Some(&schema), sql, cursor);
+        assert!(
+            items.iter().any(|it| it.label == "language"),
+            "alias completion must resolve `projects p` even when string literal contains `;`"
+        );
+    }
+
+    #[test]
+    fn exports_sql_insert_with_dialect_specific_quoting_and_blob_syntax() {
+        let result = QueryResult {
+            columns: vec!["id".to_owned(), "raw_hash".to_owned()],
+            rows: vec![vec![
+                SqlCellValue::Integer(7),
+                SqlCellValue::Blob("0xdeadbeef".to_owned()),
+            ]],
+            total_rows_returned: 1,
+            truncated: false,
+            elapsed_ms: 1,
+            affected_rows: 0,
+        };
+
+        let mysql = export_query_result_for_dialect(
+            &result,
+            "projects",
+            ExportFormat::SqlInsert,
+            SqlDialect::Mysql,
+        );
+        assert!(
+            mysql.contains("INSERT INTO `projects` (`id`, `raw_hash`) VALUES (7, 0xdeadbeef);")
+        );
+
+        let pg = export_query_result_for_dialect(
+            &result,
+            "projects",
+            ExportFormat::SqlInsert,
+            SqlDialect::Postgres,
+        );
+        assert!(pg.contains(
+            "INSERT INTO \"projects\" (\"id\", \"raw_hash\") VALUES (7, decode('deadbeef', 'hex'));"
+        ));
+
+        let preview = build_inline_update_preview(
+            SqlDialect::Mysql,
+            "projects",
+            "name",
+            &SqlCellValue::Text("new-name".to_owned()),
+            &[("id".to_owned(), SqlCellValue::Integer(7))],
+        );
+        assert_eq!(
+            preview.sql,
+            "UPDATE `projects` SET `name` = 'new-name' WHERE `id` = 7;"
+        );
+        assert!(preview.warnings.is_empty());
+
+        let unsafe_preview = build_inline_update_preview(
+            SqlDialect::Postgres,
+            "projects",
+            "name",
+            &SqlCellValue::Text("x".to_owned()),
+            &[],
+        );
+        assert!(!unsafe_preview.warnings.is_empty());
+        assert!(unsafe_preview.sql.contains("1 = 0"));
+    }
+
+    #[test]
+    fn warns_about_plaintext_secrets_in_connection_config() {
+        let bad_uri = ConnectionConfig {
+            id: "c1".to_owned(),
+            name: "Bad".to_owned(),
+            dialect: SqlDialect::Postgres,
+            path_or_host: "postgres://admin:supersecret@db.local:5432/app".to_owned(),
+            port: None,
+            database: None,
+            username: None,
+            credential_key: Some("pass:rawsecret".to_owned()),
+            ssl_mode: SqlSslMode::Require,
+            read_only: false,
+            query_timeout_ms: None,
+        };
+        let warnings = check_connection_security_warnings(&bad_uri);
+        assert!(warnings.len() >= 2);
+    }
+
+    #[tokio::test]
+    async fn cancels_runaway_sqlite_recursive_cte_and_enforces_read_only_and_explain() {
+        let dir = TempDir::new().expect("temp dir");
+        let db_path = dir.path().join("wave4.sqlite");
+        {
+            let engine = SqliteEngine::open_file(&db_path).expect("create db");
+            seed_sample_db(&engine);
+        }
+
+        // 1. Read-only mode blocks INSERT
+        let ro_cfg = ConnectionConfig {
+            id: "ro-1".to_owned(),
+            name: "RO SQLite".to_owned(),
+            dialect: SqlDialect::Sqlite,
+            path_or_host: db_path.to_string_lossy().into_owned(),
+            port: None,
+            database: None,
+            username: None,
+            credential_key: None,
+            ssl_mode: SqlSslMode::Disable,
+            read_only: true,
+            query_timeout_ms: None,
+        };
+        let write_err = execute_sql_query(
+            &ro_cfg,
+            "INSERT INTO projects (name, language) VALUES ('blocked', 'rust')",
+            &SqlQueryOptions::default(),
+            SqlCancelHandle::new(),
+        )
+        .await
+        .expect_err("read-only must block writes");
+        assert!(matches!(
+            write_err.code,
+            DcErrorCode::PermissionDenied | DcErrorCode::InvalidInput
+        ));
+
+        // 2. Multi-statement execution + server-side pagination
+        let rw_cfg = ConnectionConfig {
+            read_only: false,
+            ..ro_cfg.clone()
+        };
+        let multi = execute_sql_query(
+            &rw_cfg,
+            "INSERT INTO projects (name, language) VALUES ('delta', 'go'); SELECT name FROM projects ORDER BY id ASC;",
+            &SqlQueryOptions {
+                limit: Some(2),
+                offset: Some(2),
+                timeout_ms: Some(5_000),
+                read_only: false,
+            },
+            SqlCancelHandle::new(),
+        )
+        .await
+        .expect("multi statement");
+        assert_eq!(multi.affected_rows, 1);
+        assert_eq!(multi.total_rows_returned, 2);
+        assert_eq!(multi.rows[1][0], SqlCellValue::Text("delta".to_owned()));
+
+        // 3. EXPLAIN QUERY PLAN
+        let plan = explain_sql_query(
+            &rw_cfg,
+            "SELECT * FROM builds WHERE project_id = 1",
+            SqlCancelHandle::new(),
+        )
+        .await
+        .expect("explain query plan");
+        assert_eq!(plan.dialect, SqlDialect::Sqlite);
+        assert!(!plan.plan_lines.is_empty());
+
+        // 4. Query cancellation via timeout interrupts runaway recursive CTE cleanly
+        let cancel_err = execute_sql_query(
+            &rw_cfg,
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT SUM(x) FROM cnt",
+            &SqlQueryOptions {
+                limit: Some(10),
+                offset: Some(0),
+                timeout_ms: Some(80),
+                read_only: true,
+            },
+            SqlCancelHandle::new(),
+        )
+        .await
+        .expect_err("runaway CTE must be interrupted");
+        assert_eq!(cancel_err.code, DcErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn live_postgres_and_mysql_drivers_attempt_real_network_connection_not_stub() {
+        let pg_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind pg mock port");
+        let pg_port = pg_listener.local_addr().expect("pg addr").port();
+        let pg_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = pg_listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        let pg_cfg = ConnectionConfig {
+            id: "pg-live".to_owned(),
+            name: "Local PG".to_owned(),
+            dialect: SqlDialect::Postgres,
+            path_or_host: "127.0.0.1".to_owned(),
+            port: Some(pg_port),
+            database: Some("postgres".to_owned()),
+            username: Some("postgres".to_owned()),
+            credential_key: None,
+            ssl_mode: SqlSslMode::Disable,
+            read_only: false,
+            query_timeout_ms: Some(2_000),
+        };
+        let pg_res = test_sql_connection(&pg_cfg).await.expect("pg test result");
+        assert!(!pg_res.ok);
+        assert!(pg_res.message.contains("PostgreSQL connection failed"));
+        let _ = pg_task.await;
+
+        let mysql_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mysql mock port");
+        let mysql_port = mysql_listener.local_addr().expect("mysql addr").port();
+        let mysql_task = tokio::spawn(async move {
+            if let Ok((stream, _)) = mysql_listener.accept().await {
+                drop(stream);
+            }
+        });
+
+        let mysql_cfg = ConnectionConfig {
+            id: "mysql-live".to_owned(),
+            name: "Local MySQL".to_owned(),
+            dialect: SqlDialect::Mysql,
+            path_or_host: "127.0.0.1".to_owned(),
+            port: Some(mysql_port),
+            database: Some("app".to_owned()),
+            username: Some("root".to_owned()),
+            credential_key: None,
+            ssl_mode: SqlSslMode::Disable,
+            read_only: false,
+            query_timeout_ms: Some(2_000),
+        };
+        let mysql_res = test_sql_connection(&mysql_cfg)
+            .await
+            .expect("mysql test result");
+        assert!(!mysql_res.ok);
+        assert!(mysql_res.message.contains("MySQL connection failed"));
+        let _ = mysql_task.await;
     }
 }

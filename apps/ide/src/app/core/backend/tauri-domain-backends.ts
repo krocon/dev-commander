@@ -65,6 +65,7 @@ import {
   ConnectionTestResult,
   ContainerAction,
   ContainerInfo,
+  ContainerRunRequest,
   ContainerStats,
   ContextBundle,
   CoverageReport,
@@ -84,6 +85,8 @@ import {
   DetectedDebugAdapter,
   DirectoryMark,
   DockerBackendApi,
+  DockerStreamEvent,
+  ExplainPlanResult,
   ExportFormat,
   ExtensionsBackendApi,
   FileContextSnippet,
@@ -104,6 +107,7 @@ import {
   InlineCodeProposal,
   InlineCodeRequest,
   InlineDebugValue,
+  InlineUpdatePreview,
   InstalledExtension,
   LaunchConfiguration,
   LiveTestingPlan,
@@ -134,10 +138,14 @@ import {
   QueryResult,
   RegistryConfig,
   RegistryRepository,
+  RegistryTag,
   ReplacePreviewItem,
   ReplaceSummary,
   RunConfiguration,
   RustRunnableTarget,
+  SqlCellValue,
+  SqlDialect,
+  SqlQueryOptions,
   TestBackendApi,
   TestDiscoveryResult,
   TestNode,
@@ -1643,17 +1651,24 @@ class TauriWorkspacePackagesBackend implements WorkspacePackagesApi {
   }
 }
 
-export class TauriDockerBackend extends BrowserDockerBackendFake implements DockerBackendApi {
-  override readonly isBrowserFake = false;
-  override async getDaemonStatus(): Promise<DaemonStatus> {
+/**
+ * Direct Tauri IPC implementation of `DockerBackendApi` backed by Rust `crates/dc-docker`
+ * (live Docker/Podman CLI, streaming logs/stats/pull/build channels, and real OCI/Docker Hub/GHCR HTTP registries).
+ * Never extends `BrowserDockerBackendFake` and never silently mutates fake in-memory arrays.
+ */
+export class TauriDockerBackend implements DockerBackendApi {
+  readonly isBrowserFake = false;
+  private cachedRegistries: RegistryConfig[] = [];
+
+  async getDaemonStatus(): Promise<DaemonStatus> {
     return invokeCommand<DaemonStatus>('docker_daemon_status');
   }
 
-  override async listContainers(includeAll = true): Promise<readonly ContainerInfo[]> {
+  async listContainers(includeAll = true): Promise<readonly ContainerInfo[]> {
     return invokeCommand<ContainerInfo[]>('docker_list_containers', { includeAll }).catch(() => []);
   }
 
-  override async performContainerAction(
+  async performContainerAction(
     containerId: string,
     action: ContainerAction,
     force = false,
@@ -1661,27 +1676,117 @@ export class TauriDockerBackend extends BrowserDockerBackendFake implements Dock
     return invokeCommand<string>('docker_container_action', { containerId, action, force });
   }
 
-  override async getContainerLogs(containerId: string, tail = 200): Promise<string> {
+  async getContainerLogs(containerId: string, tail = 200): Promise<string> {
     return invokeCommand<string>('docker_container_logs', { containerId, tail });
   }
 
-  override async getContainerStats(): Promise<readonly ContainerStats[]> {
+  async streamContainerLogs(
+    containerId: string,
+    tail: number,
+    follow: boolean,
+    streamId: string,
+    onEvent: (event: DockerStreamEvent) => void,
+  ): Promise<void> {
+    const onEventChannel = createIpcChannel<DockerStreamEvent>(onEvent);
+    await invokeCommand<void>('docker_stream_logs', {
+      containerId,
+      tail,
+      follow,
+      streamId,
+      onEvent: onEventChannel,
+    });
+  }
+
+  async getContainerStats(): Promise<readonly ContainerStats[]> {
     return invokeCommand<ContainerStats[]>('docker_container_stats').catch(() => []);
   }
 
-  override async listImages(): Promise<readonly ImageInfo[]> {
+  async streamContainerStats(
+    intervalMs: number,
+    streamId: string,
+    onStats: (stats: readonly ContainerStats[]) => void,
+  ): Promise<void> {
+    const onStatsChannel = createIpcChannel<ContainerStats[]>(onStats);
+    await invokeCommand<void>('docker_stream_stats', {
+      intervalMs,
+      streamId,
+      onStats: onStatsChannel,
+    });
+  }
+
+  async cancelStream(streamId: string): Promise<boolean> {
+    return invokeCommand<boolean>('docker_cancel_stream', { streamId });
+  }
+
+  async buildExecShellArgs(containerId: string, shell = '/bin/sh'): Promise<readonly string[]> {
+    return invokeCommand<string[]>('docker_build_exec_shell_args', {
+      containerId,
+      shell,
+    });
+  }
+
+  async runContainer(request: ContainerRunRequest): Promise<string> {
+    return invokeCommand<string>('docker_run_container', { request });
+  }
+
+  async listImages(): Promise<readonly ImageInfo[]> {
     return invokeCommand<ImageInfo[]>('docker_list_images').catch(() => []);
   }
 
-  override async listVolumes(): Promise<readonly VolumeInfo[]> {
+  async pullImage(imageRef: string, onEvent?: (event: DockerStreamEvent) => void): Promise<string> {
+    const onEventChannel = createIpcChannel<DockerStreamEvent>((ev) => {
+      onEvent?.(ev);
+    });
+    return invokeCommand<string>('docker_pull_image', {
+      imageRef,
+      streamId: `pull-${Date.now()}`,
+      onEvent: onEventChannel,
+    });
+  }
+
+  async buildImage(
+    dockerfilePath: string,
+    contextDir: string,
+    tag: string,
+    onEvent?: (event: DockerStreamEvent) => void,
+  ): Promise<string> {
+    const onEventChannel = createIpcChannel<DockerStreamEvent>((ev) => {
+      onEvent?.(ev);
+    });
+    return invokeCommand<string>('docker_build_image', {
+      dockerfilePath,
+      contextDir,
+      tag,
+      streamId: `build-${Date.now()}`,
+      onEvent: onEventChannel,
+    });
+  }
+
+  async removeImage(imageId: string, force = false): Promise<string> {
+    return invokeCommand<string>('docker_remove_image', { imageId, force });
+  }
+
+  async pruneImages(): Promise<string> {
+    return invokeCommand<string>('docker_prune_images');
+  }
+
+  async listVolumes(): Promise<readonly VolumeInfo[]> {
     return invokeCommand<VolumeInfo[]>('docker_list_volumes').catch(() => []);
   }
 
-  override async listNetworks(): Promise<readonly NetworkInfo[]> {
+  async removeVolume(name: string): Promise<string> {
+    return invokeCommand<string>('docker_remove_volume', { name });
+  }
+
+  async listNetworks(): Promise<readonly NetworkInfo[]> {
     return invokeCommand<NetworkInfo[]>('docker_list_networks').catch(() => []);
   }
 
-  override async listComposeProjects(workspaceRoot?: string): Promise<readonly ComposeProject[]> {
+  async removeNetwork(idOrName: string): Promise<string> {
+    return invokeCommand<string>('docker_remove_network', { idOrName });
+  }
+
+  async listComposeProjects(workspaceRoot?: string): Promise<readonly ComposeProject[]> {
     if (!workspaceRoot) {
       return [];
     }
@@ -1690,7 +1795,7 @@ export class TauriDockerBackend extends BrowserDockerBackendFake implements Dock
     );
   }
 
-  override async runComposeAction(
+  async runComposeAction(
     filePath: string,
     action: ComposeAction,
     service?: string,
@@ -1702,28 +1807,59 @@ export class TauriDockerBackend extends BrowserDockerBackendFake implements Dock
     });
   }
 
-  override async listRegistries(): Promise<readonly RegistryConfig[]> {
-    return invokeCommand<RegistryConfig[]>('docker_load_registries').catch(() => []);
+  async listRegistries(): Promise<readonly RegistryConfig[]> {
+    const loaded = await invokeCommand<RegistryConfig[]>('docker_load_registries').catch(() => []);
+    this.cachedRegistries = [...loaded];
+    return loaded;
   }
 
-  override async saveRegistry(registry: RegistryConfig): Promise<readonly RegistryConfig[]> {
+  async saveRegistry(registry: RegistryConfig): Promise<readonly RegistryConfig[]> {
     const existing = await this.listRegistries();
     const next = [...existing.filter((r) => r.id !== registry.id), registry];
     await invokeCommand<void>('docker_save_registries', { registries: next });
+    this.cachedRegistries = next;
     return next;
   }
 
-  override async removeRegistry(registryId: string): Promise<readonly RegistryConfig[]> {
+  async removeRegistry(registryId: string): Promise<readonly RegistryConfig[]> {
     const existing = await this.listRegistries();
     const next = existing.filter((r) => r.id !== registryId);
     await invokeCommand<void>('docker_save_registries', { registries: next });
+    this.cachedRegistries = next;
     return next;
   }
 
-  override async browseRegistryRepositories(
+  async browseRegistryRepositories(
     registryId: string,
+    query?: string,
   ): Promise<readonly RegistryRepository[]> {
-    return super.browseRegistryRepositories(registryId);
+    let registry = this.cachedRegistries.find((r) => r.id === registryId);
+    if (!registry) {
+      await this.listRegistries();
+      registry = this.cachedRegistries.find((r) => r.id === registryId);
+    }
+    if (!registry) {
+      return [];
+    }
+    return invokeCommand<RegistryRepository[]>('docker_registry_list_repos', {
+      registry,
+      query: query ?? null,
+    });
+  }
+
+  async listRegistryTags(registryId: string, repository: string): Promise<readonly RegistryTag[]> {
+    let registry = this.cachedRegistries.find((r) => r.id === registryId);
+    if (!registry) {
+      await this.listRegistries();
+      registry = this.cachedRegistries.find((r) => r.id === registryId);
+    }
+    if (!registry) {
+      return [];
+    }
+    return invokeCommand<RegistryTag[]>('docker_registry_list_tags', {
+      registry,
+      repository,
+    });
   }
 }
 
@@ -1904,22 +2040,38 @@ class TauriLspBackend implements LspBackendApi {
   }
 }
 
-class TauriDatabaseBackend extends BrowserDatabaseBackendFake implements DatabaseBackendApi {
+/**
+ * Direct Tauri IPC implementation of `DatabaseBackendApi` backed by Rust `crates/dc-sql`
+ * (live SQLite, PostgreSQL, and MySQL drivers with TLS/SSL, cancellation, timeouts,
+ * server-side LIMIT/OFFSET pagination, EXPLAIN, and dialect-aware exports).
+ * Never extends `BrowserDatabaseBackendFake`.
+ */
+export class TauriDatabaseBackend implements DatabaseBackendApi {
   private cachedConnections: ConnectionConfig[] = [];
 
-  override async listConnections(): Promise<readonly ConnectionConfig[]> {
+  private async resolveConnectionConfig(connectionId: string): Promise<ConnectionConfig> {
+    let config = this.cachedConnections.find((c) => c.id === connectionId);
+    if (!config) {
+      await this.listConnections();
+      config = this.cachedConnections.find((c) => c.id === connectionId);
+    }
+    if (!config) {
+      throw new Error(`Database connection '${connectionId}' not found.`);
+    }
+    return config;
+  }
+
+  async listConnections(): Promise<readonly ConnectionConfig[]> {
     try {
       const loaded = await invokeCommand<ConnectionConfig[]>('sql_load_connections');
-      this.cachedConnections = loaded;
+      this.cachedConnections = [...loaded];
       return loaded;
     } catch {
-      return super.listConnections();
+      return [];
     }
   }
 
-  override async saveConnection(
-    connection: ConnectionConfig,
-  ): Promise<readonly ConnectionConfig[]> {
+  async saveConnection(connection: ConnectionConfig): Promise<readonly ConnectionConfig[]> {
     const existing = await this.listConnections();
     const next = [...existing.filter((c) => c.id !== connection.id), connection];
     await invokeCommand<void>('sql_save_connections', { connections: next });
@@ -1927,7 +2079,7 @@ class TauriDatabaseBackend extends BrowserDatabaseBackendFake implements Databas
     return next;
   }
 
-  override async removeConnection(connectionId: string): Promise<readonly ConnectionConfig[]> {
+  async removeConnection(connectionId: string): Promise<readonly ConnectionConfig[]> {
     const existing = await this.listConnections();
     const next = existing.filter((c) => c.id !== connectionId);
     await invokeCommand<void>('sql_save_connections', { connections: next });
@@ -1935,46 +2087,83 @@ class TauriDatabaseBackend extends BrowserDatabaseBackendFake implements Databas
     return next;
   }
 
-  override async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
+  async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
     return invokeCommand<ConnectionTestResult>('sql_test_connection', { config });
   }
 
-  override async introspectSchema(connectionId: string): Promise<DatabaseSchema> {
-    const config = this.cachedConnections.find((c) => c.id === connectionId);
-    if (!config) {
-      return super.introspectSchema(connectionId);
-    }
+  async introspectSchema(connectionId: string): Promise<DatabaseSchema> {
+    const config = await this.resolveConnectionConfig(connectionId);
     return invokeCommand<DatabaseSchema>('sql_introspect_schema', { config });
   }
 
-  override async executeQuery(
+  async executeQuery(
     connectionId: string,
     sql: string,
     limit?: number,
     offset?: number,
+    options?: Partial<SqlQueryOptions>,
   ): Promise<QueryResult> {
-    const config = this.cachedConnections.find((c) => c.id === connectionId);
-    if (!config) {
-      return super.executeQuery(connectionId, sql, limit, offset);
-    }
+    const config = await this.resolveConnectionConfig(connectionId);
     return invokeCommand<QueryResult>('sql_execute_query', {
       config,
       sql,
       limit: limit ?? null,
       offset: offset ?? null,
+      queryId: options?.queryId ?? null,
+      timeoutMs: options?.timeoutMs ?? config.queryTimeoutMs ?? null,
+      readOnly: options?.readOnly ?? config.readOnly ?? false,
     });
   }
 
-  override async formatSql(sql: string): Promise<string> {
+  async cancelQuery(queryId: string): Promise<boolean> {
+    return invokeCommand<boolean>('sql_cancel_query', { queryId });
+  }
+
+  async explainQuery(
+    connectionId: string,
+    sql: string,
+    queryId?: string,
+  ): Promise<ExplainPlanResult> {
+    const config = await this.resolveConnectionConfig(connectionId);
+    return invokeCommand<ExplainPlanResult>('sql_explain_query', {
+      config,
+      sql,
+      queryId: queryId ?? null,
+    });
+  }
+
+  async previewCellUpdate(
+    dialect: SqlDialect,
+    tableName: string,
+    columnName: string,
+    newValue: SqlCellValue,
+    pkFilters: readonly (readonly [string, SqlCellValue])[],
+  ): Promise<InlineUpdatePreview> {
+    return invokeCommand<InlineUpdatePreview>('sql_preview_cell_update', {
+      dialect,
+      tableName,
+      columnName,
+      newValue,
+      pkFilters: pkFilters.map(([k, v]) => [k, v]),
+    });
+  }
+
+  async formatSql(sql: string): Promise<string> {
     return invokeCommand<string>('sql_format', { sql });
   }
 
-  override async exportResult(
+  async exportResult(
     result: QueryResult,
     tableName: string,
     format: ExportFormat,
+    dialect?: SqlDialect,
   ): Promise<string> {
-    return invokeCommand<string>('sql_export_result', { result, tableName, format });
+    return invokeCommand<string>('sql_export_result', {
+      result,
+      tableName,
+      format,
+      dialect: dialect ?? 'sqlite',
+    });
   }
 }
 

@@ -1,4 +1,5 @@
 use crate::debug_test_http_commands::{DebugSessionRegistry, TestRuntimeRegistry};
+use crate::sql_docker_commands::{DockerStreamRegistry, SqlRuntimeRegistry};
 use dc_ai::{
     CliAgentProfile, ContextBundle, McpIdeToolDescriptor, McpServerConfig,
     collect_project_rule_files, detect_cli_agents, list_exposed_ide_tools, load_mcp_servers,
@@ -21,8 +22,8 @@ use dc_diff::{
 };
 use dc_docker::{
     ComposeAction, ComposeProject, ContainerAction, ContainerInfo, ContainerStats, DaemonStatus,
-    DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, detect_daemon_status,
-    discover_compose_projects, load_registries, save_registries,
+    DockerClient, ImageInfo, NetworkInfo, RegistryConfig, VolumeInfo, discover_compose_projects,
+    load_registries, save_registries,
 };
 use dc_editor_core::EditorSession;
 use dc_editor_core::structured::{
@@ -42,7 +43,9 @@ use dc_shell::{
 };
 use dc_sql::{
     ConnectionConfig, ConnectionTestResult, DatabaseSchema, ExportFormat, QueryResult,
-    SqliteEngine, export_query_result, format_sql, load_connections, save_connections,
+    SqlCancelHandle, SqlDialect, SqlQueryOptions, execute_sql_query,
+    export_query_result_for_dialect, format_sql, introspect_sql_schema, load_connections,
+    save_connections, test_sql_connection,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -87,6 +90,8 @@ pub struct BackendState {
     pub lsp: Arc<dc_lsp::LspOrchestrator>,
     pub debug_registry: DebugSessionRegistry,
     pub test_registry: TestRuntimeRegistry,
+    pub sql_registry: SqlRuntimeRegistry,
+    pub docker_stream_registry: DockerStreamRegistry,
     pub http_cookie_jar: dc_http::HttpCookieJar,
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
@@ -105,6 +110,8 @@ impl Default for BackendState {
             lsp: Arc::new(dc_lsp::LspOrchestrator::new()),
             debug_registry: DebugSessionRegistry::default(),
             test_registry: TestRuntimeRegistry::default(),
+            sql_registry: SqlRuntimeRegistry::default(),
+            docker_stream_registry: DockerStreamRegistry::default(),
             http_cookie_jar: dc_http::new_cookie_jar(),
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
@@ -539,7 +546,7 @@ pub async fn diff_compare_directories(
 
 #[tauri::command]
 pub async fn docker_daemon_status() -> DcResult<DaemonStatus> {
-    tokio::task::spawn_blocking(detect_daemon_status)
+    tokio::task::spawn_blocking(|| DockerClient::new().daemon_status())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
 }
@@ -692,34 +699,46 @@ pub async fn lsp_extract_rust_runnables(source: String) -> DcResult<Vec<RustRunn
 
 #[tauri::command]
 pub async fn sql_test_connection(config: ConnectionConfig) -> DcResult<ConnectionTestResult> {
-    tokio::task::spawn_blocking(move || SqliteEngine::test_config(&config))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    test_sql_connection(&config).await
 }
 
 #[tauri::command]
 pub async fn sql_introspect_schema(config: ConnectionConfig) -> DcResult<DatabaseSchema> {
-    tokio::task::spawn_blocking(move || {
-        let engine = SqliteEngine::open_config(&config)?;
-        engine.introspect_schema(&config.id)
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    introspect_sql_schema(&config).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn sql_execute_query(
     config: ConnectionConfig,
     sql: String,
     limit: Option<usize>,
     offset: Option<usize>,
+    query_id: Option<String>,
+    timeout_ms: Option<u64>,
+    read_only: Option<bool>,
+    state: State<'_, BackendState>,
 ) -> DcResult<QueryResult> {
-    tokio::task::spawn_blocking(move || {
-        let engine = SqliteEngine::open_config(&config)?;
-        engine.execute_query(&sql, limit, offset)
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    let cancel = SqlCancelHandle::new();
+    let qid = query_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(ref id) = qid {
+        state.sql_registry.register(id.clone(), cancel.clone());
+    }
+    let opts = SqlQueryOptions {
+        limit,
+        offset,
+        timeout_ms,
+        read_only: read_only.unwrap_or(config.read_only),
+    };
+    let res = execute_sql_query(&config, &sql, &opts, cancel).await;
+    if let Some(ref id) = qid {
+        state.sql_registry.remove(id);
+    }
+    res
 }
 
 #[tauri::command]
@@ -727,8 +746,14 @@ pub async fn sql_export_result(
     result: QueryResult,
     table_name: String,
     format: ExportFormat,
+    dialect: Option<SqlDialect>,
 ) -> DcResult<String> {
-    Ok(export_query_result(&result, &table_name, format))
+    Ok(export_query_result_for_dialect(
+        &result,
+        &table_name,
+        format,
+        dialect.unwrap_or(SqlDialect::Sqlite),
+    ))
 }
 
 // --- Prompt 016: AI Assistants, CLI Agents & MCP ---
