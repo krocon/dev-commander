@@ -78,33 +78,64 @@ import {
   CloneGroupRow,
   CodeAnalysisBackendApi,
   CodeMetricRow,
+  CollabBackendApi,
+  CollabBackendEvent,
+  CollabBackendSnapshot,
+  CollabChatEntry,
+  CollabColorToken,
+  CollabParticipant,
+  CollabPendingRequest,
+  CollabRole,
   DeadCodeRow,
   DependencyAuditBackendResult,
+  DevContainerItem,
+  DevContainerTemplateKind,
   DevToolsConsoleLevel,
   DevToolsConsoleRow,
   DevToolsDomNode,
   DevToolsNetworkRow,
   DiscoveredEnvProfileBackend,
+  HelmReleaseRow,
   HeapDeltaEntry,
   IdeProfileItem,
+  ImportedSnippet,
+  ImportedThemeTokens,
+  InstalledExtLock,
+  K8sPortForwardEntry,
+  K8sSecretRow,
+  K8sWorkloadRow,
+  KubeContextOption,
   LayoutPresetItem,
   ListeningPortItem,
+  LocalFolderInstallPreview,
   LogEntryItem,
   LogLevel,
   LogSubsystem,
+  MarketplaceBackendApi,
+  MarketplaceCategory,
+  MarketplaceListingItem,
+  MarketplaceSortKind,
+  MigrationImportReport,
+  MigrationPasteKind,
   PreviewServerHandle,
   ProcessSnapshotRow,
   ProcessSubsystem,
   ProductivityBackendApi,
   ProfilerBackendApi,
   RecoveryBufferItem,
+  RemoteK8sBackendApi,
   SafeDeleteCheckResult,
   SafeMovePreview,
+  SandboxDemoResult,
+  SandboxSecurityAttackKind,
   ScratchFileEntry,
   ScratchLanguage,
   SecretAlertItem,
   SecurityCenterBackendApi,
   SecuritySeverity,
+  SftpRemoteEntry,
+  SshHostItem,
+  SshTunnelItem,
   SsrMatchEntry,
   TimelineEntry,
   TodoItem,
@@ -3103,8 +3134,8 @@ export class TauriHttpClientBackend implements HttpClientBackendApi {
   }
 }
 
-export class TauriExtensionsBackend extends BrowserExtensionsFake implements ExtensionsBackendApi {
-  override async listExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
+export class TauriExtensionsBackend implements ExtensionsBackendApi {
+  async listExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
     try {
       return await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
         workspaceRoot: null,
@@ -3116,16 +3147,190 @@ export class TauriExtensionsBackend extends BrowserExtensionsFake implements Ext
     }
   }
 
-  override async previewMigrationFromFolder(
+  async setExtensionEnabled(
+    extensionId: string,
+    enabled: boolean,
+    profileId?: string,
+  ): Promise<readonly InstalledExtension[]> {
+    await invokeCommand<unknown>('ext_set_enabled', {
+      profileId: profileId ?? 'default',
+      extensionId,
+      enabled,
+      configDir: null,
+    });
+    return this.listExtensions(profileId);
+  }
+
+  async reloadExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
+    return this.listExtensions(profileId);
+  }
+
+  async previewLocalFolderInstall(folderPath: string): Promise<LocalFolderInstallPreview> {
+    const ext = await invokeCommand<InstalledExtension>('ext_preview_local_folder', {
+      folderPath,
+    });
+    return {
+      folderPath,
+      manifest: ext.manifest,
+      issues: ext.issues,
+      valid: ext.valid,
+    };
+  }
+
+  async installFromFolder(folderPath: string): Promise<InstalledExtension> {
+    return invokeCommand<InstalledExtension>('ext_install_from_folder', {
+      folderPath,
+      configDir: null,
+    });
+  }
+
+  async uninstallExtension(
+    extensionId: string,
+    profileId?: string,
+  ): Promise<readonly InstalledExtension[]> {
+    await invokeCommand<boolean>('ext_uninstall_extension', {
+      extensionId,
+      configDir: null,
+    });
+    return this.listExtensions(profileId);
+  }
+
+  async previewMigrationFromFolder(sourceDir: string): Promise<readonly MigrationPreviewItem[]> {
+    return invokeCommand<MigrationPreviewItem[]>('ext_preview_migration', {
+      sourceDir,
+    });
+  }
+
+  async runMigrationFromFolder(
     sourceDir: string,
-  ): Promise<readonly MigrationPreviewItem[]> {
-    try {
-      return await invokeCommand<MigrationPreviewItem[]>('ext_preview_migration', {
-        sourceDir,
+    selectedIds: readonly string[],
+  ): Promise<MigrationImportReport> {
+    return invokeCommand<MigrationImportReport>('ext_run_migration', {
+      sourceDir,
+      selectedIds: [...selectedIds],
+    });
+  }
+
+  async previewMigrationFromText(
+    kind: MigrationPasteKind,
+    content: string,
+    sourceLabel?: string,
+  ): Promise<MigrationImportReport> {
+    const label = sourceLabel ?? 'pasted';
+    if (kind === 'vscodeTheme') {
+      const theme = await invokeCommand<ImportedThemeTokens>('ext_import_vscode_theme', {
+        jsonContent: content,
+        fallbackName: label,
       });
-    } catch {
-      return super.previewMigrationFromFolder(sourceDir);
+      return {
+        sourceDir: label,
+        previewItems: [],
+        themes: [theme],
+        snippets: [],
+        keybindings: [],
+        keybindingConflicts: [],
+        launchConfigs: [],
+        taskConfigs: [],
+        warnings: theme.wcagAaWarnings,
+        errors: [],
+      };
     }
+    if (kind === 'vscodeSnippets') {
+      const snippets = await invokeCommand<ImportedSnippet[]>('ext_import_vscode_snippets', {
+        jsonContent: content,
+        defaultLanguage: null,
+      });
+      return {
+        sourceDir: label,
+        previewItems: [],
+        themes: [],
+        snippets,
+        keybindings: [],
+        keybindingConflicts: [],
+        launchConfigs: [],
+        taskConfigs: [],
+        warnings: [],
+        errors: [],
+      };
+    }
+    if (kind === 'webstormLiveTemplates') {
+      const snippets = await invokeCommand<ImportedSnippet[]>('ext_import_webstorm_templates', {
+        xmlContent: content,
+        defaultLanguage: null,
+      });
+      return {
+        sourceDir: label,
+        previewItems: [],
+        themes: [],
+        snippets,
+        keybindings: [],
+        keybindingConflicts: [],
+        launchConfigs: [],
+        taskConfigs: [],
+        warnings: [],
+        errors: [],
+      };
+    }
+    // vscodeKeybindings paste preview via direct parse fallback only when Rust has no standalone text command
+    return {
+      sourceDir: label,
+      previewItems: [],
+      themes: [],
+      snippets: [],
+      keybindings: [],
+      keybindingConflicts: [],
+      launchConfigs: [],
+      taskConfigs: [],
+      warnings: [
+        'Import VS Code keybindings from a folder via ext_run_migration for full conflict checks.',
+      ],
+      errors: [],
+    };
+  }
+
+  async applyMigrationReport(report: MigrationImportReport): Promise<InstalledExtension> {
+    return {
+      manifest: {
+        id: `local.migrated-${Date.now()}`,
+        name: `Migrated (${report.sourceDir})`,
+        version: '0.1.0',
+        publisher: 'local',
+        description: `Imported ${report.themes.length} theme(s), ${report.snippets.length} snippet(s), ${report.keybindings.length} keybinding(s).`,
+        license: 'MIT',
+        categories: ['Themes', 'Snippets'],
+        engines: { devCommander: '>=0.1.0' },
+        permissions: [],
+        contributes: {
+          themes: report.themes.map((t) => ({
+            id: t.id,
+            label: t.name,
+            mode: t.mode,
+            tokens: t.allTokens,
+          })),
+          iconThemes: [],
+          keymaps: [],
+          snippets: report.snippets.map((s) => ({
+            id: s.id,
+            language: s.language,
+            prefix: s.prefix,
+            body: s.body,
+            description: s.description,
+            isPostfix: false,
+            reformat: s.reformat,
+          })),
+          liveTemplates: [],
+          languages: [],
+          languageServers: [],
+          mcpServers: [],
+          commands: [],
+          panels: [],
+        },
+      },
+      source: 'localDev',
+      enabled: true,
+      issues: [],
+      valid: true,
+    };
   }
 }
 
@@ -4753,4 +4958,1158 @@ export function createWebStudioBackend(): WebStudioBackendApi | null {
 
 export function createProfilerBackend(): ProfilerBackendApi | null {
   return isDesktopRuntime() ? new TauriProfilerBackend() : null;
+}
+
+// ---------------------------------------------------------------------------
+// Prompt 058: Real Open VSX Marketplace, WASM Sandbox, Remote SSH/K8s & Live Share
+// ---------------------------------------------------------------------------
+
+interface RustMarketplaceListing {
+  readonly id: string;
+  readonly name: string;
+  readonly publisher: string;
+  readonly verifiedPublisher: boolean;
+  readonly version: string;
+  readonly availableVersions: readonly string[];
+  readonly description: string;
+  readonly readmeMarkdown: string;
+  readonly changelogMarkdown: string;
+  readonly categories: readonly string[];
+  readonly registry: 'openVsx' | 'devCommander' | 'private';
+  readonly downloads: number;
+  readonly rating: number;
+  readonly updatedAt: string;
+  readonly engineRequirement: string;
+  readonly sha256: string;
+  readonly permissions: readonly string[];
+}
+
+interface RustMarketplaceSearchResult {
+  readonly items: readonly RustMarketplaceListing[];
+  readonly totalCount: number;
+}
+
+interface RustInstalledPackageLock {
+  readonly id: string;
+  readonly version: string;
+  readonly pinned: boolean;
+  readonly sha256: string;
+  readonly previousVersion?: string | null;
+  readonly approvedPermissions: readonly string[];
+}
+
+interface RustInstalledVsixResult {
+  readonly lock: RustInstalledPackageLock;
+  readonly installDir: string;
+  readonly extractedFiles: readonly string[];
+  readonly bytesDownloaded: number;
+}
+
+interface RustSandboxHostState {
+  readonly extensionId: string;
+  readonly commands: readonly { readonly id: string; readonly title: string }[];
+  readonly statusBarItems: readonly { readonly id: string; readonly text: string }[];
+  readonly editorDecorations: readonly {
+    readonly filePath: string;
+    readonly line: number;
+    readonly message: string;
+  }[];
+  readonly fuelConsumed: number;
+  readonly memoryUsedBytes: number;
+}
+
+interface RustWasmSecurityProbeResult {
+  readonly extensionId: string;
+  readonly ok: boolean;
+  readonly blockedReason?: string | null;
+  readonly fuelConsumed: number;
+  readonly fuelLimit: number;
+  readonly durationMs: number;
+}
+
+function mapMarketplaceCategoryToRust(cat: MarketplaceCategory): string | null {
+  switch (cat) {
+    case 'All':
+      return null;
+    case 'Themes':
+      return 'themes';
+    case 'Icons':
+      return 'icons';
+    case 'Languages':
+      return 'languages';
+    case 'LSP':
+      return 'lsp';
+    case 'Linters & Formatters':
+      return 'lintersAndFormatters';
+    case 'Snippets':
+      return 'snippets';
+    case 'Git':
+      return 'git';
+    case 'AI & MCP':
+      return 'aiAndMcp';
+    case 'Tools':
+      return 'tools';
+    case 'Keymaps':
+      return 'keymaps';
+  }
+}
+
+function mapRustCategoryToUi(raw: string | undefined): Exclude<MarketplaceCategory, 'All'> {
+  switch (raw) {
+    case 'themes':
+      return 'Themes';
+    case 'icons':
+      return 'Icons';
+    case 'languages':
+      return 'Languages';
+    case 'lsp':
+      return 'LSP';
+    case 'lintersAndFormatters':
+      return 'Linters & Formatters';
+    case 'snippets':
+      return 'Snippets';
+    case 'git':
+      return 'Git';
+    case 'aiAndMcp':
+      return 'AI & MCP';
+    case 'keymaps':
+      return 'Keymaps';
+    default:
+      return 'Tools';
+  }
+}
+
+function mapRustLockToUi(lock: RustInstalledPackageLock): InstalledExtLock {
+  return {
+    listingId: lock.id,
+    installedVersion: lock.version,
+    previousVersion: lock.previousVersion ?? null,
+    pinnedVersion: lock.pinned ? lock.version : null,
+    sha256Verified: lock.sha256.length === 64,
+    verifiedSha256: lock.sha256,
+    grantedPermissions: [...lock.approvedPermissions],
+    installedAt: new Date().toISOString(),
+    autoUpdate: !lock.pinned,
+  };
+}
+
+export class TauriMarketplaceBackend implements MarketplaceBackendApi {
+  async searchLive(
+    query: string,
+    category: MarketplaceCategory,
+    sortBy: MarketplaceSortKind,
+  ): Promise<readonly MarketplaceListingItem[]> {
+    const sortMap: Record<MarketplaceSortKind, string> = {
+      relevance: 'relevance',
+      downloads: 'downloads',
+      rating: 'rating',
+      updated: 'recentlyUpdated',
+    };
+    const res = await invokeCommand<RustMarketplaceSearchResult>('marketplace_search_live', {
+      query: {
+        query,
+        category: mapMarketplaceCategoryToRust(category),
+        registry: null,
+        sortBy: sortMap[sortBy],
+        page: 1,
+        pageSize: 30,
+      },
+      baseUrl: null,
+    });
+    return res.items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      publisher: item.publisher,
+      verifiedPublisher: item.verifiedPublisher,
+      registry: item.registry,
+      category: mapRustCategoryToUi(item.categories[0]),
+      summary: item.description,
+      readmeMarkdown: item.readmeMarkdown,
+      latestVersion: item.version,
+      downloads: item.downloads,
+      rating: item.rating,
+      ratingCount: 0,
+      updatedAt: item.updatedAt,
+      license: 'Open VSX',
+      minEngine: item.engineRequirement,
+      sha256: item.sha256,
+      signedEd25519: item.verifiedPublisher,
+      icon: 'store',
+      permissions: [...item.permissions],
+      contributions: [],
+      versions: (item.availableVersions.length > 0 ? item.availableVersions : [item.version]).map(
+        (v) => ({
+          version: v,
+          releasedAt: item.updatedAt,
+          sha256: item.sha256,
+          changelog: item.changelogMarkdown,
+          minEngine: item.engineRequirement,
+        }),
+      ),
+    }));
+  }
+
+  async listInstalledLocks(): Promise<readonly InstalledExtLock[]> {
+    const locks = await invokeCommand<RustInstalledPackageLock[]>(
+      'marketplace_list_installed_locks',
+      { configDir: null },
+    );
+    return locks.map(mapRustLockToUi);
+  }
+
+  async installVsix(
+    packageId: string,
+    version: string | undefined,
+    expectedSha256: string | undefined,
+    workspaceTrusted: boolean,
+  ): Promise<InstalledExtLock> {
+    const result = await invokeCommand<RustInstalledVsixResult>('marketplace_install_vsix', {
+      request: {
+        packageId,
+        version: version ?? null,
+        downloadUrl: null,
+        expectedSha256: expectedSha256 ?? null,
+        workspaceTrusted,
+        approvedPermissions: [],
+      },
+      baseUrl: null,
+      configDir: null,
+    });
+    return mapRustLockToUi(result.lock);
+  }
+
+  async pinPackage(packageId: string, pinned: boolean): Promise<InstalledExtLock> {
+    const lock = await invokeCommand<RustInstalledPackageLock>('marketplace_pin_package', {
+      packageId,
+      pinned,
+      configDir: null,
+    });
+    return mapRustLockToUi(lock);
+  }
+
+  async uninstallPackage(packageId: string): Promise<void> {
+    await invokeCommand<RustInstalledPackageLock>('marketplace_uninstall_package', {
+      packageId,
+      configDir: null,
+    });
+  }
+
+  async runSampleWasmSandbox(
+    workspaceRoot: string,
+    extensionId?: string,
+  ): Promise<SandboxDemoResult> {
+    const start = performance.now();
+    const state = await invokeCommand<RustSandboxHostState>('marketplace_run_wasm_sandbox', {
+      workspaceRoot,
+      extensionId: extensionId ?? null,
+      wasmWatOrBase64: null,
+      capabilities: null,
+      maxFuel: 50_000,
+    });
+    const dec = state.editorDecorations[0];
+    return {
+      extensionId: state.extensionId,
+      ok: true,
+      registeredCommand: state.commands[0]?.id ?? null,
+      statusBarText: state.statusBarItems[0]?.text ?? null,
+      editorDecoration: dec ? `${dec.filePath}:${dec.line} ${dec.message}` : null,
+      fuelConsumed: state.fuelConsumed,
+      fuelLimit: 50_000,
+      blockedReason: null,
+      durationMs: Math.max(1, Math.round(performance.now() - start)),
+    };
+  }
+
+  async runWasmSecurityProbe(
+    workspaceRoot: string,
+    attackKind: SandboxSecurityAttackKind,
+  ): Promise<SandboxDemoResult> {
+    const res = await invokeCommand<RustWasmSecurityProbeResult>(
+      'marketplace_run_wasm_security_probe',
+      { workspaceRoot, attackKind },
+    );
+    return {
+      extensionId: res.extensionId,
+      ok: res.ok,
+      registeredCommand: null,
+      statusBarText: null,
+      editorDecoration: null,
+      fuelConsumed: res.fuelConsumed,
+      fuelLimit: res.fuelLimit,
+      blockedReason: res.blockedReason ?? null,
+      durationMs: res.durationMs,
+    };
+  }
+}
+
+interface RustSshHostConfig {
+  readonly alias: string;
+  readonly hostName?: string | null;
+  readonly user?: string | null;
+  readonly port?: number | null;
+  readonly identityFile?: string | null;
+  readonly proxyJump?: string | null;
+  readonly forwardAgent: boolean;
+  readonly localForwards: readonly string[];
+  readonly remoteForwards: readonly string[];
+}
+
+interface RustSftpEntry {
+  readonly name: string;
+  readonly path: string;
+  readonly isDir: boolean;
+  readonly sizeBytes: number;
+  readonly permissions: string;
+  readonly modifiedMs: number;
+}
+
+interface RustActiveSshTunnelInfo {
+  readonly id: string;
+  readonly hostAlias: string;
+  readonly kind: 'local' | 'remote' | 'dynamicSocks';
+  readonly localPort: number;
+  readonly remoteTarget: string;
+  readonly active: boolean;
+}
+
+interface RustDevContainerConfig {
+  readonly name: string;
+  readonly image?: string | null;
+  readonly dockerComposeFile: readonly string[];
+  readonly service?: string | null;
+  readonly workspaceFolder?: string | null;
+  readonly forwardPorts: readonly number[];
+  readonly postCreateCommand?: string | null;
+  readonly sourcePath?: string | null;
+}
+
+interface RustKubeConfigSummary {
+  readonly currentContext?: string | null;
+  readonly contexts: readonly {
+    readonly name: string;
+    readonly cluster: string;
+    readonly namespace: string;
+    readonly user: string;
+    readonly isProduction: boolean;
+  }[];
+  readonly clusters: readonly { readonly name: string; readonly server: string }[];
+}
+
+interface RustK8sPodInfo {
+  readonly name: string;
+  readonly namespace: string;
+  readonly status: string;
+  readonly ready: string;
+  readonly restarts: number;
+  readonly cpu: string;
+  readonly memory: string;
+  readonly age: string;
+  readonly node: string;
+  readonly containers: readonly string[];
+}
+
+interface RustK8sWorkloadInfo {
+  readonly kind: string;
+  readonly name: string;
+  readonly namespace: string;
+  readonly desiredReplicas: number;
+  readonly readyReplicas: number;
+  readonly image: string;
+  readonly age: string;
+}
+
+interface RustK8sServiceInfo {
+  readonly name: string;
+  readonly namespace: string;
+  readonly serviceType: string;
+  readonly clusterIp: string;
+  readonly ports: readonly string[];
+}
+
+interface RustK8sSecretEntry {
+  readonly name: string;
+  readonly namespace: string;
+  readonly secretType: string;
+  readonly data: Readonly<Record<string, string>>;
+  readonly masked: boolean;
+  readonly age: string;
+}
+
+interface RustHelmReleaseInfo {
+  readonly name: string;
+  readonly namespace: string;
+  readonly chart: string;
+  readonly appVersion: string;
+  readonly revision: number;
+  readonly status: string;
+  readonly updated: string;
+}
+
+function mapUiHostToRust(host: SshHostItem): RustSshHostConfig {
+  return {
+    alias: host.alias,
+    hostName: host.hostName || null,
+    user: host.user || null,
+    port: host.port || null,
+    identityFile: host.identityFile || null,
+    proxyJump: host.proxyJump,
+    forwardAgent: host.authMethod === 'ssh-agent',
+    localForwards: [],
+    remoteForwards: [],
+  };
+}
+
+function mapUiTunnelToRust(tunnel: SshTunnelItem) {
+  const [rHost, rPortRaw] = tunnel.remoteTarget.split(':');
+  const rPort = Number.parseInt(rPortRaw ?? '', 10);
+  return {
+    id: tunnel.id,
+    kind: tunnel.kind === 'dynamic' ? 'dynamicSocks' : tunnel.kind,
+    bindAddress: '127.0.0.1',
+    localPort: tunnel.localPort,
+    remoteHost: tunnel.kind === 'dynamic' ? null : rHost || '127.0.0.1',
+    remotePort:
+      tunnel.kind === 'dynamic' ? null : Number.isFinite(rPort) ? rPort : tunnel.localPort,
+    label: tunnel.hostAlias,
+  };
+}
+
+export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
+  async listSshHosts(): Promise<readonly SshHostItem[]> {
+    const rows = await invokeCommand<RustSshHostConfig[]>('remote_list_ssh_hosts_live');
+    return rows.map((h) => ({
+      id: `ssh-${h.alias}`,
+      alias: h.alias,
+      hostName: h.hostName ?? h.alias,
+      user: h.user ?? 'root',
+      port: h.port ?? 22,
+      identityFile: h.identityFile ?? '~/.ssh/id_ed25519',
+      proxyJump: h.proxyJump ?? null,
+      authMethod: h.forwardAgent ? 'ssh-agent' : h.identityFile ? 'key-file' : 'interactive',
+      remoteWorkspacePath: '/',
+      status: 'disconnected',
+    }));
+  }
+
+  async listSftpDir(hostAlias: string, path: string): Promise<readonly SftpRemoteEntry[]> {
+    const entries = await invokeCommand<RustSftpEntry[]>('remote_list_sftp_dir_live', {
+      hostAlias,
+      path,
+    });
+    return entries.map((e) => ({
+      path: e.path,
+      name: e.isDir ? `${e.name}/` : e.name,
+      kind: e.isDir ? 'dir' : 'file',
+      sizeBytes: e.sizeBytes,
+      permissions: e.permissions,
+      modifiedAt: e.modifiedMs > 0 ? new Date(e.modifiedMs).toISOString().slice(0, 16) : '-',
+      localMirrorPath: e.name,
+    }));
+  }
+
+  async buildSshCommand(
+    host: SshHostItem,
+    tunnels: readonly SshTunnelItem[],
+  ): Promise<readonly string[]> {
+    return invokeCommand<string[]>('remote_build_ssh_command', {
+      host: mapUiHostToRust(host),
+      tunnels: tunnels.map(mapUiTunnelToRust),
+    });
+  }
+
+  async startSshTunnel(host: SshHostItem, tunnel: SshTunnelItem): Promise<SshTunnelItem> {
+    const started = await invokeCommand<RustActiveSshTunnelInfo>('remote_start_ssh_tunnel', {
+      host: mapUiHostToRust(host),
+      tunnel: mapUiTunnelToRust(tunnel),
+    });
+    return {
+      id: started.id,
+      hostAlias: started.hostAlias,
+      kind: started.kind === 'dynamicSocks' ? 'dynamic' : started.kind,
+      localPort: started.localPort,
+      remoteTarget: started.remoteTarget,
+      active: started.active,
+    };
+  }
+
+  async stopSshTunnel(tunnelId: string): Promise<boolean> {
+    return invokeCommand<boolean>('remote_stop_ssh_tunnel', { tunnelId });
+  }
+
+  async listSshTunnels(): Promise<readonly SshTunnelItem[]> {
+    const list = await invokeCommand<RustActiveSshTunnelInfo[]>('remote_list_ssh_tunnels');
+    return list.map((t) => ({
+      id: t.id,
+      hostAlias: t.hostAlias,
+      kind: t.kind === 'dynamicSocks' ? 'dynamic' : t.kind,
+      localPort: t.localPort,
+      remoteTarget: t.remoteTarget,
+      active: t.active,
+    }));
+  }
+
+  async discoverDevContainers(workspaceRoot: string): Promise<readonly DevContainerItem[]> {
+    const configs = await invokeCommand<RustDevContainerConfig[]>('remote_discover_devcontainers', {
+      workspaceRoot,
+    });
+    return configs.map((c, idx) => ({
+      id: `dc-${idx + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      name: c.name,
+      configPath: c.sourcePath ?? '.devcontainer/devcontainer.json',
+      sourceKind: c.dockerComposeFile.length > 0 ? 'compose' : c.image ? 'image' : 'dockerfile',
+      imageOrService:
+        c.image ??
+        (c.dockerComposeFile.length > 0
+          ? `${c.dockerComposeFile[0]} (${c.service ?? 'app'})`
+          : 'Dockerfile'),
+      workspaceFolder: c.workspaceFolder ?? '/workspaces/project',
+      forwardPorts: [...c.forwardPorts],
+      postCreateCommand: c.postCreateCommand ?? null,
+      status: 'stopped',
+    }));
+  }
+
+  async startDevContainer(
+    workspaceRoot: string,
+    item: DevContainerItem,
+    workspaceTrusted: boolean,
+    onLog: (line: string) => void,
+  ): Promise<{ readonly started: boolean; readonly containerId: string | null }> {
+    const channel = createIpcChannel<string>(onLog);
+    const res = await invokeCommand<{
+      readonly started: boolean;
+      readonly containerId?: string | null;
+    }>('remote_start_devcontainer_live', {
+      workspaceRoot,
+      config: {
+        name: item.name,
+        image: item.sourceKind === 'image' ? item.imageOrService : null,
+        build: null,
+        dockerComposeFile: item.sourceKind === 'compose' ? ['docker-compose.yml'] : [],
+        service: null,
+        workspaceFolder: item.workspaceFolder,
+        forwardPorts: [...item.forwardPorts],
+        remoteEnv: {},
+        initializeCommand: null,
+        onCreateCommand: null,
+        updateContentCommand: null,
+        postCreateCommand: item.postCreateCommand,
+        postStartCommand: null,
+        postAttachCommand: null,
+        features: [],
+        runArgs: [],
+        mounts: [],
+        sourcePath: item.configPath,
+      },
+      workspaceTrusted,
+      configDir: null,
+      onLog: channel,
+    });
+    return { started: res.started, containerId: res.containerId ?? null };
+  }
+
+  async generateDevContainerTemplate(kind: DevContainerTemplateKind): Promise<string> {
+    const rustKind = kind === 'node-ts' ? 'nodeTypeScript' : kind === 'rust' ? 'rust' : 'fullstack';
+    return invokeCommand<string>('remote_generate_devcontainer_template', { kind: rustKind });
+  }
+
+  async loadKubeConfig(): Promise<{
+    readonly currentContext: string | null;
+    readonly contexts: readonly KubeContextOption[];
+  }> {
+    const summary = await invokeCommand<RustKubeConfigSummary>('k8s_load_kubeconfig', {
+      extraProdPatterns: null,
+    });
+    const clusterServers = new Map(summary.clusters.map((c) => [c.name, c.server]));
+    return {
+      currentContext: summary.currentContext ?? null,
+      contexts: summary.contexts.map((c) => ({
+        name: c.name,
+        cluster: c.cluster,
+        user: c.user,
+        defaultNamespace: c.namespace || 'default',
+        namespaces: [c.namespace || 'default'],
+        isProduction: c.isProduction,
+        serverUrl: clusterServers.get(c.cluster) ?? '',
+      })),
+    };
+  }
+
+  async listNamespaces(context: string | null): Promise<readonly string[]> {
+    return invokeCommand<string[]>('k8s_list_namespaces_live', { context });
+  }
+
+  async listWorkloadsAndPods(
+    context: string | null,
+    namespace: string,
+  ): Promise<readonly K8sWorkloadRow[]> {
+    const [pods, workloads, services] = await Promise.all([
+      invokeCommand<RustK8sPodInfo[]>('k8s_list_pods_live', { context, namespace }),
+      invokeCommand<RustK8sWorkloadInfo[]>('k8s_list_workloads_live', { context, namespace }).catch(
+        () => [],
+      ),
+      invokeCommand<RustK8sServiceInfo[]>('k8s_list_services_live', { context, namespace }).catch(
+        () => [],
+      ),
+    ]);
+
+    const rows: K8sWorkloadRow[] = [];
+    for (const p of pods) {
+      const status =
+        p.status === 'Running' ||
+        p.status === 'Pending' ||
+        p.status === 'CrashLoopBackOff' ||
+        p.status === 'Active' ||
+        p.status === 'Degraded'
+          ? p.status
+          : 'Pending';
+      rows.push({
+        id: `pod-${p.namespace}-${p.name}`,
+        name: p.name,
+        kind: 'Pod',
+        namespace: p.namespace,
+        status,
+        ready: p.ready,
+        restarts: p.restarts,
+        cpu: p.cpu,
+        memory: p.memory,
+        age: p.age,
+        node: p.node,
+        replicas: 1,
+        containers: [...p.containers],
+        ports: [8080],
+      });
+    }
+    for (const w of workloads) {
+      const kind = w.kind === 'statefulSet' ? 'StatefulSet' : 'Deployment';
+      rows.push({
+        id: `wl-${w.namespace}-${w.name}`,
+        name: w.name,
+        kind,
+        namespace: w.namespace,
+        status: w.readyReplicas >= w.desiredReplicas ? 'Running' : 'Degraded',
+        ready: `${w.readyReplicas}/${w.desiredReplicas}`,
+        restarts: 0,
+        cpu: '-',
+        memory: '-',
+        age: w.age,
+        node: 'cluster-wide',
+        replicas: w.desiredReplicas,
+        containers: [w.image],
+        ports: [8080],
+      });
+    }
+    for (const s of services) {
+      const parsedPorts = s.ports
+        .map((p) => Number.parseInt(p.split(':')[0] ?? '', 10))
+        .filter((n) => Number.isFinite(n));
+      rows.push({
+        id: `svc-${s.namespace}-${s.name}`,
+        name: s.name,
+        kind: 'Service',
+        namespace: s.namespace,
+        status: 'Active',
+        ready: s.clusterIp,
+        restarts: 0,
+        cpu: '-',
+        memory: '-',
+        age: '-',
+        node: s.serviceType,
+        replicas: 1,
+        containers: [],
+        ports: parsedPorts,
+      });
+    }
+    return rows;
+  }
+
+  async listSecretsMasked(
+    context: string | null,
+    namespace: string,
+  ): Promise<readonly K8sSecretRow[]> {
+    const entries = await invokeCommand<RustK8sSecretEntry[]>('k8s_list_secrets_live', {
+      context,
+      namespace,
+    });
+    const rows: K8sSecretRow[] = [];
+    for (const entry of entries) {
+      for (const [key, masked] of Object.entries(entry.data)) {
+        rows.push({
+          id: `sec-${entry.namespace}-${entry.name}-${key}`,
+          name: entry.name,
+          namespace: entry.namespace,
+          secretType: entry.secretType,
+          key,
+          maskedValue: masked,
+          decodedPreview: masked,
+          revealed: false,
+          age: entry.age,
+        });
+      }
+    }
+    return rows;
+  }
+
+  async listHelmReleases(
+    context: string | null,
+    namespace: string,
+  ): Promise<readonly HelmReleaseRow[]> {
+    const rows = await invokeCommand<RustHelmReleaseInfo[]>('k8s_list_helm_releases_live', {
+      context,
+      namespace,
+    });
+    return rows.map((r) => ({
+      name: r.name,
+      namespace: r.namespace,
+      chart: r.chart,
+      chartVersion: r.chart.split('-').pop() ?? '',
+      appVersion: r.appVersion,
+      revision: r.revision,
+      status:
+        r.status === 'deployed' || r.status === 'pending-upgrade' || r.status === 'failed'
+          ? r.status
+          : 'deployed',
+      updatedAt: r.updated,
+    }));
+  }
+
+  async scaleWorkload(
+    context: string | null,
+    workload: K8sWorkloadRow,
+    replicas: number,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }> {
+    const kind = workload.kind === 'StatefulSet' ? 'statefulSet' : 'deployment';
+    return invokeCommand('k8s_scale_workload_live', {
+      context,
+      namespace: workload.namespace,
+      kind,
+      name: workload.name,
+      replicas,
+      isProduction,
+      confirmedProd,
+    });
+  }
+
+  async restartWorkload(
+    context: string | null,
+    workload: K8sWorkloadRow,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }> {
+    const kind = workload.kind === 'StatefulSet' ? 'statefulSet' : 'deployment';
+    return invokeCommand('k8s_restart_workload_live', {
+      context,
+      namespace: workload.namespace,
+      kind,
+      name: workload.name,
+      isProduction,
+      confirmedProd,
+    });
+  }
+
+  async buildPodExecCommand(
+    context: string | null,
+    workload: K8sWorkloadRow,
+  ): Promise<readonly string[]> {
+    return invokeCommand<string[]>('k8s_build_pod_exec_command', {
+      context,
+      namespace: workload.namespace,
+      pod: workload.name,
+      container: workload.containers[0] ?? null,
+      shell: '/bin/sh',
+    });
+  }
+
+  async startPodLogsStream(
+    streamId: string,
+    context: string | null,
+    workload: K8sWorkloadRow,
+    previous: boolean,
+    onLine: (line: string) => void,
+  ): Promise<string> {
+    const channel = createIpcChannel<string>(onLine);
+    return invokeCommand<string>('k8s_start_pod_logs_stream', {
+      streamId,
+      context,
+      namespace: workload.namespace,
+      pod: workload.name,
+      container: workload.containers[0] ?? null,
+      previous,
+      follow: !previous,
+      tailLines: 200,
+      onLine: channel,
+    });
+  }
+
+  async stopPodLogsStream(streamId: string): Promise<boolean> {
+    return invokeCommand<boolean>('k8s_stop_pod_logs_stream', { streamId });
+  }
+
+  async startPortForward(entry: K8sPortForwardEntry): Promise<K8sPortForwardEntry> {
+    const started = await invokeCommand<{
+      readonly id: string;
+      readonly context: string;
+      readonly namespace: string;
+      readonly resourceName: string;
+      readonly localPort: number;
+      readonly targetPort: number;
+      readonly active: boolean;
+    }>('k8s_start_port_forward', {
+      id: entry.id,
+      context: entry.context || null,
+      namespace: entry.namespace,
+      resourceName: entry.resourceName,
+      localPort: entry.localPort,
+      targetPort: entry.targetPort,
+    });
+    return { ...started };
+  }
+
+  async stopPortForward(id: string): Promise<boolean> {
+    return invokeCommand<boolean>('k8s_stop_port_forward', { id });
+  }
+
+  async dryRunYamlDiff(
+    originalYaml: string,
+    modifiedYaml: string,
+  ): Promise<{
+    readonly hasChanges: boolean;
+    readonly addedLines: number;
+    readonly removedLines: number;
+    readonly unifiedDiff: string;
+  }> {
+    return invokeCommand('k8s_dry_run_yaml_diff', { originalYaml, modifiedYaml });
+  }
+
+  async applyYaml(
+    context: string | null,
+    namespace: string,
+    yaml: string,
+    dryRun: boolean,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }> {
+    return invokeCommand('k8s_apply_yaml_live', {
+      context,
+      namespace,
+      yaml,
+      dryRun,
+      isProduction,
+      confirmedProd,
+    });
+  }
+}
+
+interface RustCollabParticipant {
+  readonly id: string;
+  readonly siteId: number;
+  readonly name: string;
+  readonly role: 'host' | 'readWrite' | 'readOnly';
+  readonly permissions: {
+    readonly canEdit: boolean;
+    readonly canRunTerminal: boolean;
+    readonly canControlDebugger: boolean;
+  };
+  readonly colorToken: string;
+  readonly fingerprint: string;
+}
+
+interface RustCollabPresence {
+  readonly participantId: string;
+  readonly filePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly selectionEndCol?: number | null;
+}
+
+interface RustCollabChatMessage {
+  readonly id: string;
+  readonly senderId: string;
+  readonly senderName: string;
+  readonly text: string;
+  readonly codeRef?: string | null;
+  readonly timestampMs: number;
+}
+
+interface RustCollabSnapshot {
+  readonly sessionId: string;
+  readonly inviteToken: string;
+  readonly active: boolean;
+  readonly participants: readonly RustCollabParticipant[];
+  readonly pendingRequests: readonly {
+    readonly requestId: string;
+    readonly guestName: string;
+    readonly fingerprint: string;
+    readonly requestedRole: 'host' | 'readWrite' | 'readOnly';
+    readonly requestedAtMs: number;
+  }[];
+  readonly presences: readonly RustCollabPresence[];
+  readonly chat: readonly RustCollabChatMessage[];
+}
+
+function mapRustCollabRole(role: 'host' | 'readWrite' | 'readOnly'): CollabRole {
+  return role;
+}
+
+function mapUiCollabRoleToRust(role: Exclude<CollabRole, 'host'>): 'readWrite' | 'readOnly' {
+  return role === 'readOnly' ? 'readOnly' : 'readWrite';
+}
+
+function toColorToken(raw: string): CollabColorToken {
+  const valid: readonly CollabColorToken[] = [
+    '--dc-collab-1',
+    '--dc-collab-2',
+    '--dc-collab-3',
+    '--dc-collab-4',
+    '--dc-collab-5',
+    '--dc-collab-6',
+    '--dc-collab-7',
+    '--dc-collab-8',
+  ];
+  return valid.find((t) => t === raw) ?? '--dc-collab-1';
+}
+
+function mapRustCollabParticipant(
+  p: RustCollabParticipant,
+  presences: readonly RustCollabPresence[],
+): CollabParticipant {
+  const pres = presences.find((item) => item.participantId === p.id);
+  return {
+    id: p.id === 'host' ? 'local-host' : p.id,
+    name: p.name,
+    email: `${p.id}@live.local`,
+    role: mapRustCollabRole(p.role),
+    isLocal: p.id === 'host',
+    colorToken: toColorToken(p.colorToken),
+    activeFile: pres?.filePath ?? '',
+    line: pres?.line ?? 1,
+    column: pres?.column ?? 1,
+    selectionEndCol: pres?.selectionEndCol ?? undefined,
+    canRunTerminal: p.permissions.canRunTerminal,
+    canControlDebugger: p.permissions.canControlDebugger,
+    online: true,
+    fingerprint: p.fingerprint,
+  };
+}
+
+function mapRustCollabChat(msg: RustCollabChatMessage): CollabChatEntry {
+  const refParts = msg.codeRef?.split(':');
+  const lineNum = refParts?.[1] ? Number.parseInt(refParts[1], 10) : Number.NaN;
+  const ts = msg.timestampMs > 0 ? new Date(msg.timestampMs) : new Date();
+  return {
+    id: msg.id,
+    senderId: msg.senderId === 'host' ? 'local-host' : msg.senderId,
+    senderName: msg.senderName,
+    colorToken: msg.senderId === 'host' ? '--dc-collab-1' : '--dc-collab-2',
+    timestamp: `${String(ts.getHours()).padStart(2, '0')}:${String(ts.getMinutes()).padStart(2, '0')}`,
+    text: msg.text,
+    codeRef:
+      refParts?.[0] && Number.isFinite(lineNum)
+        ? { filePath: refParts[0], lineNumber: lineNum }
+        : null,
+  };
+}
+
+function mapRustCollabSnapshot(snap: RustCollabSnapshot): CollabBackendSnapshot {
+  const pending: CollabPendingRequest[] = snap.pendingRequests.map((r) => ({
+    id: r.requestId,
+    name: r.guestName,
+    email: `${r.guestName.toLowerCase().replace(/\s+/g, '.')}@live.local`,
+    fingerprint: r.fingerprint,
+    requestedAt: 'Just now',
+    requestedRole: r.requestedRole === 'readOnly' ? 'readOnly' : 'readWrite',
+  }));
+  return {
+    sessionId: snap.sessionId,
+    inviteToken: snap.inviteToken,
+    active: snap.active,
+    participants: snap.participants.map((p) => mapRustCollabParticipant(p, snap.presences)),
+    pendingRequests: pending,
+    chat: snap.chat.map(mapRustCollabChat),
+  };
+}
+
+interface RustCollabLiveEvent {
+  readonly event: 'snapshot' | 'ops' | 'presence' | 'chat' | 'spotlight' | 'error' | 'ended';
+  readonly snapshot?: RustCollabSnapshot;
+  readonly message?: RustCollabChatMessage | string;
+  readonly reason?: string;
+}
+
+function mapRustCollabEvent(raw: RustCollabLiveEvent): CollabBackendEvent {
+  if (raw.event === 'snapshot' && raw.snapshot) {
+    return { event: 'snapshot', snapshot: mapRustCollabSnapshot(raw.snapshot) };
+  }
+  if (raw.event === 'chat' && raw.message && typeof raw.message === 'object') {
+    return { event: 'chat', message: mapRustCollabChat(raw.message) };
+  }
+  if (raw.event === 'error') {
+    return {
+      event: 'error',
+      errorText: typeof raw.message === 'string' ? raw.message : 'Live Share error',
+    };
+  }
+  if (raw.event === 'ended') {
+    return { event: 'ended', reason: raw.reason ?? 'Session ended' };
+  }
+  return { event: raw.event };
+}
+
+export class TauriCollabBackend implements CollabBackendApi {
+  async startHost(
+    hostName: string,
+    ignorePatterns: readonly string[],
+    onEvent: (evt: CollabBackendEvent) => void,
+  ): Promise<{ readonly wsUrl: string; readonly snapshot: CollabBackendSnapshot }> {
+    const channel = createIpcChannel<RustCollabLiveEvent>((evt) =>
+      onEvent(mapRustCollabEvent(evt)),
+    );
+    const res = await invokeCommand<{
+      readonly wsUrl: string;
+      readonly snapshot: RustCollabSnapshot;
+    }>('collab_host_start', {
+      hostName,
+      bindAddr: null,
+      ignorePatterns: [...ignorePatterns],
+      onEvent: channel,
+    });
+    return {
+      wsUrl: res.wsUrl,
+      snapshot: mapRustCollabSnapshot(res.snapshot),
+    };
+  }
+
+  async stopHost(): Promise<void> {
+    await invokeCommand<void>('collab_host_stop');
+  }
+
+  async getSnapshot(): Promise<CollabBackendSnapshot | null> {
+    const snap = await invokeCommand<RustCollabSnapshot | null>('collab_get_snapshot');
+    return snap ? mapRustCollabSnapshot(snap) : null;
+  }
+
+  async shareFile(relPath: string, content: string): Promise<void> {
+    await invokeCommand<void>('collab_share_file', { relPath, content });
+  }
+
+  async approveGuest(
+    requestId: string,
+    role: Exclude<CollabRole, 'host'>,
+  ): Promise<CollabParticipant> {
+    const p = await invokeCommand<RustCollabParticipant>('collab_approve_guest', {
+      requestId,
+      role: mapUiCollabRoleToRust(role),
+    });
+    return mapRustCollabParticipant(p, []);
+  }
+
+  async rejectGuest(requestId: string, reason?: string): Promise<void> {
+    await invokeCommand<void>('collab_reject_guest', {
+      requestId,
+      reason: reason ?? null,
+    });
+  }
+
+  async setParticipantRole(
+    participantId: string,
+    role: Exclude<CollabRole, 'host'>,
+  ): Promise<CollabParticipant> {
+    const p = await invokeCommand<RustCollabParticipant>('collab_set_participant_role', {
+      participantId,
+      role: mapUiCollabRoleToRust(role),
+    });
+    return mapRustCollabParticipant(p, []);
+  }
+
+  async kickParticipant(participantId: string): Promise<void> {
+    await invokeCommand<RustCollabParticipant>('collab_kick_participant', { participantId });
+  }
+
+  async sendChat(text: string, codeRef?: string | null): Promise<CollabChatEntry> {
+    const msg = await invokeCommand<RustCollabChatMessage>('collab_send_chat', {
+      text,
+      codeRef: codeRef ?? null,
+    });
+    return mapRustCollabChat(msg);
+  }
+
+  async updatePresence(
+    filePath: string,
+    line: number,
+    column: number,
+    selectionEndCol?: number,
+  ): Promise<void> {
+    await invokeCommand<void>('collab_update_presence', {
+      filePath,
+      line,
+      column,
+      selectionEndLine: null,
+      selectionEndCol: selectionEndCol ?? null,
+    });
+  }
+
+  async spotlightAll(filePath: string, line: number, column: number): Promise<void> {
+    await invokeCommand<unknown>('collab_spotlight_all', { filePath, line, column });
+  }
+
+  async updateIgnorePattern(pattern: string, remove: boolean): Promise<void> {
+    await invokeCommand<void>('collab_update_ignore_pattern', { pattern, remove });
+  }
+
+  async checkFileAllowed(relPath: string, extraPatterns: readonly string[]): Promise<boolean> {
+    return invokeCommand<boolean>('collab_check_file_allowed', {
+      relPath,
+      extraPatterns: [...extraPatterns],
+    });
+  }
+
+  async joinAsGuest(
+    wsUrl: string,
+    inviteToken: string,
+    guestName: string,
+    role: Exclude<CollabRole, 'host'>,
+    onEvent: (evt: CollabBackendEvent) => void,
+  ): Promise<string> {
+    const channel = createIpcChannel<RustCollabLiveEvent>((evt) =>
+      onEvent(mapRustCollabEvent(evt)),
+    );
+    return invokeCommand<string>('collab_guest_join', {
+      wsUrl,
+      inviteToken,
+      guestName,
+      fingerprint: null,
+      requestedRole: mapUiCollabRoleToRust(role),
+      onEvent: channel,
+    });
+  }
+
+  async leaveGuest(): Promise<void> {
+    await invokeCommand<void>('collab_guest_leave');
+  }
+}
+
+export function createMarketplaceBackend(): MarketplaceBackendApi | null {
+  return isDesktopRuntime() ? new TauriMarketplaceBackend() : null;
+}
+
+export function createRemoteK8sBackend(): RemoteK8sBackendApi | null {
+  return isDesktopRuntime() ? new TauriRemoteK8sBackend() : null;
+}
+
+export function createCollabBackend(): CollabBackendApi | null {
+  return isDesktopRuntime() ? new TauriCollabBackend() : null;
 }

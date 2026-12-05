@@ -2,6 +2,7 @@ use crate::ai_commands::AiRuntimeRegistry;
 use crate::debug_test_http_commands::{DebugSessionRegistry, TestRuntimeRegistry};
 use crate::devtools_profiler_commands::DevToolsRuntimeRegistry;
 use crate::indexer_arch_commands::IndexRuntimeRegistry;
+use crate::platform_wave4_commands::CollabRuntimeRegistry;
 use crate::sql_docker_commands::{DockerStreamRegistry, SqlRuntimeRegistry};
 use dc_ai::{
     CliAgentProfile, ContextBundle, McpIdeToolDescriptor, McpServerConfig,
@@ -98,6 +99,9 @@ pub struct BackendState {
     pub ai_registry: AiRuntimeRegistry,
     pub index_registry: IndexRuntimeRegistry,
     pub devtools_registry: DevToolsRuntimeRegistry,
+    pub ssh_tunnel_manager: dc_remote::SshTunnelManager,
+    pub k8s_runtime_manager: dc_k8s::K8sRuntimeManager,
+    pub collab_registry: CollabRuntimeRegistry,
     pub self_profiler: Arc<Mutex<dc_profile::IdeSelfProfiler>>,
     pub http_cookie_jar: dc_http::HttpCookieJar,
     pub has_unsaved_changes: AtomicBool,
@@ -122,6 +126,9 @@ impl Default for BackendState {
             ai_registry: AiRuntimeRegistry::default(),
             index_registry: IndexRuntimeRegistry::default(),
             devtools_registry: DevToolsRuntimeRegistry::default(),
+            ssh_tunnel_manager: dc_remote::SshTunnelManager::new(),
+            k8s_runtime_manager: dc_k8s::K8sRuntimeManager::new(),
+            collab_registry: CollabRuntimeRegistry::default(),
             self_profiler: Arc::new(Mutex::new(dc_profile::IdeSelfProfiler::new())),
             http_cookie_jar: dc_http::new_cookie_jar(),
             has_unsaved_changes: AtomicBool::new(false),

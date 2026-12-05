@@ -647,6 +647,118 @@ impl CollabSessionHost {
         Ok(self.pending_requests.remove(pos))
     }
 
+    /// Changes an admitted guest's role and fine-grained capabilities live.
+    pub fn set_participant_role(
+        &mut self,
+        participant_id: &str,
+        role: ParticipantRole,
+        custom_permissions: Option<ParticipantPermissions>,
+    ) -> DcResult<CollabParticipant> {
+        if participant_id == "host" || role == ParticipantRole::Host {
+            return Err(DcError::new(
+                DcErrorCode::PermissionDenied,
+                "Cannot assign or modify the Host role",
+            ));
+        }
+        let participant = self
+            .participants
+            .iter_mut()
+            .find(|p| p.id == participant_id)
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    format!("Participant '{participant_id}' not found"),
+                )
+            })?;
+        let mut perms =
+            custom_permissions.unwrap_or_else(|| ParticipantPermissions::for_role(role));
+        if role == ParticipantRole::ReadOnly {
+            perms.can_edit = false;
+        }
+        participant.role = role;
+        participant.permissions = perms;
+        Ok(participant.clone())
+    }
+
+    /// Adds a `.dccollabignore` pattern to the live session policy.
+    pub fn add_ignore_pattern(&mut self, pattern: String) {
+        let trimmed = pattern.trim();
+        if !trimmed.is_empty()
+            && !self
+                .security_policy
+                .extra_ignore_patterns
+                .iter()
+                .any(|p| p == trimmed)
+        {
+            self.security_policy
+                .extra_ignore_patterns
+                .push(trimmed.to_string());
+        }
+    }
+
+    /// Removes a custom `.dccollabignore` pattern (built-in secret blocks remain active).
+    pub fn remove_ignore_pattern(&mut self, pattern: &str) {
+        self.security_policy
+            .extra_ignore_patterns
+            .retain(|p| p != pattern);
+    }
+
+    /// Performs a local host insert on a shared document and returns the CRDT ops to broadcast.
+    pub fn host_local_insert(
+        &mut self,
+        rel_path: &str,
+        pos: usize,
+        text: &str,
+    ) -> DcResult<Vec<CrdtOp>> {
+        if !self.security_policy.is_file_allowed(rel_path) {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "File is blocked by collaboration security policy",
+                rel_path,
+            ));
+        }
+        let normalized = normalize_collab_path(rel_path);
+        let doc = self
+            .documents
+            .entry(normalized)
+            .or_insert_with(|| RgaDocument::new(1));
+        Ok(doc.local_insert_str(pos, text))
+    }
+
+    /// Performs a local host delete on a shared document and returns the CRDT ops to broadcast.
+    pub fn host_local_delete(
+        &mut self,
+        rel_path: &str,
+        pos: usize,
+        len: usize,
+    ) -> DcResult<Vec<CrdtOp>> {
+        if !self.security_policy.is_file_allowed(rel_path) {
+            return Err(DcError::with_path(
+                DcErrorCode::PermissionDenied,
+                "File is blocked by collaboration security policy",
+                rel_path,
+            ));
+        }
+        let normalized = normalize_collab_path(rel_path);
+        let Some(doc) = self.documents.get_mut(&normalized) else {
+            return Err(DcError::with_path(
+                DcErrorCode::NotFound,
+                "Shared file is not registered in this session",
+                rel_path,
+            ));
+        };
+        Ok(doc.local_delete_range(pos, len))
+    }
+
+    /// Returns snapshots of all allowed shared documents to bootstrap newly approved guests.
+    pub fn all_shared_file_histories(&self) -> BTreeMap<String, Vec<CrdtOp>> {
+        self.documents
+            .iter()
+            .filter(|(path, _)| self.security_policy.is_file_allowed(path))
+            .map(|(path, doc)| (path.clone(), doc.history_ops().to_vec()))
+            .collect()
+    }
+
     /// Immediately removes an admitted guest from the session and clears any follow pointers to them.
     pub fn kick_participant(&mut self, participant_id: &str) -> DcResult<CollabParticipant> {
         if participant_id == "host" {

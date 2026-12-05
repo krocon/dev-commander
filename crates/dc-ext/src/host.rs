@@ -279,11 +279,41 @@ impl SandboxedExtensionHost {
         Ok(())
     }
 
+    /// Executes a real WebAssembly module (binary `.wasm` or `.wat`) inside the `wasmi`
+    /// runtime with deterministic fuel metering, memory bounds, and capability-gated host calls.
+    pub fn execute_wasm_module(
+        &self,
+        extension_id: &str,
+        wasm_or_wat_bytes: &[u8],
+        declared_capabilities: &[HostCapability],
+        entry_export: &str,
+    ) -> Result<SandboxHostState, SandboxExecutionError> {
+        crate::wasm_runtime::execute_wasm_in_wasmi(
+            extension_id,
+            wasm_or_wat_bytes,
+            &self.limits,
+            declared_capabilities,
+            entry_export,
+        )
+    }
+
     /// Executes `package` inside the capability- and resource-bounded sandbox.
+    ///
+    /// When `package.wasm_bytes` carries executable WebAssembly bytecode (beyond the
+    /// 8-byte empty header) and `package.ops` is empty, it executes directly in `wasmi`.
     pub fn execute(
         &self,
         package: &SandboxedExtensionPackage,
     ) -> Result<SandboxHostState, SandboxExecutionError> {
+        if package.ops.is_empty() && package.wasm_bytes.len() > WASM_MINIMAL_MODULE.len() {
+            return self.execute_wasm_module(
+                &package.extension_id,
+                &package.wasm_bytes,
+                &package.declared_capabilities,
+                "activate",
+            );
+        }
+
         Self::validate_wasm_header(&package.wasm_bytes)?;
 
         if package.api_version != EXTENSION_HOST_API_VERSION {

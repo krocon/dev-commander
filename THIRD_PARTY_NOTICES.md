@@ -24,3 +24,5 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | Playwright (`@playwright/test`) & `axe-core` (`@axe-core/playwright`) | Apache-2.0 / MPL-2.0 | End-to-end browser verification & automated WCAG AA accessibility auditing |
 | `toml` (Rust TOML parser) | MIT OR Apache-2.0 | Standards-compliant `Cargo.toml` manifest & dependency graph parsing in `dc-arch` |
 | `tokio-tungstenite` & `futures-util` | MIT / Apache-2.0 | Pure-Rust async WebSocket client/server (`rustls`) for Chrome DevTools Protocol (CDP), V8 Inspector live profiling, and Live Share collaboration |
+| `wasmi` | MIT / Apache-2.0 | Pure-Rust WebAssembly interpreter with deterministic fuel metering and memory limits for `crates/dc-ext` sandboxed extensions |
+| `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |

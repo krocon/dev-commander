@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   InstalledExtLock,
   MarketplaceCategory,
@@ -12,6 +12,32 @@ import {
   SandboxHostLogEntry,
   SandboxSecurityAttackKind,
 } from './marketplace.models';
+
+export interface MarketplaceBackendApi {
+  searchLive(
+    query: string,
+    category: MarketplaceCategory,
+    sortBy: MarketplaceSortKind,
+  ): Promise<readonly MarketplaceListingItem[]>;
+  listInstalledLocks(): Promise<readonly InstalledExtLock[]>;
+  installVsix(
+    packageId: string,
+    version: string | undefined,
+    expectedSha256: string | undefined,
+    workspaceTrusted: boolean,
+  ): Promise<InstalledExtLock>;
+  pinPackage(packageId: string, pinned: boolean): Promise<InstalledExtLock>;
+  uninstallPackage(packageId: string): Promise<void>;
+  runSampleWasmSandbox(workspaceRoot: string, extensionId?: string): Promise<SandboxDemoResult>;
+  runWasmSecurityProbe(
+    workspaceRoot: string,
+    attackKind: SandboxSecurityAttackKind,
+  ): Promise<SandboxDemoResult>;
+}
+
+export const MARKETPLACE_BACKEND_API = new InjectionToken<MarketplaceBackendApi | null>(
+  'DC_MARKETPLACE_BACKEND_API',
+);
 
 export const MARKETPLACE_CATEGORIES: readonly MarketplaceCategory[] = [
   'All',
@@ -430,21 +456,63 @@ const RECOMMENDED_IDS: readonly string[] = [
 
 @Injectable({ providedIn: 'root' })
 export class MarketplaceService {
+  private readonly backend = inject(MARKETPLACE_BACKEND_API, { optional: true });
+  private workspaceRootPath = '.';
+
   readonly activeTab = signal<MarketplaceTabId>('discover');
   readonly searchQuery = signal<string>('');
   readonly selectedCategory = signal<MarketplaceCategory>('All');
   readonly selectedRegistry = signal<MarketplaceRegistryKind | 'all'>('all');
   readonly sortBy = signal<MarketplaceSortKind>('relevance');
   readonly workspaceTrusted = signal<boolean>(true);
-  readonly listings = signal<readonly MarketplaceListingItem[]>(CURATED_CATALOG);
-  readonly installedLocks = signal<readonly InstalledExtLock[]>(INITIAL_LOCKS);
-  readonly recommendedIds = signal<readonly string[]>(RECOMMENDED_IDS);
-  readonly selectedListingId = signal<string | null>(CURATED_CATALOG[0]?.id ?? null);
-  readonly hostLogs = signal<readonly SandboxHostLogEntry[]>(INITIAL_HOST_LOGS);
+  readonly loadingLive = signal<boolean>(false);
+  readonly listings = signal<readonly MarketplaceListingItem[]>(
+    this.backend ? [] : CURATED_CATALOG,
+  );
+  readonly installedLocks = signal<readonly InstalledExtLock[]>(this.backend ? [] : INITIAL_LOCKS);
+  readonly recommendedIds = signal<readonly string[]>(this.backend ? [] : RECOMMENDED_IDS);
+  readonly selectedListingId = signal<string | null>(
+    this.backend ? null : (CURATED_CATALOG[0]?.id ?? null),
+  );
+  readonly hostLogs = signal<readonly SandboxHostLogEntry[]>(this.backend ? [] : INITIAL_HOST_LOGS);
   readonly lastDemoResult = signal<SandboxDemoResult | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
   private logSeq = INITIAL_HOST_LOGS.length + 1;
+
+  setWorkspaceRoot(root: string | null): void {
+    this.workspaceRootPath = root?.trim() || '.';
+  }
+
+  async refreshLiveCatalog(queryOverride?: string): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    const q = queryOverride ?? this.searchQuery();
+    this.loadingLive.set(true);
+    try {
+      const [items, locks] = await Promise.all([
+        this.backend.searchLive(q, this.selectedCategory(), this.sortBy()),
+        this.backend.listInstalledLocks().catch(() => this.installedLocks()),
+      ]);
+      this.listings.set(items);
+      this.installedLocks.set(locks);
+      if (!this.selectedListingId() && items.length > 0) {
+        this.selectedListingId.set(items[0].id);
+      }
+      this.statusMessage.set(
+        items.length > 0
+          ? `Loaded ${items.length} extension(s) from Open VSX Registry.`
+          : 'No Open VSX extensions matched the current filter.',
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Open VSX Registry offline or unreachable: ${message}`);
+      this.appendHostLog('warn', 'open-vsx', `Search failed: ${message}`);
+    } finally {
+      this.loadingLive.set(false);
+    }
+  }
 
   readonly lockByListingId = computed<ReadonlyMap<string, InstalledExtLock>>(() => {
     const map = new Map<string, InstalledExtLock>();
@@ -567,10 +635,16 @@ export class MarketplaceService {
 
   setSearchQuery(query: string): void {
     this.searchQuery.set(query);
+    if (this.backend) {
+      void this.refreshLiveCatalog(query);
+    }
   }
 
   setCategory(category: MarketplaceCategory): void {
     this.selectedCategory.set(category);
+    if (this.backend) {
+      void this.refreshLiveCatalog();
+    }
   }
 
   setRegistryFilter(registry: MarketplaceRegistryKind | 'all'): void {
@@ -579,6 +653,9 @@ export class MarketplaceService {
 
   setSortBy(sort: MarketplaceSortKind): void {
     this.sortBy.set(sort);
+    if (this.backend) {
+      void this.refreshLiveCatalog();
+    }
   }
 
   setWorkspaceTrusted(trusted: boolean): void {
@@ -667,6 +744,26 @@ export class MarketplaceService {
     const msg = `Installed ${listing.name} v${targetVersion} (SHA-256 verified).`;
     this.appendHostLog('info', listing.id, msg);
     this.statusMessage.set(msg);
+
+    if (this.backend) {
+      void this.backend
+        .installVsix(listingId, requestedVersion, expectedSha256, this.workspaceTrusted())
+        .then((realLock) => {
+          this.installedLocks.update((locks) => [
+            ...locks.filter((l) => l.listingId !== listingId),
+            realLock,
+          ]);
+          const okMsg = `Installed ${listing.name} v${realLock.installedVersion} from Open VSX (SHA-256 verified).`;
+          this.appendHostLog('info', listing.id, okMsg);
+          this.statusMessage.set(okMsg);
+        })
+        .catch((err) => {
+          this.installedLocks.update((locks) => locks.filter((l) => l.listingId !== listingId));
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.appendHostLog('error', listing.id, `Open VSX install failed: ${errMsg}`);
+          this.statusMessage.set(`Install failed for ${listing.id}: ${errMsg}`);
+        });
+    }
     return { ok: true, listingId, version: targetVersion, message: msg };
   }
 
@@ -699,6 +796,12 @@ export class MarketplaceService {
       : `Unpinned ${listingId}. Auto-updates re-enabled.`;
     this.appendHostLog('info', listingId, msg);
     this.statusMessage.set(msg);
+    if (this.backend) {
+      void this.backend.pinPackage(listingId, version !== null).catch((err) => {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.appendHostLog('error', listingId, `Failed to persist pin: ${errMsg}`);
+      });
+    }
   }
 
   updateListing(listingId: string): MarketplaceInstallResult {
@@ -786,10 +889,53 @@ export class MarketplaceService {
     const msg = `Uninstalled ${listingId} and cleaned up sandbox state.`;
     this.appendHostLog('info', listingId, msg);
     this.statusMessage.set(msg);
+    if (this.backend) {
+      void this.backend.uninstallPackage(listingId).catch((err) => {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.appendHostLog('error', listingId, `Failed to uninstall package: ${errMsg}`);
+      });
+    }
     return true;
   }
 
   runSampleExtension(extensionId = 'devcommander.sample-wasm-ext'): SandboxDemoResult {
+    if (this.backend) {
+      this.statusMessage.set(`Running ${extensionId} inside wasmi WebAssembly sandbox...`);
+      void this.backend
+        .runSampleWasmSandbox(this.workspaceRootPath, extensionId)
+        .then((liveResult) => {
+          this.lastDemoResult.set(liveResult);
+          this.appendHostLog(
+            liveResult.ok ? 'info' : 'error',
+            liveResult.extensionId,
+            liveResult.ok
+              ? `Activated WASM module in wasmi (fuel ${liveResult.fuelConsumed}/${liveResult.fuelLimit}): command "${liveResult.registeredCommand ?? '-'}", status "${liveResult.statusBarText ?? '-'}".`
+              : (liveResult.blockedReason ?? 'WASM execution failed.'),
+          );
+          this.statusMessage.set(
+            liveResult.ok
+              ? `wasmi Extension Host ran ${liveResult.extensionId} in ${liveResult.durationMs} ms (fuel ${liveResult.fuelConsumed}).`
+              : (liveResult.blockedReason ?? 'WASM sandbox execution failed.'),
+          );
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.appendHostLog('error', extensionId, `wasmi sandbox error: ${errMsg}`);
+          this.statusMessage.set(`wasmi sandbox error: ${errMsg}`);
+        });
+      return {
+        extensionId,
+        ok: true,
+        registeredCommand: null,
+        statusBarText: null,
+        editorDecoration: null,
+        fuelConsumed: 0,
+        fuelLimit: 50000,
+        blockedReason: null,
+        durationMs: 0,
+      };
+    }
+
     const result: SandboxDemoResult = {
       extensionId,
       ok: true,
@@ -812,6 +958,34 @@ export class MarketplaceService {
   }
 
   testSandboxSecurityGuard(attackKind: SandboxSecurityAttackKind): SandboxDemoResult {
+    if (this.backend) {
+      this.statusMessage.set(`Executing real wasmi security probe (${attackKind})...`);
+      void this.backend
+        .runWasmSecurityProbe(this.workspaceRootPath, attackKind)
+        .then((liveResult) => {
+          this.lastDemoResult.set(liveResult);
+          const msg = liveResult.blockedReason ?? `wasmi probe ${attackKind} completed.`;
+          this.appendHostLog('security', liveResult.extensionId, msg);
+          this.statusMessage.set(msg);
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.appendHostLog('security', `probe.${attackKind}`, errMsg);
+          this.statusMessage.set(errMsg);
+        });
+      return {
+        extensionId: `untrusted.${attackKind}`,
+        ok: false,
+        registeredCommand: null,
+        statusBarText: null,
+        editorDecoration: null,
+        fuelConsumed: 0,
+        fuelLimit: 50000,
+        blockedReason: 'Executing real wasmi probe...',
+        durationMs: 0,
+      };
+    }
+
     const extensionId = 'untrusted.sandbox-probe';
     let blockedReason: string;
     let fuelConsumed = 410;

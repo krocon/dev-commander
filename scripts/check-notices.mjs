@@ -28,6 +28,8 @@ const requiredAttributions = [
   'reqwest',
   'rustls',
   'tokio-tungstenite',
+  'wasmi',
+  'zip',
 ];
 
 const missing = requiredAttributions.filter(

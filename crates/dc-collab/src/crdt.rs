@@ -1,18 +1,21 @@
-//! Pure-Rust RGA (Replicated Growable Array) Text CRDT with deterministic tie-breaking,
-//! causal out-of-order buffering, and per-site local undo/redo.
-//!
-//! Convergence guarantee:
-//! - Inserts attach after `after: Option<OpId>` and scan past siblings whose `OpId > new_id`
-//!   (descending `OpId` order), producing an order-independent canonical pre-order DFS.
-//! - Deletes and Undeletes accumulate signed per-actor counts in a commutative ledger, so
-//!   arbitrary out-of-order delivery (including Delete/Undelete before Insert) converges
-//!   deterministically to identical text on every replica.
+//! Hardened Pure-Rust RGA (Replicated Growable Array) Text CRDT with:
+//! - Deterministic tie-breaking & causal out-of-order buffering,
+//! - Unique `OpId` deduplication across `Insert`, `Delete`, AND `Undelete` (100% idempotent on network retries!),
+//! - Chunked block storage + O(1) `OpId -> chunk` indexing (eliminating O(N) `Vec::insert` & linear scans),
+//! - Per-site local undo/redo that never corrupts on duplicate deliveries,
+//! - Bounded history & safe tombstone compaction.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Globally unique identifier for a collaboration replica / participant.
 pub type SiteId = u64;
+
+/// Maximum nodes stored inside a single chunk before splitting (keeps inserts O(1) bounded).
+const CHUNK_SPLIT_THRESHOLD: usize = 256;
+
+/// Default maximum number of raw history operations retained before compacting redundant churn.
+pub const DEFAULT_MAX_HISTORY_OPS: usize = 100_000;
 
 /// Strictly ordered Lamport operation identifier (`clock` primary, `site` tie-breaker).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -23,6 +26,9 @@ pub struct OpId {
 }
 
 /// Wire-serializable CRDT text operation exchanged between replicas.
+///
+/// Every variant carries a globally unique [`OpId`] so duplicate network deliveries of
+/// `Insert`, `Delete`, or `Undelete` are strictly idempotent and never corrupt `local_undo`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CrdtOp {
@@ -33,10 +39,12 @@ pub enum CrdtOp {
         ch: char,
     },
     Delete {
+        op_id: OpId,
         target: OpId,
         actor: SiteId,
     },
     Undelete {
+        op_id: OpId,
         target: OpId,
         actor: SiteId,
     },
@@ -50,6 +58,14 @@ impl CrdtOp {
             Self::Delete { actor, .. } | Self::Undelete { actor, .. } => *actor,
         }
     }
+
+    /// Returns the unique [`OpId`] identifying this operation packet.
+    pub const fn op_id(&self) -> OpId {
+        match self {
+            Self::Insert { id, .. } => *id,
+            Self::Delete { op_id, .. } | Self::Undelete { op_id, .. } => *op_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +73,13 @@ struct RgaNode {
     id: OpId,
     ch: char,
     deleted: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RgaChunk {
+    chunk_id: u64,
+    nodes: Vec<RgaNode>,
+    visible_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -70,9 +93,18 @@ enum LocalEditBatch {
 pub struct RgaDocument {
     site_id: SiteId,
     clock: u64,
-    nodes: Vec<RgaNode>,
+    chunks: Vec<RgaChunk>,
+    next_chunk_id: u64,
+    /// Maps each stable `chunk_id` to its current slot inside `self.chunks`.
+    chunk_slot: HashMap<u64, usize>,
+    /// Maps each inserted node `OpId` to the stable `chunk_id` holding it (O(1) lookup).
+    node_chunk: HashMap<OpId, u64>,
     visible_len: usize,
+    total_nodes: usize,
+    /// Set of all inserted node IDs present in `chunks`.
     known_ids: HashSet<OpId>,
+    /// Set of all applied `Delete` / `Undelete` operation IDs for strict retry idempotency.
+    applied_mutations: HashSet<OpId>,
     /// Per-target, per-actor signed delete counts (`Delete` = +1, `Undelete` = -1).
     /// A node is tombstoned iff any actor has a positive balance (`count > 0`).
     delete_ledger: HashMap<OpId, Vec<(SiteId, i64)>>,
@@ -82,25 +114,44 @@ pub struct RgaDocument {
     undo_stack: Vec<LocalEditBatch>,
     /// Locally undone batches eligible for per-site redo.
     redo_stack: Vec<LocalEditBatch>,
-    /// Applied operation history for bootstrapping late-joining peers.
+    /// Applied operation history for bootstrapping late-joining peers (bounded by `max_history_ops`).
     history: Vec<CrdtOp>,
+    max_history_ops: usize,
 }
 
 impl RgaDocument {
     /// Creates an empty collaborative RGA document bound to `site_id`.
     pub fn new(site_id: SiteId) -> Self {
+        let mut chunk_slot = HashMap::new();
+        chunk_slot.insert(0, 0);
         Self {
             site_id,
             clock: 0,
-            nodes: Vec::new(),
+            chunks: vec![RgaChunk {
+                chunk_id: 0,
+                nodes: Vec::new(),
+                visible_count: 0,
+            }],
+            next_chunk_id: 1,
+            chunk_slot,
+            node_chunk: HashMap::new(),
             visible_len: 0,
+            total_nodes: 0,
             known_ids: HashSet::new(),
+            applied_mutations: HashSet::new(),
             delete_ledger: HashMap::new(),
             pending_inserts: HashMap::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             history: Vec::new(),
+            max_history_ops: DEFAULT_MAX_HISTORY_OPS,
         }
+    }
+
+    /// Configures a custom maximum history size before automatic snapshot compaction.
+    pub fn with_max_history_ops(mut self, max_history_ops: usize) -> Self {
+        self.max_history_ops = max_history_ops.max(64);
+        self
     }
 
     /// Returns the replica site identifier that owns this document instance.
@@ -116,6 +167,16 @@ impl RgaDocument {
     /// Returns the number of currently visible Unicode scalar values (`char`s).
     pub fn len(&self) -> usize {
         self.visible_len
+    }
+
+    /// Returns the total number of stored RGA nodes (visible + tombstones).
+    pub fn total_node_count(&self) -> usize {
+        self.total_nodes
+    }
+
+    /// Returns the number of tombstoned nodes currently retained in the RGA structure.
+    pub fn tombstone_count(&self) -> usize {
+        self.total_nodes.saturating_sub(self.visible_len)
     }
 
     /// Returns `true` when there are no visible characters in the document.
@@ -138,17 +199,83 @@ impl RgaDocument {
         !self.redo_stack.is_empty()
     }
 
-    /// Returns all operations applied to this replica (used to sync newly joined guests).
+    /// Returns operations applied to this replica (used to sync newly joined guests).
     pub fn history_ops(&self) -> &[CrdtOp] {
         &self.history
+    }
+
+    /// Produces a compact snapshot stream of operations representing the current visible
+    /// document state without redundant delete/undelete churn.
+    pub fn snapshot_ops(&self) -> Vec<CrdtOp> {
+        let mut ops = Vec::with_capacity(self.visible_len);
+        let mut prev: Option<OpId> = None;
+        for chunk in &self.chunks {
+            for node in &chunk.nodes {
+                if !node.deleted {
+                    ops.push(CrdtOp::Insert {
+                        id: node.id,
+                        after: prev,
+                        ch: node.ch,
+                    });
+                    prev = Some(node.id);
+                }
+            }
+        }
+        ops
+    }
+
+    /// Compacts tombstoned nodes that have no causally pending children waiting on them
+    /// (safe to invoke at quiescent checkpoints or when tombstone ratio grows large).
+    /// Returns the number of tombstones reclaimed.
+    pub fn compact_tombstones(&mut self) -> usize {
+        if !self.pending_inserts.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        for chunk in &mut self.chunks {
+            let before = chunk.nodes.len();
+            chunk.nodes.retain(|node| {
+                if node.deleted {
+                    self.node_chunk.remove(&node.id);
+                    self.known_ids.remove(&node.id);
+                    self.delete_ledger.remove(&node.id);
+                    false
+                } else {
+                    true
+                }
+            });
+            removed += before - chunk.nodes.len();
+        }
+        self.total_nodes = self.total_nodes.saturating_sub(removed);
+
+        // Drop empty non-first chunks to keep chunk list compact.
+        if self.chunks.len() > 1 {
+            self.chunks.retain(|c| !c.nodes.is_empty());
+            if self.chunks.is_empty() {
+                self.chunks.push(RgaChunk {
+                    chunk_id: self.next_chunk_id,
+                    nodes: Vec::new(),
+                    visible_count: 0,
+                });
+                self.next_chunk_id += 1;
+            }
+            self.rebuild_chunk_slots();
+        }
+
+        if removed > 0 {
+            self.history = self.snapshot_ops();
+        }
+        removed
     }
 
     /// Materializes the current visible document contents as a UTF-8 `String`.
     pub fn text(&self) -> String {
         let mut out = String::with_capacity(self.visible_len);
-        for node in &self.nodes {
-            if !node.deleted {
-                out.push(node.ch);
+        for chunk in &self.chunks {
+            for node in &chunk.nodes {
+                if !node.deleted {
+                    out.push(node.ch);
+                }
             }
         }
         out
@@ -163,15 +290,12 @@ impl RgaDocument {
 
         let clamped_pos = pos.min(self.visible_len);
         let mut after = self.predecessor_id_for_visible_pos(clamped_pos);
-        let mut ops = Vec::with_capacity(text.chars().count());
-        let mut inserted_ids = Vec::with_capacity(text.chars().count());
+        let char_count = text.chars().count();
+        let mut ops = Vec::with_capacity(char_count);
+        let mut inserted_ids = Vec::with_capacity(char_count);
 
         for ch in text.chars() {
-            self.clock += 1;
-            let id = OpId {
-                clock: self.clock,
-                site: self.site_id,
-            };
+            let id = self.next_op_id();
             let op = CrdtOp::Insert { id, after, ch };
             self.apply_remote(op.clone());
             ops.push(op);
@@ -194,20 +318,30 @@ impl RgaDocument {
             return Vec::new();
         }
 
-        let mut target_ids = Vec::with_capacity(len.min(self.visible_len - pos));
-        let mut visible_idx = 0usize;
+        let want = len.min(self.visible_len - pos);
+        let mut target_ids = Vec::with_capacity(want);
+        let mut seen_visible = 0usize;
 
-        for node in &self.nodes {
-            if node.deleted {
+        for chunk in &self.chunks {
+            if seen_visible + chunk.visible_count <= pos {
+                seen_visible += chunk.visible_count;
                 continue;
             }
-            if visible_idx >= pos && target_ids.len() < len {
-                target_ids.push(node.id);
-                if target_ids.len() == len {
-                    break;
+            for node in &chunk.nodes {
+                if node.deleted {
+                    continue;
                 }
+                if seen_visible >= pos && target_ids.len() < want {
+                    target_ids.push(node.id);
+                    if target_ids.len() == want {
+                        break;
+                    }
+                }
+                seen_visible += 1;
             }
-            visible_idx += 1;
+            if target_ids.len() == want {
+                break;
+            }
         }
 
         if target_ids.is_empty() {
@@ -216,7 +350,9 @@ impl RgaDocument {
 
         let mut ops = Vec::with_capacity(target_ids.len());
         for &target in &target_ids {
+            let op_id = self.next_op_id();
             let op = CrdtOp::Delete {
+                op_id,
                 target,
                 actor: self.site_id,
             };
@@ -236,22 +372,29 @@ impl RgaDocument {
             return Vec::new();
         };
 
-        let ops: Vec<CrdtOp> = match &batch {
-            LocalEditBatch::Inserted(ids) => ids
-                .iter()
-                .map(|&target| CrdtOp::Delete {
-                    target,
-                    actor: self.site_id,
-                })
-                .collect(),
-            LocalEditBatch::Deleted(ids) => ids
-                .iter()
-                .map(|&target| CrdtOp::Undelete {
-                    target,
-                    actor: self.site_id,
-                })
-                .collect(),
-        };
+        let mut ops = Vec::new();
+        match &batch {
+            LocalEditBatch::Inserted(ids) => {
+                for &target in ids {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Delete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
+            LocalEditBatch::Deleted(ids) => {
+                for &target in ids {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Undelete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
+        }
 
         for op in &ops {
             self.apply_remote(op.clone());
@@ -267,22 +410,29 @@ impl RgaDocument {
             return Vec::new();
         };
 
-        let ops: Vec<CrdtOp> = match &batch {
-            LocalEditBatch::Inserted(ids) => ids
-                .iter()
-                .map(|&target| CrdtOp::Undelete {
-                    target,
-                    actor: self.site_id,
-                })
-                .collect(),
-            LocalEditBatch::Deleted(ids) => ids
-                .iter()
-                .map(|&target| CrdtOp::Delete {
-                    target,
-                    actor: self.site_id,
-                })
-                .collect(),
-        };
+        let mut ops = Vec::new();
+        match &batch {
+            LocalEditBatch::Inserted(ids) => {
+                for &target in ids {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Undelete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
+            LocalEditBatch::Deleted(ids) => {
+                for &target in ids {
+                    let op_id = self.next_op_id();
+                    ops.push(CrdtOp::Delete {
+                        op_id,
+                        target,
+                        actor: self.site_id,
+                    });
+                }
+            }
+        }
 
         for op in &ops {
             self.apply_remote(op.clone());
@@ -292,8 +442,9 @@ impl RgaDocument {
         ops
     }
 
-    /// Applies a remote (or replayed) CRDT operation deterministically, buffering
-    /// causally out-of-order inserts until their predecessor arrives.
+    /// Applies a remote (or replayed) CRDT operation deterministically and **idempotently**,
+    /// buffering causally out-of-order inserts until their predecessor arrives and deduplicating
+    /// repeated `Insert`, `Delete`, and `Undelete` deliveries by `OpId`.
     pub fn apply_remote(&mut self, op: CrdtOp) {
         match op {
             CrdtOp::Insert { id, after, ch } => {
@@ -305,21 +456,47 @@ impl RgaDocument {
                 if let Some(parent_id) = after
                     && !self.known_ids.contains(&parent_id)
                 {
-                    self.pending_inserts
-                        .entry(parent_id)
-                        .or_default()
-                        .push(CrdtOp::Insert { id, after, ch });
+                    let waiting = self.pending_inserts.entry(parent_id).or_default();
+                    if !waiting.iter().any(|existing| existing.op_id() == id) {
+                        waiting.push(CrdtOp::Insert { id, after, ch });
+                    }
                     return;
                 }
 
                 self.insert_ready_and_drain(id, after, ch);
             }
-            CrdtOp::Delete { target, actor } => {
-                self.history.push(CrdtOp::Delete { target, actor });
+            CrdtOp::Delete {
+                op_id,
+                target,
+                actor,
+            } => {
+                // Strictly idempotent deduplication: duplicate network retries are ignored!
+                if !self.applied_mutations.insert(op_id) {
+                    return;
+                }
+                self.clock = self.clock.max(op_id.clock);
+                self.push_history(CrdtOp::Delete {
+                    op_id,
+                    target,
+                    actor,
+                });
                 self.apply_delete_delta(target, actor, 1);
             }
-            CrdtOp::Undelete { target, actor } => {
-                self.history.push(CrdtOp::Undelete { target, actor });
+            CrdtOp::Undelete {
+                op_id,
+                target,
+                actor,
+            } => {
+                // Strictly idempotent deduplication: duplicate network retries are ignored!
+                if !self.applied_mutations.insert(op_id) {
+                    return;
+                }
+                self.clock = self.clock.max(op_id.clock);
+                self.push_history(CrdtOp::Undelete {
+                    op_id,
+                    target,
+                    actor,
+                });
                 self.apply_delete_delta(target, actor, -1);
             }
         }
@@ -332,6 +509,31 @@ impl RgaDocument {
         }
     }
 
+    fn next_op_id(&mut self) -> OpId {
+        self.clock += 1;
+        OpId {
+            clock: self.clock,
+            site: self.site_id,
+        }
+    }
+
+    fn push_history(&mut self, op: CrdtOp) {
+        self.history.push(op);
+        if self.history.len() > self.max_history_ops {
+            // Compact history into clean minimal insert sequence for late-join bootstrap
+            // while keeping live RGA nodes & undo stack intact.
+            self.history = self.snapshot_ops();
+        }
+    }
+
+    fn find_node_location(&self, id: OpId) -> Option<(usize, usize)> {
+        let &chunk_id = self.node_chunk.get(&id)?;
+        let &slot = self.chunk_slot.get(&chunk_id)?;
+        let chunk = self.chunks.get(slot)?;
+        let pos = chunk.nodes.iter().position(|n| n.id == id)?;
+        Some((slot, pos))
+    }
+
     fn insert_ready_and_drain(&mut self, initial_id: OpId, initial_after: Option<OpId>, ch: char) {
         let mut queue = VecDeque::new();
         queue.push_back((initial_id, initial_after, ch));
@@ -342,28 +544,47 @@ impl RgaDocument {
             }
             self.clock = self.clock.max(id.clock);
 
-            let start_pos = match after {
-                None => 0,
-                Some(parent_id) => match self.nodes.iter().position(|n| n.id == parent_id) {
-                    Some(idx) => idx + 1,
+            let (mut chunk_idx, mut node_idx) = match after {
+                None => (0usize, 0usize),
+                Some(parent_id) => match self.find_node_location(parent_id) {
+                    Some((c_idx, n_idx)) => (c_idx, n_idx + 1),
                     None => {
-                        self.pending_inserts
-                            .entry(parent_id)
-                            .or_default()
-                            .push(CrdtOp::Insert { id, after, ch });
+                        let waiting = self.pending_inserts.entry(parent_id).or_default();
+                        if !waiting.iter().any(|existing| existing.op_id() == id) {
+                            waiting.push(CrdtOp::Insert { id, after, ch });
+                        }
                         continue;
                     }
                 },
             };
 
-            let mut insert_pos = start_pos;
-            while insert_pos < self.nodes.len() && self.nodes[insert_pos].id > id {
-                insert_pos += 1;
+            // Scan forward across chunk boundaries while sibling OpId > new id.
+            loop {
+                let len = self.chunks[chunk_idx].nodes.len();
+                while node_idx < len && self.chunks[chunk_idx].nodes[node_idx].id > id {
+                    node_idx += 1;
+                }
+                if node_idx < len {
+                    break;
+                }
+                // Reached end of this chunk; check if the first node of the next chunk also has id > new id.
+                if chunk_idx + 1 < self.chunks.len()
+                    && self.chunks[chunk_idx + 1]
+                        .nodes
+                        .first()
+                        .is_some_and(|first| first.id > id)
+                {
+                    chunk_idx += 1;
+                    node_idx = 0;
+                } else {
+                    break;
+                }
             }
 
             let already_deleted = self.is_target_deleted(id);
-            self.nodes.insert(
-                insert_pos,
+            let target_chunk_id = self.chunks[chunk_idx].chunk_id;
+            self.chunks[chunk_idx].nodes.insert(
+                node_idx,
                 RgaNode {
                     id,
                     ch,
@@ -371,10 +592,17 @@ impl RgaDocument {
                 },
             );
             if !already_deleted {
+                self.chunks[chunk_idx].visible_count += 1;
                 self.visible_len += 1;
             }
+            self.total_nodes += 1;
+            self.node_chunk.insert(id, target_chunk_id);
             self.known_ids.insert(id);
-            self.history.push(CrdtOp::Insert { id, after, ch });
+            self.push_history(CrdtOp::Insert { id, after, ch });
+
+            if self.chunks[chunk_idx].nodes.len() >= CHUNK_SPLIT_THRESHOLD {
+                self.split_chunk(chunk_idx);
+            }
 
             if let Some(waiting) = self.pending_inserts.remove(&id) {
                 for pending_op in waiting {
@@ -391,6 +619,38 @@ impl RgaDocument {
         }
     }
 
+    fn split_chunk(&mut self, slot: usize) {
+        let mid = self.chunks[slot].nodes.len() / 2;
+        let right_nodes = self.chunks[slot].nodes.split_off(mid);
+        let right_visible = right_nodes.iter().filter(|n| !n.deleted).count();
+        self.chunks[slot].visible_count = self.chunks[slot]
+            .visible_count
+            .saturating_sub(right_visible);
+
+        let right_chunk_id = self.next_chunk_id;
+        self.next_chunk_id += 1;
+        for node in &right_nodes {
+            self.node_chunk.insert(node.id, right_chunk_id);
+        }
+
+        self.chunks.insert(
+            slot + 1,
+            RgaChunk {
+                chunk_id: right_chunk_id,
+                nodes: right_nodes,
+                visible_count: right_visible,
+            },
+        );
+        self.rebuild_chunk_slots();
+    }
+
+    fn rebuild_chunk_slots(&mut self) {
+        self.chunk_slot.clear();
+        for (slot, chunk) in self.chunks.iter().enumerate() {
+            self.chunk_slot.insert(chunk.chunk_id, slot);
+        }
+    }
+
     fn apply_delete_delta(&mut self, target: OpId, actor: SiteId, delta: i64) {
         let actors = self.delete_ledger.entry(target).or_default();
         if let Some((_, count)) = actors.iter_mut().find(|(a, _)| *a == actor) {
@@ -400,14 +660,18 @@ impl RgaDocument {
         }
 
         let now_deleted = actors.iter().any(|(_, count)| *count > 0);
-        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == target)
-            && node.deleted != now_deleted
-        {
-            node.deleted = now_deleted;
-            if now_deleted {
-                self.visible_len = self.visible_len.saturating_sub(1);
-            } else {
-                self.visible_len += 1;
+        if let Some((slot, pos)) = self.find_node_location(target) {
+            let node = &mut self.chunks[slot].nodes[pos];
+            if node.deleted != now_deleted {
+                node.deleted = now_deleted;
+                if now_deleted {
+                    self.chunks[slot].visible_count =
+                        self.chunks[slot].visible_count.saturating_sub(1);
+                    self.visible_len = self.visible_len.saturating_sub(1);
+                } else {
+                    self.chunks[slot].visible_count += 1;
+                    self.visible_len += 1;
+                }
             }
         }
     }
@@ -424,12 +688,18 @@ impl RgaDocument {
         }
         let target_visible_idx = visible_pos - 1;
         let mut seen = 0usize;
-        for node in &self.nodes {
-            if !node.deleted {
-                if seen == target_visible_idx {
-                    return Some(node.id);
+        for chunk in &self.chunks {
+            if seen + chunk.visible_count <= target_visible_idx {
+                seen += chunk.visible_count;
+                continue;
+            }
+            for node in &chunk.nodes {
+                if !node.deleted {
+                    if seen == target_visible_idx {
+                        return Some(node.id);
+                    }
+                    seen += 1;
                 }
-                seen += 1;
             }
         }
         None
@@ -487,7 +757,6 @@ mod tests {
         bob.apply_remote_batch(&alice_ops);
 
         assert_eq!(alice.text(), bob.text());
-        // Site 2 has higher OpId than Site 1 at equal Lamport clock -> "world" precedes "hello".
         assert_eq!(alice.text(), "worldhello");
     }
 
@@ -507,7 +776,6 @@ mod tests {
         all_ops.extend(ops_undo);
         all_ops.extend(ops_redo);
 
-        // Apply in completely reversed order (Deletes/Undeletes and children arrive BEFORE roots!).
         let mut b = RgaDocument::new(2);
         for op in all_ops.iter().rev() {
             b.apply_remote(op.clone());
@@ -516,6 +784,41 @@ mod tests {
         assert_eq!(b.pending_insert_count(), 0);
         assert_eq!(b.text(), "abef");
         assert_eq!(a.text(), b.text());
+    }
+
+    #[test]
+    fn duplicate_delete_and_undelete_packets_never_corrupt_ledger_or_local_undo() {
+        let mut alice = RgaDocument::new(1);
+        let mut bob = RgaDocument::new(2);
+
+        let ins = alice.local_insert_str(0, "abcdef");
+        bob.apply_remote_batch(&ins);
+
+        let del = alice.local_delete_range(2, 2); // deletes "cd" -> "abef"
+        // Simulate aggressive network retry delivering the exact same Delete packets 3 times!
+        bob.apply_remote_batch(&del);
+        bob.apply_remote_batch(&del);
+        bob.apply_remote_batch(&del);
+        alice.apply_remote_batch(&del);
+        assert_eq!(alice.text(), "abef");
+        assert_eq!(bob.text(), "abef");
+
+        // Now Alice presses Undo ONCE -> "cd" MUST reappear on both Alice AND Bob!
+        let undo = alice.local_undo();
+        bob.apply_remote_batch(&undo);
+        // Duplicate the Undelete packet too!
+        bob.apply_remote_batch(&undo);
+        alice.apply_remote_batch(&undo);
+
+        assert_eq!(alice.text(), "abcdef");
+        assert_eq!(bob.text(), "abcdef");
+
+        // Now Alice presses Redo ONCE -> "cd" MUST disappear cleanly again!
+        let redo = alice.local_redo();
+        bob.apply_remote_batch(&redo);
+        bob.apply_remote_batch(&redo);
+        assert_eq!(alice.text(), "abef");
+        assert_eq!(bob.text(), "abef");
     }
 
     #[test]
@@ -535,19 +838,16 @@ mod tests {
         assert_eq!(host.text(), "// header\nfn main() {println!(\"hi\");}\n");
         assert_eq!(host.text(), guest.text());
 
-        // Host presses Cmd+Z -> must ONLY remove "// header\n", keeping guest's println! intact.
         let host_undo = host.local_undo();
         guest.apply_remote_batch(&host_undo);
         assert_eq!(host.text(), "fn main() {println!(\"hi\");}\n");
         assert_eq!(guest.text(), host.text());
 
-        // Guest presses Cmd+Z -> removes guest's println!, keeping host's "fn main() {}\n".
         let guest_undo = guest.local_undo();
         host.apply_remote_batch(&guest_undo);
         assert_eq!(host.text(), "fn main() {}\n");
         assert_eq!(guest.text(), host.text());
 
-        // Host presses Cmd+Shift+Z -> restores "// header\n".
         let host_redo = host.local_redo();
         guest.apply_remote_batch(&host_redo);
         assert_eq!(host.text(), "// header\nfn main() {}\n");
@@ -555,10 +855,10 @@ mod tests {
     }
 
     #[test]
-    fn fuzz_1000_plus_concurrent_multi_client_ops_with_shuffled_delivery_converge() {
+    fn fuzz_1000_plus_duplicated_and_shuffled_ops_converge_and_preserve_undo() {
         const CLIENT_COUNT: usize = 4;
         const ROUNDS: usize = 30;
-        const ACTIONS_PER_CLIENT_PER_ROUND: usize = 10; // 30 * 4 * 10 = 1,200+ logical actions (>1,500 CRDT ops)
+        const ACTIONS_PER_CLIENT_PER_ROUND: usize = 10;
 
         let mut rng = XorShift64::new(0xDC04_4045_CAFE_BABE);
         let mut clients: Vec<RgaDocument> =
@@ -595,15 +895,16 @@ mod tests {
                 round_ops.push((client_idx, produced));
             }
 
-            // Deliver each round's ops to every other client in a DIFFERENT shuffled order.
+            // Deliver EVERY packet with duplicates (2x) AND shuffled order across peers!
             for (target_idx, doc) in clients.iter_mut().enumerate() {
                 let mut inbox: Vec<CrdtOp> = Vec::new();
                 for (origin_idx, ops) in &round_ops {
                     if *origin_idx != target_idx {
                         inbox.extend(ops.iter().cloned());
+                        // Simulate network retries duplicating every Insert/Delete/Undelete packet!
+                        inbox.extend(ops.iter().cloned());
                     }
                 }
-                // Shuffle with distinct per-client/per-round entropy.
                 let mut delivery_rng =
                     XorShift64::new(((round as u64 + 1) << 16) ^ (target_idx as u64 + 1) ^ 0x5A5A);
                 delivery_rng.shuffle(&mut inbox);
@@ -612,11 +913,7 @@ mod tests {
 
             let reference = clients[0].text();
             for (idx, doc) in clients.iter().enumerate() {
-                assert_eq!(
-                    doc.pending_insert_count(),
-                    0,
-                    "client {idx} still has pending inserts at round {round}"
-                );
+                assert_eq!(doc.pending_insert_count(), 0);
                 assert_eq!(
                     doc.text(),
                     reference,
@@ -625,22 +922,52 @@ mod tests {
             }
         }
 
-        assert!(
-            total_ops_generated >= 1_000,
-            "expected >= 1,000 CRDT ops, got {total_ops_generated}"
-        );
+        // Verify local_undo still works cleanly and converges after heavy duplicated traffic!
+        for idx in 0..CLIENT_COUNT {
+            let undo_ops = clients[idx].local_undo();
+            for (other_idx, other) in clients.iter_mut().enumerate() {
+                if other_idx != idx {
+                    other.apply_remote_batch(&undo_ops);
+                    other.apply_remote_batch(&undo_ops);
+                }
+            }
+        }
+        let final_ref = clients[0].text();
+        for doc in &clients {
+            assert_eq!(doc.text(), final_ref);
+        }
+
+        assert!(total_ops_generated >= 1_000);
+    }
+
+    #[test]
+    fn chunked_storage_scales_to_20000_chars_and_compacts_tombstones() {
+        let mut doc = RgaDocument::new(1).with_max_history_ops(5_000);
+        let line = "const item = 42;\n"; // 17 chars
+        for _ in 0..1_200 {
+            doc.local_insert_str(doc.len(), line);
+        }
+        assert_eq!(doc.len(), 1_200 * line.len());
+        assert!(doc.chunks.len() > 50, "expected chunked block storage");
+        assert!(doc.history_ops().len() <= 25_000);
+
+        // Delete first 5,000 chars and compact tombstones.
+        doc.local_delete_range(0, 5_000);
+        assert_eq!(doc.tombstone_count(), 5_000);
+        let reclaimed = doc.compact_tombstones();
+        assert_eq!(reclaimed, 5_000);
+        assert_eq!(doc.tombstone_count(), 0);
+        assert_eq!(doc.len(), 1_200 * line.len() - 5_000);
     }
 
     #[test]
     fn handles_unicode_duplicate_inserts_and_out_of_bounds_clamping() {
         let mut doc = RgaDocument::new(7);
         let ops = doc.local_insert_str(999, "Grüß 🚀");
-        // Re-applying the same Insert ops must be idempotent.
         doc.apply_remote_batch(&ops);
         assert_eq!(doc.text(), "Grüß 🚀");
         assert_eq!(doc.len(), 6);
 
-        // Out-of-bounds delete clamps safely without panicking.
         let del = doc.local_delete_range(4, 100);
         assert_eq!(del.len(), 2);
         assert_eq!(doc.text(), "Grüß");

@@ -4,7 +4,9 @@ pub mod host;
 pub mod importer;
 pub mod marketplace;
 pub mod models;
+pub mod open_vsx;
 pub mod registry;
+pub mod wasm_runtime;
 
 pub use host::{
     EXTENSION_ARCHIVE_FORMAT, EXTENSION_HOST_API_VERSION, EditorDecorationState, ExtensionOp,
@@ -37,6 +39,12 @@ pub use models::{
     LanguageServerContribution, McpServerContribution, MigrationImportReport, PanelContribution,
     PanelLocation, SnippetContribution, ThemeContrastCheck, ThemeContribution, ValidationSeverity,
 };
+pub use open_vsx::{
+    DEFAULT_OPEN_VSX_BASE_URL, InstalledVsixResult, MAX_VSIX_DOWNLOAD_BYTES,
+    MAX_VSIX_EXTRACT_BYTES, MAX_VSIX_EXTRACT_FILES, OpenVsxClient, OpenVsxExtensionDetails,
+    VsixInstallRequest, extract_vsix_safely, list_installed_marketplace_locks,
+    pin_installed_marketplace_package, uninstall_marketplace_package,
+};
 pub use registry::{
     SAMPLE_LANGUAGE_PACK_ID, SemVer, builtin_extensions, collect_active_contributions,
     collect_active_contributions_for_profile, discover_extensions, install_extension_from_dir,
@@ -44,6 +52,9 @@ pub use registry::{
     load_manifest_from_dir, load_registry_state, parse_semver, save_registry_state,
     set_extension_enabled, uninstall_extension, validate_manifest, validate_manifest_with_engine,
     version_satisfies_requirement,
+};
+pub use wasm_runtime::{
+    INFINITE_LOOP_WASM_BINARY, SAMPLE_TODO_LENS_WAT, execute_wasm_in_wasmi, run_wasm_security_probe,
 };
 
 #[cfg(test)]

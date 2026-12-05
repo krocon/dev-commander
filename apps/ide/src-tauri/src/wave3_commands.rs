@@ -6,9 +6,7 @@ use dc_ai::{AiCodeReviewFinding, TerminalAiSuggestion};
 use dc_arch::{
     ArchGraphReport, export_graph_to_mermaid, export_graph_to_svg, extract_workspace_graph,
 };
-use dc_collab::{
-    CollabSecurityPolicy, CollabSessionHost, CollabSessionSnapshot, is_file_allowed_for_collab,
-};
+use dc_collab::is_file_allowed_for_collab;
 use dc_core::{
     CopyReferenceOption, DcError, DcErrorCode, DcResult, DependencyVulnerability,
     DiagnosticsBundleReport, DiscoveredBuildTarget, EditorTabsSettings, EnvVarEntry,
@@ -27,10 +25,6 @@ use dc_editor_core::{
     ExtendedEncoding, SvgInspectInfo, SyntaxConversionResult, SyntaxConvertKind, convert_syntax,
     encode_with_loss_check, expand_css_emmet, format_svg, inspect_svg, optimize_svg,
 };
-use dc_ext::{
-    MarketplaceClient, MarketplaceSearchQuery, MarketplaceSearchResult, SandboxHostState,
-    SandboxLimits, SandboxedExtensionHost, sample_wasm_extension_package,
-};
 use dc_git::{CreateGistRequest, CreateGistResult, execute_create_gist};
 use dc_http::{
     ApiExplorerTree, generate_http_request_for_endpoint, parse_graphql_schema, parse_openapi_json,
@@ -38,12 +32,11 @@ use dc_http::{
 use dc_index::{
     FileMetricsSummary, IndexStats, SymbolQueryHit, WorkspaceIndexStore, analyze_workspace_metrics,
 };
-use dc_k8s::{K8sPodInfo, K8sYamlDryRunDiff, MockK8sCluster, dry_run_yaml_diff};
+use dc_k8s::{K8sYamlDryRunDiff, dry_run_yaml_diff};
 use dc_lsp::{DetectedWebLspServer, detect_web_language_servers};
 use dc_profile::IdeSelfProfileReport;
 use dc_remote::{
-    DevContainerConfig, DevContainerStartupPlan, SftpEntry, SshHostConfig, discover_devcontainers,
-    mock_sftp_tree, mock_ssh_hosts, plan_devcontainer_startup,
+    DevContainerConfig, DevContainerStartupPlan, discover_devcontainers, plan_devcontainer_startup,
 };
 use std::path::PathBuf;
 
@@ -598,45 +591,8 @@ pub async fn profile_ide_self(
 }
 
 // ---------------------------------------------------------------------------
-// Prompt 041: Marketplace & Sandboxed Extension Host
+// Prompt 042: DevContainers & YAML Dry-Run Diff (Live SSH/SFTP/K8s in platform_wave4_commands.rs)
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn marketplace_search(
-    query: MarketplaceSearchQuery,
-) -> DcResult<MarketplaceSearchResult> {
-    let client = MarketplaceClient::new_offline_mock();
-    Ok(client.search(&query))
-}
-
-#[tauri::command]
-pub async fn marketplace_run_sample_sandbox(workspace_root: String) -> DcResult<SandboxHostState> {
-    let pkg = sample_wasm_extension_package();
-    let limits = SandboxLimits {
-        max_fuel: 1_000,
-        max_memory_bytes: 1024 * 1024,
-        workspace_root: PathBuf::from(workspace_root),
-        allowed_network_hosts: Vec::new(),
-        allowed_processes: Vec::new(),
-    };
-    let host = SandboxedExtensionHost::new(limits);
-    host.execute(&pkg)
-        .map_err(|err| DcError::new(DcErrorCode::PermissionDenied, format!("{err:?}")))
-}
-
-// ---------------------------------------------------------------------------
-// Prompt 042: Remote SSH/DevContainers & Kubernetes Explorer
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn remote_list_ssh_hosts() -> DcResult<Vec<SshHostConfig>> {
-    Ok(mock_ssh_hosts())
-}
-
-#[tauri::command]
-pub async fn remote_list_sftp_dir(path: String) -> DcResult<Vec<SftpEntry>> {
-    Ok(mock_sftp_tree(&path))
-}
 
 #[tauri::command]
 pub async fn remote_discover_devcontainers(
@@ -654,12 +610,6 @@ pub async fn remote_plan_devcontainer(
     workspace_trusted: bool,
 ) -> DcResult<DevContainerStartupPlan> {
     Ok(plan_devcontainer_startup(&config, workspace_trusted))
-}
-
-#[tauri::command]
-pub async fn k8s_list_mock_pods(namespace: String) -> DcResult<Vec<K8sPodInfo>> {
-    let cluster = MockK8sCluster::new();
-    Ok(cluster.list_pods(Some(&namespace)))
 }
 
 #[tauri::command]
@@ -692,7 +642,7 @@ pub async fn arch_export_graph(report: ArchGraphReport, format: String) -> DcRes
 }
 
 // ---------------------------------------------------------------------------
-// Prompt 044: Real-Time Collaboration / Live Share
+// Prompt 044: Collaboration Security Policy (Live WS Server in platform_wave4_commands.rs)
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
@@ -701,10 +651,4 @@ pub async fn collab_check_file_allowed(
     extra_patterns: Vec<String>,
 ) -> DcResult<bool> {
     Ok(is_file_allowed_for_collab(&rel_path, &extra_patterns))
-}
-
-#[tauri::command]
-pub async fn collab_start_demo_session(host_name: String) -> DcResult<CollabSessionSnapshot> {
-    let host = CollabSessionHost::new(host_name, CollabSecurityPolicy::default());
-    Ok(host.snapshot())
 }

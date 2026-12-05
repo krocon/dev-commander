@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import type { EditorRemotePresence } from '@dev-commander/super-editor';
 import {
   CollabChatEntry,
@@ -11,6 +11,63 @@ import {
   CollabSharedAccess,
   CollabSharedResource,
 } from './collab.models';
+
+export interface CollabBackendSnapshot {
+  readonly sessionId: string;
+  readonly inviteToken: string;
+  readonly active: boolean;
+  readonly participants: readonly CollabParticipant[];
+  readonly pendingRequests: readonly CollabPendingRequest[];
+  readonly chat: readonly CollabChatEntry[];
+}
+
+export interface CollabBackendEvent {
+  readonly event: 'snapshot' | 'ops' | 'presence' | 'chat' | 'spotlight' | 'error' | 'ended';
+  readonly snapshot?: CollabBackendSnapshot;
+  readonly message?: CollabChatEntry;
+  readonly errorText?: string;
+  readonly reason?: string;
+}
+
+export interface CollabBackendApi {
+  startHost(
+    hostName: string,
+    ignorePatterns: readonly string[],
+    onEvent: (evt: CollabBackendEvent) => void,
+  ): Promise<{ readonly wsUrl: string; readonly snapshot: CollabBackendSnapshot }>;
+  stopHost(): Promise<void>;
+  getSnapshot(): Promise<CollabBackendSnapshot | null>;
+  shareFile(relPath: string, content: string): Promise<void>;
+  approveGuest(requestId: string, role: Exclude<CollabRole, 'host'>): Promise<CollabParticipant>;
+  rejectGuest(requestId: string, reason?: string): Promise<void>;
+  setParticipantRole(
+    participantId: string,
+    role: Exclude<CollabRole, 'host'>,
+  ): Promise<CollabParticipant>;
+  kickParticipant(participantId: string): Promise<void>;
+  sendChat(text: string, codeRef?: string | null): Promise<CollabChatEntry>;
+  updatePresence(
+    filePath: string,
+    line: number,
+    column: number,
+    selectionEndCol?: number,
+  ): Promise<void>;
+  spotlightAll(filePath: string, line: number, column: number): Promise<void>;
+  updateIgnorePattern(pattern: string, remove: boolean): Promise<void>;
+  checkFileAllowed(relPath: string, extraPatterns: readonly string[]): Promise<boolean>;
+  joinAsGuest(
+    wsUrl: string,
+    inviteToken: string,
+    guestName: string,
+    role: Exclude<CollabRole, 'host'>,
+    onEvent: (evt: CollabBackendEvent) => void,
+  ): Promise<string>;
+  leaveGuest(): Promise<void>;
+}
+
+export const COLLAB_BACKEND_API = new InjectionToken<CollabBackendApi | null>(
+  'DC_COLLAB_BACKEND_API',
+);
 
 const COLLAB_COLOR_PALETTE: readonly CollabColorToken[] = [
   '--dc-collab-1',
@@ -148,16 +205,27 @@ function matchesGlobPattern(filePath: string, pattern: string): boolean {
 
 @Injectable({ providedIn: 'root' })
 export class CollabService {
-  readonly sessionActive = signal<boolean>(true);
-  readonly inviteToken = signal<string | null>('dc-live-8k4m-9q2x');
-  readonly transportLabel = signal<string>('TLS/WSS Loopback CRDT');
-  readonly participants = signal<readonly CollabParticipant[]>(INITIAL_PARTICIPANTS);
-  readonly pendingRequests = signal<readonly CollabPendingRequest[]>(INITIAL_PENDING_REQUESTS);
+  private readonly backend = inject(COLLAB_BACKEND_API, { optional: true });
+
+  readonly sessionActive = signal<boolean>(!this.backend);
+  readonly inviteToken = signal<string | null>(this.backend ? null : 'dc-live-8k4m-9q2x');
+  readonly wsUrl = signal<string | null>(null);
+  readonly transportLabel = signal<string>(
+    this.backend ? 'WebSocket CRDT (Disconnected)' : 'TLS/WSS Loopback CRDT',
+  );
+  readonly participants = signal<readonly CollabParticipant[]>(
+    this.backend ? [] : INITIAL_PARTICIPANTS,
+  );
+  readonly pendingRequests = signal<readonly CollabPendingRequest[]>(
+    this.backend ? [] : INITIAL_PENDING_REQUESTS,
+  );
   readonly followingParticipantId = signal<string | null>(null);
   readonly followPaused = signal<boolean>(false);
   readonly ignorePatterns = signal<readonly string[]>(DEFAULT_COLLAB_IGNORE_PATTERNS);
-  readonly sharedResources = signal<readonly CollabSharedResource[]>(INITIAL_SHARED_RESOURCES);
-  readonly chatMessages = signal<readonly CollabChatEntry[]>(INITIAL_CHAT);
+  readonly sharedResources = signal<readonly CollabSharedResource[]>(
+    this.backend ? [] : INITIAL_SHARED_RESOURCES,
+  );
+  readonly chatMessages = signal<readonly CollabChatEntry[]>(this.backend ? [] : INITIAL_CHAT);
   readonly spotlightNotice = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
@@ -167,7 +235,11 @@ export class CollabService {
 
   readonly inviteUrl = computed<string | null>(() => {
     const token = this.inviteToken();
-    return token ? `https://live.dev-commander.local/join/${token}` : null;
+    const ws = this.wsUrl();
+    if (!token) {
+      return null;
+    }
+    return ws ? `${ws}?token=${token}` : `https://live.dev-commander.local/join/${token}`;
   });
 
   readonly followingParticipant = computed<CollabParticipant | null>(() => {
@@ -198,7 +270,26 @@ export class CollabService {
     () => this.sharedResources().filter((r) => r.shared).length,
   );
 
-  startSession(): string {
+  startSession(hostName = 'You (Host)'): string {
+    if (this.backend) {
+      this.statusMessage.set('Starting Live Share WebSocket server...');
+      void this.backend
+        .startHost(hostName, this.ignorePatterns(), (evt) => this.handleLiveEvent(evt))
+        .then(({ wsUrl, snapshot }) => {
+          this.wsUrl.set(wsUrl);
+          this.transportLabel.set(`Live WebSocket CRDT (${wsUrl})`);
+          this.applyBackendSnapshot(snapshot);
+          this.statusMessage.set(
+            `Started Live Share WebSocket host at ${wsUrl} (token: ${snapshot.inviteToken}).`,
+          );
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.statusMessage.set(`Failed to start Live Share host: ${msg}`);
+        });
+      return this.inviteToken() ?? 'starting...';
+    }
+
     const token = `dc-live-${String(this.tokenSeq++).padStart(2, '0')}k4-9q2x`;
     this.sessionActive.set(true);
     this.inviteToken.set(token);
@@ -214,7 +305,38 @@ export class CollabService {
     return token;
   }
 
+  async joinRemoteSession(
+    wsUrl: string,
+    inviteToken: string,
+    guestName: string,
+    role: Exclude<CollabRole, 'host'> = 'readWrite',
+  ): Promise<string | null> {
+    if (!this.backend) {
+      return null;
+    }
+    try {
+      const reqId = await this.backend.joinAsGuest(wsUrl, inviteToken, guestName, role, (evt) =>
+        this.handleLiveEvent(evt),
+      );
+      this.wsUrl.set(wsUrl);
+      this.inviteToken.set(inviteToken);
+      this.transportLabel.set(`Guest WebSocket CRDT (${wsUrl})`);
+      this.statusMessage.set(`Join request (${reqId}) sent to host. Waiting for approval...`);
+      return reqId;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusMessage.set(`Failed to join Live Share session: ${msg}`);
+      return null;
+    }
+  }
+
   endSession(): void {
+    if (this.backend) {
+      void this.backend.stopHost().catch(() => {});
+      void this.backend.leaveGuest().catch(() => {});
+      this.wsUrl.set(null);
+      this.transportLabel.set('WebSocket CRDT (Disconnected)');
+    }
     this.sessionActive.set(false);
     this.inviteToken.set(null);
     this.followingParticipantId.set(null);
@@ -226,6 +348,44 @@ export class CollabService {
     );
     this.spotlightNotice.set(null);
     this.statusMessage.set('Collaboration session ended. All guest tokens and shares revoked.');
+  }
+
+  private handleLiveEvent(evt: CollabBackendEvent): void {
+    switch (evt.event) {
+      case 'snapshot':
+        if (evt.snapshot) {
+          this.applyBackendSnapshot(evt.snapshot);
+        }
+        break;
+      case 'chat':
+        if (evt.message) {
+          const msg = evt.message;
+          this.chatMessages.update((prev) =>
+            prev.some((c) => c.id === msg.id) ? prev : [...prev, msg],
+          );
+        }
+        break;
+      case 'error':
+        if (evt.errorText) {
+          this.statusMessage.set(`Live Share error: ${evt.errorText}`);
+        }
+        break;
+      case 'ended':
+        this.sessionActive.set(false);
+        this.inviteToken.set(null);
+        this.statusMessage.set(evt.reason ?? 'Live Share session ended.');
+        break;
+      default:
+        break;
+    }
+  }
+
+  private applyBackendSnapshot(snapshot: CollabBackendSnapshot): void {
+    this.sessionActive.set(snapshot.active);
+    this.inviteToken.set(snapshot.inviteToken || null);
+    this.participants.set(snapshot.participants);
+    this.pendingRequests.set(snapshot.pendingRequests);
+    this.chatMessages.set(snapshot.chat);
   }
 
   simulateIncomingGuest(name = 'Sam Rivera'): CollabPendingRequest {
@@ -273,6 +433,12 @@ export class CollabService {
     this.pendingRequests.update((list) => list.filter((r) => r.id !== requestId));
     this.participants.update((list) => [...list, joined]);
     this.statusMessage.set(`Approved ${joined.name} (${assignedRole}) into the session.`);
+    if (this.backend) {
+      void this.backend.approveGuest(requestId, assignedRole).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.statusMessage.set(`Failed to approve guest: ${msg}`);
+      });
+    }
     return joined;
   }
 
@@ -283,6 +449,9 @@ export class CollabService {
     }
     this.pendingRequests.update((list) => list.filter((r) => r.id !== requestId));
     this.statusMessage.set(`Rejected join request from ${req.name}.`);
+    if (this.backend) {
+      void this.backend.rejectGuest(requestId).catch(() => {});
+    }
     return true;
   }
 
@@ -304,6 +473,9 @@ export class CollabService {
     if (updated) {
       this.statusMessage.set(`Updated ${updated.name} role to ${role}.`);
     }
+    if (this.backend) {
+      void this.backend.setParticipantRole(participantId, role).catch(() => {});
+    }
   }
 
   kickParticipant(participantId: string): boolean {
@@ -317,6 +489,9 @@ export class CollabService {
       this.followPaused.set(false);
     }
     this.statusMessage.set(`Removed ${target.name} from the collaboration session.`);
+    if (this.backend) {
+      void this.backend.kickParticipant(participantId).catch(() => {});
+    }
     return true;
   }
 
@@ -359,6 +534,9 @@ export class CollabService {
     const notice = `Spotlight sent: invited all participants to ${filePath}:${lineNumber}.`;
     this.spotlightNotice.set(notice);
     this.statusMessage.set(notice);
+    if (this.backend) {
+      void this.backend.spotlightAll(filePath, lineNumber, 1).catch(() => {});
+    }
     this.sendChatMessage(`Focus all participants here -> ${filePath}:${lineNumber}`, {
       filePath,
       lineNumber,
@@ -389,11 +567,17 @@ export class CollabService {
       return false;
     }
     this.ignorePatterns.update((prev) => [...prev, clean]);
+    if (this.backend) {
+      void this.backend.updateIgnorePattern(clean, false).catch(() => {});
+    }
     return true;
   }
 
   removeIgnorePattern(pattern: string): void {
     this.ignorePatterns.update((prev) => prev.filter((p) => p !== pattern));
+    if (this.backend) {
+      void this.backend.updateIgnorePattern(pattern, true).catch(() => {});
+    }
   }
 
   isFileExcluded(filePath: string): boolean {
@@ -430,6 +614,10 @@ export class CollabService {
       codeRef,
     };
     this.chatMessages.update((prev) => [...prev, entry]);
+    if (this.backend) {
+      const refStr = codeRef ? `${codeRef.filePath}:${codeRef.lineNumber}` : null;
+      void this.backend.sendChat(clean, refStr).catch(() => {});
+    }
     return entry;
   }
 
@@ -445,5 +633,8 @@ export class CollabService {
         p.id === participantId ? { ...p, activeFile: filePath, line, column, selectionEndCol } : p,
       ),
     );
+    if (this.backend && participantId === 'local-host') {
+      void this.backend.updatePresence(filePath, line, column, selectionEndCol).catch(() => {});
+    }
   }
 }

@@ -43,75 +43,61 @@ pub fn requires_prod_confirmation(context: &KubeContextInfo, confirmed: bool) ->
     context.is_production && !confirmed
 }
 
-/// Computes a deterministic line-level dry-run diff between original live YAML
-/// and user-modified YAML prior to applying changes to a cluster.
+/// Computes a line-level dry-run diff between original live YAML and user-modified YAML
+/// using the linear-memory `similar` diff engine (no O(N*M) DP matrix / safe on 20k+ line Helm manifests).
 pub fn dry_run_yaml_diff(original_yaml: &str, modified_yaml: &str) -> K8sYamlDryRunDiff {
-    let old_lines: Vec<&str> = original_yaml.lines().collect();
-    let new_lines: Vec<&str> = modified_yaml.lines().collect();
-
-    let n = old_lines.len();
-    let m = new_lines.len();
-
-    // Standard LCS DP table (bottom-up) for clean minimal line diffs.
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            if old_lines[i] == new_lines[j] {
-                dp[i][j] = dp[i + 1][j + 1] + 1;
-            } else {
-                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-            }
-        }
-    }
+    let diff = similar::TextDiff::from_lines(original_yaml, modified_yaml);
 
     let mut lines = Vec::new();
     let mut added_lines = 0usize;
     let mut removed_lines = 0usize;
     let mut unchanged_lines = 0usize;
-
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < n || j < m {
-        if i < n && j < m && old_lines[i] == new_lines[j] {
-            unchanged_lines += 1;
-            lines.push(K8sYamlDiffLine {
-                kind: K8sYamlDiffLineKind::Context,
-                old_line: Some(i + 1),
-                new_line: Some(j + 1),
-                content: old_lines[i].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if j < m && (i == n || dp[i][j + 1] >= dp[i + 1][j]) {
-            added_lines += 1;
-            lines.push(K8sYamlDiffLine {
-                kind: K8sYamlDiffLineKind::Added,
-                old_line: None,
-                new_line: Some(j + 1),
-                content: new_lines[j].to_string(),
-            });
-            j += 1;
-        } else {
-            removed_lines += 1;
-            lines.push(K8sYamlDiffLine {
-                kind: K8sYamlDiffLineKind::Removed,
-                old_line: Some(i + 1),
-                new_line: None,
-                content: old_lines[i].to_string(),
-            });
-            i += 1;
-        }
-    }
-
     let mut unified = String::from("--- live-manifest.yaml\n+++ edited-manifest.yaml\n");
-    for line in &lines {
-        let prefix = match line.kind {
-            K8sYamlDiffLineKind::Context => ' ',
-            K8sYamlDiffLineKind::Added => '+',
-            K8sYamlDiffLineKind::Removed => '-',
-        };
-        unified.push(prefix);
-        unified.push_str(&line.content);
-        unified.push('\n');
+
+    for change in diff.iter_all_changes() {
+        let content = change
+            .value()
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string();
+        match change.tag() {
+            similar::ChangeTag::Equal => {
+                unchanged_lines += 1;
+                unified.push(' ');
+                unified.push_str(&content);
+                unified.push('\n');
+                lines.push(K8sYamlDiffLine {
+                    kind: K8sYamlDiffLineKind::Context,
+                    old_line: change.old_index().map(|i| i + 1),
+                    new_line: change.new_index().map(|i| i + 1),
+                    content,
+                });
+            }
+            similar::ChangeTag::Insert => {
+                added_lines += 1;
+                unified.push('+');
+                unified.push_str(&content);
+                unified.push('\n');
+                lines.push(K8sYamlDiffLine {
+                    kind: K8sYamlDiffLineKind::Added,
+                    old_line: None,
+                    new_line: change.new_index().map(|i| i + 1),
+                    content,
+                });
+            }
+            similar::ChangeTag::Delete => {
+                removed_lines += 1;
+                unified.push('-');
+                unified.push_str(&content);
+                unified.push('\n');
+                lines.push(K8sYamlDiffLine {
+                    kind: K8sYamlDiffLineKind::Removed,
+                    old_line: change.old_index().map(|i| i + 1),
+                    new_line: None,
+                    content,
+                });
+            }
+        }
     }
 
     let mut warnings = Vec::new();

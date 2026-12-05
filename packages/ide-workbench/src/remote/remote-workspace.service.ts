@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   DevContainerItem,
   DevContainerTemplateKind,
@@ -18,6 +18,91 @@ import {
   SshTunnelItem,
   WorkspaceTransportMode,
 } from './remote.models';
+
+export interface RemoteK8sBackendApi {
+  listSshHosts(): Promise<readonly SshHostItem[]>;
+  listSftpDir(hostAlias: string, path: string): Promise<readonly SftpRemoteEntry[]>;
+  buildSshCommand(host: SshHostItem, tunnels: readonly SshTunnelItem[]): Promise<readonly string[]>;
+  startSshTunnel(host: SshHostItem, tunnel: SshTunnelItem): Promise<SshTunnelItem>;
+  stopSshTunnel(tunnelId: string): Promise<boolean>;
+  listSshTunnels(): Promise<readonly SshTunnelItem[]>;
+  discoverDevContainers(workspaceRoot: string): Promise<readonly DevContainerItem[]>;
+  startDevContainer(
+    workspaceRoot: string,
+    item: DevContainerItem,
+    workspaceTrusted: boolean,
+    onLog: (line: string) => void,
+  ): Promise<{ readonly started: boolean; readonly containerId: string | null }>;
+  generateDevContainerTemplate(kind: DevContainerTemplateKind): Promise<string>;
+  loadKubeConfig(): Promise<{
+    readonly currentContext: string | null;
+    readonly contexts: readonly KubeContextOption[];
+  }>;
+  listNamespaces(context: string | null): Promise<readonly string[]>;
+  listWorkloadsAndPods(
+    context: string | null,
+    namespace: string,
+  ): Promise<readonly K8sWorkloadRow[]>;
+  listSecretsMasked(context: string | null, namespace: string): Promise<readonly K8sSecretRow[]>;
+  listHelmReleases(context: string | null, namespace: string): Promise<readonly HelmReleaseRow[]>;
+  scaleWorkload(
+    context: string | null,
+    workload: K8sWorkloadRow,
+    replicas: number,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }>;
+  restartWorkload(
+    context: string | null,
+    workload: K8sWorkloadRow,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }>;
+  buildPodExecCommand(context: string | null, workload: K8sWorkloadRow): Promise<readonly string[]>;
+  startPodLogsStream(
+    streamId: string,
+    context: string | null,
+    workload: K8sWorkloadRow,
+    previous: boolean,
+    onLine: (line: string) => void,
+  ): Promise<string>;
+  stopPodLogsStream(streamId: string): Promise<boolean>;
+  startPortForward(entry: K8sPortForwardEntry): Promise<K8sPortForwardEntry>;
+  stopPortForward(id: string): Promise<boolean>;
+  dryRunYamlDiff(
+    originalYaml: string,
+    modifiedYaml: string,
+  ): Promise<{
+    readonly hasChanges: boolean;
+    readonly addedLines: number;
+    readonly removedLines: number;
+    readonly unifiedDiff: string;
+  }>;
+  applyYaml(
+    context: string | null,
+    namespace: string,
+    yaml: string,
+    dryRun: boolean,
+    isProduction: boolean,
+    confirmedProd: boolean,
+  ): Promise<{
+    readonly applied: boolean;
+    readonly requiresProdConfirmation: boolean;
+    readonly message: string;
+  }>;
+}
+
+export const REMOTE_K8S_BACKEND_API = new InjectionToken<RemoteK8sBackendApi | null>(
+  'DC_REMOTE_K8S_BACKEND_API',
+);
 
 const INITIAL_SSH_HOSTS: readonly SshHostItem[] = [
   {
@@ -349,40 +434,66 @@ const INITIAL_HELM_RELEASES: readonly HelmReleaseRow[] = [
 
 @Injectable({ providedIn: 'root' })
 export class RemoteWorkspaceService {
+  private readonly backend = inject(REMOTE_K8S_BACKEND_API, { optional: true });
+  private workspaceRootPath = '.';
+  private activeLogStreamId: string | null = null;
+
   readonly activeTab = signal<RemotePanelTab>('sshSftp');
   readonly transportMode = signal<WorkspaceTransportMode>('Local');
   readonly activeRemoteTarget = signal<string | null>(null);
   readonly workspaceTrusted = signal<boolean>(true);
 
-  readonly sshHosts = signal<readonly SshHostItem[]>(INITIAL_SSH_HOSTS);
-  readonly selectedHostId = signal<string | null>(INITIAL_SSH_HOSTS[0]?.id ?? null);
-  readonly sshTunnels = signal<readonly SshTunnelItem[]>(INITIAL_SSH_TUNNELS);
+  readonly sshHosts = signal<readonly SshHostItem[]>(this.backend ? [] : INITIAL_SSH_HOSTS);
+  readonly selectedHostId = signal<string | null>(
+    this.backend ? null : (INITIAL_SSH_HOSTS[0]?.id ?? null),
+  );
+  readonly sshTunnels = signal<readonly SshTunnelItem[]>(this.backend ? [] : INITIAL_SSH_TUNNELS);
 
-  readonly sftpCurrentPath = signal<string>('/srv/workspaces/dev-commander');
-  readonly sftpEntries = signal<readonly SftpRemoteEntry[]>(INITIAL_SFTP_ENTRIES);
-  readonly selectedSftpPath = signal<string | null>(INITIAL_SFTP_ENTRIES[0]?.path ?? null);
+  readonly sftpCurrentPath = signal<string>(this.backend ? '/' : '/srv/workspaces/dev-commander');
+  readonly sftpEntries = signal<readonly SftpRemoteEntry[]>(
+    this.backend ? [] : INITIAL_SFTP_ENTRIES,
+  );
+  readonly selectedSftpPath = signal<string | null>(
+    this.backend ? null : (INITIAL_SFTP_ENTRIES[0]?.path ?? null),
+  );
 
-  readonly devContainers = signal<readonly DevContainerItem[]>(INITIAL_DEV_CONTAINERS);
-  readonly selectedDevContainerId = signal<string | null>(INITIAL_DEV_CONTAINERS[0]?.id ?? null);
+  readonly devContainers = signal<readonly DevContainerItem[]>(
+    this.backend ? [] : INITIAL_DEV_CONTAINERS,
+  );
+  readonly selectedDevContainerId = signal<string | null>(
+    this.backend ? null : (INITIAL_DEV_CONTAINERS[0]?.id ?? null),
+  );
 
-  readonly kubeContexts = signal<readonly KubeContextOption[]>(INITIAL_KUBE_CONTEXTS);
-  readonly activeContextName = signal<string>(INITIAL_KUBE_CONTEXTS[0]?.name ?? 'kind-dev-local');
+  readonly kubeContexts = signal<readonly KubeContextOption[]>(
+    this.backend ? [] : INITIAL_KUBE_CONTEXTS,
+  );
+  readonly activeContextName = signal<string>(
+    this.backend ? '' : (INITIAL_KUBE_CONTEXTS[0]?.name ?? 'kind-dev-local'),
+  );
   readonly activeNamespace = signal<string>(
-    INITIAL_KUBE_CONTEXTS[0]?.defaultNamespace ?? 'dev-commander',
+    this.backend ? 'default' : (INITIAL_KUBE_CONTEXTS[0]?.defaultNamespace ?? 'dev-commander'),
   );
   readonly k8sSubTab = signal<K8sSubViewTab>('workloads');
   readonly k8sFilterQuery = signal<string>('');
 
-  readonly workloads = signal<readonly K8sWorkloadRow[]>(INITIAL_WORKLOADS);
-  readonly selectedWorkloadId = signal<string | null>(INITIAL_WORKLOADS[0]?.id ?? null);
-  readonly secrets = signal<readonly K8sSecretRow[]>(INITIAL_SECRETS);
-  readonly selectedSecretId = signal<string | null>(INITIAL_SECRETS[0]?.id ?? null);
-  readonly helmReleases = signal<readonly HelmReleaseRow[]>(INITIAL_HELM_RELEASES);
-  readonly selectedHelmName = signal<string | null>(INITIAL_HELM_RELEASES[0]?.name ?? null);
+  readonly workloads = signal<readonly K8sWorkloadRow[]>(this.backend ? [] : INITIAL_WORKLOADS);
+  readonly selectedWorkloadId = signal<string | null>(
+    this.backend ? null : (INITIAL_WORKLOADS[0]?.id ?? null),
+  );
+  readonly secrets = signal<readonly K8sSecretRow[]>(this.backend ? [] : INITIAL_SECRETS);
+  readonly selectedSecretId = signal<string | null>(
+    this.backend ? null : (INITIAL_SECRETS[0]?.id ?? null),
+  );
+  readonly helmReleases = signal<readonly HelmReleaseRow[]>(
+    this.backend ? [] : INITIAL_HELM_RELEASES,
+  );
+  readonly selectedHelmName = signal<string | null>(
+    this.backend ? null : (INITIAL_HELM_RELEASES[0]?.name ?? null),
+  );
 
   readonly podLogsOpen = signal<boolean>(false);
   readonly podLogsTarget = signal<string | null>(null);
-  readonly podLogsContainer = signal<string>('api-gateway');
+  readonly podLogsContainer = signal<string>(this.backend ? 'main' : 'api-gateway');
   readonly podLogsPrevious = signal<boolean>(false);
   readonly podLogsLines = signal<readonly string[]>([]);
   readonly portForwards = signal<readonly K8sPortForwardEntry[]>([]);
@@ -392,6 +503,108 @@ export class RemoteWorkspaceService {
 
   private templateSeq = 1;
   private forwardSeq = 1;
+
+  async hydrateWorkspace(workspaceRoot: string | null): Promise<void> {
+    this.workspaceRootPath = workspaceRoot?.trim() || '.';
+    if (!this.backend) {
+      return;
+    }
+
+    const [hostsRes, tunnelsRes, dcRes, kubeRes] = await Promise.allSettled([
+      this.backend.listSshHosts(),
+      this.backend.listSshTunnels(),
+      workspaceRoot ? this.backend.discoverDevContainers(workspaceRoot) : Promise.resolve([]),
+      this.backend.loadKubeConfig(),
+    ]);
+
+    if (hostsRes.status === 'fulfilled') {
+      this.sshHosts.set(hostsRes.value);
+      if (!this.selectedHostId() && hostsRes.value.length > 0) {
+        this.selectedHostId.set(hostsRes.value[0].id);
+      }
+    }
+    if (tunnelsRes.status === 'fulfilled') {
+      this.sshTunnels.set(tunnelsRes.value);
+    }
+    if (dcRes.status === 'fulfilled') {
+      this.devContainers.set(dcRes.value);
+      if (!this.selectedDevContainerId() && dcRes.value.length > 0) {
+        this.selectedDevContainerId.set(dcRes.value[0].id);
+      }
+    }
+    if (kubeRes.status === 'fulfilled') {
+      const { currentContext, contexts } = kubeRes.value;
+      this.kubeContexts.set(contexts);
+      const chosen = contexts.find((c) => c.name === currentContext) ?? contexts[0] ?? null;
+      if (chosen) {
+        this.activeContextName.set(chosen.name);
+        this.activeNamespace.set(chosen.defaultNamespace);
+        await this.refreshKubernetesResources(chosen.name, chosen.defaultNamespace);
+      } else {
+        this.statusMessage.set('No kubeconfig contexts found (~/.kube/config).');
+      }
+    }
+  }
+
+  async refreshKubernetesResources(contextName?: string, namespace?: string): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    const ctx = (contextName ?? this.activeContextName()).trim() || null;
+    const ns = (namespace ?? this.activeNamespace()).trim() || 'default';
+    const [nsRes, wlRes, secRes, helmRes] = await Promise.allSettled([
+      this.backend.listNamespaces(ctx),
+      this.backend.listWorkloadsAndPods(ctx, ns),
+      this.backend.listSecretsMasked(ctx, ns),
+      this.backend.listHelmReleases(ctx, ns),
+    ]);
+
+    if (nsRes.status === 'fulfilled' && nsRes.value.length > 0 && ctx) {
+      this.kubeContexts.update((list) =>
+        list.map((c) => (c.name === ctx ? { ...c, namespaces: nsRes.value } : c)),
+      );
+    }
+    if (wlRes.status === 'fulfilled') {
+      this.workloads.set(wlRes.value);
+      this.statusMessage.set(
+        `Loaded ${wlRes.value.length} Kubernetes resource(s) in ${ctx ?? 'default'}/${ns}.`,
+      );
+    } else {
+      this.workloads.set([]);
+      const msg = wlRes.reason instanceof Error ? wlRes.reason.message : String(wlRes.reason);
+      this.statusMessage.set(`Kubernetes cluster unavailable: ${msg}`);
+    }
+    if (secRes.status === 'fulfilled') {
+      this.secrets.set(secRes.value);
+    } else {
+      this.secrets.set([]);
+    }
+    if (helmRes.status === 'fulfilled') {
+      this.helmReleases.set(helmRes.value);
+    } else {
+      this.helmReleases.set([]);
+    }
+  }
+
+  async refreshSftpDir(hostAlias?: string, remotePath?: string): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    const alias = hostAlias ?? this.selectedHost()?.alias;
+    const path = remotePath ?? this.sftpCurrentPath();
+    if (!alias) {
+      return;
+    }
+    try {
+      const entries = await this.backend.listSftpDir(alias, path);
+      this.sftpEntries.set(entries);
+      this.statusMessage.set(`Listed ${entries.length} SFTP entry/entries on ${alias}:${path}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.sftpEntries.set([]);
+      this.statusMessage.set(`SFTP error (${alias}:${path}): ${msg}`);
+    }
+  }
 
   readonly activeTransportLabel = computed<string>(() => {
     const mode = this.transportMode();
@@ -520,6 +733,9 @@ export class RemoteWorkspaceService {
     this.statusMessage.set(
       `Connected to SSH host ${target.alias} (${target.user}@${target.hostName}:${target.port}) via ${target.authMethod}.`,
     );
+    if (this.backend) {
+      void this.refreshSftpDir(target.alias, target.remoteWorkspacePath);
+    }
   }
 
   disconnectSshHost(id: string): void {
@@ -545,21 +761,37 @@ export class RemoteWorkspaceService {
       user: host.user,
       hostName: host.hostName,
       port: host.port,
-      command: `ssh ${jumpArg}${portArg}${host.user}@${host.hostName}`,
+      command: `ssh ${jumpArg}${portArg}-- ${host.alias}`,
     };
   }
 
   toggleTunnel(tunnelId: string): void {
+    const existing = this.sshTunnels().find((t) => t.id === tunnelId);
+    if (!existing) {
+      return;
+    }
+    const nextActive = !existing.active;
     this.sshTunnels.update((list) =>
-      list.map((t) => (t.id === tunnelId ? { ...t, active: !t.active } : t)),
+      list.map((t) => (t.id === tunnelId ? { ...t, active: nextActive } : t)),
     );
-    const updated = this.sshTunnels().find((t) => t.id === tunnelId);
-    if (updated) {
-      this.statusMessage.set(
-        updated.active
-          ? `Started SSH ${updated.kind} tunnel localhost:${updated.localPort} -> ${updated.remoteTarget}.`
-          : `Stopped SSH tunnel localhost:${updated.localPort}.`,
-      );
+    this.statusMessage.set(
+      nextActive
+        ? `Started SSH ${existing.kind} tunnel localhost:${existing.localPort} -> ${existing.remoteTarget}.`
+        : `Stopped SSH tunnel localhost:${existing.localPort}.`,
+    );
+    if (this.backend) {
+      const host = this.sshHosts().find((h) => h.alias === existing.hostAlias);
+      if (nextActive && host) {
+        void this.backend.startSshTunnel(host, { ...existing, active: true }).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.sshTunnels.update((list) =>
+            list.map((t) => (t.id === tunnelId ? { ...t, active: false } : t)),
+          );
+          this.statusMessage.set(`Failed to start SSH tunnel: ${msg}`);
+        });
+      } else if (!nextActive) {
+        void this.backend.stopSshTunnel(tunnelId).catch(() => {});
+      }
     }
   }
 
@@ -609,6 +841,18 @@ export class RemoteWorkspaceService {
     this.securityWarning.set(null);
     const msg = `Attached workspace to Dev Container "${item.name}" (ports: ${item.forwardPorts.join(', ')}).`;
     this.statusMessage.set(msg);
+    if (this.backend) {
+      void this.backend
+        .startDevContainer(this.workspaceRootPath, item, this.workspaceTrusted(), (line) => {
+          this.statusMessage.set(`[DevContainer] ${line}`);
+        })
+        .catch((err) => {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.securityWarning.set(errMsg);
+          this.statusMessage.set(`Dev Container start failed: ${errMsg}`);
+          this.detachContainer();
+        });
+    }
     return { ok: true, blockedByTrust: false, message: msg };
   }
 
@@ -684,11 +928,17 @@ export class RemoteWorkspaceService {
         ? `Switched Kubernetes context to PRODUCTION cluster "${ctx.name}" (namespace: ${ctx.defaultNamespace}).`
         : `Switched Kubernetes context to "${ctx.name}" (namespace: ${ctx.defaultNamespace}).`,
     );
+    if (this.backend) {
+      void this.refreshKubernetesResources(ctx.name, ctx.defaultNamespace);
+    }
   }
 
   setNamespace(namespace: string): void {
     this.activeNamespace.set(namespace);
     this.podLogsOpen.set(false);
+    if (this.backend) {
+      void this.refreshKubernetesResources(this.activeContextName(), namespace);
+    }
   }
 
   setK8sSubTab(tab: K8sSubViewTab): void {
@@ -745,6 +995,21 @@ export class RemoteWorkspaceService {
       this.statusMessage.set(
         `Scaled ${updated.kind} ${updated.name} to ${updated.replicas} replica(s).`,
       );
+      if (this.backend) {
+        void this.backend
+          .scaleWorkload(
+            this.activeContextName() || null,
+            updated,
+            updated.replicas,
+            this.isProductionContext(),
+            true,
+          )
+          .then((res) => this.statusMessage.set(res.message))
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.statusMessage.set(`kubectl scale failed: ${msg}`);
+          });
+      }
     }
   }
 
@@ -757,6 +1022,15 @@ export class RemoteWorkspaceService {
       list.map((w) => (w.id === id ? { ...w, restarts: w.restarts + 1, status: 'Running' } : w)),
     );
     this.statusMessage.set(`Triggered rollout restart for ${target.kind} ${target.name}.`);
+    if (this.backend) {
+      void this.backend
+        .restartWorkload(this.activeContextName() || null, target, this.isProductionContext(), true)
+        .then((res) => this.statusMessage.set(res.message))
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.statusMessage.set(`kubectl rollout restart failed: ${msg}`);
+        });
+    }
   }
 
   openPodLogs(workloadId: string, previous = false): void {
@@ -769,6 +1043,23 @@ export class RemoteWorkspaceService {
     this.podLogsTarget.set(w.name);
     this.podLogsContainer.set(container);
     this.podLogsPrevious.set(previous);
+    if (this.backend) {
+      if (this.activeLogStreamId) {
+        void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => {});
+      }
+      const streamId = `k8s-log-${Date.now()}`;
+      this.activeLogStreamId = streamId;
+      this.podLogsLines.set([]);
+      void this.backend
+        .startPodLogsStream(streamId, this.activeContextName() || null, w, previous, (line) => {
+          this.podLogsLines.update((prev) => [...prev.slice(-499), line]);
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.podLogsLines.set([`[kubectl logs error] ${msg}`]);
+        });
+      return;
+    }
     this.podLogsLines.set(this.generateMockPodLogs(w.name, container, previous));
   }
 
@@ -777,12 +1068,23 @@ export class RemoteWorkspaceService {
     const nextPrev = !this.podLogsPrevious();
     this.podLogsPrevious.set(nextPrev);
     if (target) {
+      if (this.backend) {
+        const w = this.workloads().find((item) => item.name === target);
+        if (w) {
+          this.openPodLogs(w.id, nextPrev);
+        }
+        return;
+      }
       this.podLogsLines.set(this.generateMockPodLogs(target, this.podLogsContainer(), nextPrev));
     }
   }
 
   closePodLogs(): void {
     this.podLogsOpen.set(false);
+    if (this.backend && this.activeLogStreamId) {
+      void this.backend.stopPodLogsStream(this.activeLogStreamId).catch(() => {});
+      this.activeLogStreamId = null;
+    }
   }
 
   buildPodShellRequest(workload: K8sWorkloadRow): K8sPodShellRequest {
@@ -813,6 +1115,13 @@ export class RemoteWorkspaceService {
     this.statusMessage.set(
       `Port-forwarding ${workload.name}:${targetPort} -> http://localhost:${localPort}.`,
     );
+    if (this.backend) {
+      void this.backend.startPortForward(entry).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.portForwards.update((prev) => prev.filter((p) => p.id !== entry.id));
+        this.statusMessage.set(`kubectl port-forward failed: ${msg}`);
+      });
+    }
     return entry;
   }
 
