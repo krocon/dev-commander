@@ -1,4 +1,15 @@
-import { Component, Injectable, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injectable,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ActionCatalogService } from '../actions/action-catalog.service';
 import { KeyboardDispatcherService } from '../actions/keyboard-dispatcher.service';
 import { DcIconComponent } from '../icons/icon.component';
@@ -243,16 +254,18 @@ export function fuzzyScore(query: string, target: string): number {
       width="620px"
       (closed)="close()"
     >
-      <div class="dc-palette">
+      <div class="dc-palette" (keydown)="onKeydown($event)">
         <div class="dc-palette-header">
           <input
+            #searchInput
             type="search"
             class="dc-palette-input"
+            autofocus
+            data-autofocus="true"
             placeholder="Search actions, files, themes, or settings..."
             aria-label="Search Everywhere"
             [value]="query()"
             (input)="onInput($event)"
-            (keydown)="onKeydown($event)"
           />
           <div class="dc-palette-toolbar">
             <div class="dc-palette-tabs" role="tablist" aria-label="Search scope">
@@ -283,13 +296,14 @@ export function fuzzyScore(query: string, target: string): number {
           </div>
         </div>
 
-        <ul class="dc-palette-list" role="listbox" aria-label="Search results">
+        <ul #resultList class="dc-palette-list" role="listbox" aria-label="Search results">
           @for (item of results(); track item.id; let idx = $index) {
             <li role="none" class="dc-palette-row">
               <button
                 type="button"
                 role="option"
                 class="dc-palette-item"
+                [attr.data-palette-index]="idx"
                 [class.selected]="selectedIndex() === idx"
                 [class.recent]="item.isRecent"
                 [class.disabled]="item.disabled"
@@ -505,10 +519,26 @@ export class CommandPaletteComponent {
   private readonly themeService = inject(ThemeService);
   readonly historyService = inject(CommandHistoryService);
 
+  private readonly searchInputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+  private readonly resultListRef = viewChild<ElementRef<HTMLElement>>('resultList');
+  private readonly modalRef = viewChild(ModalDialogComponent);
+
   readonly query = signal<string>('');
   readonly scope = signal<'all' | PaletteItemKind>('all');
   readonly selectedIndex = signal<number>(0);
   readonly lastCommand = this.historyService.lastEntry;
+
+  constructor() {
+    effect(() => {
+      if (this.open()) {
+        queueMicrotask(() => {
+          const inputEl = this.searchInputRef()?.nativeElement;
+          inputEl?.focus();
+          inputEl?.select();
+        });
+      }
+    });
+  }
 
   readonly tabs: readonly { readonly id: 'all' | PaletteItemKind; readonly label: string }[] = [
     { id: 'all', label: 'All' },
@@ -677,17 +707,43 @@ export class CommandPaletteComponent {
     const list = this.results();
     if (event.key === 'ArrowDown' && list.length > 0) {
       event.preventDefault();
-      this.selectedIndex.set((this.selectedIndex() + 1) % list.length);
+      event.stopPropagation();
+      const next = (this.selectedIndex() + 1) % list.length;
+      this.selectedIndex.set(next);
+      this.scrollSelectedIntoView(next);
     } else if (event.key === 'ArrowUp' && list.length > 0) {
       event.preventDefault();
-      this.selectedIndex.set((this.selectedIndex() - 1 + list.length) % list.length);
+      event.stopPropagation();
+      const prev = (this.selectedIndex() - 1 + list.length) % list.length;
+      this.selectedIndex.set(prev);
+      this.scrollSelectedIntoView(prev);
+    } else if (event.key === 'Home' && list.length > 0) {
+      event.preventDefault();
+      this.selectedIndex.set(0);
+      this.scrollSelectedIntoView(0);
+    } else if (event.key === 'End' && list.length > 0) {
+      event.preventDefault();
+      const last = list.length - 1;
+      this.selectedIndex.set(last);
+      this.scrollSelectedIntoView(last);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const target = list[this.selectedIndex()];
-      if (target) {
+      event.stopPropagation();
+      const target = list[this.selectedIndex()] ?? list.find((r) => !r.disabled);
+      if (target && !target.disabled) {
         this.executeRow(target);
       }
     }
+  }
+
+  private scrollSelectedIntoView(index: number): void {
+    queueMicrotask(() => {
+      const container = this.resultListRef()?.nativeElement;
+      const el = container?.querySelector<HTMLElement>(`[data-palette-index="${index}"]`);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
   }
 
   executeRow(row: PaletteRow): void {
@@ -704,6 +760,7 @@ export class CommandPaletteComponent {
       },
       row.run,
     );
+    this.modalRef()?.requestClose();
     this.close();
     row.run();
   }

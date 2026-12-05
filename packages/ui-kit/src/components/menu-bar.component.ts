@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, ElementRef, inject, signal, viewChild } from '@angular/core';
 import {
   ACTION_CATEGORIES,
   ActionCatalogService,
@@ -47,27 +47,47 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
   imports: [DcIconComponent],
   host: {
     '(document:pointerdown)': 'closeMenu()',
-    '(window:keydown.escape)': 'closeMenu()',
+    '(window:keydown.escape)': 'onEscape()',
   },
   template: `
-    <nav class="dc-menubar" aria-label="Application Menu" (pointerdown)="$event.stopPropagation()">
-      @for (category of categories; track category) {
-        <div class="dc-menubar-slot">
+    <nav
+      #menubarEl
+      class="dc-menubar"
+      role="menubar"
+      aria-label="Application Menu"
+      (pointerdown)="$event.stopPropagation()"
+    >
+      @for (category of categories; track category; let catIdx = $index) {
+        <div class="dc-menubar-slot" role="none">
           <button
             type="button"
+            role="menuitem"
             class="dc-menubar-trigger"
             aria-haspopup="menu"
+            [attr.data-menubar-index]="catIdx"
+            [attr.tabindex]="activeCategoryIndex() === catIdx ? 0 : -1"
             [class.open]="openCategory() === category"
             [attr.aria-expanded]="openCategory() === category"
-            (click)="toggleCategory(category)"
-            (mouseenter)="hoverCategory(category)"
+            (click)="toggleCategory(category, catIdx, $event)"
+            (mouseenter)="hoverCategory(category, catIdx, $event)"
+            (keydown)="onTriggerKeydown($event, category, catIdx)"
           >
             {{ category }}
           </button>
 
           @if (openCategory() === category) {
-            <div class="dc-menubar-dropdown" role="menu" [attr.aria-label]="category + ' menu'">
-              @for (action of catalog.getByCategory(category); track action.id) {
+            <div
+              class="dc-menubar-dropdown"
+              [class.align-right]="alignRight()"
+              role="menu"
+              [attr.aria-label]="category + ' menu'"
+              (keydown)="onMenuKeydown($event, catIdx)"
+            >
+              @for (
+                action of catalog.getByCategory(category);
+                track action.id;
+                let itemIdx = $index
+              ) {
                 @if (action.separatorBefore) {
                   <div class="dc-menubar-sep" role="separator"></div>
                 }
@@ -75,6 +95,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
                   type="button"
                   role="menuitem"
                   class="dc-menubar-item"
+                  [attr.data-menu-item-index]="itemIdx"
                   [disabled]="!catalog.isEnabled(action.id)"
                   (click)="triggerAction(action)"
                 >
@@ -127,13 +148,20 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       background: var(--dc-bg-control);
     }
 
+    .dc-menubar-trigger:focus-visible,
+    .dc-menubar-item:focus-visible {
+      outline: 2px solid var(--dc-accent);
+      outline-offset: -2px;
+    }
+
     .dc-menubar-dropdown {
       position: absolute;
       top: calc(100% + 4px);
       left: 0;
       z-index: 1100;
-      min-width: 240px;
-      max-height: 70vh;
+      min-width: 260px;
+      max-width: min(380px, calc(100vw - 16px));
+      max-height: min(72vh, calc(100vh - 48px));
       overflow-y: auto;
       padding: 4px;
       background: var(--dc-bg-surface);
@@ -145,10 +173,16 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       gap: 1px;
     }
 
+    .dc-menubar-dropdown.align-right {
+      left: auto;
+      right: 0;
+    }
+
     .dc-menubar-sep {
       height: 1px;
       margin: 4px 6px;
       background: var(--dc-border-subtle);
+      flex-shrink: 0;
     }
 
     .dc-menubar-item {
@@ -167,7 +201,8 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       cursor: pointer;
     }
 
-    .dc-menubar-item:hover:not(:disabled) {
+    .dc-menubar-item:hover:not(:disabled),
+    .dc-menubar-item:focus-visible:not(:disabled) {
       background: var(--dc-bg-selected);
     }
 
@@ -180,6 +215,7 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       display: inline-flex;
       align-items: center;
       gap: 8px;
+      white-space: nowrap;
     }
 
     .dc-menu-icon {
@@ -187,12 +223,14 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       align-items: center;
       justify-content: center;
       width: 14px;
+      flex-shrink: 0;
     }
 
     .dc-menubar-shortcut {
       font-family: var(--dc-font-mono);
       font-size: 11px;
       color: var(--dc-text-muted);
+      white-space: nowrap;
     }
   `,
 })
@@ -201,18 +239,130 @@ export class MenuBarComponent {
   readonly dispatcher = inject(KeyboardDispatcherService);
   readonly categories = ACTION_CATEGORIES;
   readonly openCategory = signal<ActionCategory | null>(null);
+  readonly activeCategoryIndex = signal<number>(0);
+  readonly alignRight = signal<boolean>(false);
+
+  private readonly menubarRef = viewChild<ElementRef<HTMLElement>>('menubarEl');
 
   iconFor(action: ActionDefinition): DcIconName | null {
     return resolveActionIcon(action);
   }
 
-  toggleCategory(category: ActionCategory): void {
-    this.openCategory.update((prev) => (prev === category ? null : category));
+  toggleCategory(category: ActionCategory, index: number, event?: Event): void {
+    this.activeCategoryIndex.set(index);
+    const triggerEl = event?.currentTarget as HTMLElement | null;
+    if (this.openCategory() === category) {
+      this.openCategory.set(null);
+      return;
+    }
+    this.openCategoryAt(category, index, triggerEl, false);
   }
 
-  hoverCategory(category: ActionCategory): void {
+  hoverCategory(category: ActionCategory, index: number, event?: Event): void {
+    if (this.openCategory() !== null && this.openCategory() !== category) {
+      this.activeCategoryIndex.set(index);
+      this.openCategoryAt(category, index, event?.currentTarget as HTMLElement | null, false);
+    }
+  }
+
+  onTriggerKeydown(event: KeyboardEvent, category: ActionCategory, index: number): void {
+    const count = this.categories.length;
+    switch (event.key) {
+      case 'ArrowRight': {
+        event.preventDefault();
+        const nextIdx = (index + 1) % count;
+        this.moveToTrigger(nextIdx, this.openCategory() !== null);
+        break;
+      }
+      case 'ArrowLeft': {
+        event.preventDefault();
+        const prevIdx = (index - 1 + count) % count;
+        this.moveToTrigger(prevIdx, this.openCategory() !== null);
+        break;
+      }
+      case 'ArrowDown':
+      case 'Enter':
+      case ' ': {
+        event.preventDefault();
+        this.openCategoryAt(category, index, event.currentTarget as HTMLElement | null, true);
+        break;
+      }
+      case 'ArrowUp':
+      case 'End': {
+        event.preventDefault();
+        this.openCategoryAt(
+          category,
+          index,
+          event.currentTarget as HTMLElement | null,
+          true,
+          'last',
+        );
+        break;
+      }
+      case 'Home': {
+        event.preventDefault();
+        if (this.openCategory() === category) {
+          this.focusDropdownItem('first');
+        } else {
+          this.moveToTrigger(0, false);
+        }
+        break;
+      }
+      case 'Tab': {
+        this.closeMenu();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  onMenuKeydown(event: KeyboardEvent, categoryIndex: number): void {
+    const count = this.categories.length;
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault();
+        this.moveDropdownFocus(1);
+        break;
+      case 'ArrowUp':
+        event.preventDefault();
+        this.moveDropdownFocus(-1);
+        break;
+      case 'Home':
+        event.preventDefault();
+        this.focusDropdownItem('first');
+        break;
+      case 'End':
+        event.preventDefault();
+        this.focusDropdownItem('last');
+        break;
+      case 'ArrowRight':
+        event.preventDefault();
+        this.moveToTrigger((categoryIndex + 1) % count, true);
+        break;
+      case 'ArrowLeft':
+        event.preventDefault();
+        this.moveToTrigger((categoryIndex - 1 + count) % count, true);
+        break;
+      case 'Escape':
+        event.preventDefault();
+        event.stopPropagation();
+        this.openCategory.set(null);
+        this.focusTrigger(categoryIndex);
+        break;
+      case 'Tab':
+        this.closeMenu();
+        break;
+      default:
+        break;
+    }
+  }
+
+  onEscape(): void {
     if (this.openCategory() !== null) {
-      this.openCategory.set(category);
+      const idx = this.activeCategoryIndex();
+      this.openCategory.set(null);
+      this.focusTrigger(idx);
     }
   }
 
@@ -224,6 +374,102 @@ export class MenuBarComponent {
   closeMenu(): void {
     if (this.openCategory() !== null) {
       this.openCategory.set(null);
+    }
+  }
+
+  private openCategoryAt(
+    category: ActionCategory,
+    index: number,
+    triggerEl: HTMLElement | null,
+    focusItem: boolean,
+    position: 'first' | 'last' = 'first',
+  ): void {
+    this.activeCategoryIndex.set(index);
+    this.updateAlignRight(triggerEl ?? this.triggerAt(index));
+    this.openCategory.set(category);
+    if (focusItem) {
+      queueMicrotask(() => this.focusDropdownItem(position));
+    }
+  }
+
+  private moveToTrigger(nextIndex: number, keepOpen: boolean): void {
+    this.activeCategoryIndex.set(nextIndex);
+    const nextCategory = this.categories[nextIndex];
+    const trigger = this.triggerAt(nextIndex);
+    if (keepOpen && nextCategory) {
+      this.updateAlignRight(trigger);
+      this.openCategory.set(nextCategory);
+      queueMicrotask(() => this.focusDropdownItem('first'));
+    } else {
+      this.openCategory.set(null);
+      trigger?.focus();
+    }
+  }
+
+  private updateAlignRight(triggerEl: HTMLElement | null): void {
+    if (!triggerEl || typeof window === 'undefined') {
+      this.alignRight.set(false);
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportW = window.innerWidth || 1280;
+    const estimatedWidth = 280;
+    this.alignRight.set(rect.left + estimatedWidth > viewportW - 8 && rect.right >= estimatedWidth);
+  }
+
+  private triggerAt(index: number): HTMLButtonElement | null {
+    return (
+      this.menubarRef()?.nativeElement.querySelector<HTMLButtonElement>(
+        `[data-menubar-index="${index}"]`,
+      ) ?? null
+    );
+  }
+
+  private focusTrigger(index: number): void {
+    this.triggerAt(index)?.focus();
+  }
+
+  private enabledDropdownItems(): HTMLButtonElement[] {
+    const root = this.menubarRef()?.nativeElement;
+    if (!root) {
+      return [];
+    }
+    return Array.from(
+      root.querySelectorAll<HTMLButtonElement>(
+        '.dc-menubar-dropdown .dc-menubar-item:not(:disabled)',
+      ),
+    );
+  }
+
+  private focusDropdownItem(which: 'first' | 'last'): void {
+    const items = this.enabledDropdownItems();
+    if (items.length === 0) {
+      return;
+    }
+    const target = which === 'first' ? items[0] : items[items.length - 1];
+    target?.focus();
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  private moveDropdownFocus(delta: 1 | -1): void {
+    const items = this.enabledDropdownItems();
+    if (items.length === 0) {
+      return;
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const currentIdx = items.indexOf(active as HTMLButtonElement);
+    const nextIdx =
+      currentIdx < 0
+        ? delta > 0
+          ? 0
+          : items.length - 1
+        : (currentIdx + delta + items.length) % items.length;
+    const target = items[nextIdx];
+    target?.focus();
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
     }
   }
 }

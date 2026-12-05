@@ -845,10 +845,15 @@ export class SettingsStoreService {
     }
 
     root.setAttribute('data-dc-tree-guides', String(doc.appearance.treeIndentGuides));
+    root.setAttribute('data-dc-tree-compact', String(doc.appearance.treeSmallerIndents));
     root.setAttribute('data-dc-smooth-scroll', String(doc.appearance.smoothScrolling));
     root.setAttribute('data-dc-toolwindow-bars', String(doc.appearance.showToolWindowBars));
+    root.setAttribute('data-dc-toolwindow-names', String(doc.appearance.showToolWindowNames));
     root.setAttribute('data-dc-full-path-header', String(doc.appearance.fullPathInWindowHeader));
+    root.setAttribute('data-dc-menu-icons', String(doc.appearance.displayIconsInMenus));
+    root.setAttribute('data-dc-screen-reader', String(doc.appearance.supportScreenReaders));
     root.style.setProperty('--ed-tag-tree-opacity', String(doc.editorAppearance.tagTreeOpacity));
+    root.style.setProperty('--ed-caret-blink-ms', `${doc.editorAppearance.caretBlinkMs}ms`);
 
     const overrides = doc.colorSchemeOverrides.tokenOverrides;
     for (const token of COLOR_SCHEME_TOKENS) {
@@ -860,6 +865,25 @@ export class SettingsStoreService {
         root.style.setProperty(token.cssVar, override.foreground);
       } else {
         root.style.removeProperty(token.cssVar);
+      }
+      if (override?.background) {
+        root.style.setProperty(`${token.cssVar}-bg`, override.background);
+      } else {
+        root.style.removeProperty(`${token.cssVar}-bg`);
+      }
+      if (override) {
+        root.style.setProperty(`${token.cssVar}-weight`, override.bold ? '700' : 'normal');
+        root.style.setProperty(`${token.cssVar}-style`, override.italic ? 'italic' : 'normal');
+        const deco = override.underwaved
+          ? `underline wavy ${override.errorStripe ?? override.foreground ?? 'currentColor'}`
+          : override.strikethrough
+            ? 'line-through'
+            : 'none';
+        root.style.setProperty(`${token.cssVar}-deco`, deco);
+      } else {
+        root.style.removeProperty(`${token.cssVar}-weight`);
+        root.style.removeProperty(`${token.cssVar}-style`);
+        root.style.removeProperty(`${token.cssVar}-deco`);
       }
     }
   }

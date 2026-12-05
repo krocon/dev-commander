@@ -29,6 +29,7 @@ import {
   getDirectoryMarkLabel,
   getGitStatusClass,
 } from './project-explorer.service';
+import { SettingsStoreService } from '../settings/settings-store.service';
 
 const ROW_HEIGHT_PX = 24;
 const VIRTUAL_OVERSCAN = 8;
@@ -48,6 +49,13 @@ interface PendingDeleteState {
   readonly name: string;
   readonly isDir: boolean;
   readonly permanent: boolean;
+}
+
+interface PendingMoveState {
+  readonly sourcePath: string;
+  readonly sourceName: string;
+  readonly targetDirPath: string;
+  readonly targetDirName: string;
 }
 
 @Component({
@@ -178,7 +186,9 @@ interface PendingDeleteState {
                 <div
                   role="treeitem"
                   class="dc-tree-row"
+                  [attr.draggable]="row.depth > 0 ? 'true' : null"
                   [class.selected]="selectedPath() === row.node.path"
+                  [class.drop-target]="dropTargetPath() === row.node.path"
                   [class.excluded]="row.node.isExcluded"
                   [class.ignored]="row.node.isIgnored"
                   [class.dc-git-modified]="row.gitStatus === 'modified'"
@@ -193,12 +203,28 @@ interface PendingDeleteState {
                   [attr.aria-expanded]="row.node.isDir ? row.expanded : null"
                   [attr.tabindex]="isRowFocusable(row) ? 0 : -1"
                   [style.height.px]="rowHeightPx"
-                  [style.padding-left.px]="row.depth * 14 + 8"
+                  [style.padding-left]="
+                    'calc(' + row.depth + ' * var(--dc-tree-indent-px, 14px) + 8px)'
+                  "
                   (click)="onRowClick(row)"
                   (dblclick)="onRowDoubleClick(row)"
                   (contextmenu)="onRowContextMenu($event, row)"
                   (keydown)="onRowKeydown($event, row)"
+                  (dragstart)="onRowDragStart($event, row)"
+                  (dragover)="onRowDragOver($event, row)"
+                  (dragleave)="onRowDragLeave(row)"
+                  (drop)="onRowDrop($event, row)"
+                  (dragend)="onRowDragEnd()"
                 >
+                  @if (row.depth > 0) {
+                    <span
+                      class="pe-indent-guide"
+                      aria-hidden="true"
+                      [style.left]="
+                        'calc(' + (row.depth - 1) + ' * var(--dc-tree-indent-px, 14px) + 15px)'
+                      "
+                    ></span>
+                  }
                   <span class="dc-tree-chevron" aria-hidden="true">
                     @if (row.node.isDir) {
                       @if (row.loading) {
@@ -305,6 +331,36 @@ interface PendingDeleteState {
       @if (statusMessage(); as status) {
         <footer class="dc-explorer-status" aria-live="polite">{{ status }}</footer>
       }
+
+      <dc-modal-dialog
+        [open]="pendingMove() !== null"
+        title="Move File or Folder?"
+        width="440px"
+        [lightDismiss]="false"
+        (closed)="cancelPendingMove()"
+      >
+        @if (pendingMove(); as moveReq) {
+          <div class="dc-delete-confirm-body">
+            <p class="dc-delete-confirm-text">
+              Move <strong>{{ moveReq.sourceName }}</strong> into
+              <strong>{{ moveReq.targetDirName }}</strong>?
+            </p>
+            <div class="dc-delete-confirm-path">
+              {{ moveReq.sourcePath }} -> {{ moveReq.targetDirPath }}/{{ moveReq.sourceName }}
+            </div>
+          </div>
+        }
+        <div dcModalFooter class="dc-delete-confirm-actions">
+          <button type="button" class="dc-prompt-btn" (click)="cancelPendingMove()">Cancel</button>
+          <button
+            type="button"
+            class="dc-prompt-btn dc-prompt-confirm"
+            (click)="confirmPendingMove()"
+          >
+            Move
+          </button>
+        </div>
+      </dc-modal-dialog>
 
       <dc-modal-dialog
         [open]="pendingDelete() !== null"
@@ -582,6 +638,7 @@ interface PendingDeleteState {
     }
 
     .dc-tree-row {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -592,6 +649,21 @@ interface PendingDeleteState {
       user-select: none;
       white-space: nowrap;
       overflow: hidden;
+    }
+
+    .pe-indent-guide {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: var(--dc-border-subtle);
+      pointer-events: none;
+    }
+
+    .dc-tree-row.drop-target {
+      outline: 2px solid var(--dc-accent);
+      outline-offset: -2px;
+      background: var(--dc-bg-selected);
     }
 
     .dc-tree-row:hover {
@@ -907,6 +979,11 @@ interface PendingDeleteState {
 export class ProjectExplorerComponent implements OnInit {
   readonly explorer = inject(ProjectExplorerService);
   private readonly contextMenu = inject(ContextMenuService);
+  private readonly settingsStore = inject(SettingsStoreService, { optional: true });
+
+  readonly dropTargetPath = signal<string | null>(null);
+  readonly pendingMove = signal<PendingMoveState | null>(null);
+  private draggedRow: FlatTreeRow | null = null;
 
   readonly autoInitialize = input<boolean>(true);
   readonly viewportHeightPx = input<number>(480);
@@ -1271,9 +1348,31 @@ export class ProjectExplorerComponent implements OnInit {
           }),
       },
       {
+        id: 'explorer.openInFinder',
+        label: 'Open in File Manager',
+        icon: 'folder-open',
+        separatorBefore: true,
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'openInFinder',
+            projectId: row.projectId,
+            node: row.node,
+          }),
+      },
+      {
+        id: 'explorer.gitHistory',
+        label: 'Git: Show History',
+        icon: 'git-branch',
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'gitHistory',
+            projectId: row.projectId,
+            node: row.node,
+          }),
+      },
+      {
         id: 'explorer.localHistory',
         label: 'Local History...',
-        separatorBefore: true,
         disabled: row.node.isDir,
         action: () => void this.explorer.openLocalHistory(row.node.path),
       },
@@ -1333,6 +1432,26 @@ export class ProjectExplorerComponent implements OnInit {
 
     if (!row.node.isDir) {
       const lowerName = row.node.name.toLowerCase();
+      if (
+        lowerName.endsWith('.js') ||
+        lowerName.endsWith('.mjs') ||
+        lowerName.endsWith('.cjs') ||
+        lowerName.endsWith('.ts') ||
+        lowerName.endsWith('.sh')
+      ) {
+        items.push({
+          id: 'explorer.runFile',
+          label: `Run '${row.node.name}'`,
+          icon: 'play',
+          separatorBefore: true,
+          action: () =>
+            this.actionRequested.emit({
+              kind: 'runFile',
+              projectId: row.projectId,
+              node: row.node,
+            }),
+        });
+      }
       if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
         items.push({
           id: 'explorer.runHtmlServer',
@@ -1479,6 +1598,94 @@ export class ProjectExplorerComponent implements OnInit {
     }
     this.pendingDelete.set(null);
     await this.explorer.deleteEntry(target.path, permanent);
+  }
+
+  onRowDragStart(event: DragEvent, row: FlatTreeRow): void {
+    if (row.depth === 0) {
+      event.preventDefault();
+      return;
+    }
+    const requireAlt = this.settingsStore?.committed().appearance.dragDropWithAltOnly ?? false;
+    if (requireAlt && !event.altKey) {
+      event.preventDefault();
+      return;
+    }
+    this.draggedRow = row;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', row.node.path);
+    }
+  }
+
+  onRowDragOver(event: DragEvent, row: FlatTreeRow): void {
+    if (!this.draggedRow) {
+      return;
+    }
+    const targetDir = row.node.isDir ? row.node.path : this.parentDirectory(row.node.path);
+    if (
+      targetDir === this.draggedRow.node.path ||
+      targetDir.startsWith(`${this.draggedRow.node.path}/`) ||
+      targetDir === this.parentDirectory(this.draggedRow.node.path)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    this.dropTargetPath.set(row.node.path);
+  }
+
+  onRowDragLeave(row: FlatTreeRow): void {
+    if (this.dropTargetPath() === row.node.path) {
+      this.dropTargetPath.set(null);
+    }
+  }
+
+  onRowDrop(event: DragEvent, row: FlatTreeRow): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const dragged = this.draggedRow;
+    this.draggedRow = null;
+    this.dropTargetPath.set(null);
+    if (!dragged) {
+      return;
+    }
+    const targetDirPath = row.node.isDir ? row.node.path : this.parentDirectory(row.node.path);
+    const targetDirName = row.node.isDir
+      ? row.node.name
+      : targetDirPath.slice(targetDirPath.lastIndexOf('/') + 1) || targetDirPath;
+    if (
+      targetDirPath === dragged.node.path ||
+      targetDirPath.startsWith(`${dragged.node.path}/`) ||
+      targetDirPath === this.parentDirectory(dragged.node.path)
+    ) {
+      return;
+    }
+    this.pendingMove.set({
+      sourcePath: dragged.node.path,
+      sourceName: dragged.node.name,
+      targetDirPath,
+      targetDirName,
+    });
+  }
+
+  onRowDragEnd(): void {
+    this.draggedRow = null;
+    this.dropTargetPath.set(null);
+  }
+
+  cancelPendingMove(): void {
+    this.pendingMove.set(null);
+  }
+
+  async confirmPendingMove(): Promise<void> {
+    const req = this.pendingMove();
+    if (!req) {
+      return;
+    }
+    this.pendingMove.set(null);
+    await this.explorer.moveEntryToDirectory(req.sourcePath, req.targetDirPath);
   }
 
   private parentDirectory(path: string): string {

@@ -48,8 +48,8 @@ pub use error::{DcError, DcErrorCode, DcResult};
 pub use external_terminal::{
     EXTERNAL_TERMINAL_CONFIG_FILE_NAME, ExternalTerminalCommandSpec, ExternalTerminalConfig,
     ExternalTerminalProfile, build_external_terminal_command, detect_external_terminals,
-    load_external_terminal_config, reset_default_terminal_dir, save_external_terminal_config,
-    set_default_terminal_dir,
+    load_external_terminal_config, reset_default_terminal_dir, resolve_external_terminal_launch,
+    save_external_terminal_config, set_default_terminal_dir, spawn_external_terminal,
 };
 pub use fs::{
     DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,

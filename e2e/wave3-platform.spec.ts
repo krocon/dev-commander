@@ -48,7 +48,9 @@ test.describe('Dev Commander Wave-3 Platform E2E Journeys (Prompts 034 - 045)', 
     await expect(page.getByRole('tab', { name: 'Kubernetes' })).toBeVisible();
     await page.getByRole('tab', { name: 'Kubernetes' }).click();
     // Verify K8s workloads grid gets real visible height inside the default bottom dock (never 0px!)
-    const k8sGridBox = await page.locator('.bottom-island dc-data-grid').first().boundingBox();
+    const k8sGrid = page.getByRole('region', { name: 'Kubernetes workloads table' });
+    await expect(k8sGrid).toBeVisible();
+    const k8sGridBox = await k8sGrid.boundingBox();
     expect(k8sGridBox).not.toBeNull();
     expect(k8sGridBox!.height).toBeGreaterThanOrEqual(80);
 

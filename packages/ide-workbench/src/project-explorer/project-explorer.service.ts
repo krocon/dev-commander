@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { SettingsStoreService } from '../settings/settings-store.service';
 import {
   DeleteResult,
   DirectoryMark,
@@ -728,6 +729,7 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
 export class ProjectExplorerService {
   private readonly injectedBackend = inject(WORKSPACE_BACKEND_API, { optional: true });
   private readonly fallbackBackend = new BrowserWorkspaceBackendFake();
+  private readonly settingsStore = inject(SettingsStoreService, { optional: true });
 
   private get backend(): WorkspaceBackendApi {
     return this.injectedBackend ?? this.fallbackBackend;
@@ -795,12 +797,31 @@ export class ProjectExplorerService {
     const childrenByPath = this.childrenMap();
     const gitMap = this.gitStatusMap();
     const query = this.filterQuerySignal().trim().toLowerCase();
+    const dirSettings = this.settingsStore?.committed().directories;
+    const hideIgnored = dirSettings?.hideIgnoredFiles ?? false;
+    const extraExcluded = (dirSettings?.excludedPatterns ?? '')
+      .split(/[,;\s]+/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
 
     const rows: FlatTreeRow[] = [];
 
     const visitChildren = (project: ProjectMetadata, parentPath: string, depth: number): void => {
       const children = childrenByPath.get(parentPath) ?? [];
-      for (const node of children) {
+      for (const rawNode of children) {
+        if (hideIgnored && rawNode.isIgnored) {
+          continue;
+        }
+        const matchedExcluded =
+          rawNode.isExcluded ||
+          extraExcluded.some(
+            (pat) =>
+              rawNode.name === pat ||
+              rawNode.relativePath === pat ||
+              rawNode.relativePath.startsWith(`${pat}/`),
+          );
+        const node =
+          matchedExcluded === rawNode.isExcluded ? rawNode : { ...rawNode, isExcluded: true };
         const isExpanded = node.isDir && expanded.has(node.path);
         const gitStatus = this.resolveGitStatus(node, gitMap);
 
@@ -1190,6 +1211,84 @@ export class ProjectExplorerService {
       this.reportError(err);
       return null;
     }
+  }
+
+  async moveEntryToDirectory(sourcePath: string, targetDirPath: string): Promise<string | null> {
+    const cleanSource = normalizePath(sourcePath);
+    const cleanTargetDir = normalizePath(targetDirPath);
+    const fileName = baseNameOf(cleanSource);
+    if (
+      !fileName ||
+      cleanSource === cleanTargetDir ||
+      cleanTargetDir.startsWith(`${cleanSource}/`)
+    ) {
+      this.errorMessageSignal.set('Cannot move an item into itself or one of its subdirectories.');
+      return null;
+    }
+    const oldParent = parentDirOf(cleanSource);
+    const nextPath = `${cleanTargetDir}/${fileName}`;
+    if (nextPath === cleanSource) {
+      return null;
+    }
+    try {
+      this.errorMessageSignal.set(null);
+      await this.backend.moveEntry(cleanSource, nextPath);
+      const oldProject = this.findProjectForPath(oldParent);
+      if (oldProject) {
+        await this.reloadDirectory(oldProject.id, oldParent);
+      }
+      const targetProject = this.findProjectForPath(cleanTargetDir);
+      if (targetProject) {
+        await this.expandDirectory(targetProject.id, cleanTargetDir);
+        await this.reloadDirectory(targetProject.id, cleanTargetDir);
+      }
+      this.selectedPathSignal.set(nextPath);
+      this.statusMessageSignal.set(`Moved ${fileName} to ${baseNameOf(cleanTargetDir)}`);
+      return nextPath;
+    } catch (err) {
+      this.reportError(err);
+      return null;
+    }
+  }
+
+  async revealPath(targetPath: string): Promise<boolean> {
+    const cleanTarget = normalizePath(targetPath);
+    const project = this.findProjectForPath(cleanTarget) ?? this.activeProject();
+    if (!project) {
+      return false;
+    }
+    const root = normalizePath(project.rootPath);
+    await this.expandDirectory(project.id, root);
+
+    if (cleanTarget === root) {
+      this.selectedPathSignal.set(root);
+      return true;
+    }
+
+    const rel = cleanTarget.startsWith(`${root}/`) ? cleanTarget.slice(root.length + 1) : '';
+    if (!rel) {
+      const parts = cleanTarget.split('/').filter(Boolean);
+      const rootName = baseNameOf(root);
+      const rootIdx = parts.indexOf(rootName);
+      const subParts = rootIdx >= 0 ? parts.slice(rootIdx + 1) : parts;
+      let cursor = root;
+      for (let i = 0; i < subParts.length - 1; i += 1) {
+        cursor = `${cursor}/${subParts[i]}`;
+        await this.expandDirectory(project.id, cursor);
+      }
+      const finalPath = subParts.length > 0 ? `${root}/${subParts.join('/')}` : root;
+      this.selectedPathSignal.set(finalPath);
+      return true;
+    }
+
+    const segments = rel.split('/').filter(Boolean);
+    let cursor = root;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      cursor = `${cursor}/${segments[i]}`;
+      await this.expandDirectory(project.id, cursor);
+    }
+    this.selectedPathSignal.set(cleanTarget);
+    return true;
   }
 
   async deleteEntry(path: string, permanent: boolean): Promise<DeleteResult | null> {

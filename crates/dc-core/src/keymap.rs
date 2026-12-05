@@ -218,6 +218,41 @@ pub fn detect_keymap_conflicts(bindings: &[KeyBindingEntry]) -> Vec<KeymapConfli
         }
     }
 
+    // Check two-stroke chord prefix collisions (e.g. `Cmd+K` vs `Cmd+K Z` in overlapping contexts)
+    for (chord, entries) in &by_chord {
+        if let Some((prefix, _)) = chord.split_once(' ')
+            && let Some(prefix_entries) = by_chord.get(prefix)
+        {
+            let mut colliding: Vec<String> = Vec::new();
+            for prefix_entry in prefix_entries {
+                for chord_entry in entries {
+                    if prefix_entry.action_id != chord_entry.action_id
+                        && contexts_overlap(&prefix_entry.when, &chord_entry.when)
+                    {
+                        if !colliding.contains(&prefix_entry.action_id) {
+                            colliding.push(prefix_entry.action_id.clone());
+                        }
+                        if !colliding.contains(&chord_entry.action_id) {
+                            colliding.push(chord_entry.action_id.clone());
+                        }
+                    }
+                }
+            }
+            if !colliding.is_empty() {
+                colliding.sort();
+                conflicts.push(KeymapConflict {
+                    shortcut: prefix.to_string(),
+                    kind: ConflictKind::ActionCollision,
+                    message: format!(
+                        "Chord prefix '{prefix}' shadows single-stroke action: {}",
+                        colliding.join(", ")
+                    ),
+                    action_ids: colliding,
+                });
+            }
+        }
+    }
+
     conflicts
 }
 
@@ -297,6 +332,29 @@ mod tests {
         }));
         // Non-overlapping contexts ("git" vs "terminal") must NOT collide
         assert!(!conflicts.iter().any(|c| c.shortcut == "Cmd+P"));
+    }
+
+    #[test]
+    fn detects_chord_prefix_shadowing_single_stroke() {
+        let bindings = vec![
+            KeyBindingEntry {
+                action_id: "git.commit".to_string(),
+                shortcut: "Cmd+K".to_string(),
+                when: "global".to_string(),
+            },
+            KeyBindingEntry {
+                action_id: "view.zenMode".to_string(),
+                shortcut: "Cmd+K Z".to_string(),
+                when: "global".to_string(),
+            },
+        ];
+
+        let conflicts = detect_keymap_conflicts(&bindings);
+        assert!(conflicts.iter().any(|c| {
+            c.kind == ConflictKind::ActionCollision
+                && c.shortcut == "Cmd+K"
+                && c.action_ids == vec!["git.commit", "view.zenMode"]
+        }));
     }
 
     #[test]

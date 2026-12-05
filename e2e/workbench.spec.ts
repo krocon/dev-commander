@@ -199,4 +199,60 @@ test.describe('Dev Commander Core IDE Journeys', () => {
       }
     }
   });
+
+  test('Prompt 048: Command Palette focuses input & closes on Enter, 31-item Tab Context Menu stays in viewport, and Settings persist across reload', async ({
+    page,
+  }) => {
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1100, height: 760 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/');
+
+      // 1. Open Command Palette -> search input is focused immediately -> type query + Enter executes & closes palette
+      await page.getByRole('button', { name: 'Open Search Everywhere / Command Palette' }).click();
+      const paletteInput = page.locator('.dc-palette-input');
+      await expect(paletteInput).toBeVisible();
+      await expect(paletteInput).toBeFocused();
+      await page.keyboard.type('Restore Default Layout');
+      await page.keyboard.press('Enter');
+      await expect(paletteInput).toBeHidden();
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+      // 2. Right-click Editor Tab -> 31-item Context Menu stays fully within viewport bounds and scrolls cleanly
+      const firstTab = page.locator('.se-tab').first();
+      await expect(firstTab).toBeVisible();
+      await firstTab.click({ button: 'right' });
+      const ctxMenu = page.locator('.dc-context-menu').first();
+      await expect(ctxMenu).toBeVisible();
+      const menuBox = await ctxMenu.boundingBox();
+      expect(menuBox).not.toBeNull();
+      expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(vp.width + 2);
+      expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(vp.height + 2);
+      await page.keyboard.press('Escape');
+      await expect(ctxMenu).toBeHidden();
+    }
+
+    // 3. Settings persist across reload and apply immediately at startup without re-opening Settings
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+    const dialog = page.locator('dialog[open]');
+    await expect(dialog).toBeVisible();
+
+    const fullPathCheckbox = dialog.getByLabel('Show full path in window header');
+    await expect(fullPathCheckbox).toBeVisible();
+    await fullPathCheckbox.uncheck();
+    await dialog.getByRole('button', { name: 'OK' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('html')).toHaveAttribute('data-dc-full-path-header', 'false');
+
+    // Reload page — setting must already be hydrated & active without opening Settings
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-dc-full-path-header', 'false');
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+  });
 });

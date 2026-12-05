@@ -422,6 +422,108 @@ pub fn reset_default_terminal_dir(
     Ok(config)
 }
 
+/// Resolves the target working directory (using parent directory when a file path is provided)
+/// and builds the launch spec for the requested (or default available) external terminal profile.
+pub fn resolve_external_terminal_launch(
+    target_path: &Path,
+    profile_id: Option<&str>,
+    config_dir: &Path,
+) -> DcResult<ExternalTerminalCommandSpec> {
+    let working_dir = if target_path.is_dir() {
+        target_path.to_path_buf()
+    } else if target_path.is_file() {
+        target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| target_path.to_path_buf())
+    } else {
+        return Err(DcError::new(
+            DcErrorCode::NotFound,
+            format!(
+                "External terminal directory does not exist: {}",
+                target_path.display()
+            ),
+        ));
+    };
+
+    let config = load_external_terminal_config(config_dir).unwrap_or_default();
+    let detected = detect_external_terminals();
+    let requested_id = profile_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .or(config.selected_profile_id.as_deref());
+
+    let profile = if let Some(custom_exe) = config
+        .custom_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|exe| !exe.is_empty())
+        && requested_id.is_none_or(|id| id == "custom")
+    {
+        ExternalTerminalProfile {
+            id: "custom".to_string(),
+            name: "Custom Terminal".to_string(),
+            executable: custom_exe.to_string(),
+            args: config.custom_args.clone(),
+            available: true,
+            is_custom: true,
+        }
+    } else if let Some(id) = requested_id {
+        detected
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    format!("Unknown external terminal profile '{id}'"),
+                )
+            })?
+    } else {
+        detected
+            .iter()
+            .find(|p| p.available)
+            .or_else(|| detected.first())
+            .cloned()
+            .ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::NotFound,
+                    "No external terminal emulator detected on this system",
+                )
+            })?
+    };
+
+    Ok(build_external_terminal_command(&profile, &working_dir))
+}
+
+/// Spawns the configured external OS terminal in `target_path` (or its parent directory if it is a
+/// file) using argv-only `Command::spawn` without any shell interpolation.
+pub fn spawn_external_terminal(
+    target_path: &Path,
+    profile_id: Option<&str>,
+    config_dir: &Path,
+) -> DcResult<ExternalTerminalCommandSpec> {
+    let spec = resolve_external_terminal_launch(target_path, profile_id, config_dir)?;
+    std::process::Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&spec.working_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!(
+                    "Failed to launch external terminal '{}' ({}): {err}",
+                    spec.profile_id, spec.program
+                ),
+            )
+        })?;
+    Ok(spec)
+}
+
 fn normalize_dir_key(path: &Path) -> DcResult<String> {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim().trim_end_matches(['/', '\\']);
@@ -594,5 +696,23 @@ mod tests {
         let mac_spec = build_external_terminal_command(&mac_term, evil_dir);
         assert_eq!(mac_spec.args[0], "-a");
         assert_eq!(mac_spec.args[2], "--");
+    }
+
+    #[test]
+    fn resolves_external_terminal_for_file_parent_and_rejects_missing_path() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg = TempDir::new().expect("cfg dir");
+        let file = dir.path().join("hello.ts");
+        std::fs::write(&file, "export const x = 1;\n").expect("write file");
+
+        let spec = resolve_external_terminal_launch(&file, None, cfg.path())
+            .expect("resolve launch for file");
+        assert_eq!(spec.working_dir, dir.path().to_string_lossy());
+        assert!(!spec.program.is_empty());
+
+        let missing = dir.path().join("does-not-exist-subdir");
+        let err = resolve_external_terminal_launch(&missing, None, cfg.path())
+            .expect_err("missing path must fail");
+        assert_eq!(err.code, DcErrorCode::NotFound);
     }
 }

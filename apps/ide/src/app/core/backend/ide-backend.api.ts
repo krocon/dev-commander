@@ -31,6 +31,71 @@ export interface StaticServerInfo {
   readonly rootDir: string;
 }
 
+export type IgnoreFileKindDto =
+  'gitIgnore' | 'gitInfoExclude' | 'prettierIgnore' | 'dockerIgnore' | 'eslintIgnore';
+
+export interface IgnoreFileStatusDto {
+  readonly kind: IgnoreFileKindDto;
+  readonly relativeFileName: string;
+  readonly ignoreFilePath: string;
+  readonly fileExists: boolean;
+  readonly relativeTarget: string;
+  readonly isIgnored: boolean;
+  readonly matchedPattern?: string;
+}
+
+export interface BackendCopyReferenceOption {
+  readonly format:
+    | 'absolutePath'
+    | 'fileName'
+    | 'fromContentRoot'
+    | 'fromRepoRoot'
+    | 'withLineColumn'
+    | 'remotePermalink';
+  readonly shortcutKey: number;
+  readonly label: string;
+  readonly value: string;
+  readonly available: boolean;
+}
+
+export interface ExternalTerminalProfileDto {
+  readonly id: string;
+  readonly name: string;
+  readonly executable: string;
+  readonly args: readonly string[];
+  readonly available: boolean;
+  readonly isCustom: boolean;
+}
+
+export interface ExternalTerminalCommandSpecDto {
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly workingDir: string;
+  readonly profileId: string;
+}
+
+export interface FileTypeOverridesDto {
+  readonly overrides: Readonly<Record<string, string>>;
+}
+
+export interface HistorySnapshotDto {
+  readonly id: string;
+  readonly filePath: string;
+  readonly label?: string;
+}
+
+export interface SafeDeleteUsageDto {
+  readonly filePath: string;
+  readonly lineNumber: number;
+  readonly preview: string;
+}
+
+export interface SafeDeleteReportDto {
+  readonly targetPath: string;
+  readonly canSafelyDelete: boolean;
+  readonly usages: readonly SafeDeleteUsageDto[];
+}
+
 const BROWSER_FALLBACK_INFO: AppInfo = {
   name: 'Dev Commander',
   version: '0.1.0',
@@ -257,5 +322,184 @@ export class IdeBackendApi {
       return;
     }
     await invokeCommand<unknown>('security_revoke_trust', { folderPath });
+  }
+
+  async findLinkedFiles(filePath: string): Promise<string[]> {
+    if (!this.isDesktop || !filePath.trim()) {
+      return [];
+    }
+    return invokeCommand<string[]>('workspace_find_linked_files', { filePath });
+  }
+
+  async putLocalHistoryLabel(
+    filePath: string,
+    content: string,
+    label: string,
+  ): Promise<HistorySnapshotDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<HistorySnapshotDto>('local_history_put_label', {
+      filePath,
+      content,
+      label,
+      configDir: null,
+    });
+  }
+
+  async inspectIgnoreStatus(
+    projectRoot: string,
+    targetPath: string,
+  ): Promise<IgnoreFileStatusDto[]> {
+    if (!this.isDesktop) {
+      return [];
+    }
+    return invokeCommand<IgnoreFileStatusDto[]>('ignore_inspect_status', {
+      projectRoot,
+      targetPath,
+    });
+  }
+
+  async addIgnoreEntry(
+    projectRoot: string,
+    targetPath: string,
+    kind: IgnoreFileKindDto,
+  ): Promise<IgnoreFileStatusDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<IgnoreFileStatusDto>('ignore_add_entry', {
+      projectRoot,
+      targetPath,
+      kind,
+      configDir: null,
+    });
+  }
+
+  async removeIgnoreEntry(
+    projectRoot: string,
+    targetPath: string,
+    kind: IgnoreFileKindDto,
+  ): Promise<IgnoreFileStatusDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<IgnoreFileStatusDto>('ignore_remove_or_unignore', {
+      projectRoot,
+      targetPath,
+      kind,
+      configDir: null,
+    });
+  }
+
+  async buildCopyPathReferences(args: {
+    readonly filePath: string;
+    readonly contentRoot?: string | null;
+    readonly repoRoot?: string | null;
+    readonly line?: number | null;
+    readonly column?: number | null;
+    readonly remoteUrl?: string | null;
+    readonly gitRef?: string | null;
+  }): Promise<BackendCopyReferenceOption[] | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<BackendCopyReferenceOption[]>('copy_path_build_references', {
+      filePath: args.filePath,
+      contentRoot: args.contentRoot ?? null,
+      repoRoot: args.repoRoot ?? null,
+      line: args.line ?? null,
+      column: args.column ?? null,
+      remoteUrl: args.remoteUrl ?? null,
+      gitRef: args.gitRef ?? null,
+    });
+  }
+
+  async loadEditorTabsSettings(): Promise<Record<string, unknown> | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<Record<string, unknown>>('editor_tabs_load_settings', {
+      configDir: null,
+    });
+  }
+
+  async saveEditorTabsSettings(
+    settings: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<Record<string, unknown>>('editor_tabs_save_settings', {
+      settings,
+      configDir: null,
+    });
+  }
+
+  async loadFileTypeOverrides(): Promise<FileTypeOverridesDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<FileTypeOverridesDto>('editor_file_type_overrides_load', {
+      configDir: null,
+    });
+  }
+
+  async setFileTypeOverride(
+    filePath: string,
+    languageId: string,
+  ): Promise<FileTypeOverridesDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<FileTypeOverridesDto>('editor_file_type_override_set', {
+      filePath,
+      languageId,
+      configDir: null,
+    });
+  }
+
+  async detectExternalTerminals(): Promise<ExternalTerminalProfileDto[]> {
+    if (!this.isDesktop) {
+      return [];
+    }
+    return invokeCommand<ExternalTerminalProfileDto[]>('external_terminal_detect');
+  }
+
+  async openExternalTerminal(
+    directory: string,
+    profileId?: string | null,
+  ): Promise<ExternalTerminalCommandSpecDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<ExternalTerminalCommandSpecDto>('external_terminal_open', {
+      directory,
+      profileId: profileId ?? null,
+      configDir: null,
+    });
+  }
+
+  async openFileInNewWindow(filePath: string, title?: string): Promise<string | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<string>('open_file_in_new_window', {
+      filePath,
+      title: title ?? null,
+    });
+  }
+
+  async checkSafeDelete(
+    workspaceRoot: string,
+    targetPath: string,
+  ): Promise<SafeDeleteReportDto | null> {
+    if (!this.isDesktop) {
+      return null;
+    }
+    return invokeCommand<SafeDeleteReportDto>('core_check_safe_delete', {
+      workspaceRoot,
+      targetPath,
+    });
   }
 }

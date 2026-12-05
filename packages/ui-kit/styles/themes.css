@@ -1205,6 +1205,61 @@
   display: none;
 }
 
+/* ---------- Effective Appearance & Editor Settings Hooks (Prompt 048) ---------- */
+:root[data-dc-smooth-scroll='true'] * {
+  scroll-behavior: smooth;
+}
+
+:root[data-dc-smooth-scroll='false'] * {
+  scroll-behavior: auto;
+}
+
+:root[data-dc-tree-guides='false'] .pe-indent-guide,
+:root[data-dc-tree-guides='false'] .tree-guide {
+  opacity: 0;
+}
+
+:root[data-dc-tree-compact='true'] {
+  --dc-tree-indent-px: 10px;
+}
+
+:root[data-dc-tree-compact='false'] {
+  --dc-tree-indent-px: 16px;
+}
+
+:root[data-dc-toolwindow-bars='false'] .tool-stripe {
+  display: none;
+}
+
+:root[data-dc-toolwindow-names='false'] .stripe-label {
+  display: none;
+}
+
+:root[data-dc-full-path-header='false'] .active-file-chip-full {
+  display: none;
+}
+
+:root[data-dc-full-path-header='true'] .active-file-chip-short {
+  display: none;
+}
+
+/* ---------- Keyboard-Accessible Floating Tooltip ---------- */
+.dc-floating-tooltip {
+  position: fixed;
+  z-index: 2000;
+  max-width: 320px;
+  padding: 5px 9px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border);
+  background: var(--dc-bg-surface);
+  color: var(--dc-text);
+  box-shadow: var(--dc-shadow-popover);
+  font-family: var(--dc-font-ui);
+  font-size: 11px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
 /* ---------- Scrollbars (Modern Web Guidance: standard + WebKit fallback) ---------- */
 * {
   scrollbar-color: var(--dc-scrollbar-thumb) transparent;

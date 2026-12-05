@@ -1,4 +1,13 @@
-import { Component, DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injectable,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
 
@@ -47,7 +56,7 @@ interface MenuPanelLevel {
   readonly openSubmenuItemId: string | null;
 }
 
-const DEFAULT_MENU_WIDTH = 248;
+const DEFAULT_MENU_WIDTH = 280;
 const VIEWPORT_MARGIN = 8;
 const HOVER_OPEN_DELAY_MS = 110;
 const HOVER_CLOSE_DELAY_MS = 180;
@@ -58,9 +67,9 @@ function estimateMenuHeight(items: readonly ContextMenuItem[]): number {
     if (item.separatorBefore) {
       height += 9;
     }
-    height += 30;
+    height += 28;
   }
-  return Math.max(40, Math.min(height, 560));
+  return Math.max(40, height);
 }
 
 function getViewportBounds(): MenuViewportBounds {
@@ -211,6 +220,8 @@ export class ContextMenuService {
             <button
               type="button"
               class="dc-menu-item"
+              [attr.data-menu-level]="panel.level"
+              [attr.data-menu-index]="idx"
               [attr.role]="item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'"
               [attr.aria-checked]="item.checked !== undefined ? item.checked : null"
               [attr.aria-haspopup]="hasSubmenu(item) ? 'menu' : null"
@@ -260,7 +271,7 @@ export class ContextMenuService {
       position: fixed;
       z-index: 1200;
       min-width: 224px;
-      max-width: 328px;
+      max-width: min(420px, calc(100vw - 16px));
       max-height: calc(100vh - 16px);
       overflow-y: auto;
       padding: 4px;
@@ -272,6 +283,7 @@ export class ContextMenuService {
       display: flex;
       flex-direction: column;
       gap: 1px;
+      box-sizing: border-box;
     }
 
     .dc-menu-sep {
@@ -374,6 +386,7 @@ export class ContextMenuService {
 })
 export class ContextMenuComponent {
   private readonly service = inject(ContextMenuService);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly menu = this.service.menu;
@@ -409,6 +422,7 @@ export class ContextMenuComponent {
           openSubmenuItemId: null,
         },
       ]);
+      this.scheduleClampAndFocus(0, firstIdx, false);
     });
 
     this.destroyRef.onDestroy(() => {
@@ -536,13 +550,13 @@ export class ContextMenuComponent {
         event.preventDefault();
         this.clearHoverTimers();
         this.closeSubmenusAbove(level);
-        this.setLevelActiveIndex(level, firstEnabledIndex(panel.items));
+        this.setLevelActiveIndex(level, firstEnabledIndex(panel.items), true);
         break;
       case 'End':
         event.preventDefault();
         this.clearHoverTimers();
         this.closeSubmenusAbove(level);
-        this.setLevelActiveIndex(level, lastEnabledIndex(panel.items));
+        this.setLevelActiveIndex(level, lastEnabledIndex(panel.items), true);
         break;
       case 'ArrowRight': {
         const item = panel.items[panel.activeIndex];
@@ -551,6 +565,7 @@ export class ContextMenuComponent {
           this.clearHoverTimers();
           this.openSubmenuFor(level, panel.activeIndex, item, null);
           this.activeLevel.set(level + 1);
+          this.scheduleClampAndFocus(level + 1, firstEnabledIndex(item.children ?? []), true);
         }
         break;
       }
@@ -560,6 +575,10 @@ export class ContextMenuComponent {
           this.clearHoverTimers();
           this.closeSubmenusAbove(level - 1);
           this.activeLevel.set(level - 1);
+          const parentPanel = this.panels()[level - 1];
+          if (parentPanel) {
+            this.focusMenuItem(level - 1, parentPanel.activeIndex);
+          }
         }
         break;
       case 'Enter':
@@ -632,6 +651,66 @@ export class ContextMenuComponent {
     if (parentLevel === 0) {
       this.activeIndex.set(itemIndex);
     }
+    this.scheduleClampAndFocus(parentLevel + 1, firstEnabledIndex(children), false);
+  }
+
+  private scheduleClampAndFocus(level: number, itemIndex: number, moveDomFocus: boolean): void {
+    const run = () => {
+      this.clampRenderedPanelToViewport(level);
+      if (moveDomFocus) {
+        this.focusMenuItem(level, itemIndex);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      queueMicrotask(run);
+    }
+  }
+
+  private clampRenderedPanelToViewport(level: number): void {
+    const panelEl = this.hostRef.nativeElement.querySelector<HTMLElement>(
+      `.dc-context-menu[data-level="${level}"]`,
+    );
+    if (!panelEl) {
+      return;
+    }
+    const rect = panelEl.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) {
+      return;
+    }
+    const viewport = getViewportBounds();
+    const maxBottom = viewport.height - VIEWPORT_MARGIN;
+    const maxRight = viewport.width - VIEWPORT_MARGIN;
+    let nextX = rect.left;
+    let nextY = rect.top;
+    if (rect.right > maxRight) {
+      nextX = Math.max(VIEWPORT_MARGIN, maxRight - rect.width);
+    }
+    if (rect.bottom > maxBottom) {
+      nextY = Math.max(VIEWPORT_MARGIN, maxBottom - rect.height);
+    }
+    if (Math.abs(nextX - rect.left) > 1 || Math.abs(nextY - rect.top) > 1) {
+      this.panels.update((prev) =>
+        prev.map((p) =>
+          p.level === level ? { ...p, x: Math.round(nextX), y: Math.round(nextY) } : p,
+        ),
+      );
+    }
+  }
+
+  private focusMenuItem(level: number, itemIndex: number): void {
+    queueMicrotask(() => {
+      const btn = this.hostRef.nativeElement.querySelector<HTMLButtonElement>(
+        `.dc-menu-item[data-menu-level="${level}"][data-menu-index="${itemIndex}"]`,
+      );
+      if (btn) {
+        btn.focus({ preventScroll: true });
+        if (typeof btn.scrollIntoView === 'function') {
+          btn.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
   }
 
   private closeSubmenusAbove(level: number): void {
@@ -645,12 +724,15 @@ export class ContextMenuComponent {
     });
   }
 
-  private setLevelActiveIndex(level: number, idx: number): void {
+  private setLevelActiveIndex(level: number, idx: number, focusDom = false): void {
     this.panels.update((prev) =>
       prev.map((p, pIdx) => (pIdx === level ? { ...p, activeIndex: idx } : p)),
     );
     if (level === 0) {
       this.activeIndex.set(idx);
+    }
+    if (focusDom) {
+      this.focusMenuItem(level, idx);
     }
   }
 
@@ -665,7 +747,7 @@ export class ContextMenuComponent {
     for (let step = 0; step < len; step += 1) {
       next = (next + delta + len) % len;
       if (!items[next]?.disabled) {
-        this.setLevelActiveIndex(level, next);
+        this.setLevelActiveIndex(level, next, true);
         return;
       }
     }

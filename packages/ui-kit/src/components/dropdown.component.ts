@@ -1,4 +1,13 @@
-import { Component, computed, input, model, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  input,
+  model,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 
 export interface DropdownOption {
@@ -18,12 +27,14 @@ let dropdownSeq = 0;
   template: `
     <div class="dc-dropdown" (pointerdown)="$event.stopPropagation()">
       <button
+        #triggerBtn
         type="button"
         class="dc-dropdown-trigger"
         role="combobox"
         aria-haspopup="listbox"
         [attr.aria-expanded]="open()"
         [attr.aria-controls]="listboxId"
+        [attr.aria-activedescendant]="open() ? activeOptionId() : null"
         [attr.aria-label]="ariaLabel()"
         (click)="toggle()"
         (keydown)="onTriggerKeydown($event)"
@@ -35,21 +46,29 @@ let dropdownSeq = 0;
       </button>
 
       @if (open()) {
-        <div class="dc-dropdown-panel">
+        <div
+          class="dc-dropdown-panel"
+          [class.flip-up]="flipUp()"
+          [class.align-right]="alignRight()"
+        >
           @if (searchable()) {
             <input
+              #searchInput
               type="search"
               class="dc-dropdown-search"
               [value]="query()"
               placeholder="Filter..."
               aria-label="Filter options"
+              [attr.aria-controls]="listboxId"
+              [attr.aria-activedescendant]="activeOptionId()"
               (input)="onQueryInput($event)"
               (keydown)="onTriggerKeydown($event)"
             />
           }
-          <ul [id]="listboxId" class="dc-dropdown-list" role="listbox">
+          <ul #listEl [id]="listboxId" class="dc-dropdown-list" role="listbox">
             @for (opt of filteredOptions(); track opt.value; let idx = $index) {
               <li
+                [id]="optionId(idx)"
                 role="option"
                 class="dc-dropdown-option"
                 [class.selected]="opt.value === value()"
@@ -130,6 +149,16 @@ let dropdownSeq = 0;
       overflow: hidden;
     }
 
+    .dc-dropdown-panel.flip-up {
+      top: auto;
+      bottom: calc(100% + 4px);
+    }
+
+    .dc-dropdown-panel.align-right {
+      left: auto;
+      right: 0;
+    }
+
     .dc-dropdown-search {
       border: none;
       border-bottom: 1px solid var(--dc-border-subtle);
@@ -188,7 +217,13 @@ export class DropdownComponent {
   readonly open = signal<boolean>(false);
   readonly query = signal<string>('');
   readonly highlightedIndex = signal<number>(0);
+  readonly flipUp = signal<boolean>(false);
+  readonly alignRight = signal<boolean>(false);
   readonly listboxId = `dc-listbox-${++dropdownSeq}`;
+
+  private readonly triggerRef = viewChild<ElementRef<HTMLButtonElement>>('triggerBtn');
+  private readonly searchRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+  private readonly listRef = viewChild<ElementRef<HTMLElement>>('listEl');
 
   readonly filteredOptions = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -207,11 +242,36 @@ export class DropdownComponent {
     return current ? current.label : this.placeholder();
   });
 
+  readonly activeOptionId = computed<string | null>(() => {
+    const list = this.filteredOptions();
+    const idx = this.highlightedIndex();
+    if (idx < 0 || idx >= list.length) {
+      return null;
+    }
+    return this.optionId(idx);
+  });
+
+  constructor() {
+    effect(() => {
+      if (this.open()) {
+        this.computeFlip();
+        if (this.searchable()) {
+          queueMicrotask(() => this.searchRef()?.nativeElement.focus());
+        }
+      }
+    });
+  }
+
+  optionId(index: number): string {
+    return `${this.listboxId}-opt-${index}`;
+  }
+
   toggle(): void {
     this.open.update((wasOpen) => !wasOpen);
     if (this.open()) {
       this.query.set('');
-      this.highlightedIndex.set(0);
+      const selectedIdx = this.filteredOptions().findIndex((o) => o.value === this.value());
+      this.highlightedIndex.set(selectedIdx >= 0 ? selectedIdx : 0);
     }
   }
 
@@ -219,6 +279,7 @@ export class DropdownComponent {
     this.value.set(val);
     this.open.set(false);
     this.query.set('');
+    queueMicrotask(() => this.triggerRef()?.nativeElement.focus());
   }
 
   onQueryInput(event: Event): void {
@@ -235,7 +296,9 @@ export class DropdownComponent {
   onTriggerKeydown(event: KeyboardEvent): void {
     const list = this.filteredOptions();
     if (event.key === 'Escape') {
+      event.preventDefault();
       this.open.set(false);
+      queueMicrotask(() => this.triggerRef()?.nativeElement.focus());
       return;
     }
     if (event.key === 'ArrowDown') {
@@ -243,13 +306,17 @@ export class DropdownComponent {
       if (!this.open()) {
         this.open.set(true);
       } else if (list.length > 0) {
-        this.highlightedIndex.set((this.highlightedIndex() + 1) % list.length);
+        const next = (this.highlightedIndex() + 1) % list.length;
+        this.highlightedIndex.set(next);
+        this.scrollHighlightedIntoView(next);
       }
       return;
     }
     if (event.key === 'ArrowUp' && this.open() && list.length > 0) {
       event.preventDefault();
-      this.highlightedIndex.set((this.highlightedIndex() - 1 + list.length) % list.length);
+      const prev = (this.highlightedIndex() - 1 + list.length) % list.length;
+      this.highlightedIndex.set(prev);
+      this.scrollHighlightedIntoView(prev);
       return;
     }
     if (event.key === 'Enter' && this.open()) {
@@ -259,5 +326,31 @@ export class DropdownComponent {
         this.choose(target.value);
       }
     }
+  }
+
+  private computeFlip(): void {
+    const trigger = this.triggerRef()?.nativeElement;
+    if (!trigger || typeof window === 'undefined') {
+      this.flipUp.set(false);
+      this.alignRight.set(false);
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    this.flipUp.set(spaceBelow < 240 && spaceAbove > spaceBelow);
+    const panelWidth = Math.max(rect.width, 180);
+    this.alignRight.set(rect.left + panelWidth > window.innerWidth - 8 && rect.right >= panelWidth);
+  }
+
+  private scrollHighlightedIntoView(index: number): void {
+    queueMicrotask(() => {
+      const el = this.listRef()?.nativeElement.querySelector<HTMLElement>(
+        `#${this.optionId(index)}`,
+      );
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
   }
 }

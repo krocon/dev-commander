@@ -1,4 +1,15 @@
-import { Component, computed, effect, inject, input, model, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ModalDialogComponent } from '@dev-commander/ui-kit';
 import {
   SearchReplaceService,
@@ -48,7 +59,7 @@ export function parseLineColumnInput(
   imports: [ModalDialogComponent],
   template: `
     <dc-modal-dialog [open]="open()" [title]="dialogTitle()" width="600px" (closed)="close()">
-      <div class="dc-quick-nav">
+      <div class="dc-quick-nav" (keydown)="onKeydown($event)">
         <div class="dc-quick-nav-tabs" role="tablist" aria-label="Navigation mode">
           @for (tab of tabs; track tab.id) {
             <button
@@ -67,13 +78,15 @@ export function parseLineColumnInput(
 
         <div class="dc-quick-nav-input-row">
           <input
+            #navInput
             type="search"
             class="dc-quick-nav-input"
+            autofocus
+            data-autofocus="true"
             [placeholder]="inputPlaceholder()"
             [attr.aria-label]="dialogTitle()"
             [value]="query()"
             (input)="onQueryInput($event)"
-            (keydown)="onKeydown($event)"
           />
           @if (mode() === 'recent') {
             <div class="dc-history-controls">
@@ -97,12 +110,13 @@ export function parseLineColumnInput(
           }
         </div>
 
-        <div class="dc-quick-nav-list" role="listbox" [attr.aria-label]="dialogTitle()">
+        <div #resultList class="dc-quick-nav-list" role="listbox" [attr.aria-label]="dialogTitle()">
           @for (row of rows(); track row.id; let idx = $index) {
             <button
               type="button"
               role="option"
               class="dc-quick-nav-item"
+              [attr.data-nav-index]="idx"
               [class.selected]="selectedIndex() === idx"
               [attr.aria-selected]="selectedIndex() === idx"
               (mouseenter)="selectedIndex.set(idx)"
@@ -289,6 +303,8 @@ export class QuickNavComponent {
   readonly query = signal<string>('');
   readonly selectedIndex = signal<number>(0);
 
+  private readonly navInputRef = viewChild<ElementRef<HTMLInputElement>>('navInput');
+  private readonly resultListRef = viewChild<ElementRef<HTMLElement>>('resultList');
   private readonly fileEntries = signal<readonly WorkspaceFileEntry[]>([]);
   private readonly symbolEntries = signal<readonly WorkspaceSymbolEntry[]>([]);
 
@@ -418,6 +434,17 @@ export class QuickNavComponent {
   constructor() {
     effect(() => {
       const isOpen = this.open();
+      if (isOpen) {
+        queueMicrotask(() => {
+          const el = this.navInputRef()?.nativeElement;
+          el?.focus();
+          el?.select();
+        });
+      }
+    });
+
+    effect(() => {
+      const isOpen = this.open();
       const currentMode = this.mode();
       const q = this.query();
       if (!isOpen) {
@@ -446,25 +473,43 @@ export class QuickNavComponent {
     const list = this.rows();
     if (event.key === 'ArrowDown') {
       event.preventDefault();
+      event.stopPropagation();
       if (list.length > 0) {
-        this.selectedIndex.update((idx) => (idx + 1) % list.length);
+        const next = (this.selectedIndex() + 1) % list.length;
+        this.selectedIndex.set(next);
+        this.scrollSelectedIntoView(next);
       }
       return;
     }
     if (event.key === 'ArrowUp') {
       event.preventDefault();
+      event.stopPropagation();
       if (list.length > 0) {
-        this.selectedIndex.update((idx) => (idx - 1 + list.length) % list.length);
+        const prev = (this.selectedIndex() - 1 + list.length) % list.length;
+        this.selectedIndex.set(prev);
+        this.scrollSelectedIntoView(prev);
       }
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
+      event.stopPropagation();
       const selected = list[this.selectedIndex()] ?? list[0];
       if (selected) {
         this.selectRow(selected);
       }
     }
+  }
+
+  private scrollSelectedIntoView(index: number): void {
+    queueMicrotask(() => {
+      const el = this.resultListRef()?.nativeElement.querySelector<HTMLElement>(
+        `[data-nav-index="${index}"]`,
+      );
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
   }
 
   selectRow(row: QuickNavRow): void {

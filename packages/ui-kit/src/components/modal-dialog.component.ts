@@ -1,4 +1,13 @@
-import { Component, ElementRef, effect, input, output, viewChild } from '@angular/core';
+import {
+  DOCUMENT,
+  Component,
+  ElementRef,
+  effect,
+  inject,
+  input,
+  output,
+  viewChild,
+} from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 
 let modalIdSeq = 0;
@@ -19,7 +28,7 @@ let modalIdSeq = 0;
     >
       <div class="dc-modal-surface" [style.width]="width()">
         <header class="dc-modal-header">
-          <h1 [id]="titleId" class="dc-modal-title">{{ title() }}</h1>
+          <h2 [id]="titleId" class="dc-modal-title">{{ title() }}</h2>
           <button
             type="button"
             class="dc-modal-close"
@@ -58,9 +67,15 @@ let modalIdSeq = 0;
       flex-direction: column;
     }
 
+    .dc-modal:modal {
+      overscroll-behavior: contain;
+    }
+
     .dc-modal::backdrop {
       background: var(--dc-backdrop);
       backdrop-filter: blur(2px);
+      overflow: hidden;
+      overscroll-behavior: contain;
     }
 
     .dc-modal-surface {
@@ -138,8 +153,10 @@ export class ModalDialogComponent {
   readonly closed = output<void>();
 
   readonly titleId = `dc-modal-title-${++modalIdSeq}`;
+  private readonly document = inject(DOCUMENT);
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('dialogEl');
   private pressedOutside = false;
+  private previouslyFocused: HTMLElement | null = null;
 
   constructor() {
     effect(() => {
@@ -149,14 +166,23 @@ export class ModalDialogComponent {
       }
       if (this.open()) {
         if (!dialog.open) {
+          const active = this.document.activeElement;
+          this.previouslyFocused = active instanceof HTMLElement ? active : null;
           if (typeof dialog.showModal === 'function') {
             dialog.showModal();
           } else {
             dialog.setAttribute('open', '');
           }
+          queueMicrotask(() => {
+            const autoTarget = dialog.querySelector<HTMLElement>('[autofocus], [data-autofocus]');
+            if (autoTarget && typeof autoTarget.focus === 'function') {
+              autoTarget.focus();
+            }
+          });
         }
       } else if (dialog.open) {
         dialog.close();
+        this.restoreFocus();
       }
     });
   }
@@ -166,6 +192,7 @@ export class ModalDialogComponent {
     if (dialog?.open) {
       dialog.close();
     } else {
+      this.restoreFocus();
       this.closed.emit();
     }
   }
@@ -180,8 +207,21 @@ export class ModalDialogComponent {
     if (dialog) {
       dialog.returnValue = '';
     }
+    this.restoreFocus();
     if (this.open()) {
       this.closed.emit();
+    }
+  }
+
+  private restoreFocus(): void {
+    const target = this.previouslyFocused;
+    this.previouslyFocused = null;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+      queueMicrotask(() => {
+        if (target.isConnected) {
+          target.focus();
+        }
+      });
     }
   }
 

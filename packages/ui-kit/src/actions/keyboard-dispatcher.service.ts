@@ -97,9 +97,75 @@ function normalizeStroke(stroke: string): string {
   return out.join('+');
 }
 
+const CODE_TO_KEY_MAP: Readonly<Record<string, string>> = {
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+  Space: 'Space',
+  Enter: 'Enter',
+  Escape: 'Escape',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Insert: 'Insert',
+};
+
+const EDITABLE_INPUT_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
+  'file.saveAll',
+  'file.settings',
+  'view.commandPalette',
+  'view.toggleBottomPanel',
+  'view.toggleTerminal',
+  'view.toggleProject',
+  'view.toggleGit',
+  'navigate.goToFile',
+  'navigate.goToSymbol',
+  'edit.findInFiles',
+  'edit.replaceInFiles',
+]);
+
+function keyFromPhysicalCode(code: string | undefined): string | null {
+  if (!code) {
+    return null;
+  }
+  if (code.startsWith('Key') && code.length === 4) {
+    return code[3].toUpperCase();
+  }
+  if (code.startsWith('Digit') && code.length === 6) {
+    return code[5];
+  }
+  if (/^F([1-9]|1[0-2])$/.test(code) || code.startsWith('Arrow')) {
+    return code;
+  }
+  return CODE_TO_KEY_MAP[code] ?? null;
+}
+
+function isEditableTextTarget(target: EventTarget | null): boolean {
+  if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
+    return false;
+  }
+  // SuperEditor's hidden IME textarea is the code editor surface, not a standard form input.
+  if (target.classList.contains('se-ime-input') || target.dataset['dcEditorSurface'] === 'true') {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
 export function eventToStroke(event: KeyboardEvent): string {
   const key = event.key;
-  if (key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta') {
+  if (key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta' || key === 'Dead') {
     return '';
   }
   const parts: string[] = [];
@@ -107,7 +173,15 @@ export function eventToStroke(event: KeyboardEvent): string {
   if (event.altKey) parts.push('Alt');
   if (event.shiftKey) parts.push('Shift');
   if (event.metaKey) parts.push('Cmd');
-  const normalizedKey = key === ' ' ? 'Space' : key.length === 1 ? key.toUpperCase() : key;
+
+  // Prefer physical event.code when modifiers are active (fixes macOS Option+Cmd producing 'ø'/'¬'/'†').
+  const physicalKey =
+    event.altKey || event.metaKey || event.ctrlKey ? keyFromPhysicalCode(event.code) : null;
+  const normalizedKey =
+    physicalKey ?? (key === ' ' ? 'Space' : key.length === 1 ? key.toUpperCase() : key);
+  if (!normalizedKey) {
+    return '';
+  }
   parts.push(normalizedKey);
   return parts.join('+');
 }
@@ -189,6 +263,40 @@ export class KeyboardDispatcherService {
         }
       }
     }
+
+    // Detect two-stroke chord prefix collisions (e.g. `Cmd+K` shadowed by `Cmd+K Z`).
+    for (const [chord, entries] of byChord.entries()) {
+      const spaceIdx = chord.indexOf(' ');
+      if (spaceIdx <= 0) {
+        continue;
+      }
+      const prefix = chord.slice(0, spaceIdx);
+      const prefixEntries = byChord.get(prefix);
+      if (!prefixEntries) {
+        continue;
+      }
+      const colliding = new Set<string>();
+      for (const a of prefixEntries) {
+        for (const b of entries) {
+          if (
+            a.actionId !== b.actionId &&
+            (a.when === b.when || a.when === 'global' || b.when === 'global')
+          ) {
+            colliding.add(a.actionId);
+            colliding.add(b.actionId);
+          }
+        }
+      }
+      if (colliding.size > 1) {
+        const sorted = [...colliding].sort();
+        result.push({
+          shortcut: prefix,
+          kind: 'actionCollision',
+          actionIds: sorted,
+          message: `Chord prefix '${prefix}' shadows single-stroke action: ${sorted.join(', ')}`,
+        });
+      }
+    }
     return result;
   });
 
@@ -243,11 +351,12 @@ export class KeyboardDispatcherService {
   }
 
   handleKeydown(event: KeyboardEvent): boolean {
-    if (event.defaultPrevented) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return false;
     }
+    const editableTarget = isEditableTextTarget(event.target);
     const now = Date.now();
-    // Double-Shift detection
+    // Double-Shift detection (never steal typing inside regular inputs/textareas)
     if (
       event.key === 'Shift' &&
       !event.ctrlKey &&
@@ -255,9 +364,13 @@ export class KeyboardDispatcherService {
       !event.metaKey &&
       !event.repeat
     ) {
+      if (editableTarget) {
+        this.lastShiftTimestamp = 0;
+        return false;
+      }
       if (this.lastShiftTimestamp > 0 && now - this.lastShiftTimestamp <= 400) {
         this.lastShiftTimestamp = 0;
-        const executed = this.dispatchChord('Double-Shift');
+        const executed = this.dispatchChord('Double-Shift', false);
         if (executed) {
           event.preventDefault();
         }
@@ -279,24 +392,46 @@ export class KeyboardDispatcherService {
     if (prefix) {
       const combined = `${prefix} ${stroke}`;
       this.clearPendingChord();
-      if (this.dispatchChord(combined)) {
+      if (this.dispatchChord(combined, editableTarget)) {
+        event.preventDefault();
+        return true;
+      }
+    }
+
+    // Never let a chord prefix swallow an exact single-stroke binding in the active context.
+    if (this.hasExactAction(stroke, editableTarget)) {
+      if (this.dispatchChord(stroke, editableTarget)) {
         event.preventDefault();
         return true;
       }
     }
 
     // Check if stroke is the first part of any registered two-stroke chord
-    if (this.hasChordPrefix(stroke)) {
+    if (!editableTarget && this.hasChordPrefix(stroke)) {
       this.setPendingChord(stroke);
       event.preventDefault();
       return true;
     }
 
-    if (this.dispatchChord(stroke)) {
+    if (this.dispatchChord(stroke, editableTarget)) {
       event.preventDefault();
       return true;
     }
     return false;
+  }
+
+  private hasExactAction(chord: string, editableOnly: boolean): boolean {
+    const context = this.activeContext();
+    const shortcuts = this.resolvedShortcuts();
+    return this.catalog
+      .actions()
+      .some(
+        (a) =>
+          shortcuts.get(a.id) === chord &&
+          (a.when === context || a.when === 'global') &&
+          this.catalog.isEnabled(a.id) &&
+          (!editableOnly || EDITABLE_INPUT_ALLOWED_ACTIONS.has(a.id)),
+      );
   }
 
   private hasChordPrefix(prefix: string): boolean {
@@ -309,7 +444,7 @@ export class KeyboardDispatcherService {
     return false;
   }
 
-  private dispatchChord(chord: string): boolean {
+  private dispatchChord(chord: string, editableOnly = false): boolean {
     const context = this.activeContext();
     const shortcuts = this.resolvedShortcuts();
     // Prefer context-specific match before global fallback
@@ -317,6 +452,7 @@ export class KeyboardDispatcherService {
       .actions()
       .filter((a) => shortcuts.get(a.id) === chord)
       .filter((a) => a.when === context || a.when === 'global')
+      .filter((a) => !editableOnly || EDITABLE_INPUT_ALLOWED_ACTIONS.has(a.id))
       .sort((a, b) => (a.when === context ? -1 : b.when === context ? 1 : 0));
 
     for (const action of candidates) {

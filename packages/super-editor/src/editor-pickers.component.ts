@@ -27,6 +27,9 @@ export interface EncodingSelectionEvent {
 @Component({
   selector: 'dc-editor-file-type-picker',
   imports: [DcIconComponent, DcFileIconComponent],
+  host: {
+    '(window:keydown.escape)': 'closed.emit()',
+  },
   template: `
     <div class="pk-card" role="dialog" aria-label="Override File Type">
       <header class="pk-head">
@@ -46,8 +49,10 @@ export interface EncodingSelectionEvent {
       <div class="pk-search-row">
         <dc-icon name="search" [size]="12" tone="muted" />
         <input
+          #searchInput
           type="search"
           class="pk-search-input"
+          autofocus
           placeholder="Filter language or file type..."
           aria-label="Filter file types"
           [value]="filter()"
@@ -241,6 +246,12 @@ export class EditorFileTypePickerComponent {
   readonly closed = output<void>();
 
   readonly filter = signal<string>('');
+  private readonly searchInputRef = viewChild<ElementRef<HTMLInputElement>>('searchInput');
+
+  constructor() {
+    queueMicrotask(() => this.searchInputRef()?.nativeElement.focus());
+  }
+
   readonly filteredLanguages = computed<readonly EditorLanguageOption[]>(() => {
     const q = this.filter().trim().toLowerCase();
     if (!q) {
@@ -259,6 +270,9 @@ export class EditorFileTypePickerComponent {
 @Component({
   selector: 'dc-editor-encoding-picker',
   imports: [DcIconComponent],
+  host: {
+    '(window:keydown.escape)': 'closed.emit()',
+  },
   template: `
     <div class="enc-card" role="dialog" aria-label="File Encoding Conversion">
       <header class="enc-head">

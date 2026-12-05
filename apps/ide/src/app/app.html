@@ -1,4 +1,9 @@
-<div class="workbench">
+<div
+  class="workbench"
+  (dragover)="onWorkbenchDragOver($event)"
+  (dragleave)="onWorkbenchDragLeave($event)"
+  (drop)="onWorkbenchDrop($event)"
+>
   <!-- In-App Application Menu Bar (hidden on macOS desktop where native menu bar is active) -->
   @if (showInAppMenuBar()) {
     <dc-menu-bar />
@@ -39,7 +44,12 @@
       @if (!showWelcomeScreen()) {
         <span class="active-file-chip" [title]="activeFileDisplayPath()">
           <dc-file-icon [path]="activeFileDisplayPath()" [size]="13" />
-          <span class="active-file-chip-text">{{ activeFileDisplayPath() }}</span>
+          <span class="active-file-chip-text active-file-chip-full">{{
+            activeFileDisplayPath()
+          }}</span>
+          <span class="active-file-chip-text active-file-chip-short">{{
+            activeFileDisplayName()
+          }}</span>
         </span>
       }
     </div>
@@ -447,13 +457,16 @@
                     @case ('compare') {
                       @if (hasCustomCompare()) {
                         <dc-file-compare
+                          [mode]="settingsStore.committed().versionControl.defaultDiffMode"
                           [leftLabel]="compareLeftLabel()"
                           [rightLabel]="compareRightLabel()"
                           [leftContent]="compareLeftContent()"
                           [rightContent]="compareRightContent()"
                         />
                       } @else {
-                        <dc-file-compare />
+                        <dc-file-compare
+                          [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                        />
                       }
                     }
                     @case ('web-studio') {
@@ -563,6 +576,22 @@
               [showStatusBar]="false"
               [initialBuffers]="initialEditorBuffers"
               [(fontSize)]="editorFontSize"
+              [wordWrap]="settingsStore.committed().editorGeneral.softWrapsEnabled"
+              [mouseWheelZoom]="settingsStore.committed().editorGeneral.mouseWheelZoom"
+              [dragAndDropCode]="settingsStore.committed().editorGeneral.dragAndDropCode"
+              [showLineNumbers]="settingsStore.committed().editorAppearance.showLineNumbers"
+              [lineNumberMode]="settingsStore.committed().editorAppearance.lineNumberMode"
+              [showWhitespace]="
+                settingsStore.committed().editorAppearance.showWhitespaces !== 'none'
+              "
+              [showVerticalRuler]="settingsStore.committed().editorAppearance.showHardWrapGuides"
+              [verticalRulerColumn]="settingsStore.committed().editorAppearance.hardWrapColumn"
+              [blockCaret]="settingsStore.committed().editorAppearance.blockCaret"
+              [caretBlinkEnabled]="settingsStore.committed().editorAppearance.caretBlinkEnabled"
+              [caretBlinkMs]="settingsStore.committed().editorAppearance.caretBlinkMs"
+              [fullLineHeightCaret]="settingsStore.committed().editorAppearance.fullLineHeightCaret"
+              [showColorPreviews]="settingsStore.committed().editorAppearance.cssColorPreview"
+              [showInlineBlame]="settingsStore.committed().versionControl.showInlineBlame"
               [breakpoints]="activeEditorBreakpoints()"
               [inlineDebugValues]="activeEditorInlineDebugValues()"
               [activeDebugLine]="activeEditorDebugLine()"
@@ -788,13 +817,16 @@
                 @defer (on immediate) {
                   @if (hasCustomCompare()) {
                     <dc-file-compare
+                      [mode]="settingsStore.committed().versionControl.defaultDiffMode"
                       [leftLabel]="compareLeftLabel()"
                       [rightLabel]="compareRightLabel()"
                       [leftContent]="compareLeftContent()"
                       [rightContent]="compareRightContent()"
                     />
                   } @else {
-                    <dc-file-compare />
+                    <dc-file-compare
+                      [mode]="settingsStore.committed().versionControl.defaultDiffMode"
+                    />
                   }
                 } @placeholder {
                   <p class="panel-hint">Loading File Compare...</p>
@@ -1211,6 +1243,42 @@
     (closed)="closeCommandPalette()"
   />
 
+  <dc-quick-nav
+    [open]="quickNavOpen()"
+    [(mode)]="quickNavMode"
+    [activeFilePath]="activeFileDisplayPath()"
+    [activeRelPath]="activeFileDisplayPath()"
+    (navigate)="onQuickNavNavigate($event)"
+    (closed)="quickNavOpen.set(false)"
+  />
+
+  <dc-modal-dialog
+    [open]="renameFileModalOpen()"
+    title="Rename File"
+    width="440px"
+    (closed)="renameFileModalOpen.set(false)"
+  >
+    <form class="settings-form" (submit)="submitRenameFileModal($event)">
+      <label class="setting-row" for="rename-file-name-input">
+        <span>New File Name</span>
+      </label>
+      <input
+        id="rename-file-name-input"
+        type="text"
+        class="folder-path-input"
+        data-autofocus="true"
+        [value]="renameFileDraft()"
+        (input)="onRenameFileInput($event)"
+      />
+      <div class="folder-modal-actions">
+        <button type="button" class="icon-btn" (click)="renameFileModalOpen.set(false)">
+          Cancel
+        </button>
+        <button type="submit" class="icon-btn run-btn">Rename</button>
+      </div>
+    </form>
+  </dc-modal-dialog>
+
   <dc-ide-switcher
     [open]="switcherOpen()"
     [openTabs]="switcherOpenTabs()"
@@ -1235,6 +1303,7 @@
     [line]="copyPathLine()"
     [column]="copyPathColumn()"
     [branchOrCommit]="gitBranchLabel()"
+    [options]="copyPathOptions()"
     (copied)="onCopyPathCopied($event)"
     (closed)="copyPathDialogOpen.set(false)"
   />
@@ -1260,6 +1329,16 @@
   ) {
     <div class="screencast-hud" role="status" aria-live="polite">
       <kbd>{{ hud.keys }}</kbd>
+    </div>
+  }
+
+  @if (osFileDropActive()) {
+    <div class="workbench-drop-overlay" role="status" aria-live="polite">
+      <div class="workbench-drop-card">
+        <dc-icon name="folder-open" [size]="24" tone="accent" />
+        <span>Drop files or folders to open in Dev Commander</span>
+        <span class="workbench-drop-sub">Files open in Super-Editor; folders open in Explorer</span>
+      </div>
     </div>
   }
 

@@ -1,4 +1,4 @@
-import { Component, ElementRef, input, output, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, inject, input, model, viewChild } from '@angular/core';
 import { SplitDirection } from '../layout.service';
 
 @Component({
@@ -18,6 +18,7 @@ import { SplitDirection } from '../layout.service';
         class="dc-split-handle"
         role="separator"
         tabindex="0"
+        [attr.aria-label]="ariaLabel()"
         [attr.aria-orientation]="direction() === 'horizontal' ? 'vertical' : 'horizontal'"
         [attr.aria-valuenow]="Math.round(ratio() * 100)"
         aria-valuemin="15"
@@ -97,11 +98,20 @@ import { SplitDirection } from '../layout.service';
 })
 export class SplitPaneComponent {
   readonly direction = input<SplitDirection>('horizontal');
-  readonly ratio = input<number>(0.5);
-  readonly ratioChange = output<number>();
+  readonly ratio = model<number>(0.5);
+  readonly ariaLabel = input<string>('Resize split pane');
   protected readonly Math = Math;
 
+  private readonly destroyRef = inject(DestroyRef);
   private readonly containerRef = viewChild<ElementRef<HTMLElement>>('container');
+  private activeDragCleanup: (() => void) | null = null;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.activeDragCleanup?.();
+      this.activeDragCleanup = null;
+    });
+  }
 
   startDrag(event: PointerEvent): void {
     const container = this.containerRef()?.nativeElement;
@@ -109,23 +119,41 @@ export class SplitPaneComponent {
       return;
     }
     event.preventDefault();
+    this.activeDragCleanup?.();
+
     const rect = container.getBoundingClientRect();
+    const prevUserSelect = typeof document !== 'undefined' ? document.body.style.userSelect : '';
+    const prevCursor = typeof document !== 'undefined' ? document.body.style.cursor : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = this.direction() === 'horizontal' ? 'col-resize' : 'row-resize';
+    }
 
     const onMove = (moveEvent: PointerEvent) => {
       const next =
         this.direction() === 'horizontal'
           ? (moveEvent.clientX - rect.left) / Math.max(1, rect.width)
           : (moveEvent.clientY - rect.top) / Math.max(1, rect.height);
-      this.ratioChange.emit(Math.min(0.85, Math.max(0.15, Number(next.toFixed(3)))));
+      this.ratio.set(Math.min(0.85, Math.max(0.15, Number(next.toFixed(3)))));
     };
 
-    const onUp = () => {
+    const cleanup = () => {
+      if (typeof document !== 'undefined') {
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+      }
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (this.activeDragCleanup === cleanup) {
+        this.activeDragCleanup = null;
+      }
     };
 
+    this.activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   }
 
   onKeydown(event: KeyboardEvent): void {
@@ -135,13 +163,13 @@ export class SplitPaneComponent {
       (this.direction() === 'vertical' && event.key === 'ArrowUp')
     ) {
       event.preventDefault();
-      this.ratioChange.emit(Math.max(0.15, Number((this.ratio() - step).toFixed(3))));
+      this.ratio.set(Math.max(0.15, Number((this.ratio() - step).toFixed(3))));
     } else if (
       (this.direction() === 'horizontal' && event.key === 'ArrowRight') ||
       (this.direction() === 'vertical' && event.key === 'ArrowDown')
     ) {
       event.preventDefault();
-      this.ratioChange.emit(Math.min(0.85, Number((this.ratio() + step).toFixed(3))));
+      this.ratio.set(Math.min(0.85, Number((this.ratio() + step).toFixed(3))));
     }
   }
 }

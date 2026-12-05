@@ -50,7 +50,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'New...',
     category: 'File',
     when: 'global',
-    shortcuts: { 'webstorm-macos': 'Cmd+N', 'webstorm-win-linux': 'Alt+Insert', vscode: 'Cmd+N' },
+    shortcuts: { 'webstorm-macos': 'Cmd+N', 'webstorm-win-linux': 'Ctrl+N', vscode: 'Cmd+N' },
   },
   {
     id: 'file.open',
@@ -502,7 +502,11 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Toggle Zen Mode',
     category: 'View',
     when: 'global',
-    shortcuts: { 'webstorm-macos': 'Cmd+K Z', 'webstorm-win-linux': 'Ctrl+K Z', vscode: 'Cmd+K Z' },
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+Cmd+Z',
+      'webstorm-win-linux': 'Ctrl+Alt+Shift+Z',
+      vscode: 'Cmd+K Z',
+    },
     separatorBefore: true,
   },
   {
@@ -666,7 +670,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Override Methods...',
     category: 'Code',
     when: 'editor',
-    shortcuts: { 'webstorm-macos': 'Ctrl+O', 'webstorm-win-linux': 'Ctrl+O', vscode: '' },
+    shortcuts: { 'webstorm-macos': 'Ctrl+O', 'webstorm-win-linux': 'Alt+Shift+O', vscode: '' },
   },
   {
     id: 'code.implementMethods',
@@ -680,7 +684,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Generate...',
     category: 'Code',
     when: 'editor',
-    shortcuts: { 'webstorm-macos': 'Cmd+N', 'webstorm-win-linux': 'Alt+Insert', vscode: '' },
+    shortcuts: { 'webstorm-macos': 'Ctrl+Enter', 'webstorm-win-linux': 'Alt+Insert', vscode: '' },
   },
   {
     id: 'code.generateWithAi',
@@ -728,7 +732,11 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Folding: Collapse',
     category: 'Code',
     when: 'editor',
-    shortcuts: { 'webstorm-macos': 'Cmd+-', 'webstorm-win-linux': 'Ctrl+-', vscode: 'Alt+Cmd+[' },
+    shortcuts: {
+      'webstorm-macos': 'Alt+Cmd+[',
+      'webstorm-win-linux': 'Ctrl+Shift+[',
+      vscode: 'Alt+Cmd+[',
+    },
     separatorBefore: true,
   },
   {
@@ -736,7 +744,11 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Folding: Expand',
     category: 'Code',
     when: 'editor',
-    shortcuts: { 'webstorm-macos': 'Cmd+=', 'webstorm-win-linux': 'Ctrl+=', vscode: 'Alt+Cmd+]' },
+    shortcuts: {
+      'webstorm-macos': 'Alt+Cmd+]',
+      'webstorm-win-linux': 'Ctrl+Shift+]',
+      vscode: 'Alt+Cmd+]',
+    },
   },
   {
     id: 'code.lineComment',

@@ -1,4 +1,9 @@
-import { ApplicationConfig, inject, provideBrowserGlobalErrorListeners } from '@angular/core';
+import {
+  ApplicationConfig,
+  inject,
+  provideAppInitializer,
+  provideBrowserGlobalErrorListeners,
+} from '@angular/core';
 import { DIFF_BACKEND_API } from '@dev-commander/file-compare';
 import { GIT_BACKEND_API } from '@dev-commander/git-browser';
 import {
@@ -12,6 +17,7 @@ import {
   LSP_BACKEND_API,
   SETTINGS_PERSISTENCE,
   SettingsPersistenceAdapter,
+  SettingsStoreService,
   TEST_BACKEND_API,
   WORKSPACE_BACKEND_API,
   WORKSPACE_PACKAGES_API,
@@ -49,6 +55,11 @@ import {
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
+    provideAppInitializer(() => {
+      // Instantiate SettingsStoreService during bootstrap so saved themes, DOM
+      // attributes, keymap overrides, and syntax token overrides apply on startup.
+      inject(SettingsStoreService);
+    }),
     {
       provide: APPEARANCE_PERSISTENCE,
       useFactory: (): AppearancePersistenceAdapter => {

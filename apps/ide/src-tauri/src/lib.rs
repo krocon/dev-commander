@@ -195,6 +195,8 @@ pub fn run() {
             wave3_commands::editor_file_type_override_set,
             wave3_commands::copy_path_build_references,
             wave3_commands::external_terminal_detect,
+            wave3_commands::external_terminal_open,
+            wave3_commands::open_file_in_new_window,
             wave3_commands::local_history_put_label,
             wave3_commands::git_create_gist_preview,
             wave3_commands::recovery_list_buffers,

@@ -564,6 +564,11 @@ function buildRenderedLines(
   host: {
     class: 'dc-super-editor-host',
     '[style.--ed-font-size.px]': 'fontSize()',
+    '[style.--ed-caret-blink-ms.ms]': 'caretBlinkMs()',
+    '[attr.data-show-line-numbers]': 'showLineNumbers()',
+    '[attr.data-caret-blink]': 'caretBlinkEnabled()',
+    '[attr.data-caret-full-height]': 'fullLineHeightCaret()',
+    '[attr.data-show-color-previews]': 'showColorPreviews()',
     '[class.se-ligatures]': 'fontLigatures()',
     '[class.se-word-wrap]': 'wordWrap()',
     '[class.se-unfocused]': '!editorFocused()',
@@ -2184,7 +2189,24 @@ function buildRenderedLines(
       width: 2px;
       background: var(--ed-caret);
       pointer-events: none;
-      animation: se-caret-blink 1.05s ease-in-out infinite;
+      animation: se-caret-blink var(--ed-caret-blink-ms, 1050ms) ease-in-out infinite;
+    }
+
+    :host([data-caret-blink='false']) .se-caret {
+      animation: none;
+    }
+
+    :host([data-caret-full-height='true']) .se-caret {
+      top: 0;
+      bottom: 0;
+    }
+
+    :host([data-show-line-numbers='false']) .se-linenum {
+      display: none;
+    }
+
+    :host([data-show-color-previews='false']) .se-color-swatch {
+      display: none;
     }
 
     :host(.se-unfocused) .se-caret {
@@ -2244,29 +2266,59 @@ function buildRenderedLines(
 
     .syn-keyword {
       color: var(--syn-keyword);
-      font-weight: 500;
+      background: var(--syn-keyword-bg, transparent);
+      font-weight: var(--syn-keyword-weight, 500);
+      font-style: var(--syn-keyword-style, normal);
+      text-decoration: var(--syn-keyword-deco, none);
     }
     .syn-string {
       color: var(--syn-string);
+      background: var(--syn-string-bg, transparent);
+      font-weight: var(--syn-string-weight, normal);
+      font-style: var(--syn-string-style, normal);
+      text-decoration: var(--syn-string-deco, none);
     }
     .syn-number {
       color: var(--syn-number);
+      background: var(--syn-number-bg, transparent);
+      font-weight: var(--syn-number-weight, normal);
+      font-style: var(--syn-number-style, normal);
+      text-decoration: var(--syn-number-deco, none);
     }
     .syn-type {
       color: var(--syn-type);
+      background: var(--syn-type-bg, transparent);
+      font-weight: var(--syn-type-weight, normal);
+      font-style: var(--syn-type-style, normal);
+      text-decoration: var(--syn-type-deco, none);
     }
     .syn-function {
       color: var(--syn-function);
+      background: var(--syn-function-bg, transparent);
+      font-weight: var(--syn-function-weight, normal);
+      font-style: var(--syn-function-style, normal);
+      text-decoration: var(--syn-function-deco, none);
     }
     .syn-property {
       color: var(--syn-property);
+      background: var(--syn-property-bg, transparent);
+      font-weight: var(--syn-property-weight, normal);
+      font-style: var(--syn-property-style, normal);
+      text-decoration: var(--syn-property-deco, none);
     }
     .syn-comment {
       color: var(--syn-comment);
-      font-style: italic;
+      background: var(--syn-comment-bg, transparent);
+      font-weight: var(--syn-comment-weight, normal);
+      font-style: var(--syn-comment-style, italic);
+      text-decoration: var(--syn-comment-deco, none);
     }
     .syn-operator {
       color: var(--syn-operator);
+      background: var(--syn-operator-bg, transparent);
+      font-weight: var(--syn-operator-weight, normal);
+      font-style: var(--syn-operator-style, normal);
+      text-decoration: var(--syn-operator-deco, none);
     }
     .syn-plain {
       color: var(--ed-text);
@@ -2396,6 +2448,13 @@ export class SuperEditorComponent {
   readonly blockCaret = model<boolean>(false);
   readonly colorCodedTabs = model<boolean>(true);
   readonly showStatusBar = input<boolean>(true);
+  readonly showLineNumbers = input<boolean>(true);
+  readonly caretBlinkEnabled = input<boolean>(true);
+  readonly caretBlinkMs = input<number>(1050);
+  readonly fullLineHeightCaret = input<boolean>(false);
+  readonly showColorPreviews = input<boolean>(true);
+  readonly mouseWheelZoom = input<boolean>(true);
+  readonly dragAndDropCode = input<boolean>(true);
   readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();
@@ -3380,6 +3439,225 @@ export class SuperEditorComponent {
     this.collapsedFoldStarts.set(new Set());
   }
 
+  collapseFoldAtCaret(): boolean {
+    const line = this.primaryFrame()?.caret.line ?? 1;
+    const range = this.foldRanges()
+      .filter((f) => f.startLine <= line && f.endLine >= line)
+      .sort((a, b) => b.startLine - a.startLine)[0];
+    if (!range) {
+      return false;
+    }
+    this.collapsedFoldStarts.update((prev) => {
+      const next = new Set(prev);
+      next.add(range.startLine);
+      return next;
+    });
+    return true;
+  }
+
+  expandFoldAtCaret(): boolean {
+    const line = this.primaryFrame()?.caret.line ?? 1;
+    const collapsed = this.collapsedFoldStarts();
+    const match = this.foldRanges()
+      .filter((f) => collapsed.has(f.startLine) && f.startLine <= line && f.endLine >= line)
+      .sort((a, b) => b.startLine - a.startLine)[0];
+    if (match) {
+      this.collapsedFoldStarts.update((prev) => {
+        const next = new Set(prev);
+        next.delete(match.startLine);
+        return next;
+      });
+      return true;
+    }
+    if (collapsed.size > 0) {
+      this.unfoldAll();
+      return true;
+    }
+    return false;
+  }
+
+  async undoActive(): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const frame = await this.backend.undo(id);
+    this.primaryFrame.set(frame);
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async redoActive(): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const frame = await this.backend.redo(id);
+    this.primaryFrame.set(frame);
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async insertTextAtCaret(text: string): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !text || !this.guardWritable()) return false;
+    const frame = await this.backend.pasteText(id, text, false);
+    this.primaryFrame.set(frame);
+    this.ensureCaretVisible(frame.caret.line);
+    this.promotePreviewTab(id);
+    this.pauseFollowIfActive();
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async shrinkSelection(): Promise<boolean> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame) return false;
+    const next = await this.backend.setCaret(id, frame.caret);
+    this.primaryFrame.set(next);
+    return true;
+  }
+
+  async reformatActiveBuffer(): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const raw = await this.backend.getBufferText(id);
+    const lang = this.primaryFrame()?.language ?? 'plainText';
+    let formatted = raw;
+    if (lang === 'json') {
+      try {
+        formatted = `${JSON.stringify(JSON.parse(raw), null, 2)}\n`;
+      } catch {
+        formatted = raw
+          .split('\n')
+          .map((l) => l.replace(/[ \t]+$/g, ''))
+          .join('\n');
+      }
+    } else {
+      formatted = raw
+        .split('\n')
+        .map((l) => l.replace(/[ \t]+$/g, ''))
+        .join('\n');
+      if (formatted.length > 0 && !formatted.endsWith('\n')) {
+        formatted += '\n';
+      }
+    }
+    if (formatted === raw) {
+      return false;
+    }
+    const lineCount = Math.max(1, raw.split('\n').length);
+    const lastLineLen = (raw.split('\n')[lineCount - 1] ?? '').length;
+    const frame = await this.backend.replaceRange(
+      id,
+      { line: 1, column: 1 },
+      { line: lineCount, column: lastLineLen + 1 },
+      formatted,
+    );
+    this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async optimizeImportsActiveBuffer(): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const raw = await this.backend.getBufferText(id);
+    const lines = raw.split('\n');
+    const importLines: string[] = [];
+    const seen = new Set<string>();
+    let firstImportIdx = -1;
+    let lastImportIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (/^(import\s|use\s)/.test(trimmed) && trimmed.endsWith(';')) {
+        if (firstImportIdx < 0) firstImportIdx = i;
+        lastImportIdx = i;
+        if (!seen.has(lines[i])) {
+          seen.add(lines[i]);
+          importLines.push(lines[i]);
+        }
+      } else if (firstImportIdx >= 0 && trimmed.length > 0) {
+        break;
+      }
+    }
+    if (importLines.length <= 1 || firstImportIdx < 0) {
+      return false;
+    }
+    const sorted = [...importLines].sort((a, b) => a.localeCompare(b));
+    const nextLines = [
+      ...lines.slice(0, firstImportIdx),
+      ...sorted,
+      ...lines.slice(lastImportIdx + 1),
+    ];
+    const nextText = nextLines.join('\n');
+    if (nextText === raw) {
+      return false;
+    }
+    const lastLineLen = (lines[lines.length - 1] ?? '').length;
+    const frame = await this.backend.replaceRange(
+      id,
+      { line: 1, column: 1 },
+      { line: lines.length, column: lastLineLen + 1 },
+      nextText,
+    );
+    this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async encodeXmlHtmlActiveSelection(): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const payload = await this.backend.getSelectedText(id);
+    const source = payload.text;
+    if (!source) return false;
+    const encoded = source
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    if (encoded === source) return false;
+    const frame = await this.backend.pasteText(id, encoded, false);
+    this.primaryFrame.set(frame);
+    this.promotePreviewTab(id);
+    await this.syncActiveBufferText();
+    await this.refreshBufferList();
+    return true;
+  }
+
+  async surroundActiveSelection(kind: 'try' | 'if' | 'block'): Promise<boolean> {
+    const id = this.activeBufferId();
+    if (!id || !this.guardWritable()) return false;
+    const payload = await this.backend.getSelectedText(id);
+    const body = payload.text || '// ...';
+    const indented = body
+      .split('\n')
+      .map((l: string) => `  ${l}`)
+      .join('\n');
+    const wrapped =
+      kind === 'try'
+        ? `try {\n${indented}\n} catch (error) {\n  throw error;\n}`
+        : kind === 'if'
+          ? `if (condition) {\n${indented}\n}`
+          : `{\n${indented}\n}`;
+    return this.insertTextAtCaret(wrapped);
+  }
+
+  applyPersistedFileTypeOverrides(overrides: Readonly<Record<string, string>>): void {
+    const next: Record<string, LanguageId> = { ...this.fileTypeOverrides() };
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value) {
+        next[key] = value as LanguageId;
+      }
+    }
+    this.fileTypeOverrides.set(next);
+  }
+
   toggleHunkPeek(event: Event, hunk: EditorGitHunk): void {
     event.stopPropagation();
     const cur = this.activeHunkPeek();
@@ -3887,7 +4165,7 @@ export class SuperEditorComponent {
     }
 
     // Clicking inside an existing selection starts Drag-and-Drop of selected text
-    if (isPositionInsideSelection(pos, frame.carets)) {
+    if (this.dragAndDropCode() && isPositionInsideSelection(pos, frame.carets)) {
       this.dragMode = 'moveText';
       this.dragAnchor = pos;
       this.dragCopyOnly = event.altKey || event.ctrlKey;
@@ -4552,7 +4830,7 @@ export class SuperEditorComponent {
       {
         id: 'ed.peek',
         label: 'Peek Definition / References',
-        shortcut: 'Alt+F12',
+        shortcut: 'Alt+Shift+F12',
         icon: 'eye',
         action: () => void this.openPeekDefinition(),
       },
@@ -4735,6 +5013,9 @@ export class SuperEditorComponent {
 
   onViewportWheel(event: WheelEvent, pane: 'primary' | 'secondary'): void {
     if (event.metaKey || event.ctrlKey) {
+      if (!this.mouseWheelZoom()) {
+        return;
+      }
       event.preventDefault();
       if (event.deltaY < 0) {
         this.increaseFontSize();
@@ -4825,7 +5106,7 @@ export class SuperEditorComponent {
       void this.toggleCodeActions();
       return;
     }
-    if (event.altKey && key === 'F12') {
+    if (event.altKey && event.shiftKey && key === 'F12') {
       event.preventDefault();
       void this.openPeekDefinition();
       return;

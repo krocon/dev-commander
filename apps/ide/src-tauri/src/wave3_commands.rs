@@ -11,14 +11,15 @@ use dc_collab::{
 use dc_core::{
     CopyReferenceOption, DcError, DcErrorCode, DcResult, DependencyVulnerability,
     DiagnosticsBundleReport, DiscoveredBuildTarget, EditorTabsSettings, EnvVarEntry,
-    ExternalTerminalProfile, FileTypeOverrides, HistorySnapshot, IgnoreFileKind, IgnoreFileStatus,
-    LocalHistoryStore, ProcessResourceSnapshot, RecoveryBufferEntry, RecoveryJournal,
-    SecretFinding, WorkspaceTrustState, add_to_ignore_file, build_copy_path_references,
-    collect_process_snapshots, default_config_dir, detect_external_terminals,
-    discover_build_systems, export_sanitized_diagnostics_bundle, inspect_ignore_status,
-    is_path_trusted, load_editor_tabs_settings, load_file_type_overrides, load_workspace_trust,
-    mock_dependency_vulnerabilities, parse_dotenv_file, remove_or_unignore, revoke_trust,
-    save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override, trust_folder,
+    ExternalTerminalCommandSpec, ExternalTerminalProfile, FileTypeOverrides, HistorySnapshot,
+    IgnoreFileKind, IgnoreFileStatus, LocalHistoryStore, ProcessResourceSnapshot,
+    RecoveryBufferEntry, RecoveryJournal, SecretFinding, WorkspaceTrustState, add_to_ignore_file,
+    build_copy_path_references, collect_process_snapshots, default_config_dir,
+    detect_external_terminals, discover_build_systems, export_sanitized_diagnostics_bundle,
+    inspect_ignore_status, is_path_trusted, load_editor_tabs_settings, load_file_type_overrides,
+    load_workspace_trust, mock_dependency_vulnerabilities, parse_dotenv_file, remove_or_unignore,
+    revoke_trust, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
+    spawn_external_terminal, trust_folder,
 };
 use dc_debug::{
     DisassemblyInstruction, HexMemorySnapshot, OsProcessInfo, list_attachable_processes,
@@ -180,6 +181,75 @@ pub async fn external_terminal_detect() -> DcResult<Vec<ExternalTerminalProfile>
     tokio::task::spawn_blocking(|| Ok(detect_external_terminals()))
         .await
         .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn external_terminal_open(
+    directory: String,
+    profile_id: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<ExternalTerminalCommandSpec> {
+    let dir = PathBuf::from(directory);
+    let cfg = resolve_config_dir(config_dir);
+    tokio::task::spawn_blocking(move || spawn_external_terminal(&dir, profile_id.as_deref(), &cfg))
+        .await
+        .map_err(join_err)?
+}
+
+fn percent_encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn open_file_in_new_window(
+    app: tauri::AppHandle,
+    file_path: String,
+    title: Option<String>,
+) -> DcResult<String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "File path must not be empty",
+        ));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let label = format!("editor-tab-{stamp}");
+    let encoded = percent_encode_query_value(trimmed);
+    let url = tauri::WebviewUrl::App(PathBuf::from(format!("index.html?openFile={encoded}")));
+    let window_title = title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("{t} - Dev Commander"))
+        .unwrap_or_else(|| "Dev Commander".to_string());
+
+    tauri::WebviewWindowBuilder::new(&app, &label, url)
+        .title(&window_title)
+        .inner_size(1160.0, 800.0)
+        .min_inner_size(760.0, 520.0)
+        .resizable(true)
+        .build()
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::Internal,
+                format!("Failed to create detached editor window: {err}"),
+            )
+        })?;
+
+    Ok(label)
 }
 
 #[tauri::command]
