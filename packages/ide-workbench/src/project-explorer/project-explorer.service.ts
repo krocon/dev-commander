@@ -206,13 +206,31 @@ function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 }
 
-function parentDirOf(path: string): string {
-  const clean = normalizePath(path);
-  const idx = clean.lastIndexOf('/');
-  if (idx <= 0) {
+export function parentDirOf(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normalized) {
     return '/';
   }
-  return clean.slice(0, idx);
+  // Windows drive roots (e.g. "C:", "C:/", "C:\\") have no parent directory.
+  if (/^[A-Za-z]:$/.test(normalized)) {
+    return '';
+  }
+  const idx = normalized.lastIndexOf('/');
+  if (idx < 0) {
+    return '';
+  }
+  if (idx === 0) {
+    return '/';
+  }
+  const parent = normalized.slice(0, idx);
+  if (/^[A-Za-z]:$/.test(parent)) {
+    return `${parent}/`;
+  }
+  return parent;
 }
 
 function baseNameOf(path: string): string {
@@ -691,10 +709,16 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
   }
 
   private ensureParents(dir: string): void {
-    const parts = normalizePath(dir).split('/').filter(Boolean);
+    if (!dir.trim()) {
+      return;
+    }
+    const normalized = normalizePath(dir);
+    const isWindowsDrive = /^[A-Za-z]:/.test(normalized);
+    const parts = normalized.split('/').filter(Boolean);
     let current = '';
-    for (const part of parts) {
-      current = `${current}/${part}`;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      current = i === 0 && isWindowsDrive ? part : `${current}/${part}`;
       this.directories.add(current);
     }
   }

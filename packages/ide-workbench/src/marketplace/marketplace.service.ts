@@ -659,6 +659,9 @@ export class MarketplaceService {
   }
 
   setWorkspaceTrusted(trusted: boolean): void {
+    if (this.workspaceTrusted() === trusted) {
+      return;
+    }
     this.workspaceTrusted.set(trusted);
     this.statusMessage.set(
       trusted
@@ -850,6 +853,16 @@ export class MarketplaceService {
       return { ok: false, listingId, version: null, message: 'Extension is not installed.' };
     }
 
+    const requiresTrust = listing.permissions.some(
+      (p) => p === 'process:spawn' || p === 'fs:write',
+    );
+    if (requiresTrust && !this.workspaceTrusted()) {
+      const msg = `Blocked rollback of ${listing.name}: requires elevated permissions disallowed in Restricted Mode.`;
+      this.appendHostLog('security', listing.id, msg);
+      this.statusMessage.set(msg);
+      return { ok: false, listingId, version: lock.installedVersion, message: msg };
+    }
+
     const fallbackVersion =
       lock.previousVersion ??
       listing.versions.find((v) => v.version !== lock.installedVersion)?.version ??
@@ -861,6 +874,7 @@ export class MarketplaceService {
     }
 
     const entry = listing.versions.find((v) => v.version === fallbackVersion);
+    const previousLock = lock;
     this.installedLocks.update((locks) =>
       locks.map((l) =>
         l.listingId === listingId
@@ -874,6 +888,33 @@ export class MarketplaceService {
           : l,
       ),
     );
+
+    if (this.backend) {
+      const pendingMsg = `Rolling back ${listing.name} to v${fallbackVersion}...`;
+      this.statusMessage.set(pendingMsg);
+      void this.backend
+        .installVsix(listingId, fallbackVersion, entry?.sha256, this.workspaceTrusted())
+        .then((realLock) => {
+          this.installedLocks.update((locks) => [
+            ...locks.filter((l) => l.listingId !== listingId),
+            { ...realLock, previousVersion: previousLock.installedVersion },
+          ]);
+          const okMsg = `Rolled back ${listing.name} to v${realLock.installedVersion} (verified).`;
+          this.appendHostLog('warn', listingId, okMsg);
+          this.statusMessage.set(okMsg);
+        })
+        .catch((err) => {
+          this.installedLocks.update((locks) => [
+            ...locks.filter((l) => l.listingId !== listingId),
+            previousLock,
+          ]);
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.appendHostLog('error', listingId, `Rollback failed: ${errMsg}`);
+          this.statusMessage.set(`Failed to roll back ${listing.name}: ${errMsg}`);
+        });
+      return { ok: true, listingId, version: fallbackVersion, message: pendingMsg };
+    }
+
     const msg = `Rolled back ${listing.name} to v${fallbackVersion}.`;
     this.appendHostLog('warn', listingId, msg);
     this.statusMessage.set(msg);

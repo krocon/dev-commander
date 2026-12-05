@@ -810,6 +810,10 @@ export class ShellConsoleComponent {
     await this.spawnNewTab(this.resolveDefaultShellProfile());
   }
 
+  async openNewTabInCwd(cwd: string): Promise<void> {
+    await this.spawnNewTab(this.resolveDefaultShellProfile(), cwd);
+  }
+
   private resolveDefaultShellProfile(): ShellProfile | undefined {
     const preferredId = this.defaultProfileId().trim().toLowerCase();
     const allProfiles = this.profiles();

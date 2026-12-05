@@ -1,10 +1,10 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, effect, inject, signal } from '@angular/core';
 import {
   LspService,
   LspTextEdit,
   LspWorkspaceEdit,
   fileUriToPath,
-  pathToFileUri,
+  sameFsPath,
 } from '@dev-commander/ide-workbench/lsp-service';
 import {
   DefaultEditorIntelligenceProvider,
@@ -56,6 +56,15 @@ function extractHoverSymbol(text: string, pos: EditorPosition): string {
   return line.slice(start, end) || 'symbol';
 }
 
+export function hashTextContentFnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${text.length}:${hash.toString(16).padStart(8, '0')}`;
+}
+
 /**
  * Live LSP-backed `EditorIntelligenceProvider` wired to `LspService` (`dc-lsp::LspOrchestrator`
  * over Tauri IPC on desktop), merging postfix/live templates and gracefully supplementing
@@ -70,6 +79,20 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly lensCache = new Map<string, readonly EditorCodeLens[]>();
   private readonly lensFetchKey = new Map<string, string>();
   private readonly cacheRevision = signal(0);
+
+  constructor() {
+    effect(() => {
+      this.lsp.workspaceRevision();
+      this.clearCaches();
+    });
+  }
+
+  clearCaches(): void {
+    this.inlayCache.clear();
+    this.inlayFetchKey.clear();
+    this.lensCache.clear();
+    this.lensFetchKey.clear();
+  }
 
   async provideCompletions(
     text: string,
@@ -206,20 +229,18 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         if (refs.length > 0) {
           const symbolName = extractHoverSymbol(text, pos);
           const activeLines = text.split('\n');
-          const activeUri = pathToFileUri(filePath);
           return refs.slice(0, 30).map((loc) => {
             const targetPath = fileUriToPath(loc.uri);
             const line1 = loc.range.start.line + 1;
             const col1 = loc.range.start.character + 1;
-            const snippetLines =
-              loc.uri === activeUri
-                ? activeLines
-                    .slice(Math.max(0, line1 - 3), Math.min(activeLines.length, line1 + 3))
-                    .map((lineText, idx) => ({
-                      lineNumber: Math.max(1, line1 - 2) + idx,
-                      text: lineText,
-                    }))
-                : [{ lineNumber: line1, text: `${targetPath}:${line1}:${col1}` }];
+            const snippetLines = sameFsPath(loc.uri, filePath)
+              ? activeLines
+                  .slice(Math.max(0, line1 - 3), Math.min(activeLines.length, line1 + 3))
+                  .map((lineText, idx) => ({
+                    lineNumber: Math.max(1, line1 - 2) + idx,
+                    text: lineText,
+                  }))
+              : [{ lineNumber: line1, text: `${targetPath}:${line1}:${col1}` }];
             return {
               filePath: targetPath,
               line: line1,
@@ -244,7 +265,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     this.cacheRevision();
     if (this.lsp.isDesktopLive() && filePath) {
       const cached = this.inlayCache.get(filePath);
-      const key = `${text.length}:${text.slice(0, 64)}`;
+      const key = hashTextContentFnv1a(text);
       if (this.inlayFetchKey.get(filePath) !== key) {
         this.inlayFetchKey.set(filePath, key);
         const lineCount = Math.max(1, text.split('\n').length);
@@ -282,7 +303,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     this.cacheRevision();
     if (this.lsp.isDesktopLive() && filePath) {
       const cached = this.lensCache.get(filePath);
-      const key = `${text.length}:${text.slice(0, 64)}`;
+      const key = hashTextContentFnv1a(text);
       if (this.lensFetchKey.get(filePath) !== key) {
         this.lensFetchKey.set(filePath, key);
         void this.lsp

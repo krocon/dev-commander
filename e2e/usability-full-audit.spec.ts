@@ -863,6 +863,53 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       expect(new Set(hashes).size).toBe(hashes.length);
     });
 
+    test('Prompt 073: Project Explorer 3x ArrowDown moves selection & DOM focus, Enter opens target, and New File autofocuses inline prompt', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      const treeItems = page.locator('dc-project-explorer [role="treeitem"]');
+      await expect(treeItems.first()).toBeVisible();
+      const totalItems = await treeItems.count();
+      expect(totalItems).toBeGreaterThanOrEqual(4);
+
+      // Focus row 0 cleanly without toggling collapse, then press ArrowDown 3 times
+      await treeItems.first().focus();
+      const expectedTargetPath = await treeItems.nth(3).getAttribute('data-row-path');
+      expect(expectedTargetPath).toBeTruthy();
+
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+
+      const thirdRow = page.locator(
+        `dc-project-explorer [role="treeitem"][data-row-path="${expectedTargetPath}"]`,
+      );
+      await expect(thirdRow).toHaveAttribute('aria-selected', 'true');
+      await expect(thirdRow).toBeFocused();
+
+      // Press Enter on a file row selected via ArrowDown -> opens that file in SuperEditor
+      const fileRowIndex = await treeItems.evaluateAll((els) =>
+        els.findIndex((el) => el.getAttribute('aria-expanded') === null),
+      );
+      expect(fileRowIndex).toBeGreaterThan(0);
+      const targetFileRow = treeItems.nth(fileRowIndex);
+      const targetFileName = (await targetFileRow.locator('.dc-tree-name').textContent())?.trim() ?? '';
+      await targetFileRow.click();
+      await targetFileRow.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('.se-tab.active')).toContainText(targetFileName);
+
+      // Click "New File" action -> inline prompt input is immediately focused
+      await page.locator('dc-project-explorer').getByRole('button', { name: 'New File' }).click();
+      const promptInput = page.locator('#dc-explorer-prompt-input');
+      await expect(promptInput).toBeVisible();
+      await expect(promptInput).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(promptInput).toHaveCount(0);
+    });
+
     test.fail(
       'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',
       async ({ page }) => {

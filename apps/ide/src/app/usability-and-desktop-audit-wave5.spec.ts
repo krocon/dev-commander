@@ -32,6 +32,7 @@ import {
   LspBackendApi,
   LspCodeAction,
   LspService,
+  sameFsPath,
 } from '@dev-commander/ide-workbench/lsp-service';
 import { MarketplaceService } from '@dev-commander/ide-workbench/marketplace-service';
 import {
@@ -39,6 +40,7 @@ import {
   RecentLocationsComponent,
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
+import { ProjectExplorerComponent } from '@dev-commander/ide-workbench/project-explorer';
 import { SearchReplaceService } from '@dev-commander/ide-workbench/search-service';
 import { SecurityCenterService } from '@dev-commander/ide-workbench/security-service';
 import { SettingsKeymapPageComponent } from '@dev-commander/ide-workbench/settings';
@@ -48,6 +50,7 @@ import {
   WORKSPACE_PACKAGES_API,
   WorkspacePackagesApi,
   WorkspacePackagesService,
+  parentDirOf,
 } from '@dev-commander/ide-workbench/tokens';
 import {
   SHELL_BACKEND_API,
@@ -67,6 +70,8 @@ import {
 import { vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
+import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
+import { IdeWorkbenchController, buildRunFileCommand } from './workbench/ide-workbench.controller';
 import type { EditorWorkspacePanelKind } from './workbench/ide-workbench.controller';
 
 @Component({
@@ -1442,75 +1447,233 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(advFixture.componentInstance.changelists().length).toBe(0);
     });
 
-    it.fails(
-      'Prompt 074: LspService.applyQuickFix invokes backend.applyWorkspaceEdit when code action has edit',
-      async () => {
-        const applyWorkspaceEdit = vi.fn().mockResolvedValue(['file:///workspace/src/a.ts']);
-        const mockLsp: LspBackendApi = {
-          listServerStatuses: vi.fn().mockResolvedValue([]),
-          restartServer: vi.fn().mockResolvedValue({
-            kind: 'typescript',
-            name: 'TypeScript',
-            state: 'ready',
-            restartCount: 0,
-          }),
-          getDiagnostics: vi.fn().mockResolvedValue([]),
-          requestCompletion: vi.fn().mockResolvedValue([]),
-          requestHover: vi.fn().mockResolvedValue(null),
-          requestCodeActions: vi.fn().mockResolvedValue([]),
-          applyWorkspaceEdit,
-          extractRustRunnables: vi.fn().mockResolvedValue([]),
-        };
+    it('Prompt 073: ProjectExplorer moves DOM focus across repeated ArrowDown + Enter, autofocuses inline prompts, wires context actions, and fixes Windows root parentDirOf', async () => {
+      // 1. Windows root path parentDirOf edge cases
+      expect(parentDirOf('C:')).toBe('');
+      expect(parentDirOf('C:/')).toBe('');
+      expect(parentDirOf('C:\\')).toBe('');
+      expect(parentDirOf('C:/Users')).toBe('C:/');
+      expect(parentDirOf('C:/Users/dev')).toBe('C:/Users');
+      expect(parentDirOf('/workspace/src')).toBe('/workspace');
 
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          providers: [{ provide: LSP_BACKEND_API, useValue: mockLsp }],
-        }).compileComponents();
+      // 2. Extension-aware buildRunFileCommand with safe quoting
+      expect(buildRunFileCommand('/repo/my app/script.py')).toEqual({
+        command: "python3 '/repo/my app/script.py'",
+      });
+      expect(buildRunFileCommand('/repo/app.ts')).toEqual({
+        command: 'npx tsx /repo/app.ts',
+      });
+      expect(buildRunFileCommand('/repo/src/main.rs')).toEqual({
+        command: 'cargo run',
+      });
+      expect(buildRunFileCommand('/repo/build.sh')).toEqual({
+        command: 'sh /repo/build.sh',
+      });
+      expect('error' in buildRunFileCommand('/repo/notes.txt')).toBe(true);
 
-        const lsp = TestBed.inject(LspService);
-        const quickFix: LspCodeAction = {
-          title: 'Remove unused import',
-          kind: 'quickfix',
-          isPreferred: true,
-          edit: {
-            changes: {
-              'file:///workspace/src/a.ts': [
-                {
-                  range: {
-                    start: { line: 0, character: 0 },
-                    end: { line: 1, character: 0 },
-                  },
-                  newText: '',
+      // 3. ProjectExplorer keyboard nav: repeated ArrowDown moves BOTH selectedPath and DOM focus, Enter opens selected row
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ProjectExplorerComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(ProjectExplorerComponent);
+      fixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+
+      const pe = fixture.componentInstance;
+      const rows = pe.visibleRows();
+      expect(rows.length).toBeGreaterThanOrEqual(4);
+
+      const firstItem = (fixture.nativeElement as HTMLElement).querySelector(
+        '[role="treeitem"]',
+      ) as HTMLElement;
+      expect(firstItem).toBeTruthy();
+      firstItem.focus();
+      pe.explorer.selectPath(rows[0].node.path);
+      fixture.detectChanges();
+
+      for (let step = 0; step < 3; step += 1) {
+        const activeEl = document.activeElement as HTMLElement;
+        const activePath = activeEl?.getAttribute('data-row-path');
+        const currentRow = rows.find((r) => r.node.path === activePath) ?? rows[step];
+        pe.onRowKeydown(
+          new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }),
+          currentRow,
+        );
+        fixture.detectChanges();
+        await Promise.resolve();
+      }
+
+      const expectedRow = rows[3];
+      expect(pe.selectedPath()).toBe(expectedRow.node.path);
+      expect((document.activeElement as HTMLElement)?.getAttribute('data-row-path')).toBe(
+        expectedRow.node.path,
+      );
+
+      // Enter triggers fileOpened on the currently selected file row (never the original row 0)
+      const fileRowIdx = rows.findIndex((r) => !r.node.isDir);
+      expect(fileRowIdx).toBeGreaterThan(0);
+      pe.explorer.selectPath(rows[fileRowIdx].node.path);
+      fixture.detectChanges();
+      const openedPaths: string[] = [];
+      pe.fileOpened.subscribe((node) => openedPaths.push(node.path));
+      pe.onRowKeydown(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }), rows[0]);
+      expect(openedPaths).toEqual([rows[fileRowIdx].node.path]);
+
+      // 4. Inline prompt ("New File") autofocuses #dc-explorer-prompt-input automatically
+      pe.startCreateInSelection('newFile');
+      fixture.detectChanges();
+      await Promise.resolve();
+      const promptInput = (fixture.nativeElement as HTMLElement).querySelector(
+        '#dc-explorer-prompt-input',
+      ) as HTMLInputElement | null;
+      expect(promptInput).toBeTruthy();
+      expect(document.activeElement).toBe(promptInput);
+
+      // 5. Explorer findInFiles context action sets scopeKind='directory' + scopeDirectory on SearchReplaceService
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+      const appFixture = TestBed.createComponent(App);
+      appFixture.detectChanges();
+      const wb = appFixture.debugElement.injector.get(IdeWorkbenchController);
+      wb.onExplorerAction({
+        kind: 'findInFiles',
+        projectId: 'p1',
+        node: {
+          path: '/workspace/dev-commander/crates/dc-core',
+          relativePath: 'crates/dc-core',
+          name: 'dc-core',
+          isDir: true,
+          isSymlink: false,
+          size: 0,
+          fileKind: 'directory',
+          extension: null,
+          isHidden: false,
+          hasChildren: true,
+          isExcluded: false,
+          isIgnored: false,
+          directoryMark: null,
+        },
+      });
+      expect(wb.searchService.scopeKind()).toBe('directory');
+      expect(wb.searchService.scopeDirectory()).toBe('/workspace/dev-commander/crates/dc-core');
+      expect(wb.layoutService.bottomDock().activeToolId).toBe('find');
+    });
+
+    it('Prompt 074: LspService.applyQuickFix invokes backend.applyWorkspaceEdit, URI decoding prevents basename leaks, and intelligence cache hashes full document content', async () => {
+      const applyWorkspaceEdit = vi.fn().mockResolvedValue(['file:///workspace/src/a.ts']);
+      const requestInlayHints = vi
+        .fn()
+        .mockResolvedValue([
+          { position: { line: 0, character: 6 }, label: ': number', kind: 'type' as const },
+        ]);
+      const mockLsp: LspBackendApi = {
+        isDesktopLive: true,
+        listServerStatuses: vi.fn().mockResolvedValue([]),
+        restartServer: vi.fn().mockResolvedValue({
+          kind: 'typeScript',
+          name: 'TypeScript',
+          state: 'ready',
+          restartCount: 0,
+          binaryPath: null,
+          workspaceRoot: '/workspace',
+          progress: null,
+          message: null,
+        }),
+        getDiagnostics: vi.fn().mockResolvedValue([]),
+        requestCompletion: vi.fn().mockResolvedValue([]),
+        requestHover: vi.fn().mockResolvedValue(null),
+        requestCodeActions: vi.fn().mockResolvedValue([]),
+        requestInlayHints,
+        applyWorkspaceEdit,
+        extractRustRunnables: vi.fn().mockResolvedValue([]),
+      };
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: LSP_BACKEND_API, useValue: mockLsp }],
+      }).compileComponents();
+
+      const lsp = TestBed.inject(LspService);
+      const quickFix: LspCodeAction = {
+        title: 'Remove unused import',
+        kind: 'quickfix',
+        isPreferred: true,
+        edit: {
+          changes: {
+            'file:///workspace/src/a.ts': [
+              {
+                range: {
+                  start: { line: 0, character: 0 },
+                  end: { line: 1, character: 0 },
                 },
-              ],
-            },
+                newText: '',
+              },
+            ],
           },
-        };
+        },
+      };
 
-        await lsp.applyQuickFix(quickFix);
-        expect(applyWorkspaceEdit).toHaveBeenCalledWith(quickFix.edit);
-      },
-    );
+      await lsp.applyQuickFix(quickFix);
+      expect(applyWorkspaceEdit).toHaveBeenCalledWith(quickFix.edit);
 
-    it.fails(
-      'Prompt 074: MarketplaceService.workspaceTrusted stays synchronized with Restricted Mode in workbench',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [App],
-        }).compileComponents();
+      // file:// URI decoding with %20 and Windows drive paths matches exact file and never leaks to same-basename sibling
+      expect(
+        sameFsPath('file:///Users/me/My%20App/src/a/index.ts', '/Users/me/My App/src/a/index.ts'),
+      ).toBe(true);
+      expect(
+        sameFsPath('file:///Users/me/My%20App/src/a/index.ts', '/Users/me/My App/src/b/index.ts'),
+      ).toBe(false);
+      expect(sameFsPath('file:///C:/My%20App/src/a/index.ts', 'C:\\My App\\src\\a\\index.ts')).toBe(
+        true,
+      );
+      expect(sameFsPath('file:///C:/My%20App/src/a/index.ts', 'C:/My App/src/b/index.ts')).toBe(
+        false,
+      );
 
-        const fixture = TestBed.createComponent(App);
-        fixture.detectChanges();
-        const security = TestBed.inject(SecurityCenterService);
-        const marketplace = TestBed.inject(MarketplaceService);
+      // Same-length edit past char 64 invalidates LspEditorIntelligenceProvider inlay cache
+      const provider = TestBed.inject(LspEditorIntelligenceProvider);
+      const prefix = 'const a = 1; '.repeat(6); // > 64 chars
+      const doc1 = `${prefix}const tail = 100;`;
+      const doc2 = `${prefix}const tail = 200;`;
+      expect(doc1.length).toBe(doc2.length);
+      expect(doc1.slice(0, 64)).toBe(doc2.slice(0, 64));
 
-        security.enterRestrictedMode();
-        fixture.detectChanges();
+      provider.provideInlayHints(doc1, 'typeScript', '/workspace/src/a.ts');
+      expect(requestInlayHints).toHaveBeenCalledTimes(1);
+      provider.provideInlayHints(doc2, 'typeScript', '/workspace/src/a.ts');
+      expect(requestInlayHints).toHaveBeenCalledTimes(2);
+    });
 
-        expect(marketplace.workspaceTrusted()).toBe(false);
-      },
-    );
+    it('Prompt 074: MarketplaceService.workspaceTrusted stays synchronized with Restricted Mode and blocks elevated installs', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      const security = TestBed.inject(SecurityCenterService);
+      const marketplace = TestBed.inject(MarketplaceService);
+
+      security.enterRestrictedMode();
+      fixture.detectChanges();
+
+      expect(marketplace.workspaceTrusted()).toBe(false);
+
+      // Elevated extension requiring fs:write / process:spawn must be blocked in Restricted Mode
+      const elevated = marketplace
+        .listings()
+        .find((item) => item.permissions.some((p) => p === 'fs:write' || p === 'process:spawn'));
+      expect(elevated).toBeTruthy();
+      const res = marketplace.installListing(elevated!.id);
+      expect(res.ok).toBe(false);
+      expect(res.message.toLowerCase()).toContain('restricted mode');
+    });
 
     it.fails(
       'Prompt 075: ActionCatalog navigate.searchEverywhere refreshes workspace files just like toolbar button click',

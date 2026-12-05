@@ -101,7 +101,9 @@ import {
   WorkspaceFileEntry,
   WorkspacePackagesService,
   WorkspaceSearchHit,
+  fileUriToPath,
   pathToFileUri,
+  sameFsPath,
 } from '@dev-commander/ide-workbench/tokens';
 import type {
   TerminalAiCommandGenerator,
@@ -456,6 +458,7 @@ export class IdeWorkbenchController {
 
   readonly editorRef = signal<SuperEditorComponent | null>(null);
   readonly shellRef = signal<ShellConsoleHandle | null>(null);
+  private readonly pendingShellAction = signal<((shell: ShellConsoleHandle) => void) | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
   private readonly pendingGitBrowserAction = signal<((git: GitBrowserHandle) => void) | null>(null);
 
@@ -866,7 +869,7 @@ export class IdeWorkbenchController {
       return null;
     }
     const current = this.activeFileDisplayPath();
-    if (activeDebugFile === current || basenameOf(activeDebugFile) === basenameOf(current)) {
+    if (sameFsPath(activeDebugFile, current)) {
       return this.debugService.activeLine();
     }
     return null;
@@ -883,13 +886,12 @@ export class IdeWorkbenchController {
 
   readonly activeEditorInlineDiagnostics = computed<readonly EditorInlineDiagnostic[]>(() => {
     const current = this.activeFileDisplayPath();
-    const currentBase = basenameOf(current);
+    if (!current) {
+      return [];
+    }
     return this.lspService
       .diagnostics()
-      .filter((diag) => {
-        const filePath = diag.uri.replace(/^file:\/\//, '');
-        return filePath === current || basenameOf(filePath) === currentBase;
-      })
+      .filter((diag) => sameFsPath(diag.uri, current))
       .map((diag) => ({
         lineNumber: diag.range.start.line + 1,
         severity: diag.severity === 'information' ? 'info' : diag.severity,
@@ -1003,6 +1005,15 @@ export class IdeWorkbenchController {
     });
 
     effect(() => {
+      const shell = this.shellRef();
+      const pending = this.pendingShellAction();
+      if (shell && pending) {
+        this.pendingShellAction.set(null);
+        pending(shell);
+      }
+    });
+
+    effect(() => {
       const git = this.gitBrowserRef();
       const pending = this.pendingGitBrowserAction();
       if (git && pending) {
@@ -1070,6 +1081,7 @@ export class IdeWorkbenchController {
       const root = this.activeProjectRoot();
       this.aiAgentService.setWorkspaceTrusted(trusted);
       this.remoteService.setWorkspaceTrusted(trusted);
+      this.marketplaceService.setWorkspaceTrusted(trusted);
       if (this.backend.isDesktop && root && !this.syncingTrustFromBackend) {
         if (
           this.lastBackendTrustState &&
@@ -1094,6 +1106,13 @@ export class IdeWorkbenchController {
       void this.backend.setUnsavedChangesState(dirty).catch(() => {
         // Ignore when running outside Tauri desktop runtime.
       });
+    });
+
+    effect(() => {
+      const modified = this.lspService.lastAppliedWorkspaceEditFiles();
+      if (modified.length > 0) {
+        void this.syncOpenFilesWithDisk(modified);
+      }
     });
 
     effect(() => {
@@ -2948,7 +2967,7 @@ export class IdeWorkbenchController {
   }
 
   onDiagnosticSelected(diag: LspDiagnostic): void {
-    const filePath = diag.uri.replace(/^file:\/\//, '');
+    const filePath = fileUriToPath(diag.uri);
     void this.openFileInEditor(filePath, diag.range.start.line + 1, diag.range.start.character + 1);
     this.toastService.show(`${diag.severity.toUpperCase()}: ${diag.message}`, {
       detail: `${basenameOf(filePath)}:${diag.range.start.line + 1}`,
@@ -3031,18 +3050,40 @@ export class IdeWorkbenchController {
           severity: 'success',
         });
         break;
-      case 'findInFiles':
+      case 'findInFiles': {
+        const targetDir = event.node.isDir
+          ? event.node.path
+          : this.parentDirectoryOf(event.node.path) || this.activeProjectRoot();
+        this.searchService.scopeKind.set('directory');
+        this.searchService.scopeDirectory.set(targetDir);
         this.ensureBottomTool('find');
+        this.searchService.requestQueryFocus();
         break;
+      }
       case 'gitHistory':
-        this.ensureBottomTool('git');
+        this.openGitSection('log', false, (git) => {
+          const rel = this.toRelativeRepoPath(event.node.path);
+          if (rel) {
+            git.filterByFilePath(rel);
+          }
+        });
         break;
       case 'compareWith':
         void this.compareNodeWithActiveFile(event.node);
         break;
-      case 'runFile':
-        this.executeCommandInTerminal(`node "${event.node.path}"`);
+      case 'runFile': {
+        const resolved = buildRunFileCommand(event.node.path);
+        if ('error' in resolved) {
+          this.toastService.show(resolved.error, {
+            detail: event.node.path,
+            severity: 'warning',
+          });
+          break;
+        }
+        const cwd = this.parentDirectoryOf(event.node.path) || this.activeProjectRoot();
+        this.executeCommandInTerminal(resolved.command, cwd);
         break;
+      }
       case 'showNpmScripts':
         this.showNpmScriptsInLeftSplit(event.node.path);
         break;
@@ -4090,10 +4131,12 @@ export class IdeWorkbenchController {
           severity: 'info',
         });
         break;
-      case 'openInBuiltInTerminal':
-        this.ensureBottomTool('terminal');
-        this.lastRunMessage.set(`Built-in Terminal opened at ${filePath}`);
+      case 'openInBuiltInTerminal': {
+        const targetDir = this.resolveDirectoryForPath(filePath);
+        this.openTerminalInDirectory(targetDir);
+        this.lastRunMessage.set(`Built-in Terminal opened at ${targetDir}`);
         break;
+      }
       case 'openInProjectView':
         this.ensureLeftTool('project');
         void this.explorerService.revealPath(filePath);
@@ -4413,6 +4456,36 @@ export class IdeWorkbenchController {
     }
   }
 
+  private openTerminalInDirectory(targetDir: string): void {
+    this.ensureBottomTool('terminal');
+    const dir = targetDir.trim() || this.activeProjectRoot();
+    const run = (shell: ShellConsoleHandle) => {
+      void shell.openNewTabInCwd(dir);
+    };
+    const current = this.shellRef();
+    if (current) {
+      run(current);
+    } else {
+      this.pendingShellAction.set(run);
+    }
+  }
+
+  private resolveDirectoryForPath(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      return this.activeProjectRoot();
+    }
+    const row = this.explorerService.visibleRows().find((r) => r.node.path === trimmed);
+    if (row) {
+      return row.node.isDir ? row.node.path : this.parentDirectoryOf(row.node.path);
+    }
+    const base = basenameOf(trimmed);
+    if (base.includes('.') && !base.startsWith('.')) {
+      return this.parentDirectoryOf(trimmed) || this.activeProjectRoot();
+    }
+    return trimmed;
+  }
+
   private executeCommandInTerminal(command: string, cwd?: string): void {
     this.ensureBottomTool('terminal');
     this.lastRunMessage.set(`Running: ${command}`);
@@ -4691,4 +4764,38 @@ export class IdeWorkbenchController {
     await this.backend.setUnsavedChangesState(false);
     await this.backend.confirmCloseWindow();
   }
+}
+
+export function quoteShellArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) {
+    return arg;
+  }
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildRunFileCommand(
+  filePath: string,
+): { readonly command: string } | { readonly error: string } {
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return { error: 'Cannot run an empty file path.' };
+  }
+  const lower = trimmed.toLowerCase();
+  const quoted = quoteShellArg(trimmed);
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return { command: `node ${quoted}` };
+  }
+  if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
+    return { command: `npx tsx ${quoted}` };
+  }
+  if (lower.endsWith('.sh') || lower.endsWith('.bash') || lower.endsWith('.zsh')) {
+    return { command: `sh ${quoted}` };
+  }
+  if (lower.endsWith('.py')) {
+    return { command: `python3 ${quoted}` };
+  }
+  if (lower.endsWith('.rs')) {
+    return { command: 'cargo run' };
+  }
+  return { error: `No default runner configured for "${basenameOf(trimmed)}".` };
 }

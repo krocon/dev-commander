@@ -60,18 +60,58 @@ export function fileUriToPath(uri: string): string {
   return decoded;
 }
 
+export function normalizeFsPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const asPath = /^file:\/\//i.test(trimmed) ? fileUriToPath(trimmed) : trimmed;
+  const slashes = asPath.replace(/\\/g, '/');
+  const stripped =
+    slashes.length > 1 && !/^[A-Za-z]:\/$/.test(slashes) ? slashes.replace(/\/+$/, '') : slashes;
+  return /^[A-Za-z]:\//.test(stripped)
+    ? `${stripped[0].toLowerCase()}${stripped.slice(1)}`
+    : stripped;
+}
+
+export function sameFsPath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  const na = normalizeFsPath(a);
+  const nb = normalizeFsPath(b);
+  if (!na || !nb) {
+    return false;
+  }
+  if (na === nb) {
+    return true;
+  }
+  if (/^[a-z]:\//.test(na) && /^[a-z]:\//.test(nb)) {
+    return na.toLowerCase() === nb.toLowerCase();
+  }
+  return false;
+}
+
 export function diagnosticKey(diag: LspDiagnostic): string {
   return `${diag.uri}:${diag.range.start.line}:${diag.range.start.character}:${diag.code ?? ''}:${diag.message}`;
 }
 
 export function formatDiagnosticFileName(uri: string): string {
-  const clean = uri.replace(/^file:\/\//, '');
+  const clean = normalizeFsPath(uri);
   const idx = clean.lastIndexOf('/');
   return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
-export function formatDiagnosticRelativePath(uri: string): string {
-  return uri.replace(/^file:\/\/\/workspace\/dev-commander\//, '').replace(/^file:\/\//, '');
+export function formatDiagnosticRelativePath(uri: string, workspaceRoot?: string | null): string {
+  const clean = normalizeFsPath(uri);
+  const normalizedRoot = workspaceRoot ? normalizeFsPath(workspaceRoot) : '';
+  if (normalizedRoot && clean.startsWith(`${normalizedRoot}/`)) {
+    return clean.slice(normalizedRoot.length + 1);
+  }
+  if (clean.startsWith('/workspace/dev-commander/')) {
+    return clean.slice('/workspace/dev-commander/'.length);
+  }
+  return clean;
 }
 
 export function formatSeverityLabel(severity: DiagnosticSeverity): string {
@@ -420,8 +460,13 @@ export class LspService {
   private readonly serversSignal = signal<readonly LspServerStatus[]>([]);
   private readonly diagnosticsSignal = signal<readonly LspDiagnostic[]>([]);
   private readonly activeFileUriSignal = signal<string | null>(
-    'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
+    this.injectedBackend === null
+      ? 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts'
+      : null,
   );
+  private readonly workspaceRootSignal = signal<string>('');
+  private readonly workspaceRevisionSignal = signal<number>(0);
+  private readonly lastAppliedWorkspaceEditFilesSignal = signal<readonly string[]>([]);
   private readonly scopeSignal = signal<ProblemsScope>('project');
   private readonly severityFilterSignal = signal<ProblemsSeverityFilter>('all');
   private readonly searchQuerySignal = signal<string>('');
@@ -448,6 +493,9 @@ export class LspService {
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
   readonly serverLogs = this.logsSignal.asReadonly();
+  readonly workspaceRoot = this.workspaceRootSignal.asReadonly();
+  readonly workspaceRevision = this.workspaceRevisionSignal.asReadonly();
+  readonly lastAppliedWorkspaceEditFiles = this.lastAppliedWorkspaceEditFilesSignal.asReadonly();
 
   readonly isDesktopLive = computed(() => Boolean(this.backend.isDesktopLive));
 
@@ -524,7 +572,7 @@ export class LspService {
     if (!activeUri) {
       return [];
     }
-    return all.filter((d) => d.uri === activeUri);
+    return all.filter((d) => sameFsPath(d.uri, activeUri));
   });
 
   readonly errorCount = computed(
@@ -600,22 +648,38 @@ export class LspService {
   }
 
   setWorkspaceRoot(root: string): void {
-    if (!root.trim()) {
+    const trimmed = root.trim();
+    if (!trimmed) {
+      this.workspaceRootSignal.set('');
+      this.backend.setWorkspaceRoot?.('');
       this.resetWorkspace();
       return;
     }
-    this.backend.setWorkspaceRoot?.(root);
+    const changed = this.workspaceRootSignal() !== trimmed;
+    this.workspaceRootSignal.set(trimmed);
+    if (changed) {
+      this.docVersions.clear();
+      this.logsSignal.set({});
+      this.diagnosticsSignal.set([]);
+      this.selectedDiagnosticKeySignal.set(null);
+      this.quickFixesSignal.set([]);
+      this.activeFileUriSignal.set(null);
+      this.workspaceRevisionSignal.update((rev) => rev + 1);
+    }
+    this.backend.setWorkspaceRoot?.(trimmed);
     void this.refresh();
   }
 
   resetWorkspace(): void {
     this.docVersions.clear();
+    this.logsSignal.set({});
     this.activeFileUriSignal.set(null);
     this.selectedDiagnosticKeySignal.set(null);
     this.quickFixesSignal.set([]);
     this.statusMessageSignal.set(null);
     this.errorMessageSignal.set(null);
-    if (this.backend.isDesktopLive) {
+    this.workspaceRevisionSignal.update((rev) => rev + 1);
+    if (this.injectedBackend !== null) {
       this.diagnosticsSignal.set([]);
     }
   }
@@ -888,8 +952,40 @@ export class LspService {
     }
   }
 
-  async applyQuickFix(action: LspCodeAction): Promise<void> {
+  async applyQuickFix(action: LspCodeAction): Promise<readonly string[]> {
     const target = this.selectedDiagnostic();
+    if (action.edit) {
+      if (this.backend.applyWorkspaceEdit) {
+        try {
+          const modified = await this.backend.applyWorkspaceEdit(action.edit);
+          const modifiedPaths = modified.map((entry) => fileUriToPath(entry));
+          this.lastAppliedWorkspaceEditFilesSignal.set(modifiedPaths);
+          if (target && this.injectedBackend === null) {
+            this.fallbackBackend.removeDiagnostic(target);
+          }
+          const remaining = await this.backend.getDiagnostics();
+          this.diagnosticsSignal.set(remaining);
+          this.quickFixesSignal.set([]);
+          this.errorMessageSignal.set(null);
+          this.statusMessageSignal.set(
+            `Applied quick fix: ${action.title} (${modifiedPaths.length} file${modifiedPaths.length === 1 ? '' : 's'} updated)`,
+          );
+          return modified;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.errorMessageSignal.set(`Failed to apply quick fix "${action.title}": ${msg}`);
+          this.statusMessageSignal.set(null);
+          return [];
+        }
+      }
+      if (this.injectedBackend !== null) {
+        this.errorMessageSignal.set(
+          `Quick fix "${action.title}" cannot be applied: active backend does not support workspace edits.`,
+        );
+        this.statusMessageSignal.set(null);
+        return [];
+      }
+    }
     if (target && this.injectedBackend === null) {
       this.fallbackBackend.removeDiagnostic(target);
       const remaining = await this.backend.getDiagnostics();
@@ -897,6 +993,7 @@ export class LspService {
     }
     this.quickFixesSignal.set([]);
     this.statusMessageSignal.set(`Applied quick fix: ${action.title}`);
+    return [];
   }
 
   async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {

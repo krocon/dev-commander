@@ -10,6 +10,7 @@ export interface ShellConsoleHandle {
     args?: readonly string[],
     cwd?: string,
   ): Promise<void>;
+  openNewTabInCwd(cwd: string): Promise<void>;
   launchProfileById(profileId: string, cwd?: string): Promise<void>;
   runCommandInActiveTab(command: string, cwd?: string): Promise<void>;
 }

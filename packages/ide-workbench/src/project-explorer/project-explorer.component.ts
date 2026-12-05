@@ -138,6 +138,7 @@ interface PendingMoveState {
           <label class="dc-prompt-label" for="dc-explorer-prompt-input">{{ prompt.title }}</label>
           <div class="dc-prompt-row">
             <input
+              #promptInput
               id="dc-explorer-prompt-input"
               type="text"
               class="dc-prompt-input"
@@ -186,6 +187,7 @@ interface PendingMoveState {
                 <div
                   role="treeitem"
                   class="dc-tree-row"
+                  [attr.data-row-path]="row.node.path"
                   [attr.draggable]="row.depth > 0 ? 'true' : null"
                   [class.selected]="selectedPath() === row.node.path"
                   [class.drop-target]="dropTargetPath() === row.node.path"
@@ -999,8 +1001,33 @@ export class ProjectExplorerComponent implements OnInit {
   }>();
 
   private readonly treeViewportRef = viewChild<ElementRef<HTMLElement>>('treeViewport');
+  private readonly promptInputRef = viewChild<ElementRef<HTMLInputElement>>('promptInput');
+  private hadOpenInlinePrompt = false;
 
   constructor() {
+    effect(() => {
+      const prompt = this.inlinePrompt();
+      if (prompt) {
+        this.hadOpenInlinePrompt = true;
+        queueMicrotask(() => {
+          const inputEl = this.promptInputRef()?.nativeElement;
+          if (!inputEl) {
+            return;
+          }
+          inputEl.focus();
+          if (prompt.mode === 'rename') {
+            const dotIdx = prompt.value.lastIndexOf('.');
+            inputEl.setSelectionRange(0, dotIdx > 0 ? dotIdx : prompt.value.length);
+          } else {
+            inputEl.select();
+          }
+        });
+      } else if (this.hadOpenInlinePrompt) {
+        this.hadOpenInlinePrompt = false;
+        this.focusSelectedTreeRow();
+      }
+    });
+
     effect((onCleanup) => {
       const el = this.treeViewportRef()?.nativeElement;
       if (!el) {
@@ -1151,73 +1178,170 @@ export class ProjectExplorerComponent implements OnInit {
 
   onRowKeydown(event: KeyboardEvent, row: FlatTreeRow): void {
     const rows = this.visibleRows();
-    const index = rows.findIndex((r) => r.id === row.id);
+    const selected = this.selectedPath();
+    const selectedIdx = selected ? rows.findIndex((r) => r.node.path === selected) : -1;
+    const index = selectedIdx >= 0 ? selectedIdx : rows.findIndex((r) => r.id === row.id);
     if (index < 0) {
       return;
     }
+    const activeRow = rows[index] ?? row;
 
     switch (event.key) {
       case 'ArrowDown': {
         event.preventDefault();
-        const next = rows[Math.min(rows.length - 1, index + 1)];
+        const nextIdx = Math.min(rows.length - 1, index + 1);
+        const next = rows[nextIdx];
         if (next) {
-          this.explorer.selectPath(next.node.path);
+          this.selectAndFocusRow(next, nextIdx);
         }
         break;
       }
       case 'ArrowUp': {
         event.preventDefault();
-        const prev = rows[Math.max(0, index - 1)];
+        const prevIdx = Math.max(0, index - 1);
+        const prev = rows[prevIdx];
         if (prev) {
-          this.explorer.selectPath(prev.node.path);
+          this.selectAndFocusRow(prev, prevIdx);
+        }
+        break;
+      }
+      case 'Home': {
+        event.preventDefault();
+        const first = rows[0];
+        if (first) {
+          this.selectAndFocusRow(first, 0);
+        }
+        break;
+      }
+      case 'End': {
+        event.preventDefault();
+        const lastIdx = rows.length - 1;
+        const last = rows[lastIdx];
+        if (last) {
+          this.selectAndFocusRow(last, lastIdx);
         }
         break;
       }
       case 'ArrowRight': {
         event.preventDefault();
-        if (row.node.isDir && !row.expanded) {
-          void this.explorer.expandDirectory(row.projectId, row.node.path);
+        if (activeRow.node.isDir && !activeRow.expanded) {
+          void this.explorer.expandDirectory(activeRow.projectId, activeRow.node.path);
+        } else if (activeRow.node.isDir && activeRow.expanded) {
+          const firstChild = rows[index + 1];
+          if (firstChild && firstChild.depth > activeRow.depth) {
+            this.selectAndFocusRow(firstChild, index + 1);
+          }
         }
         break;
       }
       case 'ArrowLeft': {
         event.preventDefault();
-        if (row.node.isDir && row.expanded) {
-          this.explorer.collapseDirectory(row.node.path);
+        if (activeRow.node.isDir && activeRow.expanded) {
+          this.explorer.collapseDirectory(activeRow.node.path);
+        } else if (activeRow.depth > 0) {
+          for (let i = index - 1; i >= 0; i -= 1) {
+            if (rows[i].depth < activeRow.depth) {
+              this.selectAndFocusRow(rows[i], i);
+              break;
+            }
+          }
         }
         break;
       }
       case 'Enter': {
         event.preventDefault();
-        if (row.node.isDir) {
-          void this.explorer.toggleDirectory(row.projectId, row.node.path);
+        if (activeRow.node.isDir) {
+          void this.explorer.toggleDirectory(activeRow.projectId, activeRow.node.path);
         } else {
-          this.fileOpened.emit(row.node);
+          this.fileOpened.emit(activeRow.node);
+        }
+        break;
+      }
+      case ' ': {
+        event.preventDefault();
+        if (activeRow.node.isDir) {
+          void this.explorer.toggleDirectory(activeRow.projectId, activeRow.node.path);
+        } else {
+          this.explorer.selectPath(activeRow.node.path);
         }
         break;
       }
       case 'F2': {
         event.preventDefault();
-        this.openRenamePrompt(row);
+        this.openRenamePrompt(activeRow);
         break;
       }
       case 'F6': {
         if (event.shiftKey) {
           event.preventDefault();
-          this.openRenamePrompt(row);
+          this.openRenamePrompt(activeRow);
         }
         break;
       }
       case 'Delete': {
         event.preventDefault();
-        if (row.depth > 0) {
-          this.requestDeleteConfirmation(row, false);
+        if (activeRow.depth > 0) {
+          this.requestDeleteConfirmation(activeRow, false);
         }
         break;
       }
       default:
         break;
     }
+  }
+
+  private selectAndFocusRow(row: FlatTreeRow, rowIndex: number): void {
+    this.explorer.selectPath(row.node.path);
+    const viewport = this.treeViewportRef()?.nativeElement;
+    if (viewport) {
+      const rowTop = rowIndex * ROW_HEIGHT_PX;
+      const rowBottom = rowTop + ROW_HEIGHT_PX;
+      const viewHeight = this.effectiveViewportHeight();
+      const curScroll = viewport.scrollTop;
+      if (rowTop < curScroll) {
+        viewport.scrollTop = rowTop;
+        this.scrollTopPx.set(rowTop);
+      } else if (rowBottom > curScroll + viewHeight) {
+        const nextScroll = Math.max(0, rowBottom - viewHeight);
+        viewport.scrollTop = nextScroll;
+        this.scrollTopPx.set(nextScroll);
+      }
+    }
+    this.focusTreeRowByPath(row.node.path);
+  }
+
+  private focusSelectedTreeRow(): void {
+    const selected = this.selectedPath();
+    if (selected) {
+      this.focusTreeRowByPath(selected);
+    }
+  }
+
+  private focusTreeRowByPath(path: string): void {
+    const attemptFocus = (): boolean => {
+      const viewport = this.treeViewportRef()?.nativeElement;
+      if (!viewport) {
+        return false;
+      }
+      const items = viewport.querySelectorAll<HTMLElement>('[role="treeitem"][data-row-path]');
+      for (const el of Array.from(items)) {
+        if (el.getAttribute('data-row-path') === path) {
+          el.focus();
+          return true;
+        }
+      }
+      return false;
+    };
+    if (attemptFocus()) {
+      return;
+    }
+    queueMicrotask(() => {
+      if (!attemptFocus() && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          attemptFocus();
+        });
+      }
+    });
   }
 
   openHeaderOverflowMenu(event: MouseEvent): void {
@@ -1439,7 +1563,11 @@ export class ProjectExplorerComponent implements OnInit {
         lowerName.endsWith('.mjs') ||
         lowerName.endsWith('.cjs') ||
         lowerName.endsWith('.ts') ||
-        lowerName.endsWith('.sh')
+        lowerName.endsWith('.mts') ||
+        lowerName.endsWith('.cts') ||
+        lowerName.endsWith('.sh') ||
+        lowerName.endsWith('.py') ||
+        lowerName.endsWith('.rs')
       ) {
         items.push({
           id: 'explorer.runFile',

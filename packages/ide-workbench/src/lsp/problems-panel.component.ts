@@ -707,6 +707,7 @@ export class ProblemsPanelComponent implements OnInit {
   );
 
   readonly problemsTableModel = computed<TableModelIf>(() => {
+    const workspaceRoot = this.lsp.workspaceRoot();
     const rows = this.lsp.filteredDiagnostics().map((diag) => ({
       severity: formatSeverityLabel(diag.severity).toUpperCase(),
       file: formatDiagnosticFileName(diag.uri),
@@ -714,7 +715,7 @@ export class ProblemsPanelComponent implements OnInit {
       message: diag.message,
       source: diag.source ?? '-',
       code: diag.code ?? '-',
-      path: formatDiagnosticRelativePath(diag.uri),
+      path: formatDiagnosticRelativePath(diag.uri, workspaceRoot),
     }));
 
     return TableFactory.createTableModel({

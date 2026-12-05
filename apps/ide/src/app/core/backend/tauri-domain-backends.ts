@@ -789,10 +789,7 @@ export class TauriLspBackend implements LspBackendApi {
   private workspaceRoot = '.';
 
   setWorkspaceRoot(root: string): void {
-    const trimmed = root.trim();
-    if (trimmed) {
-      this.workspaceRoot = trimmed;
-    }
+    this.workspaceRoot = root.trim();
   }
 
   async listServerStatuses(): Promise<readonly LspServerStatus[]> {

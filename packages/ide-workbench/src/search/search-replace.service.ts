@@ -834,6 +834,11 @@ export class SearchReplaceService {
   readonly scopeDirectory = signal<string>('');
   readonly openFiles = signal<readonly string[]>([]);
   readonly maxResults = signal<number>(2_000);
+  readonly focusQueryRequestSeq = signal<number>(0);
+
+  requestQueryFocus(): void {
+    this.focusQueryRequestSeq.update((seq) => seq + 1);
+  }
 
   private readonly hitsSignal = signal<readonly WorkspaceSearchHit[]>([]);
   private readonly selectedHitIndexSignal = signal<number>(0);

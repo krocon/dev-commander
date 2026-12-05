@@ -1,4 +1,15 @@
-import { Component, computed, inject, input, model, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DataGridComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -82,6 +93,7 @@ interface HighlightSegment {
       <form class="dc-find-controls" (submit)="onSubmit($event)">
         <div class="dc-input-row">
           <input
+            #findQueryInput
             type="search"
             class="dc-text-input"
             placeholder="Search in project..."
@@ -655,6 +667,7 @@ export class FindInFilesComponent {
   readonly openInToolWindow = output<boolean>();
 
   readonly tableApi = signal<TableApi | undefined>(undefined);
+  private readonly findQueryInputRef = viewChild<ElementRef<HTMLInputElement>>('findQueryInput');
 
   private readonly selectionModel = new SelectionModel('row', 'single');
 
@@ -710,6 +723,17 @@ export class FindInFilesComponent {
   });
 
   constructor() {
+    effect(() => {
+      const seq = this.searchService.focusQueryRequestSeq();
+      if (seq > 0) {
+        queueMicrotask(() => {
+          const el = this.findQueryInputRef()?.nativeElement;
+          el?.focus();
+          el?.select();
+        });
+      }
+    });
+
     this.selectionModel.addEventSelectionChangedListener({
       onSelectionChanged: (model) => {
         const selectedRows = model.getMergedRowIndices(this.searchService.hits().length);
