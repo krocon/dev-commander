@@ -1,19 +1,41 @@
 use crate::models::{
     EditorFrameBudgetSummary, IdeSelfProfileReport, IdeStartupPhaseMetric, IpcLatencySummary,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Target Super-Editor frame budget in milliseconds (`< 16ms` for 60 FPS interaction).
 pub const DEFAULT_EDITOR_FRAME_BUDGET_MS: f64 = 16.0;
+/// Maximum retained samples per IPC command and for editor frame history (bounded O(1) memory).
+pub const DEFAULT_MAX_RING_SAMPLES: usize = 4_096;
+/// Maximum retained cold-start phase records.
+const MAX_STARTUP_PHASES: usize = 256;
+
+#[derive(Debug, Clone, Default)]
+struct RingSampleSeries {
+    samples: VecDeque<f64>,
+    total_recorded: u64,
+}
+
+impl RingSampleSeries {
+    fn push(&mut self, value: f64, max_len: usize) {
+        self.total_recorded = self.total_recorded.saturating_add(1);
+        if self.samples.len() >= max_len {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(value);
+    }
+}
 
 /// Built-in IDE Self-Profiler tracking Cold-Start phases, Tauri IPC latency percentiles
-/// (`p50`/`p95`/`p99`), and Super-Editor frame times against the `< 16ms` budget.
+/// (`p50`/`p95`/`p99`), and Super-Editor frame times in bounded `VecDeque` ring buffers.
 #[derive(Debug, Clone)]
 pub struct IdeSelfProfiler {
     frame_budget_ms: f64,
+    max_ring_samples: usize,
     startup_phases: Vec<IdeStartupPhaseMetric>,
-    ipc_samples: BTreeMap<String, Vec<f64>>,
-    editor_frames_ms: Vec<f64>,
+    ipc_samples: BTreeMap<String, RingSampleSeries>,
+    editor_frames_ms: VecDeque<f64>,
+    total_editor_frames: u64,
 }
 
 impl Default for IdeSelfProfiler {
@@ -30,17 +52,37 @@ impl IdeSelfProfiler {
 
     #[must_use]
     pub fn with_frame_budget_ms(budget_ms: f64) -> Self {
+        Self::with_capacity(budget_ms, DEFAULT_MAX_RING_SAMPLES)
+    }
+
+    #[must_use]
+    pub fn with_capacity(budget_ms: f64, max_ring_samples: usize) -> Self {
         let valid_budget = if budget_ms.is_finite() && budget_ms > 0.0 {
             budget_ms
         } else {
             DEFAULT_EDITOR_FRAME_BUDGET_MS
         };
+        let cap = max_ring_samples.max(1);
         Self {
             frame_budget_ms: valid_budget,
+            max_ring_samples: cap,
             startup_phases: Vec::new(),
             ipc_samples: BTreeMap::new(),
-            editor_frames_ms: Vec::new(),
+            editor_frames_ms: VecDeque::with_capacity(cap.min(256)),
+            total_editor_frames: 0,
         }
+    }
+
+    /// Returns the number of currently retained samples `(retained_editor_frames, max_ipc_bucket_len)`.
+    #[must_use]
+    pub fn retained_sample_counts(&self) -> (usize, usize) {
+        let max_ipc = self
+            .ipc_samples
+            .values()
+            .map(|s| s.samples.len())
+            .max()
+            .unwrap_or(0);
+        (self.editor_frames_ms.len(), max_ipc)
     }
 
     /// Records a cold-start phase measurement (e.g., `Tauri Boot`, `Theme Init`, `Index Warmup`).
@@ -55,6 +97,9 @@ impl IdeSelfProfiler {
         let clean_duration = sanitize_ms(duration_ms);
         let clean_budget = sanitize_ms(budget_ms);
         let within_budget = clean_budget == 0.0 || clean_duration <= clean_budget;
+        if self.startup_phases.len() >= MAX_STARTUP_PHASES {
+            self.startup_phases.remove(0);
+        }
         self.startup_phases.push(IdeStartupPhaseMetric {
             phase: phase.into(),
             start_ms: clean_start,
@@ -64,18 +109,23 @@ impl IdeSelfProfiler {
         });
     }
 
-    /// Records a single Tauri IPC command latency observation (in milliseconds).
+    /// Records a single Tauri IPC command latency observation (in milliseconds) in a bounded ring buffer.
     pub fn record_ipc_latency(&mut self, command: impl Into<String>, duration_ms: f64) {
         let clean = sanitize_ms(duration_ms);
+        let cap = self.max_ring_samples;
         self.ipc_samples
             .entry(command.into())
             .or_default()
-            .push(clean);
+            .push(clean, cap);
     }
 
-    /// Records a single Super-Editor render frame duration (in milliseconds).
+    /// Records a single Super-Editor render frame duration (in milliseconds) in a bounded ring buffer.
     pub fn record_editor_frame(&mut self, frame_ms: f64) {
-        self.editor_frames_ms.push(sanitize_ms(frame_ms));
+        self.total_editor_frames = self.total_editor_frames.saturating_add(1);
+        if self.editor_frames_ms.len() >= self.max_ring_samples {
+            self.editor_frames_ms.pop_front();
+        }
+        self.editor_frames_ms.push_back(sanitize_ms(frame_ms));
     }
 
     /// Clears all recorded startup, IPC, and frame samples.
@@ -83,6 +133,7 @@ impl IdeSelfProfiler {
         self.startup_phases.clear();
         self.ipc_samples.clear();
         self.editor_frames_ms.clear();
+        self.total_editor_frames = 0;
     }
 
     /// Computes the structured [`IdeSelfProfileReport`] with startup totals, IPC percentiles,
@@ -98,16 +149,16 @@ impl IdeSelfProfiler {
         let mut all_ipc: Vec<f64> = Vec::new();
         let mut ipc_latencies: Vec<IpcLatencySummary> = Vec::with_capacity(self.ipc_samples.len());
 
-        for (command, samples) in &self.ipc_samples {
-            if samples.is_empty() {
+        for (command, series) in &self.ipc_samples {
+            if series.samples.is_empty() {
                 continue;
             }
-            all_ipc.extend_from_slice(samples);
-            let mut sorted = samples.clone();
+            all_ipc.extend(series.samples.iter().copied());
+            let mut sorted: Vec<f64> = series.samples.iter().copied().collect();
             sort_f64_asc(&mut sorted);
             ipc_latencies.push(IpcLatencySummary {
                 command: command.clone(),
-                call_count: sorted.len() as u64,
+                call_count: series.total_recorded,
                 p50_ms: percentile(&sorted, 50.0),
                 p95_ms: percentile(&sorted, 95.0),
                 p99_ms: percentile(&sorted, 99.0),
@@ -125,8 +176,8 @@ impl IdeSelfProfiler {
         let overall_ipc_p95_ms = percentile(&all_ipc, 95.0);
         let overall_ipc_p99_ms = percentile(&all_ipc, 99.0);
 
-        let editor_frame_budget =
-            compute_frame_budget(&self.editor_frames_ms, self.frame_budget_ms);
+        let frames_vec: Vec<f64> = self.editor_frames_ms.iter().copied().collect();
+        let editor_frame_budget = compute_frame_budget(&frames_vec, self.frame_budget_ms);
 
         IdeSelfProfileReport {
             total_cold_start_ms,
@@ -302,5 +353,23 @@ mod tests {
         assert!(report.overall_ipc_p95_ms <= report.overall_ipc_p99_ms);
         assert!(report.editor_frame_budget.p95_frame_ms < DEFAULT_EDITOR_FRAME_BUDGET_MS);
         assert_eq!(report.editor_frame_budget.dropped_frames, 1);
+    }
+
+    #[test]
+    fn bounds_ring_buffers_under_sustained_load_without_unbounded_growth() {
+        let mut profiler = IdeSelfProfiler::new();
+        for i in 0..25_000u64 {
+            profiler.record_ipc_latency("editor_get_frame", (i % 12) as f64 + 0.5);
+            profiler.record_editor_frame((i % 15) as f64 + 1.0);
+        }
+        let (retained_frames, retained_ipc) = profiler.retained_sample_counts();
+        assert_eq!(retained_frames, DEFAULT_MAX_RING_SAMPLES);
+        assert_eq!(retained_ipc, DEFAULT_MAX_RING_SAMPLES);
+        let report = profiler.report();
+        assert_eq!(report.ipc_latencies[0].call_count, 25_000);
+        assert_eq!(
+            report.editor_frame_budget.sample_count,
+            DEFAULT_MAX_RING_SAMPLES as u64
+        );
     }
 }

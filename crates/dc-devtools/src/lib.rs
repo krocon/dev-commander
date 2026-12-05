@@ -9,12 +9,17 @@
 //!   path-traversal protection, MIME resolution, and optional live-reload hook injection.
 
 pub mod cdp;
+pub mod client;
 pub mod models;
 pub mod static_server;
 
 pub use cdp::{
     CdpSessionState, MockCdpServer, SourceMapHint, compute_css_specificity,
     export_network_entry_as_curl, export_network_entry_as_http,
+};
+pub use client::{
+    CdpClient, CdpEvalResult, CdpStreamMessage, CdpTargetInfo, discover_cdp_targets,
+    validate_cdp_ws_url,
 };
 pub use models::{
     CdpCommand, CdpErrorDetail, CdpEvent, CdpResponse, ConsoleEntryLevel, ConsoleLogEntry,
@@ -23,6 +28,6 @@ pub use models::{
     NetworkTiming, PreviewDevicePreset, builtin_device_presets,
 };
 pub use static_server::{
-    LIVE_RELOAD_COMMENT, StaticPreviewServer, StaticServerConfig, inject_live_reload_html,
-    resolve_mime_type,
+    LIVE_RELOAD_COMMENT, LIVE_RELOAD_ENDPOINT, LiveReloadEvent, StaticPreviewServer,
+    StaticServerConfig, inject_live_reload_html, resolve_mime_type,
 };

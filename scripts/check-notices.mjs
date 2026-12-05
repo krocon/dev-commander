@@ -27,6 +27,7 @@ const requiredAttributions = [
   'yaml_serde',
   'reqwest',
   'rustls',
+  'tokio-tungstenite',
 ];
 
 const missing = requiredAttributions.filter(

@@ -4,6 +4,7 @@ use tauri::{Emitter, Manager};
 mod ai_commands;
 mod commands;
 mod debug_test_http_commands;
+mod devtools_profiler_commands;
 mod editor_commands;
 mod git_commands;
 mod indexer_arch_commands;
@@ -18,8 +19,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::BackendState::default())
         .setup(|app| {
+            let boot_start = std::time::Instant::now();
             let native_menu = menu::build_native_menu(app.handle())?;
             app.set_menu(native_menu)?;
+            let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
+            let state = app.state::<commands::BackendState>();
+            if let Ok(mut prof) = state.self_profiler.lock() {
+                prof.record_startup_phase("Tauri Boot & Native Menu", 0.0, menu_ms, 150.0);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -380,7 +387,17 @@ pub fn run() {
             wave3_commands::ai_code_review,
             wave3_commands::ai_generate_docs,
             wave3_commands::ai_suggest_terminal_command,
-            wave3_commands::devtools_mock_snapshot,
+            devtools_profiler_commands::devtools_start_preview_server,
+            devtools_profiler_commands::devtools_stop_preview_server,
+            devtools_profiler_commands::devtools_list_preview_servers,
+            devtools_profiler_commands::devtools_discover_cdp_targets,
+            devtools_profiler_commands::devtools_cdp_connect,
+            devtools_profiler_commands::devtools_cdp_disconnect,
+            devtools_profiler_commands::devtools_cdp_evaluate,
+            devtools_profiler_commands::devtools_cdp_get_dom,
+            devtools_profiler_commands::devtools_cdp_inspect_node,
+            devtools_profiler_commands::devtools_cdp_reload,
+            devtools_profiler_commands::devtools_cdp_snapshot,
             wave3_commands::http_parse_api_spec,
             wave3_commands::http_generate_endpoint_request,
             wave3_commands::debug_list_attachable_processes,
@@ -432,8 +449,16 @@ pub fn run() {
             sql_docker_commands::docker_run_container,
             sql_docker_commands::docker_registry_list_repos,
             sql_docker_commands::docker_registry_list_tags,
-            wave3_commands::profile_mock_cpu,
-            wave3_commands::profile_mock_heap_delta,
+            devtools_profiler_commands::profile_load_cpu_file,
+            devtools_profiler_commands::profile_compare_cpu_files,
+            devtools_profiler_commands::profile_load_heap_file,
+            devtools_profiler_commands::profile_compare_heap_files,
+            devtools_profiler_commands::profile_capture_v8_cpu,
+            devtools_profiler_commands::profile_capture_v8_heap,
+            devtools_profiler_commands::profile_detect_native_profilers,
+            devtools_profiler_commands::profile_record_editor_frame,
+            devtools_profiler_commands::profile_record_ipc_sample,
+            devtools_profiler_commands::profile_reset_ide_self,
             wave3_commands::profile_ide_self,
             wave3_commands::marketplace_search,
             wave3_commands::marketplace_run_sample_sandbox,

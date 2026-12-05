@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   ApiExplorerEndpoint,
   ApiExplorerProtocol,
@@ -12,6 +12,64 @@ import {
   PreviewTarget,
   WebStudioHttpRequestEvent,
 } from './web-studio.models';
+
+export interface PreviewServerHandle {
+  readonly id: string;
+  readonly url: string;
+  readonly port: number;
+  readonly rootDir: string;
+  readonly liveReload: boolean;
+}
+
+export interface CdpTargetDescriptor {
+  readonly id: string;
+  readonly title: string;
+  readonly targetType: string;
+  readonly url: string;
+  readonly webSocketDebuggerUrl: string;
+}
+
+export interface BackendDevToolsSnapshot {
+  readonly consoleRows: readonly DevToolsConsoleRow[];
+  readonly networkRows: readonly DevToolsNetworkRow[];
+  readonly domNodes: readonly DevToolsDomNode[];
+}
+
+export interface BackendCdpEvalResult {
+  readonly valuePreview: string;
+  readonly valueType: string;
+  readonly isException: boolean;
+  readonly exceptionText?: string | null;
+}
+
+export interface WebStudioBackendApi {
+  startPreviewServer(
+    rootDir: string,
+    port?: number,
+    injectLiveReload?: boolean,
+  ): Promise<PreviewServerHandle>;
+  stopPreviewServer(serverId: string): Promise<boolean>;
+  listPreviewServers(): Promise<readonly PreviewServerHandle[]>;
+  discoverCdpTargets(port: number): Promise<readonly CdpTargetDescriptor[]>;
+  connectCdp(
+    wsUrl: string,
+    onUpdate: (snapshot: BackendDevToolsSnapshot) => void,
+  ): Promise<BackendDevToolsSnapshot>;
+  disconnectCdp(): Promise<boolean>;
+  evaluateCdp(expression: string): Promise<BackendCdpEvalResult>;
+  getDom(depth?: number): Promise<BackendDevToolsSnapshot>;
+  inspectNode(nodeId: number): Promise<BackendDevToolsSnapshot>;
+  reloadCdp(ignoreCache?: boolean): Promise<void>;
+  parseApiSpec(spec: string, isGraphql: boolean): Promise<readonly ApiExplorerEndpoint[]>;
+}
+
+export const WEB_STUDIO_BACKEND_API = new InjectionToken<WebStudioBackendApi | null>(
+  'DC_WEB_STUDIO_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
 
 export const WEB_STUDIO_DEVICE_PRESETS: readonly DevicePreset[] = [
   { id: 'iphone', name: 'iPhone 390x844', width: 390, height: 844, category: 'mobile', dpr: 3 },
@@ -590,14 +648,20 @@ function formatConsoleTime(): string {
 
 @Injectable({ providedIn: 'root' })
 export class WebStudioService {
+  private readonly backend = inject(WEB_STUDIO_BACKEND_API, { optional: true });
   private seq = 300;
+  private activePreviewServerId: string | null = null;
+
+  readonly isDesktopBacked = this.backend !== null;
+  readonly workspaceRoot = signal<string>('');
+  readonly discoveredCdpTargets = signal<readonly CdpTargetDescriptor[]>([]);
 
   // --- Live Preview ---
   readonly devicePresets = WEB_STUDIO_DEVICE_PRESETS;
   readonly previewThemes = WEB_STUDIO_PREVIEW_THEMES;
 
-  readonly previewTargets = signal<readonly PreviewTarget[]>(INITIAL_TARGETS);
-  readonly activePreviewUrl = signal<string>(INITIAL_TARGETS[0].url);
+  readonly previewTargets = signal<readonly PreviewTarget[]>(this.backend ? [] : INITIAL_TARGETS);
+  readonly activePreviewUrl = signal<string>(this.backend ? '' : INITIAL_TARGETS[0].url);
   readonly selectedPresetId = signal<string>(WEB_STUDIO_DEVICE_PRESETS[3].id);
   readonly rotated = signal<boolean>(false);
   readonly previewZoom = signal<number>(100);
@@ -618,19 +682,35 @@ export class WebStudioService {
   });
 
   // --- Component Preview ---
-  readonly stories = signal<readonly ComponentStoryItem[]>(INITIAL_STORIES);
-  readonly selectedStoryId = signal<string>(INITIAL_STORIES[0].id);
+  readonly stories = signal<readonly ComponentStoryItem[]>(this.backend ? [] : INITIAL_STORIES);
+  readonly selectedStoryId = signal<string>(this.backend ? '' : INITIAL_STORIES[0].id);
   readonly previewThemeId = signal<string>('islands-dark');
 
   readonly selectedStory = computed<ComponentStoryItem>(
-    () => this.stories().find((story) => story.id === this.selectedStoryId()) ?? this.stories()[0],
+    () =>
+      this.stories().find((story) => story.id === this.selectedStoryId()) ??
+      this.stories()[0] ?? {
+        id: '',
+        componentName: 'No component story loaded',
+        framework: 'Angular',
+        filePath: '',
+        relPath: '',
+        line: 1,
+        description: 'Open a workspace component or attach a live preview server.',
+        wcagContrastRatio: 7.0,
+        props: [],
+      },
   );
 
-  // --- Integrated DevTools (Mock CDP) ---
-  readonly cdpConnected = signal<boolean>(true);
-  readonly cdpEndpoint = signal<string>('ws://127.0.0.1:9222/devtools/page/dc-1460');
+  // --- Integrated DevTools (Live CDP on Desktop) ---
+  readonly cdpConnected = signal<boolean>(!this.backend);
+  readonly cdpEndpoint = signal<string>(
+    this.backend ? '' : 'ws://127.0.0.1:9222/devtools/page/dc-1460',
+  );
 
-  readonly consoleRows = signal<readonly DevToolsConsoleRow[]>(INITIAL_CONSOLE_ROWS);
+  readonly consoleRows = signal<readonly DevToolsConsoleRow[]>(
+    this.backend ? [] : INITIAL_CONSOLE_ROWS,
+  );
   readonly consoleLevelFilter = signal<'all' | DevToolsConsoleLevel>('all');
   readonly consoleSearchQuery = signal<string>('');
 
@@ -650,9 +730,13 @@ export class WebStudioService {
     });
   });
 
-  readonly networkRows = signal<readonly DevToolsNetworkRow[]>(INITIAL_NETWORK_ROWS);
+  readonly networkRows = signal<readonly DevToolsNetworkRow[]>(
+    this.backend ? [] : INITIAL_NETWORK_ROWS,
+  );
   readonly networkFilterQuery = signal<string>('');
-  readonly selectedNetworkId = signal<string | null>(INITIAL_NETWORK_ROWS[0].id);
+  readonly selectedNetworkId = signal<string | null>(
+    this.backend ? null : INITIAL_NETWORK_ROWS[0].id,
+  );
 
   readonly filteredNetworkRows = computed<readonly DevToolsNetworkRow[]>(() => {
     const query = this.networkFilterQuery().trim().toLowerCase();
@@ -674,9 +758,9 @@ export class WebStudioService {
     return list.find((row) => row.id === id) ?? list[0] ?? null;
   });
 
-  readonly domNodes = signal<readonly DevToolsDomNode[]>(INITIAL_DOM_NODES);
+  readonly domNodes = signal<readonly DevToolsDomNode[]>(this.backend ? [] : INITIAL_DOM_NODES);
   readonly domSearchQuery = signal<string>('');
-  readonly selectedDomNodeId = signal<string>(INITIAL_DOM_NODES[1].id);
+  readonly selectedDomNodeId = signal<string>(this.backend ? '' : INITIAL_DOM_NODES[1].id);
 
   readonly filteredDomNodes = computed<readonly DevToolsDomNode[]>(() => {
     const query = this.domSearchQuery().trim().toLowerCase();
@@ -693,16 +777,208 @@ export class WebStudioService {
 
   readonly selectedDomNode = computed<DevToolsDomNode>(
     () =>
-      this.domNodes().find((node) => node.id === this.selectedDomNodeId()) ?? this.domNodes()[0],
+      this.domNodes().find((node) => node.id === this.selectedDomNodeId()) ??
+      this.domNodes()[0] ?? {
+        id: '',
+        tag: 'document',
+        classes: [],
+        attributes: [],
+        depth: 0,
+        sourceFile: '',
+        relPath: '',
+        sourceLine: 1,
+        boxModel: {
+          marginTop: 0,
+          marginRight: 0,
+          marginBottom: 0,
+          marginLeft: 0,
+          borderTop: 0,
+          borderRight: 0,
+          borderBottom: 0,
+          borderLeft: 0,
+          paddingTop: 0,
+          paddingRight: 0,
+          paddingBottom: 0,
+          paddingLeft: 0,
+          contentWidth: 0,
+          contentHeight: 0,
+        },
+        matchedRules: [],
+      },
   );
 
   // --- API Explorer ---
-  readonly apiEndpoints = signal<readonly ApiExplorerEndpoint[]>(INITIAL_API_ENDPOINTS);
+  readonly apiEndpoints = signal<readonly ApiExplorerEndpoint[]>(
+    this.backend ? [] : INITIAL_API_ENDPOINTS,
+  );
   readonly apiProtocolFilter = signal<'all' | ApiExplorerProtocol>('all');
   readonly apiSearchQuery = signal<string>('');
-  readonly selectedEndpointId = signal<string>(INITIAL_API_ENDPOINTS[0].id);
+  readonly selectedEndpointId = signal<string>(this.backend ? '' : INITIAL_API_ENDPOINTS[0].id);
   readonly lastGeneratedHttpText = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
+
+  /** Hydrates active loopback preview servers for `workspaceRoot` on desktop. */
+  async hydrateWorkspace(workspaceRoot: string): Promise<void> {
+    const clean = workspaceRoot.trim();
+    if (clean) {
+      this.workspaceRoot.set(clean);
+    }
+    if (!this.backend) {
+      return;
+    }
+    try {
+      const running = await this.backend.listPreviewServers();
+      const mapped: PreviewTarget[] = running.map((s) => ({
+        id: s.id,
+        label: `Static Live-Reload (:${s.port})`,
+        url: `${s.url}/`,
+        port: s.port,
+        source: 'staticServer',
+        running: true,
+      }));
+      this.previewTargets.set(mapped);
+      if (mapped.length > 0 && !this.activePreviewUrl()) {
+        this.activePreviewServerId = mapped[0].id;
+        this.staticServerRunning.set(true);
+        this.activePreviewUrl.set(mapped[0].url);
+      }
+    } catch {
+      // Leave clean empty targets list if no server is running.
+    }
+  }
+
+  async startStaticPreviewServer(
+    rootDir = this.workspaceRoot(),
+  ): Promise<PreviewServerHandle | null> {
+    if (!this.backend || !rootDir) {
+      return null;
+    }
+    try {
+      const handle = await this.backend.startPreviewServer(rootDir, 0, true);
+      this.activePreviewServerId = handle.id;
+      this.staticServerRunning.set(true);
+      const url = `${handle.url}/`;
+      this.activePreviewUrl.set(url);
+      const target: PreviewTarget = {
+        id: handle.id,
+        label: `Static Live-Reload (:${handle.port})`,
+        url,
+        port: handle.port,
+        source: 'staticServer',
+        running: true,
+      };
+      this.previewTargets.update((prev) => [
+        target,
+        ...prev.filter((item) => item.id !== handle.id),
+      ]);
+      this.statusMessage.set(
+        `Started live-reload preview server on ${url} (SSE /___dc_live_reload active).`,
+      );
+      return handle;
+    } catch (err) {
+      this.statusMessage.set(
+        `Failed to start preview server: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  async stopStaticPreviewServer(): Promise<boolean> {
+    if (!this.backend || !this.activePreviewServerId) {
+      this.staticServerRunning.set(false);
+      return false;
+    }
+    const id = this.activePreviewServerId;
+    const stopped = await this.backend.stopPreviewServer(id).catch(() => false);
+    this.activePreviewServerId = null;
+    this.staticServerRunning.set(false);
+    this.previewTargets.update((prev) => prev.filter((t) => t.id !== id));
+    this.statusMessage.set('Stopped static live-reload preview server.');
+    return stopped;
+  }
+
+  async discoverCdp(port = 9222): Promise<readonly CdpTargetDescriptor[]> {
+    if (!this.backend) {
+      return [];
+    }
+    try {
+      const targets = await this.backend.discoverCdpTargets(port);
+      this.discoveredCdpTargets.set(targets);
+      this.statusMessage.set(
+        targets.length > 0
+          ? `Discovered ${targets.length} CDP target(s) on 127.0.0.1:${port}.`
+          : `No inspectable CDP targets on 127.0.0.1:${port}. Start Chrome with --remote-debugging-port=${port}.`,
+      );
+      return targets;
+    } catch (err) {
+      this.discoveredCdpTargets.set([]);
+      this.statusMessage.set(
+        `CDP discovery failed on :${port}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [];
+    }
+  }
+
+  async connectCdp(wsUrl: string): Promise<boolean> {
+    if (!this.backend) {
+      return false;
+    }
+    try {
+      const snap = await this.backend.connectCdp(wsUrl, (update) => {
+        this.applyDevToolsSnapshot(update);
+      });
+      this.cdpConnected.set(true);
+      this.cdpEndpoint.set(wsUrl);
+      this.applyDevToolsSnapshot(snap);
+      this.statusMessage.set(`Connected live CDP session to ${wsUrl}.`);
+      return true;
+    } catch (err) {
+      this.cdpConnected.set(false);
+      this.statusMessage.set(
+        `CDP connect failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  async disconnectCdp(): Promise<void> {
+    if (this.backend) {
+      await this.backend.disconnectCdp().catch(() => false);
+    }
+    this.cdpConnected.set(false);
+    this.cdpEndpoint.set('');
+    this.statusMessage.set('Disconnected CDP DevTools session.');
+  }
+
+  async parseApiSpecification(
+    spec: string,
+    isGraphql: boolean,
+  ): Promise<readonly ApiExplorerEndpoint[]> {
+    if (!this.backend) {
+      return this.apiEndpoints();
+    }
+    const endpoints = await this.backend.parseApiSpec(spec, isGraphql);
+    this.apiEndpoints.set(endpoints);
+    this.selectedEndpointId.set(endpoints[0]?.id ?? '');
+    this.statusMessage.set(
+      `Parsed ${endpoints.length} endpoint(s) from ${isGraphql ? 'GraphQL' : 'OpenAPI'} spec.`,
+    );
+    return endpoints;
+  }
+
+  private applyDevToolsSnapshot(snap: BackendDevToolsSnapshot): void {
+    this.consoleRows.set(snap.consoleRows);
+    this.networkRows.set(snap.networkRows);
+    if (snap.domNodes.length > 0) {
+      this.domNodes.set(snap.domNodes);
+      if (!this.selectedDomNodeId()) {
+        this.selectedDomNodeId.set(snap.domNodes[0].id);
+      }
+    }
+    if (snap.networkRows.length > 0 && !this.selectedNetworkId()) {
+      this.selectedNetworkId.set(snap.networkRows[0].id);
+    }
+  }
 
   readonly filteredEndpoints = computed<readonly ApiExplorerEndpoint[]>(() => {
     const protocol = this.apiProtocolFilter();
@@ -748,10 +1024,22 @@ export class WebStudioService {
 
   reloadPreview(): void {
     this.previewReloadCount.update((count) => count + 1);
-    this.statusMessage.set(`Reloaded live preview at ${this.activePreviewUrl()}.`);
+    if (this.backend && this.cdpConnected()) {
+      void this.backend.reloadCdp(false);
+    }
+    this.statusMessage.set(`Reloaded live preview at ${this.activePreviewUrl() || '(no target)'}.`);
   }
 
   toggleStaticServer(): boolean {
+    if (this.backend) {
+      if (this.staticServerRunning()) {
+        void this.stopStaticPreviewServer();
+        return false;
+      }
+      void this.startStaticPreviewServer();
+      return true;
+    }
+
     let running = false;
     this.staticServerRunning.update((prev) => {
       running = !prev;
@@ -820,6 +1108,60 @@ export class WebStudioService {
     const clean = expression.trim();
     if (!clean) {
       return null;
+    }
+
+    if (this.backend) {
+      if (!this.cdpConnected()) {
+        const disconnectedRow: DevToolsConsoleRow = {
+          id: this.nextId('con'),
+          level: 'warn',
+          timestamp: formatConsoleTime(),
+          message: `> ${clean}  =>  Not connected to a CDP target (attach to Chrome/Node first).`,
+          sourceOrigin: 'cdp:offline',
+          stackFrames: [],
+        };
+        this.consoleRows.update((rows) => [...rows, disconnectedRow]);
+        return disconnectedRow;
+      }
+      const pendingId = this.nextId('con');
+      const pendingRow: DevToolsConsoleRow = {
+        id: pendingId,
+        level: 'log',
+        timestamp: formatConsoleTime(),
+        message: `> ${clean}`,
+        sourceOrigin: 'cdp:eval',
+        stackFrames: [],
+      };
+      this.consoleRows.update((rows) => [...rows, pendingRow]);
+      void this.backend
+        .evaluateCdp(clean)
+        .then((res) => {
+          this.consoleRows.update((rows) =>
+            rows.map((r) =>
+              r.id === pendingId
+                ? {
+                    ...r,
+                    level: res.isException ? 'error' : 'log',
+                    message: `> ${clean}  =>  ${res.valuePreview}`,
+                  }
+                : r,
+            ),
+          );
+        })
+        .catch((err) => {
+          this.consoleRows.update((rows) =>
+            rows.map((r) =>
+              r.id === pendingId
+                ? {
+                    ...r,
+                    level: 'error',
+                    message: `> ${clean}  =>  Error: ${err instanceof Error ? err.message : String(err)}`,
+                  }
+                : r,
+            ),
+          );
+        });
+      return pendingRow;
     }
 
     let evaluated = `Evaluated(${clean})`;

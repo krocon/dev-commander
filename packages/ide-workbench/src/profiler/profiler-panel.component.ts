@@ -105,6 +105,36 @@ const ROW_GAP = 2;
         </div>
 
         <div class="dc-pf-row">
+          @if (profiler.isDesktopBacked) {
+            <button
+              type="button"
+              class="dc-pf-btn"
+              title="Open .cpuprofile or .folded file from disk"
+              (click)="profiler.openCpuProfileFile()"
+            >
+              <dc-icon name="folder-open" [size]="11" />
+              <span>Open CPU</span>
+            </button>
+            <button
+              type="button"
+              class="dc-pf-btn"
+              title="Compare two CPU profile files"
+              (click)="profiler.compareCpuProfileFiles()"
+            >
+              <dc-icon name="git-diff" [size]="11" />
+              <span>Diff CPU</span>
+            </button>
+            <button
+              type="button"
+              class="dc-pf-btn"
+              title="Compare two V8 .heapsnapshot files"
+              (click)="profiler.compareHeapSnapshotFiles()"
+            >
+              <dc-icon name="layers" [size]="11" />
+              <span>Diff Heap</span>
+            </button>
+          }
+
           <button
             type="button"
             class="dc-pf-btn"
@@ -126,6 +156,19 @@ const ROW_GAP = 2;
             <dc-icon name="activity" [size]="11" />
             <span>Diff</span>
           </button>
+
+          @if (profiler.diffMode()) {
+            <button
+              type="button"
+              class="dc-pf-chip"
+              [class.active]="profiler.diffNormalized()"
+              [attr.aria-pressed]="profiler.diffNormalized()"
+              title="Toggle share-normalized percentage diff vs absolute microseconds"
+              (click)="profiler.toggleDiffNormalized()"
+            >
+              <span>{{ profiler.diffNormalized() ? 'Normalized %' : 'Absolute' }}</span>
+            </button>
+          }
         </div>
       </header>
 

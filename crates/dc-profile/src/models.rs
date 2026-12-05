@@ -105,6 +105,10 @@ pub struct DiffFlameNode {
     pub after_us: u64,
     pub delta_us: i64,
     pub delta_pct: f64,
+    #[serde(default)]
+    pub before_pct: f64,
+    #[serde(default)]
+    pub after_pct: f64,
 }
 
 /// Complete aggregated CPU profiling report including flamegraph, call tree, hotspots, and heat map.
@@ -218,6 +222,8 @@ mod tests {
             after_us: 1_500,
             delta_us: 500,
             delta_pct: 50.0,
+            before_pct: 20.0,
+            after_pct: 30.0,
         };
         let json = serde_json::to_string(&diff).expect("serialize DiffFlameNode");
         assert!(json.contains("\"filePath\":\"src/parser.rs\""));

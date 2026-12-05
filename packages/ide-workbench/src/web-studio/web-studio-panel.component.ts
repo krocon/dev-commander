@@ -1,4 +1,14 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -79,9 +89,13 @@ const API_PROTOCOLS: readonly {
           </span>
           <span
             class="dc-ws-demo-badge"
-            title="Simulated preview until real CDP/server is attached"
+            [title]="
+              studio.cdpConnected() || studio.staticServerRunning()
+                ? 'Live loopback server / CDP session active'
+                : 'Attach to Chrome/Dev Server or start the built-in static live-reload server'
+            "
           >
-            Preview
+            {{ studio.cdpConnected() || studio.staticServerRunning() ? 'Live' : 'Idle' }}
           </span>
         </div>
 
@@ -108,12 +122,21 @@ const API_PROTOCOLS: readonly {
           <button
             type="button"
             class="dc-ws-chip"
+            (click)="onDiscoverCdp()"
+            title="Discover Chrome/Edge/Node CDP targets on 127.0.0.1:9222"
+          >
+            <dc-icon name="network" [size]="11" />
+            <span>{{ studio.cdpConnected() ? 'CDP Active' : 'Attach CDP :9222' }}</span>
+          </button>
+          <button
+            type="button"
+            class="dc-ws-chip"
             [class.active]="studio.staticServerRunning()"
             [attr.aria-pressed]="studio.staticServerRunning()"
             (click)="studio.toggleStaticServer()"
           >
             <dc-icon [name]="studio.staticServerRunning() ? 'stop' : 'play'" [size]="11" />
-            <span>{{ studio.staticServerRunning() ? ':8088 On' : 'Static Server' }}</span>
+            <span>{{ studio.staticServerRunning() ? 'Server On' : 'Static Server' }}</span>
           </button>
         </div>
       </header>
@@ -216,34 +239,68 @@ const API_PROTOCOLS: readonly {
                   <span class="dc-ws-tag">Reload #{{ studio.previewReloadCount() }}</span>
                 </div>
                 <div class="dc-ws-device-canvas">
-                  <div class="dc-ws-mock-hero">
-                    <span class="dc-ws-strong">Responsive Live Preview Surface</span>
-                    <p class="dc-ws-muted">
-                      Connected via loopback CDP bridge ({{ studio.cdpEndpoint() }}). Device:
-                      {{ studio.selectedDevicePreset().name }}
-                      {{ studio.rotated() ? '(Landscape)' : '(Portrait / Standard)' }}.
-                    </p>
-                    <div class="dc-ws-row">
-                      <button
-                        type="button"
-                        class="dc-ws-btn dc-ws-btn-accent"
-                        (click)="openDomInspector()"
-                      >
-                        <dc-icon name="layers" [size]="12" />
-                        <span>Inspect DOM &amp; CSS</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="dc-ws-btn"
-                        (click)="
-                          emitLocation('/workspace/apps/ide/src/app/app.html', 1, 'Preview entry')
-                        "
-                      >
-                        <dc-icon name="file-code" [size]="12" />
-                        <span>Open Template</span>
-                      </button>
+                  @if (safePreviewIframeUrl()) {
+                    <iframe
+                      #previewFrame
+                      class="dc-ws-live-iframe"
+                      title="Dev Commander Live Web Preview"
+                      [style.height.px]="scaledFrameHeight()"
+                      sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+                    ></iframe>
+                  } @else {
+                    <div class="dc-ws-mock-hero">
+                      <span class="dc-ws-strong">
+                        {{
+                          studio.isDesktopBacked
+                            ? 'Attach to Chrome / Dev Server or Start Live-Reload Server'
+                            : 'Responsive Live Preview Surface'
+                        }}
+                      </span>
+                      <p class="dc-ws-muted">
+                        @if (studio.isDesktopBacked) {
+                          Start the built-in loopback static server (SSE live reload) or enter a
+                          local dev-server URL (<code>http://127.0.0.1:*</code> /
+                          <code>http://localhost:*</code>). To stream live Console/Network/DOM,
+                          launch Chrome with <code>--remote-debugging-port=9222</code> and click
+                          Attach CDP.
+                        } @else {
+                          Device: {{ studio.selectedDevicePreset().name }}
+                          {{ studio.rotated() ? '(Landscape)' : '(Portrait / Standard)' }}.
+                        }
+                      </p>
+                      <div class="dc-ws-row">
+                        <button
+                          type="button"
+                          class="dc-ws-btn dc-ws-btn-accent"
+                          (click)="studio.toggleStaticServer()"
+                        >
+                          <dc-icon name="play" [size]="12" />
+                          <span>Start Static Live-Reload Server</span>
+                        </button>
+                        <button type="button" class="dc-ws-btn" (click)="onDiscoverCdp()">
+                          <dc-icon name="network" [size]="12" />
+                          <span>Discover CDP :9222</span>
+                        </button>
+                        <button type="button" class="dc-ws-btn" (click)="openDomInspector()">
+                          <dc-icon name="layers" [size]="12" />
+                          <span>Inspect DOM &amp; CSS</span>
+                        </button>
+                      </div>
+                      @if (studio.discoveredCdpTargets().length > 0) {
+                        <div class="dc-ws-row">
+                          @for (t of studio.discoveredCdpTargets(); track t.id) {
+                            <button
+                              type="button"
+                              class="dc-ws-chip"
+                              (click)="studio.connectCdp(t.webSocketDebuggerUrl)"
+                            >
+                              Attach: {{ t.title || t.url }}
+                            </button>
+                          }
+                        </div>
+                      }
                     </div>
-                  </div>
+                  }
                 </div>
               </div>
             </div>
@@ -1052,6 +1109,15 @@ const API_PROTOCOLS: readonly {
       background: var(--dc-bg-surface-alt);
     }
 
+    .dc-ws-live-iframe {
+      display: block;
+      width: 100%;
+      min-height: 260px;
+      border: 0;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+    }
+
     .dc-ws-split {
       flex: 1;
       min-height: 0;
@@ -1313,6 +1379,7 @@ const API_PROTOCOLS: readonly {
 })
 export class WebStudioPanelComponent {
   readonly studio = inject(WebStudioService);
+  private readonly previewFrameRef = viewChild<ElementRef<HTMLIFrameElement>>('previewFrame');
 
   readonly initialTab = input<WebStudioTab>('preview');
 
@@ -1343,6 +1410,42 @@ export class WebStudioPanelComponent {
   readonly scaledFrameWidth = computed<number>(() =>
     Math.round((this.studio.effectiveViewport().width * this.studio.previewZoom()) / 100),
   );
+
+  readonly scaledFrameHeight = computed<number>(() =>
+    Math.max(
+      260,
+      Math.min(
+        720,
+        Math.round((this.studio.effectiveViewport().height * this.studio.previewZoom()) / 100),
+      ),
+    ),
+  );
+
+  /** Only permits real embedded iframe rendering for safe loopback preview URLs on desktop or explicit preview servers. */
+  readonly safePreviewIframeUrl = computed<string | null>(() => {
+    const raw = this.studio.activePreviewUrl().trim();
+    if (!raw) {
+      return null;
+    }
+    const isLoopbackHttp = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/.*)?$/i.test(raw);
+    if (!isLoopbackHttp) {
+      return null;
+    }
+    // Only render live iframe when desktop-backed or static preview server is explicitly running.
+    if (!this.studio.isDesktopBacked && !this.studio.staticServerRunning()) {
+      return null;
+    }
+    const sep = raw.includes('?') ? '&' : '?';
+    return `${raw}${sep}__dc_r=${this.studio.previewReloadCount()}`;
+  });
+
+  onDiscoverCdp(): void {
+    void this.studio.discoverCdp(9222).then((targets) => {
+      if (targets.length === 1 && !this.studio.cdpConnected()) {
+        void this.studio.connectCdp(targets[0].webSocketDebuggerUrl);
+      }
+    });
+  }
 
   readonly networkTableOptions: Partial<TableOptions> = this.createRowSelectionOptions(
     (rowIndex) => {
@@ -1386,6 +1489,13 @@ export class WebStudioPanelComponent {
     });
     effect(() => {
       this.urlDraft.set(this.studio.activePreviewUrl());
+    });
+    effect(() => {
+      const url = this.safePreviewIframeUrl();
+      const frame = this.previewFrameRef()?.nativeElement;
+      if (frame && url && frame.src !== url) {
+        frame.src = url;
+      }
     });
   }
 

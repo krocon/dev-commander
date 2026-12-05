@@ -979,6 +979,8 @@ export class App implements OnInit {
         void this.architectureService.hydrateWorkspace(root);
         void this.productivityService.hydrateWorkspace(root);
         void this.servicesStore.hydrateWorkspace(root);
+        void this.webStudioService.hydrateWorkspace(root);
+        void this.profilerService.hydrateDesktop();
         void this.backend
           .checkWorkspaceTrusted(root)
           .then((backendTrusted) => {

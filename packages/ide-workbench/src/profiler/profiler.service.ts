@@ -1,15 +1,172 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
 import {
   AttachProcessItem,
   CallTreeEntry,
   DiffFlameEntry,
   DisassemblyLineItem,
+  FlameFrameCategory,
   FlameFrameItem,
   HeapDeltaEntry,
   HexMemoryRowItem,
   HotspotEntry,
   IdeStartupPhaseItem,
 } from './profiler.models';
+
+export interface BackendFlameNode {
+  readonly id: number;
+  readonly name: string;
+  readonly filePath?: string | null;
+  readonly line?: number | null;
+  readonly category: string;
+  readonly selfUs: number;
+  readonly totalUs: number;
+  readonly sampleCount: number;
+  readonly depth: number;
+  readonly startRatio: number;
+  readonly widthRatio: number;
+  readonly children: readonly BackendFlameNode[];
+}
+
+export interface BackendCpuProfileReport {
+  readonly sourceKind: string;
+  readonly title: string;
+  readonly totalUs: number;
+  readonly totalSamples: number;
+  readonly maxDepth: number;
+  readonly frameCount: number;
+  readonly root: BackendFlameNode;
+}
+
+export interface BackendDiffFlameNode {
+  readonly name: string;
+  readonly filePath?: string | null;
+  readonly beforeUs: number;
+  readonly afterUs: number;
+  readonly deltaUs: number;
+  readonly deltaPct: number;
+  readonly beforePct?: number;
+  readonly afterPct?: number;
+}
+
+export interface BackendHeapSnapshotReport {
+  readonly title: string;
+  readonly totalNodes: number;
+  readonly totalShallowBytes: number;
+  readonly totalRetainedBytes: number;
+  readonly constructors: readonly {
+    readonly constructorName: string;
+    readonly shallowBytes: number;
+    readonly retainedBytes: number;
+    readonly objectCount: number;
+  }[];
+}
+
+export interface BackendNativeProfilerTool {
+  readonly id: string;
+  readonly name: string;
+  readonly command: string;
+  readonly available: boolean;
+  readonly resolvedPath?: string | null;
+  readonly description: string;
+}
+
+export interface BackendIdeSelfProfileReport {
+  readonly totalColdStartMs: number;
+  readonly startupPhases: readonly {
+    readonly phase: string;
+    readonly startMs: number;
+    readonly durationMs: number;
+    readonly budgetMs: number;
+    readonly withinBudget: boolean;
+  }[];
+  readonly overallIpcP50Ms: number;
+  readonly overallIpcP95Ms: number;
+  readonly overallIpcP99Ms: number;
+  readonly editorFrameBudget: {
+    readonly avgFrameMs: number;
+    readonly p95FrameMs: number;
+    readonly budgetMs: number;
+  };
+}
+
+export interface ProfilerBackendApi {
+  loadCpuProfileFile(filePath: string): Promise<BackendCpuProfileReport>;
+  compareCpuProfileFiles(
+    beforePath: string,
+    afterPath: string,
+    normalized: boolean,
+  ): Promise<readonly BackendDiffFlameNode[]>;
+  loadHeapSnapshotFile(filePath: string): Promise<BackendHeapSnapshotReport>;
+  compareHeapSnapshotFiles(
+    beforePath: string,
+    afterPath: string,
+  ): Promise<readonly HeapDeltaEntry[]>;
+  captureV8CpuProfile(wsUrl: string, durationMs?: number): Promise<BackendCpuProfileReport>;
+  captureV8HeapSnapshot(wsUrl: string): Promise<BackendHeapSnapshotReport>;
+  detectNativeProfilers(): Promise<readonly BackendNativeProfilerTool[]>;
+  listAttachableProcesses(): Promise<readonly AttachProcessItem[]>;
+  getIdeSelfProfile(): Promise<BackendIdeSelfProfileReport>;
+  recordEditorFrame(frameMs: number): Promise<void>;
+  resetIdeSelfProfile(): Promise<BackendIdeSelfProfileReport>;
+  pickFile?(title: string, extensions: readonly string[]): Promise<string | null>;
+}
+
+export const PROFILER_BACKEND_API = new InjectionToken<ProfilerBackendApi | null>(
+  'DC_PROFILER_BACKEND_API',
+  {
+    providedIn: 'root',
+    factory: () => null,
+  },
+);
+
+function mapFlameCategory(raw: string): FlameFrameCategory {
+  const lower = raw.toLowerCase();
+  if (lower === 'app') return 'typescript';
+  if (lower === 'framework') return 'angular';
+  if (lower === 'native') return 'rust';
+  if (lower === 'dom') return 'dom';
+  return 'runtime';
+}
+
+function flattenBackendFlameTree(report: BackendCpuProfileReport): FlameFrameItem[] {
+  const totalMs = Math.max(0.001, report.totalUs / 1000);
+  const out: FlameFrameItem[] = [];
+
+  const visit = (node: BackendFlameNode, parentId: string | null): void => {
+    const id = `fr-${node.id}`;
+    const durationMs = Math.round((node.totalUs / 1000) * 100) / 100;
+    const selfMs = Math.round((node.selfUs / 1000) * 100) / 100;
+    const startMs = Math.round(node.startRatio * totalMs * 100) / 100;
+    const totalPct = Math.round((durationMs / totalMs) * 1000) / 10;
+    const selfPct = Math.round((selfMs / totalMs) * 1000) / 10;
+    const fp = node.filePath ?? '';
+    const rel = fp.replace(/^\/+/, '');
+    out.push({
+      id,
+      name: node.name,
+      module: rel.split('/')[0] || node.category,
+      filePath: fp,
+      relPath: rel || node.name,
+      line: node.line ?? 1,
+      depth: node.depth,
+      startMs,
+      durationMs,
+      selfMs,
+      samples: node.sampleCount,
+      totalPct,
+      selfPct,
+      category: mapFlameCategory(node.category),
+      parentId,
+      diffDeltaMs: 0,
+    });
+    for (const child of node.children) {
+      visit(child, id);
+    }
+  };
+
+  visit(report.root, null);
+  return out;
+}
 
 const TOTAL_PROFILE_MS = 1000;
 
@@ -587,12 +744,24 @@ const INITIAL_STARTUP_PHASES: readonly IdeStartupPhaseItem[] = [
 
 @Injectable({ providedIn: 'root' })
 export class ProfilerService {
+  private readonly backend = inject(PROFILER_BACKEND_API, { optional: true });
+
+  readonly isDesktopBacked = this.backend !== null;
+  readonly diffNormalized = signal<boolean>(true);
+  readonly nativeProfilers = signal<readonly BackendNativeProfilerTool[]>([]);
+  readonly v8InspectorUrl = signal<string>('ws://127.0.0.1:9229');
+  private readonly liveDiffRows = signal<readonly DiffFlameEntry[] | null>(null);
+  private lastBeforeCpuPath: string | null = null;
+  private lastAfterCpuPath: string | null = null;
+
   // --- CPU Flamegraph & Call Tree ---
   readonly recording = signal<boolean>(false);
   readonly profileSourceLabel = signal<string>(
-    'v8-ide-startup.cpuprofile (48,200 samples, 1000 ms)',
+    this.backend
+      ? 'No profile loaded - open .cpuprofile/.folded or capture V8 Inspector'
+      : 'v8-ide-startup.cpuprofile (48,200 samples, 1000 ms)',
   );
-  readonly frames = signal<readonly FlameFrameItem[]>(INITIAL_FLAME_FRAMES);
+  readonly frames = signal<readonly FlameFrameItem[]>(this.backend ? [] : INITIAL_FLAME_FRAMES);
   readonly zoomedFrameId = signal<string | null>(null);
   readonly zoomStack = signal<readonly string[]>([]);
   readonly searchQuery = signal<string>('');
@@ -685,8 +854,12 @@ export class ProfilerService {
       })),
   );
 
-  readonly diffEntries = computed<readonly DiffFlameEntry[]>(() =>
-    this.frames()
+  readonly diffEntries = computed<readonly DiffFlameEntry[]>(() => {
+    const live = this.liveDiffRows();
+    if (live !== null) {
+      return live;
+    }
+    return this.frames()
       .filter((frame) => frame.depth > 0)
       .map((frame) => {
         const baselineMs = Math.max(1, frame.durationMs - frame.diffDeltaMs);
@@ -711,11 +884,11 @@ export class ProfilerService {
           status,
         };
       })
-      .sort((a, b) => Math.abs(b.deltaMs) - Math.abs(a.deltaMs)),
-  );
+      .sort((a, b) => Math.abs(b.deltaMs) - Math.abs(a.deltaMs));
+  });
 
   // --- Heap Snapshot A/B Delta ---
-  readonly heapDeltas = signal<readonly HeapDeltaEntry[]>(INITIAL_HEAP_DELTAS);
+  readonly heapDeltas = signal<readonly HeapDeltaEntry[]>(this.backend ? [] : INITIAL_HEAP_DELTAS);
   readonly leakOnlyFilter = signal<boolean>(false);
 
   readonly filteredHeapDeltas = computed<readonly HeapDeltaEntry[]>(() => {
@@ -732,7 +905,9 @@ export class ProfilerService {
   );
 
   // --- Advanced Debug (Attach, Disassembly, Hex Memory) ---
-  readonly attachProcesses = signal<readonly AttachProcessItem[]>(INITIAL_PROCESSES);
+  readonly attachProcesses = signal<readonly AttachProcessItem[]>(
+    this.backend ? [] : INITIAL_PROCESSES,
+  );
   readonly processFilterQuery = signal<string>('');
   readonly attachedPid = signal<number | null>(null);
 
@@ -750,8 +925,12 @@ export class ProfilerService {
     );
   });
 
-  readonly disassemblyLines = signal<readonly DisassemblyLineItem[]>(INITIAL_DISASSEMBLY);
-  readonly memoryRows = signal<readonly HexMemoryRowItem[]>(INITIAL_MEMORY_ROWS);
+  readonly disassemblyLines = signal<readonly DisassemblyLineItem[]>(
+    this.backend ? [] : INITIAL_DISASSEMBLY,
+  );
+  readonly memoryRows = signal<readonly HexMemoryRowItem[]>(
+    this.backend ? [] : INITIAL_MEMORY_ROWS,
+  );
   readonly memorySearchQuery = signal<string>('');
 
   readonly filteredMemoryRows = computed<readonly HexMemoryRowItem[]>(() => {
@@ -768,19 +947,275 @@ export class ProfilerService {
   });
 
   // --- IDE Self-Profiler ---
-  readonly startupPhases = signal<readonly IdeStartupPhaseItem[]>(INITIAL_STARTUP_PHASES);
-  readonly ipcLatencyP50Ms = signal<number>(1.4);
-  readonly ipcLatencyP95Ms = signal<number>(4.2);
-  readonly ipcLatencyP99Ms = signal<number>(8.9);
-  readonly editorFrameMs = signal<number>(6.8);
+  readonly startupPhases = signal<readonly IdeStartupPhaseItem[]>(
+    this.backend ? [] : INITIAL_STARTUP_PHASES,
+  );
+  readonly ipcLatencyP50Ms = signal<number>(this.backend ? 0 : 1.4);
+  readonly ipcLatencyP95Ms = signal<number>(this.backend ? 0 : 4.2);
+  readonly ipcLatencyP99Ms = signal<number>(this.backend ? 0 : 8.9);
+  readonly editorFrameMs = signal<number>(this.backend ? 0 : 6.8);
   readonly frameBudgetMs = 16;
 
   readonly totalStartupMs = computed<number>(() =>
     this.startupPhases().reduce((sum, phase) => sum + phase.durationMs, 0),
   );
 
+  /** Hydrates real OS attachable processes, native profiler tools, and live IDE self-telemetry. */
+  async hydrateDesktop(): Promise<void> {
+    if (!this.backend) {
+      return;
+    }
+    const [selfRes, procsRes, toolsRes] = await Promise.allSettled([
+      this.backend.getIdeSelfProfile(),
+      this.backend.listAttachableProcesses(),
+      this.backend.detectNativeProfilers(),
+    ]);
+    if (selfRes.status === 'fulfilled') {
+      this.applySelfProfileReport(selfRes.value);
+    }
+    if (procsRes.status === 'fulfilled') {
+      this.attachProcesses.set(procsRes.value);
+    }
+    if (toolsRes.status === 'fulfilled') {
+      this.nativeProfilers.set(toolsRes.value);
+    }
+  }
+
+  async openCpuProfileFile(filePath?: string): Promise<boolean> {
+    if (!this.backend) {
+      return false;
+    }
+    const target =
+      filePath ??
+      (this.backend.pickFile
+        ? await this.backend.pickFile('Open CPU Profile (.cpuprofile / .folded)', [
+            'cpuprofile',
+            'folded',
+            'collapsed',
+            'json',
+          ])
+        : null);
+    if (!target) {
+      return false;
+    }
+    try {
+      const report = await this.backend.loadCpuProfileFile(target);
+      this.applyCpuProfileReport(report);
+      this.statusMessage.set(
+        `Loaded CPU profile ${report.title} (${report.totalSamples} samples).`,
+      );
+      return true;
+    } catch (err) {
+      this.statusMessage.set(
+        `Failed to load CPU profile: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  async compareCpuProfileFiles(beforePath?: string, afterPath?: string): Promise<boolean> {
+    if (!this.backend) {
+      return false;
+    }
+    const before =
+      beforePath ??
+      (this.backend.pickFile
+        ? await this.backend.pickFile('Select Baseline CPU Profile', [
+            'cpuprofile',
+            'folded',
+            'collapsed',
+            'json',
+          ])
+        : null);
+    if (!before) {
+      return false;
+    }
+    const after =
+      afterPath ??
+      (this.backend.pickFile
+        ? await this.backend.pickFile('Select Current CPU Profile', [
+            'cpuprofile',
+            'folded',
+            'collapsed',
+            'json',
+          ])
+        : null);
+    if (!after) {
+      return false;
+    }
+    this.lastBeforeCpuPath = before;
+    this.lastAfterCpuPath = after;
+    try {
+      const diffs = await this.backend.compareCpuProfileFiles(before, after, this.diffNormalized());
+      this.liveDiffRows.set(
+        diffs.map((d, idx) => ({
+          id: `diff-${idx + 1}`,
+          functionName: d.name,
+          module: d.filePath?.split('/')[0] ?? 'profile',
+          filePath: d.filePath ?? '',
+          relPath: d.filePath ?? d.name,
+          line: 1,
+          baselineMs: Math.round((d.beforeUs / 1000) * 100) / 100,
+          currentMs: Math.round((d.afterUs / 1000) * 100) / 100,
+          deltaMs: Math.round((d.deltaUs / 1000) * 100) / 100,
+          deltaPct: Math.round(d.deltaPct * 10) / 10,
+          status: d.deltaPct > 0.1 ? 'regression' : d.deltaPct < -0.1 ? 'improvement' : 'unchanged',
+        })),
+      );
+      this.diffMode.set(true);
+      this.statusMessage.set(
+        `Computed ${this.diffNormalized() ? 'share-normalized' : 'absolute'} diff (${diffs.length} functions).`,
+      );
+      return true;
+    } catch (err) {
+      this.statusMessage.set(
+        `CPU profile diff failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  async compareHeapSnapshotFiles(beforePath?: string, afterPath?: string): Promise<boolean> {
+    if (!this.backend) {
+      return false;
+    }
+    const before =
+      beforePath ??
+      (this.backend.pickFile
+        ? await this.backend.pickFile('Select Baseline Heap Snapshot (.heapsnapshot)', [
+            'heapsnapshot',
+            'json',
+          ])
+        : null);
+    if (!before) {
+      return false;
+    }
+    const after =
+      afterPath ??
+      (this.backend.pickFile
+        ? await this.backend.pickFile('Select Current Heap Snapshot (.heapsnapshot)', [
+            'heapsnapshot',
+            'json',
+          ])
+        : null);
+    if (!after) {
+      return false;
+    }
+    try {
+      const deltas = await this.backend.compareHeapSnapshotFiles(before, after);
+      this.heapDeltas.set(deltas);
+      this.statusMessage.set(`Loaded heap snapshot delta (${deltas.length} constructors).`);
+      return true;
+    } catch (err) {
+      this.statusMessage.set(
+        `Heap comparison failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  async captureLiveV8Cpu(wsUrl = this.v8InspectorUrl(), durationMs = 3_000): Promise<boolean> {
+    if (!this.backend || !wsUrl.trim()) {
+      return false;
+    }
+    this.recording.set(true);
+    this.statusMessage.set(`Capturing live V8 CPU profile from ${wsUrl} (${durationMs}ms)...`);
+    try {
+      const report = await this.backend.captureV8CpuProfile(wsUrl.trim(), durationMs);
+      this.applyCpuProfileReport(report);
+      this.statusMessage.set(`Captured live V8 CPU profile (${report.totalSamples} samples).`);
+      return true;
+    } catch (err) {
+      this.statusMessage.set(
+        `V8 CPU capture failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    } finally {
+      this.recording.set(false);
+    }
+  }
+
+  async captureLiveV8Heap(wsUrl = this.v8InspectorUrl()): Promise<boolean> {
+    if (!this.backend || !wsUrl.trim()) {
+      return false;
+    }
+    this.statusMessage.set(`Capturing live V8 Heap Snapshot from ${wsUrl}...`);
+    try {
+      const report = await this.backend.captureV8HeapSnapshot(wsUrl.trim());
+      this.heapDeltas.set(
+        report.constructors.slice(0, 100).map((c, idx) => ({
+          id: `heap-live-${idx + 1}`,
+          constructorName: c.constructorName,
+          category: 'Live V8 Snapshot',
+          snapshotACount: 0,
+          snapshotBCount: c.objectCount,
+          countDelta: c.objectCount,
+          shallowSizeKb: Math.round(c.shallowBytes / 1024),
+          retainedSizeKb: Math.round(c.retainedBytes / 1024),
+          retainedDeltaKb: Math.round(c.retainedBytes / 1024),
+          leakSuspect: false,
+          filePath: '',
+          relPath: 'v8-live.heapsnapshot',
+          line: 1,
+        })),
+      );
+      this.statusMessage.set(
+        `Captured live V8 heap snapshot (${report.totalNodes} nodes, ${Math.round(report.totalShallowBytes / 1024)} KB shallow).`,
+      );
+      return true;
+    } catch (err) {
+      this.statusMessage.set(
+        `V8 heap capture failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  toggleDiffNormalized(): void {
+    this.diffNormalized.update((prev) => !prev);
+    if (this.backend && this.lastBeforeCpuPath && this.lastAfterCpuPath) {
+      void this.compareCpuProfileFiles(this.lastBeforeCpuPath, this.lastAfterCpuPath);
+    }
+  }
+
+  private applyCpuProfileReport(report: BackendCpuProfileReport): void {
+    const flat = flattenBackendFlameTree(report);
+    this.frames.set(flat);
+    this.zoomedFrameId.set(null);
+    this.zoomStack.set([]);
+    this.liveDiffRows.set(null);
+    const totalMs = Math.round((report.totalUs / 1000) * 10) / 10;
+    this.profileSourceLabel.set(
+      `${report.title} (${report.totalSamples.toLocaleString()} samples, ${totalMs} ms)`,
+    );
+  }
+
+  private applySelfProfileReport(report: BackendIdeSelfProfileReport): void {
+    this.startupPhases.set(
+      report.startupPhases.map((p, idx) => ({
+        id: `ph-live-${idx + 1}`,
+        phase: p.phase,
+        category: idx === 0 ? 'boot' : 'ui',
+        startMs: Math.round(p.startMs * 10) / 10,
+        durationMs: Math.round(p.durationMs * 10) / 10,
+        budgetMs: Math.round(p.budgetMs * 10) / 10,
+        withinBudget: p.withinBudget,
+      })),
+    );
+    this.ipcLatencyP50Ms.set(Math.round(report.overallIpcP50Ms * 10) / 10);
+    this.ipcLatencyP95Ms.set(Math.round(report.overallIpcP95Ms * 10) / 10);
+    this.ipcLatencyP99Ms.set(Math.round(report.overallIpcP99Ms * 10) / 10);
+    this.editorFrameMs.set(Math.round(report.editorFrameBudget.avgFrameMs * 10) / 10);
+  }
+
   // --- Flamegraph Actions ---
   toggleRecording(): void {
+    if (this.backend) {
+      if (!this.recording()) {
+        void this.captureLiveV8Cpu();
+      }
+      return;
+    }
     const next = !this.recording();
     this.recording.set(next);
     if (next) {
@@ -905,6 +1340,20 @@ export class ProfilerService {
 
   // --- IDE Self-Profiler Actions ---
   refreshSelfDiagnostics(): void {
+    if (this.backend) {
+      void this.backend
+        .getIdeSelfProfile()
+        .then((report) => {
+          this.applySelfProfileReport(report);
+          this.statusMessage.set(
+            'Refreshed live IDE startup phases, Tauri IPC percentiles, and frame times.',
+          );
+        })
+        .catch(() => {
+          // Retain last known metrics on transient read failure.
+        });
+      return;
+    }
     this.ipcLatencyP50Ms.set(1.2);
     this.ipcLatencyP95Ms.set(3.8);
     this.ipcLatencyP99Ms.set(7.6);

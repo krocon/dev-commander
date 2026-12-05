@@ -129,6 +129,7 @@ pub fn parse_v8_heapsnapshot(json: &str) -> DcResult<HeapSnapshotReport> {
         &raw.snapshot.meta.edge_types,
     );
 
+    let dominated_by_same_ctor = compute_same_constructor_dominator_flags(&constructors, &idom);
     let mut agg: HashMap<&str, (u64, u64, u64)> = HashMap::new();
     let mut total_shallow_bytes = 0u64;
     let mut counted_nodes = 0u64;
@@ -143,10 +144,9 @@ pub fn parse_v8_heapsnapshot(json: &str) -> DcResult<HeapSnapshotReport> {
         total_shallow_bytes = total_shallow_bytes.saturating_add(shallow);
         counted_nodes += 1;
 
-        let dominated_by_same_ctor = has_same_constructor_dominator(i, ctor, &constructors, &idom);
         let entry = agg.entry(ctor).or_insert((0, 0, 0));
         entry.0 = entry.0.saturating_add(shallow);
-        if !dominated_by_same_ctor {
+        if !dominated_by_same_ctor[i] {
             entry.1 = entry.1.saturating_add(retained);
         }
         entry.2 = entry.2.saturating_add(1);
@@ -455,9 +455,10 @@ fn compute_retained_sizes(
         }
     }
 
-    // Cooper-Harvey-Kennedy iterative dominator algorithm.
+    // Cooper-Harvey-Kennedy iterative dominator algorithm (converges cleanly on arbitrary depths).
     idom[0] = 0;
-    for _ in 0..MAX_DOMINATOR_ROUNDS {
+    let max_rounds = node_count.saturating_add(2).max(MAX_DOMINATOR_ROUNDS);
+    for _ in 0..max_rounds {
         let mut changed = false;
         for &b in rpo.iter().skip(1) {
             let mut new_idom = UNDEF_NODE;
@@ -516,26 +517,53 @@ fn intersect_dominators(mut b1: usize, mut b2: usize, idom: &[usize], rpo_rank: 
     b1
 }
 
-fn has_same_constructor_dominator(
-    node: usize,
-    ctor: &str,
-    constructors: &[String],
-    idom: &[usize],
-) -> bool {
-    let mut cur = idom.get(node).copied().unwrap_or(UNDEF_NODE);
-    let mut steps = 0usize;
-    while cur != UNDEF_NODE && cur != 0 && cur != node && steps < constructors.len() {
-        if constructors[cur] == ctor {
-            return true;
-        }
-        let parent = idom[cur];
-        if parent == cur {
-            break;
-        }
-        cur = parent;
-        steps += 1;
+/// Computes `dominated_by_same_ctor[node]` for all nodes in a single O(N) iterative DFS
+/// over the dominator tree instead of an O(N^2) upward walk per node.
+fn compute_same_constructor_dominator_flags(constructors: &[String], idom: &[usize]) -> Vec<bool> {
+    let n = constructors.len();
+    let mut flags = vec![false; n];
+    if n == 0 {
+        return flags;
     }
-    false
+
+    let mut dom_children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (node, &parent) in idom.iter().enumerate().take(n).skip(1) {
+        if parent != UNDEF_NODE && parent != node && parent < n {
+            dom_children[parent].push(node);
+        }
+    }
+
+    // Iterative enter/exit DFS starting from root `0` (excluding root `0` itself from same-ctor matching).
+    let mut ancestor_counts: HashMap<&str, usize> = HashMap::new();
+    let mut stack: Vec<(usize, bool)> = Vec::with_capacity(n.min(256));
+    for &child in dom_children[0].iter().rev() {
+        stack.push((child, false));
+    }
+
+    while let Some((node, exiting)) = stack.pop() {
+        let ctor = constructors[node].as_str();
+        if exiting {
+            if let Some(cnt) = ancestor_counts.get_mut(ctor) {
+                if *cnt <= 1 {
+                    ancestor_counts.remove(ctor);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+            continue;
+        }
+
+        if ancestor_counts.contains_key(ctor) {
+            flags[node] = true;
+        }
+        *ancestor_counts.entry(ctor).or_insert(0) += 1;
+        stack.push((node, true));
+        for &child in dom_children[node].iter().rev() {
+            stack.push((child, false));
+        }
+    }
+
+    flags
 }
 
 #[cfg(test)]

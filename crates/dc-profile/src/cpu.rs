@@ -739,16 +739,30 @@ fn build_inline_heat_annotations(hotspots: &[HotspotRow]) -> Vec<InlineHeatAnnot
     annotations
 }
 
-/// Computes a differential flamegraph comparing `before` vs. `after` CPU profiles.
+/// Computes a share-normalized differential flamegraph comparing `before` vs. `after` CPU profiles.
 ///
-/// Positive `delta_us` indicates a performance regression; negative `delta_us` indicates an improvement.
+/// Normalizes each function by its share of total profile duration so comparing captures of
+/// different lengths (e.g. 10s vs 20s) never flags identical hot ratios as false regressions.
 #[must_use]
 pub fn compare_cpu_profiles(
     before: &CpuProfileReport,
     after: &CpuProfileReport,
 ) -> Vec<DiffFlameNode> {
+    compare_cpu_profiles_with_mode(before, after, true)
+}
+
+/// Computes a differential flamegraph comparing `before` vs. `after` CPU profiles in either
+/// share-normalized mode (`normalized = true`, default) or absolute microsecond mode (`normalized = false`).
+#[must_use]
+pub fn compare_cpu_profiles_with_mode(
+    before: &CpuProfileReport,
+    after: &CpuProfileReport,
+    normalized: bool,
+) -> Vec<DiffFlameNode> {
     let before_map = collect_function_totals(&before.root);
     let after_map = collect_function_totals(&after.root);
+    let before_total = before.total_us.max(1) as f64;
+    let after_total = after.total_us.max(1) as f64;
 
     let mut all_keys: Vec<(String, Option<String>)> =
         before_map.keys().chain(after_map.keys()).cloned().collect();
@@ -767,14 +781,26 @@ pub fn compare_cpu_profiles(
                 .get(&(name.clone(), file_path.clone()))
                 .copied()
                 .unwrap_or(0);
-            let delta_us = after_us as i64 - before_us as i64;
-            let delta_pct = if before_us > 0 {
-                (delta_us as f64 / before_us as f64) * 100.0
-            } else if after_us > 0 {
-                100.0
+            let before_pct = (before_us as f64 / before_total) * 100.0;
+            let after_pct = (after_us as f64 / after_total) * 100.0;
+
+            let (delta_us, delta_pct) = if normalized {
+                let expected_after_us = ((before_us as f64 / before_total) * after_total).round();
+                let norm_delta_us = (after_us as f64 - expected_after_us).round() as i64;
+                let norm_delta_pct = after_pct - before_pct;
+                (norm_delta_us, norm_delta_pct)
             } else {
-                0.0
+                let raw_delta_us = after_us as i64 - before_us as i64;
+                let raw_delta_pct = if before_us > 0 {
+                    (raw_delta_us as f64 / before_us as f64) * 100.0
+                } else if after_us > 0 {
+                    100.0
+                } else {
+                    0.0
+                };
+                (raw_delta_us, raw_delta_pct)
             };
+
             DiffFlameNode {
                 name,
                 file_path,
@@ -782,14 +808,17 @@ pub fn compare_cpu_profiles(
                 after_us,
                 delta_us,
                 delta_pct,
+                before_pct,
+                after_pct,
             }
         })
         .collect();
 
     diffs.sort_by(|a, b| {
-        b.delta_us
-            .unsigned_abs()
-            .cmp(&a.delta_us.unsigned_abs())
+        b.delta_pct
+            .abs()
+            .total_cmp(&a.delta_pct.abs())
+            .then_with(|| b.delta_us.unsigned_abs().cmp(&a.delta_us.unsigned_abs()))
             .then_with(|| a.name.cmp(&b.name))
     });
     diffs
@@ -1045,21 +1074,48 @@ main;emit 40
         let before = parse_collapsed_stacks("main;lex 100\nmain;parse 200\n").expect("before");
         let after = parse_collapsed_stacks("main;lex 150\nmain;parse 120\n").expect("after");
 
-        let diffs = compare_cpu_profiles(&before, &after);
-        let lex = diffs.iter().find(|d| d.name == "lex").expect("lex diff");
-        assert_eq!(lex.before_us, 100_000);
-        assert_eq!(lex.after_us, 150_000);
-        assert_eq!(lex.delta_us, 50_000);
-        assert!((lex.delta_pct - 50.0).abs() < 1e-6);
-
-        let parse = diffs
+        // Normalized mode (default): lex grew from 33.33% -> 55.56% (+22.22pp), parse dropped from 66.67% -> 44.44% (-22.22pp).
+        let norm_diffs = compare_cpu_profiles(&before, &after);
+        let norm_lex = norm_diffs
+            .iter()
+            .find(|d| d.name == "lex")
+            .expect("lex diff");
+        assert!(norm_lex.delta_pct > 20.0);
+        assert!(norm_lex.delta_us > 0);
+        let norm_parse = norm_diffs
             .iter()
             .find(|d| d.name == "parse")
             .expect("parse diff");
-        assert_eq!(parse.before_us, 200_000);
-        assert_eq!(parse.after_us, 120_000);
-        assert_eq!(parse.delta_us, -80_000);
-        assert!((parse.delta_pct - (-40.0)).abs() < 1e-6);
+        assert!(norm_parse.delta_pct < -20.0);
+        assert!(norm_parse.delta_us < 0);
+
+        // Comparing a 20s capture vs 10s capture with identical CPU share distribution MUST report 0% regression!
+        let double_len =
+            parse_collapsed_stacks("main;lex 200\nmain;parse 400\n").expect("double_len");
+        let zero_diffs = compare_cpu_profiles(&before, &double_len);
+        for row in &zero_diffs {
+            assert!(
+                row.delta_pct.abs() < 1e-6 && row.delta_us == 0,
+                "Expected zero normalized regression for 2x duration capture, got {row:?}"
+            );
+        }
+
+        // Absolute mode still reports raw microsecond differences.
+        let abs_diffs = compare_cpu_profiles_with_mode(&before, &after, false);
+        let abs_lex = abs_diffs.iter().find(|d| d.name == "lex").expect("abs lex");
+        assert_eq!(abs_lex.before_us, 100_000);
+        assert_eq!(abs_lex.after_us, 150_000);
+        assert_eq!(abs_lex.delta_us, 50_000);
+        assert!((abs_lex.delta_pct - 50.0).abs() < 1e-6);
+
+        let abs_parse = abs_diffs
+            .iter()
+            .find(|d| d.name == "parse")
+            .expect("abs parse");
+        assert_eq!(abs_parse.before_us, 200_000);
+        assert_eq!(abs_parse.after_us, 120_000);
+        assert_eq!(abs_parse.delta_us, -80_000);
+        assert!((abs_parse.delta_pct - (-40.0)).abs() < 1e-6);
     }
 
     #[test]

@@ -23,7 +23,6 @@ use dc_core::{
     spawn_external_terminal, trust_folder,
 };
 use dc_debug::{OsProcessInfo, list_attachable_processes};
-use dc_devtools::{DevToolsSnapshot, MockCdpServer};
 use dc_editor_core::{
     ExtendedEncoding, SvgInspectInfo, SyntaxConversionResult, SyntaxConvertKind, convert_syntax,
     encode_with_loss_check, expand_css_emmet, format_svg, inspect_svg, optimize_svg,
@@ -41,10 +40,7 @@ use dc_index::{
 };
 use dc_k8s::{K8sPodInfo, K8sYamlDryRunDiff, MockK8sCluster, dry_run_yaml_diff};
 use dc_lsp::{DetectedWebLspServer, detect_web_language_servers};
-use dc_profile::{
-    CpuProfileReport, HeapSnapshotDeltaRow, IdeSelfProfileReport, compare_heap_snapshots,
-    mock_cpu_profile_report, mock_heap_snapshot_pair, mock_ide_self_profile,
-};
+use dc_profile::IdeSelfProfileReport;
 use dc_remote::{
     DevContainerConfig, DevContainerStartupPlan, SftpEntry, SshHostConfig, discover_devcontainers,
     mock_sftp_tree, mock_ssh_hosts, plan_devcontainer_startup,
@@ -559,16 +555,8 @@ pub async fn ai_suggest_terminal_command(
 }
 
 // ---------------------------------------------------------------------------
-// Prompt 039: Browser DevTools (CDP) & OpenAPI/GraphQL API Explorer
+// Prompt 039: OpenAPI/GraphQL API Explorer (Live CDP moved to devtools_profiler_commands.rs)
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn devtools_mock_snapshot() -> DcResult<DevToolsSnapshot> {
-    let mut server = MockCdpServer::new("http://127.0.0.1:1460");
-    let mut session = dc_devtools::CdpSessionState::new();
-    server.populate_session(&mut session)?;
-    Ok(session.snapshot())
-}
 
 #[tauri::command]
 pub async fn http_parse_api_spec(spec: String, is_graphql: bool) -> DcResult<ApiExplorerTree> {
@@ -599,19 +587,14 @@ pub async fn debug_list_attachable_processes() -> DcResult<Vec<OsProcessInfo>> {
 }
 
 #[tauri::command]
-pub async fn profile_mock_cpu() -> DcResult<CpuProfileReport> {
-    Ok(mock_cpu_profile_report())
-}
-
-#[tauri::command]
-pub async fn profile_mock_heap_delta() -> DcResult<Vec<HeapSnapshotDeltaRow>> {
-    let (before, after) = mock_heap_snapshot_pair();
-    Ok(compare_heap_snapshots(&before, &after))
-}
-
-#[tauri::command]
-pub async fn profile_ide_self() -> DcResult<IdeSelfProfileReport> {
-    Ok(mock_ide_self_profile())
+pub async fn profile_ide_self(
+    state: tauri::State<'_, BackendState>,
+) -> DcResult<IdeSelfProfileReport> {
+    let guard = state
+        .self_profiler
+        .lock()
+        .map_err(|_| DcError::new(DcErrorCode::Internal, "IdeSelfProfiler mutex poisoned"))?;
+    Ok(guard.report())
 }
 
 // ---------------------------------------------------------------------------
