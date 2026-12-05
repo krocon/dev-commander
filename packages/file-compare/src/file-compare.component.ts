@@ -68,6 +68,10 @@ export interface FileCompareSaveEvent {
 interface CompareUndoSnapshot {
   readonly leftContent: string;
   readonly rightContent: string;
+  readonly leftPath: string;
+  readonly rightPath: string;
+  readonly leftDirty: boolean;
+  readonly rightDirty: boolean;
   readonly mergeResult: MergeResult;
   readonly mergeOutputText: string;
   readonly conflictSideState: Readonly<
@@ -685,7 +689,11 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               aria-label="Left diff pane"
               (scroll)="onPaneScroll('left', $event)"
             >
-              <div class="dc-fc-rows" [style.height.px]="totalContentHeightPx()">
+              <div
+                class="dc-fc-rows"
+                [style.height.px]="totalContentHeightPx()"
+                [style.min-width.ch]="maxSideLineWidthCh()"
+              >
                 <div
                   class="dc-fc-vslice"
                   [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
@@ -801,7 +809,11 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               aria-label="Right diff pane"
               (scroll)="onPaneScroll('right', $event)"
             >
-              <div class="dc-fc-rows" [style.height.px]="totalContentHeightPx()">
+              <div
+                class="dc-fc-rows"
+                [style.height.px]="totalContentHeightPx()"
+                [style.min-width.ch]="maxSideLineWidthCh()"
+              >
                 <div
                   class="dc-fc-vslice"
                   [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
@@ -879,7 +891,11 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
           aria-label="Unified diff view"
           (scroll)="onUnifiedScroll($event)"
         >
-          <div class="dc-fc-rows" [style.height.px]="totalUnifiedHeightPx()">
+          <div
+            class="dc-fc-rows"
+            [style.height.px]="totalUnifiedHeightPx()"
+            [style.min-width.ch]="maxUnifiedLineWidthCh()"
+          >
             <div
               class="dc-fc-vslice"
               [style.transform]="'translateY(' + unifiedVirtualOffsetTopPx() + 'px)'"
@@ -1555,7 +1571,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-sbs-body {
       display: grid;
-      grid-template-columns: 1fr 56px 1fr;
+      grid-template-columns: minmax(0, 1fr) 56px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
@@ -1732,7 +1749,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-raw-split {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       gap: 8px;
       flex: 1 1 auto;
       min-height: 0;
@@ -1834,7 +1852,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-merge-grid {
       display: grid;
-      grid-template-columns: 1fr 1.35fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
       min-height: 0;
       overflow: hidden;
@@ -1937,7 +1956,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       position: absolute;
       top: 0;
       left: 0;
-      right: 0;
+      min-width: 100%;
+      width: max-content;
       will-change: transform;
     }
 
@@ -2161,6 +2181,25 @@ export class FileCompareComponent {
   readonly unifiedVirtualOffsetTopPx = computed(
     () => this.unifiedVirtualWindow().start * ROW_HEIGHT_PX,
   );
+
+  readonly maxSideLineWidthCh = computed(() => {
+    let maxLen = 0;
+    for (const row of this.diffResult().rows) {
+      const leftLen = row.leftText?.length ?? 0;
+      const rightLen = row.rightText?.length ?? 0;
+      if (leftLen > maxLen) maxLen = leftLen;
+      if (rightLen > maxLen) maxLen = rightLen;
+    }
+    return maxLen > 0 ? maxLen + 14 : 0;
+  });
+
+  readonly maxUnifiedLineWidthCh = computed(() => {
+    let maxLen = 0;
+    for (const line of this.diffResult().unifiedLines) {
+      if (line.text.length > maxLen) maxLen = line.text.length;
+    }
+    return maxLen > 0 ? maxLen + 18 : 0;
+  });
 
   readonly visibleUnifiedLines = computed<readonly IndexedUnifiedLine[]>(() => {
     const { start, end } = this.unifiedVirtualWindow();
@@ -2423,6 +2462,10 @@ export class FileCompareComponent {
     const snap: CompareUndoSnapshot = {
       leftContent: this.leftContent(),
       rightContent: this.rightContent(),
+      leftPath: this.leftPath(),
+      rightPath: this.rightPath(),
+      leftDirty: this.leftDirty(),
+      rightDirty: this.rightDirty(),
       mergeResult: this.mergeResult(),
       mergeOutputText: this.mergeOutputText(),
       conflictSideState: this.conflictSideState(),
@@ -2439,6 +2482,10 @@ export class FileCompareComponent {
     const current: CompareUndoSnapshot = {
       leftContent: this.leftContent(),
       rightContent: this.rightContent(),
+      leftPath: this.leftPath(),
+      rightPath: this.rightPath(),
+      leftDirty: this.leftDirty(),
+      rightDirty: this.rightDirty(),
       mergeResult: this.mergeResult(),
       mergeOutputText: this.mergeOutputText(),
       conflictSideState: this.conflictSideState(),
@@ -2448,6 +2495,10 @@ export class FileCompareComponent {
     this.redoStack.update((r) => [...r, current]);
     this.leftContent.set(prev.leftContent);
     this.rightContent.set(prev.rightContent);
+    this.leftPath.set(prev.leftPath);
+    this.rightPath.set(prev.rightPath);
+    this.leftDirty.set(prev.leftDirty);
+    this.rightDirty.set(prev.rightDirty);
     this.mergeResult.set(prev.mergeResult);
     this.mergeOutputText.set(prev.mergeOutputText);
     this.conflictSideState.set(prev.conflictSideState);
@@ -2462,6 +2513,10 @@ export class FileCompareComponent {
     const current: CompareUndoSnapshot = {
       leftContent: this.leftContent(),
       rightContent: this.rightContent(),
+      leftPath: this.leftPath(),
+      rightPath: this.rightPath(),
+      leftDirty: this.leftDirty(),
+      rightDirty: this.rightDirty(),
       mergeResult: this.mergeResult(),
       mergeOutputText: this.mergeOutputText(),
       conflictSideState: this.conflictSideState(),
@@ -2471,6 +2526,10 @@ export class FileCompareComponent {
     this.undoStack.update((u) => [...u, current]);
     this.leftContent.set(next.leftContent);
     this.rightContent.set(next.rightContent);
+    this.leftPath.set(next.leftPath);
+    this.rightPath.set(next.rightPath);
+    this.leftDirty.set(next.leftDirty);
+    this.rightDirty.set(next.rightDirty);
     this.mergeResult.set(next.mergeResult);
     this.mergeOutputText.set(next.mergeOutputText);
     this.conflictSideState.set(next.conflictSideState);
@@ -2522,13 +2581,24 @@ export class FileCompareComponent {
   }
 
   swapSides(): void {
+    this.pushUndoSnapshot();
     const currentLeft = this.leftContent();
     const currentRight = this.rightContent();
+    const currentLeftPath = this.leftPath();
+    const currentRightPath = this.rightPath();
+    const currentLeftDirty = this.leftDirty();
+    const currentRightDirty = this.rightDirty();
     this.leftContent.set(currentRight);
     this.rightContent.set(currentLeft);
+    this.leftPath.set(currentRightPath);
+    this.rightPath.set(currentLeftPath);
+    this.leftDirty.set(currentRightDirty);
+    this.rightDirty.set(currentLeftDirty);
     const labels = this.openedPairLabels();
     if (labels) {
       this.openedPairLabels.set({ left: labels.right, right: labels.left });
+    } else {
+      this.openedPairLabels.set({ left: this.rightLabel(), right: this.leftLabel() });
     }
   }
 
@@ -2539,6 +2609,11 @@ export class FileCompareComponent {
 
   onRawContentChange(side: 'left' | 'right', event: Event): void {
     const value = (event.target as HTMLTextAreaElement).value;
+    const current = side === 'left' ? this.leftContent() : this.rightContent();
+    if (value === current) {
+      return;
+    }
+    this.pushUndoSnapshot();
     if (side === 'left') {
       this.leftContent.set(value);
       this.leftDirty.set(true);
@@ -2891,14 +2966,44 @@ export class FileCompareComponent {
     useSha256: boolean,
     filter: DirDiffFilter,
   ): Promise<void> {
-    const entries = await this.backend.compareDirectories(leftDir, rightDir, useSha256, filter);
-    this.folderEntries.set(entries);
-    const current = this.selectedFolderEntry();
-    if (current && !entries.some((e) => e.relPath === current.relPath)) {
-      this.selectedFolderEntry.set(entries[0] ?? null);
-    } else if (!current && entries.length > 0) {
-      this.selectedFolderEntry.set(entries[0]);
+    if (!leftDir.trim() || !rightDir.trim()) {
+      this.folderEntries.set([]);
+      this.selectedFolderEntry.set(null);
+      return;
     }
+    try {
+      const entries = await this.backend.compareDirectories(leftDir, rightDir, useSha256, filter);
+      this.folderEntries.set(entries);
+      const current = this.selectedFolderEntry();
+      if (current && !entries.some((e) => e.relPath === current.relPath)) {
+        this.selectedFolderEntry.set(entries[0] ?? null);
+      } else if (!current && entries.length > 0) {
+        this.selectedFolderEntry.set(entries[0]);
+      }
+    } catch (err) {
+      this.folderEntries.set([]);
+      this.selectedFolderEntry.set(null);
+      this.statusBanner.set(err instanceof Error ? err.message : 'Failed to compare directories.');
+    }
+  }
+
+  private findUnifiedRowIndexForHunk(hunkIndex: number): number {
+    const lines = this.diffResult().unifiedLines;
+    let blockIdx = -1;
+    let inChangedBlock = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const changed = lines[i].kind !== 'equal';
+      if (changed && !inChangedBlock) {
+        blockIdx += 1;
+        if (blockIdx === hunkIndex) {
+          return i;
+        }
+        inChangedBlock = true;
+      } else if (!changed) {
+        inChangedBlock = false;
+      }
+    }
+    return Math.max(0, this.hunkConnectors()[hunkIndex]?.startRowIndex ?? 0);
   }
 
   private scrollToHunk(hunkIndex: number): void {
@@ -2907,24 +3012,27 @@ export class FileCompareComponent {
     if (!target) {
       return;
     }
-    const targetTop = Math.max(0, (target.startRowIndex - 2) * ROW_HEIGHT_PX);
-    this.scrollTopPx.set(targetTop);
-    this.unifiedScrollTopPx.set(targetTop);
+    const sideTop = Math.max(0, (target.startRowIndex - 2) * ROW_HEIGHT_PX);
+    const unifiedRowIndex = this.findUnifiedRowIndexForHunk(hunkIndex);
+    const unifiedTop = Math.max(0, (unifiedRowIndex - 2) * ROW_HEIGHT_PX);
+
+    this.scrollTopPx.set(sideTop);
+    this.unifiedScrollTopPx.set(unifiedTop);
     const left = this.leftPaneRef()?.nativeElement;
     const right = this.rightPaneRef()?.nativeElement;
     const gutter = this.gutterPaneRef()?.nativeElement;
     if (left) {
-      left.scrollTop = targetTop;
+      left.scrollTop = sideTop;
     }
     if (right) {
-      right.scrollTop = targetTop;
+      right.scrollTop = sideTop;
     }
     if (gutter) {
-      gutter.scrollTop = targetTop;
+      gutter.scrollTop = sideTop;
     }
     const unified = this.unifiedPaneRef()?.nativeElement;
     if (unified) {
-      unified.scrollTop = targetTop;
+      unified.scrollTop = unifiedTop;
     }
   }
 }

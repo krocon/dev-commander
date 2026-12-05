@@ -295,3 +295,13 @@ Ausgefuehrt via `pnpm bench:rust` (`cargo test --release -- --ignored measure_ -
 | `dc-profile`: 50.000 Stack-Frames Aggregation + Flamegraph-Layout | `< 16 ms` | `4.33 ms` | Bestanden |
 | `dc-arch`: 1.000 Knoten / 2.002 Kanten Tarjan SCC + Coupling + Layout | `< 150 ms` | `1 ms` | Bestanden |
 | `dc-collab`: 1.000 parallele idempotente Chunked-CRDT-Ops (4 Clients, Konvergenz) | `< 50 ms` | `1.85 ms` | Bestanden |
+
+---
+
+## 7. Wave 5 Stabilisierung & Post-Install-Usability (Prompts 061 - 084)
+
+- **Prompt 061 (Keyboard-Engine & QWERTZ):** Beide `SuperEditorComponent`-IME-Textareas tragen `data-dc-editor-surface="true"`; `KeyboardDispatcherService` und `IdeWorkbenchController` erkennen `.se-ime-capture`, aktualisieren `activeContext` reaktiv per `document`-`focusin` (`editor`, `terminal`, `projectTree`, `git`, `diff`, `global`), nutzen layout-sicheres `event.key`-Mapping mit `event.code`-Fallback fuer macOS-Option-Sonderzeichen (`Cmd+Z`/`Cmd+#`/`Cmd+-` auf QWERTZ), normalisieren das `vscode`-Preset auf Windows/Linux (`Cmd+` -> `Ctrl+`) und fuehren `Shift`-Guards sowie `Cmd+W` / `Shift+F4` im Super-Editor ein.
+- **Prompt 062 (Zen/Presentation & Tool-Window-Bars):** `.workspace-upper` (inkl. `.right-open`/`.left-closed`) und `:root[data-dc-toolwindow-bars='false'] .workspace-body` erzwingen `grid-template-columns: minmax(0, 1fr)`, sodass weder der Zen/Presentation Mode (`260px`) noch das Ausblenden der Tool-Window-Bars (`44px`) das Layout kollabieren.
+- **Prompt 063 (Inline AI Prompt Overlay):** `InlineAiPromptComponent` rendert als fest positioniertes Viewport-Overlay (`position: fixed; inset: 0; z-index: 1200`) mit Autofokus, globalem `Escape`-Dismiss, Fokus-Rueckgabe und echten `[originalCode]`-Kontexten aus `SuperEditorComponent.getSelectedTextOrCurrentLine()`.
+- **Prompt 064 (Dirty-Tab-Close-Schutz & Per-Buffer State):** `SuperEditorComponent` schuetzt ungespeicherte Tabs (Einzel- & Bulk-Close) ueber `<dc-modal-dialog>` (`Cancel` / `Discard` / `Save & Close`), verwaltet `readOnly` und Scroll-Position (`firstLine`, `firstCol`) pro Buffer-ID und raeumt bei `closeAllBuffers()` History und alle abgeleiteten Overlays auf.
+- **Prompt 065 (File Compare Integritaet & Scrolling):** `FileCompareComponent.swapSides()` tauscht Inhalte, `leftPath`/`rightPath`, Dirty-Flags und Labels mit Undo-Snapshot; Raw-Edit schreibt in den Undo-Stack; `IdeWorkbenchController.openCustomDiff()` setzt Compare-Modus und Pfade ueber alle 11 Einstiegspunkte konsistent zurueck; Desktop-Leerzustand vermeidet Demo-Code; Unified-`F7` springt auf exakte Unified-Indizes und `.dc-fc-rows` expandiert fuer vollstaendiges horizontales Diff-Highlighting.

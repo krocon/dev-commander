@@ -46,6 +46,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <dc-inline-ai-prompt
           [filePath]="wb.activeFileDisplayPath()"
           [language]="wb.activeFileDisplayLanguage()"
+          [originalCode]="wb.inlineAiOriginalCode()"
           [visible]="wb.inlineAiOpen()"
           (visibleChange)="wb.inlineAiOpen.set($event)"
           (accepted)="wb.onInlineAiAccepted($event)"

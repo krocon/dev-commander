@@ -157,6 +157,8 @@ test.describe('Dev Commander Full 24-Theme WCAG AA & AXE Accessibility Suite (Pr
     for (const themeId of ['islands-light', 'islands-dark'] as const) {
       await page.locator('#quick-theme-select').selectOption(themeId);
       await expect(page.locator('html')).toHaveAttribute('data-dc-theme', themeId);
+      // Let 110ms CSS color transitions settle before AXE samples computed contrast
+      await page.waitForTimeout(160);
 
       // Git, Compare, Terminal bottom tool windows
       for (const tabName of [/^Git$/i, /^Compare$/i, /^Terminal$/i]) {

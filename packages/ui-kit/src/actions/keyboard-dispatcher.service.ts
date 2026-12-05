@@ -153,7 +153,11 @@ function isEditableTextTarget(target: EventTarget | null): boolean {
     return false;
   }
   // SuperEditor's hidden IME textarea is the code editor surface, not a standard form input.
-  if (target.classList.contains('se-ime-input') || target.dataset['dcEditorSurface'] === 'true') {
+  if (
+    target.classList.contains('se-ime-capture') ||
+    target.classList.contains('se-ime-input') ||
+    target.dataset['dcEditorSurface'] === 'true'
+  ) {
     return false;
   }
   const tag = target.tagName;
@@ -161,6 +165,52 @@ function isEditableTextTarget(target: EventTarget | null): boolean {
     return true;
   }
   return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
+const NAMED_KEYS = new Set([
+  'Enter',
+  'Escape',
+  'Tab',
+  'Backspace',
+  'Delete',
+  'Insert',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+]);
+
+const PRINTABLE_ASCII_SHORTCUT_KEY = /^[a-zA-Z0-9\-=/#[\]\\;',.`+]$/;
+
+function resolveContextForTarget(target: EventTarget | null): ActionContext {
+  if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
+    return 'global';
+  }
+  if (
+    target.classList.contains('se-ime-capture') ||
+    target.classList.contains('se-ime-input') ||
+    target.dataset['dcEditorSurface'] === 'true' ||
+    target.closest('dc-super-editor, [data-dc-editor-surface="true"], .se-viewport') !== null
+  ) {
+    return 'editor';
+  }
+  if (target.closest('dc-shell-console, .xterm, .xterm-helper-textarea') !== null) {
+    return 'terminal';
+  }
+  if (target.closest('dc-project-explorer') !== null) {
+    return 'projectTree';
+  }
+  if (target.closest('dc-git-browser') !== null) {
+    return 'git';
+  }
+  if (target.closest('dc-file-compare') !== null) {
+    return 'diff';
+  }
+  return 'global';
 }
 
 export function eventToStroke(event: KeyboardEvent): string {
@@ -174,11 +224,23 @@ export function eventToStroke(event: KeyboardEvent): string {
   if (event.shiftKey) parts.push('Shift');
   if (event.metaKey) parts.push('Cmd');
 
-  // Prefer physical event.code when modifiers are active (fixes macOS Option+Cmd producing 'ø'/'¬'/'†').
-  const physicalKey =
-    event.altKey || event.metaKey || event.ctrlKey ? keyFromPhysicalCode(event.code) : null;
-  const normalizedKey =
-    physicalKey ?? (key === ' ' ? 'Space' : key.length === 1 ? key.toUpperCase() : key);
+  let normalizedKey: string | null = null;
+  if (key === ' ') {
+    normalizedKey = 'Space';
+  } else if (NAMED_KEYS.has(key) || /^F([1-9]|1[0-2])$/.test(key)) {
+    normalizedKey = key;
+  } else if (PRINTABLE_ASCII_SHORTCUT_KEY.test(key)) {
+    // Respect keyboard layout (e.g. QWERTZ Cmd+Z / Cmd+# / Cmd+-) for printable ASCII keys.
+    normalizedKey = key.length === 1 ? key.toUpperCase() : key;
+  } else if (event.altKey || event.metaKey || event.ctrlKey) {
+    // Fallback to physical event.code when macOS Option/Alt produces non-ASCII characters (e.g. o-slash, dagger, Omega).
+    normalizedKey = keyFromPhysicalCode(event.code);
+  } else if (key.length === 1) {
+    normalizedKey = key.toUpperCase();
+  } else {
+    normalizedKey = key;
+  }
+
   if (!normalizedKey) {
     return '';
   }
@@ -206,9 +268,13 @@ export class KeyboardDispatcherService {
   readonly resolvedShortcuts = computed<ReadonlyMap<string, string>>(() => {
     const cfg = this.configState();
     const map = new Map<string, string>();
+    const mapVscodeCmdToCtrl = cfg.activeProfile === 'vscode' && this.isWindowsOrLinuxPlatform();
     for (const action of this.catalog.actions()) {
       const override = cfg.overrides[action.id];
-      const raw = override !== undefined ? override : (action.shortcuts[cfg.activeProfile] ?? '');
+      let raw = override !== undefined ? override : (action.shortcuts[cfg.activeProfile] ?? '');
+      if (override === undefined && mapVscodeCmdToCtrl && raw.includes('Cmd+')) {
+        raw = raw.replace(/\bCmd\+/g, 'Ctrl+');
+      }
       const normalized = normalizeChord(raw);
       if (normalized) {
         map.set(action.id, normalized);
@@ -305,9 +371,14 @@ export class KeyboardDispatcherService {
 
     const win = this.document.defaultView;
     const listener = (event: KeyboardEvent) => this.handleKeydown(event);
+    const focusListener = (event: FocusEvent) => {
+      this.activeContext.set(resolveContextForTarget(event.target));
+    };
     win?.addEventListener('keydown', listener);
+    this.document.addEventListener('focusin', focusListener, true);
     this.destroyRef.onDestroy(() => {
       win?.removeEventListener('keydown', listener);
+      this.document.removeEventListener('focusin', focusListener, true);
       if (this.chordResetTimer) {
         clearTimeout(this.chordResetTimer);
       }
@@ -320,6 +391,10 @@ export class KeyboardDispatcherService {
         void this.persistence.save(cfg);
       }
     });
+  }
+
+  setActiveContext(context: ActionContext): void {
+    this.activeContext.set(context);
   }
 
   getShortcutForAction(actionId: string): string {
@@ -515,8 +590,17 @@ export class KeyboardDispatcherService {
     }
   }
 
-  private defaultProfile(): KeymapProfileId {
+  private isMacPlatform(): boolean {
     const platform = this.document.defaultView?.navigator?.platform ?? '';
-    return /mac/i.test(platform) ? 'webstorm-macos' : 'webstorm-win-linux';
+    return /mac/i.test(platform);
+  }
+
+  private isWindowsOrLinuxPlatform(): boolean {
+    const platform = this.document.defaultView?.navigator?.platform ?? '';
+    return /(win|linux|x11|cros)/i.test(platform);
+  }
+
+  private defaultProfile(): KeymapProfileId {
+    return this.isMacPlatform() ? 'webstorm-macos' : 'webstorm-win-linux';
   }
 }

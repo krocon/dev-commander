@@ -1,4 +1,16 @@
-import { Component, computed, inject, input, model, output, signal } from '@angular/core';
+import {
+  DOCUMENT,
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  model,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { CompareViewMode, FileCompareComponent } from '@dev-commander/file-compare';
 import { InlineAiAcceptEvent, InlineCodeProposal } from './ai.models';
 import { AiAssistantService } from './ai.service';
@@ -15,146 +27,159 @@ const INLINE_PRESETS: readonly string[] = [
   imports: [FileCompareComponent],
   host: {
     class: 'dc-inline-ai-host',
-    '(keydown.escape)': 'reject()',
+    '(window:keydown.escape)': 'onWindowEscape($event)',
   },
   template: `
     @if (visible()) {
-      <section
-        class="dc-inline-ai-card"
-        role="dialog"
-        aria-modal="false"
-        aria-label="Generate Code with AI"
-      >
-        <header class="dc-inline-ai-header">
-          <div class="dc-inline-ai-title-group">
-            <span class="dc-inline-ai-badge">AI</span>
-            <strong class="dc-inline-ai-title">Generate Code with AI...</strong>
-            <kbd class="dc-inline-ai-kbd">Cmd+#</kbd>
-            <span class="dc-inline-ai-meta"> {{ filePath() }} - {{ ai.activeModel() }} </span>
-          </div>
+      <div class="dc-inline-ai-overlay" (pointerdown)="onBackdropPointerDown($event)">
+        <section
+          class="dc-inline-ai-card"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Generate Code with AI"
+        >
+          <header class="dc-inline-ai-header">
+            <div class="dc-inline-ai-title-group">
+              <span class="dc-inline-ai-badge">AI</span>
+              <strong class="dc-inline-ai-title">Generate Code with AI...</strong>
+              <kbd class="dc-inline-ai-kbd">Cmd+#</kbd>
+              <span class="dc-inline-ai-meta"> {{ filePath() }} - {{ ai.activeModel() }} </span>
+            </div>
 
-          <button
-            type="button"
-            class="dc-inline-ai-btn"
-            aria-label="Close inline AI prompt"
-            (click)="reject()"
-          >
-            Close
-          </button>
-        </header>
-
-        <form class="dc-inline-ai-form" (submit)="submitPrompt($event)">
-          <label class="dc-sr-only" for="dc-inline-ai-input">Inline AI instruction</label>
-          <input
-            id="dc-inline-ai-input"
-            type="text"
-            class="dc-inline-ai-input"
-            placeholder="Describe the change to generate over the selected code..."
-            [value]="promptText()"
-            (input)="onPromptInput($event)"
-          />
-          <button
-            type="submit"
-            class="dc-inline-ai-btn primary"
-            [disabled]="generating() || promptText().trim().length === 0"
-          >
-            {{ generating() ? 'Generating...' : proposal() ? 'Regenerate' : 'Generate Diff' }}
-          </button>
-        </form>
-
-        <div class="dc-inline-ai-presets" role="group" aria-label="Quick inline instructions">
-          @for (preset of presets; track preset) {
             <button
               type="button"
-              class="dc-inline-ai-preset"
-              [disabled]="generating()"
-              (click)="applyPreset(preset)"
+              class="dc-inline-ai-btn"
+              aria-label="Close inline AI prompt"
+              (click)="reject()"
             >
-              {{ preset }}
+              Close
             </button>
-          }
-        </div>
+          </header>
 
-        @if (errorMessage(); as err) {
-          <div class="dc-inline-ai-error" role="alert">{{ err }}</div>
-        }
-
-        @if (proposal(); as currentProposal) {
-          <div class="dc-inline-ai-preview-bar">
-            <span class="dc-inline-ai-summary">{{ currentProposal.summary }}</span>
-            <div class="dc-inline-ai-mode-group" role="group" aria-label="Diff preview mode">
-              <button
-                type="button"
-                class="dc-inline-ai-btn"
-                [class.active]="diffMode() === 'sideBySide'"
-                (click)="setDiffMode('sideBySide')"
-              >
-                Side-by-Side
-              </button>
-              <button
-                type="button"
-                class="dc-inline-ai-btn"
-                [class.active]="diffMode() === 'unified'"
-                (click)="setDiffMode('unified')"
-              >
-                Unified
-              </button>
-            </div>
-          </div>
-
-          <div class="dc-inline-ai-diff-wrap">
-            <dc-file-compare
-              [mode]="diffMode()"
-              [leftLabel]="originalLabel()"
-              [rightLabel]="proposedLabel()"
-              [leftContent]="currentProposal.originalCode"
-              [rightContent]="currentProposal.proposedCode"
-            />
-          </div>
-
-          <form class="dc-inline-ai-refine-row" (submit)="submitRefine($event)">
-            <label class="dc-sr-only" for="dc-inline-ai-refine">Refine proposed code</label>
+          <form class="dc-inline-ai-form" (submit)="submitPrompt($event)">
+            <label class="dc-sr-only" for="dc-inline-ai-input">Inline AI instruction</label>
             <input
-              id="dc-inline-ai-refine"
+              #promptInput
+              id="dc-inline-ai-input"
               type="text"
               class="dc-inline-ai-input"
-              placeholder="Refine this diff (e.g. keep function signature unchanged)..."
-              [value]="refineText()"
-              (input)="onRefineInput($event)"
+              placeholder="Describe the change to generate over the selected code..."
+              [value]="promptText()"
+              (input)="onPromptInput($event)"
             />
             <button
               type="submit"
-              class="dc-inline-ai-btn"
-              [disabled]="generating() || refineText().trim().length === 0"
+              class="dc-inline-ai-btn primary"
+              [disabled]="generating() || promptText().trim().length === 0"
             >
-              Refine
+              {{ generating() ? 'Generating...' : proposal() ? 'Regenerate' : 'Generate Diff' }}
             </button>
           </form>
 
-          <footer class="dc-inline-ai-footer">
-            <span class="dc-inline-ai-undo-hint">
-              Accept applies this diff in a single atomic Undo step.
-            </span>
-            <div class="dc-inline-ai-footer-actions">
-              <button type="button" class="dc-inline-ai-btn" (click)="reject()">Reject</button>
+          <div class="dc-inline-ai-presets" role="group" aria-label="Quick inline instructions">
+            @for (preset of presets; track preset) {
               <button
                 type="button"
-                class="dc-inline-ai-btn primary"
+                class="dc-inline-ai-preset"
                 [disabled]="generating()"
-                (click)="accept()"
+                (click)="applyPreset(preset)"
               >
-                Accept
+                {{ preset }}
               </button>
+            }
+          </div>
+
+          @if (errorMessage(); as err) {
+            <div class="dc-inline-ai-error" role="alert">{{ err }}</div>
+          }
+
+          @if (proposal(); as currentProposal) {
+            <div class="dc-inline-ai-preview-bar">
+              <span class="dc-inline-ai-summary">{{ currentProposal.summary }}</span>
+              <div class="dc-inline-ai-mode-group" role="group" aria-label="Diff preview mode">
+                <button
+                  type="button"
+                  class="dc-inline-ai-btn"
+                  [class.active]="diffMode() === 'sideBySide'"
+                  (click)="setDiffMode('sideBySide')"
+                >
+                  Side-by-Side
+                </button>
+                <button
+                  type="button"
+                  class="dc-inline-ai-btn"
+                  [class.active]="diffMode() === 'unified'"
+                  (click)="setDiffMode('unified')"
+                >
+                  Unified
+                </button>
+              </div>
             </div>
-          </footer>
-        }
-      </section>
+
+            <div class="dc-inline-ai-diff-wrap">
+              <dc-file-compare
+                [mode]="diffMode()"
+                [leftLabel]="originalLabel()"
+                [rightLabel]="proposedLabel()"
+                [leftContent]="currentProposal.originalCode"
+                [rightContent]="currentProposal.proposedCode"
+              />
+            </div>
+
+            <form class="dc-inline-ai-refine-row" (submit)="submitRefine($event)">
+              <label class="dc-sr-only" for="dc-inline-ai-refine">Refine proposed code</label>
+              <input
+                id="dc-inline-ai-refine"
+                type="text"
+                class="dc-inline-ai-input"
+                placeholder="Refine this diff (e.g. keep function signature unchanged)..."
+                [value]="refineText()"
+                (input)="onRefineInput($event)"
+              />
+              <button
+                type="submit"
+                class="dc-inline-ai-btn"
+                [disabled]="generating() || refineText().trim().length === 0"
+              >
+                Refine
+              </button>
+            </form>
+
+            <footer class="dc-inline-ai-footer">
+              <span class="dc-inline-ai-undo-hint">
+                Accept applies this diff in a single atomic Undo step.
+              </span>
+              <div class="dc-inline-ai-footer-actions">
+                <button type="button" class="dc-inline-ai-btn" (click)="reject()">Reject</button>
+                <button
+                  type="button"
+                  class="dc-inline-ai-btn primary"
+                  [disabled]="generating()"
+                  (click)="accept()"
+                >
+                  Accept
+                </button>
+              </div>
+            </footer>
+          }
+        </section>
+      </div>
     }
   `,
   styles: `
     :host {
-      display: block;
-      width: 100%;
+      display: contents;
+    }
+
+    .dc-inline-ai-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1200;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: min(12vh, 96px) 16px 16px;
+      background: color-mix(in srgb, var(--dc-bg-app) 36%, transparent);
     }
 
     .dc-sr-only {
@@ -173,6 +198,10 @@ const INLINE_PRESETS: readonly string[] = [
       display: flex;
       flex-direction: column;
       gap: 8px;
+      width: min(680px, calc(100vw - 32px));
+      max-height: calc(100dvh - 120px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 10px 12px;
       border: 1px solid var(--dc-accent);
       border-radius: var(--dc-radius-md);
@@ -180,7 +209,7 @@ const INLINE_PRESETS: readonly string[] = [
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
-      box-shadow: var(--dc-shadow-md);
+      box-shadow: var(--dc-shadow-popover);
     }
 
     .dc-inline-ai-header {
@@ -323,6 +352,10 @@ const INLINE_PRESETS: readonly string[] = [
 })
 export class InlineAiPromptComponent {
   protected readonly ai = inject(AiAssistantService);
+  private readonly document = inject(DOCUMENT);
+  private readonly promptInputRef = viewChild<ElementRef<HTMLInputElement>>('promptInput');
+  private previouslyFocused: HTMLElement | null = null;
+  private wasVisible = false;
 
   readonly filePath = input<string>('src/app.ts');
   readonly language = input<string>('typescript');
@@ -345,6 +378,55 @@ export class InlineAiPromptComponent {
     const current = this.proposal();
     return current ? `AI Proposal (${current.model})` : `AI Proposal (${this.ai.activeModel()})`;
   });
+
+  constructor() {
+    effect(() => {
+      const isVisible = this.visible();
+      const inputEl = this.promptInputRef()?.nativeElement ?? null;
+      if (isVisible && !this.wasVisible) {
+        this.wasVisible = true;
+        const active = this.document.activeElement;
+        this.previouslyFocused = active instanceof HTMLElement ? active : null;
+      }
+      if (isVisible && inputEl) {
+        queueMicrotask(() => {
+          if (this.visible() && inputEl.isConnected) {
+            inputEl.focus();
+          }
+        });
+      } else if (!isVisible && this.wasVisible) {
+        this.wasVisible = false;
+        this.restoreFocus();
+      }
+    });
+  }
+
+  protected onWindowEscape(event: Event): void {
+    if (!this.visible()) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.reject();
+  }
+
+  protected onBackdropPointerDown(event: PointerEvent): void {
+    if (event.target === event.currentTarget) {
+      this.reject();
+    }
+  }
+
+  private restoreFocus(): void {
+    const target = this.previouslyFocused;
+    this.previouslyFocused = null;
+    if (target && target.isConnected && typeof target.focus === 'function') {
+      queueMicrotask(() => {
+        if (target.isConnected) {
+          target.focus();
+        }
+      });
+    }
+  }
 
   protected onPromptInput(event: Event): void {
     this.promptText.set((event.target as HTMLInputElement).value);

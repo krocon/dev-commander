@@ -1,6 +1,8 @@
 import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FileCompareComponent } from '@dev-commander/file-compare';
+import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
+import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import {
   ARCHITECTURE_BACKEND_API,
   ArchitectureBackendApi,
@@ -294,131 +296,342 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
    * (completed in Prompt 084).
    */
   describe('Wave-5 Executable Regression Contracts (Prompts 061 - 083)', () => {
-    it.fails(
-      'Prompt 061: eventToStroke maps German QWERTZ Cmd+Z and Cmd+# using event.key instead of physical US code',
-      () => {
-        const qwertzUndo = new KeyboardEvent('keydown', {
-          key: 'z',
-          code: 'KeyY',
-          metaKey: true,
-        });
-        expect(eventToStroke(qwertzUndo)).toBe('Cmd+Z');
+    it('Prompt 061: eventToStroke maps German QWERTZ Cmd+Z, Cmd+#, and Cmd+- via event.key while falling back to code on macOS Option symbols', () => {
+      const qwertzUndo = new KeyboardEvent('keydown', {
+        key: 'z',
+        code: 'KeyY',
+        metaKey: true,
+      });
+      expect(eventToStroke(qwertzUndo)).toBe('Cmd+Z');
 
-        const hashAi = new KeyboardEvent('keydown', {
-          key: '#',
-          code: 'Backslash',
-          metaKey: true,
-        });
-        expect(eventToStroke(hashAi)).toBe('Cmd+#');
-      },
-    );
+      const hashAi = new KeyboardEvent('keydown', {
+        key: '#',
+        code: 'Backslash',
+        metaKey: true,
+      });
+      expect(eventToStroke(hashAi)).toBe('Cmd+#');
 
-    it.fails(
-      'Prompt 061: KeyboardDispatcherService treats SuperEditor .se-ime-capture textarea as editor surface (not form input)',
-      () => {
-        TestBed.resetTestingModule();
-        TestBed.configureTestingModule({});
-        const catalog = TestBed.inject(ActionCatalogService);
-        const dispatcher = TestBed.inject(KeyboardDispatcherService);
+      const qwertzMinus = new KeyboardEvent('keydown', {
+        key: '-',
+        code: 'Slash',
+        metaKey: true,
+      });
+      expect(eventToStroke(qwertzMinus)).toBe('Cmd+-');
 
-        const handler = vi.fn();
-        catalog.registerAction(
-          {
-            id: 'test.editorShortcutAudit',
-            title: 'Editor Audit Action',
-            category: 'Edit',
-            when: 'editor',
-            shortcuts: {
-              'webstorm-macos': 'Cmd+Shift+F9',
-              'webstorm-win-linux': 'Ctrl+Shift+F9',
-              vscode: 'Cmd+Shift+F9',
-            },
+      const macOptO = new KeyboardEvent('keydown', {
+        key: '\u00f8',
+        code: 'KeyO',
+        altKey: true,
+        metaKey: true,
+      });
+      expect(eventToStroke(macOptO)).toBe('Alt+Cmd+O');
+    });
+
+    it('Prompt 061: KeyboardDispatcherService tracks focusin activeContext, treats .se-ime-capture as editor surface, and normalizes vscode preset on non-macOS', () => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({});
+      const catalog = TestBed.inject(ActionCatalogService);
+      const dispatcher = TestBed.inject(KeyboardDispatcherService);
+
+      const handler = vi.fn();
+      catalog.registerAction(
+        {
+          id: 'test.editorShortcutAudit',
+          title: 'Editor Audit Action',
+          category: 'Edit',
+          when: 'editor',
+          shortcuts: {
+            'webstorm-macos': 'Cmd+Shift+F9',
+            'webstorm-win-linux': 'Ctrl+Shift+F9',
+            vscode: 'Cmd+Shift+F9',
           },
-          handler,
-        );
-        dispatcher.activeContext.set('editor');
+        },
+        handler,
+      );
 
-        const imeTextarea = document.createElement('textarea');
-        imeTextarea.className = 'se-ime-capture';
-        document.body.appendChild(imeTextarea);
+      const imeTextarea = document.createElement('textarea');
+      imeTextarea.className = 'se-ime-capture';
+      imeTextarea.dataset['dcEditorSurface'] = 'true';
+      document.body.appendChild(imeTextarea);
 
-        try {
-          const ev = new KeyboardEvent('keydown', {
-            key: 'F9',
-            code: 'F9',
-            metaKey: true,
-            shiftKey: true,
-            bubbles: true,
-            cancelable: true,
-          });
-          Object.defineProperty(ev, 'target', { value: imeTextarea });
-          dispatcher.handleKeydown(ev);
-          expect(handler).toHaveBeenCalledTimes(1);
-        } finally {
-          imeTextarea.remove();
+      try {
+        // Real focusin switches activeContext to 'editor' automatically
+        imeTextarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        expect(dispatcher.activeContext()).toBe('editor');
+
+        const isMac = /mac/i.test(window.navigator.platform ?? '');
+        const ev = new KeyboardEvent('keydown', {
+          key: 'F9',
+          code: 'F9',
+          metaKey: isMac,
+          ctrlKey: !isMac,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(ev, 'target', { value: imeTextarea });
+        dispatcher.handleKeydown(ev);
+        expect(handler).toHaveBeenCalledTimes(1);
+
+        // Zero conflicts across all 3 profiles
+        for (const profile of ['webstorm-macos', 'webstorm-win-linux', 'vscode'] as const) {
+          dispatcher.setProfile(profile);
+          expect(dispatcher.conflicts()).toEqual([]);
         }
-      },
-    );
 
-    it.fails(
-      'Prompt 064: SuperEditorComponent guards closing a dirty tab and resets readOnly per buffer on tab switch',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [SuperEditorComponent],
-        }).compileComponents();
+        // VS Code preset maps Cmd+ -> Ctrl+ on Windows/Linux
+        const prevPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+        Object.defineProperty(window.navigator, 'platform', {
+          value: 'Win32',
+          configurable: true,
+        });
+        try {
+          dispatcher.setProfile('webstorm-win-linux');
+          dispatcher.setProfile('vscode');
+          expect(dispatcher.getShortcutForAction('file.saveAll')).toBe('Ctrl+S');
+          expect(dispatcher.getShortcutForAction('view.toggleBottomPanel')).toBe('Ctrl+J');
+          expect(dispatcher.conflicts()).toEqual([]);
+        } finally {
+          if (prevPlatform) {
+            Object.defineProperty(window.navigator, 'platform', prevPlatform);
+          } else {
+            delete (window.navigator as unknown as Record<string, unknown>)['platform'];
+          }
+        }
+      } finally {
+        imeTextarea.remove();
+      }
+    });
 
-        const fixture = TestBed.createComponent(SuperEditorComponent);
-        fixture.detectChanges();
-        await fixture.whenStable();
-        const editor = fixture.componentInstance;
+    it('Prompt 061: SuperEditorComponent guards Shift+Cmd+S, supports Cmd+W close tab, Shift+F4 new window, and German Option+Z word wrap', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+      }).compileComponents();
 
-        await editor.openBuffer('src/first.ts', 'const a = 1;\n');
-        const b1 = editor.activeBufferId();
-        expect(b1).toBeTruthy();
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const editor = fixture.componentInstance;
 
-        await editor.openBuffer('src/second.ts', 'const b = 2;\n');
-        const b2 = editor.activeBufferId();
-        expect(b2).toBeTruthy();
+      await editor.openBuffer('src/key-test.ts', 'const x = 1;\n');
+      fixture.detectChanges();
 
-        // Lock b2 as read-only, switch to b1 -> b1 must remain writable
-        editor.readOnly.set(true);
-        await editor.selectBuffer(b1!);
-        expect(editor.readOnly()).toBe(false);
+      // Both IME capture textareas carry data-dc-editor-surface="true"
+      const imeEl = fixture.nativeElement.querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLElement | null;
+      expect(imeEl?.dataset['dcEditorSurface']).toBe('true');
 
-        // Mutate b1 so it is dirty and try to close without force -> must NOT silently close
-        await editor.insertTextAtCaret('// edited ');
-        expect(editor.buffers().find((b) => b.id === b1)?.dirty).toBe(true);
-        await editor.closeTab(b1!);
-        expect(editor.buffers().some((b) => b.id === b1)).toBe(true);
-      },
-    );
+      // Shift+Cmd+S must NOT be swallowed by SuperEditor's Cmd+S handler
+      const shiftCmdS = new KeyboardEvent('keydown', {
+        key: 'S',
+        code: 'KeyS',
+        metaKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      editor.onEditorKeydown(shiftCmdS, 'primary');
+      expect(shiftCmdS.defaultPrevented).toBe(false);
 
-    it.fails(
-      'Prompt 065: FileCompareComponent.swapSides() swaps leftPath and rightPath alongside content so Save writes to the right file',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [FileCompareComponent],
-        }).compileComponents();
+      // German macOS Option+Z (\u201e) toggles word wrap
+      const initialWrap = editor.wordWrap();
+      const deOptZ = new KeyboardEvent('keydown', {
+        key: '\u201e',
+        code: 'KeyY',
+        altKey: true,
+        cancelable: true,
+      });
+      editor.onEditorKeydown(deOptZ, 'primary');
+      expect(deOptZ.defaultPrevented).toBe(true);
+      expect(editor.wordWrap()).toBe(!initialWrap);
 
-        const fixture = TestBed.createComponent(FileCompareComponent);
-        const cmp = fixture.componentInstance;
-        fixture.componentRef.setInput('leftLabel', 'a.ts');
-        fixture.componentRef.setInput('rightLabel', 'b.ts');
-        cmp.leftPath.set('/project/src/a.ts');
-        cmp.rightPath.set('/project/src/b.ts');
-        cmp.leftContent.set('alpha');
-        cmp.rightContent.set('beta');
-        fixture.detectChanges();
+      // Shift+F4 emits openInNewWindow tab action
+      const tabActions: string[] = [];
+      editor.tabActionRequested.subscribe((ev) => tabActions.push(ev.action));
+      const shiftF4 = new KeyboardEvent('keydown', {
+        key: 'F4',
+        code: 'F4',
+        shiftKey: true,
+        cancelable: true,
+      });
+      editor.onEditorKeydown(shiftF4, 'primary');
+      expect(shiftF4.defaultPrevented).toBe(true);
+      expect(tabActions).toContain('openInNewWindow');
 
-        cmp.swapSides();
-        expect(cmp.leftContent()).toBe('beta');
-        expect(cmp.rightContent()).toBe('alpha');
-        expect(cmp.leftPath()).toBe('/project/src/b.ts');
-        expect(cmp.rightPath()).toBe('/project/src/a.ts');
-      },
-    );
+      // Cmd+W closes active tab
+      const countBefore = editor.buffers().length;
+      const cmdW = new KeyboardEvent('keydown', {
+        key: 'w',
+        code: 'KeyW',
+        metaKey: true,
+        cancelable: true,
+      });
+      editor.onEditorKeydown(cmdW, 'primary');
+      expect(cmdW.defaultPrevented).toBe(true);
+      await fixture.whenStable();
+      expect(editor.buffers().length).toBe(countBefore - 1);
+    });
+
+    it('Prompt 063: InlineAiPromptComponent autofocuses input, closes on window Escape, and passes originalCode to generateInlineCode', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [InlineAiPromptComponent],
+      }).compileComponents();
+
+      const ai = TestBed.inject(AiAssistantService);
+      const genSpy = vi.spyOn(ai, 'generateInlineCode').mockResolvedValue({
+        originalCode: 'const total = 1;',
+        proposedCode: 'const total = 2;',
+        summary: 'Incremented total',
+        providerLabel: 'Test Provider',
+        model: 'test-model',
+      });
+
+      const fixture = TestBed.createComponent(InlineAiPromptComponent);
+      fixture.componentRef.setInput('filePath', 'src/app.ts');
+      fixture.componentRef.setInput('language', 'typescript');
+      fixture.componentRef.setInput('originalCode', 'const total = 1;');
+      fixture.componentInstance.visible.set(true);
+      fixture.detectChanges();
+      await Promise.resolve();
+      await fixture.whenStable();
+
+      const input = fixture.nativeElement.querySelector('#dc-inline-ai-input') as HTMLInputElement;
+      expect(input).toBeTruthy();
+      expect(document.activeElement).toBe(input);
+
+      input.value = 'Double total';
+      input.dispatchEvent(new Event('input'));
+      const form = fixture.nativeElement.querySelector('form.dc-inline-ai-form') as HTMLFormElement;
+      form.dispatchEvent(new Event('submit'));
+      await fixture.whenStable();
+
+      expect(genSpy).toHaveBeenCalledWith(
+        'src/app.ts',
+        'typescript',
+        'const total = 1;',
+        'Double total',
+        undefined,
+      );
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      fixture.detectChanges();
+      expect(fixture.componentInstance.visible()).toBe(false);
+    });
+
+    it('Prompt 064: SuperEditorComponent guards dirty tab close (Cancel/Discard), resets readOnly per buffer, preserves scroll, and clears history on closeAllBuffers', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const editor = fixture.componentInstance;
+
+      const longLines = Array.from(
+        { length: 80 },
+        (_, idx) => `export const v${idx} = ${idx};`,
+      ).join('\n');
+      await editor.openBuffer('src/first.ts', longLines);
+      const b1 = editor.activeBufferId();
+      expect(b1).toBeTruthy();
+      editor.primaryFirstLine.set(42);
+
+      await editor.openBuffer('src/second.ts', 'const b = 2;\n');
+      const b2 = editor.activeBufferId();
+      expect(b2).toBeTruthy();
+
+      // Lock b2 as read-only, switch to b1 -> b1 must remain writable and restore scroll line 42
+      editor.readOnly.set(true);
+      await editor.selectBuffer(b1!);
+      expect(editor.readOnly()).toBe(false);
+      expect(editor.primaryFirstLine()).toBe(42);
+
+      // Mutate b1 so it is dirty and try to close without force -> opens confirmation modal and keeps tab open
+      await editor.insertTextAtCaret('// edited ');
+      expect(editor.buffers().find((b) => b.id === b1)?.dirty).toBe(true);
+      const closed = await editor.closeTab(b1!);
+      expect(closed).toBe(false);
+      expect(editor.pendingDirtyCloseIds()).toEqual([b1]);
+      expect(editor.buffers().some((b) => b.id === b1)).toBe(true);
+
+      // Cancel keeps tab open; Discard closes it
+      editor.cancelPendingDirtyClose();
+      expect(editor.pendingDirtyCloseIds()).toEqual([]);
+      expect(editor.buffers().some((b) => b.id === b1)).toBe(true);
+
+      await editor.closeTab(b1!);
+      await editor.discardPendingDirtyClose();
+      expect(editor.buffers().some((b) => b.id === b1)).toBe(false);
+
+      // closeAllBuffers clears history so reopenClosedTab does not resurrect old project tabs
+      await editor.closeAllBuffers(true);
+      expect(editor.buffers().length).toBe(0);
+      await editor.reopenClosedTab();
+      expect(editor.buffers().length).toBe(0);
+    });
+
+    it('Prompt 065: FileCompareComponent swaps paths/dirty with undo, supports Raw-Edit undo, and IdeWorkbenchController.openCustomDiff resets mode & paths', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [FileCompareComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(FileCompareComponent);
+      const cmp = fixture.componentInstance;
+      fixture.componentRef.setInput('leftLabel', 'a.ts');
+      fixture.componentRef.setInput('rightLabel', 'b.ts');
+      cmp.leftPath.set('/project/src/a.ts');
+      cmp.rightPath.set('/project/src/b.ts');
+      cmp.leftContent.set('alpha');
+      cmp.rightContent.set('beta');
+      fixture.detectChanges();
+
+      cmp.swapSides();
+      expect(cmp.leftContent()).toBe('beta');
+      expect(cmp.rightContent()).toBe('alpha');
+      expect(cmp.leftPath()).toBe('/project/src/b.ts');
+      expect(cmp.rightPath()).toBe('/project/src/a.ts');
+
+      // Undo restores both content and paths
+      cmp.undoChange();
+      expect(cmp.leftContent()).toBe('alpha');
+      expect(cmp.leftPath()).toBe('/project/src/a.ts');
+      expect(cmp.rightPath()).toBe('/project/src/b.ts');
+
+      // Raw-Edit pushes undo snapshot
+      const fakeEvent = { target: { value: 'alpha-edited' } } as unknown as Event;
+      cmp.onRawContentChange('left', fakeEvent);
+      expect(cmp.leftContent()).toBe('alpha-edited');
+      cmp.undoChange();
+      expect(cmp.leftContent()).toBe('alpha');
+
+      // IdeWorkbenchController.openCustomDiff resets stale merge mode and paths
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+      const appFixture = TestBed.createComponent(App);
+      const wb = appFixture.componentInstance.wb;
+      wb.compareModeOverride.set('merge');
+      wb.compareLeftPath.set('/stale/left.ts');
+      wb.compareRightPath.set('/stale/right.ts');
+      wb.compareMergeTargetPath.set('/stale/merge.ts');
+
+      wb.openCustomDiff({
+        leftLabel: 'Expected',
+        rightLabel: 'Actual',
+        leftContent: '1',
+        rightContent: '2',
+      });
+      expect(wb.effectiveCompareMode()).toBe('sideBySide');
+      expect(wb.compareLeftPath()).toBe('');
+      expect(wb.compareRightPath()).toBe('');
+      expect(wb.compareMergeTargetPath()).toBe('');
+    });
 
     it.fails(
       'Prompt 066: closeAllProjects() clears stale gitBranchLabel and workspace metadata',

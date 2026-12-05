@@ -21,6 +21,8 @@ import {
   DcFileIconComponent,
   DcIconComponent,
   DcIconName,
+  KeyboardDispatcherService,
+  ModalDialogComponent,
   SplitPaneComponent,
 } from '@dev-commander/ui-kit';
 import {
@@ -150,6 +152,7 @@ const IS_MAC =
     EditorBannersComponent,
     EditorFindBarComponent,
     EditorStickyBarComponent,
+    ModalDialogComponent,
   ],
   host: {
     class: 'dc-super-editor-host',
@@ -387,6 +390,7 @@ const IS_MAC =
                 <textarea
                   #imeInput
                   class="se-ime-capture"
+                  data-dc-editor-surface="true"
                   aria-label="Code editor input"
                   [attr.aria-readonly]="readOnly()"
                   [style.top.px]="imeTopPx()"
@@ -847,6 +851,7 @@ const IS_MAC =
                     <textarea
                       #secondaryImeInput
                       class="se-ime-capture"
+                      data-dc-editor-surface="true"
                       aria-label="Secondary split code editor input"
                       [attr.aria-readonly]="readOnly()"
                       [style.top.px]="secondaryImeTopPx()"
@@ -1147,6 +1152,56 @@ const IS_MAC =
           </div>
         </footer>
       }
+
+      <dc-modal-dialog
+        [open]="pendingDirtyCloseIds().length > 0"
+        title="Unsaved Changes"
+        width="440px"
+        [lightDismiss]="false"
+        (closed)="cancelPendingDirtyClose()"
+      >
+        <div class="se-dirty-modal-body">
+          @if (pendingDirtyCloseBuffers().length === 1) {
+            <p class="se-dirty-modal-desc">
+              Save changes to <strong>{{ pendingDirtyCloseBuffers()[0].title }}</strong> before
+              closing?
+            </p>
+          } @else {
+            <p class="se-dirty-modal-desc">
+              You have {{ pendingDirtyCloseBuffers().length }} unsaved tabs. Save changes before
+              closing?
+            </p>
+            <ul class="se-dirty-modal-list">
+              @for (buf of pendingDirtyCloseBuffers(); track buf.id) {
+                <li>{{ buf.path || buf.title }}</li>
+              }
+            </ul>
+          }
+          <p class="se-dirty-modal-hint">Your changes will be lost if you close without saving.</p>
+        </div>
+        <div dcModalFooter class="se-dirty-modal-footer">
+          <button type="button" class="se-dirty-btn danger" (click)="discardPendingDirtyClose()">
+            Discard
+          </button>
+          <div class="se-dirty-modal-footer-right">
+            <button
+              type="button"
+              class="se-dirty-btn"
+              data-autofocus="true"
+              (click)="cancelPendingDirtyClose()"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="se-dirty-btn primary"
+              (click)="saveAndClosePendingDirtyClose()"
+            >
+              Save &amp; Close
+            </button>
+          </div>
+        </div>
+      </dc-modal-dialog>
     </div>
   `,
   styles: `
@@ -2270,6 +2325,73 @@ const IS_MAC =
         transition: none;
       }
     }
+
+    .se-dirty-modal-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: var(--dc-font-size-ui);
+      color: var(--dc-text);
+    }
+
+    .se-dirty-modal-desc,
+    .se-dirty-modal-hint {
+      margin: 0;
+      line-height: 1.45;
+    }
+
+    .se-dirty-modal-hint {
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-dirty-modal-list {
+      margin: 0;
+      padding-left: 18px;
+      max-height: 140px;
+      overflow-y: auto;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .se-dirty-modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      gap: 8px;
+    }
+
+    .se-dirty-modal-footer-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .se-dirty-btn {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-header);
+      color: var(--dc-text);
+      font-family: var(--dc-font-ui);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .se-dirty-btn.primary {
+      background: var(--dc-accent);
+      border-color: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      font-weight: 600;
+    }
+
+    .se-dirty-btn.danger {
+      border-color: var(--dc-danger);
+      color: var(--dc-danger);
+    }
   `,
 })
 export class SuperEditorComponent {
@@ -2278,6 +2400,7 @@ export class SuperEditorComponent {
   private readonly intelligence = inject(EDITOR_INTELLIGENCE_PROVIDER);
   readonly clipboard = inject(EditorClipboardService);
   private readonly contextMenu = inject(ContextMenuService);
+  private readonly keyboardDispatcher = inject(KeyboardDispatcherService, { optional: true });
   private readonly destroyRef = inject(DestroyRef);
 
   readonly initialBuffers = input<readonly CreateBufferOptions[]>([]);
@@ -2399,6 +2522,17 @@ export class SuperEditorComponent {
   readonly ignoredInFiles = signal<Readonly<Record<string, readonly string[]>>>({});
   readonly largeFileMode = signal<boolean>(false);
   readonly readOnlyHint = signal<string | null>(null);
+  readonly pendingDirtyCloseIds = signal<readonly string[]>([]);
+  readonly pendingDirtyCloseBuffers = computed<readonly BufferSummary[]>(() => {
+    const ids = new Set(this.pendingDirtyCloseIds());
+    if (ids.size === 0) return [];
+    return this.buffers().filter((b) => ids.has(b.id));
+  });
+  private readonly bufferScrollPositions = new Map<
+    string,
+    { firstLine: number; firstCol: number }
+  >();
+  private readonly bufferReadOnlyOverrides = new Map<string, boolean>();
   readonly followPaused = signal<boolean>(false);
   readonly svgViewMode = signal<SvgPreviewMode>('split');
   readonly svgModes: readonly { readonly id: SvgPreviewMode; readonly label: string }[] = [
@@ -3196,9 +3330,22 @@ export class SuperEditorComponent {
   }
 
   async selectBuffer(bufferId: string): Promise<void> {
+    const prevId = this.activeBufferId();
+    if (prevId && prevId !== bufferId) {
+      this.bufferScrollPositions.set(prevId, {
+        firstLine: this.primaryFirstLine(),
+        firstCol: this.primaryFirstCol(),
+      });
+      const prevBuf = this.buffers().find((b) => b.id === prevId);
+      const naturalPrevReadOnly = Boolean(prevBuf?.truncated || prevBuf?.readOnly);
+      if (this.readOnly() !== naturalPrevReadOnly) {
+        this.bufferReadOnlyOverrides.set(prevId, this.readOnly());
+      }
+    }
     this.activeBufferId.set(bufferId);
-    this.primaryFirstLine.set(1);
-    this.primaryFirstCol.set(0);
+    const savedScroll = this.bufferScrollPositions.get(bufferId);
+    this.primaryFirstLine.set(savedScroll?.firstLine ?? 1);
+    this.primaryFirstCol.set(savedScroll?.firstCol ?? 0);
     this.collapsedFoldStarts.set(new Set());
     this.backendFoldRanges.set([]);
     this.primaryBracketSpans.set([]);
@@ -3210,6 +3357,9 @@ export class SuperEditorComponent {
     this.hoverCard.set(null);
     this.hoverAnchorLeftPx.set(null);
     this.hoverAnchorTopPx.set(null);
+    this.signatureHelp.set(null);
+    this.codeActionsOpen.set(false);
+    this.activeCodeActions.set([]);
     await this.refreshBufferList();
     const targetBuf = this.buffers().find((b) => b.id === bufferId);
     if (targetBuf?.truncated || targetBuf?.readOnly) {
@@ -3217,6 +3367,10 @@ export class SuperEditorComponent {
       this.readOnlyHint.set(
         targetBuf.largeFileWarning ?? 'Buffer is opened in read-only mode to prevent data loss.',
       );
+    } else {
+      const manualOverride = this.bufferReadOnlyOverrides.get(bufferId) ?? false;
+      this.readOnly.set(manualOverride);
+      this.readOnlyHint.set(null);
     }
     await this.refreshPrimaryFrame();
     await this.refreshDeferredMetadata();
@@ -3228,9 +3382,16 @@ export class SuperEditorComponent {
     }
   }
 
-  async closeTab(bufferId: string): Promise<void> {
+  async closeTab(
+    bufferId: string,
+    options?: { readonly force?: boolean; readonly skipHistory?: boolean },
+  ): Promise<boolean> {
     const closing = this.buffers().find((b) => b.id === bufferId);
-    if (closing) {
+    if (closing?.dirty && !options?.force) {
+      this.pendingDirtyCloseIds.set([bufferId]);
+      return false;
+    }
+    if (closing && !options?.skipHistory) {
       try {
         const text = await this.backend.getBufferText(bufferId);
         this.closedTabStack.push({
@@ -3244,6 +3405,9 @@ export class SuperEditorComponent {
         // Ignore if already removed.
       }
     }
+    this.bufferScrollPositions.delete(bufferId);
+    this.bufferReadOnlyOverrides.delete(bufferId);
+    this.pendingDirtyCloseIds.update((prev) => prev.filter((id) => id !== bufferId));
     this.pinnedTabIds.update((prev) => prev.filter((id) => id !== bufferId));
     this.secondaryOnlyBufferIds.update((prev) => prev.filter((id) => id !== bufferId));
     this.fileTypeOverrides.update((prev) => {
@@ -3264,8 +3428,7 @@ export class SuperEditorComponent {
       if (next) {
         await this.selectBuffer(next.id);
       } else {
-        this.primaryFrame.set(null);
-        this.activeBufferFullText.set('');
+        this.resetEmptyEditorOverlays();
         this.activeBufferChange.emit(null);
       }
     }
@@ -3273,24 +3436,94 @@ export class SuperEditorComponent {
       this.secondaryBufferId.set(remaining[1]?.id ?? remaining[0]?.id ?? null);
       await this.refreshSecondaryFrame();
     }
+    return true;
   }
 
-  async closeAllBuffers(includePinned = true): Promise<void> {
+  cancelPendingDirtyClose(): void {
+    this.pendingDirtyCloseIds.set([]);
+  }
+
+  async discardPendingDirtyClose(): Promise<void> {
+    const ids = [...this.pendingDirtyCloseIds()];
+    this.pendingDirtyCloseIds.set([]);
+    for (const id of ids) {
+      await this.closeTab(id, { force: true });
+    }
+  }
+
+  async saveAndClosePendingDirtyClose(): Promise<void> {
+    const ids = [...this.pendingDirtyCloseIds()];
+    this.pendingDirtyCloseIds.set([]);
+    for (const id of ids) {
+      await this.saveBufferById(id);
+      await this.closeTab(id, { force: true });
+    }
+  }
+
+  async closeAllBuffers(
+    includePinned = true,
+    options?: { readonly force?: boolean; readonly clearHistory?: boolean },
+  ): Promise<void> {
+    const force = options?.force ?? true;
+    const clearHistory = options?.clearHistory ?? true;
     const targets = includePinned
       ? [...this.buffers()]
       : this.orderedBuffers().filter((b) => !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
+    await this.closeTargetBuffers(targets, { force, skipHistory: clearHistory });
+    if (clearHistory) {
+      this.closedTabStack.length = 0;
+      this.bufferScrollPositions.clear();
+      this.bufferReadOnlyOverrides.clear();
     }
     if (this.buffers().length === 0) {
       this.splitEnabled.set(false);
       this.activeBufferId.set(null);
       this.secondaryBufferId.set(null);
-      this.primaryFrame.set(null);
       this.secondaryFrame.set(null);
-      this.activeBufferFullText.set('');
+      this.resetEmptyEditorOverlays();
       this.activeBufferChange.emit(null);
     }
+  }
+
+  private async closeTargetBuffers(
+    targets: readonly BufferSummary[],
+    options?: { readonly force?: boolean; readonly skipHistory?: boolean },
+  ): Promise<void> {
+    const dirtyIds: string[] = [];
+    for (const target of targets) {
+      if (target.dirty && !options?.force) {
+        dirtyIds.push(target.id);
+      } else {
+        await this.closeTab(target.id, { force: true, skipHistory: options?.skipHistory });
+      }
+    }
+    if (dirtyIds.length > 0) {
+      this.pendingDirtyCloseIds.set(dirtyIds);
+    }
+  }
+
+  private resetEmptyEditorOverlays(): void {
+    this.primaryFrame.set(null);
+    this.activeBufferFullText.set('');
+    this.primaryFirstLine.set(1);
+    this.primaryFirstCol.set(0);
+    this.minimapLinesState.set([]);
+    this.collapsedFoldStarts.set(new Set());
+    this.backendFoldRanges.set([]);
+    this.primaryBracketSpans.set([]);
+    this.searchMatches.set([]);
+    this.activeHunkPeek.set(null);
+    this.peekLocations.set([]);
+    this.peekAnchorLine.set(null);
+    this.hoverCard.set(null);
+    this.hoverAnchorLeftPx.set(null);
+    this.hoverAnchorTopPx.set(null);
+    this.signatureHelp.set(null);
+    this.codeActionsOpen.set(false);
+    this.activeCodeActions.set([]);
+    this.completionOpen.set(false);
+    this.readOnly.set(false);
+    this.readOnlyHint.set(null);
   }
 
   async toggleSplitView(): Promise<void> {
@@ -3345,6 +3578,7 @@ export class SuperEditorComponent {
       this.readOnlyHint.set(null);
     }
     if (active) {
+      this.bufferReadOnlyOverrides.set(active.id, next);
       void this.backend.setReadOnly?.(active.id, next).then((f) => {
         if (f) this.primaryFrame.set(f);
       });
@@ -3658,6 +3892,23 @@ export class SuperEditorComponent {
     await this.syncActiveBufferText();
     await this.refreshBufferList();
     return true;
+  }
+
+  /** Returns the active selection text or falls back to the current caret line. */
+  async getSelectedTextOrCurrentLine(): Promise<string> {
+    const id = this.activeBufferId();
+    if (!id) return '';
+    try {
+      const selected = await this.backend.getSelectedText(id);
+      if (selected.text.trim().length > 0) {
+        return selected.text;
+      }
+    } catch {
+      // Fall back to visible viewport caret line.
+    }
+    const frame = this.primaryFrame();
+    const caretLine = frame?.lines.find((line) => line.lineNumber === frame.caret.line)?.text ?? '';
+    return caretLine;
   }
 
   /**
@@ -5093,16 +5344,12 @@ export class SuperEditorComponent {
 
   private async closeOtherTabs(keepId: string): Promise<void> {
     const targets = this.orderedBuffers().filter((b) => b.id !== keepId && !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets);
   }
 
   private async closeAllTabs(): Promise<void> {
     const targets = this.orderedBuffers().filter((b) => !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets);
   }
 
   private async closeTabsToLeft(tabId: string): Promise<void> {
@@ -5110,9 +5357,7 @@ export class SuperEditorComponent {
     const idx = ordered.findIndex((b) => b.id === tabId);
     if (idx <= 0) return;
     const targets = ordered.slice(0, idx).filter((b) => !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets);
   }
 
   private async closeTabsToRight(tabId: string): Promise<void> {
@@ -5120,16 +5365,12 @@ export class SuperEditorComponent {
     const idx = ordered.findIndex((b) => b.id === tabId);
     if (idx < 0 || idx >= ordered.length - 1) return;
     const targets = ordered.slice(idx + 1).filter((b) => !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets);
   }
 
   private async closeSavedTabs(): Promise<void> {
     const targets = this.orderedBuffers().filter((b) => !b.dirty && !this.isTabPinned(b.id));
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets, { force: true });
   }
 
   private async closeUnmodifiedTabs(originTab: BufferSummary): Promise<void> {
@@ -5144,9 +5385,7 @@ export class SuperEditorComponent {
       }
       return true;
     });
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets, { force: true });
     this.emitTabAction('closeUnmodifiedTabs', originTab);
   }
 
@@ -5165,9 +5404,7 @@ export class SuperEditorComponent {
         norm.endsWith('.log')
       );
     });
-    for (const target of targets) {
-      await this.closeTab(target.id);
-    }
+    await this.closeTargetBuffers(targets);
     this.emitTabAction('closeIgnoredTabs', originTab);
   }
 
@@ -5509,10 +5746,23 @@ export class SuperEditorComponent {
       void this.openFind(true);
       return;
     }
-    if (mod && lower === 's') {
+    if (mod && !event.shiftKey && !event.altKey && lower === 's') {
       event.preventDefault();
       void this.saveBufferById(id);
       return;
+    }
+    if (mod && !event.shiftKey && !event.altKey && lower === 'w') {
+      event.preventDefault();
+      void this.closeTab(id);
+      return;
+    }
+    if (event.shiftKey && !mod && !event.altKey && key === 'F4') {
+      const tab = this.buffers().find((b) => b.id === id);
+      if (tab) {
+        event.preventDefault();
+        this.emitTabAction('openInNewWindow', tab);
+        return;
+      }
     }
     if (mod && lower === 'z') {
       event.preventDefault();
@@ -5535,26 +5785,46 @@ export class SuperEditorComponent {
       return;
     }
 
-    // VS Code Multi-Cursor & Line Power Commands
+    // VS Code / WebStorm Multi-Cursor & Line Power Commands (profile-aware to avoid ActionCatalog collisions)
+    const isVscodeProfile = this.keyboardDispatcher?.activeProfile() === 'vscode';
     if (mod && event.shiftKey && lower === 'l') {
       event.preventDefault();
       void this.executeOperation('selectAllOccurrences', pane);
       return;
     }
-    if (mod && event.shiftKey && lower === 'k') {
+    if (isVscodeProfile && mod && event.shiftKey && lower === 'k') {
       event.preventDefault();
       void this.executeOperation('deleteLines', pane);
       return;
     }
-    if (mod && lower === 'u') {
+    if (isVscodeProfile && mod && event.shiftKey && !event.altKey && lower === 't') {
+      event.preventDefault();
+      void this.reopenClosedTab();
+      return;
+    }
+    if (mod && !event.shiftKey && !event.altKey && lower === 'u') {
       event.preventDefault();
       void this.backend.undoCursor(id, viewId).then((f) => this.setFrameForPane(pane, f));
       return;
     }
-    if (mod && lower === 'd') {
-      event.preventDefault();
-      void this.executeOperation(event.shiftKey ? 'duplicateLine' : 'addNextOccurrence', pane);
-      return;
+    if (mod && !event.altKey && lower === 'd') {
+      if (isVscodeProfile) {
+        event.preventDefault();
+        void this.executeOperation(event.shiftKey ? 'duplicateLine' : 'addNextOccurrence', pane);
+        return;
+      }
+      if (!event.shiftKey && !this.keyboardDispatcher) {
+        event.preventDefault();
+        void this.executeOperation('duplicateLine', pane);
+        return;
+      }
+      // In WebStorm profile with active KeyboardDispatcher, let ActionCatalog's edit.duplicateLine handle Cmd+D
+      // and support Alt+Cmd+D / Shift+Cmd+D for addNextOccurrence.
+      if (event.shiftKey) {
+        event.preventDefault();
+        void this.executeOperation('addNextOccurrence', pane);
+        return;
+      }
     }
     if (event.shiftKey && event.altKey && (event.code === 'KeyI' || lower === 'i')) {
       event.preventDefault();
@@ -5566,22 +5836,30 @@ export class SuperEditorComponent {
       void this.executeOperation(key === 'ArrowUp' ? 'addCursorAbove' : 'addCursorBelow', pane);
       return;
     }
-    if (event.altKey && event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    if (
+      isVscodeProfile &&
+      event.altKey &&
+      event.shiftKey &&
+      (key === 'ArrowUp' || key === 'ArrowDown')
+    ) {
       event.preventDefault();
       void this.executeOperation(key === 'ArrowUp' ? 'copyLinesUp' : 'copyLinesDown', pane);
       return;
     }
-    if (event.altKey && !mod && (key === 'ArrowUp' || key === 'ArrowDown')) {
+    if (event.altKey && !mod && !event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
       event.preventDefault();
       void this.executeOperation(key === 'ArrowUp' ? 'moveLinesUp' : 'moveLinesDown', pane);
       return;
     }
-    // Alt+Z (including macOS Option+Z which emits 'Ω' -> check physical event.code === 'KeyZ')
+    // Alt+Z (macOS EN Option+Z emits 'Omega' \u03a9; macOS DE QWERTZ Option+Z emits \u201e)
     if (
       event.altKey &&
       !event.metaKey &&
       !event.ctrlKey &&
-      (event.code === 'KeyZ' || lower === 'z' || key === '\u03a9')
+      (lower === 'z' ||
+        key === '\u03a9' ||
+        key === '\u201e' ||
+        (event.code === 'KeyZ' && key !== '\u00a5'))
     ) {
       event.preventDefault();
       this.wordWrap.set(!this.wordWrap());

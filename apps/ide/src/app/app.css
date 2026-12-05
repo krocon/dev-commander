@@ -1184,8 +1184,23 @@
   display: none;
 }
 
+:root[data-dc-toolwindow-bars='false'] .workspace-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 :root[data-dc-view-mode='zen'] .workspace-body,
 :root[data-dc-view-mode='presentation'] .workspace-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root[data-dc-view-mode='zen'] .workspace-upper,
+:root[data-dc-view-mode='zen'] .workspace-upper.right-open,
+:root[data-dc-view-mode='zen'] .workspace-upper.left-closed,
+:root[data-dc-view-mode='zen'] .workspace-upper.left-closed.right-open,
+:root[data-dc-view-mode='presentation'] .workspace-upper,
+:root[data-dc-view-mode='presentation'] .workspace-upper.right-open,
+:root[data-dc-view-mode='presentation'] .workspace-upper.left-closed,
+:root[data-dc-view-mode='presentation'] .workspace-upper.left-closed.right-open {
   grid-template-columns: minmax(0, 1fr);
 }
 

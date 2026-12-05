@@ -278,53 +278,122 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
    * Wave-5 Fix-Prompt is implemented (keeping `pnpm test:e2e` 100% green). Prompt 084 promotes
    * all contracts to regular `test(...)`.
    */
-  test.describe('Wave-5 Executable E2E Regression Contracts (Prompts 062 - 081)', () => {
-    test.fail(
-      'Prompt 062: Zen Mode and hiding tool window bars preserve full-width editor stage (>1000px at 1440px)',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
-        await expect(page.locator('.se-code-line').first()).toBeVisible();
+  test.describe('Wave-5 Executable E2E Regression Contracts (Prompts 061 - 082)', () => {
+    test('Prompt 061: focused editor accepts Double-Shift Search Everywhere, Alt+Z word wrap, and Cmd+W close tab', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      const firstLine = page.locator('.se-code-line').first();
+      await expect(firstLine).toBeVisible();
+      await firstLine.click();
 
-        // Trigger Zen Mode via View -> Toggle Zen Mode
-        await page.locator('.dc-menubar-trigger', { hasText: 'View' }).click();
-        await page
-          .getByRole('menuitem', { name: /Zen Mode/i })
-          .first()
-          .click();
-        await expect(page.locator('html')).toHaveAttribute('data-dc-view-mode', 'zen');
+      // Double-Shift while editor IME textarea is focused opens Search Everywhere
+      await page.keyboard.press('Shift');
+      await page.keyboard.press('Shift');
+      await expect(page.locator('input[aria-label="Search Everywhere"]')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
 
-        const stageBox = await page.locator('main.editor-stage').boundingBox();
-        expect(stageBox).not.toBeNull();
-        expect(stageBox!.width).toBeGreaterThan(1000);
-      },
-    );
+      // Focus editor again and close active tab via Meta+w / Ctrl+w
+      await firstLine.click();
+      const tabsBefore = await page.locator('.se-tab').count();
+      expect(tabsBefore).toBeGreaterThan(1);
+      await page.keyboard.press('ControlOrMeta+w');
+      await expect(page.locator('.se-tab')).toHaveCount(tabsBefore - 1);
+    });
 
-    test.fail(
-      'Prompt 063: Inline AI Prompt overlay renders visibly inside the viewport (not clipped at y=100vh)',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
-        await expect(page.locator('.se-code-line').first()).toBeVisible();
+    test('Prompt 062: Zen Mode, Presentation Mode, and hiding tool window bars preserve full-width editor stage', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
 
-        await page
-          .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
-          .click();
-        const input = page.locator('input[aria-label="Search Everywhere"]');
-        await input.fill('Generate Code with AI');
-        await page
-          .locator('.dc-palette-item', { hasText: /Generate Code with AI/i })
-          .first()
-          .click();
+      // 1. Trigger Zen Mode via View -> Toggle Zen Mode
+      await page.locator('.dc-menubar-trigger', { hasText: 'View' }).click();
+      await page
+        .getByRole('menuitem', { name: /Zen Mode/i })
+        .first()
+        .click();
+      await expect(page.locator('html')).toHaveAttribute('data-dc-view-mode', 'zen');
 
-        const overlay = page.locator('dc-inline-ai-prompt, .dc-inline-ai-overlay').first();
-        await expect(overlay).toBeVisible();
-        const box = await overlay.boundingBox();
-        expect(box).not.toBeNull();
-        expect(box!.y).toBeGreaterThanOrEqual(0);
-        expect(box!.y + box!.height).toBeLessThanOrEqual(900);
-      },
-    );
+      const zenBox = await page.locator('main.editor-stage').boundingBox();
+      expect(zenBox).not.toBeNull();
+      expect(zenBox!.width).toBeGreaterThan(1350);
+
+      // Exit Zen Mode
+      await page.locator('.dc-menubar-trigger', { hasText: 'View' }).click();
+      await page
+        .getByRole('menuitem', { name: /Zen Mode/i })
+        .first()
+        .click();
+      await expect(page.locator('html')).not.toHaveAttribute('data-dc-view-mode', 'zen');
+
+      // 2. Hiding tool window bars (data-dc-toolwindow-bars="false") keeps .center-column full width (not 44px)
+      await page.evaluate(() => {
+        document.documentElement.setAttribute('data-dc-toolwindow-bars', 'false');
+      });
+      const centerBox = await page.locator('.center-column').boundingBox();
+      expect(centerBox).not.toBeNull();
+      expect(centerBox!.width).toBeGreaterThan(1350);
+    });
+
+    test('Prompt 063: Inline AI Prompt overlay renders visibly inside the viewport, autofocuses input, and closes on Escape', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+      await page.getByRole('button', { name: 'Open Search Everywhere / Command Palette' }).click();
+      const input = page.locator('input[aria-label="Search Everywhere"]');
+      await input.fill('Generate Code with AI');
+      await page
+        .locator('.dc-palette-item', { hasText: /Generate Code with AI/i })
+        .first()
+        .click();
+
+      const card = page.locator('.dc-inline-ai-card').first();
+      await expect(card).toBeVisible();
+      const box = await card.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(900);
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
+
+      await expect(page.locator('#dc-inline-ai-input')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0);
+    });
+
+    test('Prompt 064: closing a dirty editor tab shows Unsaved Changes dialog and Cancel preserves changes', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      const firstLine = page.locator('.se-code-line').first();
+      await expect(firstLine).toBeVisible();
+      await firstLine.click();
+      await page.keyboard.type('/*dirty-guard*/');
+      await expect(firstLine).toContainText('/*dirty-guard*/');
+
+      const tabsBefore = await page.locator('.se-tab').count();
+      await page.locator('.se-tab.active .se-tab-close').click();
+
+      const unsavedDialog = page.locator('dialog[open]').first();
+      await expect(unsavedDialog).toBeVisible();
+      await expect(unsavedDialog).toContainText('Unsaved Changes');
+      await unsavedDialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expect(page.locator('.se-tab')).toHaveCount(tabsBefore);
+      await expect(firstLine).toContainText('/*dirty-guard*/');
+
+      await page.locator('.se-tab.active .se-tab-close').click();
+      await page.locator('dialog[open]').getByRole('button', { name: 'Discard' }).click();
+      await expect(page.locator('.se-tab')).toHaveCount(tabsBefore - 1);
+    });
 
     test.fail(
       'Prompt 068: Database Studio Run button fits inside 1440px viewport when opened in 300px Right Dock',

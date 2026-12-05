@@ -463,6 +463,7 @@ export class IdeWorkbenchController {
   readonly commandPaletteOpen = signal<boolean>(false);
   readonly generatorOpen = signal<boolean>(false);
   readonly inlineAiOpen = signal<boolean>(false);
+  readonly inlineAiOriginalCode = signal<string>('');
   readonly switcherOpen = signal<boolean>(false);
   readonly recentLocationsOpen = signal<boolean>(false);
   readonly quickNavOpen = signal<boolean>(false);
@@ -704,6 +705,10 @@ export class IdeWorkbenchController {
   readonly aiAgents = computed(() =>
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
+
+  get isDesktop(): boolean {
+    return this.backend.isDesktop;
+  }
 
   readonly allowEmptyEditor: boolean = this.backend.isDesktop;
 
@@ -1449,7 +1454,9 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('code.generate', () => {
       this.generatorOpen.set(true);
     });
-    this.actionCatalog.registerHandler('code.generateWithAi', () => this.inlineAiOpen.set(true));
+    this.actionCatalog.registerHandler('code.generateWithAi', () => {
+      void this.openInlineAiPrompt();
+    });
     this.actionCatalog.registerHandler('code.completion', () => {
       void this.editorRef()?.triggerCompletions();
     });
@@ -2228,17 +2235,38 @@ export class IdeWorkbenchController {
     });
   }
 
+  openCustomDiff(opts: {
+    readonly leftLabel: string;
+    readonly rightLabel: string;
+    readonly leftContent: string;
+    readonly rightContent: string;
+    readonly leftPath?: string;
+    readonly rightPath?: string;
+    readonly mode?: CompareViewMode;
+  }): void {
+    this.compareLeftLabel.set(opts.leftLabel);
+    this.compareRightLabel.set(opts.rightLabel);
+    this.compareLeftContent.set(opts.leftContent);
+    this.compareRightContent.set(opts.rightContent);
+    this.compareLeftPath.set(opts.leftPath ?? '');
+    this.compareRightPath.set(opts.rightPath ?? '');
+    this.compareMergeTargetPath.set('');
+    this.compareModeOverride.set(opts.mode ?? 'sideBySide');
+    this.hasCustomCompare.set(true);
+    this.ensureBottomTool('compare');
+  }
+
   onCompareWithClipboard(req: {
     readonly title: string;
     readonly left: string;
     readonly right: string;
   }): void {
-    this.compareLeftLabel.set(`${req.title} (Editor)`);
-    this.compareRightLabel.set('Clipboard');
-    this.compareLeftContent.set(req.left);
-    this.compareRightContent.set(req.right);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${req.title} (Editor)`,
+      rightLabel: 'Clipboard',
+      leftContent: req.left,
+      rightContent: req.right,
+    });
   }
 
   onDebugOpenLocation(loc: DebugLocationEvent): void {
@@ -2250,12 +2278,12 @@ export class IdeWorkbenchController {
   }
 
   onTestOpenDiff(req: TestDiffRequestEvent): void {
-    this.compareLeftLabel.set(`${req.testName} (Expected)`);
-    this.compareRightLabel.set(`${req.testName} (Actual)`);
-    this.compareLeftContent.set(req.expected);
-    this.compareRightContent.set(req.actual);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${req.testName} (Expected)`,
+      rightLabel: `${req.testName} (Actual)`,
+      leftContent: req.expected,
+      rightContent: req.actual,
+    });
   }
 
   onDebugTestNode(node: TestNode): void {
@@ -2274,12 +2302,12 @@ export class IdeWorkbenchController {
   }
 
   onHttpCompareResponses(ev: HttpCompareResponsesEvent): void {
-    this.compareLeftLabel.set(ev.leftLabel);
-    this.compareRightLabel.set(ev.rightLabel);
-    this.compareLeftContent.set(ev.left.responseBody);
-    this.compareRightContent.set(ev.right.responseBody);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: ev.leftLabel,
+      rightLabel: ev.rightLabel,
+      leftContent: ev.left.responseBody,
+      rightContent: ev.right.responseBody,
+    });
   }
 
   onPowerToolsNavigate(target: ProductivityNavigationTarget): void {
@@ -2287,12 +2315,12 @@ export class IdeWorkbenchController {
   }
 
   onTimelineDiffRequested(req: TimelineDiffRequest): void {
-    this.compareLeftLabel.set(req.leftLabel);
-    this.compareRightLabel.set(req.rightLabel);
-    this.compareLeftContent.set(req.leftContent);
-    this.compareRightContent.set(req.rightContent);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: req.leftLabel,
+      rightLabel: req.rightLabel,
+      leftContent: req.leftContent,
+      rightContent: req.rightContent,
+    });
   }
 
   onScratchOpened(scratch: ScratchFileEntry): void {
@@ -2447,9 +2475,13 @@ export class IdeWorkbenchController {
     const target = event.target as HTMLElement | null;
     if (target) {
       const tag = target.tagName;
+      const isEditorSurface =
+        target.classList.contains('se-ime-capture') ||
+        target.classList.contains('se-ime-input') ||
+        target.dataset['dcEditorSurface'] === 'true';
       const isEditable =
         (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) &&
-        !target.classList.contains('se-ime-input');
+        !isEditorSurface;
       if (isEditable) {
         return;
       }
@@ -2659,12 +2691,12 @@ export class IdeWorkbenchController {
   }
 
   onAiApplyDiff(req: AiCodeApplyRequest): void {
-    this.compareLeftLabel.set(`${this.activeFileDisplayName()} (Current)`);
-    this.compareRightLabel.set(`${this.activeFileDisplayName()} (AI Proposal)`);
-    this.compareLeftContent.set(this.activeBufferText());
-    this.compareRightContent.set(req.code);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${this.activeFileDisplayName()} (Current)`,
+      rightLabel: `${this.activeFileDisplayName()} (AI Proposal)`,
+      leftContent: this.activeBufferText(),
+      rightContent: req.code,
+    });
     this.toastService.show(`Reviewing AI diff (${req.language})`, { severity: 'info' });
   }
 
@@ -2813,12 +2845,14 @@ export class IdeWorkbenchController {
           : `// ${node.path}\n// Open this file or run in desktop mode to compare disk contents.\n`;
       }
     }
-    this.compareLeftLabel.set(node.name);
-    this.compareRightLabel.set(this.activeFileDisplayName());
-    this.compareLeftContent.set(leftText);
-    this.compareRightContent.set(this.activeBufferText());
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: node.name,
+      rightLabel: this.activeFileDisplayName(),
+      leftContent: leftText,
+      rightContent: this.activeBufferText(),
+      leftPath: node.path,
+      rightPath: this.activeFileDisplayPath(),
+    });
   }
 
   onActiveEditorBufferChange(buffer: BufferSummary | null): void {
@@ -2927,13 +2961,30 @@ export class IdeWorkbenchController {
     }
   }
 
+  async openInlineAiPrompt(explicitOriginalCode?: string): Promise<void> {
+    if (explicitOriginalCode !== undefined && explicitOriginalCode.trim().length > 0) {
+      this.inlineAiOriginalCode.set(explicitOriginalCode);
+    } else {
+      const editor = this.editorRef();
+      const selected = editor ? await editor.getSelectedTextOrCurrentLine() : '';
+      if (selected.trim().length > 0) {
+        this.inlineAiOriginalCode.set(selected);
+      } else {
+        const frame = this.activeEditorFrame();
+        const caretLine = frame?.lines.find((l) => l.lineNumber === frame.caret.line)?.text ?? '';
+        this.inlineAiOriginalCode.set(caretLine || this.activeBufferText().slice(0, 600));
+      }
+    }
+    this.inlineAiOpen.set(true);
+  }
+
   onEditorAiCodeAction(req: {
     readonly filePath: string;
     readonly line: number;
     readonly selectedText: string;
     readonly language: LanguageId;
   }): void {
-    this.inlineAiOpen.set(true);
+    void this.openInlineAiPrompt(req.selectedText);
     this.lastRunMessage.set(`AI Quick Action at ${req.filePath}:${req.line}`);
   }
 
@@ -3794,12 +3845,13 @@ export class IdeWorkbenchController {
   }
 
   onSecurityCompareRecovery(item: RecoveryBufferItem): void {
-    this.compareLeftLabel.set(`${item.displayName} (On Disk)`);
-    this.compareRightLabel.set(`${item.displayName} (Recovered)`);
-    this.compareLeftContent.set(item.diskContent);
-    this.compareRightContent.set(item.recoveredContent);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${item.displayName} (On Disk)`,
+      rightLabel: `${item.displayName} (Recovered)`,
+      leftContent: item.diskContent,
+      rightContent: item.recoveredContent,
+      leftPath: item.filePath,
+    });
   }
 
   onSecurityRunBuildTarget(target: BuildTargetRow): void {
@@ -3821,12 +3873,14 @@ export class IdeWorkbenchController {
   }
 
   onAnalysisCompareClones(payload: CloneComparePayload): void {
-    this.compareLeftLabel.set(`${basenameOf(payload.leftPath)}:${payload.leftStartLine}`);
-    this.compareRightLabel.set(`${basenameOf(payload.rightPath)}:${payload.rightStartLine}`);
-    this.compareLeftContent.set(payload.leftContent);
-    this.compareRightContent.set(payload.rightContent);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${basenameOf(payload.leftPath)}:${payload.leftStartLine}`,
+      rightLabel: `${basenameOf(payload.rightPath)}:${payload.rightStartLine}`,
+      leftContent: payload.leftContent,
+      rightContent: payload.rightContent,
+      leftPath: payload.leftPath,
+      rightPath: payload.rightPath,
+    });
   }
 
   onAnalysisSafeDelete(rows: readonly DeadCodeRow[]): void {
@@ -3874,12 +3928,12 @@ export class IdeWorkbenchController {
   }
 
   onAiAgentDiffReview(req: AiDiffReviewRequest): void {
-    this.compareLeftLabel.set(req.leftLabel);
-    this.compareRightLabel.set(req.rightLabel);
-    this.compareLeftContent.set(req.originalContent);
-    this.compareRightContent.set(req.proposedContent);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: req.leftLabel,
+      rightLabel: req.rightLabel,
+      leftContent: req.originalContent,
+      rightContent: req.proposedContent,
+    });
   }
 
   onWebStudioOpenLocation(loc: WebStudioLocationEvent): void {
@@ -3954,21 +4008,22 @@ export class IdeWorkbenchController {
   }
 
   onRemoteYamlDiff(req: K8sYamlDiffRequest): void {
-    this.compareLeftLabel.set(`${req.resourceName} (Live Cluster)`);
-    this.compareRightLabel.set(`${req.resourceName} (Dry-Run Proposed)`);
-    this.compareLeftContent.set(req.liveYaml);
-    this.compareRightContent.set(req.proposedYaml);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `${req.resourceName} (Live Cluster)`,
+      rightLabel: `${req.resourceName} (Dry-Run Proposed)`,
+      leftContent: req.liveYaml,
+      rightContent: req.proposedYaml,
+    });
   }
 
   onRemoteFileCompare(req: RemoteFileCompareRequest): void {
-    this.compareLeftLabel.set(`Local: ${basenameOf(req.localPath)}`);
-    this.compareRightLabel.set(`${req.hostAlias}:${req.remotePath}`);
-    this.compareLeftContent.set(req.localContent);
-    this.compareRightContent.set(req.remoteContent);
-    this.hasCustomCompare.set(true);
-    this.ensureBottomTool('compare');
+    this.openCustomDiff({
+      leftLabel: `Local: ${basenameOf(req.localPath)}`,
+      rightLabel: `${req.hostAlias}:${req.remotePath}`,
+      leftContent: req.localContent,
+      rightContent: req.remoteContent,
+      leftPath: req.localPath,
+    });
   }
 
   onArchOpenLocation(loc: ArchOpenLocationEvent): void {
