@@ -91,6 +91,7 @@ import {
   WebStudioLocationEvent,
   WebStudioService,
   WorkbenchServicesStore,
+  WorkspaceFileEntry,
   WorkspacePackagesService,
   WorkspaceSearchHit,
   pathToFileUri,
@@ -362,6 +363,25 @@ const DEFAULT_SCRIPTS = [
   'check',
 ] as const;
 
+const LANGUAGE_DISPLAY_LABELS: Readonly<Record<LanguageId, string>> = {
+  plainText: 'Plain Text',
+  javaScript: 'JavaScript',
+  typeScript: 'TypeScript',
+  rust: 'Rust',
+  sql: 'SQL',
+  json: 'JSON',
+  xml: 'XML',
+  html: 'HTML',
+  css: 'CSS',
+  markdown: 'Markdown',
+  dockerfile: 'Dockerfile',
+  toml: 'TOML',
+  yaml: 'YAML',
+  http: 'HTTP',
+  shell: 'Shell',
+  svelte: 'Svelte',
+};
+
 function basenameOf(path: string): string {
   const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const idx = norm.lastIndexOf('/');
@@ -513,10 +533,13 @@ export class IdeWorkbenchController {
   );
 
   readonly activeProject = this.explorerService.activeProject;
-  readonly activeProjectName = computed(() => this.activeProject()?.name ?? 'dev-commander');
+  readonly activeProjectName = computed(
+    () => this.activeProject()?.name ?? (this.backend.isDesktop ? 'No Project' : 'dev-commander'),
+  );
   readonly activeProjectMonogram = computed(() => this.activeProject()?.monogram ?? 'DC');
   readonly activeProjectRoot = computed(
-    () => this.activeProject()?.rootPath ?? '/workspace/dev-commander',
+    () =>
+      this.activeProject()?.rootPath ?? (this.backend.isDesktop ? '' : '/workspace/dev-commander'),
   );
 
   readonly availableScripts = computed<readonly string[]>(() => {
@@ -545,7 +568,7 @@ export class IdeWorkbenchController {
   readonly activeFileDisplayLanguage = computed(() => {
     const frameLang = this.activeEditorFrame()?.language;
     if (frameLang) {
-      return frameLang;
+      return LANGUAGE_DISPLAY_LABELS[frameLang] ?? frameLang;
     }
     return this.activeFile().language;
   });
@@ -583,48 +606,106 @@ export class IdeWorkbenchController {
     return indent.useTabs ? `Tabs: ${indent.size}` : `${indent.size} spaces`;
   });
 
-  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() =>
-    this.activeFileDisplayPath()
+  readonly breadcrumbSegments = computed<readonly BreadcrumbSegment[]>(() => {
+    if (this.showWelcomeScreen()) {
+      return [];
+    }
+    return this.activeFileDisplayPath()
       .replace(/\\/g, '/')
       .split('/')
       .filter(Boolean)
-      .map((label, idx) => ({ id: `${idx}-${label}`, label })),
-  );
+      .map((label, idx) => ({ id: `${idx}-${label}`, label }));
+  });
 
-  readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => [
-    {
-      id: 'open-folder',
-      title: 'Open Project Folder...',
-      detail: 'File > Open... (Cmd+O)',
-      kind: 'action' as const,
-      run: () => void this.openProjectFolder(false),
-    },
-    {
-      id: 'attach-folder',
-      title: 'Attach Project Folder to Workspace...',
-      detail: 'File > Attach Project...',
-      kind: 'action' as const,
-      run: () => void this.openProjectFolder(true),
-    },
-    ...this.files().map((file) => ({
-      id: file.id,
-      title: file.name,
-      detail: file.path,
-      kind: 'file' as const,
-      run: () => this.selectFile(file.id),
-    })),
-    {
+  readonly paletteWorkspaceFiles = signal<readonly WorkspaceFileEntry[]>([]);
+
+  readonly paletteExtraItems = computed<readonly PaletteExtraItem[]>(() => {
+    const items: PaletteExtraItem[] = [
+      {
+        id: 'open-folder',
+        title: 'Open Project Folder...',
+        detail: 'File > Open... (Cmd+O)',
+        kind: 'action' as const,
+        run: () => void this.openProjectFolder(false),
+      },
+      {
+        id: 'attach-folder',
+        title: 'Attach Project Folder to Workspace...',
+        detail: 'File > Attach Project...',
+        kind: 'action' as const,
+        run: () => void this.openProjectFolder(true),
+      },
+    ];
+
+    const seenPaths = new Set<string>();
+    const normalizeKey = (p: string): string => p.replace(/\\/g, '/');
+
+    for (const entry of this.paletteWorkspaceFiles()) {
+      const key = normalizeKey(entry.filePath);
+      if (seenPaths.has(key)) {
+        continue;
+      }
+      seenPaths.add(key);
+      items.push({
+        id: `ws-file:${key}`,
+        title: entry.fileName,
+        detail: entry.relPath,
+        kind: 'file' as const,
+        run: () => void this.openFileInEditor(entry.filePath, 1, 1),
+      });
+    }
+
+    for (const buf of this.editorRef()?.buffers() ?? []) {
+      const targetPath = buf.path ?? buf.title;
+      const key = normalizeKey(targetPath);
+      if (seenPaths.has(key)) {
+        continue;
+      }
+      seenPaths.add(key);
+      items.push({
+        id: `open-buf:${buf.id}`,
+        title: buf.title,
+        detail: buf.path ?? 'Open Buffer',
+        kind: 'file' as const,
+        run: () => {
+          void this.editorRef()?.selectBuffer(buf.id);
+        },
+      });
+    }
+
+    if (!this.backend.isDesktop) {
+      for (const file of this.files()) {
+        const key = normalizeKey(file.path);
+        if (seenPaths.has(key)) {
+          continue;
+        }
+        seenPaths.add(key);
+        items.push({
+          id: file.id,
+          title: file.name,
+          detail: file.path,
+          kind: 'file' as const,
+          run: () => this.selectFile(file.id),
+        });
+      }
+    }
+
+    items.push({
       id: 'appearance',
       title: 'Appearance & Color Schemes',
       detail: 'Settings > Appearance & Behavior',
       kind: 'setting' as const,
       run: () => this.openSettings(),
-    },
-  ]);
+    });
+
+    return items;
+  });
 
   readonly aiAgents = computed(() =>
     this.shellProfiles().filter((profile) => profile.kind === 'aiAgent'),
   );
+
+  readonly allowEmptyEditor: boolean = this.backend.isDesktop;
 
   readonly initialEditorBuffers: readonly CreateBufferOptions[] = this.backend.isDesktop
     ? []
@@ -848,6 +929,8 @@ export class IdeWorkbenchController {
   private readonly lspOpenedPaths = new Set<string>();
   private lspChangeSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLspSyncedText = new Map<string, string>();
+  private paletteSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  private paletteFileQuerySeq = 0;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
@@ -855,15 +938,22 @@ export class IdeWorkbenchController {
         clearTimeout(this.lspChangeSyncTimer);
         this.lspChangeSyncTimer = null;
       }
+      if (this.paletteSearchTimer !== null) {
+        clearTimeout(this.paletteSearchTimer);
+        this.paletteSearchTimer = null;
+      }
     });
 
     effect(() => {
       const root = this.activeProjectRoot();
       if (!root) {
+        this.paletteWorkspaceFiles.set([]);
         return;
       }
       this.securityService.setCurrentWorkspace(root);
       this.lspService.setWorkspaceRoot(root);
+      this.searchService.workspaceRoot.set(root);
+      this.paletteWorkspaceFiles.set([]);
       void this.lspService.initialize();
       void this.backend.watchWorkspaceFiles(root);
       void this.refreshProjectContext(root);
@@ -2413,10 +2503,87 @@ export class IdeWorkbenchController {
 
   openCommandPalette(): void {
     this.commandPaletteOpen.set(true);
+    void this.refreshPaletteWorkspaceFiles('', 200);
   }
 
   closeCommandPalette(): void {
     this.commandPaletteOpen.set(false);
+    if (this.paletteSearchTimer !== null) {
+      clearTimeout(this.paletteSearchTimer);
+      this.paletteSearchTimer = null;
+    }
+  }
+
+  onCommandPaletteQueryChange(query: string): void {
+    if (!this.commandPaletteOpen()) {
+      return;
+    }
+    if (this.paletteSearchTimer !== null) {
+      clearTimeout(this.paletteSearchTimer);
+      this.paletteSearchTimer = null;
+    }
+    const trimmed = query.trim();
+    if (!trimmed) {
+      void this.refreshPaletteWorkspaceFiles('', 200);
+      return;
+    }
+    this.paletteSearchTimer = setTimeout(() => {
+      this.paletteSearchTimer = null;
+      void this.refreshPaletteWorkspaceFiles(trimmed, 80);
+    }, 30);
+  }
+
+  async refreshPaletteWorkspaceFiles(query: string, limit = 80): Promise<void> {
+    const projects = this.explorerService.openProjects();
+    const targets: readonly { readonly name: string; readonly rootPath: string }[] =
+      projects.length > 0
+        ? projects.filter((p) => p.rootPath.trim().length > 0)
+        : this.activeProjectRoot()
+          ? [{ name: this.activeProjectName(), rootPath: this.activeProjectRoot() }]
+          : [];
+    if (targets.length === 0) {
+      this.paletteWorkspaceFiles.set([]);
+      return;
+    }
+    const seq = ++this.paletteFileQuerySeq;
+    const multiRoot = targets.length > 1;
+    const settled = await Promise.allSettled(
+      targets.map(async (proj) => {
+        const list = await this.searchService.listFiles(query, limit, proj.rootPath);
+        if (!multiRoot) {
+          return list;
+        }
+        return list.map((entry) => ({
+          ...entry,
+          relPath: `${proj.name}/${entry.relPath}`,
+        }));
+      }),
+    );
+    if (seq !== this.paletteFileQuerySeq) {
+      return;
+    }
+    const merged: WorkspaceFileEntry[] = [];
+    const seen = new Set<string>();
+    for (const res of settled) {
+      if (res.status !== 'fulfilled') {
+        continue;
+      }
+      for (const entry of res.value) {
+        const key = entry.filePath.replace(/\\/g, '/');
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        merged.push(entry);
+      }
+    }
+    merged.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.relPath.length - b.relPath.length ||
+        a.relPath.localeCompare(b.relPath),
+    );
+    this.paletteWorkspaceFiles.set(merged.slice(0, Math.max(limit, 80)));
   }
 
   onSymbolSelected(symbol: StructureSymbol): void {

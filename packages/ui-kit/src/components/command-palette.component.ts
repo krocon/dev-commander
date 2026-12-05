@@ -513,6 +513,7 @@ export class CommandPaletteComponent {
   readonly open = input<boolean>(false);
   readonly extraItems = input<readonly PaletteExtraItem[]>([]);
   readonly closed = output<void>();
+  readonly queryChange = output<string>();
 
   private readonly catalog = inject(ActionCatalogService);
   private readonly dispatcher = inject(KeyboardDispatcherService);
@@ -681,8 +682,10 @@ export class CommandPaletteComponent {
   }
 
   onInput(event: Event): void {
-    this.query.set((event.target as HTMLInputElement).value);
+    const value = (event.target as HTMLInputElement).value;
+    this.query.set(value);
     this.selectedIndex.set(0);
+    this.queryChange.emit(value);
   }
 
   setScope(scope: 'all' | PaletteItemKind): void {
@@ -768,6 +771,7 @@ export class CommandPaletteComponent {
   close(): void {
     this.query.set('');
     this.selectedIndex.set(0);
+    this.queryChange.emit('');
     this.closed.emit();
   }
 }

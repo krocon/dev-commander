@@ -36,7 +36,7 @@ pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
     collect_process_snapshots, export_sanitized_diagnostics_bundle, mock_process_snapshots,
     parse_powershell_process_snapshots, parse_ps_process_snapshots,
-    parse_tasklist_process_snapshots, read_log_entries,
+    parse_ps_process_tree_snapshots, parse_tasklist_process_snapshots, read_log_entries,
 };
 pub use editor_tabs::{
     CopyReferenceFormat, CopyReferenceOption, EDITOR_TABS_SETTINGS_FILE_NAME, EditorTabsSettings,

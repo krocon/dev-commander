@@ -33,12 +33,25 @@ import { SplitDirection } from '../layout.service';
     </div>
   `,
   styles: `
-    .dc-split-container {
+    :host {
       display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
       width: 100%;
       height: 100%;
       min-width: 0;
       min-height: 0;
+      overflow: hidden;
+    }
+
+    .dc-split-container {
+      display: flex;
+      flex: 1 1 0;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
     }
 
     .dc-split-container.horizontal {

@@ -49,10 +49,12 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           />
           <span>{{ wb.securityService.restrictedMode() ? 'Restricted Mode' : 'Trusted' }}</span>
         </button>
-        <dc-breadcrumbs
-          [segments]="wb.breadcrumbSegments()"
-          (segmentSelected)="wb.onBreadcrumbSelect($event)"
-        />
+        @if (!wb.showWelcomeScreen()) {
+          <dc-breadcrumbs
+            [segments]="wb.breadcrumbSegments()"
+            (segmentSelected)="wb.onBreadcrumbSelect($event)"
+          />
+        }
       </div>
       <div class="status-right">
         @if (wb.securityService.hasLiveTelemetry()) {
@@ -66,7 +68,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
             <dc-icon name="cpu" [size]="11" />
             <span>
               CPU {{ wb.securityService.totalCpuPct() }}% | RAM
-              {{ wb.securityService.totalRamMb() }} MB
+              {{ wb.securityService.formattedTotalRam() }}
             </span>
           </button>
         }

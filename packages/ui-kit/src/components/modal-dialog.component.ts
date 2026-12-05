@@ -181,7 +181,11 @@ export class ModalDialogComponent {
           });
         }
       } else if (dialog.open) {
-        dialog.close();
+        if (typeof dialog.close === 'function') {
+          dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+        }
         this.restoreFocus();
       }
     });
@@ -190,7 +194,13 @@ export class ModalDialogComponent {
   requestClose(): void {
     const dialog = this.dialogRef()?.nativeElement;
     if (dialog?.open) {
-      dialog.close();
+      if (typeof dialog.close === 'function') {
+        dialog.close();
+      } else {
+        dialog.removeAttribute('open');
+        this.restoreFocus();
+        this.closed.emit();
+      }
     } else {
       this.restoreFocus();
       this.closed.emit();

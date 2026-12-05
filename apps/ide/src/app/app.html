@@ -105,6 +105,7 @@
             <dc-super-editor
               [hidden]="wb.showWelcomeScreen() || wb.activeEditorWorkspacePanel() !== null"
               [showStatusBar]="false"
+              [allowEmpty]="wb.allowEmptyEditor"
               [initialBuffers]="wb.initialEditorBuffers"
               [(fontSize)]="wb.editorFontSize"
               [wordWrap]="wb.settingsStore.committed().editorGeneral.softWrapsEnabled"
@@ -191,5 +192,6 @@
   </div>
 
   <dc-workbench-status-bar />
-  <dc-workbench-modals-host />
 </div>
+
+<dc-workbench-modals-host />

@@ -119,6 +119,11 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
     </nav>
   `,
   styles: `
+    :host {
+      display: block;
+      flex: 0 0 auto;
+    }
+
     .dc-menubar {
       display: flex;
       align-items: center;

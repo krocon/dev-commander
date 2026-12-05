@@ -1,0 +1,458 @@
+import { expect, Page, test } from '@playwright/test';
+
+async function findNestedVerticalScrollbars(page: Page, scopeSelector: string): Promise<string[]> {
+  return page.evaluate((sel: string) => {
+    const root = document.querySelector(sel);
+    if (!root) {
+      return [`MISSING:${sel}`];
+    }
+
+    const isVisible = (el: Element): boolean => {
+      const s = getComputedStyle(el);
+      if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 2 && r.height > 2;
+    };
+
+    const isScrollableY = (el: Element): boolean => {
+      const s = getComputedStyle(el);
+      return (
+        (s.overflowY === 'auto' || s.overflowY === 'scroll') &&
+        el.scrollHeight > el.clientHeight + 2 &&
+        el.clientHeight > 20
+      );
+    };
+
+    const describe = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const cls =
+        typeof el.className === 'string'
+          ? el.className.trim().split(/\s+/).slice(0, 2).join('.')
+          : '';
+      return `${tag}${cls ? `.${cls}` : ''}`;
+    };
+
+    const allEls = [root, ...Array.from(root.querySelectorAll('*'))].filter(isVisible);
+    const scrollYSet = new Set(allEls.filter(isScrollableY));
+    const nested: string[] = [];
+
+    for (const el of scrollYSet) {
+      let parent = el.parentElement;
+      while (parent && root.contains(parent)) {
+        if (scrollYSet.has(parent)) {
+          nested.push(
+            `${describe(parent)}(${parent.clientHeight}/${parent.scrollHeight}) > ${describe(el)}(${el.clientHeight}/${el.scrollHeight})`,
+          );
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    }
+    return nested;
+  }, scopeSelector);
+}
+
+test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit', () => {
+  test('audits all 12 Menu Bar categories, viewport containment, and zero runtime errors', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+    const triggers = page.locator('.dc-menubar-trigger');
+    const count = await triggers.count();
+    expect(count).toBeGreaterThanOrEqual(11);
+
+    for (let i = 0; i < count; i++) {
+      const trigger = triggers.nth(i);
+      await trigger.click();
+      const dropdown = page.locator('.dc-menubar-dropdown').first();
+      await expect(dropdown).toBeVisible();
+
+      const box = await dropdown.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(-1);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1442);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(902);
+
+      const itemCount = await dropdown.locator('button.dc-menubar-item').count();
+      expect(itemCount).toBeGreaterThan(0);
+
+      await page.keyboard.press('Escape');
+      await expect(dropdown).toHaveCount(0);
+    }
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('verifies User Bug #1-#3 fixes: Welcome Screen empty state, zero nested Left Dock scrollbars, and Search Everywhere file search', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+    // User Bug #2 regression: Left Dock (including vertical split Project + npm) has 0 nested Y scrollbars
+    const nestedInitial = await findNestedVerticalScrollbars(page, 'dc-workbench-left-dock');
+    expect(nestedInitial).toEqual([]);
+
+    // User Bug #3 regression: Search Everywhere -> Files tab finds workspace files and opens selection
+    await page.getByRole('button', { name: 'Open Search Everywhere / Command Palette' }).click();
+    const paletteDialog = page.locator('dialog[open]').first();
+    await expect(paletteDialog).toBeVisible();
+    await paletteDialog.locator('.dc-palette-tab', { hasText: 'Files' }).click();
+
+    const paletteInput = paletteDialog.locator('input[aria-label="Search Everywhere"]');
+    await paletteInput.fill('Cargo.toml');
+    const cargoMatch = paletteDialog.locator('.dc-palette-item', { hasText: 'Cargo.toml' }).first();
+    await expect(cargoMatch).toBeVisible();
+    await cargoMatch.click();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    await expect(page.locator('.active-file-chip')).toContainText('Cargo.toml');
+
+    // User Bug #1 regression: closing all tabs shows Welcome Screen and genuinely hides SuperEditor
+    const closeButtons = page.locator('.se-tab-close');
+    const maxTabs = await closeButtons.count();
+    for (let i = 0; i < maxTabs; i++) {
+      const before = await closeButtons.count();
+      if (before === 0) break;
+      await closeButtons.first().click();
+      await expect(closeButtons).toHaveCount(before - 1);
+    }
+    await expect(page.locator('.welcome-screen')).toBeVisible();
+    await expect(page.locator('dc-super-editor')).toBeHidden();
+
+    // Returning via New Scratch File hides Welcome Screen and restores SuperEditor
+    await page
+      .locator('.welcome-screen')
+      .getByRole('button', { name: /New Scratch File/i })
+      .click();
+    await expect(page.locator('.welcome-screen')).toHaveCount(0);
+    await expect(page.locator('dc-super-editor')).toBeVisible();
+  });
+
+  test('audits all 12 Left Dock tools, all 10 Bottom Dock tools, Editor Tab expand/return, and all 5 Right Dock tools', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+    // 1. Pinned Left Dock tools
+    const pinnedLeft = [
+      'Structure Outline',
+      'npm and pnpm Scripts',
+      'Docker and Registry Explorer',
+      'Test Explorer and Coverage',
+      'Bookmarks',
+      'Project Explorer',
+    ];
+    for (const aria of pinnedLeft) {
+      const btn = page.locator('nav[aria-label="Left Tool Windows"]').getByRole('button', {
+        name: aria,
+      });
+      await btn.click();
+      await expect(page.locator('dc-workbench-left-dock')).toBeVisible();
+    }
+
+    // 2. Overflow Left Dock tools
+    const overflowLeft = ['Tools', 'Ext', 'Security', 'Analysis', 'Arch', 'Market'];
+    for (const label of overflowLeft) {
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      const item = page.locator('.dc-context-menu').getByRole('menuitem', {
+        name: label,
+        exact: true,
+      });
+      await expect(item).toBeVisible();
+      await item.click();
+      await expect(page.locator('dc-workbench-left-dock')).toBeVisible();
+    }
+
+    // 3. Primary Bottom Dock tools
+    const primaryBottom = ['Git', 'Terminal', 'Find', 'Compare', 'Problems', 'Debug', 'Services'];
+    for (const name of primaryBottom) {
+      const tab = page
+        .locator('.bottom-tabs')
+        .getByRole('tab', { name: new RegExp(`^${name}`, 'i') })
+        .first();
+      await tab.click();
+      await expect(page.locator('dc-workbench-bottom-dock')).toBeVisible();
+    }
+
+    // 4. Overflow Bottom Dock tools + Expand in Editor Tab + Return to Editor
+    const overflowBottom = ['Web Studio', 'Profiler', 'Remote / K8s'];
+    for (const name of overflowBottom) {
+      await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+      await page.locator('.dc-context-menu').getByRole('menuitem', { name }).click();
+      await expect(page.locator('dc-workbench-bottom-dock')).toBeVisible();
+
+      const expandBtn = page.getByRole('button', { name: 'Open panel in Editor Tab' });
+      await expect(expandBtn).toBeVisible();
+      await expandBtn.click();
+      await expect(page.locator('.editor-panel-tab-shell')).toBeVisible();
+      await expect(page.locator('dc-super-editor')).toBeHidden();
+
+      await page.getByRole('button', { name: 'Return to Editor' }).click();
+      await expect(page.locator('dc-super-editor')).toBeVisible();
+    }
+
+    // 5. All 5 Right Dock tools
+    const rightTools = [
+      'AI Assistant',
+      'AI Agent Mode and Code Review',
+      'Live Share Collaboration',
+      'Database and SQL Studio',
+      'HTTP, REST and GraphQL Client',
+    ];
+    for (const aria of rightTools) {
+      await page
+        .locator('aside[aria-label="Right Tool Windows"]')
+        .getByRole('button', { name: aria })
+        .click();
+      await expect(page.locator('dc-workbench-right-dock')).toBeVisible();
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('audits all Settings Dialog pages, search filtering, and Light/Dark theme switching', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+
+    // Theme switching Light <-> Dark
+    const themeSelect = page.locator('#quick-theme-select');
+    await themeSelect.selectOption('islands-dark');
+    await expect(page.locator('html')).toHaveAttribute('data-dc-theme', 'islands-dark');
+    await themeSelect.selectOption('islands-light');
+    await expect(page.locator('html')).toHaveAttribute('data-dc-theme', 'islands-light');
+
+    await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+    const dlg = page.locator('dialog[open]').first();
+    await expect(dlg).toBeVisible();
+
+    const treeItems = dlg.getByRole('treeitem');
+    const pageCount = await treeItems.count();
+    expect(pageCount).toBeGreaterThanOrEqual(8);
+
+    for (let i = 0; i < pageCount; i++) {
+      const item = treeItems.nth(i);
+      if (await item.isVisible()) {
+        await item.click();
+      }
+    }
+
+    const searchInput = dlg.locator('input[type="search"]').first();
+    await searchInput.fill('font');
+    expect(await dlg.getByRole('treeitem').count()).toBeGreaterThan(0);
+    await searchInput.fill('');
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  /**
+   * Executable Wave-5 E2E Regression Contracts (`test.fail(...)`):
+   * Each test asserts the CORRECT UI/UX behavior specified in `.prompts/061` - `.prompts/083`.
+   * Playwright runs them live against Chromium and requires them to fail until the corresponding
+   * Wave-5 Fix-Prompt is implemented (keeping `pnpm test:e2e` 100% green). Prompt 084 promotes
+   * all contracts to regular `test(...)`.
+   */
+  test.describe('Wave-5 Executable E2E Regression Contracts (Prompts 062 - 081)', () => {
+    test.fail(
+      'Prompt 062: Zen Mode and hiding tool window bars preserve full-width editor stage (>1000px at 1440px)',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+        await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+        // Trigger Zen Mode via View -> Toggle Zen Mode
+        await page.locator('.dc-menubar-trigger', { hasText: 'View' }).click();
+        await page
+          .getByRole('menuitem', { name: /Zen Mode/i })
+          .first()
+          .click();
+        await expect(page.locator('html')).toHaveAttribute('data-dc-view-mode', 'zen');
+
+        const stageBox = await page.locator('main.editor-stage').boundingBox();
+        expect(stageBox).not.toBeNull();
+        expect(stageBox!.width).toBeGreaterThan(1000);
+      },
+    );
+
+    test.fail(
+      'Prompt 063: Inline AI Prompt overlay renders visibly inside the viewport (not clipped at y=100vh)',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+        await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+        await page
+          .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
+          .click();
+        const input = page.locator('input[aria-label="Search Everywhere"]');
+        await input.fill('Generate Code with AI');
+        await page
+          .locator('.dc-palette-item', { hasText: /Generate Code with AI/i })
+          .first()
+          .click();
+
+        const overlay = page.locator('dc-inline-ai-prompt, .dc-inline-ai-overlay').first();
+        await expect(overlay).toBeVisible();
+        const box = await overlay.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.y).toBeGreaterThanOrEqual(0);
+        expect(box!.y + box!.height).toBeLessThanOrEqual(900);
+      },
+    );
+
+    test.fail(
+      'Prompt 068: Database Studio Run button fits inside 1440px viewport when opened in 300px Right Dock',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        await page
+          .locator('aside[aria-label="Right Tool Windows"]')
+          .getByRole('button', { name: 'Database and SQL Studio' })
+          .click();
+
+        const runBtn = page
+          .locator('dc-workbench-right-dock')
+          .getByRole('button', { name: /Run/i })
+          .first();
+        await expect(runBtn).toBeVisible();
+        const box = await runBtn.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x + box!.width).toBeLessThanOrEqual(1440);
+      },
+    );
+
+    test.fail(
+      'Prompt 075: Pressing Escape ONCE in Search Everywhere while query text is typed closes the dialog',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        await page
+          .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
+          .click();
+        await expect(page.locator('dialog[open]')).toHaveCount(1);
+
+        const input = page.locator('input[aria-label="Search Everywhere"]');
+        await input.fill('index.html');
+        await page.keyboard.press('Escape');
+
+        await expect(page.locator('dialog[open]')).toHaveCount(0);
+      },
+    );
+
+    test.fail(
+      'Prompt 076: Code Minimap canvas renders non-transparent code preview pixels',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+        await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+        const canvas = page.locator('dc-editor-minimap canvas').first();
+        await expect(canvas).toBeVisible();
+
+        const nonTransparentPixels = await canvas.evaluate((el: HTMLCanvasElement) => {
+          const ctx = el.getContext('2d');
+          if (!ctx || el.width === 0 || el.height === 0) return 0;
+          const data = ctx.getImageData(0, 0, el.width, el.height).data;
+          let count = 0;
+          for (let i = 3; i < data.length; i += 4) {
+            if (data[i] > 0) count++;
+          }
+          return count;
+        });
+
+        expect(nonTransparentPixels).toBeGreaterThan(25);
+      },
+    );
+
+    test.fail(
+      'Prompt 068: Extensions detail tabs (Overview/Contributions) are clickable in 260px Left Dock without obstruction',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        await page.getByRole('button', { name: 'More Tool Windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Ext', exact: true })
+          .click();
+        await expect(page.locator('dc-workbench-left-dock')).toBeVisible();
+
+        const contributionsTab = page
+          .locator('dc-workbench-left-dock')
+          .getByRole('tab', { name: /Contributions/i })
+          .first();
+        await contributionsTab.click({ timeout: 2000 });
+        await expect(contributionsTab).toHaveAttribute('aria-selected', 'true');
+      },
+    );
+
+    test.fail(
+      'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        const dockerBtn = page
+          .locator('nav[aria-label="Left Tool Windows"]')
+          .getByRole('button', { name: 'Docker and Registry Explorer' });
+        await dockerBtn.hover();
+        await dockerBtn.click();
+
+        await expect(page.locator('.dc-floating-tooltip')).toHaveCount(0);
+      },
+    );
+
+    test.fail(
+      'Prompt 082: Security panel has zero nested vertical scrollbars across its tabs in Left Dock',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        await page.getByRole('button', { name: 'More Tool Windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Security', exact: true })
+          .click();
+        await expect(page.locator('dc-security-diagnostics-panel')).toBeVisible();
+
+        const tabs = page.locator('dc-security-diagnostics-panel [role="tab"]');
+        const tabCount = await tabs.count();
+        const allNested: string[] = [];
+        for (let i = 0; i < tabCount; i++) {
+          await tabs.nth(i).click();
+          await page.waitForTimeout(100);
+          allNested.push(...(await findNestedVerticalScrollbars(page, 'dc-workbench-left-dock')));
+        }
+        expect(allNested).toEqual([]);
+      },
+    );
+  });
+});

@@ -460,4 +460,137 @@ describe('App', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('keeps workbench shell intact without an in-app menu bar on macOS desktop and shows Welcome Screen on empty start', async () => {
+    const backend = TestBed.inject(IdeBackendApi);
+    const prevDesktopDesc = Object.getOwnPropertyDescriptor(backend, 'isDesktop');
+    Object.defineProperty(backend, 'isDesktop', { value: true, configurable: true });
+    vi.spyOn(backend, 'getAppInfo').mockResolvedValue({
+      name: 'Dev Commander',
+      version: '0.1.0',
+      os: 'macos',
+      arch: 'aarch64',
+      tauriVersion: '2.10.3',
+    });
+    vi.spyOn(backend, 'detectShellProfiles').mockResolvedValue([]);
+    vi.spyOn(backend, 'loadFileTypeOverrides').mockResolvedValue(null);
+    vi.spyOn(backend, 'getCliLaunchContext').mockResolvedValue(null);
+    vi.spyOn(backend, 'watchWorkspaceFiles').mockResolvedValue();
+    vi.spyOn(backend, 'setUnsavedChangesState').mockResolvedValue();
+
+    try {
+      const fixture = TestBed.createComponent(App);
+      const app = fixture.componentInstance;
+      await app.ngOnInit();
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      expect(app.wb.showInAppMenuBar()).toBe(false);
+      expect(host.querySelector('dc-menu-bar')).toBeNull();
+      expect(host.querySelector('.workbench > dc-workbench-modals-host')).toBeNull();
+      expect(host.querySelector('dc-workbench-modals-host')).toBeTruthy();
+
+      expect(app.wb.showWelcomeScreen()).toBe(true);
+      expect(host.querySelector('.welcome-screen')).toBeTruthy();
+      expect(host.querySelector('dc-super-editor')?.hasAttribute('hidden')).toBe(true);
+      expect(app.breadcrumbSegments()).toEqual([]);
+
+      // Status bar language label uses human-readable capitalization rather than raw camelCase IDs
+      app.onActiveEditorFrameChange({
+        totalLines: 10,
+        firstLine: 1,
+        firstCol: 0,
+        lineEnding: 'lf',
+        encoding: 'utf8',
+        dirty: false,
+        language: 'typeScript',
+        indentStyle: { useTabs: false, size: 2 },
+        caret: { line: 1, column: 1 },
+        carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
+        lines: [],
+        spans: [],
+        decorations: [],
+        colors: [],
+      });
+      expect(app.wb.activeFileDisplayLanguage()).toBe('TypeScript');
+    } finally {
+      if (prevDesktopDesc) {
+        Object.defineProperty(backend, 'isDesktop', prevDesktopDesc);
+      } else {
+        delete (backend as unknown as Record<string, unknown>)['isDesktop'];
+      }
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('syncs SearchReplaceService workspaceRoot and finds real workspace files like index.html in Search Everywhere', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    await app.ngOnInit();
+    fixture.detectChanges();
+
+    const listFilesSpy = vi
+      .spyOn(app.searchService, 'listFiles')
+      .mockImplementation(async (query: string) => {
+        const all = [
+          {
+            filePath: '/Users/dev/color-commander/src/index.html',
+            relPath: 'src/index.html',
+            fileName: 'index.html',
+            score: 1000,
+          },
+          {
+            filePath: '/Users/dev/color-commander/src/app/app.ts',
+            relPath: 'src/app/app.ts',
+            fileName: 'app.ts',
+            score: 500,
+          },
+        ];
+        const q = query.trim().toLowerCase();
+        return q
+          ? all.filter(
+              (f) => f.fileName.toLowerCase().includes(q) || f.relPath.toLowerCase().includes(q),
+            )
+          : all;
+      });
+    const openFileSpy = vi.spyOn(app.wb, 'openFileInEditor').mockResolvedValue();
+
+    try {
+      await app.explorerService.openProject('/Users/dev/color-commander');
+      fixture.detectChanges();
+      await Promise.resolve();
+
+      expect(app.searchService.workspaceRoot()).toBe('/Users/dev/color-commander');
+
+      app.wb.openCommandPalette();
+      fixture.detectChanges();
+      await app.wb.refreshPaletteWorkspaceFiles('index.html', 80);
+      fixture.detectChanges();
+
+      const inputEl = fixture.nativeElement.querySelector(
+        'input[aria-label="Search Everywhere"]',
+      ) as HTMLInputElement | null;
+      expect(inputEl).toBeTruthy();
+      inputEl!.value = 'index.html';
+      inputEl!.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      const items = fixture.nativeElement.querySelectorAll('.dc-palette-item');
+      expect(items.length).toBeGreaterThan(0);
+      const matchBtn = Array.from(items).find((el) =>
+        (el as HTMLElement).textContent?.includes('index.html'),
+      ) as HTMLButtonElement | undefined;
+      expect(matchBtn).toBeTruthy();
+      expect(matchBtn?.textContent).toContain('src/index.html');
+
+      matchBtn?.click();
+      fixture.detectChanges();
+      expect(openFileSpy).toHaveBeenCalledWith('/Users/dev/color-commander/src/index.html', 1, 1);
+      expect(listFilesSpy).toHaveBeenCalledWith('index.html', 80, '/Users/dev/color-commander');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

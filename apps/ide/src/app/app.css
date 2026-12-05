@@ -1,7 +1,7 @@
 .workbench {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto var(--dc-toolbar-h) minmax(0, 1fr) var(--dc-statusbar-h);
+  position: relative;
+  display: flex;
+  flex-direction: column;
   zoom: var(--dc-ui-zoom, 1);
   height: calc(100vh / var(--dc-ui-zoom, 1));
   width: calc(100vw / var(--dc-ui-zoom, 1));
@@ -11,11 +11,18 @@
   font-size: var(--dc-font-size-ui);
 }
 
+.workbench dc-menu-bar {
+  display: block;
+  flex: 0 0 auto;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex: 0 0 var(--dc-toolbar-h);
+  height: var(--dc-toolbar-h);
   padding: 0 10px;
   min-width: 0;
   overflow: hidden;
@@ -174,10 +181,6 @@
   display: inline;
 }
 
-.workbench {
-  position: relative;
-}
-
 .workbench-drop-overlay {
   position: fixed;
   inset: 12px;
@@ -334,8 +337,10 @@
 
 .workspace-body {
   --dc-sash-size: 8px;
+  flex: 1 1 0;
   display: grid;
   grid-template-columns: var(--dc-stripe-w) minmax(0, 1fr) var(--dc-stripe-w);
+  grid-template-rows: minmax(0, 1fr);
   column-gap: 0;
   padding: var(--dc-gap-island);
   min-height: 0;
@@ -349,6 +354,7 @@
   --dc-right-w: 300px;
   display: grid;
   grid-template-columns: minmax(140px, var(--dc-left-w)) var(--dc-sash-size) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   column-gap: 0;
   min-height: 0;
   min-width: 0;
@@ -690,9 +696,12 @@
 .dock-pane {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .island-header {
@@ -712,7 +721,7 @@
 
 .left-panel,
 .right-panel {
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .tree-list,
@@ -1025,6 +1034,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex: 0 0 var(--dc-statusbar-h);
+  height: var(--dc-statusbar-h);
   padding: 0 12px;
   min-width: 0;
   max-width: 100%;

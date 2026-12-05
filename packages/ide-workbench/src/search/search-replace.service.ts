@@ -1074,8 +1074,12 @@ export class SearchReplaceService {
     this.pinnedToFindWindowSignal.set(pinned);
   }
 
-  async listFiles(query: string, limit = 100): Promise<readonly WorkspaceFileEntry[]> {
-    return this.api.listWorkspaceFiles(this.workspaceRoot(), query, limit);
+  async listFiles(
+    query: string,
+    limit = 100,
+    rootPath = this.workspaceRoot(),
+  ): Promise<readonly WorkspaceFileEntry[]> {
+    return this.api.listWorkspaceFiles(rootPath, query, limit);
   }
 
   async listSymbols(query: string, limit = 100): Promise<readonly WorkspaceSymbolEntry[]> {

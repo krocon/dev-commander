@@ -171,6 +171,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     <dc-command-palette
       [open]="wb.commandPaletteOpen()"
       [extraItems]="wb.paletteExtraItems()"
+      (queryChange)="wb.onCommandPaletteQueryChange($event)"
       (closed)="wb.closeCommandPalette()"
     />
 

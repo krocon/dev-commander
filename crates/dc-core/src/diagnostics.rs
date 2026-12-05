@@ -3,7 +3,7 @@ use crate::error::{DcError, DcErrorCode, DcResult};
 use crate::fs::atomic_write_bytes;
 use crate::security::{redact_secrets_in_text, scan_text_for_secrets};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -40,10 +40,10 @@ pub fn collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
 fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
     use std::process::Command;
 
-    // Use `args=` instead of 15-char truncated `comm=` so language servers (`vtsls`,
-    // `typescript-language-server`, `rust-analyzer`) classify accurately on Linux & macOS.
+    // Include `ppid=` so IDE telemetry is scoped to Dev Commander and its child process tree
+    // (WebView helpers, LSP servers, PTY shells, build tasks) rather than unrelated OS apps.
     let Ok(output) = Command::new("ps")
-        .args(["-eo", "pid=,pcpu=,rss=,etime=,args="])
+        .args(["-eo", "pid=,ppid=,pcpu=,rss=,etime=,args="])
         .output()
     else {
         return Vec::new();
@@ -52,8 +52,9 @@ fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
         return Vec::new();
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let self_pid = std::process::id();
     #[allow(unused_mut)]
-    let mut rows = parse_ps_process_snapshots(&stdout);
+    let mut rows = parse_ps_process_tree_snapshots(&stdout, self_pid);
     #[cfg(target_os = "linux")]
     {
         for row in &mut rows {
@@ -66,7 +67,11 @@ fn platform_collect_process_snapshots() -> Vec<ProcessResourceSnapshot> {
                     .to_string();
                 if !full_cmd.is_empty() {
                     let safe = redact_secrets_in_text(&full_cmd);
-                    row.subsystem = classify_subsystem(&row.name, &safe);
+                    row.subsystem = if row.pid == self_pid {
+                        "ide-shell".to_string()
+                    } else {
+                        classify_subsystem(&row.name, &safe)
+                    };
                     row.command = safe;
                 }
             }
@@ -124,6 +129,101 @@ fn current_process_fallback_snapshot() -> ProcessResourceSnapshot {
         uptime_secs: 0,
         command: "dev-commander".to_string(),
     }
+}
+
+/// Parses Unix `ps -eo pid=,ppid=,pcpu=,rss=,etime=,args=` output and returns only
+/// `root_pid` and its descendant processes so IDE telemetry excludes unrelated OS apps.
+pub fn parse_ps_process_tree_snapshots(
+    output: &str,
+    root_pid: u32,
+) -> Vec<ProcessResourceSnapshot> {
+    let mut parsed: Vec<(u32, ProcessResourceSnapshot)> = Vec::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Some(ppid_str) = parts.next() else {
+            continue;
+        };
+        let Some(cpu_str) = parts.next() else {
+            continue;
+        };
+        let Some(rss_str) = parts.next() else {
+            continue;
+        };
+        let Some(etime_str) = parts.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = parts.collect();
+        if rest.is_empty() {
+            continue;
+        }
+
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        let Ok(ppid) = ppid_str.parse::<u32>() else {
+            continue;
+        };
+        let cpu_percent = cpu_str.replace(',', ".").parse::<f32>().unwrap_or(0.0);
+        let rss_kb = rss_str.parse::<u64>().unwrap_or(0);
+        let uptime_secs = parse_etime_seconds(etime_str);
+        let raw_cmd = rest.join(" ");
+        let command = redact_secrets_in_text(&raw_cmd);
+        let first_arg = rest.first().copied().unwrap_or(&command);
+        let name = Path::new(first_arg)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(first_arg)
+            .to_string();
+        let subsystem = if pid == root_pid {
+            "ide-shell".to_string()
+        } else {
+            classify_subsystem(&name, &command)
+        };
+
+        parsed.push((
+            ppid,
+            ProcessResourceSnapshot {
+                pid,
+                name,
+                subsystem,
+                cpu_percent,
+                rss_kb,
+                uptime_secs,
+                command,
+            },
+        ));
+    }
+
+    let mut included: HashSet<u32> = HashSet::new();
+    included.insert(root_pid);
+    loop {
+        let mut added = false;
+        for (ppid, row) in &parsed {
+            if included.contains(ppid) && included.insert(row.pid) {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    let mut rows: Vec<ProcessResourceSnapshot> = parsed
+        .into_iter()
+        .filter_map(|(_, row)| included.contains(&row.pid).then_some(row))
+        .collect();
+
+    rows.sort_by(|a, b| b.rss_kb.cmp(&a.rss_kb).then_with(|| a.pid.cmp(&b.pid)));
+    rows.truncate(MAX_COLLECTED_PROCESSES);
+    rows
 }
 
 /// Parses Unix `ps -eo pid=,pcpu=,rss=,etime=,comm=` output into `ProcessResourceSnapshot` rows.
@@ -325,7 +425,7 @@ fn classify_subsystem(name: &str, command: &str) -> String {
         name.to_ascii_lowercase(),
         command.to_ascii_lowercase()
     );
-    if lower.contains("dev-commander") {
+    if lower.contains("dev-commander") || lower.contains("dev commander") {
         "ide-shell".to_string()
     } else if lower.contains("rust-analyzer")
         || lower.contains("vtsls")
@@ -762,6 +862,25 @@ mod tests {
 
         assert!(!collect_process_snapshots().is_empty());
         assert_eq!(mock_process_snapshots().len(), 4);
+    }
+
+    #[test]
+    fn process_tree_snapshots_exclude_unrelated_os_processes() {
+        let ps_tree = concat!(
+            "    1     0  0.1   12000 10-00:00:00 /sbin/launchd\n",
+            "  200     1  2.4  184320    05:12 /Applications/Dev Commander.app/Contents/MacOS/Dev Commander\n",
+            "  201   200  1.8  245760    04:50 /usr/local/bin/rust-analyzer\n",
+            "  202   201  0.2   16384    01:20 /bin/zsh -l\n",
+            "  900     1 95.0 8388608 02:00:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n",
+            "  901     1 40.0 4194304 02:00:00 /System/Library/WindowServer\n",
+        );
+
+        let rows = parse_ps_process_tree_snapshots(ps_tree, 200);
+        let pids: Vec<u32> = rows.iter().map(|r| r.pid).collect();
+        assert_eq!(pids, vec![201, 200, 202]);
+        assert_eq!(rows[0].subsystem, "lsp");
+        assert_eq!(rows[1].subsystem, "ide-shell");
+        assert_eq!(rows[2].subsystem, "terminal");
     }
 
     #[test]

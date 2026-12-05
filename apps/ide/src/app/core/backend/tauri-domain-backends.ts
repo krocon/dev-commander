@@ -2408,9 +2408,10 @@ function mapSecuritySeverity(raw: string): SecuritySeverity {
 
 function mapProcessSubsystem(raw: string): ProcessSubsystem {
   const lower = raw.toLowerCase();
+  if (lower === 'ide-shell' || lower.includes('ide-shell')) return 'ide-shell';
   if (lower.includes('lsp')) return 'lsp';
   if (lower.includes('dap') || lower.includes('debug')) return 'dap';
-  if (lower.includes('pty') || lower.includes('shell')) return 'pty';
+  if (lower.includes('pty') || lower.includes('terminal') || lower.includes('shell')) return 'pty';
   if (lower.includes('index')) return 'indexer';
   if (lower.includes('task') || lower.includes('build')) return 'task';
   if (lower.includes('editor')) return 'editor-buffer';

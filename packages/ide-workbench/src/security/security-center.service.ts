@@ -620,11 +620,20 @@ export class SecurityCenterService {
   // --- Process & Resource Monitor ---
   readonly processes = signal<readonly ProcessSnapshotRow[]>(this.backend ? [] : INITIAL_PROCESSES);
 
-  readonly totalRamMb = computed<number>(() =>
-    this.processes()
+  readonly totalRamMb = computed<number>(() => {
+    const sum = this.processes()
       .filter((proc) => proc.status !== 'stopped')
-      .reduce((acc, proc) => acc + proc.ramMb, 0),
-  );
+      .reduce((acc, proc) => acc + proc.ramMb, 0);
+    return Math.round(sum * 10) / 10;
+  });
+
+  readonly formattedTotalRam = computed<string>(() => {
+    const mb = this.totalRamMb();
+    if (mb >= 1024) {
+      return `${(mb / 1024).toFixed(1)} GB`;
+    }
+    return `${Math.round(mb)} MB`;
+  });
 
   /** Only true once real OS process telemetry has been hydrated from the Rust backend. */
   readonly hasLiveTelemetry = signal<boolean>(false);

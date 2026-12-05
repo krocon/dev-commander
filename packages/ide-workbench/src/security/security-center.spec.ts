@@ -76,4 +76,50 @@ describe('Security, Recovery & Diagnostics Center (Prompts 035 & 036)', () => {
     expect(fixture.nativeElement.textContent).toContain('Security & Diagnostics');
     expect(fixture.nativeElement.textContent).toContain('Secret Scanner');
   });
+
+  it('rounds totalRamMb cleanly without IEEE 754 drift and formats GB/MB labels', () => {
+    const service = TestBed.inject(SecurityCenterService);
+    service.processes.set([
+      {
+        id: 'p1',
+        pid: 101,
+        name: 'dev-commander',
+        subsystem: 'ide-shell',
+        status: 'running',
+        cpuPct: 1.1,
+        ramMb: 100.1,
+        uptimeSec: 10,
+        restartable: false,
+      },
+      {
+        id: 'p2',
+        pid: 102,
+        name: 'vtsls',
+        subsystem: 'lsp',
+        status: 'running',
+        cpuPct: 2.2,
+        ramMb: 200.2,
+        uptimeSec: 10,
+        restartable: false,
+      },
+    ]);
+    expect(service.totalRamMb()).toBe(300.3);
+    expect(service.formattedTotalRam()).toBe('300 MB');
+
+    service.processes.set([
+      {
+        id: 'p3',
+        pid: 103,
+        name: 'rust-analyzer',
+        subsystem: 'lsp',
+        status: 'running',
+        cpuPct: 5.0,
+        ramMb: 1536.0,
+        uptimeSec: 20,
+        restartable: false,
+      },
+    ]);
+    expect(service.totalRamMb()).toBe(1536);
+    expect(service.formattedTotalRam()).toBe('1.5 GB');
+  });
 });

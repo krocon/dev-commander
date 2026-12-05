@@ -1162,6 +1162,10 @@ const IS_MAC =
       font-family: var(--dc-font-ui);
     }
 
+    :host([hidden]) {
+      display: none;
+    }
+
     :host(.se-ligatures) .se-viewport {
       font-variant-ligatures: contextual common-ligatures;
     }
@@ -2278,6 +2282,7 @@ export class SuperEditorComponent {
 
   readonly initialBuffers = input<readonly CreateBufferOptions[]>([]);
   readonly initialFilePaths = input<readonly string[]>([]);
+  readonly allowEmpty = input<boolean>(false);
   readonly visibleRows = input<number>(40);
   readonly visibleCols = input<number>(160);
   readonly fontSize = model<number>(13);
@@ -5948,7 +5953,7 @@ export class SuperEditorComponent {
         await this.backend.createBuffer(seed);
       }
       this.defaultWelcomeOnly = seeds.length === 1 && seeds[0]?.title === 'welcome.ts';
-    } else if (existing.length === 0) {
+    } else if (existing.length === 0 && !this.allowEmpty()) {
       await this.backend.createBuffer({
         title: 'welcome.ts',
         path: 'src/welcome.ts',
