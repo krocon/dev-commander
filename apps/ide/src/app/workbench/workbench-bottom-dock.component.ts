@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, untracked, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
 import { DebugPanelComponent } from '@dev-commander/ide-workbench/debug';
@@ -138,6 +138,8 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               (fileLinkClicked)="wb.onTerminalFileLink($event)"
               (urlLinkClicked)="wb.openExternalUrl($event)"
               (explainErrorRequested)="wb.onShellExplainError($event)"
+              (trustFolderRequested)="onTerminalTrustRequested($event)"
+              (securityCenterRequested)="wb.openSecuritySection('trust-security')"
             />
           } @placeholder {
             <p class="panel-hint">Loading Terminal...</p>
@@ -285,6 +287,14 @@ export class WorkbenchBottomDockComponent {
       this.wb.shellRef.set(this.shellHost() ?? null);
     });
     effect(() => {
+      // Trust granted in the startup dialog or the Security Center unblocks a terminal
+      // that was refused by Restricted Mode.
+      if (this.wb.securityService.trustPersistedTick() === 0) {
+        return;
+      }
+      untracked(() => void this.shellHost()?.retryBlockedStart());
+    });
+    effect(() => {
       const git = this.gitHost();
       if (git) {
         this.wb.gitBrowserRef.set(git);
@@ -292,5 +302,11 @@ export class WorkbenchBottomDockComponent {
         this.wb.gitBrowserRef.set(null);
       }
     });
+  }
+
+  async onTerminalTrustRequested(blockedCwd: string): Promise<void> {
+    const folder = this.wb.activeProjectRoot().trim() || blockedCwd;
+    const trusted = await this.wb.securityService.trustFolderConfirmed(folder);
+    await this.shellHost()?.completeTrustRequest(trusted);
   }
 }

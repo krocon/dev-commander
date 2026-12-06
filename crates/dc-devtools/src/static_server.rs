@@ -1013,9 +1013,9 @@ mod tests {
                     break;
                 }
                 acc.push_str(&String::from_utf8_lossy(&tmp[..m]));
-                // The watcher may first report the earlier `docs/` directory creation as a
-                // full reload (seen on Windows); keep reading until the CSS event arrives.
-                if acc.contains("event: reload") && acc.contains("\"kind\":\"css\"") {
+                // The watcher may first deliver a late event for the fixture
+                // files created above (seen on Windows); wait for the CSS one.
+                if acc.contains("\"kind\":\"css\"") {
                     break;
                 }
             }

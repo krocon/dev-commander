@@ -404,6 +404,7 @@ const IS_MAC =
                   autocomplete="off"
                   autocorrect="off"
                   autocapitalize="off"
+                  writingsuggestions="false"
                   spellcheck="false"
                   (focus)="onImeFocus('primary')"
                   (blur)="onImeBlur('primary')"
@@ -866,6 +867,7 @@ const IS_MAC =
                       autocomplete="off"
                       autocorrect="off"
                       autocapitalize="off"
+                      writingsuggestions="false"
                       spellcheck="false"
                       (focus)="onImeFocus('secondary')"
                       (blur)="onImeBlur('secondary')"
@@ -2473,6 +2475,12 @@ export class SuperEditorComponent {
   private readonly primaryViewport = viewChild<ElementRef<HTMLElement>>('primaryViewport');
   private readonly secondaryViewport = viewChild<ElementRef<HTMLElement>>('secondaryViewport');
 
+  private resolveReady: () => void = () => undefined;
+  /** Resolves once the initial buffers are loaded; open restored files only after it. */
+  readonly ready = new Promise<void>((resolve) => {
+    this.resolveReady = resolve;
+  });
+
   readonly buffers = signal<BufferSummary[]>([]);
   readonly activeBufferId = signal<string | null>(null);
   readonly secondaryBufferId = signal<string | null>(null);
@@ -3089,7 +3097,7 @@ export class SuperEditorComponent {
       const filePaths = this.initialFilePaths();
       if (!this.initialized) {
         this.initialized = true;
-        void this.bootstrapBuffers(seeds, filePaths);
+        void this.bootstrapBuffers(seeds, filePaths).finally(() => this.resolveReady());
         return;
       }
       const pendingPaths = filePaths.filter((p) => p.trim() && !this.openedInitialPaths.has(p));

@@ -14,6 +14,7 @@ mod platform_wave4_commands;
 mod sql_docker_commands;
 mod wave2_commands;
 mod wave3_commands;
+mod webview_windows;
 
 pub fn run() {
     tauri::Builder::default()
@@ -24,6 +25,7 @@ pub fn run() {
             let boot_start = std::time::Instant::now();
             let native_menu = menu::build_native_menu(app.handle())?;
             app.set_menu(native_menu)?;
+            webview_windows::create_main_window(app.handle())?;
             let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
             let state = app.state::<commands::BackendState>();
             if let Ok(mut prof) = state.self_profiler.lock() {
@@ -329,6 +331,7 @@ pub fn run() {
             wave3_commands::security_trust_folder,
             wave3_commands::security_revoke_trust,
             wave3_commands::security_check_path_trusted,
+            wave3_commands::security_trust_prompt_state,
             wave3_commands::security_scan_secrets,
             wave3_commands::diagnostics_list_processes,
             wave3_commands::diagnostics_export_bundle,

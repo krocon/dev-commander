@@ -4,6 +4,8 @@ import type { DcIconName } from '@dev-commander/ui-kit';
 export type GitBrowserTabKind = GitBrowserTab;
 
 export interface ShellConsoleHandle {
+  completeTrustRequest(trusted: boolean): Promise<boolean>;
+  retryBlockedStart(): Promise<boolean>;
   openCommandTab(
     label: string,
     command: string,

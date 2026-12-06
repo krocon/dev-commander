@@ -61,6 +61,26 @@ export type SideToolPlacement = 'top' | 'bottom';
  */
 export const DEFAULT_BOTTOM_LEFT_TOOLS: readonly string[] = ['npm', 'structure'];
 
+/**
+ * Workbench state of the last session that is restored on the next start.
+ * Mirrors `WorkbenchSession` in `crates/dc-core/src/layout.rs`.
+ */
+export interface WorkbenchSession {
+  /** Paths of the files open in editor tabs, in tab order. */
+  readonly openFiles: readonly string[];
+  readonly activeFile: string | null;
+  readonly minimapEnabled: boolean;
+  /** Expanded directories of the project tree. */
+  readonly expandedPaths: readonly string[];
+}
+
+export const DEFAULT_WORKBENCH_SESSION: WorkbenchSession = {
+  openFiles: [],
+  activeFile: null,
+  minimapEnabled: true,
+  expandedPaths: [],
+};
+
 export interface WorkspaceLayout {
   readonly leftDock: SideDockState;
   readonly rightDock: SideDockState;
@@ -69,6 +89,7 @@ export interface WorkspaceLayout {
   readonly activePaneId: string;
   readonly pinnedLeftTools?: readonly string[];
   readonly leftToolPlacement?: Readonly<Record<string, SideToolPlacement>>;
+  readonly session?: WorkbenchSession;
 }
 
 export interface LayoutPersistenceAdapter {
@@ -130,15 +151,38 @@ export class LayoutService {
     return raw && raw.length > 0 ? raw : DEFAULT_PINNED_LEFT_TOOLS;
   });
 
+  readonly session = computed<WorkbenchSession>(() => sanitizeSession(this.state().session));
+
+  private readonly hydrated = signal(false);
+
+  /**
+   * Resolves once the layout stored by the desktop backend has been applied.
+   * Anything that restores state from the layout has to wait for it.
+   */
+  readonly whenHydrated: Promise<void>;
+
   constructor() {
-    void this.hydrateFromPersistence();
+    this.whenHydrated = this.hydrateFromPersistence().finally(() => this.hydrated.set(true));
 
     effect(() => {
       const current = this.state();
       this.saveLocal(current);
-      if (this.persistence) {
-        void this.persistence.save(current);
+      // Never write before the stored layout is loaded: the first save would
+      // otherwise race the load and could replace the last session with defaults.
+      if (this.persistence && this.hydrated()) {
+        void this.persistence.save(current).catch(() => {
+          // The local copy stays authoritative until the backend is reachable again.
+        });
       }
+    });
+  }
+
+  /** Records session state (open files, editor toggles, ...) for the next start. */
+  updateSession(patch: Partial<WorkbenchSession>): void {
+    this.state.update((prev) => {
+      const current = sanitizeSession(prev.session);
+      const next = sanitizeSession({ ...current, ...patch });
+      return sessionsEqual(current, next) && prev.session ? prev : { ...prev, session: next };
     });
   }
 
@@ -399,7 +443,8 @@ export class LayoutService {
   }
 
   resetLayout(): void {
-    this.state.set(DEFAULT_WORKSPACE_LAYOUT);
+    // Resetting the layout must not forget which files are open.
+    this.state.update((prev) => ({ ...DEFAULT_WORKSPACE_LAYOUT, session: prev.session }));
   }
 
   private async hydrateFromPersistence(): Promise<void> {
@@ -409,7 +454,9 @@ export class LayoutService {
     try {
       const remote = await this.persistence.load();
       if (remote) {
-        this.state.set(sanitizeWorkspaceLayout(remote));
+        // Keys the backend file does not hold yet (written by an older version)
+        // keep the locally stored value instead of being dropped.
+        this.state.update((local) => sanitizeWorkspaceLayout(mergeStoredLayout(local, remote)));
       }
     } catch {
       // Keep local layout when backend is unavailable.
@@ -584,6 +631,62 @@ function sanitizeSideDock(dock: SideDockState): SideDockState {
     splitRatio,
     secondaryToolId,
   };
+}
+
+function mergeStoredLayout(local: WorkspaceLayout, remote: WorkspaceLayout): WorkspaceLayout {
+  return {
+    ...local,
+    ...remote,
+    pinnedLeftTools: remote.pinnedLeftTools ?? local.pinnedLeftTools,
+    leftToolPlacement: remote.leftToolPlacement ?? local.leftToolPlacement,
+    session: remote.session ?? local.session,
+  };
+}
+
+function sanitizeStringList(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === 'string' && item.length > 0) {
+      seen.add(item);
+    }
+  }
+  return [...seen];
+}
+
+function sanitizeSession(session: Partial<WorkbenchSession> | null | undefined): WorkbenchSession {
+  if (!session || typeof session !== 'object') {
+    return DEFAULT_WORKBENCH_SESSION;
+  }
+  const openFiles = sanitizeStringList(session.openFiles);
+  const activeFile =
+    typeof session.activeFile === 'string' && openFiles.includes(session.activeFile)
+      ? session.activeFile
+      : null;
+  return {
+    openFiles,
+    activeFile,
+    minimapEnabled:
+      typeof session.minimapEnabled === 'boolean'
+        ? session.minimapEnabled
+        : DEFAULT_WORKBENCH_SESSION.minimapEnabled,
+    expandedPaths: sanitizeStringList(session.expandedPaths),
+  };
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, i) => item === b[i]);
+}
+
+function sessionsEqual(a: WorkbenchSession, b: WorkbenchSession): boolean {
+  return (
+    a.activeFile === b.activeFile &&
+    a.minimapEnabled === b.minimapEnabled &&
+    sameList(a.openFiles, b.openFiles) &&
+    sameList(a.expandedPaths, b.expandedPaths)
+  );
 }
 
 function sanitizeWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayout {

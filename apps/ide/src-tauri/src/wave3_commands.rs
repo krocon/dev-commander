@@ -184,6 +184,13 @@ fn percent_encode_query_value(raw: &str) -> String {
     out
 }
 
+fn detached_window_error(err: impl std::fmt::Display) -> DcError {
+    DcError::new(
+        DcErrorCode::Internal,
+        format!("Failed to create detached editor window: {err}"),
+    )
+}
+
 #[tauri::command]
 pub async fn open_file_in_new_window(
     app: tauri::AppHandle,
@@ -210,18 +217,24 @@ pub async fn open_file_in_new_window(
         .map(|t| format!("{t} - Dev Commander"))
         .unwrap_or_else(|| "Dev Commander".to_string());
 
-    tauri::WebviewWindowBuilder::new(&app, &label, url)
-        .title(&window_title)
-        .inner_size(1160.0, 800.0)
-        .min_inner_size(760.0, 520.0)
-        .resizable(true)
-        .build()
-        .map_err(|err| {
-            DcError::new(
-                DcErrorCode::Internal,
-                format!("Failed to create detached editor window: {err}"),
-            )
-        })?;
+    // Windows are built on the main thread so that the IDE webview configuration
+    // (see `webview_windows`) can be applied on macOS.
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    let window_label = label.clone();
+    app.run_on_main_thread(move || {
+        let builder = tauri::WebviewWindowBuilder::new(&handle, &window_label, url)
+            .title(&window_title)
+            .inner_size(1160.0, 800.0)
+            .min_inner_size(760.0, 520.0)
+            .resizable(true);
+        let _ = result_tx.send(crate::webview_windows::build_ide_window(builder).map(|_| ()));
+    })
+    .map_err(detached_window_error)?;
+    result_rx
+        .await
+        .map_err(detached_window_error)?
+        .map_err(detached_window_error)?;
 
     Ok(label)
 }
@@ -292,6 +305,21 @@ pub async fn security_revoke_trust(
     tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
         .await
         .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn security_trust_prompt_state(
+    folder_path: String,
+    config_dir: Option<String>,
+) -> DcResult<dc_core::TrustPromptState> {
+    let cfg = resolve_config_dir(config_dir);
+    let folder = PathBuf::from(folder_path);
+    tokio::task::spawn_blocking(move || {
+        let state = load_workspace_trust(&cfg)?;
+        Ok(dc_core::workspace_trust_prompt_state(&state, &folder))
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

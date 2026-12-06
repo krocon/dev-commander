@@ -200,6 +200,9 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
       expect(viewport).toBeTruthy();
       expect(codeLine).toBeTruthy();
       expect(ime).toBeTruthy();
+      // The capture textarea opts out of OS writing assistance (macOS inline predictions).
+      expect(ime.getAttribute('writingsuggestions')).toBe('false');
+      expect(ime.getAttribute('spellcheck')).toBe('false');
 
       // mousedown on a code line must preventDefault() so Safari/WKWebView & browsers do not blur imeInput
       const mouseDownEv = new MouseEvent('mousedown', {

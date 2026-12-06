@@ -596,6 +596,9 @@ export class SecurityCenterService {
 
   readonly restrictedMode = computed<boolean>(() => !this.workspaceTrusted());
 
+  /** Increments whenever a trust decision has been persisted; lets blocked tools retry. */
+  readonly trustPersistedTick = signal<number>(0);
+
   readonly trustDecision = computed<TrustDecisionState>(() => ({
     workspacePath: this.currentWorkspacePath(),
     status: this.workspaceTrusted() ? 'trusted' : 'restricted',
@@ -976,9 +979,17 @@ export class SecurityCenterService {
   }
 
   trustFolder(path: string): void {
+    void this.trustFolderConfirmed(path);
+  }
+
+  /**
+   * Trusts `path` and resolves once the decision is persisted by the backend (when one
+   * exists). Resolves `false` if persisting failed, in which case commands stay blocked.
+   */
+  async trustFolderConfirmed(path: string): Promise<boolean> {
     const clean = normalizePath(path);
     if (!clean) {
-      return;
+      return false;
     }
     this.trustedFolders.update((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
     this.workspaceFolders.update((prev) =>
@@ -988,16 +999,24 @@ export class SecurityCenterService {
     );
     this.trustDecidedAtIso.set(new Date().toISOString());
     this.appendLog('INFO', 'core', `Trusted workspace folder "${clean}".`);
-    if (this.backend) {
-      void this.backend
-        .trustFolder(clean)
-        .then((state) => {
-          this.trustedFolders.set(state.trustedFolders);
-          void this.runLiveDependencyAudit(clean);
-        })
-        .catch(() => {
-          // Keep local trust state if backend call fails.
-        });
+    if (!this.backend) {
+      this.trustPersistedTick.update((n) => n + 1);
+      return true;
+    }
+    try {
+      const state = await this.backend.trustFolder(clean);
+      // The backend stores canonical paths; keep the path the workspace was opened with too.
+      this.trustedFolders.set(
+        state.trustedFolders.includes(clean)
+          ? state.trustedFolders
+          : [...state.trustedFolders, clean],
+      );
+      this.trustPersistedTick.update((n) => n + 1);
+      void this.runLiveDependencyAudit(clean);
+      return true;
+    } catch {
+      // Keep local trust state if backend call fails.
+      return false;
     }
   }
 
