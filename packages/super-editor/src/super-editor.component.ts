@@ -2413,7 +2413,7 @@ export class SuperEditorComponent {
   readonly typewriterScroll = model<boolean>(false);
   readonly dimInactivePane = input<boolean>(false);
   readonly minimapEnabled = model<boolean>(true);
-  readonly stickyScrollEnabled = model<boolean>(true);
+  readonly stickyScrollEnabled = model<boolean>(false);
   readonly wordWrap = model<boolean>(false);
   readonly bracketColorization = model<boolean>(true);
   readonly showInlayHints = model<boolean>(true);

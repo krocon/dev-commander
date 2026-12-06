@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import {
   AiAgentService,
   CodeAnalysisService,
@@ -18,6 +19,7 @@ import {
   KeyboardDispatcherService,
   KeymapProfileId,
 } from '@dev-commander/ui-kit';
+import { SuperEditorComponent } from '@dev-commander/super-editor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { appConfig } from './app.config';
@@ -366,6 +368,31 @@ describe('Prompt 048: Keyboard Engine, Menus, Actions, Navigation & Effective Se
     expect(root.style.getPropertyValue('--syn-keyword-weight')).toBe('700');
     expect(root.style.getPropertyValue('--syn-keyword-style')).toBe('italic');
     expect(root.style.getPropertyValue('--syn-keyword-deco')).toContain('underline wavy');
+  });
+
+  it('keeps editor sticky scroll off by default and enables it from Editor > Appearance settings', async () => {
+    await TestBed.configureTestingModule({
+      imports: [App],
+      providers: [...(appConfig.providers ?? [])],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const store = TestBed.inject(SettingsStoreService);
+    const editor = fixture.debugElement.query(By.directive(SuperEditorComponent))
+      .componentInstance as SuperEditorComponent;
+    expect(store.committed().editorAppearance.stickyScroll).toBe(false);
+    expect(editor.stickyScrollEnabled()).toBe(false);
+
+    store.beginEdit();
+    store.patchEditorAppearance({ stickyScroll: true });
+    store.commitAndClose();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(editor.stickyScrollEnabled()).toBe(true);
   });
 
   it('renders decomposed SettingsDialogComponent pages and restores modal focus + h2 heading', async () => {

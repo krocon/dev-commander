@@ -80,6 +80,8 @@ export interface EditorAppearanceSettings {
   readonly indentGuides: boolean;
   readonly highlightOccurrences: boolean;
   readonly showWhitespaces: WhitespaceVisibility;
+  /** Pins the enclosing class/function header lines above the code while scrolling. */
+  readonly stickyScroll: boolean;
   readonly renderDocComments: boolean;
   readonly editorFontForInlayHints: boolean;
   readonly tagTreeHighlighting: boolean;
@@ -300,6 +302,7 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
           'indent guides',
           'highlight occurrences',
           'whitespaces',
+          'sticky scroll',
           'doc comments',
           'inlay hints',
           'tag tree highlighting',
@@ -1094,6 +1097,7 @@ export const DEFAULT_EDITOR_APPEARANCE_SETTINGS: EditorAppearanceSettings = {
   indentGuides: true,
   highlightOccurrences: true,
   showWhitespaces: 'none',
+  stickyScroll: false,
   renderDocComments: false,
   editorFontForInlayHints: false,
   tagTreeHighlighting: true,
