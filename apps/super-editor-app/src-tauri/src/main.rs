@@ -151,7 +151,8 @@ mod tests {
 
     #[test]
     fn cli_context_passes_file_paths_for_streaming_without_eager_reading() {
-        let missing = PathBuf::from("/tmp/dc-does-not-need-to-be-read-eagerly.ts");
+        // `temp_dir()` is absolute on every OS; a literal `/tmp/...` is drive-relative on Windows.
+        let missing = std::env::temp_dir().join("dc-does-not-need-to-be-read-eagerly.ts");
         let args = cli::SuperEditorCliArgs {
             files: vec![missing.clone()],
             mode: Some(cli::RequestedMode::Json),

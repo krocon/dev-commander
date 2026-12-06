@@ -31,7 +31,7 @@
     "format:check": "prettier --check \"packages/**/*.{ts,html,css}\" \"apps/ide/src/**/*.{ts,html,css}\" \"apps/*-app/src/**/*.{ts,html,css}\"",
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
-    "rust:test": "cargo test --workspace",
+    "rust:test": "cargo test --workspace --no-fail-fast",
     "check": "pnpm boundaries:check && pnpm ipc:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
   },
   "devDependencies": {

@@ -60,6 +60,8 @@ mod tests {
             ("user.email", "test@dev-commander.local"),
             ("commit.gpgsign", "false"),
             ("init.defaultBranch", "main"),
+            // Git for Windows defaults to `core.autocrlf=true`, which rewrites LF to CRLF on checkout.
+            ("core.autocrlf", "false"),
         ] {
             let status = Command::new("git")
                 .args(["config", key, val])
@@ -409,8 +411,12 @@ mod tests {
         })
         .expect("clone bare remote");
         configure_test_repo(cloned.root());
+        // The clone is checked out before `configure_test_repo` runs, so the host's
+        // `core.autocrlf` (true on Windows) may have produced CRLF here.
         assert_eq!(
-            fs::read_to_string(cloned.root().join("README.md")).expect("read cloned"),
+            fs::read_to_string(cloned.root().join("README.md"))
+                .expect("read cloned")
+                .replace("\r\n", "\n"),
             "hello v1\n"
         );
 

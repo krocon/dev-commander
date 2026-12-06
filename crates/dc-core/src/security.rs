@@ -1307,19 +1307,16 @@ mod tests {
         assert!(!is_path_trusted(&revoked_child, &child));
 
         // Sibling directory with shared string prefix (`/app` vs `/app2`) must NOT inherit trust.
+        // Real paths under the temp root keep this portable: on Windows a POSIX-style
+        // `/workspace/app` resolves against the current drive and would never match.
+        let app = root.path().join("app");
         let prefix_state = WorkspaceTrustState {
-            trusted_folders: vec!["/workspace/app".to_string()],
+            trusted_folders: vec![normalize_trust_path(&app).expect("normalize app")],
             restricted_folders: Vec::new(),
             trust_all: false,
         };
-        assert!(is_path_trusted(
-            &prefix_state,
-            Path::new("/workspace/app/src")
-        ));
-        assert!(!is_path_trusted(
-            &prefix_state,
-            Path::new("/workspace/app2")
-        ));
+        assert!(is_path_trusted(&prefix_state, &app.join("src")));
+        assert!(!is_path_trusted(&prefix_state, &root.path().join("app2")));
     }
 
     #[test]
