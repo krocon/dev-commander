@@ -504,6 +504,8 @@ export class TerminalPaneViewportComponent {
       terminal.loadAddon(searchAddon);
       terminal.loadAddon(webLinksAddon);
       terminal.open(container);
+      // Keep macOS inline predictions out of the terminal's hidden input.
+      terminal.textarea?.setAttribute('writingsuggestions', 'false');
 
       this.terminal = terminal;
       this.fitAddon = fitAddon;
