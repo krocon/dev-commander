@@ -654,15 +654,19 @@ const TODO_TAGS: readonly ('ALL' | TodoTag)[] = ['ALL', 'TODO', 'FIXME', 'HACK',
                 <button
                   type="button"
                   class="dc-pt-btn dc-pt-btn-accent"
+                  [disabled]="productivity.recordedSteps().length === 0"
                   (click)="stopAndSaveMacro()"
                 >
                   <dc-icon name="stop" [size]="12" />
                   <span>Stop &amp; Save ({{ productivity.recordedSteps().length }})</span>
                 </button>
-                <button type="button" class="dc-pt-btn" (click)="recordSampleMacroStep()">
-                  <dc-icon name="plus" [size]="12" />
-                  <span>+ Record Step</span>
+                <button type="button" class="dc-pt-btn" (click)="cancelMacroRecording()">
+                  <dc-icon name="close" [size]="12" />
+                  <span>Cancel</span>
                 </button>
+                <span class="dc-pt-status-note">
+                  Run editor or workbench actions to record steps automatically.
+                </span>
               }
 
               <input
@@ -1233,6 +1237,8 @@ export class PowerToolsPanelComponent {
   readonly productivity = inject(ProductivityService);
 
   readonly activeFilePath = input<string>('/workspace/dev-commander/apps/ide/src/app/app.ts');
+  readonly activeFileContent = input<string>('');
+  readonly workspaceRoot = input<string>('');
   readonly activeSymbol = input<string>('openWorkbenchTab');
   readonly initialTab = input<PowerToolsTab>('scratches');
 
@@ -1563,16 +1569,16 @@ export class PowerToolsPanelComponent {
 
   captureSnapshot(): void {
     const active = this.productivity.activeFilePath();
-    this.productivity.addLocalHistorySnapshot(
-      active,
-      'Manual snapshot',
-      `// Manual Local History snapshot for ${this.shortFilePath(active)}\n`,
-    );
+    const bufferText = this.activeFileContent();
+    this.productivity.addLocalHistorySnapshot(active, 'Manual snapshot', bufferText, bufferText);
     this.selectedTimelineIndex.set(0);
   }
 
   emitTimelineDiff(entry: TimelineEntry): void {
-    this.openTimelineDiff.emit(this.productivity.buildTimelineDiffRequest(entry));
+    const currentText = this.activeFileContent();
+    this.openTimelineDiff.emit(
+      this.productivity.buildTimelineDiffRequest(entry, currentText || undefined),
+    );
   }
 
   onMacroNameInput(event: Event): void {
@@ -1580,17 +1586,14 @@ export class PowerToolsPanelComponent {
     this.newMacroName.set(inputEl.value);
   }
 
-  recordSampleMacroStep(): void {
-    const count = this.productivity.recordedSteps().length + 1;
-    this.productivity.recordMacroStep(
-      `editor.action.${count}`,
-      count === 1 ? 'Format Document' : count === 2 ? 'Optimize Imports' : `Edit Step #${count}`,
-    );
+  cancelMacroRecording(): void {
+    this.productivity.stopMacroRecording();
+    this.newMacroName.set('');
   }
 
   stopAndSaveMacro(): void {
     if (this.productivity.recordedSteps().length === 0) {
-      this.recordSampleMacroStep();
+      return;
     }
     const name = this.newMacroName().trim() || `Macro ${this.productivity.macros().length + 1}`;
     this.productivity.stopMacroRecording(name);
@@ -1611,7 +1614,15 @@ export class PowerToolsPanelComponent {
   }
 
   shortFilePath(filePath: string): string {
-    return filePath.replace(/^\/workspace\/[^/]+\//, '');
+    const normalizedFile = filePath.replace(/\\/g, '/');
+    const wsRoot = (this.workspaceRoot() || this.productivity.workspaceRoot())
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/\/+$/, '');
+    if (wsRoot && normalizedFile.toLowerCase().startsWith(`${wsRoot.toLowerCase()}/`)) {
+      return normalizedFile.slice(wsRoot.length + 1);
+    }
+    return normalizedFile;
   }
 
   private createRowSelectionOptions(

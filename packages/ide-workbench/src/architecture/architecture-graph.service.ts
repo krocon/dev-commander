@@ -1083,6 +1083,15 @@ export class ArchitectureGraphService {
       return;
     }
     const levelToLoad = targetLevel ?? this.level();
+    if (clean !== this.workspaceRoot()) {
+      this.lastRawReports.clear();
+      this.liveLevelSeeds.set({});
+      this.liveLevelCycles.set({});
+      this.liveLevelViolations.set({});
+      this.selectedNodeId.set(null);
+      this.selectedEdgeId.set(null);
+      this.hasLiveGraph.set(false);
+    }
     this.workspaceRoot.set(clean);
     if (targetLevel) {
       this.level.set(targetLevel);
@@ -1098,6 +1107,9 @@ export class ArchitectureGraphService {
         backend.extractGraph(clean, levelToLoad),
         backend.checkRules(clean, levelToLoad).catch(() => null),
       ]);
+      if (this.workspaceRoot() !== clean) {
+        return;
+      }
       this.lastRawReports.set(levelToLoad, report);
       const allViolations = rulesCheck?.violations ?? report.violations;
       const violationKeys = new Set(allViolations.map((v) => `${v.source}=>${v.target}`));

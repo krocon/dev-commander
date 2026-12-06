@@ -27,6 +27,7 @@ import {
 } from './debug.models';
 
 export interface DebugBackendApi {
+  readonly isBrowserFake?: boolean;
   detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]>;
   loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs>;
   startSession(
@@ -235,6 +236,7 @@ function parseComparableLiteral(raw: string): string | number | boolean {
  * Powers `pnpm start` browser mode and fast Vitest unit tests without a Tauri runtime.
  */
 export class BrowserDebugBackendFake implements DebugBackendApi {
+  readonly isBrowserFake = true;
   private sessionCounter = 0;
   private consoleCounter = 0;
   private activeSessionId: string | null = null;
@@ -1429,7 +1431,7 @@ export class DebugService {
   private initialized = false;
   private lastWorkspaceRoot: string | undefined = undefined;
 
-  readonly usingBrowserFake = signal<boolean>(this.injectedApi === null);
+  readonly usingBrowserFake = signal<boolean>(this.api.isBrowserFake === true);
   readonly loading = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
 
@@ -1458,8 +1460,12 @@ export class DebugService {
 
   readonly inlineValues = signal<readonly InlineDebugValue[]>([]);
 
-  readonly breakpoints = signal<readonly BreakpointSpec[]>(DEFAULT_BREAKPOINTS);
-  readonly breakpointGroups = signal<readonly BreakpointGroup[]>(DEFAULT_BREAKPOINT_GROUPS);
+  readonly breakpoints = signal<readonly BreakpointSpec[]>(
+    this.api.isBrowserFake === true ? DEFAULT_BREAKPOINTS : [],
+  );
+  readonly breakpointGroups = signal<readonly BreakpointGroup[]>(
+    this.api.isBrowserFake === true ? DEFAULT_BREAKPOINT_GROUPS : [],
+  );
   readonly breakpointsMuted = signal<boolean>(false);
   readonly exceptionFilters = signal<readonly ExceptionBreakpointFilter[]>([
     {
@@ -1482,11 +1488,15 @@ export class DebugService {
     },
   ]);
 
-  readonly watches = signal<readonly DebugWatchItem[]>([
-    { id: 'watch-1', expression: 'subtotal', evaluation: null },
-    { id: 'watch-2', expression: 'user.name', evaluation: null },
-    { id: 'watch-3', expression: 'discounted + tax', evaluation: null },
-  ]);
+  readonly watches = signal<readonly DebugWatchItem[]>(
+    this.api.isBrowserFake === true
+      ? [
+          { id: 'watch-1', expression: 'subtotal', evaluation: null },
+          { id: 'watch-2', expression: 'user.name', evaluation: null },
+          { id: 'watch-3', expression: 'discounted + tax', evaluation: null },
+        ]
+      : [],
+  );
 
   readonly consoleEntries = signal<readonly DebugConsoleEntry[]>([
     {
@@ -1626,21 +1636,70 @@ export class DebugService {
     ).length;
   });
 
+  resetWorkspace(): void {
+    this.initialized = false;
+    this.lastWorkspaceRoot = undefined;
+    this.errorMessage.set(null);
+    this.launchConfigs.set([]);
+    this.selectedConfigName.set('');
+    this.sessionId.set(null);
+    this.sessionState.set('idle');
+    this.stopReason.set(null);
+    this.activeFile.set(null);
+    this.activeLine.set(null);
+    this.threads.set([]);
+    this.activeThreadId.set(null);
+    this.stackFrames.set([]);
+    this.activeFrameId.set(null);
+    this.scopes.set([]);
+    this.variablesByRef.set(new Map());
+    this.inlineValues.set([]);
+  }
+
   async initialize(workspaceRoot?: string): Promise<void> {
-    if (this.initialized && workspaceRoot === this.lastWorkspaceRoot) {
+    const normalizedRoot = workspaceRoot?.trim() || undefined;
+    if (this.initialized && normalizedRoot === this.lastWorkspaceRoot) {
+      return;
+    }
+    const workspaceChanged = normalizedRoot !== this.lastWorkspaceRoot;
+    if (workspaceChanged) {
+      this.selectedConfigName.set('');
+      this.sessionId.set(null);
+      this.sessionState.set('idle');
+      this.stopReason.set(null);
+      this.activeFile.set(null);
+      this.activeLine.set(null);
+      this.threads.set([]);
+      this.activeThreadId.set(null);
+      this.stackFrames.set([]);
+      this.activeFrameId.set(null);
+      this.scopes.set([]);
+      this.variablesByRef.set(new Map());
+      this.inlineValues.set([]);
+    }
+    this.lastWorkspaceRoot = normalizedRoot;
+    if (!normalizedRoot && !this.usingBrowserFake()) {
+      this.adapters.set([]);
+      this.launchConfigs.set([]);
+      this.initialized = false;
       return;
     }
     this.loading.set(true);
     this.errorMessage.set(null);
-    this.lastWorkspaceRoot = workspaceRoot;
     try {
       const [detected, launchWorkspace] = await Promise.all([
-        this.api.detectAdapters(workspaceRoot),
-        this.api.loadLaunchConfigs(workspaceRoot),
+        this.api.detectAdapters(normalizedRoot),
+        this.api.loadLaunchConfigs(normalizedRoot),
       ]);
+      if (this.lastWorkspaceRoot !== normalizedRoot) {
+        return;
+      }
       this.adapters.set(detected);
       this.launchConfigs.set(launchWorkspace.entries);
-      if (!this.selectedConfigName() && launchWorkspace.entries.length > 0) {
+      if (
+        launchWorkspace.entries.length > 0 &&
+        !launchWorkspace.entries.some((entry) => entry.config.name === this.selectedConfigName())
+      ) {
         this.selectedConfigName.set(launchWorkspace.entries[0]?.config.name ?? '');
       }
       this.initialized = true;

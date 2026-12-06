@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -1168,6 +1169,14 @@ export class ProfilerPanelComponent {
   });
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => {
+      if (this.pendingZoomTimer !== null) {
+        clearTimeout(this.pendingZoomTimer);
+        this.pendingZoomTimer = null;
+      }
+    });
+
     effect(() => {
       this.activeTab.set(this.initialTab());
     });
@@ -1246,6 +1255,9 @@ export class ProfilerPanelComponent {
     return Math.max(3, Math.round((durationMs / total) * 100));
   }
 
+  private pendingZoomTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastClickedFrame: FlameFrameItem | null = null;
+
   onCanvasMouseMove(event: MouseEvent): void {
     const hit = this.findHitFrame(event);
     this.hoveredFrameId.set(hit?.id ?? null);
@@ -1253,15 +1265,35 @@ export class ProfilerPanelComponent {
 
   onCanvasClick(event: MouseEvent): void {
     const hit = this.findHitFrame(event);
-    if (hit) {
-      this.profiler.zoomToFrame(hit.id);
+    if (!hit) {
+      return;
+    }
+    // Preserve the originally clicked frame so a double-click navigates to it even before zoom reflows hitRects.
+    if (event.detail <= 1) {
+      this.lastClickedFrame = hit;
+      if (this.pendingZoomTimer !== null) {
+        clearTimeout(this.pendingZoomTimer);
+      }
+      const targetId = hit.id;
+      this.pendingZoomTimer = setTimeout(() => {
+        this.pendingZoomTimer = null;
+        this.profiler.zoomToFrame(targetId);
+      }, 220);
+    } else if (this.pendingZoomTimer !== null) {
+      clearTimeout(this.pendingZoomTimer);
+      this.pendingZoomTimer = null;
     }
   }
 
   onCanvasDoubleClick(event: MouseEvent): void {
-    const hit = this.findHitFrame(event);
-    if (hit) {
-      this.emitLocation(hit.filePath, hit.line, hit.name);
+    if (this.pendingZoomTimer !== null) {
+      clearTimeout(this.pendingZoomTimer);
+      this.pendingZoomTimer = null;
+    }
+    const target = this.lastClickedFrame ?? this.findHitFrame(event);
+    this.lastClickedFrame = null;
+    if (target) {
+      this.emitLocation(target.filePath, target.line, target.name);
     }
   }
 

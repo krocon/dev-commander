@@ -48,6 +48,9 @@ export interface DevContainerItem {
   readonly forwardPorts: readonly number[];
   readonly postCreateCommand: string | null;
   readonly status: 'stopped' | 'running' | 'attached';
+  readonly dockerComposeFiles?: readonly string[];
+  readonly serviceName?: string | null;
+  readonly configDir?: string | null;
 }
 
 export interface KubeContextOption {

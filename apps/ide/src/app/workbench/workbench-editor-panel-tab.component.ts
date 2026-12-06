@@ -156,6 +156,7 @@ import type { GitBrowserHandle } from './workbench.handles';
             @case ('arch') {
               @defer (when expandedPanel() === 'arch') {
                 <dc-architecture-panel
+                  [inEditorTab]="true"
                   (openLocation)="wb.onArchOpenLocation($event)"
                   (runAffectedTests)="wb.onArchRunAffectedTests($event)"
                 />

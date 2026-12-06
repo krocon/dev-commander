@@ -1,4 +1,14 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -95,6 +105,8 @@ const QUICK_ASSERTIONS: readonly string[] = [
   imports: [DataGridComponent, DcIconComponent],
   host: {
     class: 'dc-http-client-panel-host',
+    '(document:keydown.escape)': 'onGlobalEscape($event)',
+    '(document:pointerdown)': 'onDocumentPointerDown($event)',
   },
   template: `
     <section class="dc-http-panel" aria-label="HTTP, REST and GraphQL Client">
@@ -205,7 +217,7 @@ const QUICK_ASSERTIONS: readonly string[] = [
           <span>Paste cURL</span>
         </button>
 
-        <div class="dc-snippet-menu-wrap">
+        <div #snippetMenuWrap class="dc-snippet-menu-wrap">
           <button
             type="button"
             class="dc-btn"
@@ -1530,10 +1542,12 @@ const QUICK_ASSERTIONS: readonly string[] = [
     }
   `,
 })
-export class HttpClientPanelComponent implements OnInit {
+export class HttpClientPanelComponent {
   readonly http = inject(HttpClientService);
 
+  readonly workspaceRoot = input<string>('');
   readonly autoInitialize = input<boolean>(true);
+  private readonly snippetMenuWrapRef = viewChild<ElementRef<HTMLElement>>('snippetMenuWrap');
   readonly compareResponsesRequested = output<HttpCompareResponsesEvent>();
   readonly snippetCopied = output<{
     readonly language: CodeSnippetLanguage;
@@ -1664,10 +1678,34 @@ export class HttpClientPanelComponent implements OnInit {
 
   readonly historyTableOptions: Partial<TableOptions> = this.createHistorySelectionOptions();
 
-  async ngOnInit(): Promise<void> {
-    if (this.autoInitialize()) {
-      await this.http.initialize();
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot().trim();
+      if (this.autoInitialize()) {
+        void this.http.initialize(root || null);
+      }
+    });
+  }
+
+  onGlobalEscape(event: Event): void {
+    if (!this.snippetMenuOpen()) {
+      return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    this.snippetMenuOpen.set(false);
+  }
+
+  onDocumentPointerDown(event: Event): void {
+    if (!this.snippetMenuOpen()) {
+      return;
+    }
+    const target = event.target;
+    const wrap = this.snippetMenuWrapRef()?.nativeElement;
+    if (target instanceof Node && wrap?.contains(target)) {
+      return;
+    }
+    this.snippetMenuOpen.set(false);
   }
 
   formatBytes(bytes: number): string {

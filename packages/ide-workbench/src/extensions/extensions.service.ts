@@ -25,7 +25,10 @@ import {
 } from './extensions.models';
 
 export interface ExtensionsBackendApi {
-  listExtensions(profileId?: string): Promise<readonly InstalledExtension[]>;
+  listExtensions(
+    profileId?: string,
+    workspaceRoot?: string | null,
+  ): Promise<readonly InstalledExtension[]>;
   setExtensionEnabled(
     extensionId: string,
     enabled: boolean,
@@ -1349,7 +1352,10 @@ export class BrowserExtensionsFake implements ExtensionsBackendApi {
     }));
   }
 
-  async listExtensions(profileId = 'default'): Promise<readonly InstalledExtension[]> {
+  async listExtensions(
+    profileId = 'default',
+    _workspaceRoot?: string | null,
+  ): Promise<readonly InstalledExtension[]> {
     return this.resolveForProfile(profileId);
   }
 
@@ -1910,14 +1916,24 @@ export class ExtensionsService {
       .reduce((sum, e) => sum + countManifestContributions(e.manifest.contributes), 0),
   );
 
-  async initialize(profileId?: string): Promise<void> {
+  readonly workspaceRoot = signal<string | null>(null);
+
+  setWorkspaceRoot(root?: string | null): void {
+    const clean = root?.trim() || null;
+    this.workspaceRoot.set(clean);
+  }
+
+  async initialize(profileId?: string, workspaceRoot?: string | null): Promise<void> {
     if (profileId) {
       this.activeProfileId.set(profileId);
+    }
+    if (workspaceRoot !== undefined) {
+      this.workspaceRoot.set(workspaceRoot?.trim() || null);
     }
     this.loading.set(true);
     this.errorMessage.set(null);
     try {
-      const list = await this.api.listExtensions(this.activeProfileId());
+      const list = await this.api.listExtensions(this.activeProfileId(), this.workspaceRoot());
       this.extensions.set(list);
       this.ensureSelection(list);
     } catch (err) {
@@ -2016,7 +2032,7 @@ export class ExtensionsService {
         preview.folderPath,
         this.activeProfileId(),
       );
-      const list = await this.api.listExtensions(this.activeProfileId());
+      const list = await this.api.listExtensions(this.activeProfileId(), this.workspaceRoot());
       this.extensions.set(list);
       this.selectedExtensionId.set(installed.manifest.id);
       this.localInstallPreview.set(null);
@@ -2113,7 +2129,7 @@ export class ExtensionsService {
     this.errorMessage.set(null);
     try {
       const extension = await this.api.applyMigrationReport(report, this.activeProfileId());
-      const list = await this.api.listExtensions(this.activeProfileId());
+      const list = await this.api.listExtensions(this.activeProfileId(), this.workspaceRoot());
       this.extensions.set(list);
       this.selectedExtensionId.set(extension.manifest.id);
       this.activeDetailTab.set('contributions');

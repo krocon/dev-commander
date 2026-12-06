@@ -894,7 +894,11 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Run Selected Configuration',
     category: 'Run',
     when: 'global',
-    shortcuts: { 'webstorm-macos': 'Ctrl+R', 'webstorm-win-linux': 'Shift+F10', vscode: 'F5' },
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+R',
+      'webstorm-win-linux': 'Shift+F10',
+      vscode: 'Ctrl+F5',
+    },
   },
   {
     id: 'run.debugSelected',
@@ -902,6 +906,49 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     category: 'Run',
     when: 'global',
     shortcuts: { 'webstorm-macos': 'Ctrl+D', 'webstorm-win-linux': 'Shift+F9', vscode: '' },
+  },
+  {
+    id: 'debug.continue',
+    title: 'Debug: Start / Continue',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'F5', 'webstorm-win-linux': 'F5', vscode: 'F5' },
+  },
+  {
+    id: 'debug.stepOver',
+    title: 'Debug: Step Over',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'F10', 'webstorm-win-linux': 'F10', vscode: 'F10' },
+  },
+  {
+    id: 'debug.stepInto',
+    title: 'Debug: Step Into',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'F11', 'webstorm-win-linux': 'Alt+F11', vscode: 'F11' },
+  },
+  {
+    id: 'debug.stepOut',
+    title: 'Debug: Step Out',
+    category: 'Run',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+F11',
+      'webstorm-win-linux': 'Shift+F11',
+      vscode: 'Shift+F11',
+    },
+  },
+  {
+    id: 'debug.stop',
+    title: 'Debug: Stop Session',
+    category: 'Run',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Shift+F5',
+      'webstorm-win-linux': 'Shift+F5',
+      vscode: 'Shift+F5',
+    },
   },
   {
     id: 'test.runAll',
@@ -1268,6 +1315,15 @@ export class ActionCatalogService {
     return this.definitions().filter((a) => a.category === category);
   }
 
+  private readonly executionListeners = new Set<(actionId: string, label: string) => void>();
+
+  addExecutionListener(listener: (actionId: string, label: string) => void): () => void {
+    this.executionListeners.add(listener);
+    return () => {
+      this.executionListeners.delete(listener);
+    };
+  }
+
   execute(actionId: string): boolean {
     if (!this.isEnabled(actionId)) {
       return false;
@@ -1277,6 +1333,11 @@ export class ActionCatalogService {
       return false;
     }
     handler();
+    const def = this.definitions().find((item) => item.id === actionId);
+    const label = def?.title ?? actionId;
+    for (const listener of this.executionListeners) {
+      listener(actionId, label);
+    }
     return true;
   }
 }

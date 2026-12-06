@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent, DcIconName, ICON_REGISTRY } from '@dev-commander/ui-kit';
 import {
   ExtensionDetailTab,
@@ -1625,9 +1625,10 @@ function resolveExtensionIcon(iconName?: string | null): DcIconName {
     }
   `,
 })
-export class ExtensionsPanelComponent implements OnInit {
+export class ExtensionsPanelComponent {
   readonly extService = inject(ExtensionsService);
 
+  readonly workspaceRoot = input<string>('');
   readonly autoInitialize = input<boolean>(true);
   readonly extensionToggled = output<{
     readonly extensionId: string;
@@ -1656,10 +1657,13 @@ export class ExtensionsPanelComponent implements OnInit {
     return ext ? countManifestContributions(ext.manifest.contributes) : 0;
   });
 
-  async ngOnInit(): Promise<void> {
-    if (this.autoInitialize()) {
-      await this.extService.initialize();
-    }
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot().trim() || null;
+      if (this.autoInitialize()) {
+        void this.extService.initialize(undefined, root);
+      }
+    });
   }
 
   extensionIcon(icon?: string | null): DcIconName {

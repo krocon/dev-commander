@@ -66,6 +66,7 @@ export type TestRunStreamEvent =
     };
 
 export interface TestBackendApi {
+  readonly isBrowserFake?: boolean;
   discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult>;
   runTests(
     request: TestRunRequest,
@@ -825,6 +826,7 @@ function createDemoCoverageReport(): CoverageReport {
  * Rich deterministic browser fallback for Prompt 026 (Test Explorer, Live Unit Testing & Code Coverage).
  */
 export class BrowserTestBackendFake implements TestBackendApi {
+  readonly isBrowserFake = true;
   private readonly discoveredRoots: readonly TestNode[] = createDemoTestTree();
   private readonly coverage: CoverageReport = createDemoCoverageReport();
   private readonly cancelledRunIds = new Set<string>();
@@ -1253,13 +1255,46 @@ export class TestRunnerService {
     return rows.find((row) => row.filePath === path) ?? rows[0] ?? null;
   });
 
+  setWorkspaceRoot(workspaceRoot?: string): void {
+    const normalized = workspaceRoot?.trim() || undefined;
+    if (normalized !== this.lastWorkspaceRoot) {
+      this.resetWorkspace();
+      this.lastWorkspaceRoot = normalized;
+    }
+  }
+
+  resetWorkspace(): void {
+    this.initialized = false;
+    this.lastWorkspaceRoot = undefined;
+    this.roots.set([]);
+    this.detectedFrameworks.set([]);
+    this.expandedNodeIds.set(new Set());
+    this.selectedNodeId.set(null);
+    this.selectedCoverageFilePath.set(null);
+    this.coverageReport.set(null);
+    this.history.set([]);
+    this.outputLog.set([]);
+    this.lastSummary.set(null);
+    this.lastLivePlan.set(null);
+    this.errorMessage.set(null);
+  }
+
   async initialize(workspaceRoot?: string): Promise<void> {
-    if (this.initialized && workspaceRoot === this.lastWorkspaceRoot) {
+    const normalized = workspaceRoot?.trim() || undefined;
+    if (this.initialized && normalized === this.lastWorkspaceRoot) {
       return;
     }
-    this.lastWorkspaceRoot = workspaceRoot;
-    await Promise.all([this.discover(workspaceRoot), this.refreshCoverage()]);
-    this.initialized = true;
+    if (normalized !== this.lastWorkspaceRoot) {
+      this.resetWorkspace();
+    }
+    this.lastWorkspaceRoot = normalized;
+    if (!normalized && this.api.isBrowserFake !== true) {
+      return;
+    }
+    await Promise.all([this.discover(normalized), this.refreshCoverage()]);
+    if (this.lastWorkspaceRoot === normalized) {
+      this.initialized = true;
+    }
   }
 
   async discover(workspaceRoot?: string): Promise<void> {
@@ -1512,9 +1547,16 @@ export class TestRunnerService {
     this.markNodesRunning(affectedSet, opts.framework ?? null);
 
     try {
+      const workspaceRoot =
+        this.lastWorkspaceRoot ??
+        (this.api.isBrowserFake === true ? '/workspace/dev-commander' : '');
+      if (!workspaceRoot && this.api.isBrowserFake !== true) {
+        this.errorMessage.set('Open a project folder before running tests.');
+        return null;
+      }
       const request: TestRunRequest = {
         runId,
-        workspaceRoot: this.lastWorkspaceRoot ?? '/workspace/dev-commander',
+        workspaceRoot,
         framework: opts.framework ?? null,
         scope: opts.scope,
         targetFiles: opts.targetFiles ?? [],

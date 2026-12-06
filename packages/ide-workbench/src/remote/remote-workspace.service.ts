@@ -98,6 +98,17 @@ export interface RemoteK8sBackendApi {
     readonly requiresProdConfirmation: boolean;
     readonly message: string;
   }>;
+  getResourceYaml?(
+    context: string | null,
+    namespace: string,
+    kind: string,
+    name: string,
+  ): Promise<string>;
+}
+
+export interface RemoteWorkspaceFileDelegate {
+  readFile(path: string): Promise<string | null>;
+  writeFile(path: string, content: string): Promise<void>;
 }
 
 export const REMOTE_K8S_BACKEND_API = new InjectionToken<RemoteK8sBackendApi | null>(
@@ -503,24 +514,36 @@ export class RemoteWorkspaceService {
 
   private templateSeq = 1;
   private forwardSeq = 1;
+  private workspaceFileDelegate: RemoteWorkspaceFileDelegate | null = null;
+
+  setWorkspaceFileDelegate(delegate: RemoteWorkspaceFileDelegate | null): void {
+    this.workspaceFileDelegate = delegate;
+  }
 
   resetWorkspace(): void {
     this.workspaceRootPath = '';
     if (this.backend) {
       this.devContainers.set([]);
+      this.selectedDevContainerId.set(null);
     }
   }
 
   async hydrateWorkspace(workspaceRoot: string | null): Promise<void> {
-    this.workspaceRootPath = workspaceRoot?.trim() || '.';
+    const nextRoot = workspaceRoot?.trim() || '';
+    const changed = nextRoot !== this.workspaceRootPath;
+    this.workspaceRootPath = nextRoot || '.';
     if (!this.backend) {
       return;
+    }
+    if (changed) {
+      this.devContainers.set([]);
+      this.selectedDevContainerId.set(null);
     }
 
     const [hostsRes, tunnelsRes, dcRes, kubeRes] = await Promise.allSettled([
       this.backend.listSshHosts(),
       this.backend.listSshTunnels(),
-      workspaceRoot ? this.backend.discoverDevContainers(workspaceRoot) : Promise.resolve([]),
+      nextRoot ? this.backend.discoverDevContainers(nextRoot) : Promise.resolve([]),
       this.backend.loadKubeConfig(),
     ]);
 
@@ -535,9 +558,7 @@ export class RemoteWorkspaceService {
     }
     if (dcRes.status === 'fulfilled') {
       this.devContainers.set(dcRes.value);
-      if (!this.selectedDevContainerId() && dcRes.value.length > 0) {
-        this.selectedDevContainerId.set(dcRes.value[0].id);
-      }
+      this.selectedDevContainerId.set(dcRes.value[0]?.id ?? null);
     }
     if (kubeRes.status === 'fulfilled') {
       const { currentContext, contexts } = kubeRes.value;
@@ -806,14 +827,107 @@ export class RemoteWorkspaceService {
     this.selectedSftpPath.set(path);
   }
 
+  async enterSftpDirectory(entry?: SftpRemoteEntry | null): Promise<void> {
+    const target = entry ?? this.selectedSftpEntry();
+    if (!target || target.kind !== 'dir') {
+      return;
+    }
+    const nextPath = target.path.replace(/\/+$/, '') || '/';
+    this.sftpCurrentPath.set(nextPath);
+    this.selectedSftpPath.set(null);
+    if (this.backend) {
+      await this.refreshSftpDir(this.selectedHost()?.alias, nextPath);
+      return;
+    }
+    const baseName = nextPath.split('/').filter(Boolean).pop() ?? 'dir';
+    this.sftpEntries.set([
+      {
+        path: `${nextPath}/README.md`,
+        name: 'README.md',
+        kind: 'file',
+        sizeBytes: 512,
+        permissions: '-rw-r--r--',
+        modifiedAt: '2026-12-06 00:00',
+        localMirrorPath: `${baseName}/README.md`,
+      },
+    ]);
+    this.statusMessage.set(`Opened SFTP directory ${nextPath}.`);
+  }
+
+  async navigateSftpParent(): Promise<void> {
+    const current = this.sftpCurrentPath().replace(/\/+$/, '');
+    if (!current || current === '/') {
+      return;
+    }
+    const slashIdx = current.lastIndexOf('/');
+    const parent = slashIdx <= 0 ? '/' : current.slice(0, slashIdx);
+    this.sftpCurrentPath.set(parent);
+    this.selectedSftpPath.set(null);
+    if (this.backend) {
+      await this.refreshSftpDir(this.selectedHost()?.alias, parent);
+      return;
+    }
+    if (parent === '/srv/workspaces/dev-commander') {
+      this.sftpEntries.set(INITIAL_SFTP_ENTRIES);
+    } else {
+      const childName = current.split('/').filter(Boolean).pop() ?? 'workspace';
+      this.sftpEntries.set([
+        {
+          path: current,
+          name: `${childName}/`,
+          kind: 'dir',
+          sizeBytes: 0,
+          permissions: 'drwxr-xr-x',
+          modifiedAt: '2026-12-06 00:00',
+          localMirrorPath: childName,
+        },
+      ]);
+    }
+    this.statusMessage.set(`Navigated SFTP directory to ${parent}.`);
+  }
+
   buildCompareRemoteFileRequest(entry: SftpRemoteEntry): RemoteFileCompareRequest {
-    const hostAlias = this.selectedHost()?.alias ?? 'staging-dev';
+    const hostAlias = this.selectedHost()?.alias ?? 'remote';
+    if (this.backend) {
+      return {
+        hostAlias,
+        remotePath: entry.path,
+        localPath: entry.localMirrorPath,
+        remoteContent: `# Remote file: ${hostAlias}:${entry.path}\n# Size: ${entry.sizeBytes} bytes (${entry.permissions})\n`,
+        localContent: '',
+      };
+    }
     return {
       hostAlias,
       remotePath: entry.path,
       localPath: entry.localMirrorPath,
-      remoteContent: `# Remote (${hostAlias}:${entry.path})\n# Synced via SFTP (${entry.permissions})\nreplicas: 3\nimage: ghcr.io/krocon/dev-commander:staging\n`,
-      localContent: `# Local (${entry.localMirrorPath})\nreplicas: 2\nimage: ghcr.io/krocon/dev-commander:dev\n`,
+      remoteContent: `# Remote (${hostAlias}:${entry.path})\n# Permissions: ${entry.permissions}\n`,
+      localContent: `# Local (${entry.localMirrorPath})\n`,
+    };
+  }
+
+  async buildCompareRemoteFileRequestAsync(
+    entry: SftpRemoteEntry,
+  ): Promise<RemoteFileCompareRequest> {
+    const base = this.buildCompareRemoteFileRequest(entry);
+    let localContent = base.localContent;
+    if (this.workspaceFileDelegate && entry.localMirrorPath) {
+      const fullLocalPath =
+        /^(?:[a-zA-Z]:[\\/]|\/)/.test(entry.localMirrorPath) || !this.workspaceRootPath
+          ? entry.localMirrorPath
+          : `${this.workspaceRootPath.replace(/[\\/]+$/, '')}/${entry.localMirrorPath.replace(/^[\\/]+/, '')}`;
+      try {
+        const read = await this.workspaceFileDelegate.readFile(fullLocalPath);
+        if (read !== null) {
+          localContent = read;
+        }
+      } catch {
+        // Keep base local content when local mirror does not exist yet.
+      }
+    }
+    return {
+      ...base,
+      localContent,
     };
   }
 
@@ -905,20 +1019,58 @@ export class RemoteWorkspaceService {
       },
     };
     const spec = map[kind];
+    const cleanRoot = this.workspaceRootPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const folderName =
+      cleanRoot && cleanRoot !== '.' ? (cleanRoot.split('/').pop() ?? 'project') : 'project';
     const created: DevContainerItem = {
       id,
       name: spec.name,
       configPath: `.devcontainer/${spec.name}/devcontainer.json`,
       sourceKind: 'image',
       imageOrService: spec.image,
-      workspaceFolder: '/workspaces/dev-commander',
+      workspaceFolder: `/workspaces/${folderName}`,
       forwardPorts: spec.ports,
       postCreateCommand: spec.postCreate,
       status: 'stopped',
     };
     this.devContainers.update((list) => [...list, created]);
     this.selectedDevContainerId.set(created.id);
-    this.statusMessage.set(`Generated Dev Container template ${created.configPath}.`);
+    const defaultJson = JSON.stringify(
+      {
+        name: created.name,
+        image: created.imageOrService,
+        workspaceFolder: created.workspaceFolder,
+        forwardPorts: created.forwardPorts,
+        postCreateCommand: created.postCreateCommand,
+      },
+      null,
+      2,
+    );
+    if (this.workspaceFileDelegate && cleanRoot && cleanRoot !== '.') {
+      const targetPath = `${cleanRoot}/${created.configPath}`;
+      const writeContent = async (): Promise<void> => {
+        let content = defaultJson;
+        if (this.backend) {
+          try {
+            const generated = await this.backend.generateDevContainerTemplate(kind);
+            if (generated.trim()) {
+              content = generated.replace(/\/workspaces\/dev-commander/g, created.workspaceFolder);
+            }
+          } catch {
+            // Fall back to default JSON template.
+          }
+        }
+        await this.workspaceFileDelegate?.writeFile(targetPath, `${content.trimEnd()}\n`);
+        this.statusMessage.set(`Wrote Dev Container template to ${created.configPath}.`);
+      };
+      void writeContent().catch((err) => {
+        this.statusMessage.set(
+          `Failed to write ${created.configPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+    } else {
+      this.statusMessage.set(`Generated Dev Container template ${created.configPath}.`);
+    }
     return created;
   }
 
@@ -1142,40 +1294,51 @@ export class RemoteWorkspaceService {
       `  namespace: ${workload.namespace}`,
       'spec:',
       `  replicas: ${workload.replicas}`,
-      '  template:',
-      '    spec:',
-      '      containers:',
-      `        - name: ${workload.containers[0] ?? 'app'}`,
-      '          resources:',
-      '            limits:',
-      '              memory: "256Mi"',
-    ].join('\n');
-
-    const proposedYaml = [
-      'apiVersion: apps/v1',
-      `kind: ${workload.kind}`,
-      'metadata:',
-      `  name: ${workload.name}`,
-      `  namespace: ${workload.namespace}`,
-      'spec:',
-      `  replicas: ${workload.replicas + 1}`,
-      '  template:',
-      '    spec:',
-      '      containers:',
-      `        - name: ${workload.containers[0] ?? 'app'}`,
-      '          resources:',
-      '            limits:',
-      '              memory: "512Mi"',
     ].join('\n');
 
     return {
-      title: `Dry-Run Diff: ${ctx}/${workload.namespace}/${workload.name}`,
+      title: `Live Manifest: ${ctx}/${workload.namespace}/${workload.name}`,
       context: ctx,
       namespace: workload.namespace,
       resourceName: workload.name,
       liveYaml,
-      proposedYaml,
+      proposedYaml: liveYaml,
     };
+  }
+
+  async buildLiveYamlDiffAsync(workload: K8sWorkloadRow): Promise<K8sYamlDiffRequest> {
+    const ctx = this.activeContextName();
+    if (this.backend?.getResourceYaml) {
+      try {
+        const liveYaml = await this.backend.getResourceYaml(
+          ctx || null,
+          workload.namespace,
+          workload.kind,
+          workload.name,
+        );
+        return {
+          title: `Live YAML Diff: ${ctx}/${workload.namespace}/${workload.name}`,
+          context: ctx,
+          namespace: workload.namespace,
+          resourceName: workload.name,
+          liveYaml,
+          proposedYaml: liveYaml,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.statusMessage.set(`Failed to load live YAML for ${workload.name}: ${msg}`);
+        const notice = `# Could not fetch live YAML from cluster (${ctx}/${workload.namespace}/${workload.name})\n# Error: ${msg}\n`;
+        return {
+          title: `Live YAML Diff: ${ctx}/${workload.namespace}/${workload.name}`,
+          context: ctx,
+          namespace: workload.namespace,
+          resourceName: workload.name,
+          liveYaml: notice,
+          proposedYaml: notice,
+        };
+      }
+    }
+    return this.buildLiveYamlDiff(workload);
   }
 
   private generateMockPodLogs(

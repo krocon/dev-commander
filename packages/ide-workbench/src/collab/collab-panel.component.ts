@@ -1,4 +1,4 @@
-import { Component, inject, output, signal } from '@angular/core';
+import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   CollabFollowChangedEvent,
@@ -708,8 +708,21 @@ const SHARE_ACCESS_OPTIONS: readonly {
 export class CollabPanelComponent {
   readonly collab = inject(CollabService);
 
+  readonly activeFilePath = input<string>('');
+  readonly activeLine = input<number>(1);
+
   readonly openLocation = output<CollabOpenLocationEvent>();
   readonly followParticipantChanged = output<CollabFollowChangedEvent>();
+
+  constructor() {
+    effect(() => {
+      const path = this.activeFilePath().trim();
+      const line = this.activeLine();
+      if (path) {
+        this.collab.setActiveEditorLocation(path, line);
+      }
+    });
+  }
 
   readonly roleOptions = GUEST_ROLE_OPTIONS;
   readonly accessOptions = SHARE_ACCESS_OPTIONS;

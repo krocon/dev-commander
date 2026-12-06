@@ -214,17 +214,41 @@ function formatBytes(sizeBytes: number): string {
                     <dc-icon name="folder" [size]="13" tone="accent" />
                     <code>{{ remote.sftpCurrentPath() }}</code>
                   </span>
-                  <button
-                    type="button"
-                    class="dc-btn"
-                    [disabled]="
-                      !remote.selectedSftpEntry() || remote.selectedSftpEntry()?.kind === 'dir'
-                    "
-                    (click)="emitCompareRemoteFile()"
-                  >
-                    <dc-icon name="git-diff" [size]="13" />
-                    <span>Compare Local vs. Remote</span>
-                  </button>
+                  <div class="dc-btn-group">
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      title="Parent directory (..)"
+                      aria-label="Go to parent SFTP directory"
+                      [disabled]="remote.sftpCurrentPath() === '/'"
+                      (click)="remote.navigateSftpParent()"
+                    >
+                      <dc-icon name="arrow-up" [size]="12" />
+                      <span>..</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      [disabled]="
+                        !remote.selectedSftpEntry() || remote.selectedSftpEntry()?.kind !== 'dir'
+                      "
+                      (click)="openSelectedSftpDir()"
+                    >
+                      <dc-icon name="folder-open" [size]="12" />
+                      <span>Open Dir</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
+                      [disabled]="
+                        !remote.selectedSftpEntry() || remote.selectedSftpEntry()?.kind === 'dir'
+                      "
+                      (click)="emitCompareRemoteFile()"
+                    >
+                      <dc-icon name="git-diff" [size]="13" />
+                      <span>Compare Local vs. Remote</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div class="dc-grid-wrap">
@@ -414,7 +438,21 @@ function formatBytes(sizeBytes: number): string {
                     <button
                       type="button"
                       class="dc-btn"
+                      title="Scale -1"
+                      aria-label="Scale workload down by 1"
+                      [disabled]="
+                        !remote.selectedWorkload() ||
+                        (remote.selectedWorkload()?.replicas ?? 0) <= 0
+                      "
+                      (click)="scaleSelected(-1)"
+                    >
+                      <span>-1</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dc-btn"
                       title="Scale +1"
+                      aria-label="Scale workload up by 1"
                       [disabled]="!remote.selectedWorkload()"
                       (click)="scaleSelected(1)"
                     >
@@ -1107,12 +1145,21 @@ export class RemoteK8sPanelComponent {
     this.openSshTerminal.emit(this.remote.buildSshTerminalRequest(host));
   }
 
+  openSelectedSftpDir(): void {
+    const entry = this.remote.selectedSftpEntry();
+    if (entry && entry.kind === 'dir') {
+      void this.remote.enterSftpDirectory(entry);
+    }
+  }
+
   emitCompareRemoteFile(): void {
     const entry = this.remote.selectedSftpEntry();
     if (!entry || entry.kind === 'dir') {
       return;
     }
-    this.compareRemoteFile.emit(this.remote.buildCompareRemoteFileRequest(entry));
+    void this.remote
+      .buildCompareRemoteFileRequestAsync(entry)
+      .then((req) => this.compareRemoteFile.emit(req));
   }
 
   addTemplate(kind: DevContainerTemplateKind): void {
@@ -1155,7 +1202,7 @@ export class RemoteK8sPanelComponent {
   emitYamlDiff(): void {
     const w = this.remote.selectedWorkload();
     if (w) {
-      this.openYamlDiff.emit(this.remote.buildLiveYamlDiff(w));
+      void this.remote.buildLiveYamlDiffAsync(w).then((req) => this.openYamlDiff.emit(req));
     }
   }
 

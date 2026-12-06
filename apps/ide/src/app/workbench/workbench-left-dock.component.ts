@@ -113,9 +113,12 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           @defer (when primaryTool() === 'power-tools') {
             <dc-power-tools-panel
               [activeFilePath]="wb.activeFileDisplayPath()"
+              [activeFileContent]="wb.activeBufferText()"
+              [workspaceRoot]="wb.activeProjectRoot()"
               (navigate)="wb.onPowerToolsNavigate($event)"
               (openTimelineDiff)="wb.onTimelineDiffRequested($event)"
               (openScratchInEditor)="wb.onScratchOpened($event)"
+              (macroPlaybackRequested)="wb.onPowerToolsMacroPlayback($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Power Tools...</p>
@@ -123,7 +126,11 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         }
         @case ('extensions') {
           @defer (when primaryTool() === 'extensions') {
-            <dc-extensions-panel />
+            <dc-extensions-panel
+              [workspaceRoot]="wb.activeProjectRoot()"
+              (extensionToggled)="wb.onExtensionToggled($event)"
+              (migrationApplied)="wb.onExtensionMigrationApplied($event)"
+            />
           } @placeholder {
             <p class="panel-hint">Loading Extensions Manager...</p>
           }
@@ -132,6 +139,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           @defer (when primaryTool() === 'security') {
             <dc-security-diagnostics-panel
               [initialTab]="wb.securityInitialTab()"
+              [activeFilePath]="wb.activeFileDisplayPath()"
+              [activeFileContent]="wb.activeBufferText()"
               (openLocation)="wb.onSecurityOpenLocation($event)"
               (compareRecoveryWithDisk)="wb.onSecurityCompareRecovery($event)"
               (runBuildTarget)="wb.onSecurityRunBuildTarget($event)"
@@ -148,6 +157,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
               (openLocation)="wb.onAnalysisOpenLocation($event)"
               (compareClonesRequested)="wb.onAnalysisCompareClones($event)"
               (safeDeleteRequested)="wb.onAnalysisSafeDelete($event)"
+              (invalidateCachesRequested)="wb.onAnalysisInvalidateCaches()"
+              (exportMetricsRequested)="wb.onAnalysisExportMetrics($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Code Analysis &amp; Indexer...</p>

@@ -7,8 +7,19 @@ import {
   GitBackendApi,
   InMemoryGitBackend,
 } from '@dev-commander/git-browser/backend';
-import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
+import {
+  AiAssistantPanelComponent,
+  InlineAiPromptComponent,
+} from '@dev-commander/ide-workbench/ai';
+import { AiAgentService } from '@dev-commander/ide-workbench/ai-agent-service';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
+import { CodeAnalysisPanelComponent } from '@dev-commander/ide-workbench/analysis';
+import {
+  CODE_ANALYSIS_BACKEND_API,
+  CodeAnalysisBackendApi,
+  CodeAnalysisService,
+} from '@dev-commander/ide-workbench/analysis-service';
+import { CollabService } from '@dev-commander/ide-workbench/collab-service';
 import {
   ARCHITECTURE_BACKEND_API,
   ArchitectureBackendApi,
@@ -27,6 +38,23 @@ import {
   DebugBackendApi,
   DebugService,
 } from '@dev-commander/ide-workbench/debug-service';
+import { DockerExplorerComponent } from '@dev-commander/ide-workbench/docker';
+import {
+  EXTENSIONS_BACKEND_API,
+  ExtensionsBackendApi,
+  ExtensionsService,
+} from '@dev-commander/ide-workbench/extensions';
+import { HttpClientPanelComponent } from '@dev-commander/ide-workbench/http-client';
+import {
+  HTTP_CLIENT_BACKEND_API,
+  HttpClientBackendApi,
+  HttpClientService,
+} from '@dev-commander/ide-workbench/http-client-service';
+import {
+  TEST_BACKEND_API,
+  TestBackendApi,
+  TestRunnerService,
+} from '@dev-commander/ide-workbench/testing-service';
 import {
   LSP_BACKEND_API,
   LspBackendApi,
@@ -36,10 +64,17 @@ import {
 } from '@dev-commander/ide-workbench/lsp-service';
 import { MarketplaceService } from '@dev-commander/ide-workbench/marketplace-service';
 import {
+  PowerToolsPanelComponent,
   ProductivityService,
   RecentLocationsComponent,
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
+import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
+import {
+  REMOTE_K8S_BACKEND_API,
+  RemoteK8sBackendApi,
+  RemoteWorkspaceService,
+} from '@dev-commander/ide-workbench/remote-service';
 import { ProjectExplorerComponent } from '@dev-commander/ide-workbench/project-explorer';
 import { FindInFilesComponent, QuickNavComponent } from '@dev-commander/ide-workbench/search';
 import {
@@ -47,7 +82,13 @@ import {
   WORKSPACE_SEARCH_API,
   WorkspaceSearchApi,
 } from '@dev-commander/ide-workbench/search-service';
-import { SecurityCenterService } from '@dev-commander/ide-workbench/security-service';
+import {
+  SECURITY_CENTER_BACKEND_API,
+  SecurityCenterBackendApi,
+  SecurityCenterService,
+} from '@dev-commander/ide-workbench/security-service';
+import { WorkbenchServicesStore } from '@dev-commander/ide-workbench/services-panel-service';
+import { WebStudioService } from '@dev-commander/ide-workbench/web-studio-service';
 import {
   COLOR_SCHEME_TOKENS,
   SettingsDialogComponent,
@@ -93,6 +134,10 @@ import { vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
 import { LspEditorIntelligenceProvider } from './core/backend/lsp-intelligence.provider';
+import {
+  extractCrossPlatformBasename,
+  parseCollabCodeRef,
+} from './core/backend/tauri-domain-backends';
 import { IdeWorkbenchController, buildRunFileCommand } from './workbench/ide-workbench.controller';
 import type { EditorWorkspacePanelKind } from './workbench/ide-workbench.controller';
 
@@ -2152,94 +2197,509 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       appFixture.destroy();
     });
 
-    it.fails(
-      'Prompt 078: ArchitectureGraphService clears cached liveLevelSeeds when switching to another workspace',
-      async () => {
-        const mockArchBackend: ArchitectureBackendApi = {
-          extractGraph: vi.fn().mockImplementation(async (root: string, level: string) => ({
-            level,
-            workspaceRoot: root,
-            nodes: [
-              {
-                id: `${root}:${level}:n1`,
-                label: `${root}-${level}`,
-                kind: 'module',
-                group: 'core',
-                filePath: `${root}/src/index.ts`,
-                line: 1,
-                layer: 0,
-                fanIn: 0,
-                fanOut: 0,
-                instability: 0,
-                x: 0,
-                y: 0,
-              },
-            ],
-            edges: [],
-            cycles: [],
-            violations: [],
-          })),
-          computeImpact: vi.fn().mockResolvedValue({
-            targetNodeId: '',
-            directDependents: [],
-            transitiveDependents: [],
-            affectedPackages: [],
-            affectedTests: [],
-            impactScore: 0,
+    it('Prompt 078: ArchitectureGraphService clears cached liveLevelSeeds when switching to another workspace', async () => {
+      const mockArchBackend: ArchitectureBackendApi = {
+        extractGraph: vi.fn().mockImplementation(async (root: string, level: string) => ({
+          level,
+          workspaceRoot: root,
+          nodes: [
+            {
+              id: `${root}:${level}:n1`,
+              label: `${root}-${level}`,
+              kind: 'module',
+              group: 'core',
+              filePath: `${root}/src/index.ts`,
+              line: 1,
+              layer: 0,
+              fanIn: 0,
+              fanOut: 0,
+              instability: 0,
+              x: 0,
+              y: 0,
+            },
+          ],
+          edges: [],
+          cycles: [],
+          violations: [],
+        })),
+        computeImpact: vi.fn().mockResolvedValue({
+          targetNodeId: '',
+          directDependents: [],
+          transitiveDependents: [],
+          affectedPackages: [],
+          affectedTests: [],
+          impactScore: 0,
+        }),
+        checkRules: vi.fn().mockResolvedValue({ rules: [], violations: [] }),
+        exportGraph: vi.fn().mockResolvedValue(''),
+      };
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: ARCHITECTURE_BACKEND_API, useValue: mockArchBackend }],
+      }).compileComponents();
+
+      const arch = TestBed.inject(ArchitectureGraphService);
+      await arch.hydrateWorkspace('/projects/alpha', 'fileImports');
+      await arch.hydrateWorkspace('/projects/beta', 'workspace');
+
+      // Switching to 'fileImports' in project beta must NOT display stale nodes from /projects/alpha
+      arch.setLevel('fileImports');
+      const nodeIds = arch.allNodes().map((n) => n.id);
+      expect(nodeIds.some((id) => id.includes('/projects/alpha'))).toBe(false);
+    });
+
+    it('Prompt 078: DebugService does not seed demo /workspace/src/checkout.ts breakpoints when a real backend is injected', async () => {
+      const mockDebugBackend: DebugBackendApi = {
+        isBrowserFake: false,
+        detectAdapters: vi.fn().mockResolvedValue([]),
+        loadLaunchConfigs: vi.fn().mockResolvedValue({
+          sourcePath: null,
+          entries: [],
+          warnings: [],
+        }),
+        startSession: vi.fn(),
+        controlSession: vi.fn(),
+        syncBreakpoints: vi.fn().mockResolvedValue([]),
+        getScopes: vi.fn().mockResolvedValue([]),
+        getVariables: vi.fn().mockResolvedValue([]),
+        setVariable: vi.fn(),
+        evaluate: vi.fn(),
+        getInlineValues: vi.fn().mockResolvedValue([]),
+      };
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: DEBUG_BACKEND_API, useValue: mockDebugBackend }],
+      }).compileComponents();
+
+      const debugService = TestBed.inject(DebugService);
+      expect(debugService.usingBrowserFake()).toBe(false);
+      expect(
+        debugService.breakpoints().some((bp) => bp.filePath.includes('/workspace/src/checkout.ts')),
+      ).toBe(false);
+      expect(debugService.watches().length).toBe(0);
+    });
+
+    it('Prompt 078: TestRunnerService, CodeAnalysisService, HttpClient, AI Assistant/Agent, Docker confirmation, and Extensions workspace sync behave honestly', async () => {
+      // 1. TestRunnerService clears history/logs/summary/selection when switching workspaces
+      const mockTestBackend: TestBackendApi = {
+        isBrowserFake: false,
+        discoverTests: vi.fn().mockResolvedValue({ frameworks: [], roots: [] }),
+        runTests: vi.fn().mockResolvedValue({
+          summary: {
+            runId: 'r1',
+            timestamp: '2026-12-05T00:00:00Z',
+            passed: 1,
+            failed: 0,
+            skipped: 0,
+            total: 1,
+            durationMs: 12,
+          },
+          results: [],
+          output: ['ok'],
+        }),
+        cancelRun: vi.fn().mockResolvedValue(true),
+        loadCoverage: vi.fn().mockResolvedValue({
+          files: [],
+          summary: { lines: 0, branches: 0, functions: 0, statements: 0 },
+        }),
+        planAffectedTests: vi
+          .fn()
+          .mockResolvedValue({ changedFiles: [], affectedTestIds: [], reason: 'none' }),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: TEST_BACKEND_API, useValue: mockTestBackend }],
+      }).compileComponents();
+      const testing = TestBed.inject(TestRunnerService);
+      await testing.initialize('/projects/alpha');
+      testing.outputLog.set(['old alpha log']);
+      testing.selectedNodeId.set('alpha-node');
+      await testing.initialize('/projects/beta');
+      expect(testing.outputLog()).toEqual([]);
+      expect(testing.selectedNodeId()).toBeNull();
+      expect(testing.history()).toEqual([]);
+
+      // 2. CodeAnalysisService cancels previous index, rejects cross-workspace events, and resets totalFiles
+      const cancelBg = vi.fn().mockResolvedValue(true);
+      const callbackHolder: {
+        cb:
+          | ((ev: {
+              phase: string;
+              processedFiles: number;
+              totalFiles: number;
+              currentPath?: string | null;
+            }) => void)
+          | null;
+      } = { cb: null };
+      const emptyStats = {
+        indexedFiles: 5,
+        skippedFiles: 0,
+        removedFiles: 0,
+        totalSymbols: 10,
+        totalImports: 4,
+        totalCssVariables: 0,
+        elapsedMs: 10,
+        dbSizeBytes: 1024,
+      };
+      const mockAnalysisBackend: CodeAnalysisBackendApi = {
+        startBackgroundIndex: vi
+          .fn()
+          .mockImplementation(async (ws: string, cb: NonNullable<typeof callbackHolder.cb>) => {
+            if (ws === '/projects/alpha') {
+              callbackHolder.cb = cb;
+            }
+            return `job-${ws}`;
           }),
-          checkRules: vi.fn().mockResolvedValue({ rules: [], violations: [] }),
-          exportGraph: vi.fn().mockResolvedValue(''),
-        };
+        cancelBackgroundIndex: cancelBg,
+        reindexWorkspace: vi.fn().mockResolvedValue(emptyStats),
+        invalidateCaches: vi.fn().mockResolvedValue(emptyStats),
+        getIndexStats: vi.fn().mockImplementation(async (ws: string) => ({
+          ...emptyStats,
+          indexedFiles: ws === '/projects/alpha' ? 500 : 12,
+          totalSymbols: ws === '/projects/alpha' ? 2000 : 30,
+        })),
+        getWorkspaceMetrics: vi.fn().mockResolvedValue([]),
+        getCodeClones: vi.fn().mockResolvedValue([]),
+        getDeadCode: vi.fn().mockResolvedValue([]),
+        searchSymbols: vi.fn().mockResolvedValue([]),
+        searchFulltext: vi.fn().mockResolvedValue([]),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: CODE_ANALYSIS_BACKEND_API, useValue: mockAnalysisBackend }],
+      }).compileComponents();
+      const analysis = TestBed.inject(CodeAnalysisService);
+      await analysis.hydrateWorkspace('/projects/alpha');
+      expect(analysis.indexStatus().totalFiles).toBe(500);
+      await analysis.hydrateWorkspace('/projects/beta');
+      expect(cancelBg).toHaveBeenCalledWith('/projects/alpha');
+      expect(analysis.indexStatus().totalFiles).toBe(12);
+      // Late progress event from /projects/alpha must be dropped
+      callbackHolder.cb?.({ phase: 'indexing', processedFiles: 450, totalFiles: 500 });
+      expect(analysis.indexStatus().totalFiles).toBe(12);
 
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          providers: [{ provide: ARCHITECTURE_BACKEND_API, useValue: mockArchBackend }],
-        }).compileComponents();
+      // 3. HttpClientService starts clean on real backend & HttpClientPanel closes snippet menu on Escape
+      const mockHttpBackend: HttpClientBackendApi = {
+        isBrowserFake: false,
+        listEnvironments: vi.fn().mockResolvedValue([]),
+        executeRequest: vi.fn(),
+        parseDocument: vi.fn().mockResolvedValue({ requests: [], fileVariables: {} }),
+        importCurl: vi.fn(),
+        generateSnippet: vi.fn().mockResolvedValue('curl ...'),
+        listHistory: vi.fn().mockResolvedValue([]),
+        clearHistory: vi.fn().mockResolvedValue(undefined),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [HttpClientPanelComponent],
+        providers: [{ provide: HTTP_CLIENT_BACKEND_API, useValue: mockHttpBackend }],
+      }).compileComponents();
+      const httpSvc = TestBed.inject(HttpClientService);
+      expect(httpSvc.usingBrowserFake()).toBe(false);
+      expect(httpSvc.draft().url).toBe('');
+      const httpFixture = TestBed.createComponent(HttpClientPanelComponent);
+      httpFixture.componentRef.setInput('autoInitialize', false);
+      httpFixture.detectChanges();
+      httpFixture.componentInstance.snippetMenuOpen.set(true);
+      const escEv = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      httpFixture.componentInstance.onGlobalEscape(escEv);
+      expect(httpFixture.componentInstance.snippetMenuOpen()).toBe(false);
 
-        const arch = TestBed.inject(ArchitectureGraphService);
-        await arch.hydrateWorkspace('/projects/alpha', 'fileImports');
-        await arch.hydrateWorkspace('/projects/beta', 'workspace');
+      // 4. AiAssistant deduplicates provider label & AiAgent resets on workspace switch
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [AiAssistantPanelComponent, DockerExplorerComponent],
+      }).compileComponents();
+      const aiAgent = TestBed.inject(AiAgentService);
+      aiAgent.setWorkspaceRoot('/projects/alpha');
+      aiAgent.activeGoal.set('Alpha goal');
+      aiAgent.setWorkspaceRoot('/projects/beta');
+      expect(aiAgent.activeGoal()).toBe('');
+      expect(aiAgent.planSteps()).toEqual([]);
 
-        // Switching to 'fileImports' in project beta must NOT display stale nodes from /projects/alpha
-        arch.setLevel('fileImports');
-        const nodeIds = arch.allNodes().map((n) => n.id);
-        expect(nodeIds.some((id) => id.includes('/projects/alpha'))).toBe(false);
-      },
-    );
+      const aiFixture = TestBed.createComponent(AiAssistantPanelComponent);
+      aiFixture.componentRef.setInput('workspaceRoot', '/projects/beta');
+      aiFixture.componentRef.setInput('activeSelection', 'const realSelected = 42;');
+      aiFixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      aiFixture.detectChanges();
+      const options = Array.from(
+        (aiFixture.nativeElement as HTMLElement).querySelectorAll('#dc-ai-provider-select option'),
+      ).map((o) => (o.textContent ?? '').trim());
+      for (const opt of options) {
+        expect(opt).not.toMatch(/\(([^)]+)\)$.*\(\1\)/);
+        expect(opt).not.toContain('Anthropic Claude (Anthropic Claude)');
+      }
 
-    it.fails(
-      'Prompt 078: DebugService does not seed demo /workspace/src/checkout.ts breakpoints when a real backend is injected',
-      async () => {
-        const mockDebugBackend: DebugBackendApi = {
-          detectAdapters: vi.fn().mockResolvedValue([]),
-          loadLaunchConfigs: vi.fn().mockResolvedValue({
-            sourcePath: null,
-            configurations: [],
-            warnings: [],
-          }),
-          startSession: vi.fn(),
-          controlSession: vi.fn(),
-          syncBreakpoints: vi.fn().mockResolvedValue([]),
-          getScopes: vi.fn().mockResolvedValue([]),
-          getVariables: vi.fn().mockResolvedValue([]),
-          setVariable: vi.fn(),
-          evaluate: vi.fn(),
-          getInlineValues: vi.fn().mockResolvedValue([]),
-        };
+      // 5. DockerExplorer requests confirmation before destructive Prune
+      const dockerFixture = TestBed.createComponent(DockerExplorerComponent);
+      dockerFixture.componentRef.setInput('autoInitialize', false);
+      dockerFixture.detectChanges();
+      dockerFixture.componentInstance.requestPruneUnusedImages();
+      dockerFixture.detectChanges();
+      expect(dockerFixture.componentInstance.pendingDestructiveAction()).not.toBeNull();
+      dockerFixture.componentInstance.cancelDestructiveAction();
+      expect(dockerFixture.componentInstance.pendingDestructiveAction()).toBeNull();
 
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          providers: [{ provide: DEBUG_BACKEND_API, useValue: mockDebugBackend }],
-        }).compileComponents();
+      // 6. ExtensionsService forwards workspaceRoot to listExtensions
+      const listExtensions = vi.fn().mockResolvedValue([]);
+      const mockExtBackend: ExtensionsBackendApi = {
+        listExtensions,
+        setExtensionEnabled: vi.fn().mockResolvedValue([]),
+        reloadExtensions: vi.fn().mockResolvedValue([]),
+        previewLocalFolderInstall: vi.fn(),
+        installFromFolder: vi.fn(),
+        uninstallExtension: vi.fn().mockResolvedValue([]),
+        previewMigrationFromFolder: vi.fn().mockResolvedValue([]),
+        runMigrationFromFolder: vi.fn(),
+        previewMigrationFromText: vi.fn(),
+        applyMigrationReport: vi.fn(),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: EXTENSIONS_BACKEND_API, useValue: mockExtBackend }],
+      }).compileComponents();
+      const extSvc = TestBed.inject(ExtensionsService);
+      await extSvc.initialize('default', '/projects/beta');
+      expect(listExtensions).toHaveBeenCalledWith('default', '/projects/beta');
+    });
 
-        const debugService = TestBed.inject(DebugService);
-        expect(
-          debugService
-            .breakpoints()
-            .some((bp) => bp.filePath.includes('/workspace/src/checkout.ts')),
-        ).toBe(false);
-      },
-    );
+    it('Prompt 079: Power Tools macros/timeline, Security export/multi-root, CodeAnalysis safe-delete/export, Services validation, Remote SFTP/K8s, Profiler/Collab Windows paths, and WebStudio reset work cleanly', async () => {
+      // 1. Macro recording captures real ActionCatalog dispatches & playback executes real actions
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [PowerToolsPanelComponent, CodeAnalysisPanelComponent, ProfilerPanelComponent],
+        providers: [IdeWorkbenchController],
+      }).compileComponents();
+      const wb = TestBed.inject(IdeWorkbenchController);
+      const actionCatalog = TestBed.inject(ActionCatalogService);
+      const prod = TestBed.inject(ProductivityService);
+      const executedSpy = vi.fn();
+      actionCatalog.registerHandler('view.toggleWordWrap', executedSpy);
+
+      prod.startMacroRecording();
+      actionCatalog.execute('view.toggleWordWrap');
+      expect(prod.recordedSteps().some((s) => s.commandId === 'view.toggleWordWrap')).toBe(true);
+      const savedMacro = prod.stopMacroRecording('Wrap Toggle Macro');
+      expect(savedMacro).not.toBeNull();
+      executedSpy.mockClear();
+      wb.onPowerToolsMacroPlayback(savedMacro!);
+      expect(executedSpy).toHaveBeenCalledTimes(1);
+
+      // Timeline strictly filters to active file (never falls back to unrelated files)
+      prod.setActiveFilePath('/projects/demo/untracked-new-file.ts');
+      expect(prod.filteredTimelineEntries()).toEqual([]);
+
+      // shortFilePath strips active workspaceRoot cleanly (POSIX & Windows)
+      const ptFixture = TestBed.createComponent(PowerToolsPanelComponent);
+      ptFixture.componentRef.setInput('workspaceRoot', 'C:\\Users\\dev\\my-app');
+      ptFixture.detectChanges();
+      expect(
+        ptFixture.componentInstance.shortFilePath('C:\\Users\\dev\\my-app\\src\\main.ts'),
+      ).toBe('src/main.ts');
+
+      // 2. Security Diagnostics Export & Code Analysis Export invoke real exportFileSaver with content
+      const savedExports: { filename: string; content: string; mimeType: string }[] = [];
+      wb.exportFileSaver = async (filename, content, mimeType) => {
+        savedExports.push({ filename, content, mimeType });
+        return filename;
+      };
+      wb.onDiagnosticsExported({
+        filename: 'diag.json',
+        sanitizedJson: '{"ok":true,"redacted":true}',
+      });
+      wb.onAnalysisExportMetrics({
+        filename: 'metrics.csv',
+        format: 'csv',
+        content: 'File,Symbol\nsrc/a.ts,fnA',
+        mimeType: 'text/csv;charset=utf-8',
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(savedExports.length).toBe(2);
+      expect(savedExports[0].content).toContain('"redacted":true');
+      expect(savedExports[1].content).toContain('src/a.ts,fnA');
+
+      // 3. CodeAnalysis triggerSafeDelete does NOT pre-delete; safeDeleteItems blocks used symbols and deletes only unused
+      const analysis = TestBed.inject(CodeAnalysisService);
+      const deadItems = analysis.deadCodeItems();
+      expect(deadItems.length).toBeGreaterThanOrEqual(2);
+      analysis.selectAllDeadCode(true);
+      const caFixture = TestBed.createComponent(CodeAnalysisPanelComponent);
+      caFixture.detectChanges();
+      const emittedBatches: unknown[] = [];
+      caFixture.componentInstance.safeDeleteRequested.subscribe((rows) =>
+        emittedBatches.push(rows),
+      );
+      const countBefore = analysis.deadCodeItems().length;
+      caFixture.componentInstance.triggerSafeDelete();
+      expect(emittedBatches.length).toBe(1);
+      // Must NOT have deleted before verification!
+      expect(analysis.deadCodeItems().length).toBe(countBefore);
+      const safeResult = await analysis.safeDeleteItems(
+        analysis.deadCodeItems().slice(0, 2),
+        (row) => row.id === deadItems[0].id,
+      );
+      expect(safeResult.removedIds).toEqual([deadItems[0].id]);
+      expect(safeResult.blockedIds).toEqual([deadItems[1].id]);
+      expect(analysis.deadCodeItems().some((d) => d.id === deadItems[0].id)).toBe(false);
+      expect(analysis.deadCodeItems().some((d) => d.id === deadItems[1].id)).toBe(true);
+
+      // 4. Services Panel rejects whitespace-only profile & layout names
+      const servicesStore = TestBed.inject(WorkbenchServicesStore);
+      const profilesBefore = servicesStore.profiles().length;
+      const layoutsBefore = servicesStore.layouts().length;
+      expect(servicesStore.createProfile('   ')).toBeNull();
+      expect(servicesStore.saveLayoutPreset('\t  ')).toBeNull();
+      expect(servicesStore.profiles().length).toBe(profilesBefore);
+      expect(servicesStore.layouts().length).toBe(layoutsBefore);
+
+      // 5. SecurityCenterService.hydrateWorkspace preserves multi-root folders
+      const mockSecurityBackend: SecurityCenterBackendApi = {
+        loadTrust: vi.fn().mockResolvedValue({ trustedFolders: ['/projects/alpha'] }),
+        trustFolder: vi.fn().mockResolvedValue({ trustedFolders: ['/projects/alpha'] }),
+        revokeTrust: vi.fn().mockResolvedValue({ trustedFolders: [] }),
+        listRecoveryBuffers: vi.fn().mockResolvedValue([]),
+        discardRecovery: vi.fn().mockResolvedValue(0),
+        listBackups: vi.fn().mockResolvedValue([]),
+        createBackup: vi.fn(),
+        restoreBackup: vi.fn(),
+        listProcesses: vi.fn().mockResolvedValue([]),
+        listLogs: vi.fn().mockResolvedValue([]),
+        discoverEnvFiles: vi.fn().mockResolvedValue([]),
+        discoverBuildSystems: vi.fn().mockResolvedValue([]),
+        scanSecretsText: vi.fn().mockResolvedValue([]),
+        scanWorkspaceSecrets: vi.fn().mockResolvedValue([]),
+        runDependencyAudit: vi
+          .fn()
+          .mockResolvedValue({ vulnerabilities: [], offline: false, toolsExecuted: [], notes: [] }),
+        exportDiagnosticsBundle: vi
+          .fn()
+          .mockResolvedValue({ outputPath: 'diag.json', includedFiles: [] }),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: SECURITY_CENTER_BACKEND_API, useValue: mockSecurityBackend }],
+      }).compileComponents();
+      const secSvc = TestBed.inject(SecurityCenterService);
+      secSvc.workspaceFolders.set([
+        {
+          id: 'extra-root',
+          name: 'shared-lib',
+          path: '/projects/shared-lib',
+          colorToken: 'var(--dc-info)',
+          trusted: true,
+          modifiedSettingsCount: 0,
+        },
+      ]);
+      await secSvc.hydrateWorkspace('/projects/alpha');
+      expect(secSvc.workspaceFolders().map((f) => f.path)).toContain('/projects/shared-lib');
+      expect(secSvc.workspaceFolders().map((f) => f.path)).toContain('/projects/alpha');
+
+      // 6. Remote SFTP subfolder & parent (..), K8s +1 / -1 scale, devContainers reset on switch
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({}).compileComponents();
+      const remote = TestBed.inject(RemoteWorkspaceService);
+      const startPath = remote.sftpCurrentPath();
+      const dirEntry = remote.sftpEntries().find((e) => e.kind === 'dir');
+      expect(dirEntry).toBeDefined();
+      await remote.enterSftpDirectory(dirEntry!);
+      expect(remote.sftpCurrentPath()).toBe(dirEntry!.path.replace(/\/+$/, ''));
+      await remote.navigateSftpParent();
+      expect(remote.sftpCurrentPath()).toBe(startPath);
+
+      const wl = remote.filteredWorkloads()[0];
+      expect(wl).toBeDefined();
+      const initialReplicas = wl.replicas;
+      remote.scaleWorkload(wl.id, 1);
+      expect(remote.filteredWorkloads().find((w) => w.id === wl.id)?.replicas).toBe(
+        initialReplicas + 1,
+      );
+      remote.scaleWorkload(wl.id, -1);
+      expect(remote.filteredWorkloads().find((w) => w.id === wl.id)?.replicas).toBe(
+        initialReplicas,
+      );
+
+      // Remote backend clears devContainers on workspace switch & derives workspaceFolder from active root
+      const discoverDevContainers = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            id: 'dc-a',
+            name: 'alpha-container',
+            configPath: '.devcontainer/devcontainer.json',
+            sourceKind: 'image',
+            imageOrService: 'node:24',
+            workspaceFolder: '/workspaces/alpha',
+            forwardPorts: [3000],
+            postCreateCommand: null,
+            status: 'stopped',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+      const mockRemoteBackend: RemoteK8sBackendApi = {
+        listSshHosts: vi.fn().mockResolvedValue([]),
+        listSftpDir: vi.fn().mockResolvedValue([]),
+        buildSshCommand: vi.fn().mockResolvedValue([]),
+        startSshTunnel: vi.fn(),
+        stopSshTunnel: vi.fn().mockResolvedValue(true),
+        listSshTunnels: vi.fn().mockResolvedValue([]),
+        discoverDevContainers,
+        startDevContainer: vi.fn().mockResolvedValue({ started: true, containerId: 'cid' }),
+        generateDevContainerTemplate: vi.fn().mockResolvedValue('{}'),
+        loadKubeConfig: vi.fn().mockResolvedValue({ currentContext: null, contexts: [] }),
+        listNamespaces: vi.fn().mockResolvedValue([]),
+        listWorkloadsAndPods: vi.fn().mockResolvedValue([]),
+        listSecretsMasked: vi.fn().mockResolvedValue([]),
+        listHelmReleases: vi.fn().mockResolvedValue([]),
+        scaleWorkload: vi.fn(),
+        restartWorkload: vi.fn(),
+        buildPodExecCommand: vi.fn().mockResolvedValue([]),
+        startPodLogsStream: vi.fn().mockResolvedValue('s1'),
+        stopPodLogsStream: vi.fn().mockResolvedValue(true),
+        startPortForward: vi.fn(),
+        stopPortForward: vi.fn().mockResolvedValue(true),
+        dryRunYamlDiff: vi.fn(),
+        applyYaml: vi.fn(),
+      };
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        providers: [{ provide: REMOTE_K8S_BACKEND_API, useValue: mockRemoteBackend }],
+      }).compileComponents();
+      const desktopRemote = TestBed.inject(RemoteWorkspaceService);
+      await desktopRemote.hydrateWorkspace('/projects/alpha');
+      expect(desktopRemote.devContainers().length).toBe(1);
+      await desktopRemote.hydrateWorkspace('/projects/beta');
+      expect(desktopRemote.devContainers().length).toBe(0);
+      const tpl = desktopRemote.generateTemplate('rust');
+      expect(tpl.workspaceFolder).toBe('/workspaces/beta');
+
+      // 7. Windows path parsing in Collab & Profiler + WebStudio reset + Collab active file path
+      expect(parseCollabCodeRef('C:\\proj\\a.ts:12')).toEqual({
+        filePath: 'C:\\proj\\a.ts',
+        lineNumber: 12,
+      });
+      expect(parseCollabCodeRef('/home/dev/a.ts:48')).toEqual({
+        filePath: '/home/dev/a.ts',
+        lineNumber: 48,
+      });
+      expect(extractCrossPlatformBasename('C:\\proj\\dumps\\after.heapsnapshot')).toBe(
+        'after.heapsnapshot',
+      );
+
+      const webStudio = TestBed.inject(WebStudioService);
+      webStudio.simulateNetworkRequest();
+      expect(webStudio.networkRows().length).toBeGreaterThan(0);
+      webStudio.resetWorkspace();
+      expect(webStudio.networkRows()).toEqual([]);
+      expect(webStudio.consoleRows()).toEqual([]);
+
+      const collab = TestBed.inject(CollabService);
+      collab.setActiveEditorLocation('src/custom/file.ts', 99);
+      collab.spotlightAll();
+      expect(collab.spotlightNotice()).toContain('src/custom/file.ts:99');
+    });
 
     it.fails(
       'Prompt 080: StructurePanelComponent.collapseAll() collapses parent symbols when sortMode is alpha',

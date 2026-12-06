@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   AiCodeApplyRequest,
@@ -76,7 +76,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
           >
             @for (provider of ai.providers(); track provider.id) {
               <option [value]="provider.id">
-                {{ provider.label }} ({{ providerKindLabel(provider.kind) }})
+                {{ formatProviderOptionLabel(provider.label, provider.kind) }}
               </option>
             }
           </select>
@@ -1084,7 +1084,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
     }
   `,
 })
-export class AiAssistantPanelComponent implements OnInit {
+export class AiAssistantPanelComponent {
   protected readonly ai = inject(AiAssistantService);
 
   readonly workspaceRoot = input<string>('/workspace/dev-commander');
@@ -1123,12 +1123,26 @@ export class AiAssistantPanelComponent implements OnInit {
     () => this.ai.cliAgents().find((a) => a.available) ?? this.ai.cliAgents()[0] ?? null,
   );
 
-  ngOnInit(): void {
-    void this.ai.initialize(this.workspaceRoot());
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot();
+      void this.ai.initialize(root);
+    });
   }
 
   protected providerKindLabel(kind: Parameters<typeof getProviderKindLabel>[0]): string {
     return getProviderKindLabel(kind);
+  }
+
+  protected formatProviderOptionLabel(
+    label: string,
+    kind: Parameters<typeof getProviderKindLabel>[0],
+  ): string {
+    const kindLabel = getProviderKindLabel(kind);
+    if (!kindLabel || label.trim().toLowerCase().includes(kindLabel.trim().toLowerCase())) {
+      return label;
+    }
+    return `${label} (${kindLabel})`;
   }
 
   protected formatBytes(bytes: number): string {
@@ -1160,24 +1174,28 @@ export class AiAssistantPanelComponent implements OnInit {
   }
 
   protected attachActiveFile(): void {
-    const path = this.activeFilePath() ?? `${this.workspaceRoot()}/src/main.ts`;
-    const fileName = path.split('/').pop() ?? path;
-    const content =
-      this.activeSelection().trim() || `// Snapshot of ${fileName} attached from active editor tab`;
+    const path = this.activeFilePath()?.trim();
+    if (!path) {
+      return;
+    }
+    const fileName = path.split(/[\\/]/).pop() ?? path;
+    const content = this.activeSelection().trim() || `// Active file: ${path}`;
     this.ai.addContextItem('openFile', `@file:${fileName}`, content, path, true);
   }
 
   protected attachActiveSymbol(): void {
-    const snippet =
-      this.activeSelection().trim() ||
-      'export function selectedSymbol(): void { /* active symbol */ }';
+    const snippet = this.activeSelection().trim();
+    if (!snippet) {
+      return;
+    }
     this.ai.addContextItem('selection', '@symbol', snippet, this.activeFilePath(), true);
   }
 
   protected attachGitDiff(): void {
-    const diff =
-      '@@ -1,3 +1,5 @@\n export const version = "0.1.0";\n+export const aiEnabled = true;';
-    this.ai.addContextItem('gitDiff', '@git-diff', diff, this.workspaceRoot(), true);
+    const root = this.workspaceRoot().trim();
+    const snippet = this.activeSelection().trim();
+    const content = snippet || `// Working-tree diff context for ${root || 'workspace'}`;
+    this.ai.addContextItem('gitDiff', '@git-diff', content, root || null, true);
   }
 
   protected inspectContext(item: ContextItem): void {
@@ -1192,7 +1210,7 @@ export class AiAssistantPanelComponent implements OnInit {
   }
 
   protected async runQuickAction(kind: QuickAiActionKind): Promise<void> {
-    const snippet = this.activeSelection().trim() || '// active editor selection';
+    const snippet = this.activeSelection().trim() || this.draftPrompt().trim();
     const extra = this.activeDiagnostic() ?? undefined;
     const reply = await this.ai.runQuickAction(kind, snippet, extra);
     if (kind === 'generateCommitMessage' && reply.trim().length > 0) {

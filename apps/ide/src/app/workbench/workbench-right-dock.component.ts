@@ -31,7 +31,10 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       }
     } @else if (primaryTool() === 'http') {
       @defer (when primaryTool() === 'http') {
-        <dc-http-client-panel (compareResponsesRequested)="wb.onHttpCompareResponses($event)" />
+        <dc-http-client-panel
+          [workspaceRoot]="wb.activeProjectRoot()"
+          (compareResponsesRequested)="wb.onHttpCompareResponses($event)"
+        />
       } @placeholder {
         <p class="panel-hint">Loading HTTP / GraphQL Client...</p>
       }
@@ -40,6 +43,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <dc-ai-assistant-panel
           [workspaceRoot]="wb.activeProjectRoot()"
           [activeFilePath]="wb.activeFileDisplayPath()"
+          [activeSelection]="wb.activeEditorSelectionOrLine()"
+          [activeDiagnostic]="wb.activeEditorFirstDiagnosticText()"
           (launchCliAgent)="wb.onAiLaunchCli($event)"
           (insertCodeAtCaret)="wb.onAiInsertCodeAtCaret($event)"
           (applyCodeViaDiff)="wb.onAiApplyDiff($event)"
@@ -63,6 +68,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     } @else if (primaryTool() === 'collab') {
       @defer (when primaryTool() === 'collab') {
         <dc-collab-panel
+          [activeFilePath]="wb.activeFileDisplayPath()"
+          [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
           (openLocation)="wb.onCollabOpenLocation($event)"
           (followParticipantChanged)="wb.onCollabFollowChanged($event)"
         />

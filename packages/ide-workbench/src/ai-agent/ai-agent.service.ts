@@ -506,7 +506,25 @@ export class AiAgentService {
   }
 
   setWorkspaceRoot(root: string): void {
-    this.workspaceRoot.set(root.trim());
+    const normalized = root.trim();
+    if (normalized === this.workspaceRoot()) {
+      return;
+    }
+    this.workspaceRoot.set(normalized);
+    this.activeSessionId = null;
+    this.lastBackendChangeSet = null;
+    this.activeGoal.set('');
+    this.runStatus.set('idle');
+    this.planSteps.set([]);
+    this.toolTrace.set([]);
+    this.changeSetFiles.set([]);
+    this.checkpoints.set([]);
+    this.reviewFindings.set([]);
+    this.qaHistory.set([]);
+    this.errorMessage.set(null);
+    this.statusMessage.set(
+      normalized ? `Workspace ready (${normalized}).` : 'Open a project folder to run AI Agent.',
+    );
   }
 
   async refreshProviderReadiness(): Promise<void> {
@@ -1473,12 +1491,20 @@ export class AiAgentService {
     }
   }
 
+  private resolveWorkspaceFilePath(base: string, filePath: string): string {
+    if (/^(?:[a-zA-Z]:[\\/]|\/)/.test(filePath)) {
+      return filePath;
+    }
+    const cleanBase = base.replace(/[\\/]+$/, '');
+    const cleanRel = filePath.replace(/^[\\/]+/, '');
+    return cleanBase ? `${cleanBase}/${cleanRel}` : cleanRel;
+  }
+
   private ingestBackendChangeSet(cs: BackendAiChangeSet, workspaceRoot: string): void {
     this.lastBackendChangeSet = cs;
-    const base = workspaceRoot.replace(/\/$/, '');
     const mapped: AiChangeSetFile[] = cs.files.map((f, idx) => ({
       id: `${cs.id}-f-${idx}`,
-      filePath: f.filePath.startsWith('/') ? f.filePath : `${base}/${f.filePath}`,
+      filePath: this.resolveWorkspaceFilePath(workspaceRoot, f.filePath),
       relPath: f.filePath,
       language: guessLanguage(f.filePath),
       linesAdded: f.addedLines,
@@ -1541,7 +1567,6 @@ export class AiAgentService {
     this.errorMessage.set(null);
     this.statusMessage.set('Searching dc-index FTS5 & symbols and querying LLM...');
     const ws = this.workspaceRoot().trim() || '.';
-    const base = ws.replace(/\/$/, '');
     try {
       const res = await this.backend.askCodebase({
         workspaceRoot: ws,
@@ -1559,7 +1584,7 @@ export class AiAgentService {
         retrievalSources: ['dc-index FTS5', 'Symbol Index'],
         citations: res.citations.map((c, idx) => ({
           id: this.nextId(`cit-${idx}`),
-          filePath: c.filePath.startsWith('/') ? c.filePath : `${base}/${c.filePath}`,
+          filePath: this.resolveWorkspaceFilePath(ws, c.filePath),
           relPath: c.filePath,
           line: c.line,
           excerpt: c.snippet,

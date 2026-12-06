@@ -1000,6 +1000,158 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(settingsDialog).toHaveCount(0);
     });
 
+    test('Prompt 078: HTTP Copy Snippet closes on Escape & outside click, Docker confirms Prune, and Architecture Editor Tab hides redundant expand button', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      // 1. HTTP Client Copy Snippet menu closes on Escape and outside click
+      await page
+        .locator('aside[aria-label="Right Tool Windows"]')
+        .getByRole('button', { name: /HTTP/i })
+        .click();
+      await expect(page.locator('dc-http-client-panel')).toBeVisible();
+      const snippetBtn = page.locator('dc-http-client-panel').getByRole('button', {
+        name: /Copy Snippet/i,
+      });
+      await snippetBtn.click();
+      await expect(page.locator('#dc-http-snippet-menu')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#dc-http-snippet-menu')).toHaveCount(0);
+
+      await snippetBtn.click();
+      await expect(page.locator('#dc-http-snippet-menu')).toBeVisible();
+      await page.locator('dc-http-client-panel .dc-http-title').click();
+      await expect(page.locator('#dc-http-snippet-menu')).toHaveCount(0);
+
+      // 2. Docker Explorer shows confirmation dialog before Prune Unused
+      await page
+        .locator('nav[aria-label="Left Tool Windows"]')
+        .getByRole('button', { name: 'Docker and Registry Explorer' })
+        .click();
+      await expect(page.locator('dc-docker-explorer')).toBeVisible();
+      await page.locator('dc-docker-explorer').getByRole('tab', { name: /Images/i }).click();
+      await page.locator('dc-docker-explorer').getByRole('button', { name: 'Prune Unused' }).click();
+      const confirmBanner = page.locator('dc-docker-explorer .dc-confirm-banner');
+      await expect(confirmBanner).toBeVisible();
+      await confirmBanner.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirmBanner).toHaveCount(0);
+
+      // 3. Architecture opened in Editor Tab hides the redundant "Open Architecture Graph in Editor Tab" button
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Arch', exact: true })
+        .click();
+      const expandArchBtn = page
+        .locator('dc-workbench-left-dock dc-architecture-panel')
+        .getByRole('button', { name: 'Open Architecture Graph in Editor Tab' });
+      await expect(expandArchBtn).toBeVisible();
+      await expandArchBtn.click();
+      await expect(page.locator('dc-workbench-editor-panel-tab dc-architecture-panel')).toBeVisible();
+      await expect(
+        page
+          .locator('dc-workbench-editor-panel-tab dc-architecture-panel')
+          .getByRole('button', { name: 'Open Architecture Graph in Editor Tab' }),
+      ).toHaveCount(0);
+
+      // 4. Debug stepping buttons meet WCAG AA icon/text contrast in Dark Mode
+      await page.evaluate(() => {
+        document.documentElement.setAttribute('data-dc-theme', 'islands-dark');
+      });
+      await page
+        .locator('dc-workbench-bottom-dock')
+        .getByRole('tab', { name: 'Debug', exact: true })
+        .click();
+      await expect(page.locator('dc-debug-panel')).toBeVisible();
+      await page.locator('dc-debug-panel').getByRole('button', { name: 'Start debugging' }).click();
+      const stepOverBtn = page.locator('dc-debug-panel').getByRole('button', { name: 'Step Over' });
+      await expect(stepOverBtn).toBeEnabled();
+      const contrastRatio = await stepOverBtn.evaluate((btn) => {
+        const parseRgb = (css: string): [number, number, number] => {
+          const match = css.match(/\d+(\.\d+)?/g);
+          return match ? [Number(match[0]), Number(match[1]), Number(match[2])] : [0, 0, 0];
+        };
+        const luminance = ([r, g, b]: [number, number, number]): number => {
+          const toLin = (c: number) => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * toLin(r) + 0.7152 * toLin(g) + 0.0722 * toLin(b);
+        };
+        const style = getComputedStyle(btn);
+        const fg = luminance(parseRgb(style.color));
+        const bg = luminance(parseRgb(style.backgroundColor));
+        const hi = Math.max(fg, bg);
+        const lo = Math.min(fg, bg);
+        return (hi + 0.05) / (lo + 0.05);
+      });
+      expect(contrastRatio).toBeGreaterThanOrEqual(4.5);
+    });
+
+    test('Prompt 079: Services Source column is readable without truncating to .dev-, Security & Analysis exports work, and Profiler double-click navigates to clicked frame', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
+
+      // 1. Services Panel: Source column displays .dev-commander/tasks.json clearly (>= 180px wide)
+      await page
+        .locator('dc-workbench-bottom-dock')
+        .getByRole('tab', { name: 'Services', exact: true })
+        .click();
+      await expect(page.locator('dc-services-panel')).toBeVisible();
+      const sourceCell = page
+        .locator('dc-services-panel .ge-table-col-div', { hasText: '.dev-commander/tasks.json' })
+        .first();
+      await expect(sourceCell).toBeVisible();
+      const sourceBox = await sourceCell.boundingBox();
+      expect(sourceBox).not.toBeNull();
+      expect(sourceBox!.width).toBeGreaterThanOrEqual(180);
+
+      // 2. Security Export Diagnostics & Code Analysis CSV/JSON Export trigger real exports without errors
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Security', exact: true })
+        .click();
+      await expect(page.locator('dc-security-diagnostics-panel')).toBeVisible();
+      await page
+        .locator('dc-security-diagnostics-panel')
+        .getByRole('button', { name: /Export/i })
+        .click();
+      await expect(page.locator('dc-toast-host')).toContainText(/Exported sanitized bundle/i);
+
+      await page.getByRole('button', { name: 'More Tool Windows' }).click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Analysis', exact: true })
+        .click();
+      await expect(page.locator('dc-code-analysis-panel')).toBeVisible();
+      await page.locator('dc-code-analysis-panel').getByRole('button', { name: /CSV/i }).click();
+      await expect(page.locator('dc-code-analysis-panel')).toContainText(/Exported .*\.csv/i);
+
+      // 3. Profiler Flamegraph double-click navigates to the clicked frame's file
+      await page
+        .locator('dc-workbench-bottom-dock')
+        .getByRole('button', { name: 'More bottom tool windows' })
+        .click();
+      await page
+        .locator('.dc-context-menu')
+        .getByRole('menuitem', { name: 'Profiler', exact: true })
+        .click();
+      const canvas = page.locator('dc-profiler-panel canvas.dc-pf-canvas');
+      await expect(canvas).toBeVisible();
+      const box = await canvas.boundingBox();
+      expect(box).not.toBeNull();
+      // Double-click near a flamegraph frame (depth 1) and verify navigation fires cleanly without zoom-shift miss
+      await canvas.dblclick({ position: { x: Math.round(box!.width * 0.25), y: 26 } });
+      await page.waitForTimeout(260);
+      await expect(page.locator('dc-super-editor')).toBeVisible();
+    });
+
     test.fail(
       'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',
       async ({ page }) => {

@@ -554,6 +554,12 @@ export class SecurityCenterService {
   private seq = 500;
 
   /** True when a real native Tauri backend is injected (desktop mode). */
+  private vulnerabilityFixRunner: ((vuln: VulnerabilityRow) => void) | null = null;
+
+  setVulnerabilityFixRunner(runner: ((vuln: VulnerabilityRow) => void) | null): void {
+    this.vulnerabilityFixRunner = runner;
+  }
+
   readonly isDesktopBacked = this.backend !== null;
 
   // --- Crash Recovery & Backups ---
@@ -726,16 +732,21 @@ export class SecurityCenterService {
         return clean === cf || clean.startsWith(`${cf}/`);
       });
       const rootName = clean.split('/').pop() || clean;
-      this.workspaceFolders.set([
-        {
-          id: 'root-active',
+      this.workspaceFolders.update((prev) => {
+        const existingIdx = prev.findIndex((f) => normalizePath(f.path) === clean);
+        const updatedEntry = {
+          id: existingIdx >= 0 ? prev[existingIdx].id : 'root-active',
           name: rootName,
           path: clean,
-          colorToken: 'var(--dc-accent)',
+          colorToken: existingIdx >= 0 ? prev[existingIdx].colorToken : 'var(--dc-accent)',
           trusted,
-          modifiedSettingsCount: 0,
-        },
-      ]);
+          modifiedSettingsCount: existingIdx >= 0 ? prev[existingIdx].modifiedSettingsCount : 0,
+        };
+        if (existingIdx >= 0) {
+          return prev.map((f, idx) => (idx === existingIdx ? updatedEntry : f));
+        }
+        return [updatedEntry, ...prev.filter((f) => f.id !== 'root-active')];
+      });
       this.trustDecidedAtIso.set(new Date().toISOString());
     }
 
@@ -1083,6 +1094,23 @@ export class SecurityCenterService {
     if (!target || !target.fixVersion) {
       return null;
     }
+    if (this.backend) {
+      if (this.vulnerabilityFixRunner) {
+        this.vulnerabilityFixRunner(target);
+        this.appendLog(
+          'INFO',
+          'core',
+          `Dispatched dependency update for ${target.packageName} -> ${target.fixVersion} (${target.advisoryId}).`,
+        );
+      } else {
+        this.appendLog(
+          'WARN',
+          'core',
+          `Desktop advisory fix for ${target.packageName}@${target.fixVersion} requires running the workspace package manager update.`,
+        );
+      }
+      return target;
+    }
     this.vulnerabilities.update((prev) => prev.filter((item) => item.id !== id));
     this.appendLog(
       'INFO',
@@ -1094,6 +1122,19 @@ export class SecurityCenterService {
 
   // --- Process & Resource Monitor Actions ---
   restartProcess(id: string): ProcessSnapshotRow | null {
+    const target = this.processes().find((proc) => proc.id === id);
+    if (!target || !target.restartable) {
+      return null;
+    }
+    if (this.backend) {
+      this.appendLog(
+        'WARN',
+        'core',
+        `OS process telemetry is read-only for ${target.name} (PID ${target.pid}); refreshing live process list.`,
+      );
+      this.refreshProcesses();
+      return null;
+    }
     let updated: ProcessSnapshotRow | null = null;
     this.processes.update((prev) =>
       prev.map((proc) => {
@@ -1120,6 +1161,15 @@ export class SecurityCenterService {
   killProcess(id: string): boolean {
     const target = this.processes().find((proc) => proc.id === id);
     if (!target || !target.restartable) {
+      return false;
+    }
+    if (this.backend) {
+      this.appendLog(
+        'WARN',
+        'core',
+        `Direct OS process termination is disabled in read-only telemetry for ${target.name} (PID ${target.pid}).`,
+      );
+      this.refreshProcesses();
       return false;
     }
     this.processes.update((prev) =>

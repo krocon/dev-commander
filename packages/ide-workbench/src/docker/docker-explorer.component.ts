@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
@@ -146,6 +146,29 @@ function formatBytes(sizeBytes: number | null): string {
         <div class="dc-error-banner" role="alert">{{ err }}</div>
       }
 
+      @if (pendingDestructiveAction(); as pending) {
+        <div
+          class="dc-confirm-banner"
+          role="alertdialog"
+          aria-label="Confirm destructive Docker action"
+          (keydown.escape)="cancelDestructiveAction()"
+        >
+          <span class="dc-confirm-text">{{ pending.title }}</span>
+          <div class="dc-confirm-actions">
+            <button type="button" class="dc-action-btn" (click)="cancelDestructiveAction()">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="dc-action-btn dc-action-danger"
+              (click)="confirmDestructiveAction()"
+            >
+              {{ pending.confirmLabel }}
+            </button>
+          </div>
+        </div>
+      }
+
       <nav class="dc-tab-strip" role="tablist" aria-label="Docker sections">
         @for (tab of tabs; track tab.id) {
           <button
@@ -212,7 +235,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn"
-                [disabled]="!canStartSelected()"
+                [disabled]="!daemonStatus().available || !canStartSelected()"
                 (click)="runContainerAction('start')"
               >
                 Start
@@ -220,7 +243,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn"
-                [disabled]="!canStopSelected()"
+                [disabled]="!daemonStatus().available || !canStopSelected()"
                 (click)="runContainerAction('stop')"
               >
                 Stop
@@ -228,7 +251,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn"
-                [disabled]="!selectedContainer()"
+                [disabled]="!daemonStatus().available || !selectedContainer()"
                 (click)="runContainerAction('restart')"
               >
                 Restart
@@ -236,7 +259,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn"
-                [disabled]="!selectedContainer()"
+                [disabled]="!daemonStatus().available || !selectedContainer()"
                 (click)="togglePauseSelected()"
               >
                 {{ selectedContainer()?.state === 'paused' ? 'Unpause' : 'Pause' }}
@@ -244,7 +267,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn"
-                [disabled]="!selectedContainer()"
+                [disabled]="!daemonStatus().available || !selectedContainer()"
                 (click)="openSelectedLogs()"
               >
                 Logs
@@ -252,7 +275,7 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn dc-action-accent"
-                [disabled]="selectedContainer()?.state !== 'running'"
+                [disabled]="!daemonStatus().available || selectedContainer()?.state !== 'running'"
                 (click)="execShellInSelected()"
               >
                 Exec Shell
@@ -260,8 +283,8 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn dc-action-danger"
-                [disabled]="!selectedContainer()"
-                (click)="runContainerAction('remove')"
+                [disabled]="!daemonStatus().available || !selectedContainer()"
+                (click)="requestRemoveSelectedContainer()"
               >
                 Remove
               </button>
@@ -330,15 +353,15 @@ function formatBytes(sizeBytes: number | null): string {
                 type="button"
                 class="dc-action-btn"
                 [disabled]="!daemonStatus().available"
-                (click)="docker.pruneImages()"
+                (click)="requestPruneUnusedImages()"
               >
                 Prune Unused
               </button>
               <button
                 type="button"
                 class="dc-action-btn dc-action-danger"
-                [disabled]="!selectedImage()"
-                (click)="removeSelectedImage()"
+                [disabled]="!daemonStatus().available || !selectedImage()"
+                (click)="requestRemoveSelectedImage()"
               >
                 Remove
               </button>
@@ -512,8 +535,8 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn dc-action-danger"
-                [disabled]="!selectedVolume()"
-                (click)="removeSelectedVolume()"
+                [disabled]="!daemonStatus().available || !selectedVolume()"
+                (click)="requestRemoveSelectedVolume()"
               >
                 Remove
               </button>
@@ -551,8 +574,8 @@ function formatBytes(sizeBytes: number | null): string {
               <button
                 type="button"
                 class="dc-action-btn dc-action-danger"
-                [disabled]="!selectedNetwork()"
-                (click)="removeSelectedNetwork()"
+                [disabled]="!daemonStatus().available || !selectedNetwork()"
+                (click)="requestRemoveSelectedNetwork()"
               >
                 Remove
               </button>
@@ -1012,6 +1035,29 @@ function formatBytes(sizeBytes: number | null): string {
       flex-shrink: 0;
     }
 
+    .dc-confirm-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--dc-warning);
+      background: color-mix(in srgb, var(--dc-warning) 14%, var(--dc-bg-surface));
+      color: var(--dc-text);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .dc-confirm-text {
+      font-weight: 600;
+    }
+
+    .dc-confirm-actions {
+      display: inline-flex;
+      gap: 6px;
+    }
+
     .dc-tab-strip {
       display: flex;
       flex-wrap: wrap;
@@ -1350,7 +1396,7 @@ function formatBytes(sizeBytes: number | null): string {
     }
   `,
 })
-export class DockerExplorerComponent implements OnInit {
+export class DockerExplorerComponent {
   readonly docker = inject(DockerService);
 
   readonly autoInitialize = input<boolean>(true);
@@ -1583,10 +1629,89 @@ export class DockerExplorerComponent implements OnInit {
     });
   });
 
-  async ngOnInit(): Promise<void> {
-    if (this.autoInitialize()) {
-      await this.docker.initialize(this.workspaceRoot());
+  readonly pendingDestructiveAction = signal<{
+    readonly title: string;
+    readonly confirmLabel: string;
+    readonly run: () => Promise<void>;
+  } | null>(null);
+
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (this.autoInitialize()) {
+        void this.docker.initialize(root);
+      }
+    });
+  }
+
+  cancelDestructiveAction(): void {
+    this.pendingDestructiveAction.set(null);
+  }
+
+  async confirmDestructiveAction(): Promise<void> {
+    const pending = this.pendingDestructiveAction();
+    this.pendingDestructiveAction.set(null);
+    if (pending) {
+      await pending.run();
     }
+  }
+
+  requestRemoveSelectedContainer(): void {
+    const target = this.selectedContainer();
+    if (!target) {
+      return;
+    }
+    this.pendingDestructiveAction.set({
+      title: `Force-remove container "${target.name}"?`,
+      confirmLabel: 'Remove Container',
+      run: () => this.runContainerAction('remove'),
+    });
+  }
+
+  requestPruneUnusedImages(): void {
+    this.pendingDestructiveAction.set({
+      title: 'Prune all unused Docker images?',
+      confirmLabel: 'Prune Images',
+      run: async () => {
+        await this.docker.pruneImages();
+      },
+    });
+  }
+
+  requestRemoveSelectedImage(): void {
+    const img = this.selectedImage();
+    if (!img) {
+      return;
+    }
+    this.pendingDestructiveAction.set({
+      title: `Remove Docker image "${img.repository}:${img.tag}"?`,
+      confirmLabel: 'Remove Image',
+      run: () => this.removeSelectedImage(),
+    });
+  }
+
+  requestRemoveSelectedVolume(): void {
+    const vol = this.selectedVolume();
+    if (!vol) {
+      return;
+    }
+    this.pendingDestructiveAction.set({
+      title: `Remove Docker volume "${vol.name}"?`,
+      confirmLabel: 'Remove Volume',
+      run: () => this.removeSelectedVolume(),
+    });
+  }
+
+  requestRemoveSelectedNetwork(): void {
+    const net = this.selectedNetwork();
+    if (!net) {
+      return;
+    }
+    this.pendingDestructiveAction.set({
+      title: `Remove Docker network "${net.name}"?`,
+      confirmLabel: 'Remove Network',
+      run: () => this.removeSelectedNetwork(),
+    });
   }
 
   tabCount(tabId: DockerTabId): number {
@@ -1717,8 +1842,8 @@ export class DockerExplorerComponent implements OnInit {
       return;
     }
     const ctx = this.workspaceRoot() ?? '.';
-    const fullDf =
-      df.startsWith('/') || df.includes(':\\') ? df : `${ctx.replace(/\/+$/, '')}/${df}`;
+    const isAbs = /^(?:[a-zA-Z]:[\\/]|\/)/.test(df);
+    const fullDf = isAbs ? df : `${ctx.replace(/[\\/]+$/, '')}/${df}`;
     this.buildFormOpen.set(false);
     await this.docker.buildImage(fullDf, ctx, tag);
   }

@@ -20,6 +20,7 @@ import {
 } from './http-client.models';
 
 export interface HttpClientBackendApi {
+  readonly isBrowserFake?: boolean;
   parseDocument(content: string): Promise<HttpDocument>;
   listEnvironments(baseDir?: string | null): Promise<readonly HttpEnvironment[]>;
   executeRequest(
@@ -177,6 +178,25 @@ export function createPresetDraft(preset: HttpPresetId): HttpRequestDraft {
 
 export function createDefaultHttpRequestDraft(): HttpRequestDraft {
   return createPresetDraft('projects');
+}
+
+export function createEmptyHttpRequestDraft(): HttpRequestDraft {
+  return {
+    id: 'draft-empty',
+    name: 'request',
+    title: 'New HTTP Request',
+    method: 'GET',
+    url: '',
+    queryParams: [],
+    headers: [{ name: 'Accept', value: 'application/json', enabled: true }],
+    auth: createEmptyAuthConfig(),
+    bodyMode: 'none',
+    body: '',
+    graphqlVariables: '',
+    assertions: [],
+    noRedirect: false,
+    timeoutMs: 10_000,
+  };
 }
 
 export function formatHttpBytes(bytes: number): string {
@@ -1286,6 +1306,7 @@ export function generateCodeSnippet(
  * work without a Tauri backend or external network access.
  */
 export class BrowserHttpClientFake implements HttpClientBackendApi {
+  readonly isBrowserFake = true;
   private readonly environments: readonly HttpEnvironment[] = [
     {
       name: 'dev',
@@ -1779,10 +1800,14 @@ export class HttpClientService {
   private readonly injectedApi = inject(HTTP_CLIENT_BACKEND_API, { optional: true });
   private readonly api: HttpClientBackendApi = this.injectedApi ?? new BrowserHttpClientFake();
 
-  readonly usingBrowserFake = signal<boolean>(this.injectedApi === null);
+  readonly usingBrowserFake = signal<boolean>(this.api.isBrowserFake === true);
   readonly environments = signal<readonly HttpEnvironment[]>([]);
   readonly activeEnvironmentName = signal<string>('dev');
-  readonly draft = signal<HttpRequestDraft>(createDefaultHttpRequestDraft());
+  readonly draft = signal<HttpRequestDraft>(
+    this.api.isBrowserFake === true
+      ? createDefaultHttpRequestDraft()
+      : createEmptyHttpRequestDraft(),
+  );
   readonly response = signal<HttpResponseData | null>(null);
   readonly history = signal<readonly HttpHistoryEntry[]>([]);
   readonly sending = signal<boolean>(false);

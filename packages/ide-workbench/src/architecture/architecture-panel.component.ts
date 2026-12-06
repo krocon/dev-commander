@@ -5,6 +5,7 @@ import {
   computed,
   effect,
   inject,
+  input,
   output,
   signal,
   viewChild,
@@ -78,15 +79,17 @@ function isJsdomEnvironment(): boolean {
         </div>
 
         <div class="dc-arch-actions" role="toolbar" aria-label="Graph export actions">
-          <button
-            type="button"
-            class="dc-icon-btn"
-            title="Open Architecture Graph in Editor Tab"
-            aria-label="Open Architecture Graph in Editor Tab"
-            (click)="openInEditorTab.emit()"
-          >
-            <dc-icon name="external-link" [size]="13" />
-          </button>
+          @if (!inEditorTab()) {
+            <button
+              type="button"
+              class="dc-icon-btn"
+              title="Open Architecture Graph in Editor Tab"
+              aria-label="Open Architecture Graph in Editor Tab"
+              (click)="openInEditorTab.emit()"
+            >
+              <dc-icon name="external-link" [size]="13" />
+            </button>
+          }
           <button
             type="button"
             class="dc-icon-btn"
@@ -617,6 +620,7 @@ export class ArchitecturePanelComponent implements AfterViewInit {
 
   readonly openLocation = output<ArchOpenLocationEvent>();
   readonly runAffectedTests = output<ArchRunAffectedTestsEvent>();
+  readonly inEditorTab = input<boolean>(false);
   readonly openInEditorTab = output<void>();
 
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>('graphCanvas');

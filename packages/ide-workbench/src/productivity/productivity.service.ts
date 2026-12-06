@@ -75,7 +75,24 @@ export interface ProductivityBackendApi {
   applySafeMove(workspaceRoot: string, oldPath: string, newPath: string): Promise<SafeMovePreview>;
   checkSafeDelete(workspaceRoot: string, targetPath: string): Promise<SafeDeleteCheckResult>;
   listLocalHistory(filePath: string): Promise<readonly TimelineEntry[]>;
+  putLocalHistoryLabel?(filePath: string, label: string, content: string): Promise<void>;
 }
+
+export interface ProductivitySsrFileApplyPayload {
+  readonly filePath: string;
+  readonly line: number;
+  readonly matchedText: string;
+  readonly replacementText: string;
+  readonly updatedContent?: string;
+}
+
+export type ProductivitySsrFileWriter = (
+  payload: ProductivitySsrFileApplyPayload,
+) => Promise<boolean> | boolean;
+
+export type ProductivityHttpScratchRunner = (
+  content: string,
+) => Promise<{ readonly status: 'ok' | 'error'; readonly output: string }>;
 
 export const PRODUCTIVITY_BACKEND_API = new InjectionToken<ProductivityBackendApi | null>(
   'DC_PRODUCTIVITY_BACKEND_API',
@@ -892,6 +909,16 @@ export class ProductivityService {
   private readonly document = inject(DOCUMENT);
   private readonly backend = inject(PRODUCTIVITY_BACKEND_API, { optional: true });
   private idCounter = 100;
+  private ssrFileWriter: ProductivitySsrFileWriter | null = null;
+  private httpScratchRunner: ProductivityHttpScratchRunner | null = null;
+
+  setSsrFileWriter(writer: ProductivitySsrFileWriter | null): void {
+    this.ssrFileWriter = writer;
+  }
+
+  setHttpScratchRunner(runner: ProductivityHttpScratchRunner | null): void {
+    this.httpScratchRunner = runner;
+  }
 
   readonly isDesktopBacked = this.backend !== null;
   readonly workspaceRoot = signal<string>('');
@@ -1029,11 +1056,10 @@ export class ProductivityService {
 
   readonly filteredTimelineEntries = computed<readonly TimelineEntry[]>(() => {
     const filter = this.timelineSourceFilter();
-    const active = this.activeFilePath();
-    const allForFile = this.timelineEntries().filter(
-      (entry) => !active || entry.filePath === active,
-    );
-    const list = allForFile.length > 0 ? allForFile : this.timelineEntries();
+    const active = this.activeFilePath().trim();
+    const list = active
+      ? this.timelineEntries().filter((entry) => entry.filePath === active)
+      : this.timelineEntries();
     return list
       .filter((entry) => filter === 'all' || entry.source === filter)
       .slice()
@@ -1433,11 +1459,40 @@ export class ProductivityService {
           .split(/\r?\n/)
           .map((line) => line.trim())
           .find((line) => /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/i.test(line));
-        output = requestLine
-          ? `HTTP dry-run: ${requestLine} -> 200 OK (simulated browser preview)`
-          : 'No HTTP request verb line found (expected e.g. GET http://localhost:1460).';
         if (!requestLine) {
           status = 'error';
+          output = 'No HTTP request verb line found (expected e.g. GET http://localhost:1460).';
+        } else if (this.httpScratchRunner) {
+          output = `Executing ${requestLine} via HTTP Client...`;
+          const runner = this.httpScratchRunner;
+          void runner(target.content)
+            .then((res) => {
+              this.scratches.update((prev) =>
+                prev.map((item) =>
+                  item.id === id
+                    ? { ...item, lastRunStatus: res.status, lastRunOutput: res.output }
+                    : item,
+                ),
+              );
+            })
+            .catch((err) => {
+              this.scratches.update((prev) =>
+                prev.map((item) =>
+                  item.id === id
+                    ? {
+                        ...item,
+                        lastRunStatus: 'error',
+                        lastRunOutput: `HTTP execution failed: ${err instanceof Error ? err.message : String(err)}`,
+                      }
+                    : item,
+                ),
+              );
+            });
+        } else {
+          status = this.backend ? 'error' : 'ok';
+          output = this.backend
+            ? `HTTP runner unavailable for ${requestLine}. Open the HTTP Client panel to send live requests.`
+            : `Parsed HTTP request: ${requestLine} (open HTTP Client to execute).`;
         }
         break;
       }
@@ -1562,6 +1617,7 @@ export class ProductivityService {
       return false;
     }
 
+    let updatedContent: string | undefined;
     this.ssrCorpus.update((docs) =>
       docs.map((doc) => {
         if (doc.filePath !== target.filePath) {
@@ -1572,9 +1628,24 @@ export class ProductivityService {
         if (idx >= 0 && idx < lines.length) {
           lines[idx] = lines[idx].replace(target.matchedText, target.replacementPreview);
         }
-        return { ...doc, content: lines.join('\n') };
+        updatedContent = lines.join('\n');
+        return { ...doc, content: updatedContent };
       }),
     );
+
+    if (this.ssrFileWriter) {
+      void Promise.resolve(
+        this.ssrFileWriter({
+          filePath: target.filePath,
+          line: target.line,
+          matchedText: target.matchedText,
+          replacementText: target.replacementPreview,
+          updatedContent,
+        }),
+      ).catch(() => {
+        // Keep UI responsive; writer surfaces toast diagnostics on disk failure.
+      });
+    }
 
     this.ssrMatches.update((prev) =>
       prev.map((m) => (m.id === matchId ? { ...m, applied: true } : m)),
@@ -1616,6 +1687,10 @@ export class ProductivityService {
     const cleaned = symbolName.trim() || this.callHierarchyTarget();
     this.callHierarchyTarget.set(cleaned);
     this.callHierarchyDirection.set(nextDir);
+    if (this.backend) {
+      this.callHierarchy.set([]);
+      return;
+    }
     this.callHierarchy.set(buildCallHierarchyTree(cleaned, nextDir));
   }
 
@@ -1628,6 +1703,10 @@ export class ProductivityService {
     const cleaned = typeName.trim() || this.typeHierarchyTarget();
     this.typeHierarchyTarget.set(cleaned);
     this.typeHierarchyDirection.set(nextDir);
+    if (this.backend) {
+      this.typeHierarchy.set([]);
+      return;
+    }
     this.typeHierarchy.set(buildTypeHierarchyTree(cleaned, nextDir));
   }
 
@@ -1660,6 +1739,11 @@ export class ProductivityService {
       currentContent: currentContent ?? snapshotContent,
     };
     this.timelineEntries.update((prev) => [entry, ...prev]);
+    if (this.backend?.putLocalHistoryLabel && filePath) {
+      void this.backend.putLocalHistoryLabel(filePath, title, snapshotContent).catch(() => {
+        // Keep local snapshot in memory if persistence fails.
+      });
+    }
     return entry;
   }
 

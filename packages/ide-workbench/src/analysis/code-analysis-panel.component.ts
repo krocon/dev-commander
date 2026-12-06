@@ -53,6 +53,13 @@ const HOTSPOT_OPTIONS: readonly HotspotOption[] = [
 
 const CLONE_FILTERS: readonly ('all' | CloneType)[] = ['all', 'type-1', 'type-2'];
 
+export interface AnalysisExportEvent {
+  readonly filename: string;
+  readonly format: 'csv' | 'json';
+  readonly content: string;
+  readonly mimeType: string;
+}
+
 @Component({
   selector: 'dc-code-analysis-panel',
   imports: [DataGridComponent, DcIconComponent],
@@ -786,6 +793,7 @@ export class CodeAnalysisPanelComponent {
   readonly compareClonesRequested = output<CloneComparePayload>();
   readonly safeDeleteRequested = output<readonly DeadCodeRow[]>();
   readonly invalidateCachesRequested = output<void>();
+  readonly exportMetricsRequested = output<AnalysisExportEvent>();
 
   readonly tabs = ANALYSIS_TABS;
   readonly hotspotOptions = HOTSPOT_OPTIONS;
@@ -951,7 +959,10 @@ export class CodeAnalysisPanelComponent {
   exportMetrics(format: 'csv' | 'json'): void {
     const content =
       format === 'csv' ? this.store.exportMetricsCsv() : this.store.exportMetricsJson();
-    this.exportNotice.set(`Prepared ${format.toUpperCase()} export (${content.length} bytes)`);
+    const mimeType = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
+    const filename = `dev-commander-metrics-${Date.now()}.${format}`;
+    this.exportMetricsRequested.emit({ filename, format, content, mimeType });
+    this.exportNotice.set(`Exported ${filename} (${content.length} bytes)`);
   }
 
   triggerCompareClones(group: CloneGroupRow): void {
@@ -967,7 +978,6 @@ export class CodeAnalysisPanelComponent {
       return;
     }
     this.safeDeleteRequested.emit(selected);
-    this.store.removeDeadCodeItems(selected.map((item) => item.id));
     this.selectedDeadCodeIndex.set(0);
   }
 

@@ -402,6 +402,14 @@ export class CollabService {
     return req;
   }
 
+  readonly activeEditorFilePath = signal<string>('');
+  readonly activeEditorLine = signal<number>(1);
+
+  setActiveEditorLocation(filePath: string, lineNumber = 1): void {
+    this.activeEditorFilePath.set(filePath.trim());
+    this.activeEditorLine.set(Math.max(1, lineNumber));
+  }
+
   approveGuest(requestId: string, role?: Exclude<CollabRole, 'host'>): CollabParticipant | null {
     const req = this.pendingRequests().find((r) => r.id === requestId);
     if (!req) {
@@ -412,6 +420,8 @@ export class CollabService {
     const nextToken =
       COLLAB_COLOR_PALETTE.find((tok) => !usedTokens.has(tok)) ??
       COLLAB_COLOR_PALETTE[this.participants().length % COLLAB_COLOR_PALETTE.length];
+    const hostActiveFile =
+      this.activeEditorFilePath() || this.participants().find((p) => p.isLocal)?.activeFile || '';
 
     const joined: CollabParticipant = {
       id: `guest-${req.id}`,
@@ -420,10 +430,10 @@ export class CollabService {
       role: assignedRole,
       isLocal: false,
       colorToken: nextToken,
-      activeFile: 'apps/ide/src/app/app.ts',
-      line: 12,
-      column: 4,
-      selectionEndCol: 18,
+      activeFile: hostActiveFile,
+      line: this.activeEditorLine(),
+      column: 1,
+      selectionEndCol: 1,
       canRunTerminal: assignedRole === 'terminal',
       canControlDebugger: assignedRole === 'debugger',
       online: true,
@@ -530,16 +540,26 @@ export class CollabService {
     }
   }
 
-  spotlightAll(filePath = 'apps/ide/src/app/app.ts', lineNumber = 42): void {
-    const notice = `Spotlight sent: invited all participants to ${filePath}:${lineNumber}.`;
+  spotlightAll(filePath?: string, lineNumber?: number): void {
+    const resolvedFile =
+      filePath?.trim() ||
+      this.activeEditorFilePath() ||
+      this.participants().find((p) => p.isLocal)?.activeFile ||
+      '';
+    const resolvedLine = lineNumber ?? this.activeEditorLine();
+    if (!resolvedFile) {
+      this.statusMessage.set('Open a file in the editor before spotlighting participants.');
+      return;
+    }
+    const notice = `Spotlight sent: invited all participants to ${resolvedFile}:${resolvedLine}.`;
     this.spotlightNotice.set(notice);
     this.statusMessage.set(notice);
     if (this.backend) {
-      void this.backend.spotlightAll(filePath, lineNumber, 1).catch(() => {});
+      void this.backend.spotlightAll(resolvedFile, resolvedLine, 1).catch(() => {});
     }
-    this.sendChatMessage(`Focus all participants here -> ${filePath}:${lineNumber}`, {
-      filePath,
-      lineNumber,
+    this.sendChatMessage(`Focus all participants here -> ${resolvedFile}:${resolvedLine}`, {
+      filePath: resolvedFile,
+      lineNumber: resolvedLine,
     });
   }
 

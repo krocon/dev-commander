@@ -100,6 +100,8 @@ pub struct K8sPodInfo {
     #[serde(default)]
     pub containers: Vec<String>,
     #[serde(default)]
+    pub ports: Vec<u16>,
+    #[serde(default)]
     pub labels: BTreeMap<String, String>,
 }
 
@@ -116,6 +118,8 @@ pub struct K8sWorkloadInfo {
     pub image: String,
     pub age: String,
     pub rollout_revision: u32,
+    #[serde(default)]
+    pub ports: Vec<u16>,
 }
 
 /// Kubernetes Service summary.

@@ -467,6 +467,10 @@ export class CodeAnalysisService {
   );
 
   resetWorkspace(): void {
+    const prevRoot = this.workspaceRoot();
+    if (this.backend && prevRoot) {
+      void this.backend.cancelBackgroundIndex(prevRoot);
+    }
     this.workspaceRoot.set('');
     this.symbolSearchResults.set([]);
     if (this.backend) {
@@ -483,7 +487,13 @@ export class CodeAnalysisService {
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const trimmed = workspaceRoot.trim();
     if (!trimmed) {
+      this.resetWorkspace();
       return;
+    }
+    const prevRoot = this.workspaceRoot();
+    const switchedWorkspace = prevRoot !== '' && prevRoot !== trimmed;
+    if (switchedWorkspace && this.backend) {
+      void this.backend.cancelBackgroundIndex(prevRoot);
     }
     this.workspaceRoot.set(trimmed);
     const backend = this.backend;
@@ -491,26 +501,45 @@ export class CodeAnalysisService {
       return;
     }
 
-    this.indexStatus.update((prev) => ({
-      ...prev,
-      isIndexing: true,
-      paused: false,
-      statusMessage: 'Starting background workspace indexer...',
-    }));
+    if (switchedWorkspace) {
+      this.hasLiveIndex.set(false);
+      this.metrics.set([]);
+      this.clones.set([]);
+      this.deadCodeItems.set([]);
+      this.symbolSearchResults.set([]);
+      this.moveSymbolPreviews.set([]);
+      this.indexStatus.set({
+        ...EMPTY_DESKTOP_INDEX_STATUS,
+        isIndexing: true,
+        paused: false,
+        statusMessage: 'Starting background workspace indexer...',
+      });
+    } else {
+      this.indexStatus.update((prev) => ({
+        ...prev,
+        isIndexing: true,
+        paused: false,
+        statusMessage: 'Starting background workspace indexer...',
+      }));
+    }
 
     try {
       await backend.startBackgroundIndex(trimmed, (event) => {
         this.applyProgressEvent(trimmed, event);
       });
     } catch (err) {
-      this.indexStatus.update((prev) => ({
-        ...prev,
-        isIndexing: false,
-        statusMessage: `Background indexer error: ${err instanceof Error ? err.message : String(err)}`,
-      }));
+      if (this.workspaceRoot() === trimmed) {
+        this.indexStatus.update((prev) => ({
+          ...prev,
+          isIndexing: false,
+          statusMessage: `Background indexer error: ${err instanceof Error ? err.message : String(err)}`,
+        }));
+      }
     }
 
-    await this.refreshAnalysisFromBackend(trimmed);
+    if (this.workspaceRoot() === trimmed) {
+      await this.refreshAnalysisFromBackend(trimmed);
+    }
   }
 
   async refreshAnalysisFromBackend(workspaceRoot = this.workspaceRoot()): Promise<void> {
@@ -526,8 +555,11 @@ export class CodeAnalysisService {
       backend.getDeadCode(workspaceRoot),
     ]);
 
+    if (this.workspaceRoot() !== workspaceRoot) {
+      return;
+    }
     if (statsRes.status === 'fulfilled') {
-      this.applyIndexStats(statsRes.value, 'Index up to date (SQLite WAL + FTS5)');
+      this.applyIndexStats(statsRes.value, 'Index up to date (SQLite WAL + FTS5)', workspaceRoot);
     }
     if (metricsRes.status === 'fulfilled') {
       this.metrics.set(metricsRes.value);
@@ -653,6 +685,9 @@ export class CodeAnalysisService {
   }
 
   private applyProgressEvent(workspaceRoot: string, event: BackendIndexProgressEvent): void {
+    if (workspaceRoot !== this.workspaceRoot()) {
+      return;
+    }
     const phase = event.phase.toLowerCase();
     const active = phase === 'scanning' || phase === 'indexing';
     this.indexStatus.update((prev) => ({
@@ -679,6 +714,7 @@ export class CodeAnalysisService {
               phase === 'watching'
                 ? `Watching ${stats.indexedFiles} indexed files (SQLite WAL + FTS5)`
                 : `Indexed ${stats.indexedFiles} files (${stats.totalSymbols} symbols)`,
+              workspaceRoot,
             ),
           )
           .catch(() => {
@@ -688,12 +724,19 @@ export class CodeAnalysisService {
     }
   }
 
-  private applyIndexStats(stats: BackendIndexStats, message: string): void {
+  private applyIndexStats(
+    stats: BackendIndexStats,
+    message: string,
+    workspaceRoot = this.workspaceRoot(),
+  ): void {
+    if (workspaceRoot !== this.workspaceRoot()) {
+      return;
+    }
     this.hasLiveIndex.set(true);
     this.indexStatus.update((prev) => ({
       ...prev,
       indexedFiles: stats.indexedFiles,
-      totalFiles: Math.max(stats.indexedFiles, prev.totalFiles),
+      totalFiles: stats.indexedFiles,
       indexedSymbols: stats.totalSymbols,
       indexedImports: stats.totalImports,
       isIndexing: false,
@@ -801,6 +844,26 @@ export class CodeAnalysisService {
     const before = this.deadCodeItems().length;
     this.deadCodeItems.update((prev) => prev.filter((item) => !idSet.has(item.id)));
     return before - this.deadCodeItems().length;
+  }
+
+  async safeDeleteItems(
+    rows: readonly DeadCodeRow[],
+    verifyCanDelete: (row: DeadCodeRow) => Promise<boolean> | boolean,
+  ): Promise<{ readonly removedIds: readonly string[]; readonly blockedIds: readonly string[] }> {
+    const removedIds: string[] = [];
+    const blockedIds: string[] = [];
+    for (const row of rows) {
+      const canDelete = await Promise.resolve(verifyCanDelete(row));
+      if (canDelete) {
+        removedIds.push(row.id);
+      } else {
+        blockedIds.push(row.id);
+      }
+    }
+    if (removedIds.length > 0) {
+      this.removeDeadCodeItems(removedIds);
+    }
+    return { removedIds, blockedIds };
   }
 
   // --- Move Symbol Preview Actions ---

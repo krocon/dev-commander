@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
 import { TableModelIf, TableOptions } from '@guiexpert/table';
 import { DebugConsoleComponent } from './debug-console.component';
@@ -903,7 +903,9 @@ interface NewBreakpointDraft {
 
     .dc-tool-btn {
       padding: 0 5px;
-      background: var(--dc-bg-surface);
+      background: var(--dc-bg-control);
+      color: var(--dc-text);
+      border-color: var(--dc-border);
     }
 
     .dc-tool-btn:hover:not(:disabled),
@@ -915,7 +917,8 @@ interface NewBreakpointDraft {
     .dc-tool-btn:disabled,
     .dc-chip-btn:disabled,
     .dc-mini-btn:disabled {
-      opacity: 0.42;
+      opacity: 0.72;
+      color: var(--dc-text-muted);
       cursor: not-allowed;
     }
 
@@ -1158,7 +1161,7 @@ interface NewBreakpointDraft {
     }
   `,
 })
-export class DebugPanelComponent implements OnInit {
+export class DebugPanelComponent {
   readonly debug = inject(DebugService);
 
   readonly autoInitialize = input<boolean>(true);
@@ -1285,10 +1288,13 @@ export class DebugPanelComponent implements OnInit {
     }
   });
 
-  async ngOnInit(): Promise<void> {
-    if (this.autoInitialize()) {
-      await this.debug.initialize(this.workspaceRoot());
-    }
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (this.autoInitialize()) {
+        void this.debug.initialize(root);
+      }
+    });
   }
 
   onLaunchConfigChange(event: Event): void {

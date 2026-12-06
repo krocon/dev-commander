@@ -1488,6 +1488,7 @@ export function createAiBackend(): AiBackendApi {
  * Never extends `BrowserDebugBackendFake` and never simulates fake stepping or variables.
  */
 export class TauriDebugBackend implements DebugBackendApi {
+  readonly isBrowserFake = false;
   async detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]> {
     return invokeCommand<DetectedDebugAdapter[]>('debug_detect_adapters', {
       workspaceRoot: workspaceRoot ?? null,
@@ -1748,6 +1749,7 @@ const EMPTY_COVERAGE_REPORT: CoverageReport = {
  * Never extends `BrowserTestBackendFake`.
  */
 export class TauriTestBackend implements TestBackendApi {
+  readonly isBrowserFake = false;
   async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
     if (!workspaceRoot?.trim()) {
       return {
@@ -1852,6 +1854,7 @@ export class TauriTestBackend implements TestBackendApi {
  * Never extends `BrowserHttpClientFake` and never fabricates `200 OK` responses on failure.
  */
 export class TauriHttpClientBackend implements HttpClientBackendApi {
+  readonly isBrowserFake = false;
   private draftToRequestBlock(
     draft: HttpRequestDraft,
     options?: Partial<HttpExecutionOptions>,
@@ -2089,10 +2092,18 @@ export class TauriHttpClientBackend implements HttpClientBackendApi {
 }
 
 export class TauriExtensionsBackend implements ExtensionsBackendApi {
-  async listExtensions(profileId?: string): Promise<readonly InstalledExtension[]> {
+  private lastWorkspaceRoot: string | null = null;
+
+  async listExtensions(
+    profileId?: string,
+    workspaceRoot?: string | null,
+  ): Promise<readonly InstalledExtension[]> {
+    if (workspaceRoot !== undefined) {
+      this.lastWorkspaceRoot = workspaceRoot?.trim() || null;
+    }
     try {
       return await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
-        workspaceRoot: null,
+        workspaceRoot: this.lastWorkspaceRoot,
         profileId: profileId ?? 'default',
         configDir: null,
       });
@@ -3209,6 +3220,15 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
       snapshotContent: '',
     }));
   }
+
+  async putLocalHistoryLabel(filePath: string, label: string, content: string): Promise<void> {
+    await invokeCommand('local_history_put_label', {
+      filePath,
+      content,
+      label,
+      configDir: null,
+    });
+  }
 }
 
 interface RustWorkspaceTask {
@@ -3782,8 +3802,14 @@ export class TauriWebStudioBackend implements WebStudioBackendApi {
   }
 
   async getCdpSnapshot(): Promise<BackendDevToolsSnapshot> {
-    return invokeCommand<BackendDevToolsSnapshot>('devtools_cdp_snapshot');
+    const raw = await invokeCommand<RustDevToolsSnapshot>('devtools_cdp_snapshot');
+    return mapRustDevToolsSnapshot(raw);
   }
+}
+
+export function extractCrossPlatformBasename(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter((p) => p.length > 0);
+  return parts[parts.length - 1] ?? filePath;
 }
 
 interface RustHeapSnapshotDeltaRow {
@@ -3854,7 +3880,7 @@ export class TauriProfilerBackend implements ProfilerBackendApi {
       retainedDeltaKb: Math.round(r.deltaRetainedBytes / 1024),
       leakSuspect: r.isSuspectedLeak,
       filePath: afterPath,
-      relPath: afterPath.split('/').pop() ?? afterPath,
+      relPath: extractCrossPlatformBasename(afterPath),
       line: 1,
     }));
   }
@@ -4318,6 +4344,7 @@ interface RustK8sPodInfo {
   readonly age: string;
   readonly node: string;
   readonly containers: readonly string[];
+  readonly ports?: readonly number[];
 }
 
 interface RustK8sWorkloadInfo {
@@ -4328,6 +4355,7 @@ interface RustK8sWorkloadInfo {
   readonly readyReplicas: number;
   readonly image: string;
   readonly age: string;
+  readonly ports?: readonly number[];
 }
 
 interface RustK8sServiceInfo {
@@ -4464,21 +4492,29 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
     const configs = await invokeCommand<RustDevContainerConfig[]>('remote_discover_devcontainers', {
       workspaceRoot,
     });
-    return configs.map((c, idx) => ({
-      id: `dc-${idx + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-      name: c.name,
-      configPath: c.sourcePath ?? '.devcontainer/devcontainer.json',
-      sourceKind: c.dockerComposeFile.length > 0 ? 'compose' : c.image ? 'image' : 'dockerfile',
-      imageOrService:
-        c.image ??
-        (c.dockerComposeFile.length > 0
-          ? `${c.dockerComposeFile[0]} (${c.service ?? 'app'})`
-          : 'Dockerfile'),
-      workspaceFolder: c.workspaceFolder ?? '/workspaces/project',
-      forwardPorts: [...c.forwardPorts],
-      postCreateCommand: c.postCreateCommand ?? null,
-      status: 'stopped',
-    }));
+    return configs.map((c, idx) => {
+      const normalizedSource = (c.sourcePath ?? '').replace(/\\/g, '/');
+      const slashIdx = normalizedSource.lastIndexOf('/');
+      const configDir = slashIdx > 0 ? normalizedSource.slice(0, slashIdx) : null;
+      return {
+        id: `dc-${idx + 1}-${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        name: c.name,
+        configPath: c.sourcePath ?? '.devcontainer/devcontainer.json',
+        sourceKind: c.dockerComposeFile.length > 0 ? 'compose' : c.image ? 'image' : 'dockerfile',
+        imageOrService:
+          c.image ??
+          (c.dockerComposeFile.length > 0
+            ? `${c.dockerComposeFile[0]} (${c.service ?? 'app'})`
+            : 'Dockerfile'),
+        workspaceFolder: c.workspaceFolder ?? '/workspaces/project',
+        forwardPorts: [...c.forwardPorts],
+        postCreateCommand: c.postCreateCommand ?? null,
+        status: 'stopped',
+        dockerComposeFiles: [...c.dockerComposeFile],
+        serviceName: c.service ?? null,
+        configDir,
+      };
+    });
   }
 
   async startDevContainer(
@@ -4488,6 +4524,12 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
     onLog: (line: string) => void,
   ): Promise<{ readonly started: boolean; readonly containerId: string | null }> {
     const channel = createIpcChannel<string>(onLog);
+    const composeFiles =
+      item.dockerComposeFiles && item.dockerComposeFiles.length > 0
+        ? [...item.dockerComposeFiles]
+        : item.sourceKind === 'compose'
+          ? ['docker-compose.yml']
+          : [];
     const res = await invokeCommand<{
       readonly started: boolean;
       readonly containerId?: string | null;
@@ -4497,8 +4539,8 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
         name: item.name,
         image: item.sourceKind === 'image' ? item.imageOrService : null,
         build: null,
-        dockerComposeFile: item.sourceKind === 'compose' ? ['docker-compose.yml'] : [],
-        service: null,
+        dockerComposeFile: composeFiles,
+        service: item.serviceName ?? null,
         workspaceFolder: item.workspaceFolder,
         forwardPorts: [...item.forwardPorts],
         remoteEnv: {},
@@ -4514,7 +4556,7 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
         sourcePath: item.configPath,
       },
       workspaceTrusted,
-      configDir: null,
+      configDir: item.configDir ?? null,
       onLog: channel,
     });
     return { started: res.started, containerId: res.containerId ?? null };
@@ -4589,7 +4631,7 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
         node: p.node,
         replicas: 1,
         containers: [...p.containers],
-        ports: [8080],
+        ports: [...(p.ports ?? [])],
       });
     }
     for (const w of workloads) {
@@ -4608,7 +4650,7 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
         node: 'cluster-wide',
         replicas: w.desiredReplicas,
         containers: [w.image],
-        ports: [8080],
+        ports: [...(w.ports ?? [])],
       });
     }
     for (const s of services) {
@@ -4831,10 +4873,20 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
     kind: string,
     name: string,
   ): Promise<string> {
+    const rustKind =
+      kind === 'Pod' || kind === 'pod'
+        ? 'pod'
+        : kind === 'StatefulSet' || kind === 'statefulSet'
+          ? 'statefulSet'
+          : kind === 'Service' || kind === 'service'
+            ? 'service'
+            : kind === 'Ingress' || kind === 'ingress'
+              ? 'ingress'
+              : 'deployment';
     return invokeCommand<string>('k8s_get_resource_yaml_live', {
       context,
       namespace,
-      kind,
+      kind: rustKind,
       name,
     });
   }
@@ -4947,9 +4999,31 @@ function mapRustCollabParticipant(
   };
 }
 
+export function parseCollabCodeRef(
+  raw: string | null | undefined,
+): { readonly filePath: string; readonly lineNumber: number } | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const lastColon = trimmed.lastIndexOf(':');
+  if (lastColon <= 0 || lastColon === trimmed.length - 1) {
+    return null;
+  }
+  const filePath = trimmed.slice(0, lastColon);
+  const lineStr = trimmed.slice(lastColon + 1);
+  if (!/^\d+$/.test(lineStr)) {
+    return null;
+  }
+  const lineNumber = Number.parseInt(lineStr, 10);
+  if (!filePath || !Number.isFinite(lineNumber) || lineNumber < 1) {
+    return null;
+  }
+  return { filePath, lineNumber };
+}
+
 function mapRustCollabChat(msg: RustCollabChatMessage): CollabChatEntry {
-  const refParts = msg.codeRef?.split(':');
-  const lineNum = refParts?.[1] ? Number.parseInt(refParts[1], 10) : Number.NaN;
+  const parsedRef = parseCollabCodeRef(msg.codeRef);
   const ts = msg.timestampMs > 0 ? new Date(msg.timestampMs) : new Date();
   return {
     id: msg.id,
@@ -4958,10 +5032,7 @@ function mapRustCollabChat(msg: RustCollabChatMessage): CollabChatEntry {
     colorToken: msg.senderId === 'host' ? '--dc-collab-1' : '--dc-collab-2',
     timestamp: `${String(ts.getHours()).padStart(2, '0')}:${String(ts.getMinutes()).padStart(2, '0')}`,
     text: msg.text,
-    codeRef:
-      refParts?.[0] && Number.isFinite(lineNum)
-        ? { filePath: refParts[0], lineNumber: lineNum }
-        : null,
+    codeRef: parsedRef,
   };
 }
 

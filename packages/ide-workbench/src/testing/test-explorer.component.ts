@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import {
   DataGridComponent,
   DcFileIconComponent,
@@ -1240,7 +1240,7 @@ const TEST_EXPLORER_TABS: readonly { readonly id: TestExplorerTabId; readonly la
     }
   `,
 })
-export class TestExplorerComponent implements OnInit {
+export class TestExplorerComponent {
   readonly runner = inject(TestRunnerService);
 
   readonly autoInitialize = input<boolean>(true);
@@ -1297,10 +1297,13 @@ export class TestExplorerComponent implements OnInit {
     });
   });
 
-  async ngOnInit(): Promise<void> {
-    if (this.autoInitialize()) {
-      await this.runner.initialize(this.workspaceRoot());
-    }
+  constructor() {
+    effect(() => {
+      const root = this.workspaceRoot();
+      if (this.autoInitialize()) {
+        void this.runner.initialize(root);
+      }
+    });
   }
 
   frameworkLabel(framework: TestFramework): string {

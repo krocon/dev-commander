@@ -852,6 +852,28 @@ fn validate_k8s_resource_target(value: &str) -> DcResult<()> {
     Ok(())
 }
 
+fn extract_container_ports(containers: Option<&Vec<Value>>) -> Vec<u16> {
+    let mut ports = Vec::new();
+    let Some(arr) = containers else {
+        return ports;
+    };
+    for container in arr {
+        let Some(port_list) = container.get("ports").and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in port_list {
+            if let Some(port_u64) = entry.get("containerPort").and_then(Value::as_u64)
+                && let Ok(port) = u16::try_from(port_u64)
+                && port > 0
+                && !ports.contains(&port)
+            {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
 /// Parses `kubectl get pods -o json` output into [`K8sPodInfo`] entries.
 pub fn parse_kubectl_pods_json(raw: &str) -> DcResult<Vec<K8sPodInfo>> {
     let doc: Value = serde_json::from_str(raw).map_err(|err| {
@@ -891,15 +913,17 @@ pub fn parse_kubectl_pods_json(raw: &str) -> DcResult<Vec<K8sPodInfo>> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let containers: Vec<String> = spec
+        let containers_arr = spec
             .and_then(|s| s.get("containers"))
-            .and_then(Value::as_array)
+            .and_then(Value::as_array);
+        let containers: Vec<String> = containers_arr
             .map(|arr| {
                 arr.iter()
                     .filter_map(|c| c.get("name").and_then(Value::as_str).map(String::from))
                     .collect()
             })
             .unwrap_or_default();
+        let ports = extract_container_ports(containers_arr);
         let c_statuses = status
             .and_then(|s| s.get("containerStatuses"))
             .and_then(Value::as_array);
@@ -946,6 +970,7 @@ pub fn parse_kubectl_pods_json(raw: &str) -> DcResult<Vec<K8sPodInfo>> {
             age,
             node,
             containers,
+            ports,
             labels,
         });
     }
@@ -1020,16 +1045,18 @@ pub fn parse_kubectl_workloads_json(raw: &str) -> DcResult<Vec<K8sWorkloadInfo>>
                     .and_then(Value::as_u64)
             })
             .unwrap_or(ready);
-        let image = spec
+        let template_containers = spec
             .and_then(|s| s.get("template"))
             .and_then(|t| t.get("spec"))
             .and_then(|s| s.get("containers"))
-            .and_then(Value::as_array)
+            .and_then(Value::as_array);
+        let image = template_containers
             .and_then(|arr| arr.first())
             .and_then(|c| c.get("image"))
             .and_then(Value::as_str)
             .unwrap_or("-")
             .to_string();
+        let ports = extract_container_ports(template_containers);
         let age = meta
             .and_then(|m| m.get("creationTimestamp"))
             .and_then(Value::as_str)
@@ -1052,6 +1079,7 @@ pub fn parse_kubectl_workloads_json(raw: &str) -> DcResult<Vec<K8sWorkloadInfo>>
             image,
             age,
             rollout_revision: revision,
+            ports,
         });
     }
     Ok(workloads)
@@ -1401,5 +1429,44 @@ mod tests {
             .expect("prod guard returns action result");
         assert!(!res.applied);
         assert!(res.requires_prod_confirmation);
+    }
+
+    #[test]
+    fn parses_real_container_ports_from_pods_and_workloads_json() {
+        let pods_json = r#"{
+          "items": [{
+            "metadata": { "name": "web-1", "namespace": "app" },
+            "spec": {
+              "nodeName": "node-a",
+              "containers": [
+                { "name": "api", "ports": [{ "containerPort": 3000 }, { "containerPort": 9090 }] },
+                { "name": "sidecar", "ports": [{ "containerPort": 3000 }] }
+              ]
+            },
+            "status": { "phase": "Running", "containerStatuses": [{ "ready": true, "restartCount": 0 }] }
+          }]
+        }"#;
+        let pods = parse_kubectl_pods_json(pods_json).expect("parse pods");
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].ports, vec![3000, 9090]);
+
+        let wl_json = r#"{
+          "items": [{
+            "kind": "Deployment",
+            "metadata": { "name": "postgres", "namespace": "app" },
+            "spec": {
+              "replicas": 1,
+              "template": {
+                "spec": {
+                  "containers": [{ "name": "pg", "image": "postgres:16", "ports": [{ "containerPort": 5432 }] }]
+                }
+              }
+            },
+            "status": { "readyReplicas": 1, "availableReplicas": 1 }
+          }]
+        }"#;
+        let workloads = parse_kubectl_workloads_json(wl_json).expect("parse workloads");
+        assert_eq!(workloads.len(), 1);
+        assert_eq!(workloads[0].ports, vec![5432]);
     }
 }

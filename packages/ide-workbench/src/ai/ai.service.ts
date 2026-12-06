@@ -569,7 +569,7 @@ export class AiAssistantService {
       }
 
       this.cliAgentsSignal.set(cliAgents);
-      this.mergeContextItems(rulesBundle.items);
+      this.replaceProjectRulesContext(rulesBundle.items);
       this.mcpServersSignal.set(mcpServers);
       await this.refreshExposedIdeTools();
       await this.refreshMcpStatuses();
@@ -984,11 +984,12 @@ export class AiAssistantService {
     this.exposedIdeToolsSignal.set(tools);
   }
 
-  private mergeContextItems(incoming: readonly ContextItem[]): void {
+  private replaceProjectRulesContext(incoming: readonly ContextItem[]): void {
     this.contextItemsSignal.update((existing) => {
-      const ids = new Set(existing.map((item) => item.id));
+      const nonRules = existing.filter((item) => item.kind !== 'projectRules');
+      const ids = new Set(nonRules.map((item) => item.id));
       const fresh = incoming.filter((item) => !ids.has(item.id));
-      return [...existing, ...fresh];
+      return [...nonRules, ...fresh];
     });
   }
 

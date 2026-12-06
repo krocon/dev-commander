@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import type { CompareViewMode, FileCompareSaveEvent } from '@dev-commander/file-compare';
 import type { FileComparePair } from '@dev-commander/file-compare/backend';
@@ -1023,57 +1024,63 @@ export class IdeWorkbenchController {
     });
 
     effect(() => {
+      const activeProj = this.activeProject();
       const root = this.activeProjectRoot();
-      if (!root) {
-        if (this.hasHadWorkspaceRoot || this.backend.isDesktop) {
-          this.resetWorkspaceState();
-        } else {
-          this.paletteWorkspaceFiles.set([]);
+      untracked(() => {
+        if (!root || (this.hasHadWorkspaceRoot && !activeProj)) {
+          if (this.hasHadWorkspaceRoot || this.backend.isDesktop) {
+            this.resetWorkspaceState();
+          } else {
+            this.paletteWorkspaceFiles.set([]);
+          }
+          return;
         }
-        return;
-      }
-      this.hasHadWorkspaceRoot = true;
-      this.securityService.setCurrentWorkspace(root);
-      this.lspService.setWorkspaceRoot(root);
-      this.searchService.setWorkspaceRoot(root);
-      this.paletteWorkspaceFiles.set([]);
-      void this.lspService.initialize();
-      void this.backend.watchWorkspaceFiles(root);
-      void this.refreshProjectContext(root);
-      if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
-        this.syncedTrustWorkspace = root;
-        this.syncingTrustFromBackend = true;
-        this.lastBackendTrustState = null;
-        const syncGen = ++this.trustSyncGeneration;
-        void this.codeAnalysisService.hydrateWorkspace(root);
-        void this.architectureService.hydrateWorkspace(root);
-        void this.productivityService.hydrateWorkspace(root);
-        void this.servicesStore.hydrateWorkspace(root);
-        void this.webStudioService.hydrateWorkspace(root);
-        void this.profilerService.hydrateDesktop();
-        this.marketplaceService.setWorkspaceRoot(root);
-        void this.marketplaceService.refreshLiveCatalog();
-        void this.remoteService.hydrateWorkspace(root);
-        void this.backend
-          .checkWorkspaceTrusted(root)
-          .then((backendTrusted) => {
-            if (syncGen !== this.trustSyncGeneration || this.activeProjectRoot() !== root) {
-              return;
-            }
-            if (backendTrusted === true || backendTrusted === false) {
-              this.lastBackendTrustState = { root, trusted: backendTrusted };
-              this.securityService.syncTrustFromBackend(root, backendTrusted);
-            }
-          })
-          .catch(() => {
-            // Keep existing trust state if backend query fails.
-          })
-          .finally(() => {
-            if (syncGen === this.trustSyncGeneration) {
-              this.syncingTrustFromBackend = false;
-            }
-          });
-      }
+        this.hasHadWorkspaceRoot = true;
+        this.securityService.setCurrentWorkspace(root);
+        this.lspService.setWorkspaceRoot(root);
+        this.searchService.setWorkspaceRoot(root);
+        this.aiAgentService.setWorkspaceRoot(root);
+        this.testRunnerService.setWorkspaceRoot(root);
+        this.paletteWorkspaceFiles.set([]);
+        void this.lspService.initialize();
+        void this.debugService.initialize(root);
+        void this.backend.watchWorkspaceFiles(root);
+        void this.refreshProjectContext(root);
+        if (this.backend.isDesktop && this.syncedTrustWorkspace !== root) {
+          this.syncedTrustWorkspace = root;
+          this.syncingTrustFromBackend = true;
+          this.lastBackendTrustState = null;
+          const syncGen = ++this.trustSyncGeneration;
+          void this.codeAnalysisService.hydrateWorkspace(root);
+          void this.architectureService.hydrateWorkspace(root);
+          void this.productivityService.hydrateWorkspace(root);
+          void this.servicesStore.hydrateWorkspace(root);
+          void this.webStudioService.hydrateWorkspace(root);
+          void this.profilerService.hydrateDesktop();
+          this.marketplaceService.setWorkspaceRoot(root);
+          void this.marketplaceService.refreshLiveCatalog();
+          void this.remoteService.hydrateWorkspace(root);
+          void this.backend
+            .checkWorkspaceTrusted(root)
+            .then((backendTrusted) => {
+              if (syncGen !== this.trustSyncGeneration || this.activeProjectRoot() !== root) {
+                return;
+              }
+              if (backendTrusted === true || backendTrusted === false) {
+                this.lastBackendTrustState = { root, trusted: backendTrusted };
+                this.securityService.syncTrustFromBackend(root, backendTrusted);
+              }
+            })
+            .catch(() => {
+              // Keep existing trust state if backend query fails.
+            })
+            .finally(() => {
+              if (syncGen === this.trustSyncGeneration) {
+                this.syncingTrustFromBackend = false;
+              }
+            });
+        }
+      });
     });
 
     effect(() => {
@@ -1138,10 +1145,12 @@ export class IdeWorkbenchController {
 
     effect(() => {
       const bufferPath = this.activeEditorBuffer()?.path ?? null;
+      const caretLine = this.activeEditorFrame()?.caret?.line ?? 1;
       const root = this.activeProjectRoot();
       const showBlame = this.settingsStore.committed().versionControl.showInlineBlame;
       if (bufferPath) {
         this.productivityService.setActiveFilePath(bufferPath);
+        this.collabService.setActiveEditorLocation(bufferPath, caretLine);
       }
       if (root && bufferPath) {
         void this.refreshActiveEditorVcsOverlays(bufferPath, showBlame);
@@ -1149,6 +1158,131 @@ export class IdeWorkbenchController {
         this.activeEditorGitHunks.set([]);
         this.activeEditorBlameAnnotations.set([]);
       }
+    });
+
+    const unregisterMacroListener = this.actionCatalog.addExecutionListener((actionId, label) => {
+      if (this.productivityService.recordingMacro() && !actionId.startsWith('macro.')) {
+        this.productivityService.recordMacroStep(actionId, label);
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      unregisterMacroListener();
+      this.productivityService.setSsrFileWriter(null);
+      this.productivityService.setHttpScratchRunner(null);
+      this.servicesStore.setTaskExecutionDelegate(null);
+      this.servicesStore.setPortStopDelegate(null);
+      this.securityService.setVulnerabilityFixRunner(null);
+      this.remoteService.setWorkspaceFileDelegate(null);
+    });
+
+    this.productivityService.setSsrFileWriter(async (payload) => {
+      const filePath = payload.filePath;
+      if (!filePath) {
+        return false;
+      }
+      if (this.backend.isDesktop) {
+        try {
+          const diskText = await this.backend.readTextFile(filePath);
+          const lines = diskText.split('\n');
+          const idx = payload.line - 1;
+          if (idx < 0 || idx >= lines.length || !lines[idx].includes(payload.matchedText)) {
+            return false;
+          }
+          lines[idx] = lines[idx].replace(payload.matchedText, payload.replacementText);
+          const nextText = lines.join('\n');
+          await this.backend.writeTextFile(filePath, nextText);
+          const activeBuf = this.activeEditorBuffer();
+          if (activeBuf?.path === filePath) {
+            await this.editorRef()?.reloadBufferContent(activeBuf.id, nextText);
+            this.activeBufferText.set(nextText);
+          }
+          return true;
+        } catch (err) {
+          this.toastService.show('Failed to apply SSR replacement to disk', {
+            detail: err instanceof Error ? err.message : String(err),
+            severity: 'error',
+          });
+          return false;
+        }
+      }
+      return true;
+    });
+
+    this.productivityService.setHttpScratchRunner(async (content) => {
+      const doc = await this.httpClientService.parseHttpText(content);
+      const firstBlock = doc.requests[0];
+      if (!firstBlock) {
+        return {
+          status: 'error',
+          output: 'No valid HTTP request block found in scratch file.',
+        };
+      }
+      this.httpClientService.loadRequestBlock(firstBlock);
+      const response = await this.httpClientService.sendRequest();
+      if (!response) {
+        return {
+          status: 'error',
+          output: this.httpClientService.errorMessage() ?? 'HTTP request execution failed.',
+        };
+      }
+      const ok = response.status >= 200 && response.status < 400;
+      return {
+        status: ok ? 'ok' : 'error',
+        output: `${firstBlock.method} ${firstBlock.url} -> ${response.status} ${response.statusText} (${response.timing.totalMs} ms, ${response.bodySizeBytes} B)`,
+      };
+    });
+
+    this.servicesStore.setTaskExecutionDelegate((action, task) => {
+      const cmdLine = [task.command, ...task.args].join(' ').trim();
+      const cwd = task.cwd?.trim() || this.activeProjectRoot();
+      if (action === 'start' || action === 'restart') {
+        if (cmdLine) {
+          this.executeCommandInTerminal(cmdLine, cwd);
+        }
+      }
+    });
+
+    this.servicesStore.setPortStopDelegate((portItem) => {
+      if (portItem.pid !== null && portItem.pid > 0) {
+        const isWin =
+          typeof navigator !== 'undefined' && navigator.platform.toLowerCase().includes('win');
+        const cmd = isWin
+          ? `Stop-Process -Id ${portItem.pid} -Force`
+          : `kill -TERM ${portItem.pid}`;
+        this.executeCommandInTerminal(cmd, this.activeProjectRoot());
+      }
+    });
+
+    this.securityService.setVulnerabilityFixRunner((vuln) => {
+      if (!vuln.fixVersion) {
+        return;
+      }
+      const pm = this.packagesService.packageManager();
+      const cmd =
+        vuln.ecosystem === 'cargo'
+          ? `cargo update -p ${vuln.packageName}`
+          : pm === 'pnpm'
+            ? `pnpm up ${vuln.packageName}@${vuln.fixVersion}`
+            : `npm install ${vuln.packageName}@${vuln.fixVersion}`;
+      this.executeCommandInTerminal(cmd, this.activeProjectRoot());
+    });
+
+    this.remoteService.setWorkspaceFileDelegate({
+      readFile: async (path: string) => {
+        if (!this.backend.isDesktop) {
+          return null;
+        }
+        try {
+          return await this.backend.readTextFile(path);
+        } catch {
+          return null;
+        }
+      },
+      writeFile: async (path: string, content: string) => {
+        if (this.backend.isDesktop) {
+          await this.backend.writeTextFile(path, content);
+        }
+      },
     });
 
     let lastSyncedAiProvider: 'claude-code' | 'gemini-cli' | 'codex' | null = null;
@@ -1713,10 +1847,42 @@ export class IdeWorkbenchController {
     );
     this.actionCatalog.registerHandler('run.debugSelected', () => {
       this.ensureBottomTool('debug');
-      void this.debugService.start();
+      const root = this.activeProjectRoot();
+      void this.debugService.initialize(root || undefined).then(() => this.debugService.start());
+    });
+    this.actionCatalog.registerHandler('debug.continue', () => {
+      this.ensureBottomTool('debug');
+      if (this.debugService.isPaused()) {
+        void this.debugService.continue();
+      } else {
+        const root = this.activeProjectRoot();
+        void this.debugService.initialize(root || undefined).then(() => this.debugService.start());
+      }
+    });
+    this.actionCatalog.registerHandler('debug.stepOver', () => {
+      if (this.debugService.isPaused()) {
+        void this.debugService.stepOver();
+      }
+    });
+    this.actionCatalog.registerHandler('debug.stepInto', () => {
+      if (this.debugService.isPaused()) {
+        void this.debugService.stepInto();
+      }
+    });
+    this.actionCatalog.registerHandler('debug.stepOut', () => {
+      if (this.debugService.isPaused()) {
+        void this.debugService.stepOut();
+      }
+    });
+    this.actionCatalog.registerHandler('debug.stop', () => {
+      if (this.debugService.isRunning() || this.debugService.isPaused()) {
+        void this.debugService.stop();
+      }
     });
     this.actionCatalog.registerHandler('test.runAll', () => {
       this.ensureLeftTool('tests');
+      const root = this.activeProjectRoot();
+      this.testRunnerService.setWorkspaceRoot(root || undefined);
       void this.testRunnerService.runAll();
     });
     this.actionCatalog.registerHandler('test.toggleLiveTesting', () => {
@@ -2310,6 +2476,8 @@ export class IdeWorkbenchController {
     this.packagesService.reset();
     this.lspService.resetWorkspace();
     this.searchService.resetWorkspace();
+    this.debugService.resetWorkspace();
+    this.testRunnerService.resetWorkspace();
     this.securityService.clearCurrentWorkspace();
     this.codeAnalysisService.resetWorkspace();
     this.architectureService.resetWorkspace();
@@ -4282,7 +4450,88 @@ export class IdeWorkbenchController {
     }
   }
 
+  readonly activeEditorSelectionOrLine = computed<string>(() => {
+    const frame = this.activeEditorFrame();
+    const fullText = this.activeBufferText();
+    if (!frame || !fullText) {
+      return '';
+    }
+    const lines = fullText.split('\n');
+    const caretLine = lines[Math.max(0, frame.caret.line - 1)] ?? '';
+    return caretLine;
+  });
+
+  readonly activeEditorFirstDiagnosticText = computed<string | null>(() => {
+    const diags = this.activeEditorInlineDiagnostics();
+    const first = diags[0];
+    if (!first) {
+      return null;
+    }
+    return `Line ${first.lineNumber} [${first.severity}]: ${first.message}`;
+  });
+
+  onExtensionToggled(ev: {
+    readonly extensionId: string;
+    readonly enabled: boolean;
+    readonly profileId: string;
+  }): void {
+    const verb = ev.enabled ? 'Enabled' : 'Disabled';
+    this.lastRunMessage.set(`${verb} extension ${ev.extensionId} (${ev.profileId})`);
+    this.toastService.show(`${verb} extension ${ev.extensionId}`, {
+      detail: `Profile: ${ev.profileId}`,
+      severity: 'info',
+    });
+  }
+
+  onExtensionMigrationApplied(ev: {
+    readonly extension: {
+      readonly manifest: { readonly id: string; readonly name: string };
+    };
+    readonly report: {
+      readonly keybindings: readonly {
+        readonly actionId: string;
+        readonly shortcut: string;
+        readonly isRemoval: boolean;
+        readonly mapped: boolean;
+      }[];
+      readonly themes: readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly allTokens?: Readonly<Record<string, string>>;
+      }[];
+      readonly snippets: readonly unknown[];
+    };
+  }): void {
+    let appliedBindings = 0;
+    for (const kb of ev.report.keybindings) {
+      if (kb.mapped && kb.actionId) {
+        this.settingsStore.setKeymapOverride(kb.actionId, kb.isRemoval ? '' : kb.shortcut.trim());
+        appliedBindings += 1;
+      }
+    }
+    if (appliedBindings > 0 && !this.settingsStore.editing()) {
+      this.settingsStore.apply();
+    }
+    if (typeof document !== 'undefined' && ev.report.themes[0]?.allTokens) {
+      for (const [token, val] of Object.entries(ev.report.themes[0].allTokens)) {
+        if (token.startsWith('--')) {
+          document.documentElement.style.setProperty(token, val);
+        }
+      }
+    }
+    const summary = `Imported ${ev.report.themes.length} theme(s), ${ev.report.snippets.length} snippet(s), ${appliedBindings} keybinding(s)`;
+    this.lastRunMessage.set(`Migration applied (${ev.extension.manifest.name}): ${summary}`);
+    this.toastService.show(`Applied migration: ${ev.extension.manifest.name}`, {
+      detail: summary,
+      severity: 'success',
+    });
+  }
+
   onShellExplainError(ev: TerminalExplainErrorEvent): void {
+    const effectiveRoot = ev.cwd?.trim() || this.activeProjectRoot();
+    if (effectiveRoot) {
+      this.aiAgentService.setWorkspaceRoot(effectiveRoot);
+    }
     this.aiAgentInitialTab.set('agent');
     this.ensureRightTool('ai-agent');
     const outputSummary = ev.recentOutput.join('\n');
@@ -4324,10 +4573,103 @@ export class IdeWorkbenchController {
     });
   }
 
+  exportFileSaver: (filename: string, content: string, mimeType: string) => Promise<string | null> =
+    async (filename, content, mimeType) => {
+      const cleanName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (this.backend.isDesktop) {
+        const root = this.activeProjectRoot().replace(/[\\/]+$/, '');
+        if (root) {
+          const targetPath = `${root}/.dev-commander/${cleanName}`;
+          await this.backend.writeTextFile(targetPath, content);
+          return targetPath;
+        }
+      }
+      if (typeof document !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+        const blob = new Blob([content], { type: mimeType });
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = cleanName;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        return cleanName;
+      }
+      return cleanName;
+    };
+
+  onPowerToolsMacroPlayback(macro: {
+    readonly name: string;
+    readonly steps: readonly { readonly commandId: string; readonly label: string }[];
+  }): void {
+    const legacyAliases: Record<string, string> = {
+      'editor.action.1': 'editor.formatDocument',
+      'editor.action.2': 'editor.organizeImports',
+    };
+    let executed = 0;
+    for (const step of macro.steps) {
+      const resolvedId = legacyAliases[step.commandId] ?? step.commandId;
+      if (this.actionCatalog.execute(resolvedId)) {
+        executed += 1;
+      }
+    }
+    this.lastRunMessage.set(
+      `Played macro "${macro.name}" (${executed}/${macro.steps.length} actions executed)`,
+    );
+    this.toastService.show(`Played macro: ${macro.name}`, {
+      detail: `${executed}/${macro.steps.length} action(s) executed`,
+      severity: executed > 0 ? 'success' : 'warning',
+    });
+  }
+
   onDiagnosticsExported(ev: DiagnosticsExportEvent): void {
-    this.toastService.show(`Exported sanitized bundle: ${ev.filename}`, {
-      detail: `${ev.sanitizedJson.length} bytes (secrets redacted)`,
-      severity: 'success',
+    void this.exportFileSaver(ev.filename, ev.sanitizedJson, 'application/json;charset=utf-8')
+      .then((savedTarget) => {
+        this.toastService.show(`Exported sanitized bundle: ${savedTarget ?? ev.filename}`, {
+          detail: `${ev.sanitizedJson.length} bytes (secrets redacted)`,
+          severity: 'success',
+        });
+      })
+      .catch((err) => {
+        this.toastService.show(`Failed to export diagnostics bundle`, {
+          detail: err instanceof Error ? err.message : String(err),
+          severity: 'error',
+        });
+      });
+  }
+
+  onAnalysisExportMetrics(ev: {
+    readonly filename: string;
+    readonly format: 'csv' | 'json';
+    readonly content: string;
+    readonly mimeType: string;
+  }): void {
+    void this.exportFileSaver(ev.filename, ev.content, ev.mimeType)
+      .then((savedTarget) => {
+        this.toastService.show(
+          `Exported ${ev.format.toUpperCase()} metrics: ${savedTarget ?? ev.filename}`,
+          {
+            detail: `${ev.content.length} bytes`,
+            severity: 'success',
+          },
+        );
+      })
+      .catch((err) => {
+        this.toastService.show(`Failed to export ${ev.format.toUpperCase()} metrics`, {
+          detail: err instanceof Error ? err.message : String(err),
+          severity: 'error',
+        });
+      });
+  }
+
+  onAnalysisInvalidateCaches(): void {
+    this.codeAnalysisService.invalidateCaches();
+    this.lastRunMessage.set('Invalidated workspace code-analysis index caches');
+    this.toastService.show('Invalidated workspace index caches', {
+      detail: 'Rebuilding symbol and metrics index...',
+      severity: 'info',
     });
   }
 
@@ -4355,32 +4697,45 @@ export class IdeWorkbenchController {
       return;
     }
     const root = this.activeProjectRoot();
-    const safeIds: string[] = [];
-    let blockedCount = 0;
-
-    for (const row of rows) {
-      if (this.backend.isDesktop) {
-        try {
-          const report = await this.backend.checkSafeDelete(root, row.filePath);
-          if (report && !report.canSafelyDelete && report.usages.length > 0) {
-            blockedCount += 1;
-            continue;
+    const { removedIds, blockedIds } = await this.codeAnalysisService.safeDeleteItems(
+      rows,
+      async (row) => {
+        if (this.backend.isDesktop) {
+          try {
+            const report = await this.backend.checkSafeDelete(root, row.filePath);
+            if (report && !report.canSafelyDelete && report.usages.length > 0) {
+              return false;
+            }
+            if (row.line > 0) {
+              const diskText = await this.backend.readTextFile(row.filePath);
+              const lines = diskText.split('\n');
+              const idx = row.line - 1;
+              if (idx >= 0 && idx < lines.length && lines[idx].includes(row.symbolName)) {
+                lines.splice(idx, 1);
+                const nextText = lines.join('\n');
+                await this.backend.writeTextFile(row.filePath, nextText);
+                const activeBuf = this.activeEditorBuffer();
+                if (activeBuf?.path === row.filePath) {
+                  await this.editorRef()?.reloadBufferContent(activeBuf.id, nextText);
+                  this.activeBufferText.set(nextText);
+                }
+              }
+            }
+          } catch {
+            // If safe-delete check cannot inspect a non-file symbol path, defer to dead-code result.
           }
-        } catch {
-          // If safe-delete check cannot inspect a non-file symbol path, defer to dead-code confidence.
         }
-      }
-      safeIds.push(row.id);
-    }
+        return true;
+      },
+    );
 
-    const removed = safeIds.length > 0 ? this.codeAnalysisService.removeDeadCodeItems(safeIds) : 0;
-    if (blockedCount > 0) {
+    if (blockedIds.length > 0) {
       this.toastService.show(
-        `Removed ${removed} safe dead-code item(s); ${blockedCount} blocked by active references`,
+        `Removed ${removedIds.length} safe dead-code item(s); ${blockedIds.length} blocked by active references`,
         { severity: 'warning' },
       );
     } else {
-      this.toastService.show(`Safely removed ${removed} unused item(s)`, {
+      this.toastService.show(`Safely removed ${removedIds.length} unused item(s)`, {
         severity: 'success',
       });
     }

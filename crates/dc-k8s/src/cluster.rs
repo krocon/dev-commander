@@ -182,6 +182,7 @@ impl MockK8sCluster {
                 age: "3d".to_string(),
                 node: "kind-worker-1".to_string(),
                 containers: vec!["api".to_string(), "envoy-proxy".to_string()],
+                ports: vec![8080, 9901],
                 labels: BTreeMap::from([
                     ("app".to_string(), "api-gateway".to_string()),
                     ("tier".to_string(), "backend".to_string()),
@@ -198,6 +199,7 @@ impl MockK8sCluster {
                 age: "3d".to_string(),
                 node: "kind-worker-2".to_string(),
                 containers: vec!["worker".to_string()],
+                ports: vec![9090],
                 labels: BTreeMap::from([("app".to_string(), "worker-queue".to_string())]),
             },
             K8sPodInfo {
@@ -211,6 +213,7 @@ impl MockK8sCluster {
                 age: "14d".to_string(),
                 node: "ip-10-0-42-19.eu-west-1".to_string(),
                 containers: vec!["billing".to_string()],
+                ports: vec![8443],
                 labels: BTreeMap::from([("app".to_string(), "billing-api".to_string())]),
             },
         ];
@@ -226,6 +229,7 @@ impl MockK8sCluster {
                 image: "ghcr.io/krocon/api-gateway:1.12.0".to_string(),
                 age: "12d".to_string(),
                 rollout_revision: 4,
+                ports: vec![8080],
             },
             K8sWorkloadInfo {
                 kind: K8sResourceKind::StatefulSet,
@@ -237,6 +241,7 @@ impl MockK8sCluster {
                 image: "postgres:16-alpine".to_string(),
                 age: "20d".to_string(),
                 rollout_revision: 2,
+                ports: vec![5432],
             },
             K8sWorkloadInfo {
                 kind: K8sResourceKind::Deployment,
@@ -248,6 +253,7 @@ impl MockK8sCluster {
                 image: "ghcr.io/krocon/billing-api:2.4.1".to_string(),
                 age: "30d".to_string(),
                 rollout_revision: 9,
+                ports: vec![8443],
             },
         ];
 

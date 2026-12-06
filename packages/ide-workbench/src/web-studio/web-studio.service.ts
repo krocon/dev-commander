@@ -819,6 +819,15 @@ export class WebStudioService {
 
   resetWorkspace(): void {
     this.workspaceRoot.set('');
+    this.consoleRows.set([]);
+    this.networkRows.set([]);
+    this.selectedNetworkId.set(null);
+    this.domNodes.set([]);
+    this.selectedDomNodeId.set('');
+    this.apiEndpoints.set([]);
+    this.selectedEndpointId.set('');
+    this.lastGeneratedHttpText.set(null);
+    this.statusMessage.set(null);
     if (this.backend) {
       this.previewTargets.set([]);
       this.activePreviewServerId = null;
@@ -830,6 +839,10 @@ export class WebStudioService {
   /** Hydrates active loopback preview servers for `workspaceRoot` on desktop. */
   async hydrateWorkspace(workspaceRoot: string): Promise<void> {
     const clean = workspaceRoot.trim();
+    const prev = this.workspaceRoot().trim();
+    if (clean && prev && clean !== prev) {
+      this.resetWorkspace();
+    }
     if (clean) {
       this.workspaceRoot.set(clean);
     }

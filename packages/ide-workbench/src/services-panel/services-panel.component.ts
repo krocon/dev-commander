@@ -3,15 +3,17 @@ import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev
 import {
   ColumnDef,
   SelectionModel,
+  Size,
   TableFactory,
   TableModelIf,
   TableOptions,
   px100,
+  px170,
   px180,
+  px200,
   px220,
   px70,
   px80,
-  px90,
 } from '@guiexpert/table';
 import {
   IdeProfileItem,
@@ -257,7 +259,12 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
                       (input)="onNewProfileInput($event)"
                       (keydown.enter)="createProfile()"
                     />
-                    <button type="button" class="dc-sp-btn" (click)="createProfile()">
+                    <button
+                      type="button"
+                      class="dc-sp-btn"
+                      [disabled]="newProfileName().trim().length === 0"
+                      (click)="createProfile()"
+                    >
                       <dc-icon name="plus" [size]="12" />
                       <span>Save</span>
                     </button>
@@ -324,7 +331,12 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
                       (input)="onNewLayoutInput($event)"
                       (keydown.enter)="saveLayout()"
                     />
-                    <button type="button" class="dc-sp-btn" (click)="saveLayout()">
+                    <button
+                      type="button"
+                      class="dc-sp-btn"
+                      [disabled]="newLayoutName().trim().length === 0"
+                      (click)="saveLayout()"
+                    >
                       <dc-icon name="plus" [size]="12" />
                       <span>Save</span>
                     </button>
@@ -995,12 +1007,17 @@ export class ServicesPanelComponent {
     return TableFactory.createTableModel({
       rows,
       columnDefs: [
-        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px90 }),
-        ColumnDef.create({ property: 'label', headerLabel: 'Service / Task', width: px180 }),
-        ColumnDef.create({ property: 'group', headerLabel: 'Group', width: px80 }),
-        ColumnDef.create({ property: 'command', headerLabel: 'Command', width: px220 }),
+        ColumnDef.create({ property: 'status', headerLabel: 'Status', width: px80 }),
+        ColumnDef.create({ property: 'label', headerLabel: 'Service / Task', width: px170 }),
+        ColumnDef.create({ property: 'group', headerLabel: 'Group', width: px70 }),
+        ColumnDef.create({ property: 'command', headerLabel: 'Command', width: px200 }),
         ColumnDef.create({ property: 'port', headerLabel: 'Port', width: px70 }),
-        ColumnDef.create({ property: 'source', headerLabel: 'Source', width: px180 }),
+        ColumnDef.create({
+          property: 'source',
+          headerLabel: 'Source',
+          width: new Size(1, 'weight'),
+          minWidth: px220,
+        }),
       ],
     });
   });
@@ -1027,7 +1044,12 @@ export class ServicesPanelComponent {
         ColumnDef.create({ property: 'address', headerLabel: 'Address', width: px100 }),
         ColumnDef.create({ property: 'process', headerLabel: 'Process', width: px180 }),
         ColumnDef.create({ property: 'pid', headerLabel: 'PID', width: px80 }),
-        ColumnDef.create({ property: 'url', headerLabel: 'Endpoint URL', width: px220 }),
+        ColumnDef.create({
+          property: 'url',
+          headerLabel: 'Endpoint URL',
+          width: new Size(1, 'weight'),
+          minWidth: px220,
+        }),
       ],
     });
   });
@@ -1080,6 +1102,9 @@ export class ServicesPanelComponent {
 
   createProfile(): void {
     const created = this.store.createProfile(this.newProfileName());
+    if (!created) {
+      return;
+    }
     this.newProfileName.set('');
     this.profileActivated.emit(created);
   }
@@ -1098,6 +1123,9 @@ export class ServicesPanelComponent {
 
   saveLayout(): void {
     const created = this.store.saveLayoutPreset(this.newLayoutName());
+    if (!created) {
+      return;
+    }
     this.newLayoutName.set('');
     this.layoutActivated.emit(created);
   }

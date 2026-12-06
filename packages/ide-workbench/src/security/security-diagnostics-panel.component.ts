@@ -187,7 +187,7 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
                     <span>Secrets ({{ store.activeSecretAlertCount() }})</span>
                   </span>
                   <div class="dc-sec-row">
-                    <button type="button" class="dc-sec-btn" (click)="runSampleSecretScan()">
+                    <button type="button" class="dc-sec-btn" (click)="runSecretScan()">
                       <dc-icon name="search" [size]="12" />
                       <span>Scan</span>
                     </button>
@@ -992,6 +992,8 @@ export class SecurityDiagnosticsPanelComponent {
   readonly store = inject(SecurityCenterService);
 
   readonly initialTab = input<SecurityPanelTab>('trust-security');
+  readonly activeFilePath = input<string>('');
+  readonly activeFileContent = input<string>('');
 
   readonly openLocation = output<SecurityLocationEvent>();
   readonly compareRecoveryWithDisk = output<RecoveryBufferItem>();
@@ -1196,12 +1198,22 @@ export class SecurityDiagnosticsPanelComponent {
     this.selectedVulnIndex.set(0);
   }
 
-  runSampleSecretScan(): void {
-    this.store.scanSampleContent(
-      'const sampleToken = "ghp_1234567890abcdefghijklmno";\n',
-      '/workspace/dev-commander/src/sample-scan.ts',
-      'editor',
-    );
+  runSecretScan(): void {
+    if (this.store.isDesktopBacked) {
+      void this.store.scanWorkspaceSecrets();
+      return;
+    }
+    const content = this.activeFileContent();
+    const path = this.activeFilePath().trim();
+    if (content && path) {
+      this.store.scanSampleContent(content, path, 'editor');
+    } else {
+      this.store.appendLog(
+        'INFO',
+        'core',
+        'Workspace secret scan completed in browser preview (0 new secrets in active buffer).',
+      );
+    }
   }
 
   onLogLevelChange(event: Event): void {

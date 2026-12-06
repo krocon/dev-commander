@@ -460,6 +460,20 @@ export class WorkbenchServicesStore {
   readonly lightEditMode = signal<boolean>(false);
   readonly lightEditFilePath = signal<string | null>(null);
 
+  private taskExecutionDelegate:
+    ((action: 'start' | 'stop' | 'restart', task: WorkspaceTaskItem) => void) | null = null;
+  private portStopDelegate: ((port: ListeningPortItem) => void) | null = null;
+
+  setTaskExecutionDelegate(
+    delegate: ((action: 'start' | 'stop' | 'restart', task: WorkspaceTaskItem) => void) | null,
+  ): void {
+    this.taskExecutionDelegate = delegate;
+  }
+
+  setPortStopDelegate(delegate: ((port: ListeningPortItem) => void) | null): void {
+    this.portStopDelegate = delegate;
+  }
+
   // --- Services & Tasks Operations ---
   selectTask(id: string): void {
     this.selectedTaskId.set(id);
@@ -471,8 +485,39 @@ export class WorkbenchServicesStore {
       return null;
     }
 
+    const cmdLine = [existing.command, ...existing.args].join(' ').trim();
+    if (this.backend) {
+      this.taskExecutionDelegate?.('start', existing);
+      const nextLog = this.taskExecutionDelegate
+        ? `${timestampTag()} Launched "${existing.label}" in terminal (${cmdLine})`
+        : `${timestampTag()} No terminal runner attached for "${existing.label}" (${cmdLine})`;
+      let updated: WorkspaceTaskItem | null = null;
+      this.tasks.update((prev) =>
+        prev.map((task) => {
+          if (task.id !== id) {
+            return task;
+          }
+          updated = {
+            ...task,
+            status: this.taskExecutionDelegate ? 'running' : task.status,
+            startedAtMs: this.taskExecutionDelegate ? Date.now() : task.startedAtMs,
+            logs: [...task.logs, nextLog].slice(-200),
+          };
+          return updated;
+        }),
+      );
+      this.pushNotification({
+        title: this.taskExecutionDelegate ? 'Service Launched' : 'Service Runner Unavailable',
+        message: this.taskExecutionDelegate
+          ? `Dispatched "${existing.label}" (${cmdLine}) to integrated terminal.`
+          : `Could not run "${existing.label}" without an attached terminal runner.`,
+        severity: this.taskExecutionDelegate ? 'success' : 'warning',
+        source: 'Services',
+      });
+      return updated;
+    }
+
     const pid = existing.pid ?? ++this.pidSeq;
-    const cmdLine = [existing.command, ...existing.args].join(' ');
     const nextLog = `${timestampTag()} Started "${existing.label}" (${cmdLine}) [pid=${pid}]`;
     let updated: WorkspaceTaskItem | null = null;
 
@@ -512,6 +557,10 @@ export class WorkbenchServicesStore {
       return null;
     }
 
+    if (this.backend) {
+      this.taskExecutionDelegate?.('stop', existing);
+    }
+
     const nextLog = `${timestampTag()} Stopped "${existing.label}"`;
     let updated: WorkspaceTaskItem | null = null;
 
@@ -530,7 +579,7 @@ export class WorkbenchServicesStore {
       }),
     );
 
-    if (existing.port !== undefined) {
+    if (!this.backend && existing.port !== undefined) {
       this.ports.update((prev) => prev.filter((item) => item.port !== existing.port));
     }
 
@@ -550,6 +599,11 @@ export class WorkbenchServicesStore {
       return null;
     }
     this.appendTaskLog(id, `${timestampTag()} Restarting "${existing.label}"...`);
+    if (this.backend && this.taskExecutionDelegate) {
+      this.taskExecutionDelegate('restart', existing);
+      this.stop(id);
+      return this.start(id);
+    }
     this.stop(id);
     return this.start(id);
   }
@@ -644,6 +698,25 @@ export class WorkbenchServicesStore {
     if (!existing) {
       return false;
     }
+    if (this.backend) {
+      if (this.portStopDelegate) {
+        this.portStopDelegate(existing);
+        this.pushNotification({
+          title: `Stopping Port :${port}`,
+          message: `Dispatched stop command for ${existing.processName} (PID ${existing.pid ?? 'unknown'}) on :${port}.`,
+          severity: 'warning',
+          source: 'Port Monitor',
+        });
+        return true;
+      }
+      this.pushNotification({
+        title: `Cannot Stop Port :${port}`,
+        message: `Live OS port termination requires an attached shell runner.`,
+        severity: 'warning',
+        source: 'Port Monitor',
+      });
+      return false;
+    }
     this.ports.update((prev) => prev.filter((item) => item.port !== port));
     this.tasks.update((prev) =>
       prev.map((task) =>
@@ -688,9 +761,12 @@ export class WorkbenchServicesStore {
     return target;
   }
 
-  createProfile(name: string, description?: string): IdeProfileItem {
+  createProfile(name: string, description?: string): IdeProfileItem | null {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      return null;
+    }
     const base = this.activeProfile();
-    const cleanName = name.trim() || `Profile ${this.profiles().length + 1}`;
     const item: IdeProfileItem = {
       ...base,
       id: this.nextId('profile'),
@@ -733,9 +809,12 @@ export class WorkbenchServicesStore {
     return target;
   }
 
-  saveLayoutPreset(name: string, description?: string): LayoutPresetItem {
+  saveLayoutPreset(name: string, description?: string): LayoutPresetItem | null {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      return null;
+    }
     const base = this.activeLayout();
-    const cleanName = name.trim() || `Layout ${this.layouts().length + 1}`;
     const item: LayoutPresetItem = {
       ...base,
       id: this.nextId('layout'),
