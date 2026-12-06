@@ -53,6 +53,14 @@ export const DEFAULT_PINNED_LEFT_TOOLS: readonly string[] = [
   'bookmarks',
 ];
 
+export type SideToolPlacement = 'top' | 'bottom';
+
+/**
+ * Left tool windows that dock into the lower half of the left dock by default
+ * (WebStorm-style: Project on top, npm / Structure below).
+ */
+export const DEFAULT_BOTTOM_LEFT_TOOLS: readonly string[] = ['npm', 'structure'];
+
 export interface WorkspaceLayout {
   readonly leftDock: SideDockState;
   readonly rightDock: SideDockState;
@@ -60,6 +68,7 @@ export interface WorkspaceLayout {
   readonly editorTree: SplitPaneNode;
   readonly activePaneId: string;
   readonly pinnedLeftTools?: readonly string[];
+  readonly leftToolPlacement?: Readonly<Record<string, SideToolPlacement>>;
 }
 
 export interface LayoutPersistenceAdapter {
@@ -202,6 +211,64 @@ export class LayoutService {
         secondaryToolId: dock.secondaryToolId === toolId ? null : toolId,
       });
       return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
+    });
+  }
+
+  leftToolPlacement(toolId: string): SideToolPlacement {
+    return resolveLeftToolPlacement(this.state().leftToolPlacement, toolId);
+  }
+
+  /**
+   * Stripe click for a left tool window. Each tool has a fixed slot (top or bottom);
+   * opening it only replaces the tool in its own slot, so e.g. pnpm docks below Project.
+   * Clicking a visible tool closes just that tool.
+   */
+  toggleLeftTool(toolId: string): void {
+    this.state.update((prev) => {
+      const dock = sanitizeSideDock(prev.leftDock);
+      let nextDock: SideDockState;
+      if (dock.open && dock.primaryToolId === toolId) {
+        nextDock =
+          dock.secondaryToolId !== null
+            ? { ...dock, primaryToolId: dock.secondaryToolId, secondaryToolId: null }
+            : { ...dock, open: false };
+      } else if (dock.open && dock.secondaryToolId === toolId) {
+        nextDock = { ...dock, secondaryToolId: null };
+      } else {
+        nextDock = placeLeftTool(dock, toolId, prev.leftToolPlacement);
+      }
+      return { ...prev, leftDock: sanitizeSideDock(nextDock) };
+    });
+  }
+
+  /** Reveals a left tool in its slot without ever toggling it off. */
+  activateLeftTool(toolId: string): void {
+    this.state.update((prev) => {
+      const dock = sanitizeSideDock(prev.leftDock);
+      if (dock.open && (dock.primaryToolId === toolId || dock.secondaryToolId === toolId)) {
+        return prev;
+      }
+      const nextDock = sanitizeSideDock(placeLeftTool(dock, toolId, prev.leftToolPlacement));
+      return { ...prev, leftDock: nextDock };
+    });
+  }
+
+  setLeftToolPlacement(toolId: string, placement: SideToolPlacement): void {
+    this.state.update((prev) => {
+      const leftToolPlacement = { ...(prev.leftToolPlacement ?? {}), [toolId]: placement };
+      const dock = sanitizeSideDock(prev.leftDock);
+      const inWrongSlot =
+        dock.secondaryToolId !== null &&
+        ((placement === 'bottom' && dock.primaryToolId === toolId) ||
+          (placement === 'top' && dock.secondaryToolId === toolId));
+      const leftDock = inWrongSlot
+        ? {
+            ...dock,
+            primaryToolId: dock.secondaryToolId as string,
+            secondaryToolId: dock.primaryToolId,
+          }
+        : dock;
+      return { ...prev, leftToolPlacement, leftDock };
     });
   }
 
@@ -449,6 +516,48 @@ function updateLeafNode(
 
 function firstLeafId(node: SplitPaneNode): string {
   return node.kind === 'leaf' ? node.id : firstLeafId(node.first);
+}
+
+function resolveLeftToolPlacement(
+  placements: Readonly<Record<string, SideToolPlacement>> | undefined,
+  toolId: string,
+): SideToolPlacement {
+  const stored = placements?.[toolId];
+  if (stored === 'top' || stored === 'bottom') {
+    return stored;
+  }
+  return DEFAULT_BOTTOM_LEFT_TOOLS.includes(toolId) ? 'bottom' : 'top';
+}
+
+/** Opens `toolId` in its slot, keeping the tool that occupies the other slot. */
+function placeLeftTool(
+  dock: SideDockState,
+  toolId: string,
+  placements: Readonly<Record<string, SideToolPlacement>> | undefined,
+): SideDockState {
+  if (!dock.open) {
+    return { ...dock, open: true, primaryToolId: toolId, secondaryToolId: null };
+  }
+  let top: string | null;
+  let bottom: string | null;
+  if (dock.secondaryToolId !== null) {
+    top = dock.primaryToolId;
+    bottom = dock.secondaryToolId;
+  } else if (resolveLeftToolPlacement(placements, dock.primaryToolId) === 'bottom') {
+    top = null;
+    bottom = dock.primaryToolId;
+  } else {
+    top = dock.primaryToolId;
+    bottom = null;
+  }
+  if (resolveLeftToolPlacement(placements, toolId) === 'bottom') {
+    bottom = toolId;
+  } else {
+    top = toolId;
+  }
+  return top !== null && bottom !== null
+    ? { ...dock, open: true, primaryToolId: top, secondaryToolId: bottom }
+    : { ...dock, open: true, primaryToolId: (top ?? bottom) as string, secondaryToolId: null };
 }
 
 function sanitizeSideDock(dock: SideDockState): SideDockState {
