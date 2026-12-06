@@ -116,6 +116,7 @@ import {
   computeFoldRangesClient,
   computeStickyLinesClient,
 } from './ide-features';
+import { DcSafeHtmlDirective } from './safe-html.directive';
 import { renderMarkdownGfm } from './structured-modes';
 
 export type { RenderedLine, RenderedRemotePresence, RenderedSegment, RenderedWrapRow };
@@ -148,6 +149,7 @@ const IS_MAC =
     EditorPeekZoneComponent,
     EditorClipboardPopupComponent,
     EditorSvgPreviewComponent,
+    DcSafeHtmlDirective,
     EditorFileTypePickerComponent,
     EditorEncodingPickerComponent,
     EditorBannersComponent,
@@ -769,7 +771,7 @@ const IS_MAC =
             <article
               class="se-md-preview-pane"
               aria-label="Markdown live preview"
-              [innerHTML]="markdownPreviewHtml()"
+              [dcSafeHtml]="markdownPreviewHtml()"
             ></article>
           </div>
         } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'split') {
@@ -785,7 +787,7 @@ const IS_MAC =
               <article
                 class="se-md-preview-pane"
                 aria-label="Markdown live preview"
-                [innerHTML]="markdownPreviewHtml()"
+                [dcSafeHtml]="markdownPreviewHtml()"
               ></article>
             </div>
           </dc-split-pane>

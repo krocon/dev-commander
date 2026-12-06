@@ -53,6 +53,31 @@ const ALLOWED_HTML_TAGS = new Set<string>([
   'div',
   'section',
   'input',
+  // Embedded HTML commonly used in GitHub-style READMEs.
+  'picture',
+  'source',
+  'kbd',
+  'samp',
+  'var',
+  'abbr',
+  'cite',
+  'q',
+  'small',
+  'ins',
+  'strike',
+  'tt',
+  'dl',
+  'dt',
+  'dd',
+  'figure',
+  'figcaption',
+  'center',
+  'colgroup',
+  'col',
+  'ruby',
+  'rt',
+  'rp',
+  'wbr',
 ]);
 
 const DROPPED_SUBTREE_TAGS = new Set<string>([
@@ -87,6 +112,14 @@ const ALLOWED_HTML_ATTRS = new Set<string>([
   'colspan',
   'rowspan',
   'align',
+  'valign',
+  'span',
+  'scope',
+  'srcset',
+  'media',
+  'sizes',
+  'lang',
+  'dir',
   'type',
   'checked',
   'disabled',
@@ -209,6 +242,24 @@ export function isSafePreviewUrl(rawUrl: string, allowRasterDataImage = false): 
   return !beforeDelim.includes(':');
 }
 
+/**
+ * Validates a `srcset` list (`url [descriptor], ...`). Every candidate URL must be a safe,
+ * non-`data:` preview URL; otherwise the whole attribute is rejected.
+ */
+export function isSafePreviewSrcset(rawSrcset: string): boolean {
+  const candidates = rawSrcset
+    .split(',')
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+  if (candidates.length === 0) {
+    return false;
+  }
+  return candidates.every((candidate) => {
+    const url = candidate.split(/\s+/, 1)[0] ?? '';
+    return isSafePreviewUrl(url, false);
+  });
+}
+
 function sanitizeHtmlNode(node: Node, targetDoc: Document): Node | null {
   if (node.nodeType === 3) {
     return targetDoc.createTextNode(node.textContent ?? '');
@@ -259,6 +310,16 @@ function sanitizeHtmlNode(node: Node, targetDoc: Document): Node | null {
         continue;
       }
       cleanEl.setAttribute('src', attr.value.trim());
+      continue;
+    }
+    if (name === 'srcset') {
+      if ((tag !== 'img' && tag !== 'source') || !isSafePreviewSrcset(attr.value)) {
+        continue;
+      }
+      cleanEl.setAttribute('srcset', attr.value.trim());
+      continue;
+    }
+    if (name === 'type' && tag !== 'input' && tag !== 'source' && tag !== 'ol') {
       continue;
     }
     if (tag === 'input' && name === 'type') {
@@ -327,15 +388,30 @@ export function mountSanitizedHtml(container: HTMLElement, rawHtml: string): voi
         attributes: Array.from(ALLOWED_HTML_ATTRS),
       },
     });
+    // Only read-only task-list checkboxes are permitted, matching the DOM-walk fallback.
+    for (const inputEl of Array.from(container.querySelectorAll('input'))) {
+      if ((inputEl.getAttribute('type') ?? '').toLowerCase() === 'checkbox') {
+        inputEl.setAttribute('disabled', '');
+      } else {
+        inputEl.remove();
+      }
+    }
     // Defense-in-depth URL scheme enforcement on mounted links & images.
-    for (const el of Array.from(container.querySelectorAll('[href], [src]'))) {
+    for (const el of Array.from(container.querySelectorAll('[href], [src], [srcset]'))) {
       const href = el.getAttribute('href');
       if (href !== null && !isSafePreviewUrl(href, false)) {
         el.removeAttribute('href');
       }
       const src = el.getAttribute('src');
-      if (src !== null && !isSafePreviewUrl(src, true)) {
+      if (src !== null && (el.localName !== 'img' || !isSafePreviewUrl(src, true))) {
         el.removeAttribute('src');
+      }
+      const srcset = el.getAttribute('srcset');
+      if (
+        srcset !== null &&
+        ((el.localName !== 'img' && el.localName !== 'source') || !isSafePreviewSrcset(srcset))
+      ) {
+        el.removeAttribute('srcset');
       }
     }
     return;
