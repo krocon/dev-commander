@@ -10,6 +10,7 @@ export * from './editor-pickers.component';
 export * from './editor-svg-preview.component';
 export * from './super-editor.component';
 export * from './ide-features';
+export * from './preview-images';
 export * from './safe-html';
 export * from './safe-html.directive';
 export * from './structured-modes';

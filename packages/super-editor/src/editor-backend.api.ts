@@ -254,6 +254,12 @@ export interface EditorBackendApi {
   saveBuffer(bufferId: string, targetPath?: string): Promise<BufferSummary>;
   reloadBuffer?(bufferId: string, diskText: string): Promise<BufferSummary>;
   getBufferText(bufferId: string): Promise<string>;
+  /**
+   * Loads a local image as a `data:` URL for inline previews (Markdown READMEs). Resolves to
+   * `null` when the file is missing, too large, or not an image. Optional: backends without
+   * file access (browser fallback) simply omit it.
+   */
+  readPreviewImage?(path: string): Promise<string | null>;
   getViewportFrame(
     bufferId: string,
     firstLine: number,
