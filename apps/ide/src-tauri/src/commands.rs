@@ -1453,6 +1453,11 @@ fn spawn_static_server(root_dir: &std::path::Path) -> DcResult<ActiveStaticServe
         while !thread_stop.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // On macOS/BSD an accepted socket inherits the listener's non-blocking
+                    // flag, so a read can fail with WouldBlock before the request arrives.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     let root = thread_root.clone();
                     std::thread::spawn(move || handle_static_http_client(stream, &root));
                 }

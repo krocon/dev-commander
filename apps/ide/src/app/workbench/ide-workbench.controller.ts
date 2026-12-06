@@ -394,6 +394,23 @@ const LANGUAGE_DISPLAY_LABELS: Readonly<Record<LanguageId, string>> = {
   svelte: 'Svelte',
 };
 
+/** Extracts a readable message from a rejected backend call (`DcError` DTO, `Error`, or string). */
+export function describeBackendError(err: unknown): string {
+  if (typeof err === 'string') {
+    return err;
+  }
+  if (err && typeof err === 'object' && 'message' in err) {
+    const message = (err as { message?: unknown }).message;
+    return typeof message === 'string' ? message : '';
+  }
+  return '';
+}
+
+/** True when the backend refused an action because the workspace folder is not trusted. */
+export function isRestrictedModeError(err: unknown): boolean {
+  return /restricted mode/i.test(describeBackendError(err));
+}
+
 function basenameOf(path: string): string {
   const norm = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const idx = norm.lastIndexOf('/');
@@ -3314,7 +3331,9 @@ export class IdeWorkbenchController {
 
   onPackageScriptRun(req: ScriptRunRequest): void {
     const cwd = req.manifestPath ? this.parentDirectoryOf(req.manifestPath) : undefined;
-    this.executeCommandInTerminal(req.resolvedCommand, cwd || this.activeProjectRoot());
+    this.executeCommandInTerminal(req.resolvedCommand, cwd || this.activeProjectRoot(), {
+      announce: `Running ${req.resolvedCommand}`,
+    });
   }
 
   onPackageInstallRequested(req: PackageInstallRequest): void {
@@ -3357,11 +3376,8 @@ export class IdeWorkbenchController {
     if (!fullCommand.trim()) {
       return;
     }
-    this.executeCommandInTerminal(fullCommand, resolveCwd(config.cwd));
-    this.toastService.show(`Running ${config.name}`, {
-      detail: fullCommand,
-      severity: 'info',
-      durationMs: 2500,
+    this.executeCommandInTerminal(fullCommand, resolveCwd(config.cwd), {
+      announce: `Running ${config.name}`,
     });
   }
 
@@ -5267,12 +5283,7 @@ export class IdeWorkbenchController {
     const run = (shell: ShellConsoleHandle) => {
       void shell.openNewTabInCwd(dir);
     };
-    const current = this.shellRef();
-    if (current) {
-      run(current);
-    } else {
-      this.pendingShellAction.set(run);
-    }
+    this.whenShellReady(run);
   }
 
   private resolveDirectoryForPath(rawPath: string): string {
@@ -5291,21 +5302,74 @@ export class IdeWorkbenchController {
     return trimmed;
   }
 
-  private executeCommandInTerminal(command: string, cwd?: string): void {
-    this.ensureBottomTool('terminal');
-    this.lastRunMessage.set(`Running: ${command}`);
-    const targetCwd = cwd ?? this.activeProjectRoot();
-    const runNow = () => {
-      const shell = this.shellRef();
-      if (shell) {
-        void shell.runCommandInActiveTab(command, targetCwd);
-      }
-    };
-    if (this.shellRef()) {
-      runNow();
-    } else {
-      setTimeout(runNow, 80);
+  /**
+   * Runs `command` in the terminal tool window. The success toast is only shown once the
+   * command has really been handed to a shell session; a rejected spawn (for example in
+   * Restricted Mode) is reported instead of being swallowed.
+   */
+  private executeCommandInTerminal(
+    command: string,
+    cwd?: string,
+    options?: { readonly announce?: string; readonly reveal?: boolean },
+  ): void {
+    if (options?.reveal !== false || !this.shellRef()) {
+      this.ensureBottomTool('terminal');
     }
+    this.lastRunMessage.set(`Starting: ${command}`);
+    const targetCwd = cwd ?? this.activeProjectRoot();
+    this.whenShellReady((shell) => {
+      shell.runCommandInActiveTab(command, targetCwd).then(
+        () => {
+          this.lastRunMessage.set(`Running: ${command}`);
+          if (options?.announce) {
+            this.toastService.show(options.announce, {
+              detail: options.announce.includes(command) ? undefined : command,
+              severity: 'info',
+              durationMs: 2500,
+            });
+          }
+        },
+        (err: unknown) => this.reportTerminalRunFailure(command, err),
+      );
+    });
+  }
+
+  /** Runs `action` with the shell console, waiting for the lazily loaded terminal if needed. */
+  private whenShellReady(action: (shell: ShellConsoleHandle) => void): void {
+    const current = this.shellRef();
+    if (current) {
+      action(current);
+      return;
+    }
+    const earlier = this.pendingShellAction();
+    this.pendingShellAction.set(
+      earlier
+        ? (shell) => {
+            earlier(shell);
+            action(shell);
+          }
+        : action,
+    );
+  }
+
+  private reportTerminalRunFailure(command: string, err: unknown): void {
+    const message = describeBackendError(err);
+    if (isRestrictedModeError(err)) {
+      this.lastRunMessage.set(`Blocked by Restricted Mode: ${command}`);
+      this.toastService.show(`Restricted Mode: "${command}" was not started`, {
+        detail: 'Trust this folder in the Security Center (now open on the left) to run scripts.',
+        severity: 'warning',
+        durationMs: 10000,
+      });
+      this.openSecuritySection('trust-security');
+      return;
+    }
+    this.lastRunMessage.set(`Failed to start: ${command}`);
+    this.toastService.show(`Could not start "${command}"`, {
+      detail: message || 'The terminal session could not be started.',
+      severity: 'error',
+      durationMs: 10000,
+    });
   }
 
   startDockResize(event: PointerEvent, target: 'left' | 'right' | 'bottom'): void {
@@ -5444,7 +5508,14 @@ export class IdeWorkbenchController {
     this.activeRunConfig.set(target.value);
   }
 
-  runScript(scriptName: string): void {
+  /** Editor gutter run button: runs the script next to the `package.json` being edited. */
+  runScriptFromEditor(scriptName: string): void {
+    const path = this.activeFileDisplayPath();
+    const isManifest = basenameOf(path) === 'package.json' && /[\\/]/.test(path);
+    this.runScript(scriptName, isManifest ? this.parentDirectoryOf(path) : undefined);
+  }
+
+  runScript(scriptName: string, cwd?: string): void {
     const trimmed = scriptName.trim();
     if (!trimmed) {
       return;
@@ -5458,18 +5529,10 @@ export class IdeWorkbenchController {
         ? this.packagesService.packageManager()
         : committed.languagesAndTools.packageManager;
     const cmd = pm === 'npm' ? `npm run ${trimmed}` : `${pm} ${trimmed}`;
-    if (committed.buildDeployment.openRunToolWindowOnStart) {
-      this.executeCommandInTerminal(cmd);
-    } else {
-      const shell = this.shellRef();
-      if (shell) {
-        void shell.runCommandInActiveTab(cmd, this.activeProjectRoot());
-      } else {
-        this.executeCommandInTerminal(cmd);
-      }
-    }
-    this.lastRunMessage.set(`Queued: ${cmd}`);
-    this.toastService.show(`Running ${cmd}`, { severity: 'info', durationMs: 2500 });
+    this.executeCommandInTerminal(cmd, cwd || this.activeProjectRoot(), {
+      announce: `Running ${cmd}`,
+      reveal: committed.buildDeployment.openRunToolWindowOnStart,
+    });
   }
 
   launchAiAgent(profile: ShellProfile): void {
