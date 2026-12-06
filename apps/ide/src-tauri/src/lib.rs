@@ -329,6 +329,7 @@ pub fn run() {
             wave3_commands::security_trust_folder,
             wave3_commands::security_revoke_trust,
             wave3_commands::security_check_path_trusted,
+            wave3_commands::security_trust_prompt_state,
             wave3_commands::security_scan_secrets,
             wave3_commands::diagnostics_list_processes,
             wave3_commands::diagnostics_export_bundle,

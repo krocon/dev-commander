@@ -295,6 +295,21 @@ pub async fn security_revoke_trust(
 }
 
 #[tauri::command]
+pub async fn security_trust_prompt_state(
+    folder_path: String,
+    config_dir: Option<String>,
+) -> DcResult<dc_core::TrustPromptState> {
+    let cfg = resolve_config_dir(config_dir);
+    let folder = PathBuf::from(folder_path);
+    tokio::task::spawn_blocking(move || {
+        let state = load_workspace_trust(&cfg)?;
+        Ok(dc_core::workspace_trust_prompt_state(&state, &folder))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
 pub async fn security_check_path_trusted(
     folder_path: String,
     config_dir: Option<String>,
