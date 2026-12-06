@@ -521,17 +521,20 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-sp-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 3px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
@@ -573,10 +576,11 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 4px 8px 0;
+      padding: 2px 8px 0;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
+      scrollbar-width: none;
       flex-shrink: 0;
     }
 
@@ -584,7 +588,7 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 5px 9px;
+      padding: 3px 8px;
       border: 1px solid transparent;
       border-bottom: 2px solid transparent;
       border-radius: var(--dc-radius-sm) var(--dc-radius-sm) 0 0;
@@ -594,6 +598,7 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .dc-sp-tab:hover {
@@ -634,8 +639,8 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
     .dc-sp-toolbar {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 6px 10px;
+      gap: 5px;
+      padding: 3px 8px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -759,12 +764,25 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-rows: minmax(120px, 1fr) minmax(90px, 0.7fr);
+      grid-template-rows: minmax(0, 1.35fr) minmax(0, 0.65fr);
+      overflow: hidden;
+    }
+
+    @container (min-width: 1120px) {
+      .dc-sp-tasks-split {
+        grid-template-columns: minmax(820px, 2.5fr) minmax(240px, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+
+      .dc-sp-log-pane {
+        border-top: none;
+        border-left: 1px solid var(--dc-border);
+      }
     }
 
     .dc-sp-grid-wrap {
       flex: 1;
-      min-height: 120px;
+      min-height: 0;
       overflow: hidden;
     }
 
@@ -773,6 +791,7 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       flex-direction: column;
       border-top: 1px solid var(--dc-border);
       min-height: 0;
+      overflow: hidden;
     }
 
     .dc-sp-log-header {
@@ -816,8 +835,9 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      overflow-y: auto;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-auto-rows: minmax(0, 1fr);
+      overflow: hidden;
     }
 
     .dc-sp-card-col {
@@ -825,6 +845,8 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       flex-direction: column;
       border-right: 1px solid var(--dc-border-subtle);
       min-width: 0;
+      min-height: 0;
+      overflow: hidden;
     }
 
     .dc-sp-col-header {
@@ -853,6 +875,7 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       gap: 6px;
       padding: 8px 10px;
       overflow-y: auto;
+      min-height: 0;
       flex: 1;
     }
 

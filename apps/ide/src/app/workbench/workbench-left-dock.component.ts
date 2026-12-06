@@ -112,6 +112,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         @case ('power-tools') {
           @defer (when primaryTool() === 'power-tools') {
             <dc-power-tools-panel
+              [initialTab]="wb.powerToolsInitialTab()"
               [activeFilePath]="wb.activeFileDisplayPath()"
               [activeFileContent]="wb.activeBufferText()"
               [workspaceRoot]="wb.activeProjectRoot()"

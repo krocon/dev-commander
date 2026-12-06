@@ -35,6 +35,7 @@ const QUICK_LABEL_PRESETS: readonly string[] = [
             [id]="labelInputId"
             type="text"
             class="dc-lhl-input"
+            data-autofocus="true"
             required
             maxlength="120"
             autocomplete="off"

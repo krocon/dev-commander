@@ -486,10 +486,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
         display: flex;
         flex-direction: column;
         gap: 2px;
-        max-height: 175px;
-        overflow-y: auto;
         padding: 4px 4px 12px 4px;
-        scroll-padding-bottom: 12px;
         border-radius: var(--dc-radius-sm);
         border: 1px solid var(--dc-border);
         background: var(--dc-bg-surface);

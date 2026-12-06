@@ -26,7 +26,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         </button>
         <button
           type="button"
-          class="status-pill"
+          class="status-pill status-priority-med"
           [class.status-pill-remote]="wb.remoteService.activeTransportLabel() !== 'Local'"
           aria-label="Remote workspace transport"
           dcTooltip="Active Remote Transport (SSH / Dev Container / Local)"
@@ -60,7 +60,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         @if (wb.securityService.hasLiveTelemetry()) {
           <button
             type="button"
-            class="status-pill"
+            class="status-pill status-priority-low"
             aria-label="IDE resource monitor"
             dcTooltip="Open Process Monitor & Diagnostics"
             (click)="wb.openSecuritySection('processes-logs')"
@@ -75,7 +75,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         @if (wb.codeAnalysisService.hasLiveIndex()) {
           <button
             type="button"
-            class="status-pill"
+            class="status-pill status-priority-low"
             aria-label="Workspace indexer status"
             dcTooltip="Open Background Indexer & Code Analysis"
             (click)="wb.openAnalysisSection('indexer')"
@@ -121,7 +121,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           </button>
           <button
             type="button"
-            class="status-pill"
+            class="status-pill status-priority-med"
             aria-label="Change file encoding"
             dcTooltip="Reopen or Save with Encoding"
             (click)="wb.toggleEditorEncoding()"
@@ -130,7 +130,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           </button>
           <button
             type="button"
-            class="status-pill"
+            class="status-pill status-priority-med"
             aria-label="Toggle indentation style"
             dcTooltip="Click to toggle spaces and tabs"
             (click)="wb.toggleEditorIndentStyle()"

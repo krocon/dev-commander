@@ -961,7 +961,7 @@ interface PendingMoveState {
       border: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface-alt);
       color: var(--dc-text-muted);
-      font-family: var(--dc-font-code);
+      font-family: var(--dc-font-mono);
       font-size: 11px;
       word-break: break-all;
     }

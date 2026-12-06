@@ -84,8 +84,8 @@ function kindGroupFor(kind: SymbolKind): FlatStructureRow['kindGroup'] {
   }
 }
 
-function symbolKey(symbol: StructureSymbol, parentKey: string, index: number): string {
-  return `${parentKey}/${symbol.kind}:${symbol.name}:${symbol.startLine}:${index}`;
+function symbolKey(symbol: StructureSymbol, parentKey: string): string {
+  return `${parentKey}/${symbol.kind}:${symbol.name}:${symbol.startLine}:${symbol.endLine}`;
 }
 
 function sortSymbols(
@@ -134,8 +134,8 @@ function collectExpandableKeys(
   parentKey: string,
   out: Set<string>,
 ): void {
-  items.forEach((item, index) => {
-    const key = symbolKey(item, parentKey, index);
+  items.forEach((item) => {
+    const key = symbolKey(item, parentKey);
     if (item.children.length > 0) {
       out.add(key);
       collectExpandableKeys(item.children, key, out);
@@ -607,8 +607,8 @@ export class StructurePanelComponent {
 
     const visit = (items: readonly StructureSymbol[], depth: number, parentKey: string): void => {
       const sorted = sortSymbols(items, mode);
-      sorted.forEach((symbol, index) => {
-        const key = symbolKey(symbol, parentKey, index);
+      sorted.forEach((symbol) => {
+        const key = symbolKey(symbol, parentKey);
         const hasChildren = symbol.children.length > 0;
         const isExpanded = Boolean(query) || !collapsed.has(key);
         const isActive =

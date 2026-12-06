@@ -1,8 +1,10 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
+  inject,
   input,
   model,
   signal,
@@ -17,6 +19,7 @@ export interface DropdownOption {
 }
 
 let dropdownSeq = 0;
+const activeDropdowns = new Set<DropdownComponent>();
 
 @Component({
   selector: 'dc-dropdown',
@@ -252,12 +255,25 @@ export class DropdownComponent {
   });
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => {
+      activeDropdowns.delete(this);
+    });
+
     effect(() => {
       if (this.open()) {
+        for (const other of activeDropdowns) {
+          if (other !== this) {
+            other.open.set(false);
+          }
+        }
+        activeDropdowns.add(this);
         this.computeFlip();
         if (this.searchable()) {
           queueMicrotask(() => this.searchRef()?.nativeElement.focus());
         }
+      } else {
+        activeDropdowns.delete(this);
       }
     });
   }
@@ -295,8 +311,9 @@ export class DropdownComponent {
 
   onTriggerKeydown(event: KeyboardEvent): void {
     const list = this.filteredOptions();
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && this.open()) {
       event.preventDefault();
+      event.stopPropagation();
       this.open.set(false);
       queueMicrotask(() => this.triggerRef()?.nativeElement.focus());
       return;

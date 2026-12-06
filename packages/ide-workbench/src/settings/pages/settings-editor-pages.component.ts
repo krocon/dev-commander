@@ -364,3 +364,89 @@ export class SettingsEditorAppearancePageComponent {
     });
   }
 }
+
+@Component({
+  selector: 'dc-settings-editor-tabs-page',
+  template: `
+    <div class="dc-page">
+      <div class="dc-section">
+        <h2 class="dc-section-title">Editor Tabs</h2>
+        <label class="dc-checkbox-label" [class.dc-search-hit]="matches('full path header tabs')">
+          <input
+            type="checkbox"
+            [checked]="draft().appearance.fullPathInWindowHeader"
+            (change)="onFullPathToggle($event)"
+          />
+          <span>Show full file path in active editor header</span>
+        </label>
+
+        <label class="dc-checkbox-label" [class.dc-search-hit]="matches('editor tabs soft wrap')">
+          <input
+            type="checkbox"
+            [checked]="draft().editorGeneral.softWrapsEnabled"
+            (change)="onSoftWrapToggle($event)"
+          />
+          <span>Enable soft wraps for newly opened tabs</span>
+        </label>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('editor tabs line numbers gutter')"
+        >
+          <input
+            type="checkbox"
+            [checked]="draft().editorAppearance.showLineNumbers"
+            (change)="onLineNumbersToggle($event)"
+          />
+          <span>Show line numbers in editor tabs</span>
+        </label>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('editor tabs smooth scrolling')"
+        >
+          <input
+            type="checkbox"
+            [checked]="draft().editorGeneral.smoothScrolling"
+            (change)="onSmoothScrollToggle($event)"
+          />
+          <span>Enable smooth scrolling across open editor tabs</span>
+        </label>
+      </div>
+    </div>
+  `,
+  styles: [SETTINGS_PAGE_STYLES],
+})
+export class SettingsEditorTabsPageComponent {
+  readonly searchQuery = input<string>('');
+  readonly store = inject(SettingsStoreService);
+  readonly draft = this.store.draft;
+
+  matches(keywords: string): boolean {
+    return matchesSettingsSearch(this.searchQuery(), keywords);
+  }
+
+  onFullPathToggle(event: Event): void {
+    this.store.patchAppearance({
+      fullPathInWindowHeader: (event.target as HTMLInputElement).checked,
+    });
+  }
+
+  onSoftWrapToggle(event: Event): void {
+    this.store.patchEditorGeneral({
+      softWrapsEnabled: (event.target as HTMLInputElement).checked,
+    });
+  }
+
+  onLineNumbersToggle(event: Event): void {
+    this.store.patchEditorAppearance({
+      showLineNumbers: (event.target as HTMLInputElement).checked,
+    });
+  }
+
+  onSmoothScrollToggle(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.store.patchEditorGeneral({ smoothScrolling: checked });
+    this.store.patchAppearance({ smoothScrolling: checked });
+  }
+}

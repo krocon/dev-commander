@@ -1343,8 +1343,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 3px 8px;
-      min-height: 30px;
+      padding: 2px 8px;
+      min-height: 26px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
@@ -1489,13 +1489,16 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
 
     .dc-fc-stats {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
-      gap: 8px;
-      padding: 4px 10px;
+      gap: 6px;
+      padding: 2px 8px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
-      font-size: 12px;
+      font-size: 11px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
     }
 
     .dc-fc-badge {
@@ -1547,8 +1550,8 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 8px;
-      font-size: 12px;
+      padding: 2px 8px;
+      font-size: 11px;
       font-weight: 600;
       color: var(--dc-text-muted);
       overflow: hidden;

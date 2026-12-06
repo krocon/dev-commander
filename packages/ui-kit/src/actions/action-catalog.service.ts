@@ -865,7 +865,7 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     title: 'Move Symbol...',
     category: 'Refactor',
     when: 'editor',
-    shortcuts: { 'webstorm-macos': 'F6', 'webstorm-win-linux': 'F6', vscode: '' },
+    shortcuts: { 'webstorm-macos': 'Alt+Shift+M', 'webstorm-win-linux': 'Alt+Shift+M', vscode: '' },
   },
 
   // --- Build ---

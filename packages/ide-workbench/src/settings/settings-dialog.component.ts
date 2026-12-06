@@ -17,6 +17,7 @@ import { resolveThemeAwareTokenStyle } from './pages/settings-color-preview.help
 import {
   SettingsEditorAppearancePageComponent,
   SettingsEditorGeneralPageComponent,
+  SettingsEditorTabsPageComponent,
 } from './pages/settings-editor-pages.component';
 import { SettingsKeymapPageComponent } from './pages/settings-keymap-page.component';
 import { SETTINGS_PAGE_STYLES } from './pages/settings-page-styles';
@@ -36,6 +37,7 @@ import {
     SettingsAppearancePageComponent,
     SettingsKeymapPageComponent,
     SettingsEditorGeneralPageComponent,
+    SettingsEditorTabsPageComponent,
     SettingsEditorAppearancePageComponent,
     SettingsColorSchemePageComponent,
     SettingsVcsPageComponent,
@@ -48,7 +50,8 @@ import {
     <dc-modal-dialog
       [open]="open()"
       title="Settings"
-      width="min(94vw, 960px)"
+      width="min(calc(94vw / var(--dc-ui-zoom, 1)), 960px)"
+      [bodyScrollable]="false"
       [lightDismiss]="false"
       (closed)="onCancel()"
     >
@@ -247,7 +250,10 @@ import {
             </div>
           }
 
-          <div class="dc-settings-content">
+          <div
+            class="dc-settings-content"
+            [class.dc-settings-content-fixed]="activePage() === 'keymap'"
+          >
             @switch (activePage()) {
               @case ('appearance') {
                 <dc-settings-appearance-page [searchQuery]="searchQuery()" />
@@ -257,6 +263,9 @@ import {
               }
               @case ('editor-general') {
                 <dc-settings-editor-general-page [searchQuery]="searchQuery()" />
+              }
+              @case ('editor-tabs') {
+                <dc-settings-editor-tabs-page [searchQuery]="searchQuery()" />
               }
               @case ('editor-appearance') {
                 <dc-settings-editor-appearance-page [searchQuery]="searchQuery()" />
@@ -315,8 +324,11 @@ import {
         display: grid;
         grid-template-columns: 220px minmax(0, 1fr);
         gap: 14px;
-        height: min(68vh, 580px);
-        min-height: 440px;
+        height: min(calc(68dvh / var(--dc-ui-zoom, 1)), 580px);
+        min-height: 0;
+        max-height: 100%;
+        flex: 1 1 auto;
+        overflow: hidden;
         color: var(--dc-text);
         font-size: var(--dc-font-size-ui);
       }
@@ -492,6 +504,13 @@ import {
         min-height: 0;
         overflow-y: auto;
         padding-right: 4px;
+      }
+
+      .dc-settings-content-fixed {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding-right: 0;
       }
 
       .dc-settings-footer {

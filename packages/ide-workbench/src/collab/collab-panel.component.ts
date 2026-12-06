@@ -599,8 +599,6 @@ const SHARE_ACCESS_OPTIONS: readonly {
       display: flex;
       flex-direction: column;
       gap: 6px;
-      max-height: 200px;
-      overflow-y: auto;
     }
 
     .dc-chat-entry {

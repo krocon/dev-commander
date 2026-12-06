@@ -147,6 +147,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
           @defer (when activeTool() === 'find') {
             <dc-find-in-files
               [rootPath]="wb.activeProjectRoot()"
+              [(replaceMode)]="wb.findInFilesReplaceMode"
               (hitOpened)="wb.onSearchHitOpened($event)"
               (openInToolWindow)="wb.onFindInFilesPinToggled($event)"
             />

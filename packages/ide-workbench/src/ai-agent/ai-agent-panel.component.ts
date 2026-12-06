@@ -247,27 +247,29 @@ const QUICK_GOALS: readonly string[] = [
                 [value]="goalDraft()"
                 (input)="onGoalInput($event)"
               />
-              <button
-                type="submit"
-                class="dc-ag-btn dc-ag-btn-accent"
-                [disabled]="goalDraft().trim().length === 0"
-              >
-                <dc-icon name="sparkles" [size]="12" />
-                <span>Run Agent</span>
-              </button>
-              <button
-                type="button"
-                class="dc-ag-btn dc-ag-btn-danger"
-                [disabled]="
-                  agent.runStatus() === 'idle' ||
-                  agent.runStatus() === 'completed' ||
-                  agent.runStatus() === 'cancelled'
-                "
-                (click)="agent.cancelRun()"
-              >
-                <dc-icon name="stop" [size]="12" />
-                <span>Cancel</span>
-              </button>
+              <div class="dc-ag-goal-actions">
+                <button
+                  type="submit"
+                  class="dc-ag-btn dc-ag-btn-accent"
+                  [disabled]="goalDraft().trim().length === 0"
+                >
+                  <dc-icon name="sparkles" [size]="12" />
+                  <span>Run Agent</span>
+                </button>
+                <button
+                  type="button"
+                  class="dc-ag-btn dc-ag-btn-danger"
+                  [disabled]="
+                    agent.runStatus() === 'idle' ||
+                    agent.runStatus() === 'completed' ||
+                    agent.runStatus() === 'cancelled'
+                  "
+                  (click)="agent.cancelRun()"
+                >
+                  <dc-icon name="stop" [size]="12" />
+                  <span>Cancel</span>
+                </button>
+              </div>
             </form>
 
             <div class="dc-ag-presets" role="group" aria-label="Quick agent tasks">
@@ -542,8 +544,10 @@ const QUICK_GOALS: readonly string[] = [
                       </button>
                     </div>
                   </div>
-                  <p class="dc-ag-muted">{{ finding.description }}</p>
-                  <code class="dc-ag-code-line">Suggested fix: {{ finding.suggestedFix }}</code>
+                  <div class="dc-ag-detail-body">
+                    <p class="dc-ag-muted">{{ finding.description }}</p>
+                    <code class="dc-ag-code-line">Suggested fix: {{ finding.suggestedFix }}</code>
+                  </div>
                 </div>
               }
             </div>
@@ -662,6 +666,7 @@ const QUICK_GOALS: readonly string[] = [
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-ag-header {
@@ -778,7 +783,7 @@ const QUICK_GOALS: readonly string[] = [
       display: flex;
       align-items: center;
       gap: 2px;
-      padding: 3px 6px;
+      padding: 3px 4px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       overflow-x: auto;
@@ -790,8 +795,9 @@ const QUICK_GOALS: readonly string[] = [
       position: relative;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 4px;
-      padding: 3px 7px;
+      padding: 3px 6px;
       border: 1px solid transparent;
       border-radius: var(--dc-radius-sm);
       background: transparent;
@@ -799,7 +805,25 @@ const QUICK_GOALS: readonly string[] = [
       font-size: 11px;
       cursor: pointer;
       white-space: nowrap;
-      flex: none;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    @container (max-width: 340px) {
+      .dc-ag-tab {
+        padding: 3px 4px;
+        gap: 3px;
+        font-size: 10.5px;
+      }
+
+      .dc-ag-tab dc-icon {
+        display: none;
+      }
+
+      .dc-ag-badge {
+        padding: 0 4px;
+        font-size: 9.5px;
+      }
     }
 
     .dc-ag-tab:hover {
@@ -845,6 +869,24 @@ const QUICK_GOALS: readonly string[] = [
       flex-shrink: 0;
     }
 
+    .dc-ag-goal-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    @container (max-width: 380px) {
+      .dc-ag-goal-bar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .dc-ag-goal-actions {
+        justify-content: flex-end;
+      }
+    }
+
     .dc-ag-input,
     .dc-ag-select {
       height: 24px;
@@ -858,7 +900,7 @@ const QUICK_GOALS: readonly string[] = [
 
     .dc-ag-input {
       flex: 1;
-      min-width: 140px;
+      min-width: 0;
     }
 
     .dc-ag-input-sm {
@@ -1008,11 +1050,12 @@ const QUICK_GOALS: readonly string[] = [
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-rows: minmax(130px, 1fr) minmax(110px, 0.75fr);
+      grid-template-rows: minmax(0, 1fr) minmax(0, 0.9fr);
+      overflow: hidden;
     }
 
     .dc-ag-grid-wrap {
-      min-height: 120px;
+      min-height: 0;
       overflow: hidden;
     }
 
@@ -1020,14 +1063,25 @@ const QUICK_GOALS: readonly string[] = [
       display: flex;
       flex-direction: column;
       gap: 6px;
+      min-height: 0;
       border-top: 1px solid var(--dc-border);
-      overflow: auto;
+      overflow: hidden;
       padding-bottom: 8px;
+    }
+
+    .dc-ag-detail-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 0 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }
 
     .dc-ag-code-line {
       display: block;
-      margin: 2px 10px 0;
+      margin: 2px 0 0;
       padding: 4px 7px;
       border-radius: var(--dc-radius-sm);
       background: var(--ed-bg);
@@ -1038,6 +1092,8 @@ const QUICK_GOALS: readonly string[] = [
     }
 
     .dc-ag-code-preview {
+      flex: 1;
+      min-height: 0;
       margin: 0 8px;
       padding: 8px;
       border-radius: var(--dc-radius-sm);

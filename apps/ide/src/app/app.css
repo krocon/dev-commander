@@ -27,6 +27,8 @@
   min-width: 0;
   overflow: hidden;
   background: var(--dc-bg-canvas);
+  container-type: inline-size;
+  container-name: workbench-toolbar;
 }
 
 :root[data-dc-project-toolbar='true'] .toolbar {
@@ -65,9 +67,19 @@
   font: inherit;
   font-weight: 600;
   white-space: nowrap;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 210px;
+  overflow: hidden;
   cursor: pointer;
   transition: background-color 120ms ease;
+}
+
+.project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .project-badge-btn:hover {
@@ -145,6 +157,20 @@
   flex-shrink: 0;
 }
 
+.branch-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+}
+
+.branch-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .active-file-chip {
   display: inline-flex;
   align-items: center;
@@ -156,8 +182,8 @@
   color: var(--dc-text-muted);
   font-size: 12px;
   min-width: 0;
-  max-width: 240px;
-  flex: 0 1 240px;
+  max-width: min(460px, 40cqi);
+  flex: 0 1 auto;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -229,14 +255,9 @@
   transition: background-color 120ms ease;
 }
 
-@media (max-width: 1260px) {
+@container workbench-toolbar (max-width: 1260px) {
   .tb-btn-label {
     display: none;
-  }
-
-  .toolbar {
-    gap: 5px;
-    padding: 0 8px;
   }
 
   .toolbar-group {
@@ -244,16 +265,57 @@
   }
 
   .toolbar-select {
-    max-width: 120px;
-  }
-
-  .toolbar-theme-select {
     max-width: 112px;
   }
 
+  .toolbar-theme-select {
+    max-width: 108px;
+  }
+
+  .project-badge-btn {
+    max-width: 170px;
+  }
+
+  .branch-pill {
+    max-width: 124px;
+  }
+
   .active-file-chip {
-    max-width: 160px;
-    flex: 0 1 160px;
+    max-width: min(260px, 32cqi);
+  }
+}
+
+@container workbench-toolbar (max-width: 960px) {
+  .toolbar-group {
+    gap: 3px;
+  }
+
+  .icon-btn {
+    padding: 0 6px;
+  }
+
+  .toolbar-select {
+    max-width: 88px;
+    padding: 0 5px;
+  }
+
+  .toolbar-theme-select {
+    max-width: 88px;
+  }
+
+  .project-badge-btn {
+    max-width: 136px;
+    padding-right: 4px;
+  }
+
+  .branch-pill {
+    max-width: 96px;
+    padding: 0 6px;
+  }
+
+  .active-file-chip {
+    max-width: min(170px, 24cqi);
+    padding: 0 6px;
   }
 }
 
@@ -1025,7 +1087,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex: 0 0 var(--dc-statusbar-h);
   height: var(--dc-statusbar-h);
   padding: 0 12px;
@@ -1036,13 +1098,15 @@
   color: var(--dc-text-muted);
   overflow: hidden;
   white-space: nowrap;
+  container-type: inline-size;
+  container-name: workbench-statusbar;
 }
 
 .status-left {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   overflow: hidden;
 }
@@ -1057,7 +1121,37 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@container workbench-statusbar (max-width: 1220px) {
+  .status-left {
+    gap: 4px;
+  }
+
+  .status-right {
+    gap: 4px;
+  }
+
+  .status-pill {
+    padding: 2px 5px;
+  }
+
+  .status-priority-low {
+    display: none;
+  }
+}
+
+@container workbench-statusbar (max-width: 960px) {
+  .status-priority-med {
+    display: none;
+  }
+
+  .status-meta {
+    padding: 0 2px;
+  }
 }
 
 .status-meta {

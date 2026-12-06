@@ -8,11 +8,12 @@ let tooltipSeq = 0;
     '[attr.data-dc-tooltip]': 'dcTooltip()',
     '[attr.aria-describedby]': 'visible() ? tooltipId : null',
     '(mouseenter)': 'show()',
-    '(mouseleave)': 'hide()',
-    '(focusin)': 'show()',
-    '(focusout)': 'hide()',
+    '(mouseleave)': 'onMouseLeave()',
+    '(focusin)': 'onFocusIn()',
+    '(focusout)': 'onFocusOut()',
     '(keydown.escape)': 'hide()',
-    '(pointerdown)': 'hide()',
+    '(pointerdown)': 'onPointerDown()',
+    '(click)': 'onPointerDown()',
   },
 })
 export class TooltipDirective {
@@ -25,11 +26,63 @@ export class TooltipDirective {
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
   private tooltipEl: HTMLElement | null = null;
+  private suppressFocusShow = false;
+  private suppressTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    const onGlobalDismiss = (): void => {
+      if (this.visible()) {
+        this.hide();
+      }
+    };
+    const win = this.document.defaultView;
+    win?.addEventListener('scroll', onGlobalDismiss, true);
+    win?.addEventListener('blur', onGlobalDismiss);
+
     this.destroyRef.onDestroy(() => {
+      win?.removeEventListener('scroll', onGlobalDismiss, true);
+      win?.removeEventListener('blur', onGlobalDismiss);
+      this.clearSuppressTimer();
       this.removeTooltipEl();
     });
+  }
+
+  onPointerDown(): void {
+    this.suppressFocusShow = true;
+    this.clearSuppressTimer();
+    this.suppressTimer = setTimeout(() => {
+      this.suppressFocusShow = false;
+      this.suppressTimer = null;
+    }, 350);
+    this.hide();
+  }
+
+  onFocusIn(): void {
+    if (this.suppressFocusShow) {
+      return;
+    }
+    const hostEl = this.hostRef.nativeElement;
+    if (typeof hostEl.matches === 'function') {
+      try {
+        if (!hostEl.matches(':focus-visible') && this.document.activeElement === hostEl) {
+          // Only suppress when browser explicitly indicates non-keyboard focus.
+          return;
+        }
+      } catch {
+        // Ignore unsupported :focus-visible selector in older runtimes.
+      }
+    }
+    this.show();
+  }
+
+  onFocusOut(): void {
+    this.suppressFocusShow = false;
+    this.clearSuppressTimer();
+    this.hide();
+  }
+
+  onMouseLeave(): void {
+    this.hide();
   }
 
   show(): void {
@@ -69,6 +122,13 @@ export class TooltipDirective {
   hide(): void {
     this.visible.set(false);
     this.removeTooltipEl();
+  }
+
+  private clearSuppressTimer(): void {
+    if (this.suppressTimer !== null) {
+      clearTimeout(this.suppressTimer);
+      this.suppressTimer = null;
+    }
   }
 
   private removeTooltipEl(): void {

@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, viewChild } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, viewChild } from '@angular/core';
 import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
 import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
@@ -176,10 +176,21 @@ export class WorkbenchEditorPanelTabComponent {
   private readonly gitTabHost = viewChild<GitBrowserHandle>('gitTabHost');
 
   constructor() {
+    const destroyRef = inject(DestroyRef);
+    let ownsGitRef: GitBrowserHandle | undefined;
     effect(() => {
       const git = this.gitTabHost();
       if (git) {
+        ownsGitRef = git;
         this.wb.gitBrowserRef.set(git);
+      } else if (ownsGitRef && this.wb.gitBrowserRef() === ownsGitRef) {
+        this.wb.gitBrowserRef.set(null);
+        ownsGitRef = undefined;
+      }
+    });
+    destroyRef.onDestroy(() => {
+      if (ownsGitRef && this.wb.gitBrowserRef() === ownsGitRef) {
+        this.wb.gitBrowserRef.set(null);
       }
     });
   }

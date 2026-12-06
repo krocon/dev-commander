@@ -738,11 +738,23 @@ interface NewBreakpointDraft {
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
+      container-type: inline-size;
     }
 
     .dc-tab-body,
     .dc-split-grids {
       flex: 1;
+    }
+
+    @container (min-width: 680px) {
+      .dc-split-grids {
+        flex-direction: row;
+      }
+
+      .dc-grid-pane-main {
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border);
+      }
     }
 
     .dc-grid-pane-main {
@@ -756,12 +768,12 @@ interface NewBreakpointDraft {
 
     .dc-grid-wrapper {
       flex: 1;
-      min-height: 96px;
+      min-height: 0;
       overflow: hidden;
     }
 
     .dc-grid-fill {
-      min-height: 140px;
+      min-height: 0;
     }
 
     .dc-debug-header,
@@ -771,21 +783,24 @@ interface NewBreakpointDraft {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
+      gap: 4px 6px;
       flex-shrink: 0;
       border-bottom: 1px solid var(--dc-border-subtle);
     }
 
     .dc-debug-header {
       justify-content: space-between;
-      padding: 6px 10px;
+      padding: 3px 8px;
       background: var(--dc-bg-header);
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
 
     .dc-subbar,
     .dc-group-strip,
     .dc-exception-bar {
-      padding: 5px 8px;
+      padding: 3px 8px;
       background: var(--dc-bg-surface);
     }
 

@@ -599,6 +599,7 @@ function formatBytes(sizeBytes: number): string {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-rk-header {
@@ -737,11 +738,11 @@ function formatBytes(sizeBytes: number): string {
     }
 
     .dc-section-box {
-      padding: 8px 10px;
+      padding: 5px 8px;
       border-bottom: 1px solid var(--dc-border-subtle);
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
 
@@ -750,8 +751,29 @@ function formatBytes(sizeBytes: number): string {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      padding: 8px 10px;
-      gap: 6px;
+      padding: 5px 8px;
+      gap: 4px;
+      overflow: hidden;
+    }
+
+    @container (min-width: 720px) {
+      .dc-ssh-layout {
+        flex-direction: row;
+      }
+
+      .dc-ssh-layout .dc-section-box {
+        flex: 0 1 320px;
+        min-height: 0;
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border-subtle);
+        overflow: hidden;
+      }
+
+      .dc-ssh-layout .dc-host-list {
+        max-height: none;
+        flex: 1;
+        min-height: 0;
+      }
     }
 
     .dc-subhead {
@@ -773,7 +795,7 @@ function formatBytes(sizeBytes: number): string {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      max-height: 136px;
+      max-height: 84px;
       overflow-y: auto;
     }
 
@@ -833,7 +855,7 @@ function formatBytes(sizeBytes: number): string {
     .dc-k8s-bar,
     .dc-subtabs,
     .dc-action-bar {
-      padding: 6px 10px;
+      padding: 3px 8px;
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }
@@ -953,14 +975,16 @@ function formatBytes(sizeBytes: number): string {
 
     .dc-grid-wrap {
       flex: 1;
-      min-height: 140px;
+      min-height: 0;
       overflow: hidden;
     }
 
     .dc-logs-drawer {
       display: flex;
       flex-direction: column;
-      max-height: 36%;
+      max-height: 45%;
+      min-height: 0;
+      overflow: hidden;
       border-top: 2px solid var(--dc-border);
       background: var(--dc-bg-surface);
       flex-shrink: 0;

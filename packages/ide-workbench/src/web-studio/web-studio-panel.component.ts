@@ -852,6 +852,7 @@ const API_PROTOCOLS: readonly {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-ws-header,
@@ -1093,10 +1094,10 @@ const API_PROTOCOLS: readonly {
     }
 
     .dc-ws-device-canvas {
-      padding: 18px;
+      padding: 10px;
       background: var(--ed-bg);
       color: var(--ed-text);
-      min-height: 180px;
+      min-height: 100px;
     }
 
     .dc-ws-mock-hero {
@@ -1112,7 +1113,7 @@ const API_PROTOCOLS: readonly {
     .dc-ws-live-iframe {
       display: block;
       width: 100%;
-      min-height: 260px;
+      min-height: 130px;
       border: 0;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-surface);
@@ -1239,11 +1240,24 @@ const API_PROTOCOLS: readonly {
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-rows: minmax(130px, 1fr) minmax(90px, 0.65fr);
+      grid-template-rows: minmax(0, 1fr) minmax(0, 0.7fr);
+      overflow: hidden;
+    }
+
+    @container (min-width: 720px) {
+      .dc-ws-grid-split {
+        grid-template-columns: minmax(0, 1.3fr) minmax(240px, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+
+      .dc-ws-detail-box {
+        border-top: none;
+        border-left: 1px solid var(--dc-border);
+      }
     }
 
     .dc-ws-grid-wrap {
-      min-height: 120px;
+      min-height: 0;
       overflow: hidden;
     }
 
@@ -1252,6 +1266,7 @@ const API_PROTOCOLS: readonly {
       flex-direction: column;
       border-top: 1px solid var(--dc-border);
       min-height: 0;
+      overflow: auto;
     }
 
     .dc-ws-box-model {

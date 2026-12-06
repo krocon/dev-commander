@@ -796,8 +796,8 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-rows: minmax(140px, 1fr) minmax(140px, 1fr);
-      overflow-y: auto;
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+      overflow: hidden;
     }
 
     .dc-sec-pane {
@@ -805,7 +805,12 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
       flex-direction: column;
       min-height: 0;
       min-width: 0;
+      overflow: hidden;
       border-bottom: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-sec-pane.dc-sec-scroll {
+      overflow-y: auto;
     }
 
     .dc-sec-toolbar {
@@ -830,7 +835,7 @@ const HOT_EXIT_MODES: readonly HotExitMode[] = ['onExit', 'onExitAndWindowClose'
 
     .dc-sec-grid-wrap {
       flex: 1;
-      min-height: 100px;
+      min-height: 0;
       overflow: hidden;
     }
 

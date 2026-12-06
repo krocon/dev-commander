@@ -179,7 +179,7 @@ const INLINE_PRESETS: readonly string[] = [
       align-items: flex-start;
       justify-content: center;
       padding: min(12vh, 96px) 16px 16px;
-      background: color-mix(in srgb, var(--dc-bg-app) 36%, transparent);
+      background: color-mix(in srgb, var(--dc-bg-canvas) 36%, transparent);
     }
 
     .dc-sr-only {

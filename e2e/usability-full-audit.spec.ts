@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect, Page, test } from '@playwright/test';
 
 async function findNestedVerticalScrollbars(page: Page, scopeSelector: string): Promise<string[]> {
@@ -1152,23 +1154,148 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(page.locator('dc-super-editor')).toBeVisible();
     });
 
-    test.fail(
-      'Prompt 081: Clicking a Left Stripe button does not leave a floating tooltip stuck visible',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
+    test('Prompt 080: Tab context menu Configure Editor Tabs opens Editor Tabs settings, Structure A-Z Collapse All works, and F6 cycles visible workbench docks', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
 
-        const dockerBtn = page
-          .locator('nav[aria-label="Left Tool Windows"]')
-          .getByRole('button', { name: 'Docker and Registry Explorer' });
-        await dockerBtn.hover();
-        await dockerBtn.click();
+      // 1. Tab context menu -> Configure Editor Tabs... opens Settings on Editor Tabs page
+      await page.locator('.se-tab').first().click({ button: 'right' });
+      const ctxMenu = page.locator('.dc-context-menu');
+      await expect(ctxMenu).toBeVisible();
+      await ctxMenu.getByRole('menuitem', { name: 'Configure Editor Tabs...' }).click();
+      const settingsDialog = page.locator('dc-settings-dialog dialog[open]');
+      await expect(settingsDialog).toBeVisible();
+      await expect(settingsDialog.getByRole('heading', { name: 'Editor Tabs' })).toBeVisible();
+      await settingsDialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(settingsDialog).toHaveCount(0);
 
-        await expect(page.locator('.dc-floating-tooltip')).toHaveCount(0);
-      },
-    );
+      // 2. Structure -> A-Z -> Collapse All visibly collapses child symbols
+      await page
+        .locator('nav[aria-label="Left Tool Windows"]')
+        .getByRole('button', { name: 'Structure Outline' })
+        .click();
+      const structure = page.locator('dc-structure-panel');
+      await expect(structure).toBeVisible();
+      const rowsBefore = await structure.locator('[role="treeitem"]').count();
+      await structure.getByRole('button', { name: 'Sort alphabetically' }).click();
+      await structure.getByRole('button', { name: 'Collapse all nodes' }).click();
+      const rowsAfter = await structure.locator('[role="treeitem"]').count();
+      expect(rowsAfter).toBeGreaterThan(0);
+      expect(rowsAfter).toBeLessThanOrEqual(rowsBefore);
 
-    test.fail(
+      // 3. F6 cycles focus across visible workbench regions including Left Dock, Editor, Bottom Dock, and Right Dock
+      await page
+        .locator('aside[aria-label="Right Tool Windows"]')
+        .getByRole('button', { name: /AI Assistant/i })
+        .click();
+      await expect(page.locator('dc-workbench-right-dock')).toBeVisible();
+
+      const visitedRegions = new Set<string>();
+      for (let i = 0; i < 8; i += 1) {
+        await page.keyboard.press('F6');
+        const region = await page.evaluate(() => {
+          const el = document.activeElement;
+          if (!el) return 'none';
+          if (el.closest('dc-workbench-left-dock')) return 'left-dock';
+          if (el.closest('dc-workbench-bottom-dock')) return 'bottom-dock';
+          if (el.closest('dc-workbench-right-dock')) return 'right-dock';
+          if (el.closest('main')) return 'main';
+          if (el.closest('header[role="banner"]')) return 'toolbar';
+          if (el.closest('footer[role="contentinfo"]')) return 'statusbar';
+          return 'other';
+        });
+        visitedRegions.add(region);
+      }
+      expect(visitedRegions.has('left-dock')).toBe(true);
+      expect(visitedRegions.has('main')).toBe(true);
+      expect(visitedRegions.has('bottom-dock')).toBe(true);
+      expect(visitedRegions.has('right-dock')).toBe(true);
+    });
+
+    test('Prompt 081: Clicking a Left Stripe button leaves 0 sticky tooltips, modals stay unclipped at 1024x768, ContextMenu renders in Top Layer, and 0 undefined CSS tokens exist', async ({
+      page,
+    }) => {
+      // 1. Automated CSS Design Token integrity check: 0 undefined --dc-*, --ed-*, --syn-* references
+      const themesCss = fs.readFileSync('packages/ui-kit/styles/themes.css', 'utf8');
+      const defined = new Set(
+        [...themesCss.matchAll(/(--(?:dc|ed|syn)-[a-z0-9-]+)\s*:/gi)].map((m) => m[1]),
+      );
+      const walk = (dir: string, out: string[] = []): string[] => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.angular') {
+            continue;
+          }
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full, out);
+          } else if (/\.(ts|css|html)$/.test(entry.name) && !entry.name.endsWith('.spec.ts')) {
+            out.push(full);
+          }
+        }
+        return out;
+      };
+      const sourceFiles = [...walk('packages'), ...walk('apps/ide/src')];
+      for (const f of sourceFiles) {
+        const s = fs.readFileSync(f, 'utf8');
+        for (const m of s.matchAll(/(--(?:dc|ed|syn)-[a-z0-9-]+)\s*:/gi)) defined.add(m[1]);
+        for (const m of s.matchAll(/setProperty\(\s*['"](--(?:dc|ed|syn)-[a-z0-9-]+)['"]/gi)) {
+          defined.add(m[1]);
+        }
+        for (const m of s.matchAll(/\[style\.(--(?:dc|ed|syn)-[a-z0-9-]+)(?:\.[a-z]+)?\]/gi)) {
+          defined.add(m[1]);
+        }
+      }
+      const missingTokens: string[] = [];
+      for (const f of sourceFiles) {
+        const s = fs.readFileSync(f, 'utf8');
+        for (const m of s.matchAll(/var\(\s*(--(?:dc|ed|syn)-[a-z0-9-]+)\s*\)/gi)) {
+          if (!defined.has(m[1])) {
+            missingTokens.push(`${m[1]} in ${f}`);
+          }
+        }
+      }
+      expect(missingTokens).toEqual([]);
+
+      // 2. Clicking a Left Stripe button leaves 0 stuck .dc-floating-tooltip elements
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      const dockerBtn = page
+        .locator('nav[aria-label="Left Tool Windows"]')
+        .getByRole('button', { name: 'Docker and Registry Explorer' });
+      await dockerBtn.hover();
+      await dockerBtn.click();
+
+      await expect(page.locator('.dc-floating-tooltip')).toHaveCount(0);
+
+      // 3. Modal header (Close button) and footer remain fully inside viewport at 1024x768
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+      const dialog = page.locator('dc-settings-dialog dialog[open]');
+      await expect(dialog).toBeVisible();
+      const closeBtnBox = await dialog.getByRole('button', { name: 'Close dialog' }).boundingBox();
+      const okBtnBox = await dialog.getByRole('button', { name: 'OK', exact: true }).boundingBox();
+      expect(closeBtnBox).not.toBeNull();
+      expect(okBtnBox).not.toBeNull();
+      expect(closeBtnBox!.x + closeBtnBox!.width).toBeLessThanOrEqual(1024);
+      expect(okBtnBox!.y + okBtnBox!.height).toBeLessThanOrEqual(768);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // 4. ContextMenu uses native top-layer popover="manual" host
+      await page.locator('.se-tab').first().click({ button: 'right' });
+      const popoverHost = page.locator('dc-context-menu [popover="manual"]');
+      await expect(popoverHost.locator('.dc-context-menu')).toBeVisible();
+      const isTopLayer = await popoverHost.evaluate((el) => el.matches(':popover-open'));
+      expect(isTopLayer).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.dc-context-menu')).toHaveCount(0);
+    });
+
+    test(
       'Prompt 082: Security panel has zero nested vertical scrollbars across its tabs in Left Dock',
       async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 900 });
@@ -1190,6 +1317,180 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
           allNested.push(...(await findNestedVerticalScrollbars(page, 'dc-workbench-left-dock')));
         }
         expect(allNested).toEqual([]);
+      },
+    );
+
+    test(
+      'Prompt 082: Toolbar, Statusbar, MenuBar, and Settings stay inside viewport across 1024x768, 1100x760, 1440x900, and 120% UI zoom',
+      async ({ page }) => {
+        await page.goto('/');
+
+        const cases: readonly { width: number; height: number; zoom: number }[] = [
+          { width: 1440, height: 900, zoom: 1 },
+          { width: 1100, height: 760, zoom: 1 },
+          { width: 1024, height: 768, zoom: 1 },
+          { width: 1024, height: 768, zoom: 1.2 },
+        ];
+
+        for (const c of cases) {
+          await page.setViewportSize({ width: c.width, height: c.height });
+          await page.evaluate((z) => {
+            document.documentElement.style.setProperty('--dc-ui-zoom', String(z));
+          }, c.zoom);
+          await page.waitForTimeout(80);
+
+          // Search & Settings buttons must remain fully inside the viewport
+          for (const btnName of [
+            'Open Search Everywhere / Command Palette',
+            'Open Appearance Settings',
+          ]) {
+            const box = await page.getByRole('button', { name: btnName }).boundingBox();
+            expect(box, `${btnName} at ${c.width}x${c.height}@${c.zoom}`).not.toBeNull();
+            expect(box!.x).toBeGreaterThanOrEqual(0);
+            expect(box!.x + box!.width).toBeLessThanOrEqual(c.width + 1);
+            expect(box!.y + box!.height).toBeLessThanOrEqual(c.height + 1);
+          }
+
+          // Status bar core pills (Panel toggle, Trusted, Language) must stay within viewport
+          const statusRight = await page.locator('.status-right').boundingBox();
+          expect(statusRight).not.toBeNull();
+          expect(statusRight!.x + statusRight!.width).toBeLessThanOrEqual(c.width + 1);
+
+          // MenuBar dropdown stays inside viewport even at 120% zoom
+          const helpTrigger = page
+            .locator('dc-menu-bar [role="menuitem"]')
+            .filter({ hasText: 'Help' })
+            .first();
+          await helpTrigger.click();
+          const dropdown = page.locator('.dc-menubar-dropdown').first();
+          await expect(dropdown).toBeVisible();
+          const ddBox = await dropdown.boundingBox();
+          expect(ddBox).not.toBeNull();
+          expect(ddBox!.x).toBeGreaterThanOrEqual(-1);
+          expect(ddBox!.x + ddBox!.width).toBeLessThanOrEqual(c.width + 1);
+          expect(ddBox!.y + ddBox!.height).toBeLessThanOrEqual(c.height + 1);
+          await page.keyboard.press('Escape');
+          await expect(dropdown).toHaveCount(0);
+        }
+
+        // Settings dialog remains inside viewport and has zero nested vertical scrollbars at 1024x768 @ 120% zoom
+        await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+        const dialog = page.locator('dc-settings-dialog dialog[open]');
+        await expect(dialog).toBeVisible();
+        const dialogBox = await dialog.boundingBox();
+        expect(dialogBox).not.toBeNull();
+        expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(1025);
+        expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(769);
+        expect(await findNestedVerticalScrollbars(page, 'dc-settings-dialog dialog[open]')).toEqual(
+          [],
+        );
+
+        // Verify Keymap & Color Scheme pages inside Settings also have zero nested vertical scrollbars
+        await dialog.getByRole('treeitem', { name: 'Keymap' }).click();
+        await page.waitForTimeout(80);
+        expect(await findNestedVerticalScrollbars(page, 'dc-settings-dialog dialog[open]')).toEqual(
+          [],
+        );
+
+        await dialog.getByRole('treeitem', { name: 'Color Scheme' }).click();
+        await page.waitForTimeout(80);
+        expect(await findNestedVerticalScrollbars(page, 'dc-settings-dialog dialog[open]')).toEqual(
+          [],
+        );
+
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+      },
+    );
+
+    test(
+      'Prompt 082: HTTP Client, Services, AI Agent (incl. Q&A tab), Collab have 0 nested Y-scrollbars and 230px Bottom Dock shows usable content',
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.goto('/');
+
+        // 1. HTTP Client in Right Dock (all request & response tabs)
+        await page.getByRole('button', { name: 'HTTP, REST and GraphQL Client' }).click();
+        await expect(page.locator('dc-http-client-panel')).toBeVisible();
+        const httpReqTabs = page.locator('dc-http-client-panel .dc-request-pane [role="tab"]');
+        for (let i = 0; i < (await httpReqTabs.count()); i++) {
+          await httpReqTabs.nth(i).click();
+          await page.waitForTimeout(60);
+          expect(await findNestedVerticalScrollbars(page, 'dc-workbench-right-dock')).toEqual([]);
+        }
+        const httpResTabs = page.locator('dc-http-client-panel .dc-response-pane [role="tab"]');
+        for (let i = 0; i < (await httpResTabs.count()); i++) {
+          await httpResTabs.nth(i).click();
+          await page.waitForTimeout(60);
+          expect(await findNestedVerticalScrollbars(page, 'dc-workbench-right-dock')).toEqual([]);
+        }
+
+        // 2. AI Agent in Right Dock: Q&A tab fits inside panel bounds & 0 nested vertical scrollbars across all 4 tabs
+        await page.getByRole('button', { name: 'AI Agent Mode and Code Review' }).click();
+        await expect(page.locator('dc-ai-agent-panel')).toBeVisible();
+        const agentPanelBox = await page.locator('dc-ai-agent-panel').boundingBox();
+        const qaTab = page.locator('dc-ai-agent-panel #dc-ag-tab-codebaseQa');
+        const qaBox = await qaTab.boundingBox();
+        expect(agentPanelBox).not.toBeNull();
+        expect(qaBox).not.toBeNull();
+        expect(qaBox!.x + qaBox!.width).toBeLessThanOrEqual(
+          agentPanelBox!.x + agentPanelBox!.width + 1,
+        );
+        const agentTabs = page.locator('dc-ai-agent-panel [role="tab"]');
+        for (let i = 0; i < (await agentTabs.count()); i++) {
+          await agentTabs.nth(i).click();
+          await page.waitForTimeout(60);
+          expect(await findNestedVerticalScrollbars(page, 'dc-workbench-right-dock')).toEqual([]);
+        }
+
+        // 3. Collab in Right Dock: 0 nested vertical scrollbars
+        await page.getByRole('button', { name: 'Live Share Collaboration' }).click();
+        await expect(page.locator('dc-collab-panel')).toBeVisible();
+        await page.waitForTimeout(60);
+        expect(await findNestedVerticalScrollbars(page, 'dc-workbench-right-dock')).toEqual([]);
+
+        // 4. Bottom Dock at default 230px height: usable content & 0 nested Y-scrollbars in Services
+        const bottomPanels: readonly { tabLabel: string; selector: string; overflow?: boolean }[] = [
+          { tabLabel: 'Services', selector: 'dc-services-panel .dc-sp-body' },
+          { tabLabel: 'Find', selector: 'dc-find-in-files .dc-find-split' },
+          { tabLabel: 'Git', selector: 'dc-git-browser .dc-gb-shell' },
+          { tabLabel: 'Debug', selector: 'dc-debug-panel .dc-tab-body' },
+          { tabLabel: 'Compare', selector: 'dc-file-compare .dc-fc-sbs-body' },
+          { tabLabel: 'Web Studio', selector: 'dc-web-studio-panel .dc-ws-body', overflow: true },
+          { tabLabel: 'Profiler', selector: 'dc-profiler-panel .dc-pf-body', overflow: true },
+          { tabLabel: 'Remote / K8s', selector: 'dc-remote-k8s-panel .dc-rk-body', overflow: true },
+        ];
+
+        for (const panel of bottomPanels) {
+          if (panel.overflow) {
+            await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+            await page
+              .locator('.dc-context-menu')
+              .getByRole('menuitem', { name: panel.tabLabel, exact: true })
+              .click();
+          } else {
+            await page
+              .locator('dc-workbench-bottom-dock [role="tab"]')
+              .filter({ hasText: panel.tabLabel })
+              .first()
+              .click();
+          }
+          const contentEl = page.locator(panel.selector).first();
+          await expect(contentEl).toBeVisible();
+          const box = await contentEl.boundingBox();
+          expect(box, `${panel.tabLabel} content box`).not.toBeNull();
+          expect(box!.height, `${panel.tabLabel} usable content height`).toBeGreaterThanOrEqual(48);
+
+          if (panel.tabLabel === 'Services') {
+            const spTabs = page.locator('dc-services-panel [role="tab"]');
+            for (let i = 0; i < (await spTabs.count()); i++) {
+              await spTabs.nth(i).click();
+              await page.waitForTimeout(60);
+              expect(await findNestedVerticalScrollbars(page, 'dc-workbench-bottom-dock')).toEqual(
+                [],
+              );
+            }
+          }
+        }
       },
     );
   });

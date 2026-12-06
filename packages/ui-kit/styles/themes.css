@@ -26,6 +26,7 @@
   --dc-bg-canvas: #f4f5f7;
   --dc-bg-surface: #ffffff;
   --dc-bg-surface-alt: #f3f5f9;
+  --dc-bg-elevated: var(--dc-bg-surface);
   --dc-bg-toolwindow: var(--dc-bg-canvas);
   --dc-bg-tabwell: #eef0f4;
   --dc-bg-control: #e8eaef;
@@ -46,6 +47,7 @@
   --dc-danger: #c62828;
   --dc-shadow: 0 1px 5px rgba(15, 23, 42, 0.045), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
   --dc-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --dc-shadow-md: var(--dc-shadow-popover);
   --dc-shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.05);
   --dc-backdrop: rgba(15, 23, 42, 0.32);
   --dc-focus-ring: 0 0 0 2px var(--dc-accent);

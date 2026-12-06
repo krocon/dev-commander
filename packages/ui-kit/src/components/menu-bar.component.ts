@@ -165,8 +165,8 @@ function resolveActionIcon(action: ActionDefinition): DcIconName | null {
       left: 0;
       z-index: 1100;
       min-width: 260px;
-      max-width: min(380px, calc(100vw - 16px));
-      max-height: min(72vh, calc(100vh - 48px));
+      max-width: min(380px, calc(100vw / var(--dc-ui-zoom, 1) - 16px));
+      max-height: min(calc(72vh / var(--dc-ui-zoom, 1)), calc(100vh / var(--dc-ui-zoom, 1) - 48px));
       overflow-y: auto;
       padding: 4px;
       background: var(--dc-bg-surface);
@@ -418,8 +418,14 @@ export class MenuBarComponent {
     }
     const rect = triggerEl.getBoundingClientRect();
     const viewportW = window.innerWidth || 1280;
-    const estimatedWidth = 280;
-    this.alignRight.set(rect.left + estimatedWidth > viewportW - 8 && rect.right >= estimatedWidth);
+    const rawZoom =
+      typeof document !== 'undefined'
+        ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dc-ui-zoom'))
+        : 1;
+    const zoomFactor = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+    this.alignRight.set(
+      shouldAlignMenuDropdownRight(rect.left, rect.right, viewportW, zoomFactor, 300),
+    );
   }
 
   private triggerAt(index: number): HTMLButtonElement | null {
@@ -477,4 +483,18 @@ export class MenuBarComponent {
       target.scrollIntoView({ block: 'nearest' });
     }
   }
+}
+
+export function shouldAlignMenuDropdownRight(
+  triggerRectLeft: number,
+  triggerRectRight: number,
+  viewportWidth: number,
+  zoomFactor = 1,
+  estimatedMenuWidth = 300,
+): boolean {
+  const safeZoom = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
+  const visualMenuWidth = estimatedMenuWidth * safeZoom;
+  return (
+    triggerRectLeft + visualMenuWidth > viewportWidth - 8 && triggerRectRight >= visualMenuWidth
+  );
 }

@@ -11,6 +11,7 @@ import {
   AiAssistantPanelComponent,
   InlineAiPromptComponent,
 } from '@dev-commander/ide-workbench/ai';
+import { AiAgentPanelComponent } from '@dev-commander/ide-workbench/ai-agent';
 import { AiAgentService } from '@dev-commander/ide-workbench/ai-agent-service';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import { CodeAnalysisPanelComponent } from '@dev-commander/ide-workbench/analysis';
@@ -19,6 +20,7 @@ import {
   CodeAnalysisBackendApi,
   CodeAnalysisService,
 } from '@dev-commander/ide-workbench/analysis-service';
+import { CollabPanelComponent } from '@dev-commander/ide-workbench/collab';
 import { CollabService } from '@dev-commander/ide-workbench/collab-service';
 import {
   ARCHITECTURE_BACKEND_API,
@@ -82,11 +84,13 @@ import {
   WORKSPACE_SEARCH_API,
   WorkspaceSearchApi,
 } from '@dev-commander/ide-workbench/search-service';
+import { SecurityDiagnosticsPanelComponent } from '@dev-commander/ide-workbench/security';
 import {
   SECURITY_CENTER_BACKEND_API,
   SecurityCenterBackendApi,
   SecurityCenterService,
 } from '@dev-commander/ide-workbench/security-service';
+import { ServicesPanelComponent } from '@dev-commander/ide-workbench/services-panel';
 import { WorkbenchServicesStore } from '@dev-commander/ide-workbench/services-panel-service';
 import { WebStudioService } from '@dev-commander/ide-workbench/web-studio-service';
 import {
@@ -98,6 +102,11 @@ import {
   resolveTokenStyleToHex,
 } from '@dev-commander/ide-workbench/settings';
 import { StructurePanelComponent } from '@dev-commander/ide-workbench/structure';
+import {
+  CopyPathDialogComponent,
+  CreateGistDialogComponent,
+  LocalHistoryLabelDialogComponent,
+} from '@dev-commander/ide-workbench/tab-actions';
 import {
   ProjectExplorerService,
   WORKSPACE_PACKAGES_API,
@@ -124,11 +133,17 @@ import {
 import {
   ActionCatalogService,
   CommandPaletteComponent,
+  ContextMenuComponent,
+  ContextMenuService,
+  DropdownComponent,
   KeyboardDispatcherService,
   LayoutService,
+  ModalDialogComponent,
   ThemeService,
+  ToastService,
   TooltipDirective,
   eventToStroke,
+  shouldAlignMenuDropdownRight,
 } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
 import { App } from './app';
@@ -138,7 +153,12 @@ import {
   extractCrossPlatformBasename,
   parseCollabCodeRef,
 } from './core/backend/tauri-domain-backends';
-import { IdeWorkbenchController, buildRunFileCommand } from './workbench/ide-workbench.controller';
+import {
+  IdeWorkbenchController,
+  buildRunFileCommand,
+  computeZoomAdjustedDockSize,
+  toRelativeRepoPath,
+} from './workbench/ide-workbench.controller';
 import type { EditorWorkspacePanelKind } from './workbench/ide-workbench.controller';
 
 @Component({
@@ -147,6 +167,33 @@ import type { EditorWorkspacePanelKind } from './workbench/ide-workbench.control
   template: `<button type="button" dcTooltip="Project Explorer">Project</button>`,
 })
 class TooltipTestHostComponent {}
+
+@Component({
+  selector: 'dc-dropdown-modal-host',
+  imports: [ModalDialogComponent, DropdownComponent, ContextMenuComponent],
+  template: `
+    <dc-modal-dialog [open]="modalOpen" title="Test Modal" (closed)="modalOpen = false">
+      <dc-dropdown
+        ariaLabel="First dropdown"
+        [options]="[
+          { value: 'a', label: 'Alpha' },
+          { value: 'b', label: 'Beta' },
+        ]"
+      />
+      <dc-dropdown
+        ariaLabel="Second dropdown"
+        [options]="[
+          { value: 'x', label: 'Xray' },
+          { value: 'y', label: 'Yankee' },
+        ]"
+      />
+    </dc-modal-dialog>
+    <dc-context-menu />
+  `,
+})
+class DropdownModalHostComponent {
+  modalOpen = true;
+}
 
 describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite', () => {
   const originalResizeObserver = globalThis.ResizeObserver;
@@ -2474,6 +2521,7 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
         providers: [IdeWorkbenchController],
       }).compileComponents();
       const wb = TestBed.inject(IdeWorkbenchController);
+      await wb.init();
       const actionCatalog = TestBed.inject(ActionCatalogService);
       const prod = TestBed.inject(ProductivityService);
       const executedSpy = vi.fn();
@@ -2701,84 +2749,336 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(collab.spotlightNotice()).toContain('src/custom/file.ts:99');
     });
 
-    it.fails(
-      'Prompt 080: StructurePanelComponent.collapseAll() collapses parent symbols when sortMode is alpha',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [StructurePanelComponent],
-        }).compileComponents();
+    it('Prompt 080: StructurePanelComponent.collapseAll() collapses parent symbols when sortMode is alpha and kind', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [StructurePanelComponent],
+      }).compileComponents();
 
-        const fixture = TestBed.createComponent(StructurePanelComponent);
-        fixture.componentRef.setInput('symbols', [
-          {
-            name: 'ZetaService',
-            kind: 'class',
-            startLine: 1,
-            endLine: 10,
-            selectionLine: 1,
-            children: [
-              {
-                name: 'zetaRun',
-                kind: 'method',
-                startLine: 2,
-                endLine: 5,
-                selectionLine: 2,
-                children: [],
-              },
-            ],
-          },
-          {
-            name: 'AlphaService',
-            kind: 'class',
-            startLine: 12,
-            endLine: 25,
-            selectionLine: 12,
-            children: [
-              {
-                name: 'alphaRun',
-                kind: 'method',
-                startLine: 13,
-                endLine: 18,
-                selectionLine: 13,
-                children: [],
-              },
-            ],
-          },
-        ]);
-        fixture.detectChanges();
+      const fixture = TestBed.createComponent(StructurePanelComponent);
+      fixture.componentRef.setInput('symbols', [
+        {
+          name: 'ZetaService',
+          kind: 'class',
+          startLine: 1,
+          endLine: 10,
+          selectionLine: 1,
+          children: [
+            {
+              name: 'zetaRun',
+              kind: 'method',
+              startLine: 2,
+              endLine: 5,
+              selectionLine: 2,
+              children: [],
+            },
+          ],
+        },
+        {
+          name: 'AlphaService',
+          kind: 'class',
+          startLine: 12,
+          endLine: 25,
+          selectionLine: 12,
+          children: [
+            {
+              name: 'alphaRun',
+              kind: 'method',
+              startLine: 13,
+              endLine: 18,
+              selectionLine: 13,
+              children: [],
+            },
+          ],
+        },
+      ]);
+      fixture.detectChanges();
 
-        const cmp = fixture.componentInstance;
-        cmp.setSortMode('alpha');
-        cmp.collapseAll();
-        fixture.detectChanges();
+      const cmp = fixture.componentInstance;
+      cmp.setSortMode('alpha');
+      cmp.collapseAll();
+      fixture.detectChanges();
 
-        const visibleNames = cmp.rows().map((r) => r.symbol.name);
-        expect(visibleNames).toEqual(['AlphaService', 'ZetaService']);
-      },
-    );
+      expect(cmp.rows().map((r) => r.symbol.name)).toEqual(['AlphaService', 'ZetaService']);
 
-    it.fails(
-      'Prompt 081: TooltipDirective does not reopen a sticky floating tooltip on focusin immediately after pointerdown',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [TooltipTestHostComponent],
-        }).compileComponents();
+      cmp.setSortMode('kind');
+      cmp.collapseAll();
+      fixture.detectChanges();
+      expect(cmp.rows().map((r) => r.symbol.name)).toEqual(['AlphaService', 'ZetaService']);
+    });
 
-        const fixture = TestBed.createComponent(TooltipTestHostComponent);
-        fixture.detectChanges();
+    it('Prompt 080: edit.delete, removeFromIgnoreFile, toRelativeRepoPath (Windows), CopyPathDialog defaults & Enter on Close, and cycleWorkbenchFocus work cleanly', async () => {
+      // 1. toRelativeRepoPath handles Windows drive-letter case differences & rejects out-of-repo absolute paths
+      expect(toRelativeRepoPath('c:/repo/src/a.ts', 'C:/Repo')).toBe('src/a.ts');
+      expect(toRelativeRepoPath('C:\\Repo\\src\\b.ts', 'c:\\repo')).toBe('src/b.ts');
+      expect(toRelativeRepoPath('D:/other/a.ts', 'C:/Repo')).toBeNull();
+      expect(toRelativeRepoPath('/workspace/proj/src/a.ts', '/workspace/proj')).toBe('src/a.ts');
 
-        const btn = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
-        btn.dispatchEvent(new MouseEvent('mouseenter'));
-        expect(document.querySelectorAll('.dc-floating-tooltip').length).toBe(1);
+      // 2. CopyPathDialog defaults remoteRepoUrl to null (no dev-commander leak) & does not hijack Enter on Close button
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [CopyPathDialogComponent],
+        providers: [IdeWorkbenchController],
+      }).compileComponents();
+      const copyFixture = TestBed.createComponent(CopyPathDialogComponent);
+      copyFixture.componentRef.setInput('open', true);
+      copyFixture.componentRef.setInput('filePath', '/projects/other/src/index.ts');
+      copyFixture.componentRef.setInput('workspaceRoot', '/projects/other');
+      copyFixture.componentRef.setInput('repoRoot', '/projects/other');
+      copyFixture.detectChanges();
+      const permalink = copyFixture.componentInstance
+        .resolvedOptions()
+        .find((o) => o.id === 'remotePermalink');
+      expect(permalink?.available).toBe(false);
+      expect(permalink?.value ?? '').not.toContain('krocon/dev-commander');
 
-        // Browser click sequence: pointerdown -> focusin
-        btn.dispatchEvent(new Event('pointerdown'));
-        btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      const copiedSpy = vi.fn();
+      copyFixture.componentInstance.copied.subscribe(copiedSpy);
+      const closeBtn = (copyFixture.nativeElement as HTMLElement).querySelector(
+        '.dc-cpr-footer button',
+      ) as HTMLButtonElement;
+      const enterOnClose = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      Object.defineProperty(enterOnClose, 'target', { value: closeBtn });
+      copyFixture.componentInstance.onKeydown(enterOnClose);
+      expect(enterOnClose.defaultPrevented).toBe(false);
+      expect(copiedSpy).not.toHaveBeenCalled();
 
-        expect(document.querySelectorAll('.dc-floating-tooltip').length).toBe(0);
-      },
-    );
+      // 3. edit.delete calls deleteSelectionOrForwardChar (never deleteLines), removeFromIgnoreFile toasts "Removed",
+      //    setDefaultExternalTerminalDir stores parent directory, configureEditorTabs opens 'editor-tabs', localHistoryShow switches to 'timeline'
+      const wb = TestBed.inject(IdeWorkbenchController);
+      await wb.init();
+      const actionCatalog = TestBed.inject(ActionCatalogService);
+      const deleteSelectionOrForwardChar = vi.fn().mockResolvedValue(undefined);
+      const executeOperation = vi.fn().mockResolvedValue(undefined);
+      wb.editorRef.set({
+        deleteSelectionOrForwardChar,
+        executeOperation,
+      } as unknown as SuperEditorComponent);
+      actionCatalog.execute('edit.delete');
+      expect(deleteSelectionOrForwardChar).toHaveBeenCalledTimes(1);
+      expect(executeOperation).not.toHaveBeenCalledWith('deleteLines');
+
+      wb.onEditorTabAction({
+        action: 'removeFromIgnoreFile',
+        bufferId: 'b1',
+        title: 'app.ts',
+        path: '/projects/other/src/app.ts',
+        payload: '.prettierignore',
+      });
+      const toastService = TestBed.inject(ToastService);
+      expect(
+        toastService.toasts().some((t) => t.title.includes('Removed app.ts from .prettierignore')),
+      ).toBe(true);
+
+      wb.onEditorTabAction({
+        action: 'setDefaultExternalTerminalDir',
+        bufferId: 'b1',
+        title: 'app.ts',
+        path: '/projects/other/src/app.ts',
+      });
+      expect(wb.defaultExternalTerminalDir()).toBe('/projects/other/src');
+
+      wb.onEditorTabAction({
+        action: 'configureEditorTabs',
+        bufferId: 'b1',
+        title: 'app.ts',
+        path: '/projects/other/src/app.ts',
+      });
+      expect(wb.settingsOpen()).toBe(true);
+      expect(wb.settingsInitialPage()).toBe('editor-tabs');
+
+      wb.onEditorTabAction({
+        action: 'localHistoryShow',
+        bufferId: 'b1',
+        title: 'app.ts',
+        path: '/projects/other/src/app.ts',
+      });
+      expect(wb.powerToolsInitialTab()).toBe('timeline');
+
+      // 4. F6 shortcut conflict resolved (refactor.moveSymbol no longer bound to F6)
+      const moveDef = actionCatalog.actions().find((d) => d.id === 'refactor.moveSymbol');
+      expect(moveDef?.shortcuts['webstorm-macos']).not.toBe('F6');
+      expect(moveDef?.shortcuts['webstorm-win-linux']).not.toBe('F6');
+    });
+
+    it('Prompt 081: TooltipDirective does not reopen a sticky floating tooltip on focusin immediately after pointerdown', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [TooltipTestHostComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(TooltipTestHostComponent);
+      fixture.detectChanges();
+
+      const btn = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+      btn.dispatchEvent(new MouseEvent('mouseenter'));
+      expect(document.querySelectorAll('.dc-floating-tooltip').length).toBe(1);
+
+      // Browser click sequence: pointerdown -> focusin
+      btn.dispatchEvent(new Event('pointerdown'));
+      btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+
+      expect(document.querySelectorAll('.dc-floating-tooltip').length).toBe(0);
+    });
+
+    it('Prompt 081: Dropdowns mutually close, Escape in Dropdown/ContextMenu preserves open ModalDialog, and modals expose data-autofocus', async () => {
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [
+          DropdownModalHostComponent,
+          CreateGistDialogComponent,
+          LocalHistoryLabelDialogComponent,
+        ],
+      }).compileComponents();
+
+      const hostFixture = TestBed.createComponent(DropdownModalHostComponent);
+      hostFixture.detectChanges();
+      const hostEl = hostFixture.nativeElement as HTMLElement;
+      const triggers = Array.from(
+        hostEl.querySelectorAll<HTMLButtonElement>('.dc-dropdown-trigger'),
+      );
+      expect(triggers.length).toBe(2);
+
+      // Opening Dropdown B automatically closes Dropdown A
+      triggers[0].click();
+      hostFixture.detectChanges();
+      expect(hostEl.querySelectorAll('.dc-dropdown-panel').length).toBe(1);
+      triggers[1].click();
+      hostFixture.detectChanges();
+      expect(hostEl.querySelectorAll('.dc-dropdown-panel').length).toBe(1);
+      expect(triggers[0].getAttribute('aria-expanded')).toBe('false');
+      expect(triggers[1].getAttribute('aria-expanded')).toBe('true');
+
+      // Escape inside open Dropdown stops propagation and keeps enclosing ModalDialog open
+      const escDropdown = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      triggers[1].dispatchEvent(escDropdown);
+      hostFixture.detectChanges();
+      expect(escDropdown.defaultPrevented).toBe(true);
+      expect(hostFixture.componentInstance.modalOpen).toBe(true);
+      expect(hostEl.querySelectorAll('.dc-dropdown-panel').length).toBe(0);
+
+      // ContextMenu renders inside popover="manual" host & Escape closes menu without closing modal
+      const ctxService = TestBed.inject(ContextMenuService);
+      ctxService.openAt(120, 120, [{ id: 'a', label: 'Action A' }]);
+      hostFixture.detectChanges();
+      expect(hostEl.querySelector('[popover="manual"] .dc-context-menu')).not.toBeNull();
+      const escCtx = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escCtx);
+      hostFixture.detectChanges();
+      expect(ctxService.menu().open).toBe(false);
+      expect(hostFixture.componentInstance.modalOpen).toBe(true);
+
+      // Create Gist & Local History Label modals declare data-autofocus on their primary input
+      const gistFixture = TestBed.createComponent(CreateGistDialogComponent);
+      gistFixture.componentRef.setInput('open', true);
+      gistFixture.detectChanges();
+      expect(
+        (gistFixture.nativeElement as HTMLElement).querySelector('input[data-autofocus="true"]'),
+      ).not.toBeNull();
+
+      const lhlFixture = TestBed.createComponent(LocalHistoryLabelDialogComponent);
+      lhlFixture.componentRef.setInput('open', true);
+      lhlFixture.detectChanges();
+      expect(
+        (lhlFixture.nativeElement as HTMLElement).querySelector('input[data-autofocus="true"]'),
+      ).not.toBeNull();
+    });
+
+    it('Prompt 082: Dock sash drag delta scales cleanly with uiZoom (1.25x & 0.85x), MenuBar aligns under zoom, and Settings modal uses fixed non-scrolling body', async () => {
+      // 1. Pure zoom-adjusted dock size calculation
+      expect(computeZoomAdjustedDockSize(260, 100, 125)).toBe(340);
+      expect(computeZoomAdjustedDockSize(260, -100, 125)).toBe(180);
+      expect(computeZoomAdjustedDockSize(260, 85, 85)).toBe(360);
+      expect(computeZoomAdjustedDockSize(260, -85, 85)).toBe(160);
+      expect(computeZoomAdjustedDockSize(260, 50, 100)).toBe(310);
+
+      // 2. MenuBar right-alignment accounts for zoom factor
+      expect(shouldAlignMenuDropdownRight(780, 840, 1024, 1.0, 300)).toBe(true);
+      expect(shouldAlignMenuDropdownRight(690, 750, 1024, 1.0, 300)).toBe(false);
+      // At 1.25x zoom, 300 * 1.25 = 375 visual px overflows 1024 -> aligns right
+      expect(shouldAlignMenuDropdownRight(690, 750, 1024, 1.25, 300)).toBe(true);
+
+      // 3. Live startDockResize scales pointer delta by ThemeService.uiZoom()
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SettingsDialogComponent],
+        providers: [IdeWorkbenchController],
+      }).compileComponents();
+
+      const wb = TestBed.inject(IdeWorkbenchController);
+      const theme = TestBed.inject(ThemeService);
+      const layout = TestBed.inject(LayoutService);
+      layout.resizeSideDock('left', 260);
+      theme.setUiZoom(125);
+
+      const startEvt = new MouseEvent('pointerdown', {
+        clientX: 260,
+        clientY: 200,
+        cancelable: true,
+      }) as unknown as PointerEvent;
+      wb.startDockResize(startEvt, 'left');
+      window.dispatchEvent(
+        new MouseEvent('pointermove', { clientX: 360, clientY: 200 }) as unknown as PointerEvent,
+      );
+      window.dispatchEvent(new MouseEvent('pointerup') as unknown as PointerEvent);
+      expect(layout.leftDock().sizePx).toBe(340);
+
+      // Test at 85% zoom
+      layout.resizeSideDock('left', 260);
+      theme.setUiZoom(85);
+      wb.startDockResize(startEvt, 'left');
+      window.dispatchEvent(
+        new MouseEvent('pointermove', { clientX: 345, clientY: 200 }) as unknown as PointerEvent,
+      );
+      window.dispatchEvent(new MouseEvent('pointerup') as unknown as PointerEvent);
+      expect(layout.leftDock().sizePx).toBe(360);
+      theme.setUiZoom(100);
+
+      // 4. SettingsDialog renders ModalDialog with non-scrolling body (dc-modal-body-fixed)
+      const settingsFixture = TestBed.createComponent(SettingsDialogComponent);
+      settingsFixture.componentRef.setInput('open', true);
+      settingsFixture.detectChanges();
+      expect(
+        (settingsFixture.nativeElement as HTMLElement).querySelector(
+          '.dc-modal-body.dc-modal-body-fixed',
+        ),
+      ).not.toBeNull();
+
+      // 5. CSS layout checks across all 6 audited panels confirm no nested outer overflow:auto rules
+      const getStyles = (cmp: unknown): string =>
+        (((cmp as { ɵcmp?: { styles?: string[] } }).ɵcmp?.styles ?? []) as string[]).join('\n');
+
+      const securityCss = getStyles(SecurityDiagnosticsPanelComponent);
+      expect(securityCss).toMatch(/\.dc-sec-split[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(securityCss).not.toMatch(/\.dc-sec-split[^{]*\{[^}]*overflow-y:\s*auto/);
+
+      const httpCss = getStyles(HttpClientPanelComponent);
+      expect(httpCss).toMatch(/\.dc-pane-body[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(httpCss).not.toMatch(/\.dc-pane-body[^{]*\{[^}]*overflow:\s*auto/);
+
+      const servicesCss = getStyles(ServicesPanelComponent);
+      expect(servicesCss).toMatch(/\.dc-sp-profiles-grid[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(servicesCss).not.toMatch(/\.dc-sp-profiles-grid[^{]*\{[^}]*overflow-y:\s*auto/);
+
+      const aiAgentCss = getStyles(AiAgentPanelComponent);
+      expect(aiAgentCss).toMatch(/\.dc-ag-detail-box[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(aiAgentCss).not.toMatch(/\.dc-ag-detail-box[^{]*\{[^}]*overflow:\s*auto/);
+
+      const collabCss = getStyles(CollabPanelComponent);
+      expect(collabCss).not.toMatch(/\.dc-chat-log[^{]*\{[^}]*overflow-y:\s*auto/);
+
+      const settingsCss = getStyles(SettingsDialogComponent);
+      expect(settingsCss).toMatch(/\.dc-settings-shell[^{]*\{[^}]*min-height:\s*0/);
+      expect(settingsCss).toMatch(/\.dc-settings-shell[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(settingsCss).not.toMatch(/\.dc-settings-shell[^{]*\{[^}]*min-height:\s*440px/);
+    });
   });
 });

@@ -197,7 +197,7 @@ const ARTIFACT_OPTIONS: readonly GeneratorArtifactOption[] = [
                 id="dc-gen-dir-input"
                 type="text"
                 class="dc-gen-input"
-                placeholder="apps/ide/src/app/features"
+                placeholder="src/app"
                 [value]="targetDir()"
                 (input)="onTargetDirInput($event)"
               />
@@ -533,7 +533,7 @@ export class FrameworkGeneratorComponent {
 
   readonly open = input<boolean>(false);
   readonly initialFramework = input<GeneratorFrameworkFamily>('angular');
-  readonly initialTargetDir = input<string>('apps/ide/src/app/features');
+  readonly initialTargetDir = input<string>('src/app');
 
   readonly closed = output<void>();
   readonly filesGenerated = output<readonly GeneratedFile[]>();

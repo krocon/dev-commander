@@ -213,8 +213,22 @@ const KEYMAP_PROFILES: readonly { readonly id: KeymapProfileId; readonly label: 
   styles: [
     SETTINGS_PAGE_STYLES,
     `
-      .dc-keymap-page {
+      :host {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
         height: 100%;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .dc-keymap-page {
+        flex: 1 1 auto;
+        height: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
       }
 
       .dc-keymap-toolbar {
@@ -229,7 +243,8 @@ const KEYMAP_PROFILES: readonly { readonly id: KeymapProfileId; readonly label: 
       }
 
       .dc-keymap-grid-wrap {
-        height: 230px;
+        flex: 1 1 auto;
+        min-height: 120px;
         border: 1px solid var(--dc-border);
         border-radius: var(--dc-radius-sm);
         overflow: hidden;

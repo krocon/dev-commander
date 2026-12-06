@@ -890,6 +890,7 @@ const QUICK_ASSERTIONS: readonly string[] = [
       flex: 1;
       min-height: 0;
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-http-header {
@@ -897,8 +898,8 @@ const QUICK_ASSERTIONS: readonly string[] = [
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      padding: 6px 8px;
+      gap: 4px 6px;
+      padding: 4px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border);
       flex-shrink: 0;
@@ -935,8 +936,8 @@ const QUICK_ASSERTIONS: readonly string[] = [
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
-      padding: 6px 8px;
+      gap: 5px;
+      padding: 4px 8px;
       background: var(--dc-bg-surface);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -996,7 +997,8 @@ const QUICK_ASSERTIONS: readonly string[] = [
     }
 
     .dc-url-input {
-      flex: 1 1 200px;
+      flex: 1 1 120px;
+      min-width: 80px;
       font-family: var(--dc-font-mono);
       font-size: 12px;
     }
@@ -1198,7 +1200,7 @@ const QUICK_ASSERTIONS: readonly string[] = [
 
     .dc-http-split {
       display: grid;
-      grid-template-rows: minmax(150px, 42%) minmax(180px, 1fr);
+      grid-template-rows: minmax(0, 44%) minmax(0, 1fr);
       flex: 1;
       min-height: 0;
       overflow: hidden;
@@ -1260,14 +1262,13 @@ const QUICK_ASSERTIONS: readonly string[] = [
       flex-direction: column;
       flex: 1;
       min-height: 0;
-      overflow: auto;
-      padding: 8px;
-      gap: 8px;
+      overflow: hidden;
+      padding: 6px 8px;
+      gap: 6px;
       background: var(--dc-bg-surface);
     }
 
     .dc-kv-list,
-    .dc-body-editor,
     .dc-auth-form,
     .dc-timing-panel,
     .dc-assertions-list {
@@ -1276,6 +1277,16 @@ const QUICK_ASSERTIONS: readonly string[] = [
       gap: 6px;
       min-height: 0;
       flex: 1;
+      overflow-y: auto;
+    }
+
+    .dc-body-editor {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-height: 0;
+      flex: 1;
+      overflow: hidden;
     }
 
     .dc-kv-row {
@@ -1370,8 +1381,9 @@ const QUICK_ASSERTIONS: readonly string[] = [
     .dc-grow-textarea,
     .dc-response-body-pre {
       flex: 1;
-      min-height: 96px;
+      min-height: 0;
       overflow: auto;
+      resize: none;
     }
 
     .dc-field {
@@ -1503,7 +1515,9 @@ const QUICK_ASSERTIONS: readonly string[] = [
     }
 
     .dc-history-search {
-      width: 210px;
+      flex: 1 1 120px;
+      min-width: 80px;
+      max-width: 210px;
       height: 24px;
     }
 
@@ -1515,7 +1529,7 @@ const QUICK_ASSERTIONS: readonly string[] = [
 
     .dc-grid-wrapper {
       flex: 1;
-      min-height: 130px;
+      min-height: 0;
       position: relative;
       overflow: hidden;
       border: 1px solid var(--dc-border-subtle);

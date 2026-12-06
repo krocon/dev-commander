@@ -241,88 +241,90 @@ interface HighlightSegment {
         }
       </div>
 
-      <div class="dc-results-pane">
-        <div
-          class="dc-grid-wrapper"
-          (dblclick)="openSelectedHit()"
-          (keydown.enter)="openSelectedHit()"
-        >
-          <dc-data-grid
-            ariaLabel="Search results"
-            [tableModel]="tableModel()"
-            [tableOptions]="tableOptions"
-            [(tableApi)]="tableApi"
-          />
+      <div class="dc-find-split">
+        <div class="dc-results-pane">
+          <div
+            class="dc-grid-wrapper"
+            (dblclick)="openSelectedHit()"
+            (keydown.enter)="openSelectedHit()"
+          >
+            <dc-data-grid
+              ariaLabel="Search results"
+              [tableModel]="tableModel()"
+              [tableOptions]="tableOptions"
+              [(tableApi)]="tableApi"
+            />
+          </div>
+
+          @if (replaceMode() && searchService.matchedFilePaths().length > 0) {
+            <div class="dc-file-selection-bar" role="group" aria-label="Select files for replace">
+              <span class="dc-field-label">Include files:</span>
+              @for (filePath of searchService.matchedFilePaths(); track filePath) {
+                <label class="dc-file-chip">
+                  <input
+                    type="checkbox"
+                    [checked]="searchService.isFileSelectedForReplace(filePath)"
+                    (change)="searchService.toggleFileSelectionForReplace(filePath)"
+                  />
+                  <span>{{ shortFileName(filePath) }}</span>
+                </label>
+              }
+            </div>
+          }
         </div>
 
-        @if (replaceMode() && searchService.matchedFilePaths().length > 0) {
-          <div class="dc-file-selection-bar" role="group" aria-label="Select files for replace">
-            <span class="dc-field-label">Include files:</span>
-            @for (filePath of searchService.matchedFilePaths(); track filePath) {
-              <label class="dc-file-chip">
-                <input
-                  type="checkbox"
-                  [checked]="searchService.isFileSelectedForReplace(filePath)"
-                  (change)="searchService.toggleFileSelectionForReplace(filePath)"
-                />
-                <span>{{ shortFileName(filePath) }}</span>
-              </label>
-            }
-          </div>
-        }
-      </div>
-
-      <section class="dc-preview-pane" aria-label="Match preview">
-        @if (searchService.selectedHit(); as hit) {
-          <header class="dc-preview-header">
-            <span class="dc-preview-path" [title]="hit.filePath">
-              {{ hit.relPath }}:{{ hit.lineNumber }}:{{ hit.column }}
-            </span>
-            <div class="dc-preview-actions">
-              <button
-                type="button"
-                class="dc-tool-btn"
-                [disabled]="searchService.selectedHitIndex() <= 0"
-                (click)="stepSelection(-1)"
-              >
-                Prev
-              </button>
-              <button
-                type="button"
-                class="dc-tool-btn"
-                [disabled]="searchService.selectedHitIndex() >= searchService.hits().length - 1"
-                (click)="stepSelection(1)"
-              >
-                Next
-              </button>
-              <button type="button" class="dc-primary-btn" (click)="openHit(hit)">
-                Open Match
-              </button>
-            </div>
-          </header>
-
-          <div class="dc-preview-code" role="region" aria-label="Code preview">
-            @for (line of previewLines(); track line.lineNumber) {
-              <div class="dc-preview-line" [class.active]="line.lineNumber === hit.lineNumber">
-                <span class="dc-preview-gutter">{{ line.lineNumber }}</span>
-                <span class="dc-preview-text">
-                  @if (line.lineNumber === hit.lineNumber) {
-                    <span>{{ highlightedSegment().before }}</span>
-                    <mark class="dc-preview-mark">{{ highlightedSegment().match }}</mark>
-                    <span>{{ highlightedSegment().after }}</span>
-                  } @else {
-                    {{ line.text }}
-                  }
-                </span>
+        <section class="dc-preview-pane" aria-label="Match preview">
+          @if (searchService.selectedHit(); as hit) {
+            <header class="dc-preview-header">
+              <span class="dc-preview-path" [title]="hit.filePath">
+                {{ hit.relPath }}:{{ hit.lineNumber }}:{{ hit.column }}
+              </span>
+              <div class="dc-preview-actions">
+                <button
+                  type="button"
+                  class="dc-tool-btn"
+                  [disabled]="searchService.selectedHitIndex() <= 0"
+                  (click)="stepSelection(-1)"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  class="dc-tool-btn"
+                  [disabled]="searchService.selectedHitIndex() >= searchService.hits().length - 1"
+                  (click)="stepSelection(1)"
+                >
+                  Next
+                </button>
+                <button type="button" class="dc-primary-btn" (click)="openHit(hit)">
+                  Open Match
+                </button>
               </div>
-            }
-          </div>
-        } @else {
-          <div class="dc-preview-empty">
-            Run a search to inspect matching lines and live context preview.
-          </div>
-        }
-      </section>
+            </header>
+
+            <div class="dc-preview-code" role="region" aria-label="Code preview">
+              @for (line of previewLines(); track line.lineNumber) {
+                <div class="dc-preview-line" [class.active]="line.lineNumber === hit.lineNumber">
+                  <span class="dc-preview-gutter">{{ line.lineNumber }}</span>
+                  <span class="dc-preview-text">
+                    @if (line.lineNumber === hit.lineNumber) {
+                      <span>{{ highlightedSegment().before }}</span>
+                      <mark class="dc-preview-mark">{{ highlightedSegment().match }}</mark>
+                      <span>{{ highlightedSegment().after }}</span>
+                    } @else {
+                      {{ line.text }}
+                    }
+                  </span>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="dc-preview-empty">
+              Run a search to inspect matching lines and live context preview.
+            </div>
+          }
+        </section>
+      </div>
     </section>
   `,
   styles: `
@@ -343,14 +345,15 @@ interface HighlightSegment {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-find-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 3px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -381,8 +384,8 @@ interface HighlightSegment {
     .dc-find-controls {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
+      gap: 4px;
+      padding: 4px 8px;
       background: var(--dc-bg-surface-alt);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -534,7 +537,7 @@ interface HighlightSegment {
       display: flex;
       justify-content: space-between;
       gap: 8px;
-      padding: 4px 10px;
+      padding: 2px 8px;
       font-size: 11px;
       color: var(--dc-text-muted);
       background: var(--dc-bg-surface);
@@ -542,19 +545,39 @@ interface HighlightSegment {
       flex-shrink: 0;
     }
 
+    .dc-find-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      overflow: hidden;
+    }
+
+    @container (min-width: 720px) {
+      .dc-find-split {
+        grid-template-columns: minmax(0, 1.15fr) minmax(240px, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+
+      .dc-results-pane {
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border);
+      }
+    }
+
     .dc-results-pane {
       display: flex;
       flex-direction: column;
-      flex: 1 1 55%;
-      min-height: 140px;
+      min-height: 0;
       border-bottom: 1px solid var(--dc-border);
       overflow: hidden;
     }
 
     .dc-grid-wrapper {
       flex: 1;
-      min-height: 120px;
+      min-height: 0;
       width: 100%;
+      overflow: hidden;
     }
 
     .dc-file-selection-bar {
@@ -584,8 +607,7 @@ interface HighlightSegment {
     .dc-preview-pane {
       display: flex;
       flex-direction: column;
-      flex: 1 1 45%;
-      min-height: 120px;
+      min-height: 0;
       background: var(--ed-bg);
       color: var(--ed-text);
       overflow: hidden;
@@ -595,8 +617,8 @@ interface HighlightSegment {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 5px 10px;
+      gap: 6px;
+      padding: 3px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;

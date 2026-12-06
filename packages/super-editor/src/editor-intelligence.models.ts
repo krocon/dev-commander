@@ -46,6 +46,7 @@ export type EditorTabActionKind =
   | 'showNpmScripts'
   | 'runPackageInstall'
   | 'addToIgnoreFile'
+  | 'removeFromIgnoreFile'
   | 'createGist'
   | 'reopenWithEncoding'
   | 'saveWithEncoding'

@@ -8,6 +8,7 @@ export type SettingsPageId =
   | 'appearance'
   | 'keymap'
   | 'editor-general'
+  | 'editor-tabs'
   | 'editor-appearance'
   | 'editor-color-scheme'
   | 'version-control'
@@ -268,6 +269,21 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'smooth scrolling',
     ],
     children: [
+      {
+        id: 'editor-tabs',
+        label: 'Editor Tabs',
+        breadcrumb: ['Editor', 'General', 'Editor Tabs'],
+        keywords: [
+          'editor tabs',
+          'tab placement',
+          'tab limit',
+          'pin',
+          'close button',
+          'modified asterisk',
+          'single row',
+          'multiple rows',
+        ],
+      },
       {
         id: 'editor-appearance',
         label: 'Appearance',

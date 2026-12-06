@@ -76,6 +76,7 @@ function containsPotentialSecret(text: string): boolean {
             [id]="fileNameId"
             type="text"
             class="dc-gist-input"
+            data-autofocus="true"
             required
             autocomplete="off"
             placeholder="example.ts"

@@ -286,8 +286,8 @@ export class CopyPathDialogComponent {
   readonly repoRoot = input<string | null>('/workspace/dev-commander');
   readonly line = input<number | null>(14);
   readonly column = input<number | null>(5);
-  readonly remoteRepoUrl = input<string | null>('https://github.com/krocon/dev-commander');
-  readonly branchOrCommit = input<string | null>('main');
+  readonly remoteRepoUrl = input<string | null>(null);
+  readonly branchOrCommit = input<string | null>(null);
   readonly options = input<readonly CopyReferenceOption[] | null>(null);
 
   readonly copied = output<CopyPathCopiedEvent>();
@@ -368,6 +368,10 @@ export class CopyPathDialogComponent {
     }
 
     if (event.key === 'Enter') {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('button:not([role="option"])')) {
+        return;
+      }
       const active = this.activeOption();
       if (active?.available) {
         event.preventDefault();

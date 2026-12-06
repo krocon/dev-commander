@@ -39,7 +39,7 @@ let modalIdSeq = 0;
             <dc-icon name="close" [size]="14" />
           </button>
         </header>
-        <div class="dc-modal-body">
+        <div class="dc-modal-body" [class.dc-modal-body-fixed]="!bodyScrollable()">
           <ng-content />
         </div>
         <footer class="dc-modal-footer">
@@ -57,8 +57,8 @@ let modalIdSeq = 0;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       box-shadow: var(--dc-shadow);
-      max-width: min(94vw, 960px);
-      max-height: 90vh;
+      max-width: min(calc(94vw / var(--dc-ui-zoom, 1)), 960px);
+      max-height: calc(90dvh / var(--dc-ui-zoom, 1));
       overflow: hidden;
     }
 
@@ -81,7 +81,10 @@ let modalIdSeq = 0;
     .dc-modal-surface {
       display: flex;
       flex-direction: column;
-      max-height: 90vh;
+      max-width: 100%;
+      max-height: 100%;
+      min-height: 0;
+      box-sizing: border-box;
     }
 
     .dc-modal-header {
@@ -130,6 +133,12 @@ let modalIdSeq = 0;
       min-height: 0;
     }
 
+    .dc-modal-body-fixed {
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
     .dc-modal-footer {
       display: flex;
       align-items: center;
@@ -150,6 +159,7 @@ export class ModalDialogComponent {
   readonly title = input.required<string>();
   readonly width = input<string>('540px');
   readonly lightDismiss = input<boolean>(true);
+  readonly bodyScrollable = input<boolean>(true);
   readonly closed = output<void>();
 
   readonly titleId = `dc-modal-title-${++modalIdSeq}`;
@@ -209,6 +219,13 @@ export class ModalDialogComponent {
 
   onCancel(event: Event): void {
     event.preventDefault();
+    const dialog = this.dialogRef()?.nativeElement;
+    if (
+      dialog?.querySelector('.dc-dropdown-panel') ||
+      this.document.querySelector('.dc-context-menu')
+    ) {
+      return;
+    }
     this.requestClose();
   }
 

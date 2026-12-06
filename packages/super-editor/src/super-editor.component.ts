@@ -1945,7 +1945,7 @@ const IS_MAC =
 
     .se-blame-inline {
       margin-left: 18px;
-      color: var(--dc-text-secondary);
+      color: var(--dc-text-muted);
       font-family: var(--dc-font-ui);
       font-size: 11px;
     }
@@ -3797,6 +3797,16 @@ export class SuperEditorComponent {
     }
   }
 
+  async deleteSelectionOrForwardChar(pane: EditorViewId = this.activePane()): Promise<void> {
+    const id = this.bufferIdForPane(pane);
+    if (!id || !this.guardWritable()) return;
+    const viewId = this.viewIdForPane(pane);
+    await this.enqueueEdit(async () => {
+      const f = await this.backend.deleteForward(id, viewId);
+      this.applyMutatedFrame(pane, id, f);
+    });
+  }
+
   async cycleLineEnding(): Promise<void> {
     const id = this.activeBufferId();
     const cur = this.primaryFrame()?.lineEnding ?? 'lf';
@@ -5479,14 +5489,15 @@ export class SuperEditorComponent {
 
   private toggleIgnoreFileForTab(tab: BufferSummary, ignoreFile: string): void {
     const key = (tab.path ?? tab.title).replace(/\\/g, '/');
+    const wasIgnored = (this.ignoredInFiles()[key] ?? []).includes(ignoreFile);
     this.ignoredInFiles.update((prev) => {
       const current = prev[key] ?? [];
-      const nextList = current.includes(ignoreFile)
+      const nextList = wasIgnored
         ? current.filter((item) => item !== ignoreFile)
         : [...current, ignoreFile];
       return { ...prev, [key]: nextList };
     });
-    this.emitTabAction('addToIgnoreFile', tab, ignoreFile);
+    this.emitTabAction(wasIgnored ? 'removeFromIgnoreFile' : 'addToIgnoreFile', tab, ignoreFile);
   }
 
   private emitTabAction(action: EditorTabActionKind, tab: BufferSummary, payload?: string): void {

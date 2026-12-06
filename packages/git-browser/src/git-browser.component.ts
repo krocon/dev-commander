@@ -1636,7 +1636,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
           <div class="dc-gb-confirm-body">
             <p>{{ confirm.message }}</p>
             <div class="dc-gb-inline-actions">
-              <button type="button" class="dc-gb-btn" (click)="pendingConfirm.set(null)">
+              <button
+                type="button"
+                class="dc-gb-btn"
+                data-autofocus="true"
+                (click)="pendingConfirm.set(null)"
+              >
                 Cancel
               </button>
               <button type="button" class="dc-gb-btn danger" (click)="runConfirmedAction()">
@@ -1661,6 +1666,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
               #tagNameInput
               type="text"
               class="dc-gb-input"
+              data-autofocus="true"
               aria-label="Tag name"
               placeholder="v1.0.0"
               [value]="newTagName()"
@@ -1703,6 +1709,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
             <select
               #mergeBranchSelect
               class="dc-gb-select"
+              data-autofocus="true"
               aria-label="Branch to merge"
               [value]="mergeTargetBranch()"
               (change)="onMergeTargetChange($event)"
@@ -1744,6 +1751,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
               #resetTargetInput
               type="text"
               class="dc-gb-input"
+              data-autofocus="true"
               aria-label="Reset target reference"
               placeholder="HEAD~1"
               [value]="resetTargetRef()"
@@ -2670,7 +2678,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       flex-direction: column;
       flex: 1 1 58%;
-      min-height: 180px;
+      min-height: 0;
       border-top: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       overflow: hidden;
@@ -2680,7 +2688,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 4px 8px;
+      padding: 3px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -2693,7 +2701,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-compare-wrap.full {
-      min-height: 260px;
+      min-height: 0;
     }
 
     /* Commit / Changes Panel */
@@ -2717,10 +2725,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-staging-list {
-      flex: 1 1 auto;
-      min-height: 56px;
-      overflow: auto;
-      padding: 6px;
+      flex: 0 0 auto;
+      min-height: 0;
+      padding: 4px 6px;
     }
 
     .dc-gb-stage-row {
@@ -2763,8 +2770,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-composer {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      padding: 10px;
+      gap: 5px;
+      padding: 6px 8px;
       border-top: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
       flex-shrink: 0;
@@ -2804,7 +2811,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     .dc-gb-textarea {
       resize: vertical;
-      min-height: 74px;
+      min-height: 48px;
       font-family: var(--dc-font-mono);
     }
 

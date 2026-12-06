@@ -138,6 +138,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           id="open-folder-path"
           type="text"
           class="folder-path-input"
+          data-autofocus="true"
           placeholder="/Users/you/projects/my-app"
           [value]="wb.folderPathDraft()"
           (input)="wb.onFolderPathInput($event)"
@@ -155,7 +156,11 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
 
     @if (wb.settingsOpen()) {
       @defer (when wb.settingsOpen()) {
-        <dc-settings-dialog [open]="wb.settingsOpen()" (closed)="wb.closeSettings()" />
+        <dc-settings-dialog
+          [open]="wb.settingsOpen()"
+          [initialPage]="wb.settingsInitialPage()"
+          (closed)="wb.closeSettings()"
+        />
       }
     }
 
@@ -163,6 +168,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       @defer (when wb.generatorOpen()) {
         <dc-framework-generator
           [open]="wb.generatorOpen()"
+          [initialTargetDir]="wb.defaultGeneratorTargetDir()"
           (closed)="wb.generatorOpen.set(false)"
           (filesGenerated)="wb.onFilesGenerated($event)"
         />
@@ -188,6 +194,33 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         />
       }
     }
+
+    <dc-modal-dialog
+      [open]="wb.saveAsModalOpen()"
+      title="Save As..."
+      width="480px"
+      (closed)="wb.saveAsModalOpen.set(false)"
+    >
+      <form class="settings-form" (submit)="wb.submitSaveAsModal($event)">
+        <label class="setting-row" for="save-as-path-input">
+          <span>Target File Path</span>
+        </label>
+        <input
+          id="save-as-path-input"
+          type="text"
+          class="folder-path-input"
+          data-autofocus="true"
+          [value]="wb.saveAsPathDraft()"
+          (input)="wb.onSaveAsPathInput($event)"
+        />
+        <div class="folder-modal-actions">
+          <button type="button" class="icon-btn" (click)="wb.saveAsModalOpen.set(false)">
+            Cancel
+          </button>
+          <button type="submit" class="icon-btn run-btn">Save As</button>
+        </div>
+      </form>
+    </dc-modal-dialog>
 
     <dc-modal-dialog
       [open]="wb.renameFileModalOpen()"
@@ -249,7 +282,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           [repoRoot]="wb.activeProjectRoot()"
           [line]="wb.copyPathLine()"
           [column]="wb.copyPathColumn()"
-          [branchOrCommit]="wb.gitBranchLabel()"
+          [remoteRepoUrl]="wb.activeGitRemoteUrl()"
+          [branchOrCommit]="wb.gitBranchLabel() || null"
           [options]="wb.copyPathOptions()"
           (copied)="wb.onCopyPathCopied($event)"
           (closed)="wb.copyPathDialogOpen.set(false)"

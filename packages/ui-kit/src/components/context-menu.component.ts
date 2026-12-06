@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { DcIconComponent } from '../icons/icon.component';
 import { DcIconName, isValidIconName } from '../icons/icon-registry';
@@ -195,81 +196,100 @@ export class ContextMenuService {
   selector: 'dc-context-menu',
   imports: [DcIconComponent],
   host: {
-    '(window:keydown)': 'onWindowKeydown($event)',
     '(window:pointerdown)': 'onWindowPointerDown()',
   },
   template: `
-    @if (menu().open) {
-      @for (panel of panels(); track panel.level + ':' + (panel.parentItemId ?? 'root')) {
-        <div
-          class="dc-context-menu"
-          [class.dc-submenu]="panel.level > 0"
-          role="menu"
-          [attr.aria-label]="panel.label"
-          [attr.data-level]="panel.level"
-          [style.left.px]="panel.x"
-          [style.top.px]="panel.y"
-          [style.zIndex]="1200 + panel.level * 10"
-          (pointerdown)="$event.stopPropagation()"
-          (mouseenter)="onPanelMouseEnter(panel.level)"
-        >
-          @for (item of panel.items; track item.id; let idx = $index) {
-            @if (item.separatorBefore) {
-              <hr class="dc-menu-sep" />
-            }
-            <button
-              type="button"
-              class="dc-menu-item"
-              [attr.data-menu-level]="panel.level"
-              [attr.data-menu-index]="idx"
-              [attr.role]="item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'"
-              [attr.aria-checked]="item.checked !== undefined ? item.checked : null"
-              [attr.aria-haspopup]="hasSubmenu(item) ? 'menu' : null"
-              [attr.aria-expanded]="hasSubmenu(item) ? panel.openSubmenuItemId === item.id : null"
-              [class.active]="panel.activeIndex === idx"
-              [class.submenu-open]="panel.openSubmenuItemId === item.id"
-              [class.danger]="item.danger"
-              [disabled]="item.disabled"
-              (mouseenter)="onItemMouseEnter(panel.level, idx, item, $event)"
-              (click)="onItemClick(panel.level, idx, item, $event)"
-            >
-              <span class="dc-menu-label">
-                <span class="dc-menu-icon" aria-hidden="true">
-                  @if (item.checked) {
-                    <dc-icon name="check" [size]="13" tone="accent" />
-                  } @else if (resolveIcon(item.icon); as iconName) {
-                    <dc-icon
-                      [name]="iconName"
-                      [size]="14"
-                      [tone]="item.danger ? 'danger' : 'muted'"
-                    />
+    <div #popoverHost popover="manual" class="dc-context-menu-popover">
+      @if (menu().open) {
+        @for (panel of panels(); track panel.level + ':' + (panel.parentItemId ?? 'root')) {
+          <div
+            class="dc-context-menu"
+            [class.dc-submenu]="panel.level > 0"
+            role="menu"
+            [attr.aria-label]="panel.label"
+            [attr.data-level]="panel.level"
+            [style.left.px]="panel.x"
+            [style.top.px]="panel.y"
+            [style.zIndex]="1200 + panel.level * 10"
+            (pointerdown)="$event.stopPropagation()"
+            (mouseenter)="onPanelMouseEnter(panel.level)"
+          >
+            @for (item of panel.items; track item.id; let idx = $index) {
+              @if (item.separatorBefore) {
+                <hr class="dc-menu-sep" />
+              }
+              <button
+                type="button"
+                class="dc-menu-item"
+                [attr.data-menu-level]="panel.level"
+                [attr.data-menu-index]="idx"
+                [attr.role]="item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'"
+                [attr.aria-checked]="item.checked !== undefined ? item.checked : null"
+                [attr.aria-haspopup]="hasSubmenu(item) ? 'menu' : null"
+                [attr.aria-expanded]="hasSubmenu(item) ? panel.openSubmenuItemId === item.id : null"
+                [class.active]="panel.activeIndex === idx"
+                [class.submenu-open]="panel.openSubmenuItemId === item.id"
+                [class.danger]="item.danger"
+                [disabled]="item.disabled"
+                (mouseenter)="onItemMouseEnter(panel.level, idx, item, $event)"
+                (click)="onItemClick(panel.level, idx, item, $event)"
+              >
+                <span class="dc-menu-label">
+                  <span class="dc-menu-icon" aria-hidden="true">
+                    @if (item.checked) {
+                      <dc-icon name="check" [size]="13" tone="accent" />
+                    } @else if (resolveIcon(item.icon); as iconName) {
+                      <dc-icon
+                        [name]="iconName"
+                        [size]="14"
+                        [tone]="item.danger ? 'danger' : 'muted'"
+                      />
+                    }
+                  </span>
+                  <span class="dc-menu-text">{{ item.label }}</span>
+                </span>
+                <span class="dc-menu-trailing">
+                  @if (item.badge) {
+                    <span class="dc-menu-badge">{{ item.badge }}</span>
+                  }
+                  @if (item.shortcut) {
+                    <kbd class="dc-menu-shortcut">{{ item.shortcut }}</kbd>
+                  }
+                  @if (hasSubmenu(item)) {
+                    <span class="dc-menu-arrow" aria-hidden="true">
+                      <dc-icon name="chevron-right" [size]="12" tone="muted" />
+                    </span>
                   }
                 </span>
-                <span class="dc-menu-text">{{ item.label }}</span>
-              </span>
-              <span class="dc-menu-trailing">
-                @if (item.badge) {
-                  <span class="dc-menu-badge">{{ item.badge }}</span>
-                }
-                @if (item.shortcut) {
-                  <kbd class="dc-menu-shortcut">{{ item.shortcut }}</kbd>
-                }
-                @if (hasSubmenu(item)) {
-                  <span class="dc-menu-arrow" aria-hidden="true">
-                    <dc-icon name="chevron-right" [size]="12" tone="muted" />
-                  </span>
-                }
-              </span>
-            </button>
-          }
-        </div>
+              </button>
+            }
+          </div>
+        }
       }
-    }
+    </div>
   `,
   styles: `
+    .dc-context-menu-popover {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    .dc-context-menu-popover:not(:popover-open) {
+      display: contents;
+    }
+
     .dc-context-menu {
       position: fixed;
       z-index: 1200;
+      pointer-events: auto;
       min-width: 224px;
       max-width: min(420px, calc(100vw - 16px));
       max-height: calc(100vh - 16px);
@@ -388,6 +408,7 @@ export class ContextMenuComponent {
   private readonly service = inject(ContextMenuService);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly popoverHostRef = viewChild<ElementRef<HTMLElement>>('popoverHost');
 
   readonly menu = this.service.menu;
   readonly activeIndex = signal<number>(0);
@@ -398,14 +419,43 @@ export class ContextMenuComponent {
   private closeSubmenuTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    const captureKeydown = (event: KeyboardEvent): void => {
+      this.onWindowKeydown(event);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', captureKeydown, true);
+    }
+
     effect(() => {
       const current = this.menu();
+      const popoverEl = this.popoverHostRef()?.nativeElement as
+        (HTMLElement & { showPopover?: () => void; hidePopover?: () => void }) | undefined;
       this.clearHoverTimers();
       if (!current.open) {
+        if (popoverEl && typeof popoverEl.hidePopover === 'function') {
+          try {
+            if (popoverEl.matches(':popover-open')) {
+              popoverEl.hidePopover();
+            }
+          } catch {
+            // Ignore popover state errors when detached.
+          }
+        }
         this.panels.set([]);
         this.activeLevel.set(0);
         this.activeIndex.set(0);
         return;
+      }
+      if (popoverEl && typeof popoverEl.showPopover === 'function') {
+        try {
+          if (popoverEl.matches(':popover-open')) {
+            // Re-promote above any newly opened top-layer <dialog>.
+            popoverEl.hidePopover();
+          }
+          popoverEl.showPopover();
+        } catch {
+          // Fallback to fixed z-index overlay if popover API is unsupported/unavailable.
+        }
       }
       const firstIdx = firstEnabledIndex(current.items);
       this.activeIndex.set(firstIdx);
@@ -426,6 +476,9 @@ export class ContextMenuComponent {
     });
 
     this.destroyRef.onDestroy(() => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', captureKeydown, true);
+      }
       this.clearHoverTimers();
     });
   }
@@ -526,6 +579,7 @@ export class ContextMenuComponent {
     switch (event.key) {
       case 'Escape':
         event.preventDefault();
+        event.stopPropagation();
         this.clearHoverTimers();
         if (list.length > 1) {
           this.closeSubmenusAbove(list.length - 2);

@@ -566,6 +566,7 @@ const ROW_GAP = 2;
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-pf-header,
@@ -760,7 +761,7 @@ const ROW_GAP = 2;
 
     .dc-pf-canvas {
       width: 100%;
-      height: 136px;
+      height: 76px;
       display: block;
       cursor: pointer;
     }
@@ -769,16 +770,16 @@ const ROW_GAP = 2;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 2px 8px;
       background: var(--dc-bg-header);
       border-top: 1px solid var(--dc-border-subtle);
       flex-wrap: wrap;
-      min-height: 24px;
+      min-height: 20px;
     }
 
     .dc-pf-grid-wrap {
       flex: 1;
-      min-height: 120px;
+      min-height: 0;
       overflow: hidden;
     }
 
@@ -786,7 +787,20 @@ const ROW_GAP = 2;
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-rows: 1fr 1fr;
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+      overflow: hidden;
+    }
+
+    @container (min-width: 720px) {
+      .dc-pf-dual-grids {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+
+      .dc-pf-grid-section {
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border-subtle);
+      }
     }
 
     .dc-pf-grid-section {
