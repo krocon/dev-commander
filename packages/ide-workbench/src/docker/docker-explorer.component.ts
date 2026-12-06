@@ -1340,7 +1340,8 @@ function formatBytes(sizeBytes: number | null): string {
       overflow: hidden;
       border-top: 2px solid var(--dc-border);
       background: var(--dc-bg-surface);
-      flex-shrink: 0;
+      /* Shrinks when the panel is short (e.g. stacked above another tool in the Left Dock). */
+      flex-shrink: 1;
     }
 
     .dc-logs-header {
