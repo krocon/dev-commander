@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Dev Commander",
         "width": 1440,
         "height": 900,
