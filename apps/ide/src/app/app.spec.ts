@@ -601,8 +601,9 @@ describe('App', () => {
     app.hideBottomPanel();
     fixture.detectChanges();
 
-    // Open Outline (primary) + pnpm (secondary)
-    app.wb.selectLeftTool('structure');
+    // Open Outline (primary) + pnpm (secondary). Set the primary slot directly: a stripe click
+    // would dock Outline below Project, where pnpm would then replace it (both are bottom tools).
+    app.layoutService.toggleSideDock('left', 'structure');
     app.wb.showNpmScriptsInLeftSplit('/workspace/demo/package.json');
     fixture.detectChanges();
 

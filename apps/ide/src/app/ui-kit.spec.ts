@@ -156,6 +156,64 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     expect(layout.leftDock().secondaryToolId).toBeNull();
   });
 
+  it('docks left tools into fixed top/bottom slots (WebStorm-style) on stripe click', () => {
+    const layout = TestBed.inject(LayoutService);
+    layout.resetLayout();
+
+    // Project (top) is open; clicking pnpm (bottom) docks it below instead of replacing Project
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    layout.toggleLeftTool('npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    expect(layout.leftDock().secondaryToolId).toBe('npm');
+
+    // Another bottom tool replaces only the bottom slot
+    layout.toggleLeftTool('structure');
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    expect(layout.leftDock().secondaryToolId).toBe('structure');
+
+    // Another top tool replaces only the top slot
+    layout.toggleLeftTool('docker');
+    expect(layout.leftDock().primaryToolId).toBe('docker');
+    expect(layout.leftDock().secondaryToolId).toBe('structure');
+
+    // Clicking a visible tool closes just that tool; the other takes the full height
+    layout.toggleLeftTool('docker');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('structure');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+
+    // A top tool opened next to a lone bottom tool goes above it
+    layout.toggleLeftTool('project');
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    expect(layout.leftDock().secondaryToolId).toBe('structure');
+
+    // activateLeftTool reveals in the slot and never toggles off
+    layout.activateLeftTool('npm');
+    layout.activateLeftTool('npm');
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    expect(layout.leftDock().secondaryToolId).toBe('npm');
+
+    // Closing both closes the dock; reopening shows only the clicked tool
+    layout.toggleLeftTool('npm');
+    layout.toggleLeftTool('project');
+    expect(layout.leftDock().open).toBe(false);
+    layout.toggleLeftTool('npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('npm');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+
+    // Placement is configurable and swaps a visible split
+    layout.toggleLeftTool('project');
+    expect(layout.leftToolPlacement('npm')).toBe('bottom');
+    layout.setLeftToolPlacement('npm', 'top');
+    expect(layout.leftToolPlacement('npm')).toBe('top');
+    expect(layout.leftDock().primaryToolId).toBe('npm');
+    expect(layout.leftDock().secondaryToolId).toBe('project');
+    layout.resetLayout();
+    expect(layout.leftToolPlacement('npm')).toBe('bottom');
+  });
+
   it('opens and closes context menus and manages toasts', () => {
     const menu = TestBed.inject(ContextMenuService);
     menu.openAt(120, 140, [{ id: 'a', label: 'Action A' }]);

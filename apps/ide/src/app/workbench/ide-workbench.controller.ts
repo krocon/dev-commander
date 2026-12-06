@@ -3856,6 +3856,15 @@ export class IdeWorkbenchController {
         action: () => this.toggleLeftSecondary(tool.id),
       });
     }
+    const placement = this.layoutService.leftToolPlacement(tool.id);
+    items.push({
+      id: `stripe.move.${tool.id}`,
+      label: placement === 'bottom' ? `Move ${tool.label} to Top` : `Move ${tool.label} to Bottom`,
+      icon: placement === 'bottom' ? 'chevron-up' : 'panel-bottom',
+      separatorBefore: true,
+      action: () =>
+        this.layoutService.setLeftToolPlacement(tool.id, placement === 'bottom' ? 'top' : 'bottom'),
+    });
     items.push({
       id: `stripe.pin.${tool.id}`,
       label: pinned ? `Unpin ${tool.label} from Stripe` : `Pin ${tool.label} to Stripe`,
@@ -3941,7 +3950,7 @@ export class IdeWorkbenchController {
   }
 
   selectLeftTool(tool: string): void {
-    this.layoutService.toggleSideDock('left', tool);
+    this.layoutService.toggleLeftTool(tool);
   }
 
   toggleLeftDock(): void {
@@ -3978,7 +3987,7 @@ export class IdeWorkbenchController {
   }
 
   private ensureLeftTool(tool: string): void {
-    this.layoutService.activateSideTool('left', tool);
+    this.layoutService.activateLeftTool(tool);
   }
 
   ensureRightTool(tool: string): void {
