@@ -1013,7 +1013,9 @@ mod tests {
                     break;
                 }
                 acc.push_str(&String::from_utf8_lossy(&tmp[..m]));
-                if acc.contains("event: reload") {
+                // The watcher may first deliver a late event for the fixture
+                // files created above (seen on Windows); wait for the CSS one.
+                if acc.contains("\"kind\":\"css\"") {
                     break;
                 }
             }
