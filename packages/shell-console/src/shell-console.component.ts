@@ -26,6 +26,7 @@ import {
   ShellKind,
   ShellOutputChunk,
   ShellProfile,
+  ShellSessionInfo,
 } from './shell-backend.api';
 import { ShellTabBarComponent, ShellTabHeaderItem } from './shell-tab-bar.component';
 import {
@@ -41,6 +42,38 @@ const ANSI_STRIP_REGEX =
   /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
 
 export type TerminalSplitMode = 'none' | 'right' | 'down';
+
+export interface TerminalStartError {
+  /** `restricted`: Workspace Trust refused the spawn. `failed`: any other start error. */
+  readonly kind: 'restricted' | 'failed';
+  readonly message: string;
+  readonly cwd: string;
+}
+
+/**
+ * Maps a rejected `spawnSession` (structured `DcError` from Tauri, `Error`, or string)
+ * to what the terminal panel shows.
+ */
+export function describeTerminalStartError(error: unknown, cwd: string): TerminalStartError {
+  let code = '';
+  let message = '';
+  let path = '';
+  if (typeof error === 'string') {
+    message = error;
+  } else if (error && typeof error === 'object') {
+    const rec = error as { code?: unknown; message?: unknown; path?: unknown };
+    code = typeof rec.code === 'string' ? rec.code : '';
+    message = typeof rec.message === 'string' ? rec.message : '';
+    path = typeof rec.path === 'string' ? rec.path : '';
+  }
+  message = message.trim() || 'Unknown error while starting the shell.';
+  const restricted = code === 'permissionDenied' && /restricted mode/i.test(message);
+  return {
+    kind: restricted ? 'restricted' : 'failed',
+    message,
+    cwd: path.trim() || cwd,
+  };
+}
 
 interface TerminalPaneState {
   readonly sessionId: string;
@@ -104,16 +137,16 @@ let nextTabSeq = 1;
         [renameDraft]="renameDraft()"
         (tabSelected)="selectTab($event)"
         (tabClosed)="closeTab($event)"
-        (newTabRequested)="openDefaultTab()"
+        (newTabRequested)="startTerminalFromUi()"
         (profileMenuToggled)="toggleProfileMenu()"
         (aiMenuToggled)="toggleAiMenu()"
-        (profileSelected)="launchProfile($event)"
+        (profileSelected)="launchProfileFromUi($event)"
         (customProfileRequested)="openCustomProfileForm($event)"
         (renameStarted)="startRenameById($event)"
         (renameInput)="renameDraft.set($event)"
         (renameCommit)="commitRename($event)"
         (renameCancel)="cancelRename()"
-        (splitRequested)="splitActiveTab($event)"
+        (splitRequested)="splitActiveTabFromUi($event)"
         (aiPromptToggled)="toggleAiPrompt()"
         (searchToggled)="toggleSearch()"
         (clearRequested)="clearFocusedPane()"
@@ -252,6 +285,39 @@ let nextTabSeq = 1;
         </div>
       }
 
+      @if (startError(); as startErr) {
+        @if (tabs().length > 0) {
+          <div class="shell-start-error-bar" role="alert">
+            <dc-icon
+              [name]="startErr.kind === 'restricted' ? 'shield-alert' : 'warning'"
+              [size]="13"
+              tone="warning"
+            />
+            <span class="shell-start-error-text">{{ startErrorTitle(startErr) }}</span>
+            @if (startErr.kind === 'restricted') {
+              <button
+                type="button"
+                class="shell-action-btn active"
+                [disabled]="trustPending()"
+                (click)="requestTrustFolder()"
+              >
+                <dc-icon name="shield" [size]="13" />
+                <span>Trust Folder</span>
+              </button>
+            }
+            <button
+              type="button"
+              class="shell-tab-close"
+              aria-label="Dismiss terminal start error"
+              title="Dismiss"
+              (click)="dismissStartError()"
+            >
+              <dc-icon name="close" [size]="11" />
+            </button>
+          </div>
+        }
+      }
+
       @if (tabs().length > 0) {
         <div class="shell-tabs-stage">
           @for (tab of tabs(); track tab.id) {
@@ -351,12 +417,67 @@ let nextTabSeq = 1;
         </div>
       } @else {
         <div class="shell-empty">
-          <dc-icon name="terminal" [size]="24" tone="muted" />
-          <span>No active terminal session.</span>
-          <button type="button" class="shell-action-btn active" (click)="openDefaultTab()">
-            <dc-icon name="plus" [size]="13" />
-            <span>Start Terminal</span>
-          </button>
+          @if (startError(); as startErr) {
+            <div class="shell-start-error" role="alert">
+              <dc-icon
+                [name]="startErr.kind === 'restricted' ? 'shield-alert' : 'warning'"
+                [size]="24"
+                tone="warning"
+              />
+              <strong class="shell-start-error-title">{{ startErrorTitle(startErr) }}</strong>
+              @if (startErr.kind === 'restricted') {
+                <span class="shell-start-error-detail">
+                  Restricted Mode blocks shells and commands in folders you have not trusted yet.
+                  Trust this folder only if you know where its code comes from.
+                </span>
+                <code class="shell-start-error-path">{{ startErr.cwd }}</code>
+                <div class="shell-start-error-actions">
+                  <button
+                    type="button"
+                    class="shell-action-btn active"
+                    [disabled]="trustPending()"
+                    (click)="requestTrustFolder()"
+                  >
+                    <dc-icon name="shield" [size]="13" />
+                    <span>Trust Folder and Start Terminal</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="shell-action-btn"
+                    (click)="securityCenterRequested.emit()"
+                  >
+                    <span>Open Security Center</span>
+                  </button>
+                </div>
+              } @else {
+                <span class="shell-start-error-detail">{{ startErr.message }}</span>
+                <code class="shell-start-error-path">{{ startErr.cwd }}</code>
+                <div class="shell-start-error-actions">
+                  <button
+                    type="button"
+                    class="shell-action-btn active"
+                    [disabled]="starting()"
+                    (click)="startTerminalFromUi()"
+                  >
+                    <dc-icon name="plus" [size]="13" />
+                    <span>Try Again</span>
+                  </button>
+                </div>
+              }
+            </div>
+          } @else {
+            <dc-icon name="terminal" [size]="24" tone="muted" />
+            <span>{{ starting() ? 'Starting terminal...' : 'No active terminal session.' }}</span>
+            <button
+              type="button"
+              class="shell-action-btn active"
+              [disabled]="starting()"
+              (click)="startTerminalFromUi()"
+            >
+              <dc-icon name="plus" [size]="13" />
+              <span>Start Terminal</span>
+            </button>
+          }
         </div>
       }
 
@@ -618,6 +739,59 @@ let nextTabSeq = 1;
       color: var(--dc-text-muted);
     }
 
+    .shell-start-error {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      max-width: 520px;
+      padding: 0 16px;
+      text-align: center;
+    }
+
+    .shell-start-error-title {
+      color: var(--dc-text);
+      font-size: 13px;
+    }
+
+    .shell-start-error-detail {
+      font-size: 12px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .shell-start-error-path {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+
+    .shell-start-error-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .shell-start-error-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      background: color-mix(in srgb, var(--dc-warning) 12%, var(--dc-bg-surface-alt));
+      border-bottom: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .shell-start-error-text {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -651,6 +825,9 @@ export class ShellConsoleComponent {
   readonly urlLinkClicked = output<string>();
   readonly activeCwdChanged = output<string>();
   readonly explainErrorRequested = output<TerminalExplainErrorEvent>();
+  /** Emits the blocked working directory when the user asks to trust it from the terminal. */
+  readonly trustFolderRequested = output<string>();
+  readonly securityCenterRequested = output<void>();
 
   readonly profiles = signal<readonly ShellProfile[]>([]);
   readonly customProfiles = signal<readonly CustomProfileSpec[]>([]);
@@ -669,6 +846,10 @@ export class ShellConsoleComponent {
   readonly searchResultIndex = signal<number>(0);
   readonly searchResultCount = signal<number>(0);
   readonly liveStatusMessage = signal<string>('');
+  /** Last failed attempt to start a shell; rendered instead of failing silently. */
+  readonly startError = signal<TerminalStartError | null>(null);
+  readonly starting = signal<boolean>(false);
+  readonly trustPending = signal<boolean>(false);
 
   readonly customFormOpen = signal<boolean>(false);
   readonly customKind = signal<ShellKind>('shell');
@@ -758,9 +939,11 @@ export class ShellConsoleComponent {
   private defaultRows = 32;
   private lastKnownInitialCwd: string | null = null;
   private profileDetectSeq = 0;
+  private pendingSpawns = 0;
+  private readonly ready: Promise<void>;
 
   constructor() {
-    void this.initialize();
+    this.ready = this.initialize();
 
     effect(() => {
       const nextCwd = this.initialCwd().trim();
@@ -808,6 +991,78 @@ export class ShellConsoleComponent {
 
   async openDefaultTab(): Promise<void> {
     await this.spawnNewTab(this.resolveDefaultShellProfile());
+  }
+
+  /** Button / menu entry point: a failed start is shown in the panel, never thrown. */
+  async startTerminalFromUi(): Promise<boolean> {
+    return this.settleUiStart(this.openDefaultTab());
+  }
+
+  async launchProfileFromUi(profile: ShellProfile): Promise<boolean> {
+    return this.settleUiStart(this.launchProfile(profile));
+  }
+
+  async splitActiveTabFromUi(mode: 'right' | 'down'): Promise<boolean> {
+    return this.settleUiStart(this.splitActiveTab(mode));
+  }
+
+  /**
+   * Called by the host once the folder was trusted (or the request failed), so the
+   * terminal can start right away instead of asking for a second click.
+   */
+  async completeTrustRequest(trusted: boolean): Promise<boolean> {
+    this.trustPending.set(false);
+    if (!trusted) {
+      return false;
+    }
+    return this.retryBlockedStart();
+  }
+
+  /**
+   * Starts the terminal again after trust was granted anywhere in the IDE. Does nothing
+   * unless the last start was refused by Restricted Mode.
+   */
+  async retryBlockedStart(): Promise<boolean> {
+    if (this.startError()?.kind !== 'restricted') {
+      return false;
+    }
+    if (this.tabs().length > 0) {
+      this.startError.set(null);
+      return true;
+    }
+    if (this.starting()) {
+      return false;
+    }
+    return this.startTerminalFromUi();
+  }
+
+  requestTrustFolder(): void {
+    const err = this.startError();
+    if (!err || this.trustPending()) {
+      return;
+    }
+    this.trustPending.set(true);
+    this.trustFolderRequested.emit(err.cwd);
+  }
+
+  dismissStartError(): void {
+    this.startError.set(null);
+  }
+
+  startErrorTitle(err: TerminalStartError): string {
+    return err.kind === 'restricted'
+      ? 'Terminal is blocked: this folder is in Restricted Mode.'
+      : 'The terminal could not be started.';
+  }
+
+  private async settleUiStart(attempt: Promise<void>): Promise<boolean> {
+    try {
+      await attempt;
+      return true;
+    } catch {
+      // createPaneSession already recorded the failure in startError.
+      return false;
+    }
   }
 
   async openNewTabInCwd(cwd: string): Promise<void> {
@@ -876,6 +1131,9 @@ export class ShellConsoleComponent {
   }
 
   async runCommandInActiveTab(command: string, cwd?: string): Promise<void> {
+    // Wait for profile detection and the auto-started tab so a command that arrives
+    // while the console is still mounting does not open a second tab.
+    await this.ready;
     const requestedCwd = cwd?.trim() || undefined;
     const currentPane = this.focusedPaneState();
     const cwdMismatch =
@@ -1123,7 +1381,7 @@ export class ShellConsoleComponent {
 
     const created = updated.find((p) => p.id === spec.id);
     if (created) {
-      await this.launchProfile(created);
+      await this.launchProfileFromUi(created);
     }
   }
 
@@ -1315,9 +1573,13 @@ export class ShellConsoleComponent {
   }
 
   private async initialize(): Promise<void> {
-    await this.refreshProfilesForCwd(this.initialCwd());
+    try {
+      await this.refreshProfilesForCwd(this.initialCwd());
+    } catch {
+      // Profile detection is best effort; the backend still resolves a default shell.
+    }
     if (this.autoStart() && this.tabs().length === 0) {
-      await this.openDefaultTab();
+      await this.startTerminalFromUi();
     }
   }
 
@@ -1378,24 +1640,41 @@ export class ShellConsoleComponent {
     const bufferedChunks: ShellOutputChunk[] = [];
     let registeredSessionId: string | null = null;
 
-    const info = await this.backend.spawnSession(
-      {
-        profileId: profile?.id,
-        command: profile?.command,
-        args: profile?.args,
-        cwd,
-        cols: this.defaultCols,
-        rows: this.defaultRows,
-        env: profile?.env,
-      },
-      (chunk) => {
-        if (!registeredSessionId) {
-          bufferedChunks.push(chunk);
-          return;
-        }
-        this.applyChunkToSession(chunk);
-      },
-    );
+    let info: ShellSessionInfo;
+    this.pendingSpawns += 1;
+    this.starting.set(true);
+    try {
+      info = await this.backend.spawnSession(
+        {
+          profileId: profile?.id,
+          command: profile?.command,
+          args: profile?.args,
+          cwd,
+          cols: this.defaultCols,
+          rows: this.defaultRows,
+          env: profile?.env,
+        },
+        (chunk) => {
+          if (!registeredSessionId) {
+            bufferedChunks.push(chunk);
+            return;
+          }
+          this.applyChunkToSession(chunk);
+        },
+      );
+    } catch (error) {
+      const startError = describeTerminalStartError(error, cwd);
+      this.startError.set(startError);
+      this.liveStatusMessage.set(
+        `${this.startErrorTitle(startError)} ${startError.kind === 'failed' ? startError.message : ''}`.trim(),
+      );
+      // Callers such as runCommandInActiveTab rely on the rejection to report it themselves.
+      throw error;
+    } finally {
+      this.pendingSpawns -= 1;
+      this.starting.set(this.pendingSpawns > 0);
+    }
+    this.startError.set(null);
 
     registeredSessionId = info.sessionId;
     let pane: TerminalPaneState = {

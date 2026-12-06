@@ -379,6 +379,21 @@ export class IdeBackendApi {
     return invokeCommand<boolean>('security_check_path_trusted', { folderPath });
   }
 
+  /**
+   * `undecided` means nobody chose between trusting the folder and staying in Restricted
+   * Mode yet. Returns `null` outside the desktop runtime.
+   */
+  async workspaceTrustPromptState(
+    folderPath: string,
+  ): Promise<'trusted' | 'restricted' | 'undecided' | null> {
+    if (!this.isDesktop || !folderPath.trim()) {
+      return null;
+    }
+    return invokeCommand<'trusted' | 'restricted' | 'undecided'>('security_trust_prompt_state', {
+      folderPath,
+    });
+  }
+
   async trustWorkspaceFolder(folderPath: string): Promise<void> {
     if (!this.isDesktop || !folderPath.trim()) {
       return;
