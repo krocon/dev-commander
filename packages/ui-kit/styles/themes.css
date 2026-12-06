@@ -1443,6 +1443,41 @@
   text-decoration: underline;
 }
 
+.se-md-preview-pane img,
+.se-md-preview img {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+.se-md-preview-pane hr,
+.se-md-preview hr {
+  border: none;
+  border-top: 1px solid var(--dc-border-subtle);
+  margin: 1.2em 0;
+}
+
+.se-md-preview-pane details,
+.se-md-preview details {
+  margin: 0.65em 0;
+}
+
+.se-md-preview-pane summary,
+.se-md-preview summary {
+  cursor: pointer;
+}
+
+.se-md-preview-pane kbd,
+.se-md-preview kbd {
+  font-family: var(--dc-font-mono);
+  font-size: 0.85em;
+  padding: 1px 5px;
+  border-radius: var(--dc-radius-sm);
+  border: 1px solid var(--dc-border-subtle);
+  background: var(--dc-bg-control);
+  color: var(--dc-text);
+}
+
 .se-md-preview-pane .dc-md-task-item {
   list-style: none;
   margin-left: -1.4em;

@@ -25,8 +25,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'",
-      "devCsp": "default-src 'self' http://localhost:1460 ws://localhost:1460; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' http://localhost:1460; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' http://localhost:1460; img-src 'self' data: blob: http://localhost:1460; font-src 'self' data: http://localhost:1460; frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost http://localhost:1460 ws://localhost:1460; object-src 'none'; base-uri 'none'",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'",
+      "devCsp": "default-src 'self' http://localhost:1460 ws://localhost:1460; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' http://localhost:1460; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' http://localhost:1460; img-src 'self' data: blob: https: http://localhost:1460; font-src 'self' data: http://localhost:1460; frame-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost http://localhost:1460 ws://localhost:1460; object-src 'none'; base-uri 'none'",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
