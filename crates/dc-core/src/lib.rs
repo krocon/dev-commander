@@ -76,8 +76,9 @@ pub use keymap::{
     save_keymap_config,
 };
 pub use layout::{
-    BottomDockState, SideDockState, SplitDirection, SplitPaneNode, WorkspaceLayout, close_pane,
-    load_workspace_layout, save_workspace_layout, split_pane,
+    BottomDockState, SideDockState, SideToolPlacement, SplitDirection, SplitPaneNode,
+    WorkbenchSession, WorkspaceLayout, close_pane, load_workspace_layout, save_workspace_layout,
+    split_pane,
 };
 pub use local_history::{HistoryAction, HistorySnapshot, LocalHistoryStore};
 pub use packages::{
