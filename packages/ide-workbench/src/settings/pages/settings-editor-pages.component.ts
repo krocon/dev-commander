@@ -207,6 +207,18 @@ export class SettingsEditorGeneralPageComponent {
             </option>
           </select>
         </div>
+
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('sticky scroll scope header lines pinned class method')"
+        >
+          <input
+            type="checkbox"
+            [checked]="draft().editorAppearance.stickyScroll"
+            (change)="onBool('stickyScroll', $event)"
+          />
+          <span>Show sticky scroll (pin enclosing class and method lines at the top)</span>
+        </label>
       </div>
 
       <div class="dc-section">
@@ -331,6 +343,7 @@ export class SettingsEditorAppearancePageComponent {
       | 'fullLineHeightCaret'
       | 'showHardWrapGuides'
       | 'showLineNumbers'
+      | 'stickyScroll'
       | 'tagTreeHighlighting'
       | 'cssColorPreview',
     event: Event,
