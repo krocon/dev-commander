@@ -691,8 +691,11 @@ fn resolve_working_directory(cwd: Option<&str>) -> DcResult<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
+    #[cfg(unix)]
     use tempfile::TempDir;
 
     #[test]
