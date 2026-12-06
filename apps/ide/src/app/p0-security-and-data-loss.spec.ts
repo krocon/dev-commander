@@ -168,8 +168,9 @@ describe('Prompt 046: P0 Security, XSS & Data-Loss Regression Suite', () => {
     expect(editorDe).toBeTruthy();
     const editor = editorDe.componentInstance as SuperEditorComponent;
     const editorBackend = TestBed.inject(EDITOR_BACKEND_API);
+    // The initial buffer opens asynchronously; under a loaded runner it can lag behind whenStable().
+    await vi.waitFor(() => expect(editor.activeBufferId()).toBeTruthy());
     const activeId = editor.activeBufferId();
-    expect(activeId).toBeTruthy();
     if (activeId) {
       await editorBackend.insertText(activeId, '// unsaved edit\n');
       await editor.selectBuffer(activeId);

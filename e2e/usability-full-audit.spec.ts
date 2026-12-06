@@ -1576,13 +1576,11 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
         expect(scriptBox!.width).toBeGreaterThanOrEqual(24);
         expect(scriptBox!.x + scriptBox!.width).toBeLessThanOrEqual(npmBox!.x + npmBox!.width + 1);
 
-        // npm docks into the bottom slot; close it again so Docker gets the full dock height
-        await page.getByRole('button', { name: 'npm and pnpm Scripts' }).click();
-        await expect(page.locator('dc-npm-scripts-panel')).toHaveCount(0);
-
-        // 2c. Docker Logs drawer keeps controls inside panel bounds without clipping
+        // 2c. Docker Logs drawer keeps controls inside panel bounds without clipping, also while
+        // npm stays docked below Docker (stacked Left Dock)
         await page.getByRole('button', { name: 'Docker and Registry Explorer' }).click();
         await expect(page.locator('dc-docker-explorer')).toBeVisible();
+        await expect(page.locator('dc-npm-scripts-panel')).toBeVisible();
         const logsBtn = page.locator('dc-docker-explorer button', { hasText: 'Logs' }).first();
         if (await logsBtn.isVisible()) {
           await logsBtn.click();
