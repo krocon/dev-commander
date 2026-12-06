@@ -73,6 +73,7 @@ let modalIdSeq = 0;
 
     .dc-modal::backdrop {
       background: var(--dc-backdrop);
+      -webkit-backdrop-filter: blur(2px);
       backdrop-filter: blur(2px);
       overflow: hidden;
       overscroll-behavior: contain;

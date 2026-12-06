@@ -22,6 +22,7 @@ import {
 } from '@dev-commander/ide-workbench/analysis-service';
 import { CollabPanelComponent } from '@dev-commander/ide-workbench/collab';
 import { CollabService } from '@dev-commander/ide-workbench/collab-service';
+import { ArchitecturePanelComponent } from '@dev-commander/ide-workbench/architecture';
 import {
   ARCHITECTURE_BACKEND_API,
   ArchitectureBackendApi,
@@ -35,6 +36,7 @@ import {
   formatConnectionOptionLabel,
   resolveSqlStatementAtSelection,
 } from '@dev-commander/ide-workbench/database';
+import { DebugPanelComponent } from '@dev-commander/ide-workbench/debug';
 import {
   DEBUG_BACKEND_API,
   DebugBackendApi,
@@ -44,8 +46,10 @@ import { DockerExplorerComponent } from '@dev-commander/ide-workbench/docker';
 import {
   EXTENSIONS_BACKEND_API,
   ExtensionsBackendApi,
+  ExtensionsPanelComponent,
   ExtensionsService,
 } from '@dev-commander/ide-workbench/extensions';
+import { NpmScriptsPanelComponent } from '@dev-commander/ide-workbench/frameworks';
 import { HttpClientPanelComponent } from '@dev-commander/ide-workbench/http-client';
 import {
   HTTP_CLIENT_BACKEND_API,
@@ -72,6 +76,7 @@ import {
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
 import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
+import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
 import {
   REMOTE_K8S_BACKEND_API,
   RemoteK8sBackendApi,
@@ -92,6 +97,7 @@ import {
 } from '@dev-commander/ide-workbench/security-service';
 import { ServicesPanelComponent } from '@dev-commander/ide-workbench/services-panel';
 import { WorkbenchServicesStore } from '@dev-commander/ide-workbench/services-panel-service';
+import { WebStudioPanelComponent } from '@dev-commander/ide-workbench/web-studio';
 import { WebStudioService } from '@dev-commander/ide-workbench/web-studio-service';
 import {
   COLOR_SCHEME_TOKENS,
@@ -118,6 +124,7 @@ import {
   SHELL_BACKEND_API,
   ShellBackendApi,
   ShellConsoleComponent,
+  ShellTabBarComponent,
   TerminalPaneViewportComponent,
 } from '@dev-commander/shell-console';
 import {
@@ -135,14 +142,17 @@ import {
   CommandPaletteComponent,
   ContextMenuComponent,
   ContextMenuService,
+  DataGridComponent,
   DropdownComponent,
   KeyboardDispatcherService,
   LayoutService,
   ModalDialogComponent,
   ThemeService,
+  ToastHostComponent,
   ToastService,
   TooltipDirective,
   eventToStroke,
+  handleRovingTablistKeydown,
   shouldAlignMenuDropdownRight,
 } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
@@ -436,7 +446,7 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
    * remains 100% green). As each Wave-5 prompt is implemented, its contract flips from `it.fails` to `it`
    * (completed in Prompt 084).
    */
-  describe('Wave-5 Executable Regression Contracts (Prompts 061 - 083)', () => {
+  describe('Wave-5 Executable Regression Contracts (Prompts 061 - 084)', () => {
     it('Prompt 061: eventToStroke maps German QWERTZ Cmd+Z, Cmd+#, and Cmd+- via event.key while falling back to code on macOS Option symbols', () => {
       const qwertzUndo = new KeyboardEvent('keydown', {
         key: 'z',
@@ -3079,6 +3089,184 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(settingsCss).toMatch(/\.dc-settings-shell[^{]*\{[^}]*min-height:\s*0/);
       expect(settingsCss).toMatch(/\.dc-settings-shell[^{]*\{[^}]*overflow:\s*hidden/);
       expect(settingsCss).not.toMatch(/\.dc-settings-shell[^{]*\{[^}]*min-height:\s*440px/);
+    });
+
+    it('Prompt 083: macOS WKWebView scrollbars (::-webkit-scrollbar), -webkit-backdrop-filter, and 10 layout polish fixes are present', () => {
+      const getStyles = (cmp: unknown): string =>
+        (((cmp as { ɵcmp?: { styles?: string[] } }).ɵcmp?.styles ?? []) as string[]).join('\n');
+
+      // 1. Every component declaring scrollbar-width: none also declares ::-webkit-scrollbar { display: none; }
+      const scrollbarComponents: readonly [string, unknown][] = [
+        ['FileCompareComponent', FileCompareComponent],
+        ['GitBrowserComponent', GitBrowserComponent],
+        ['AiAgentPanelComponent', AiAgentPanelComponent],
+        ['DebugPanelComponent', DebugPanelComponent],
+        ['ExtensionsPanelComponent', ExtensionsPanelComponent],
+        ['HttpClientPanelComponent', HttpClientPanelComponent],
+        ['ProfilerPanelComponent', ProfilerPanelComponent],
+        ['RemoteK8sPanelComponent', RemoteK8sPanelComponent],
+        ['SecurityDiagnosticsPanelComponent', SecurityDiagnosticsPanelComponent],
+        ['ServicesPanelComponent', ServicesPanelComponent],
+        ['WebStudioPanelComponent', WebStudioPanelComponent],
+        ['ShellTabBarComponent', ShellTabBarComponent],
+        ['SuperEditorComponent', SuperEditorComponent],
+      ];
+      for (const [name, cmp] of scrollbarComponents) {
+        const css = getStyles(cmp);
+        expect(css, `${name} scrollbar-width: none`).toMatch(/scrollbar-width:\s*none/);
+        expect(css, `${name} ::-webkit-scrollbar`).toMatch(
+          /::-webkit-scrollbar[^{]*\{[^}]*display:\s*none/,
+        );
+      }
+
+      // 2. ModalDialogComponent pairs backdrop-filter with -webkit-backdrop-filter
+      const modalCss = getStyles(ModalDialogComponent);
+      expect(modalCss).toMatch(/-webkit-backdrop-filter:\s*blur\(/);
+      expect(modalCss).toMatch(/backdrop-filter:\s*blur\(/);
+
+      // 3. Layout polish checks (Toast, DataGrid, AI Agent, AI Assistant, Architecture, Docker, Remote/K8s, npm Scripts)
+      const toastCss = getStyles(ToastHostComponent);
+      expect(toastCss).toMatch(/grid-template-columns:\s*auto\s+minmax\(0,\s*1fr\)\s+auto/);
+      expect(toastCss).toMatch(/overflow-wrap:\s*anywhere/);
+
+      const gridCss = getStyles(DataGridComponent);
+      expect(gridCss).toMatch(/min-width:\s*0/);
+
+      const aiAgentCss = getStyles(AiAgentPanelComponent);
+      expect(aiAgentCss).toMatch(/minmax\(min\(260px,\s*100%\),\s*1fr\)/);
+
+      const aiAssistantCss = getStyles(AiAssistantPanelComponent);
+      expect(aiAssistantCss).toMatch(
+        /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/,
+      );
+
+      const archCss = getStyles(ArchitecturePanelComponent);
+      expect(archCss).toMatch(/\.dc-canvas-pane[^{]*\{[^}]*border-bottom:/);
+
+      const dockerCss = getStyles(DockerExplorerComponent);
+      expect(dockerCss).toMatch(/\.dc-logs-drawer[^{]*\{[^}]*overflow:\s*hidden/);
+      expect(dockerCss).toMatch(/\.dc-logs-drawer[^{]*\{[^}]*min-height:\s*0/);
+
+      const remoteCss = getStyles(RemoteK8sPanelComponent);
+      expect(remoteCss).toMatch(/\.dc-logs-drawer[^{]*\{[^}]*overflow:\s*hidden/);
+      expect((remoteCss.match(/\.dc-k8s-bar(?:\[[^\]]+\])?\s*\{/g) ?? []).length).toBe(1);
+
+      const npmCss = getStyles(NpmScriptsPanelComponent);
+      expect(npmCss).toMatch(/container-type:\s*inline-size/);
+      expect(npmCss).toMatch(/@container\s*\(max-width:\s*300px\)/);
+    });
+
+    it('Prompt 084: Roving-tabindex moves DOM focus (document.activeElement) across ArrowRight, End, ArrowLeft, and Home in all 7 workbench tablists', async () => {
+      // 1. Unit check for handleRovingTablistKeydown helper
+      const ids = ['a', 'b', 'c'] as const;
+      let current: (typeof ids)[number] = 'a';
+      const rightEv = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true });
+      expect(handleRovingTablistKeydown(rightEv, ids, current, (n) => (current = n))).toBe(true);
+      expect(rightEv.defaultPrevented).toBe(true);
+      expect(current).toBe('b');
+
+      const endEv = new KeyboardEvent('keydown', { key: 'End', cancelable: true });
+      expect(handleRovingTablistKeydown(endEv, ids, current, (n) => (current = n))).toBe(true);
+      expect(current).toBe('c');
+
+      const wrapRightEv = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true });
+      expect(handleRovingTablistKeydown(wrapRightEv, ids, current, (n) => (current = n))).toBe(
+        true,
+      );
+      expect(current).toBe('a');
+
+      const wrapLeftEv = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true });
+      expect(handleRovingTablistKeydown(wrapLeftEv, ids, current, (n) => (current = n))).toBe(true);
+      expect(current).toBe('c');
+
+      const homeEv = new KeyboardEvent('keydown', { key: 'Home', cancelable: true });
+      expect(handleRovingTablistKeydown(homeEv, ids, current, (n) => (current = n))).toBe(true);
+      expect(current).toBe('a');
+
+      const otherEv = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      expect(handleRovingTablistKeydown(otherEv, ids, current, (n) => (current = n))).toBe(false);
+      expect(otherEv.defaultPrevented).toBe(false);
+
+      // 2. Live DOM focus & roving tabindex verification across all 7 workbench panels
+      const panelDefs: readonly { name: string; component: new () => unknown }[] = [
+        { name: 'PowerToolsPanelComponent', component: PowerToolsPanelComponent },
+        { name: 'AiAgentPanelComponent', component: AiAgentPanelComponent },
+        { name: 'ServicesPanelComponent', component: ServicesPanelComponent },
+        { name: 'WebStudioPanelComponent', component: WebStudioPanelComponent },
+        { name: 'ProfilerPanelComponent', component: ProfilerPanelComponent },
+        {
+          name: 'SecurityDiagnosticsPanelComponent',
+          component: SecurityDiagnosticsPanelComponent,
+        },
+        { name: 'CodeAnalysisPanelComponent', component: CodeAnalysisPanelComponent },
+      ];
+
+      for (const def of panelDefs) {
+        TestBed.resetTestingModule();
+        await TestBed.configureTestingModule({
+          imports: [def.component],
+        }).compileComponents();
+
+        const fixture = TestBed.createComponent(def.component);
+        const hostEl = fixture.nativeElement as HTMLElement;
+        document.body.appendChild(hostEl);
+        try {
+          fixture.detectChanges();
+          const primaryTablist = hostEl.querySelector<HTMLElement>('[role="tablist"]');
+          expect(primaryTablist, `${def.name} tablist`).not.toBeNull();
+          const tabs = Array.from(
+            primaryTablist!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+          );
+          expect(tabs.length, `${def.name} tab count`).toBeGreaterThanOrEqual(3);
+
+          // Initial roving tabindex: tab 0 is 0, others are -1
+          expect(tabs[0].getAttribute('tabindex'), `${def.name} initial tab 0`).toBe('0');
+          expect(tabs[1].getAttribute('tabindex'), `${def.name} initial tab 1`).toBe('-1');
+
+          // ArrowRight moves selection & DOM focus to tab 1
+          tabs[0].focus();
+          tabs[0].dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+          await Promise.resolve();
+          expect(document.activeElement, `${def.name} ArrowRight activeElement`).toBe(tabs[1]);
+          expect(tabs[1].getAttribute('tabindex'), `${def.name} tab 1 tabindex`).toBe('0');
+          expect(tabs[0].getAttribute('tabindex'), `${def.name} tab 0 tabindex`).toBe('-1');
+
+          // End moves selection & DOM focus to last tab
+          const lastIdx = tabs.length - 1;
+          tabs[1].dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+          await Promise.resolve();
+          expect(document.activeElement, `${def.name} End activeElement`).toBe(tabs[lastIdx]);
+          expect(tabs[lastIdx].getAttribute('tabindex')).toBe('0');
+
+          // ArrowLeft moves selection & DOM focus to second-to-last tab
+          tabs[lastIdx].dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+          await Promise.resolve();
+          expect(document.activeElement, `${def.name} ArrowLeft activeElement`).toBe(
+            tabs[lastIdx - 1],
+          );
+
+          // Home returns selection & DOM focus to tab 0
+          tabs[lastIdx - 1].dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+          await Promise.resolve();
+          expect(document.activeElement, `${def.name} Home activeElement`).toBe(tabs[0]);
+          expect(tabs[0].getAttribute('tabindex')).toBe('0');
+        } finally {
+          fixture.destroy();
+          hostEl.remove();
+        }
+      }
     });
   });
 });

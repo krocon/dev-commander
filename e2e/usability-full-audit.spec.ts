@@ -280,7 +280,7 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
    * Wave-5 Fix-Prompt is implemented (keeping `pnpm test:e2e` 100% green). Prompt 084 promotes
    * all contracts to regular `test(...)`.
    */
-  test.describe('Wave-5 Executable E2E Regression Contracts (Prompts 061 - 082)', () => {
+  test.describe('Wave-5 Executable E2E Regression Contracts (Prompts 061 - 084)', () => {
     test('Prompt 061: focused editor accepts Double-Shift Search Everywhere, Alt+Z word wrap, and Cmd+W close tab', async ({
       page,
     }) => {
@@ -1491,6 +1491,254 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
             }
           }
         }
+      },
+    );
+
+    test(
+      'Prompt 083: Repo-wide WebKit scrollbar & backdrop-filter parity, long toast wrapping, HTTP tabs, npm scripts, and Docker/K8s logs drawer',
+      async ({ page }) => {
+        // 1. Repository-wide static CSS audit for scrollbar-width: none and backdrop-filter parity
+        const repoRoot = process.cwd();
+        const scanRoots = [path.join(repoRoot, 'packages'), path.join(repoRoot, 'apps/ide/src')];
+        const files: string[] = [];
+        const walk = (dir: string): void => {
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              if (entry.name !== 'node_modules' && entry.name !== 'dist') {
+                walk(full);
+              }
+            } else if (
+              (entry.name.endsWith('.ts') || entry.name.endsWith('.css')) &&
+              !entry.name.endsWith('.spec.ts')
+            ) {
+              files.push(full);
+            }
+          }
+        };
+        for (const r of scanRoots) {
+          walk(r);
+        }
+
+        const missingWebkitScrollbar: string[] = [];
+        const missingWebkitBackdrop: string[] = [];
+        for (const file of files) {
+          const content = fs.readFileSync(file, 'utf8');
+          const rel = path.relative(repoRoot, file);
+          if (/scrollbar-width:\s*none/.test(content)) {
+            if (!/::-webkit-scrollbar[^{]*\{[^}]*display:\s*none/.test(content)) {
+              missingWebkitScrollbar.push(rel);
+            }
+          }
+          const backdropRe = /(^|[^-])backdrop-filter:\s*([^;]+);/g;
+          let match: RegExpExecArray | null;
+          while ((match = backdropRe.exec(content)) !== null) {
+            const windowStart = Math.max(0, match.index - 180);
+            const windowEnd = Math.min(content.length, match.index + 180);
+            const snippet = content.slice(windowStart, windowEnd);
+            if (!/-webkit-backdrop-filter:\s*/.test(snippet)) {
+              missingWebkitBackdrop.push(rel);
+            }
+          }
+        }
+        expect(missingWebkitScrollbar).toEqual([]);
+        expect(missingWebkitBackdrop).toEqual([]);
+
+        // 2. Live UI checks at 1280x800
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.goto('/');
+
+        // 2a. HTTP Client tabs (Assertions, History) stay readable & within narrow Right Dock
+        await page.getByRole('button', { name: 'HTTP, REST and GraphQL Client' }).click();
+        await expect(page.locator('dc-http-client-panel')).toBeVisible();
+        const httpBox = await page.locator('dc-http-client-panel').boundingBox();
+        const resAssertionsTab = page.locator('dc-http-client-panel #dc-res-tab-assertions');
+        const resHistoryTab = page.locator('dc-http-client-panel #dc-res-tab-history');
+        const assertionsBox = await resAssertionsTab.boundingBox();
+        const historyBox = await resHistoryTab.boundingBox();
+        expect(httpBox).not.toBeNull();
+        expect(assertionsBox).not.toBeNull();
+        expect(historyBox).not.toBeNull();
+        expect(assertionsBox!.width).toBeGreaterThanOrEqual(40);
+        expect(historyBox!.x + historyBox!.width).toBeLessThanOrEqual(
+          httpBox!.x + httpBox!.width + 1,
+        );
+
+        // 2b. npm Scripts panel rows stay readable & unclipped in narrow Left Dock
+        await page.getByRole('button', { name: 'npm and pnpm Scripts' }).click();
+        await expect(page.locator('dc-npm-scripts-panel')).toBeVisible();
+        const npmBox = await page.locator('dc-npm-scripts-panel').boundingBox();
+        const firstScriptName = page.locator('dc-npm-scripts-panel .dc-npm-script-name').first();
+        await expect(firstScriptName).toBeVisible();
+        const scriptBox = await firstScriptName.boundingBox();
+        expect(npmBox).not.toBeNull();
+        expect(scriptBox).not.toBeNull();
+        expect(scriptBox!.width).toBeGreaterThanOrEqual(24);
+        expect(scriptBox!.x + scriptBox!.width).toBeLessThanOrEqual(npmBox!.x + npmBox!.width + 1);
+
+        // 2c. Docker Logs drawer keeps controls inside panel bounds without clipping
+        await page.getByRole('button', { name: 'Docker and Registry Explorer' }).click();
+        await expect(page.locator('dc-docker-explorer')).toBeVisible();
+        const logsBtn = page.locator('dc-docker-explorer button', { hasText: 'Logs' }).first();
+        if (await logsBtn.isVisible()) {
+          await logsBtn.click();
+          const drawer = page.locator('dc-docker-explorer .dc-logs-drawer');
+          await expect(drawer).toBeVisible();
+          const dockerBox = await page.locator('dc-docker-explorer').boundingBox();
+          const drawerBox = await drawer.boundingBox();
+          expect(dockerBox).not.toBeNull();
+          expect(drawerBox).not.toBeNull();
+          expect(drawerBox!.x + drawerBox!.width).toBeLessThanOrEqual(
+            dockerBox!.x + dockerBox!.width + 1,
+          );
+          expect(drawerBox!.y + drawerBox!.height).toBeLessThanOrEqual(
+            dockerBox!.y + dockerBox!.height + 1,
+          );
+        }
+
+        // 2d. Long file path in Toast wraps without causing horizontal overflow
+        await page.evaluate(() => {
+          const stack = document.querySelector('.dc-toast-stack');
+          if (!stack) {
+            return;
+          }
+          const ngAttr = Array.from(stack.attributes).find((a) =>
+            a.name.startsWith('_ngcontent-'),
+          )?.name;
+          const el = document.createElement('div');
+          el.className = 'dc-toast info';
+          el.setAttribute('data-test-long-toast', 'true');
+          el.innerHTML =
+            '<span class="dc-toast-badge">i</span>' +
+            '<div class="dc-toast-copy"><strong>Saved</strong><p>/Users/developer/workspaces/extremely-long-monorepo-project-name/packages/ide-workbench/src/components/very-deeply-nested-file-name-without-spaces.component.ts</p></div>' +
+            '<button type="button" class="dc-toast-close">x</button>';
+          if (ngAttr) {
+            el.setAttribute(ngAttr, '');
+            for (const child of Array.from(el.querySelectorAll('*'))) {
+              child.setAttribute(ngAttr, '');
+            }
+          }
+          stack.appendChild(el);
+        });
+        const longToast = page.locator('[data-test-long-toast="true"]');
+        const toastBox = await longToast.boundingBox();
+        expect(toastBox).not.toBeNull();
+        expect(toastBox!.width).toBeLessThanOrEqual(362);
+        expect(toastBox!.x + toastBox!.width).toBeLessThanOrEqual(1280);
+      },
+    );
+
+    test(
+      'Prompt 084: Roving-tabindex keyboard navigation moves real browser focus across all 7 workbench tablists with 0 console/page errors',
+      async ({ page }) => {
+        const consoleErrors: string[] = [];
+        const pageErrors: string[] = [];
+        page.on('console', (msg) => {
+          if (msg.type() === 'error') {
+            consoleErrors.push(msg.text());
+          }
+        });
+        page.on('pageerror', (err) => pageErrors.push(err.message));
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/');
+
+        const assertRovingTablist = async (tablistSelector: string, label: string) => {
+          const tabs = page.locator(`${tablistSelector} [role="tab"]`);
+          const count = await tabs.count();
+          expect(count, `${label} tab count`).toBeGreaterThanOrEqual(3);
+
+          const tab0 = tabs.nth(0);
+          const tab1 = tabs.nth(1);
+          const lastTab = tabs.nth(count - 1);
+          const id0 = await tab0.getAttribute('id');
+          const id1 = await tab1.getAttribute('id');
+          const idLast = await lastTab.getAttribute('id');
+
+          await tab0.click();
+          await tab0.focus();
+          await expect(tab0).toHaveAttribute('tabindex', '0');
+          await expect(tab1).toHaveAttribute('tabindex', '-1');
+
+          await page.keyboard.press('ArrowRight');
+          await expect(tab1).toBeFocused();
+          await expect(tab1).toHaveAttribute('aria-selected', 'true');
+          await expect(tab1).toHaveAttribute('tabindex', '0');
+          await expect(tab0).toHaveAttribute('tabindex', '-1');
+          expect(await page.evaluate(() => document.activeElement?.id)).toBe(id1);
+
+          await page.keyboard.press('End');
+          await expect(lastTab).toBeFocused();
+          await expect(lastTab).toHaveAttribute('aria-selected', 'true');
+          expect(await page.evaluate(() => document.activeElement?.id)).toBe(idLast);
+
+          await page.keyboard.press('Home');
+          await expect(tab0).toBeFocused();
+          await expect(tab0).toHaveAttribute('aria-selected', 'true');
+          expect(await page.evaluate(() => document.activeElement?.id)).toBe(id0);
+        };
+
+        // 1. Security (Left Dock More menu)
+        await page.getByRole('button', { name: 'More Tool Windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Security', exact: true })
+          .click();
+        await expect(page.locator('dc-security-diagnostics-panel')).toBeVisible();
+        await assertRovingTablist('dc-security-diagnostics-panel .dc-sec-tabs', 'Security');
+
+        // 2. Code Analysis (Left Dock More menu)
+        await page.getByRole('button', { name: 'More Tool Windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Analysis', exact: true })
+          .click();
+        await expect(page.locator('dc-code-analysis-panel')).toBeVisible();
+        await assertRovingTablist('dc-code-analysis-panel .dc-an-tabs', 'Code Analysis');
+
+        // 3. Power Tools (Left Dock More menu)
+        await page.getByRole('button', { name: 'More Tool Windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Tools', exact: true })
+          .click();
+        await expect(page.locator('dc-power-tools-panel')).toBeVisible();
+        await assertRovingTablist('dc-power-tools-panel .dc-pt-tabs', 'Power Tools');
+
+        // 4. AI Agent (Right Dock)
+        await page.getByRole('button', { name: 'AI Agent Mode and Code Review' }).click();
+        await expect(page.locator('dc-ai-agent-panel')).toBeVisible();
+        await assertRovingTablist('dc-ai-agent-panel .dc-ag-tabs', 'AI Agent');
+
+        // 5. Services (Bottom Dock)
+        await page
+          .locator('dc-workbench-bottom-dock [role="tab"]')
+          .filter({ hasText: 'Services' })
+          .first()
+          .click();
+        await expect(page.locator('dc-services-panel')).toBeVisible();
+        await assertRovingTablist('dc-services-panel .dc-sp-tabs', 'Services');
+
+        // 6. Web Studio (Bottom Dock More menu)
+        await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Web Studio', exact: true })
+          .click();
+        await expect(page.locator('dc-web-studio-panel')).toBeVisible();
+        await assertRovingTablist('dc-web-studio-panel .dc-ws-tabs', 'Web Studio');
+
+        // 7. Profiler (Bottom Dock More menu)
+        await page.getByRole('button', { name: 'More bottom tool windows' }).click();
+        await page
+          .locator('.dc-context-menu')
+          .getByRole('menuitem', { name: 'Profiler', exact: true })
+          .click();
+        await expect(page.locator('dc-profiler-panel')).toBeVisible();
+        await assertRovingTablist('dc-profiler-panel .dc-pf-tabs', 'Profiler');
+
+        expect(consoleErrors).toEqual([]);
+        expect(pageErrors).toEqual([]);
       },
     );
   });

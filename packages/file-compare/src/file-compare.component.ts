@@ -1352,6 +1352,11 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       flex-shrink: 0;
     }
 
+    .dc-fc-toolbar::-webkit-scrollbar,
+    .dc-fc-stats::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-fc-sr {
       position: absolute;
       width: 1px;

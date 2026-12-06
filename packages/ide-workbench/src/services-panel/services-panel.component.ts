@@ -1,5 +1,11 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev-commander/ui-kit';
+import {
+  DataGridComponent,
+  DcIconComponent,
+  DcIconName,
+  DcIconTone,
+  handleRovingTablistKeydown,
+} from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -98,6 +104,7 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
             [id]="'dc-sp-tab-' + tab.id"
             [class.active]="activeTab() === tab.id"
             [attr.aria-selected]="activeTab() === tab.id"
+            [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
             [attr.aria-controls]="'dc-sp-panel-' + tab.id"
             (click)="activeTab.set(tab.id)"
             (keydown)="onTabsKeydown($event)"
@@ -536,6 +543,11 @@ const SEVERITY_FILTERS: readonly ('all' | NotificationSeverity)[] = [
       overflow-x: auto;
       scrollbar-width: none;
       flex-shrink: 0;
+    }
+
+    .dc-sp-header::-webkit-scrollbar,
+    .dc-sp-tabs::-webkit-scrollbar {
+      display: none;
     }
 
     .dc-sp-title,
@@ -1097,14 +1109,12 @@ export class ServicesPanelComponent {
   }
 
   onTabsKeydown(event: KeyboardEvent): void {
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx + 1) % this.tabs.length].id);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx - 1 + this.tabs.length) % this.tabs.length].id);
-    }
+    handleRovingTablistKeydown(
+      event,
+      this.tabs.map((t) => t.id),
+      this.activeTab(),
+      (nextTab) => this.activeTab.set(nextTab),
+    );
   }
 
   onPortFilterInput(event: Event): void {

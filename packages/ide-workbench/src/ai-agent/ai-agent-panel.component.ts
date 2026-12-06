@@ -1,5 +1,11 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev-commander/ui-kit';
+import {
+  DataGridComponent,
+  DcIconComponent,
+  DcIconName,
+  DcIconTone,
+  handleRovingTablistKeydown,
+} from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -791,6 +797,10 @@ const QUICK_GOALS: readonly string[] = [
       flex-shrink: 0;
     }
 
+    .dc-ag-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-ag-tab {
       position: relative;
       display: inline-flex;
@@ -973,15 +983,30 @@ const QUICK_GOALS: readonly string[] = [
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
       overflow: auto;
     }
 
     .dc-ag-pane {
       display: flex;
       flex-direction: column;
-      border-right: 1px solid var(--dc-border-subtle);
+      border-bottom: 1px solid var(--dc-border-subtle);
       min-width: 0;
+    }
+
+    .dc-ag-pane:last-child {
+      border-bottom: none;
+    }
+
+    @container (min-width: 540px) {
+      .dc-ag-pane {
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border-subtle);
+      }
+
+      .dc-ag-pane:last-child {
+        border-right: none;
+      }
     }
 
     .dc-ag-pane-head {
@@ -1318,20 +1343,12 @@ export class AiAgentPanelComponent {
   }
 
   onTabsKeydown(event: KeyboardEvent): void {
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx + 1) % this.tabs.length].id);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx - 1 + this.tabs.length) % this.tabs.length].id);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[0].id);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[this.tabs.length - 1].id);
-    }
+    handleRovingTablistKeydown(
+      event,
+      this.tabs.map((t) => t.id),
+      this.activeTab(),
+      (nextTab) => this.activeTab.set(nextTab),
+    );
   }
 
   onPolicyChange(event: Event): void {

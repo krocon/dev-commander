@@ -1296,6 +1296,10 @@ function resolveExtensionIcon(iconName?: string | null): DcIconName {
         padding: 0 6px;
       }
 
+      .dc-detail-tabs::-webkit-scrollbar {
+        display: none;
+      }
+
       .dc-tab-btn {
         flex-shrink: 0;
         padding: 6px 8px;

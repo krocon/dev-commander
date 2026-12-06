@@ -9,7 +9,13 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DataGridComponent, DcIconComponent, DcIconName, DcIconTone } from '@dev-commander/ui-kit';
+import {
+  DataGridComponent,
+  DcIconComponent,
+  DcIconName,
+  DcIconTone,
+  handleRovingTablistKeydown,
+} from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -872,6 +878,14 @@ const API_PROTOCOLS: readonly {
       flex-shrink: 0;
     }
 
+    .dc-ws-header::-webkit-scrollbar,
+    .dc-ws-toolbar::-webkit-scrollbar,
+    .dc-ws-subtabs::-webkit-scrollbar,
+    .dc-ws-pane-head::-webkit-scrollbar,
+    .dc-ws-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-ws-demo-badge {
       padding: 1px 6px;
       border-radius: 999px;
@@ -1529,20 +1543,12 @@ export class WebStudioPanelComponent {
   }
 
   onTabsKeydown(event: KeyboardEvent): void {
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx + 1) % this.tabs.length].id);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx - 1 + this.tabs.length) % this.tabs.length].id);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[0].id);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[this.tabs.length - 1].id);
-    }
+    handleRovingTablistKeydown(
+      event,
+      this.tabs.map((t) => t.id),
+      this.activeTab(),
+      (nextTab) => this.activeTab.set(nextTab),
+    );
   }
 
   onTargetSelect(event: Event): void {

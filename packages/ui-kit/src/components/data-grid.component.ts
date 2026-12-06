@@ -19,6 +19,14 @@ import { TableApi, TableModelIf, TableOptions } from '@guiexpert/table';
       display: block;
       width: 100%;
       height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .dc-grid-host {
+      width: 100%;
+      height: 100%;
+      min-width: 0;
       min-height: 0;
     }
   `,

@@ -1951,6 +1951,11 @@ function statusBadgeLetter(status: FileStatusKind): string {
       scrollbar-width: none;
     }
 
+    .dc-gb-tabs::-webkit-scrollbar,
+    .dc-gb-filter-bar::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-gb-tab {
       display: inline-flex;
       align-items: center;

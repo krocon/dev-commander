@@ -1220,19 +1220,24 @@ const QUICK_ASSERTIONS: readonly string[] = [
     .dc-tabbar {
       display: flex;
       align-items: center;
-      gap: 2px;
-      padding: 0 8px;
+      gap: 1px;
+      padding: 0 4px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
       overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .dc-tabbar::-webkit-scrollbar {
+      display: none;
     }
 
     .dc-tab-btn {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 6px 9px;
+      gap: 4px;
+      padding: 5px 7px;
       border: none;
       border-bottom: 2px solid transparent;
       background: transparent;
@@ -1241,6 +1246,20 @@ const QUICK_ASSERTIONS: readonly string[] = [
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    @container (max-width: 340px) {
+      .dc-tab-btn {
+        padding: 5px 4px;
+        gap: 2px;
+        font-size: 10px;
+      }
+
+      .dc-tab-badge {
+        padding: 0 3px;
+        font-size: 9px;
+      }
     }
 
     .dc-tab-btn.active {

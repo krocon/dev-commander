@@ -2266,6 +2266,10 @@ const IS_MAC =
       scrollbar-width: none;
     }
 
+    .se-status::-webkit-scrollbar {
+      display: none;
+    }
+
     .se-status-left,
     .se-status-right {
       display: inline-flex;

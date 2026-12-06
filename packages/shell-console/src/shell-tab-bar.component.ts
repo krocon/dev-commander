@@ -368,6 +368,10 @@ export interface ShellTabHeaderItem {
       min-width: 0;
     }
 
+    .shell-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
     .shell-tab {
       display: inline-flex;
       align-items: center;

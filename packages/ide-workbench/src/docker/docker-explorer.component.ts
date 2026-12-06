@@ -1336,6 +1336,8 @@ function formatBytes(sizeBytes: number | null): string {
       display: flex;
       flex-direction: column;
       max-height: 40%;
+      min-height: 0;
+      overflow: hidden;
       border-top: 2px solid var(--dc-border);
       background: var(--dc-bg-surface);
       flex-shrink: 0;
@@ -1345,10 +1347,12 @@ function formatBytes(sizeBytes: number | null): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
       padding: 5px 8px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
     }
 
     .dc-logs-title {
@@ -1357,11 +1361,13 @@ function formatBytes(sizeBytes: number | null): string {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
     }
 
     .dc-logs-controls {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       min-width: 0;
     }
@@ -1371,6 +1377,8 @@ function formatBytes(sizeBytes: number | null): string {
     }
 
     .dc-logs-output {
+      flex: 1;
+      min-height: 0;
       margin: 0;
       padding: 8px 10px;
       overflow: auto;

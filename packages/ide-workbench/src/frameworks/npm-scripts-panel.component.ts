@@ -303,6 +303,7 @@ import {
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
       overflow: hidden;
+      container-type: inline-size;
     }
 
     .dc-npm-header {
@@ -560,7 +561,30 @@ import {
       font-family: var(--dc-font-mono);
       font-size: 12px;
       font-weight: 500;
-      flex-shrink: 0;
+      flex-shrink: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @container (max-width: 300px) {
+      .dc-npm-script-row {
+        padding: 3px 6px 3px 10px;
+        gap: 4px;
+      }
+
+      .dc-npm-script-copy {
+        gap: 4px;
+      }
+
+      .dc-npm-script-cmd {
+        display: none;
+      }
+
+      .dc-npm-line-btn {
+        display: none;
+      }
     }
 
     .dc-npm-script-cmd,

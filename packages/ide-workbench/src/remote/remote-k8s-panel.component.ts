@@ -616,6 +616,11 @@ function formatBytes(sizeBytes: number): string {
       scrollbar-width: none;
     }
 
+    .dc-rk-header::-webkit-scrollbar,
+    .dc-k8s-bar::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-demo-badge {
       padding: 1px 6px;
       border-radius: 999px;
@@ -852,7 +857,6 @@ function formatBytes(sizeBytes: number): string {
       flex-shrink: 0;
     }
 
-    .dc-k8s-bar,
     .dc-subtabs,
     .dc-action-bar {
       padding: 3px 8px;
@@ -994,13 +998,18 @@ function formatBytes(sizeBytes: number): string {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
       padding: 4px 10px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       font-size: 12px;
+      flex-shrink: 0;
     }
 
     .dc-logs-pre {
+      flex: 1;
+      min-height: 0;
       margin: 0;
       padding: 8px 10px;
       overflow: auto;

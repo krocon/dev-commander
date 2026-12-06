@@ -797,6 +797,10 @@ interface NewBreakpointDraft {
       scrollbar-width: none;
     }
 
+    .dc-debug-header::-webkit-scrollbar {
+      display: none;
+    }
+
     .dc-subbar,
     .dc-group-strip,
     .dc-exception-bar {

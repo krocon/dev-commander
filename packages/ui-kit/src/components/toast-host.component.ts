@@ -58,10 +58,12 @@ import { ToastService } from './toast.service';
 
     .dc-toast {
       display: grid;
-      grid-template-columns: auto 1fr auto;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       align-items: start;
       gap: 10px;
       padding: 10px 12px;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: var(--dc-radius-md);
       background: var(--dc-bg-surface);
       color: var(--dc-text);
@@ -87,6 +89,12 @@ import { ToastService } from './toast.service';
       font-size: 11px;
       font-weight: 700;
       color: var(--dc-text-muted);
+    }
+
+    .dc-toast-copy {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .dc-toast-copy strong {

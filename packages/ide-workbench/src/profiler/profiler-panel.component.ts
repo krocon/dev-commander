@@ -10,7 +10,12 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { DataGridComponent, DcIconComponent, DcIconName } from '@dev-commander/ui-kit';
+import {
+  DataGridComponent,
+  DcIconComponent,
+  DcIconName,
+  handleRovingTablistKeydown,
+} from '@dev-commander/ui-kit';
 import {
   ColumnDef,
   SelectionModel,
@@ -584,6 +589,14 @@ const ROW_GAP = 2;
       overflow-x: auto;
       scrollbar-width: none;
       flex-shrink: 0;
+    }
+
+    .dc-pf-header::-webkit-scrollbar,
+    .dc-pf-toolbar::-webkit-scrollbar,
+    .dc-pf-subtabs::-webkit-scrollbar,
+    .dc-pf-pane-head::-webkit-scrollbar,
+    .dc-pf-tabs::-webkit-scrollbar {
+      display: none;
     }
 
     .dc-pf-header {
@@ -1221,20 +1234,12 @@ export class ProfilerPanelComponent {
   }
 
   onTabsKeydown(event: KeyboardEvent): void {
-    const idx = this.tabs.findIndex((t) => t.id === this.activeTab());
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx + 1) % this.tabs.length].id);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[(idx - 1 + this.tabs.length) % this.tabs.length].id);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[0].id);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      this.activeTab.set(this.tabs[this.tabs.length - 1].id);
-    }
+    handleRovingTablistKeydown(
+      event,
+      this.tabs.map((t) => t.id),
+      this.activeTab(),
+      (nextTab) => this.activeTab.set(nextTab),
+    );
   }
 
   onFlameSearch(event: Event): void {

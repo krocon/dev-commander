@@ -493,13 +493,18 @@ function isJsdomEnvironment(): boolean {
         grid-template-columns: minmax(260px, 58%) minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr);
       }
+
+      .dc-canvas-pane {
+        border-bottom: none;
+        border-right: 1px solid var(--dc-border-subtle);
+      }
     }
 
     .dc-canvas-pane {
       position: relative;
       display: flex;
       flex-direction: column;
-      border-right: 1px solid var(--dc-border-subtle);
+      border-bottom: 1px solid var(--dc-border-subtle);
       background: var(--ed-bg);
       min-height: 0;
       overflow: hidden;
