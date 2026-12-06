@@ -1013,7 +1013,9 @@ mod tests {
                     break;
                 }
                 acc.push_str(&String::from_utf8_lossy(&tmp[..m]));
-                if acc.contains("event: reload") {
+                // macOS FSEvents may first report the watched directory itself (a "full"
+                // reload with an empty path) before the CSS file event arrives.
+                if acc.contains("\"kind\":\"css\"") {
                     break;
                 }
             }
