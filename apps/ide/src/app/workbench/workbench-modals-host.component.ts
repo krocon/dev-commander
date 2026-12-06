@@ -20,6 +20,7 @@ import {
   ToastHostComponent,
 } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
+import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.component';
 
 @Component({
   selector: 'dc-workbench-modals-host',
@@ -38,6 +39,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     SettingsDialogComponent,
     SwitcherModalComponent,
     ToastHostComponent,
+    WorkspaceTrustPromptComponent,
   ],
   host: { style: 'display: contents' },
   template: `
@@ -54,6 +56,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         />
       }
     }
+
+    <dc-workspace-trust-prompt />
 
     <dc-modal-dialog
       [open]="wb.unsavedCloseModalOpen()"

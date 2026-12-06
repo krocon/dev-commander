@@ -106,6 +106,41 @@ pub fn is_path_trusted(state: &WorkspaceTrustState, target: &Path) -> bool {
     }
 }
 
+/// Whether the user has already made a trust decision that covers a workspace folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrustPromptState {
+    /// The folder (or a parent) is trusted.
+    Trusted,
+    /// The folder (or a parent) was explicitly kept in Restricted Mode.
+    Restricted,
+    /// Nobody decided yet: the folder is restricted by default and the UI should ask.
+    Undecided,
+}
+
+/// Distinguishes an explicit "stay restricted" decision from a folder nobody decided on,
+/// so the IDE can ask exactly once when an unknown folder is opened.
+pub fn workspace_trust_prompt_state(
+    state: &WorkspaceTrustState,
+    target: &Path,
+) -> TrustPromptState {
+    if is_path_trusted(state, target) {
+        return TrustPromptState::Trusted;
+    }
+    let Ok(normalized) = normalize_trust_path(target) else {
+        return TrustPromptState::Undecided;
+    };
+    let explicitly_restricted = state
+        .restricted_folders
+        .iter()
+        .any(|root| path_is_same_or_descendant(&normalized, root));
+    if explicitly_restricted {
+        TrustPromptState::Restricted
+    } else {
+        TrustPromptState::Undecided
+    }
+}
+
 /// Evaluates the effective `TrustDecision` for `target`.
 pub fn workspace_trust_decision(state: &WorkspaceTrustState, target: &Path) -> TrustDecision {
     if is_path_trusted(state, target) {
@@ -1256,6 +1291,51 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn trust_prompt_state_separates_undecided_from_explicit_decisions() {
+        let config_dir = TempDir::new().expect("config dir");
+        let root = TempDir::new().expect("workspace root");
+        let child = root.path().join("packages").join("app");
+        fs::create_dir_all(&child).expect("create child");
+        let other = TempDir::new().expect("other root");
+
+        let initial = load_workspace_trust(config_dir.path()).expect("load initial");
+        assert_eq!(
+            workspace_trust_prompt_state(&initial, root.path()),
+            TrustPromptState::Undecided
+        );
+
+        let trusted = trust_folder(config_dir.path(), root.path()).expect("trust root");
+        assert_eq!(
+            workspace_trust_prompt_state(&trusted, &child),
+            TrustPromptState::Trusted
+        );
+        assert_eq!(
+            workspace_trust_prompt_state(&trusted, other.path()),
+            TrustPromptState::Undecided
+        );
+
+        // "Stay in Restricted Mode" is remembered, also for folders below the decision.
+        let restricted = revoke_trust(config_dir.path(), root.path()).expect("restrict root");
+        assert_eq!(
+            workspace_trust_prompt_state(&restricted, root.path()),
+            TrustPromptState::Restricted
+        );
+        assert_eq!(
+            workspace_trust_prompt_state(&restricted, &child),
+            TrustPromptState::Restricted
+        );
+
+        let trust_all = WorkspaceTrustState {
+            trust_all: true,
+            ..WorkspaceTrustState::default()
+        };
+        assert_eq!(
+            workspace_trust_prompt_state(&trust_all, other.path()),
+            TrustPromptState::Trusted
+        );
+    }
 
     #[test]
     fn workspace_trust_supports_parent_inheritance_revocation_and_capability_gate() {

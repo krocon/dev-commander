@@ -114,12 +114,12 @@ pub use search::{
 };
 pub use security::{
     DependencyAuditReport, DependencyVulnerability, SecretFinding, TrustCapability, TrustDecision,
-    VulnerabilitySeverity, WORKSPACE_TRUST_FILE_NAME, WorkspaceTrustState, is_capability_allowed,
-    is_path_trusted, is_workspace_capability_allowed, load_workspace_trust,
+    TrustPromptState, VulnerabilitySeverity, WORKSPACE_TRUST_FILE_NAME, WorkspaceTrustState,
+    is_capability_allowed, is_path_trusted, is_workspace_capability_allowed, load_workspace_trust,
     mock_dependency_vulnerabilities, normalize_trust_path_str, parse_cargo_audit_json,
     parse_npm_audit_json, parse_pnpm_audit_json, redact_secrets_in_text, revoke_trust,
     run_dependency_audit, save_workspace_trust, scan_text_for_secrets, trust_folder,
-    workspace_trust_decision,
+    workspace_trust_decision, workspace_trust_prompt_state,
 };
 pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
 pub use tasks::{
