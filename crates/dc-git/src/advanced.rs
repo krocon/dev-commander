@@ -1402,6 +1402,7 @@ fn filter_patch_by_files(patch: &str, wanted: &HashSet<String>) -> String {
     out
 }
 
+#[cfg(not(windows))]
 fn to_posix_env_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }

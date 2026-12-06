@@ -285,14 +285,14 @@ fn probe_endpoint_exists(endpoint: &str) -> bool {
 #[cfg(windows)]
 fn probe_endpoint_exists(endpoint: &str) -> bool {
     // Query pipe directory listing instead of opening the named pipe (which can block if busy).
-    if let Some(pipe_name) = endpoint.strip_prefix(r"\\.\pipe\") {
-        if let Ok(entries) = std::fs::read_dir(r"\\.\pipe\") {
-            return entries.flatten().any(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(pipe_name)
-            });
-        }
+    if let Some(pipe_name) = endpoint.strip_prefix(r"\\.\pipe\")
+        && let Ok(entries) = std::fs::read_dir(r"\\.\pipe\")
+    {
+        return entries.flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(pipe_name)
+        });
     }
     std::fs::symlink_metadata(endpoint).is_ok()
 }
