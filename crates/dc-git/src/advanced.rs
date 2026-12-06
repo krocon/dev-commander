@@ -1428,6 +1428,8 @@ mod tests {
             ("user.name", "Dev Commander Test"),
             ("user.email", "test@dev-commander.local"),
             ("commit.gpgsign", "false"),
+            // Git for Windows defaults to `core.autocrlf=true`, which rewrites LF to CRLF on checkout.
+            ("core.autocrlf", "false"),
         ] {
             let status = Command::new("git")
                 .args(["config", key, val])
