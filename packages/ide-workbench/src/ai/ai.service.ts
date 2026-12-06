@@ -555,7 +555,12 @@ export class AiAssistantService {
 
       this.providersSignal.set(providers);
       if (providers.length > 0) {
+        const preferredId = this.resolveProviderIdForSetting(
+          this.preferredProviderSettingSignal(),
+          providers,
+        );
         const current =
+          (preferredId ? providers.find((p) => p.id === preferredId) : undefined) ??
           providers.find((p) => p.id === this.activeProviderIdSignal()) ??
           providers.find((p) => p.enabled && p.ready !== false) ??
           providers[0];
@@ -579,6 +584,40 @@ export class AiAssistantService {
       this.selectProvider(local.id);
       this.statusMessageSignal.set(`Switched to ${local.label} (${local.baseUrl}).`);
     }
+  }
+
+  private readonly preferredProviderSettingSignal = signal<
+    'claude-code' | 'gemini-cli' | 'codex' | null
+  >(null);
+  readonly preferredProviderSetting = this.preferredProviderSettingSignal.asReadonly();
+
+  applyDefaultProviderSetting(setting: 'claude-code' | 'gemini-cli' | 'codex'): void {
+    this.preferredProviderSettingSignal.set(setting);
+    const providers = this.providersSignal();
+    const targetId = this.resolveProviderIdForSetting(setting, providers);
+    if (targetId) {
+      this.selectProvider(targetId);
+    }
+  }
+
+  private resolveProviderIdForSetting(
+    setting: 'claude-code' | 'gemini-cli' | 'codex' | null,
+    providers: readonly ApiProviderConfig[],
+  ): string | null {
+    if (!setting || providers.length === 0) {
+      return null;
+    }
+    const kindMatch: Record<
+      'claude-code' | 'gemini-cli' | 'codex',
+      readonly ApiProviderConfig['kind'][]
+    > = {
+      'claude-code': ['anthropic'],
+      'gemini-cli': ['gemini'],
+      codex: ['openAi'],
+    };
+    const desiredKinds = kindMatch[setting];
+    const match = providers.find((p) => desiredKinds.includes(p.kind));
+    return match?.id ?? null;
   }
 
   selectProvider(providerId: string): void {

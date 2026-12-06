@@ -1,4 +1,14 @@
-import { Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  input,
+  output,
+  signal,
+  viewChild,
+  viewChildren,
+} from '@angular/core';
 import { DcIconComponent, DcSymbolIconComponent } from '@dev-commander/ui-kit';
 import { ClipboardHistoryEntry } from './editor-clipboard.service';
 import {
@@ -370,6 +380,7 @@ export class EditorPeekZoneComponent {
         </button>
       </header>
       <input
+        #clipFilterInput
         type="search"
         class="ov-clip-filter"
         placeholder="Filter copied entries..."
@@ -513,6 +524,16 @@ export class EditorClipboardPopupComponent {
 
   readonly filter = signal<string>('');
   readonly activeIndex = signal<number>(0);
+  private readonly filterInputRef = viewChild<ElementRef<HTMLInputElement>>('clipFilterInput');
+
+  constructor() {
+    effect(() => {
+      const inputEl = this.filterInputRef()?.nativeElement;
+      if (inputEl) {
+        queueMicrotask(() => inputEl.focus());
+      }
+    });
+  }
   readonly filtered = computed(() => {
     const q = this.filter().trim().toLowerCase();
     if (!q) return this.entries();
@@ -544,6 +565,7 @@ export class EditorClipboardPopupComponent {
     const list = this.filtered();
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       this.closed.emit();
       return;
     }
@@ -579,6 +601,9 @@ export type EditorOverlayGitHunk = EditorGitHunk;
 @Component({
   selector: 'dc-editor-hunk-peek',
   imports: [DcIconComponent],
+  host: {
+    '(keydown.escape)': 'onEscape($event)',
+  },
   template: `
     <div class="se-hunk-peek" role="region" aria-label="Inline Git diff hunk">
       <div class="se-hunk-header">
@@ -665,6 +690,12 @@ export class EditorHunkPeekComponent {
   readonly originalText = computed(
     () => this.hunk().originalLines.join('\n') || '(empty original)',
   );
+
+  onEscape(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.closed.emit();
+  }
 }
 
 @Component({
@@ -722,8 +753,10 @@ export class EditorHunkPeekComponent {
 
     @if (codeActionsOpen() && codeActions().length > 0) {
       <div
+        #codeActionsMenu
         class="se-code-actions"
         role="menu"
+        tabindex="-1"
         aria-label="Code Actions and Quick Fixes"
         [style.left.px]="codeActionsPos().leftPx"
         [style.top.px]="codeActionsPos().topPx"
@@ -731,6 +764,7 @@ export class EditorHunkPeekComponent {
       >
         @for (action of codeActions(); track action.id; let idx = $index) {
           <button
+            #codeActionBtn
             type="button"
             role="menuitem"
             class="se-ca-item"
@@ -766,12 +800,13 @@ export class EditorHunkPeekComponent {
       >
         <dc-icon name="edit" [size]="13" tone="accent" />
         <input
+          #renameInput
           type="text"
           class="se-rename-input"
           aria-label="New symbol name"
           [value]="inlineRenameDraft()"
           (input)="onRenameInput($event)"
-          (keydown.escape)="renameCanceled.emit()"
+          (keydown.escape)="onRenameEscape($event)"
         />
         <button type="submit" class="ov-btn active">Rename</button>
         <button
@@ -928,11 +963,43 @@ export class EditorFloatingOverlaysComponent {
   readonly peekRequested = output<void>();
   readonly renameRequested = output<void>();
   readonly codeActionSelected = output<EditorCodeActionItem>();
+  readonly codeActionsClosed = output<void>();
   readonly renameDraftChange = output<string>();
   readonly renameCommitted = output<void>();
   readonly renameCanceled = output<void>();
 
   readonly activeCodeActionIdx = signal<number>(0);
+  private readonly renameInputRef = viewChild<ElementRef<HTMLInputElement>>('renameInput');
+  private readonly codeActionsMenuRef = viewChild<ElementRef<HTMLElement>>('codeActionsMenu');
+  private readonly codeActionBtnRefs = viewChildren<ElementRef<HTMLButtonElement>>('codeActionBtn');
+
+  constructor() {
+    effect(() => {
+      if (this.inlineRenameOpen()) {
+        queueMicrotask(() => {
+          const el = this.renameInputRef()?.nativeElement;
+          if (el) {
+            el.focus();
+            el.select();
+          }
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.codeActionsOpen() && this.codeActions().length > 0) {
+        this.activeCodeActionIdx.set(0);
+        queueMicrotask(() => {
+          const firstBtn = this.codeActionBtnRefs()[0]?.nativeElement;
+          if (firstBtn) {
+            firstBtn.focus();
+          } else {
+            this.codeActionsMenuRef()?.nativeElement.focus();
+          }
+        });
+      }
+    });
+  }
 
   readonly signaturePos = computed(() => {
     // Prefer placing signature help directly ABOVE the caret line when room exists.
@@ -991,19 +1058,35 @@ export class EditorFloatingOverlaysComponent {
   );
 
   onCodeActionKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.codeActionsClosed.emit();
+      return;
+    }
     const items = this.codeActions();
     if (items.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      this.activeCodeActionIdx.set((this.activeCodeActionIdx() + 1) % items.length);
+      const nextIdx = (this.activeCodeActionIdx() + 1) % items.length;
+      this.activeCodeActionIdx.set(nextIdx);
+      this.codeActionBtnRefs()[nextIdx]?.nativeElement.focus();
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      this.activeCodeActionIdx.set((this.activeCodeActionIdx() - 1 + items.length) % items.length);
+      const nextIdx = (this.activeCodeActionIdx() - 1 + items.length) % items.length;
+      this.activeCodeActionIdx.set(nextIdx);
+      this.codeActionBtnRefs()[nextIdx]?.nativeElement.focus();
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const item = items[this.activeCodeActionIdx()];
       if (item) this.codeActionSelected.emit(item);
     }
+  }
+
+  onRenameEscape(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.renameCanceled.emit();
   }
 
   onRenameInput(event: Event): void {

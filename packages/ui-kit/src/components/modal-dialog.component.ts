@@ -223,11 +223,18 @@ export class ModalDialogComponent {
     }
   }
 
+  suppressFocusRestore(): void {
+    this.previouslyFocused = null;
+  }
+
   private restoreFocus(): void {
     const target = this.previouslyFocused;
     this.previouslyFocused = null;
     if (target && target.isConnected && typeof target.focus === 'function') {
       queueMicrotask(() => {
+        if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+          return;
+        }
         if (target.isConnected) {
           target.focus();
         }

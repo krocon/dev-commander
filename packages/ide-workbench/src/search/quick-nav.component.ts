@@ -431,6 +431,9 @@ export class QuickNavComponent {
     return `No matches for "${this.query()}"`;
   });
 
+  private filesRequestSeq = 0;
+  private symbolsRequestSeq = 0;
+
   constructor() {
     effect(() => {
       const isOpen = this.open();
@@ -447,6 +450,8 @@ export class QuickNavComponent {
       const isOpen = this.open();
       const currentMode = this.mode();
       const q = this.query();
+      // Re-query whenever the active workspace root changes.
+      this.searchService.workspaceRoot();
       if (!isOpen) {
         return;
       }
@@ -492,6 +497,11 @@ export class QuickNavComponent {
       return;
     }
     if (event.key === 'Enter') {
+      const target = event.target as HTMLElement | null;
+      if (target instanceof HTMLButtonElement) {
+        // Allow native Enter activation on mode tabs and back/forward buttons.
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       const selected = list[this.selectedIndex()] ?? list[0];
@@ -546,12 +556,20 @@ export class QuickNavComponent {
   }
 
   private async refreshFiles(query: string): Promise<void> {
+    const seq = ++this.filesRequestSeq;
     const items = await this.searchService.listFiles(query, 80);
+    if (seq !== this.filesRequestSeq) {
+      return;
+    }
     this.fileEntries.set(items);
   }
 
   private async refreshSymbols(query: string): Promise<void> {
+    const seq = ++this.symbolsRequestSeq;
     const items = await this.searchService.listSymbols(query, 80);
+    if (seq !== this.symbolsRequestSeq) {
+      return;
+    }
     this.symbolEntries.set(items);
   }
 }

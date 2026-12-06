@@ -74,9 +74,25 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     return base;
   }
 
+  const hasExplicitStripeStyle = partial.appearance?.toolWindowStripeStyle !== undefined;
+  const hasExplicitWindowNames = partial.appearance?.showToolWindowNames !== undefined;
+  let resolvedStripeStyle =
+    partial.appearance?.toolWindowStripeStyle ?? base.appearance.toolWindowStripeStyle;
+  let resolvedShowToolWindowNames =
+    partial.appearance?.showToolWindowNames ?? base.appearance.showToolWindowNames;
+  if (hasExplicitStripeStyle && !hasExplicitWindowNames) {
+    resolvedShowToolWindowNames = resolvedStripeStyle === 'iconsAndLabels';
+  } else if (hasExplicitWindowNames && !hasExplicitStripeStyle) {
+    resolvedStripeStyle = resolvedShowToolWindowNames ? 'iconsAndLabels' : 'iconsOnly';
+  } else if (!hasExplicitStripeStyle && !hasExplicitWindowNames) {
+    resolvedShowToolWindowNames = resolvedStripeStyle === 'iconsAndLabels';
+  }
+
   const appearance: AppearanceSettings = {
     ...base.appearance,
     ...(partial.appearance ?? {}),
+    toolWindowStripeStyle: resolvedStripeStyle,
+    showToolWindowNames: resolvedShowToolWindowNames,
     ideThemeId: findThemeById(partial.appearance?.ideThemeId ?? base.appearance.ideThemeId).id,
     editorSchemeId: findThemeById(
       partial.appearance?.editorSchemeId ?? base.appearance.editorSchemeId,
@@ -355,9 +371,23 @@ export class SettingsStoreService {
 
   patchAppearance(patch: Partial<AppearanceSettings>): void {
     this.updateDraft((prev) => {
+      const resolvedStripeStyle =
+        patch.toolWindowStripeStyle !== undefined
+          ? patch.toolWindowStripeStyle
+          : patch.showToolWindowNames !== undefined
+            ? patch.showToolWindowNames
+              ? 'iconsAndLabels'
+              : 'iconsOnly'
+            : prev.appearance.toolWindowStripeStyle;
+      const resolvedShowToolWindowNames =
+        patch.showToolWindowNames !== undefined && patch.toolWindowStripeStyle === undefined
+          ? patch.showToolWindowNames
+          : resolvedStripeStyle === 'iconsAndLabels';
       const merged: AppearanceSettings = {
         ...prev.appearance,
         ...patch,
+        toolWindowStripeStyle: resolvedStripeStyle,
+        showToolWindowNames: resolvedShowToolWindowNames,
       };
       const resolvedIdeTheme = findThemeById(merged.ideThemeId).id;
       const linkEditor = merged.linkEditorToIdeTheme;
@@ -807,6 +837,7 @@ export class SettingsStoreService {
       appearance: {
         ...base.appearance,
         ...themePrefs,
+        showToolWindowNames: themePrefs.toolWindowStripeStyle === 'iconsAndLabels',
       },
       keymap: {
         ...base.keymap,
@@ -849,6 +880,7 @@ export class SettingsStoreService {
     root.setAttribute('data-dc-smooth-scroll', String(doc.appearance.smoothScrolling));
     root.setAttribute('data-dc-toolwindow-bars', String(doc.appearance.showToolWindowBars));
     root.setAttribute('data-dc-toolwindow-names', String(doc.appearance.showToolWindowNames));
+    root.setAttribute('data-dc-stripe-style', doc.appearance.toolWindowStripeStyle);
     root.setAttribute('data-dc-full-path-header', String(doc.appearance.fullPathInWindowHeader));
     root.setAttribute('data-dc-menu-icons', String(doc.appearance.displayIconsInMenus));
     root.setAttribute('data-dc-screen-reader', String(doc.appearance.supportScreenReaders));

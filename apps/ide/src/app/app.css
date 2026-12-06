@@ -275,9 +275,7 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: background-color 120ms ease;
 }
 
 .icon-btn:hover {
@@ -307,9 +305,7 @@
   background: transparent;
   color: var(--dc-text-muted);
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: background-color 120ms ease;
 }
 
 .layout-toggle-btn:hover {
@@ -628,9 +624,7 @@
   font-size: 9.5px;
   font-weight: 600;
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: background-color 120ms ease;
 }
 
 :root[data-dc-stripe-style='iconsOnly'] .stripe-label {
@@ -923,9 +917,7 @@
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
-  transition:
-    background-color 110ms ease,
-    color 110ms ease;
+  transition: background-color 110ms ease;
 }
 
 .bottom-tab:hover:not(.active) {
@@ -1086,9 +1078,7 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: background-color 120ms ease;
 }
 
 .status-pill:hover {

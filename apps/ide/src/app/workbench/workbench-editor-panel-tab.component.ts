@@ -55,6 +55,7 @@ import type { GitBrowserHandle } from './workbench.handles';
                 <dc-git-browser
                   #gitTabHost
                   [repoPath]="wb.activeProjectRoot()"
+                  [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
                   (branchChanged)="wb.gitBranchLabel.set($event)"
                   (openFileRequested)="
                     wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })

@@ -707,6 +707,14 @@ export class CommandPaletteComponent {
   }
 
   onKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      // Handle Escape explicitly so type="search" inputs do not swallow the first Escape press.
+      event.preventDefault();
+      event.stopPropagation();
+      this.modalRef()?.requestClose();
+      this.close();
+      return;
+    }
     const list = this.results();
     if (event.key === 'ArrowDown' && list.length > 0) {
       event.preventDefault();
@@ -763,6 +771,7 @@ export class CommandPaletteComponent {
       },
       row.run,
     );
+    this.modalRef()?.suppressFocusRestore();
     this.modalRef()?.requestClose();
     this.close();
     row.run();

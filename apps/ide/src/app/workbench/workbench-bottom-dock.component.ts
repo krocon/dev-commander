@@ -112,6 +112,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
             <dc-git-browser
               #gitHost
               [repoPath]="wb.activeProjectRoot()"
+              [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
               (branchChanged)="wb.gitBranchLabel.set($event)"
               (openFileRequested)="
                 wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
@@ -147,6 +148,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
             <dc-find-in-files
               [rootPath]="wb.activeProjectRoot()"
               (hitOpened)="wb.onSearchHitOpened($event)"
+              (openInToolWindow)="wb.onFindInFilesPinToggled($event)"
             />
           } @placeholder {
             <p class="panel-hint">Loading Find in Files...</p>

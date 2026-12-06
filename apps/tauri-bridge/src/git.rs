@@ -715,11 +715,18 @@ pub async fn git_commit(
     repo_path: String,
     message: String,
     amend: Option<bool>,
+    sign: Option<bool>,
 ) -> DcResult<String> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).commit(&message, amend.unwrap_or(false)))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).commit_with_options(
+            &message,
+            amend.unwrap_or(false),
+            sign.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

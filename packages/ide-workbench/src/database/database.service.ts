@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { SettingsStoreService } from '../settings/settings-store.service';
 import {
   ColumnSchema,
   ConnectionConfig,
@@ -1204,8 +1205,10 @@ function compareCells(a: SqlCellValue | undefined, b: SqlCellValue | undefined):
 @Injectable({ providedIn: 'root' })
 export class DatabaseService {
   private readonly injectedApi = inject(DATABASE_BACKEND_API, { optional: true });
+  private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly fallbackFake = new BrowserDatabaseBackendFake();
   private readonly api: DatabaseBackendApi = this.injectedApi ?? this.fallbackFake;
+  private readonly explicitDefaultDialect = signal<SqlDialect | null>(null);
 
   readonly usingBrowserFake = computed(() => this.api.isBrowserFake === true);
 
@@ -1267,6 +1270,23 @@ export class DatabaseService {
       row.some((cell) => formatSqlCell(cell).toLowerCase().includes(query)),
     );
   });
+
+  readonly defaultDialect = computed<SqlDialect>(() => {
+    const explicit = this.explicitDefaultDialect();
+    if (explicit) {
+      return explicit;
+    }
+    const configured = this.settingsStore?.committed().languagesAndTools.sqlDefaultDialect;
+    if (configured === 'sqlite' || configured === 'mysql') {
+      return configured;
+    }
+    return 'postgres';
+  });
+
+  setDefaultDialect(dialect: 'postgresql' | 'postgres' | 'sqlite' | 'mysql'): void {
+    const normalized: SqlDialect = dialect === 'postgresql' ? 'postgres' : dialect;
+    this.explicitDefaultDialect.set(normalized);
+  }
 
   async initialize(): Promise<void> {
     this.loading.set(true);
@@ -1644,7 +1664,7 @@ export class DatabaseService {
       return;
     }
     const tableName = inferPrimaryTableName(this.lastExecutedSql() || this.sqlText());
-    const dialect = this.selectedConnection()?.dialect ?? 'sqlite';
+    const dialect = this.selectedConnection()?.dialect ?? this.defaultDialect();
     try {
       const content = await this.api.exportResult(result, tableName, format, dialect);
       const meta = exportFormatMeta(format, tableName);

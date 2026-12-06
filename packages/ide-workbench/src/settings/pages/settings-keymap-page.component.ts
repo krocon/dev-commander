@@ -11,7 +11,9 @@ import {
 } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
+  GeMouseEvent,
   SelectionModel,
+  TableApi,
   TableFactory,
   TableModelIf,
   TableOptions,
@@ -126,6 +128,7 @@ const KEYMAP_PROFILES: readonly { readonly id: KeymapProfileId; readonly label: 
           <dc-data-grid
             [tableModel]="tableModel()"
             [tableOptions]="tableOptions"
+            [(tableApi)]="tableApi"
             ariaLabel="Keymap actions and shortcuts"
           />
         }
@@ -303,6 +306,7 @@ export class SettingsKeymapPageComponent {
   readonly filterByShortcut = signal<boolean>(false);
   readonly selectedActionId = signal<string | null>(null);
   readonly shortcutDraft = signal<string>('');
+  readonly tableApi = signal<TableApi | undefined>(undefined);
 
   readonly filteredRows = computed<readonly KeymapRow[]>(() => {
     const keymap = this.draft().keymap;
@@ -359,9 +363,41 @@ export class SettingsKeymapPageComponent {
   constructor() {
     effect(() => {
       const rows = this.filteredRows();
-      if (!this.selectedActionId() && rows[0]) {
+      const currentId = this.selectedActionId();
+      if (rows.length === 0) {
+        if (currentId !== null) {
+          this.selectedActionId.set(null);
+          this.shortcutDraft.set('');
+        }
+        return;
+      }
+      const match = rows.find((r) => r.actionId === currentId);
+      if (!match) {
         this.selectAction(rows[0].actionId);
       }
+    });
+
+    effect((onCleanup) => {
+      const api = this.tableApi();
+      if (!api) {
+        return;
+      }
+      const unsubscribe = api.subscribe({
+        onMouseClicked: (evt: GeMouseEvent) => {
+          if (evt.areaIdent !== 'body' || evt.rowIndex < 0) {
+            return;
+          }
+          const row = this.filteredRows()[evt.rowIndex];
+          if (row) {
+            this.selectAction(row.actionId);
+          }
+        },
+      });
+      onCleanup(() => {
+        if (typeof unsubscribe === 'function') {
+          unsubscribe();
+        }
+      });
     });
   }
 
@@ -386,11 +422,16 @@ export class SettingsKeymapPageComponent {
   }
 
   onSearchKeydown(event: KeyboardEvent): void {
-    if (!this.filterByShortcut()) {
+    if (event.key === 'Escape') {
+      if (this.filterQuery().length > 0 || this.filterByShortcut()) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.filterQuery.set('');
+        this.filterByShortcut.set(false);
+      }
       return;
     }
-    if (event.key === 'Escape') {
-      this.filterQuery.set('');
+    if (!this.filterByShortcut()) {
       return;
     }
     const stroke = eventToStroke(event);

@@ -852,6 +852,11 @@ impl GitRepo {
     /// Creates a commit with `message` (or amends HEAD when `amend` is true) and returns the new
     /// full commit hash.
     pub fn commit(&self, message: &str, amend: bool) -> DcResult<String> {
+        self.commit_with_options(message, amend, false)
+    }
+
+    /// Creates a commit with `message`, optional `--amend`, and optional GPG/SSH signing (`-S`).
+    pub fn commit_with_options(&self, message: &str, amend: bool, sign: bool) -> DcResult<String> {
         if message.trim().is_empty() {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
@@ -859,11 +864,16 @@ impl GitRepo {
             ));
         }
 
+        let mut args = vec!["commit"];
         if amend {
-            self.run_git(&["commit", "--amend", "-m", message])?;
-        } else {
-            self.run_git(&["commit", "-m", message])?;
+            args.push("--amend");
         }
+        if sign {
+            args.push("-S");
+        }
+        args.push("-m");
+        args.push(message);
+        self.run_git(&args)?;
 
         let hash = self.run_git(&["rev-parse", "HEAD"])?;
         Ok(hash.trim().to_string())
@@ -1986,5 +1996,13 @@ index 111..222 100644
         assert_eq!(hunks[2].kind, GutterDiffHunkKind::Deleted);
         assert_eq!(hunks[2].start_line, 21);
         assert_eq!(hunks[2].original_lines, vec!["deleted line"]);
+    }
+
+    #[test]
+    fn commit_with_options_rejects_empty_message() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let repo = GitRepo::new(dir.path().to_path_buf());
+        let err = repo.commit_with_options("   ", false, true).unwrap_err();
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
     }
 }

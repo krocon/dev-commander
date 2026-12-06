@@ -3132,6 +3132,7 @@ export class GitBrowserComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly repoPath = input<string>('/workspace/dev-commander');
+  readonly signCommits = input<boolean>(false);
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
@@ -4485,7 +4486,12 @@ export class GitBrowserComponent {
       return;
     }
     try {
-      const hash = await this.backend.commit(this.repoPath(), msg, this.amendCommit());
+      const hash = await this.backend.commit(
+        this.repoPath(),
+        msg,
+        this.amendCommit(),
+        this.signCommits(),
+      );
       this.commitMessage.set('');
       this.amendCommit.set(false);
       this.activeWorkingDiff.set(null);

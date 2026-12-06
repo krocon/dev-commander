@@ -107,8 +107,18 @@ export class TauriGitBackend implements GitBackendApi {
     await invokeCommand<void>('git_rollback_file', { repoPath, filePath });
   }
 
-  async commit(repoPath: string, message: string, amend?: boolean): Promise<string> {
-    return invokeCommand<string>('git_commit', { repoPath, message, amend: amend ?? false });
+  async commit(
+    repoPath: string,
+    message: string,
+    amend?: boolean,
+    sign?: boolean,
+  ): Promise<string> {
+    return invokeCommand<string>('git_commit', {
+      repoPath,
+      message,
+      amend: amend ?? false,
+      sign: sign ?? false,
+    });
   }
 
   async push(

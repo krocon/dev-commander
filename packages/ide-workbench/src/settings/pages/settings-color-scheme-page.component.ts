@@ -1,4 +1,14 @@
-import { Component, computed, inject, model, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  model,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ThemeService } from '@dev-commander/ui-kit';
 import {
   COLOR_SCHEME_CATEGORIES,
@@ -8,7 +18,11 @@ import {
   ColorTokenStyleOverride,
 } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
-import { resolveThemeAwareTokenStyle } from './settings-color-preview.helper';
+import {
+  resolveHexColorForInput,
+  resolveThemeAwareTokenStyle,
+  resolveTokenStyleToHex,
+} from './settings-color-preview.helper';
 import { SETTINGS_PAGE_STYLES } from './settings-page-styles';
 
 interface PreviewStripe {
@@ -51,10 +65,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
           }
           <optgroup label="Built-in Schemes">
             @for (theme of allThemes(); track theme.id) {
-              <option
-                [value]="theme.id"
-                [selected]="theme.id === draft().appearance.editorSchemeId"
-              >
+              <option [value]="theme.id" [selected]="theme.id === activeSchemeSelectValue()">
                 {{ theme.name }}
               </option>
             }
@@ -100,12 +111,14 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
             {{ actionMode === 'duplicate' ? 'Duplicate as:' : 'Rename to:' }}
           </label>
           <input
+            #schemeNameField
             id="dc-scheme-name-input"
             type="text"
             class="dc-input"
             [value]="schemeNameInput()"
             (input)="schemeNameInput.set(inputVal($event))"
             (keydown.enter)="confirmSchemeAction()"
+            (keydown.escape)="cancelSchemeAction($event)"
           />
           <button
             type="button"
@@ -193,14 +206,17 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                 aria-label="Token foreground color"
                 class="dc-color-input"
                 [disabled]="selectedTokenStyle().foreground === null"
-                [value]="selectedTokenStyle().foreground ?? '#1f2328'"
+                [value]="selectedForegroundHex()"
                 (input)="onTokenColorChange('foreground', $event)"
               />
               <span
                 class="dc-swatch-chip"
+                [class.dc-swatch-empty]="selectedTokenStyle().foreground === null"
                 [style.backgroundColor]="selectedTokenStyle().foreground ?? 'transparent'"
               ></span>
-              <span class="dc-mono-val">{{ selectedTokenStyle().foreground ?? 'Inherited' }}</span>
+              <span class="dc-mono-val">{{
+                selectedTokenHexStyle().foreground ?? 'Inherited'
+              }}</span>
             </div>
 
             <div class="dc-inspector-row">
@@ -217,14 +233,15 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                 aria-label="Token background color"
                 class="dc-color-input"
                 [disabled]="selectedTokenStyle().background === null"
-                [value]="selectedTokenStyle().background ?? '#fef3c7'"
+                [value]="selectedBackgroundHex()"
                 (input)="onTokenColorChange('background', $event)"
               />
               <span
                 class="dc-swatch-chip"
+                [class.dc-swatch-empty]="selectedTokenStyle().background === null"
                 [style.backgroundColor]="selectedTokenStyle().background ?? 'transparent'"
               ></span>
-              <span class="dc-mono-val">{{ selectedTokenStyle().background ?? 'None' }}</span>
+              <span class="dc-mono-val">{{ selectedTokenHexStyle().background ?? 'None' }}</span>
             </div>
 
             <div class="dc-inspector-row">
@@ -241,14 +258,15 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
                 aria-label="Token scrollbar error stripe color"
                 class="dc-color-input"
                 [disabled]="selectedTokenStyle().errorStripe === null"
-                [value]="selectedTokenStyle().errorStripe ?? '#dc2626'"
+                [value]="selectedErrorStripeHex()"
                 (input)="onTokenColorChange('errorStripe', $event)"
               />
               <span
                 class="dc-swatch-chip"
+                [class.dc-swatch-empty]="selectedTokenStyle().errorStripe === null"
                 [style.backgroundColor]="selectedTokenStyle().errorStripe ?? 'transparent'"
               ></span>
-              <span class="dc-mono-val">{{ selectedTokenStyle().errorStripe ?? 'None' }}</span>
+              <span class="dc-mono-val">{{ selectedTokenHexStyle().errorStripe ?? 'None' }}</span>
             </div>
 
             <div class="dc-style-flags">
@@ -470,7 +488,8 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
         gap: 2px;
         max-height: 175px;
         overflow-y: auto;
-        padding: 4px;
+        padding: 4px 4px 12px 4px;
+        scroll-padding-bottom: 12px;
         border-radius: var(--dc-radius-sm);
         border: 1px solid var(--dc-border);
         background: var(--dc-bg-surface);
@@ -480,6 +499,7 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        flex-shrink: 0;
         gap: 6px;
         padding: 5px 8px;
         border: none;
@@ -504,6 +524,17 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
         border-radius: 3px;
         border: 1px solid var(--dc-border);
         flex-shrink: 0;
+      }
+
+      .dc-swatch-empty {
+        background: var(--dc-bg-surface);
+        border-style: dashed;
+      }
+
+      .dc-color-input:disabled {
+        opacity: 0.35;
+        filter: grayscale(1);
+        cursor: not-allowed;
       }
 
       .dc-token-inspector {
@@ -643,6 +674,21 @@ export class SettingsColorSchemePageComponent {
   readonly colorSchemeCategories = COLOR_SCHEME_CATEGORIES;
   readonly schemeActionMode = signal<'duplicate' | 'rename' | null>(null);
   readonly schemeNameInput = signal<string>('');
+  private readonly schemeNameFieldRef = viewChild<ElementRef<HTMLInputElement>>('schemeNameField');
+
+  constructor() {
+    effect(() => {
+      if (this.schemeActionMode()) {
+        queueMicrotask(() => {
+          const el = this.schemeNameFieldRef()?.nativeElement;
+          if (el) {
+            el.focus();
+            el.select();
+          }
+        });
+      }
+    });
+  }
 
   readonly allThemes = computed(() => this.themeService.themes());
   readonly customSchemeNames = computed(() =>
@@ -672,8 +718,30 @@ export class SettingsColorSchemePageComponent {
     );
   });
   readonly selectedTokenStyle = computed<ColorTokenStyleOverride>(() => {
+    void this.draft().appearance.ideThemeId;
+    void this.draft().appearance.editorSchemeId;
     const token = this.selectedToken();
     return token ? this.getTokenStyle(token.id) : this.getTokenStyle('');
+  });
+  readonly selectedTokenHexStyle = computed<ColorTokenStyleOverride>(() => {
+    void this.draft().appearance.ideThemeId;
+    void this.draft().appearance.editorSchemeId;
+    const token = this.selectedToken();
+    return token
+      ? resolveTokenStyleToHex(token.id, this.draft().colorSchemeOverrides.tokenOverrides)
+      : this.selectedTokenStyle();
+  });
+  readonly selectedForegroundHex = computed<string>(() => {
+    const style = this.selectedTokenHexStyle();
+    return resolveHexColorForInput(style.foreground, 'var(--dc-bg-surface)');
+  });
+  readonly selectedBackgroundHex = computed<string>(() => {
+    const style = this.selectedTokenHexStyle();
+    return resolveHexColorForInput(style.background, 'var(--dc-bg-surface)');
+  });
+  readonly selectedErrorStripeHex = computed<string>(() => {
+    const style = this.selectedTokenHexStyle();
+    return resolveHexColorForInput(style.errorStripe, 'var(--dc-bg-surface)');
   });
   readonly previewStripes = computed<readonly PreviewStripe[]>(() => {
     const stripes: PreviewStripe[] = [];
@@ -697,6 +765,8 @@ export class SettingsColorSchemePageComponent {
   }
 
   getTokenStyle(tokenId: string): ColorTokenStyleOverride {
+    void this.draft().appearance.ideThemeId;
+    void this.draft().appearance.editorSchemeId;
     return resolveThemeAwareTokenStyle(tokenId, this.draft().colorSchemeOverrides.tokenOverrides);
   }
 
@@ -708,6 +778,12 @@ export class SettingsColorSchemePageComponent {
     this.schemeActionMode.set(mode);
     const current = this.draft().colorSchemeOverrides.activeSchemeName;
     this.schemeNameInput.set(mode === 'duplicate' ? `${current} Copy` : current);
+  }
+
+  cancelSchemeAction(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.schemeActionMode.set(null);
   }
 
   confirmSchemeAction(): void {
@@ -745,11 +821,17 @@ export class SettingsColorSchemePageComponent {
     if (!token) return;
     const enabled = (event.target as HTMLInputElement).checked;
     const current = this.selectedTokenStyle();
-    const fallback =
-      channel === 'foreground' ? '#1f2328' : channel === 'background' ? '#fef3c7' : '#dc2626';
+    const fallback = resolveHexColorForInput(
+      channel === 'foreground'
+        ? 'var(--ed-text)'
+        : channel === 'background'
+          ? 'var(--dc-bg-selected)'
+          : 'var(--dc-danger)',
+      token.defaults[channel],
+    );
     this.store.setColorTokenOverride(token.id, {
       ...current,
-      [channel]: enabled ? (token.defaults[channel] ?? fallback) : null,
+      [channel]: enabled ? resolveHexColorForInput(token.defaults[channel], fallback) : null,
     });
   }
 

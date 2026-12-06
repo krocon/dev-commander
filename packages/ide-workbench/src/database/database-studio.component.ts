@@ -71,12 +71,13 @@ const EXPORT_ACTIONS: readonly { readonly format: ExportFormat; readonly label: 
   { format: 'sqlInsert', label: 'SQL INSERT' },
 ];
 
-function createEmptyConnectionForm(): NewConnectionFormState {
+function createEmptyConnectionForm(defaultDialect: SqlDialect = 'sqlite'): NewConnectionFormState {
+  const defaultPort = defaultDialectPort(defaultDialect);
   return {
     name: '',
-    dialect: 'sqlite',
-    pathOrHost: ':memory:',
-    port: '',
+    dialect: defaultDialect,
+    pathOrHost: defaultDialect === 'sqlite' ? ':memory:' : 'localhost',
+    port: defaultPort ? String(defaultPort) : '',
     database: '',
     username: '',
     credentialKey: '',
@@ -1581,7 +1582,7 @@ export class DatabaseStudioComponent implements OnInit {
   toggleNewConnectionForm(): void {
     this.addFormOpen.update((open) => {
       if (!open) {
-        this.newForm.set(createEmptyConnectionForm());
+        this.newForm.set(createEmptyConnectionForm(this.db.defaultDialect()));
       }
       return !open;
     });

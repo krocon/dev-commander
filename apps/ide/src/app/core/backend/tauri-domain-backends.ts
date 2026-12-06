@@ -395,6 +395,8 @@ export class TauriWorkspaceBackend implements WorkspaceBackendApi {
 }
 
 export class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
+  readonly isBrowserFake = false;
+
   async searchWorkspace(
     rootPath: string,
     options: WorkspaceSearchOptions,

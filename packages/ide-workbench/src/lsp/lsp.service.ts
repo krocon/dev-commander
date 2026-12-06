@@ -996,7 +996,24 @@ export class LspService {
     return [];
   }
 
+  readonly tsServerMode = signal<'workspace' | 'bundled' | 'disabled'>('workspace');
+
+  setTsServerMode(mode: 'workspace' | 'bundled' | 'disabled'): void {
+    this.tsServerMode.set(mode);
+    if (mode === 'disabled') {
+      this.serversSignal.update((list) =>
+        list.map((s) =>
+          s.kind === 'typeScript' ? { ...s, state: 'stopped', message: 'Disabled in Settings' } : s,
+        ),
+      );
+    }
+  }
+
   async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
+    if (kind === 'typeScript' && this.tsServerMode() === 'disabled') {
+      this.statusMessageSignal.set('TypeScript language server is disabled in Settings.');
+      return;
+    }
     this.loadingSignal.set(true);
     this.errorMessageSignal.set(null);
     try {

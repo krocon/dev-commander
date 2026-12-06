@@ -41,9 +41,21 @@ import {
   SwitcherModalComponent,
 } from '@dev-commander/ide-workbench/productivity';
 import { ProjectExplorerComponent } from '@dev-commander/ide-workbench/project-explorer';
-import { SearchReplaceService } from '@dev-commander/ide-workbench/search-service';
+import { FindInFilesComponent, QuickNavComponent } from '@dev-commander/ide-workbench/search';
+import {
+  SearchReplaceService,
+  WORKSPACE_SEARCH_API,
+  WorkspaceSearchApi,
+} from '@dev-commander/ide-workbench/search-service';
 import { SecurityCenterService } from '@dev-commander/ide-workbench/security-service';
-import { SettingsKeymapPageComponent } from '@dev-commander/ide-workbench/settings';
+import {
+  COLOR_SCHEME_TOKENS,
+  SettingsDialogComponent,
+  SettingsKeymapPageComponent,
+  SettingsStoreService,
+  resolveCssColorToHex,
+  resolveTokenStyleToHex,
+} from '@dev-commander/ide-workbench/settings';
 import { StructurePanelComponent } from '@dev-commander/ide-workbench/structure';
 import {
   ProjectExplorerService,
@@ -58,9 +70,19 @@ import {
   ShellConsoleComponent,
   TerminalPaneViewportComponent,
 } from '@dev-commander/shell-console';
-import { StructuredEditorComponent, SuperEditorComponent } from '@dev-commander/super-editor';
+import {
+  EDITOR_BACKEND_API,
+  EditorClipboardPopupComponent,
+  EditorColorPickerComponent,
+  EditorFloatingOverlaysComponent,
+  EditorSvgPreviewComponent,
+  InMemoryEditorBackend,
+  StructuredEditorComponent,
+  SuperEditorComponent,
+} from '@dev-commander/super-editor';
 import {
   ActionCatalogService,
+  CommandPaletteComponent,
   KeyboardDispatcherService,
   LayoutService,
   ThemeService,
@@ -1675,24 +1697,460 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(res.message.toLowerCase()).toContain('restricted mode');
     });
 
-    it.fails(
-      'Prompt 075: ActionCatalog navigate.searchEverywhere refreshes workspace files just like toolbar button click',
-      async () => {
-        TestBed.resetTestingModule();
-        await TestBed.configureTestingModule({
-          imports: [App],
-        }).compileComponents();
+    it('Prompt 075: Search Everywhere refreshes files via shortcut, closes on 1x Escape with query, Find in Files submits once + searches Open Files, and QuickNav preserves button Enter', async () => {
+      // 1. ActionCatalog navigate.searchEverywhere refreshes workspace files just like toolbar click
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
 
-        const fixture = TestBed.createComponent(App);
-        const app = fixture.componentInstance;
-        const catalog = TestBed.inject(ActionCatalogService);
-        const refreshSpy = vi.spyOn(app.wb, 'refreshPaletteWorkspaceFiles');
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      const app = fixture.componentInstance;
+      const catalog = TestBed.inject(ActionCatalogService);
+      const refreshSpy = vi.spyOn(app.wb, 'refreshPaletteWorkspaceFiles');
 
-        catalog.execute('navigate.searchEverywhere');
-        expect(app.wb.commandPaletteOpen()).toBe(true);
-        expect(refreshSpy).toHaveBeenCalled();
-      },
-    );
+      catalog.execute('navigate.searchEverywhere');
+      expect(app.wb.commandPaletteOpen()).toBe(true);
+      expect(refreshSpy).toHaveBeenCalled();
+
+      // 2. CommandPaletteComponent closes on a single Escape even when query text is typed
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [CommandPaletteComponent],
+      }).compileComponents();
+      const palFixture = TestBed.createComponent(CommandPaletteComponent);
+      palFixture.componentRef.setInput('open', true);
+      palFixture.detectChanges();
+      let closedCount = 0;
+      palFixture.componentInstance.closed.subscribe(() => {
+        closedCount += 1;
+      });
+      palFixture.componentInstance.query.set('index.html');
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      palFixture.componentInstance.onKeydown(escEvent);
+      expect(escEvent.defaultPrevented).toBe(true);
+      expect(closedCount).toBeGreaterThanOrEqual(1);
+      expect(palFixture.componentInstance.query()).toBe('');
+
+      // 3. FindInFilesComponent: Enter in form calls search() exactly ONCE & Scope 'openFiles' passes open buffer paths
+      const searchWorkspace = vi.fn().mockResolvedValue({
+        filesSearched: 1,
+        totalHits: 0,
+        elapsedMs: 1,
+        truncated: false,
+        cancelled: false,
+      });
+      const mockSearchApi: WorkspaceSearchApi = {
+        isBrowserFake: false,
+        searchWorkspace,
+        previewReplaceInFiles: vi.fn().mockResolvedValue([]),
+        replaceInFiles: vi.fn().mockResolvedValue({
+          filesModified: 0,
+          totalReplacements: 0,
+          historySnapshotIds: [],
+        }),
+        listWorkspaceFiles: vi.fn().mockResolvedValue([]),
+        listBookmarks: vi.fn().mockResolvedValue([]),
+        toggleBookmark: vi.fn().mockResolvedValue(null),
+        setBookmarkMnemonic: vi.fn(),
+        removeBookmark: vi.fn().mockResolvedValue(false),
+      };
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [FindInFilesComponent, QuickNavComponent],
+        providers: [{ provide: WORKSPACE_SEARCH_API, useValue: mockSearchApi }],
+      }).compileComponents();
+
+      const searchSvc = TestBed.inject(SearchReplaceService);
+      // Desktop/real backend must NOT leak fake recentFiles
+      expect(searchSvc.recentFiles().length).toBe(0);
+
+      const findFixture = TestBed.createComponent(FindInFilesComponent);
+      findFixture.detectChanges();
+      searchSvc.query.set('hello');
+      searchSvc.scopeKind.set('openFiles');
+      searchSvc.openFiles.set(['/repo/src/open.ts']);
+      findFixture.detectChanges();
+
+      const form = (findFixture.nativeElement as HTMLElement).querySelector(
+        'form.dc-find-controls',
+      ) as HTMLFormElement;
+      form.dispatchEvent(new Event('submit', { cancelable: true }));
+      await Promise.resolve();
+      expect(searchWorkspace).toHaveBeenCalledTimes(1);
+      const passedOpts = searchWorkspace.mock.calls[0]?.[1] as {
+        scope: { kind: string; value?: readonly string[] };
+      };
+      expect(passedOpts.scope).toEqual({ kind: 'openFiles', value: ['/repo/src/open.ts'] });
+
+      // 4. QuickNavComponent: Enter pressed while focus is on a mode button does NOT hijack Enter into selectRow
+      const navFixture = TestBed.createComponent(QuickNavComponent);
+      navFixture.componentRef.setInput('open', true);
+      navFixture.detectChanges();
+      const navigated: unknown[] = [];
+      navFixture.componentInstance.navigate.subscribe((t) => navigated.push(t));
+      const modeBtn = (navFixture.nativeElement as HTMLElement).querySelector(
+        'button[role="tab"]',
+      ) as HTMLButtonElement;
+      expect(modeBtn).toBeTruthy();
+      const enterOnBtn = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      modeBtn.dispatchEvent(enterOnBtn);
+      expect(enterOnBtn.defaultPrevented).toBe(false);
+      expect(navigated.length).toBe(0);
+    });
+
+    it('Prompt 076: navigateMatch scrolls off-screen hits, editor popups autofocus and close on Escape/outside-click, SVG copy notice matches, StructuredEditor preserves editor instance, and Inline Blame syncs two-way', async () => {
+      // 1. SuperEditorComponent.navigateMatch() scrolls primaryFirstLine to off-screen match on line 140
+      const lines150 = Array.from({ length: 150 }, (_, idx) =>
+        idx === 139 ? 'const TARGET_MATCH_140 = 140;' : `const line${idx + 1} = ${idx + 1};`,
+      ).join('\n');
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useFactory: () => new InMemoryEditorBackend() }],
+      }).compileComponents();
+      const edFixture = TestBed.createComponent(SuperEditorComponent);
+      edFixture.componentRef.setInput('initialBuffers', [
+        {
+          id: 'long-buf',
+          title: 'long.ts',
+          path: '/repo/long.ts',
+          text: lines150,
+          language: 'typeScript',
+        },
+      ]);
+      edFixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      edFixture.detectChanges();
+      const ed = edFixture.componentInstance;
+      expect(ed.primaryFirstLine()).toBe(1);
+      ed.onSearchQueryValue('TARGET_MATCH_140');
+      await new Promise((r) => setTimeout(r, 0));
+      await ed.navigateMatch(0);
+      expect(ed.primaryFirstLine()).toBeGreaterThan(80);
+
+      // 2. SuperEditor Escape closes activeColorPicker, signatureHelp, and activeHunkPeek
+      const imeEl = (edFixture.nativeElement as HTMLElement).querySelector(
+        'textarea.se-ime-capture',
+      ) as HTMLTextAreaElement;
+      expect(imeEl).toBeTruthy();
+
+      ed.activeColorPicker.set({
+        lineNumber: 1,
+        startCol: 0,
+        endCol: 7,
+        hex: '#2563eb',
+        raw: '#2563eb',
+      });
+      imeEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(ed.activeColorPicker()).toBeNull();
+
+      ed.signatureHelp.set({
+        signatures: [{ label: 'fn(a: number): void', parameters: ['a: number'] }],
+        activeSignature: 0,
+        activeParameter: 0,
+      });
+      imeEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(ed.signatureHelp()).toBeNull();
+
+      ed.activeHunkPeek.set({
+        kind: 'modified',
+        startLine: 1,
+        endLine: 1,
+        originalLines: ['old'],
+      });
+      imeEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(ed.activeHunkPeek()).toBeNull();
+
+      // 3. EditorFloatingOverlaysComponent autofocuses Inline Rename & Code Actions and closes on Escape
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [
+          EditorFloatingOverlaysComponent,
+          EditorClipboardPopupComponent,
+          EditorColorPickerComponent,
+          EditorSvgPreviewComponent,
+          StructuredEditorComponent,
+        ],
+      }).compileComponents();
+
+      const ovFixture = TestBed.createComponent(EditorFloatingOverlaysComponent);
+      ovFixture.componentRef.setInput('inlineRenameOpen', true);
+      ovFixture.componentRef.setInput('inlineRenameDraft', 'mySymbol');
+      ovFixture.detectChanges();
+      await Promise.resolve();
+      const renameInput = (ovFixture.nativeElement as HTMLElement).querySelector(
+        '.se-rename-input',
+      ) as HTMLInputElement;
+      expect(renameInput).toBeTruthy();
+      expect(document.activeElement).toBe(renameInput);
+      let renameCanceled = 0;
+      ovFixture.componentInstance.renameCanceled.subscribe(() => {
+        renameCanceled += 1;
+      });
+      renameInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(renameCanceled).toBe(1);
+
+      ovFixture.componentRef.setInput('inlineRenameOpen', false);
+      ovFixture.componentRef.setInput('codeActionsOpen', true);
+      ovFixture.componentRef.setInput('codeActions', [
+        { id: 'fix.1', title: 'Add missing import', category: 'quickfix' },
+      ]);
+      ovFixture.detectChanges();
+      await Promise.resolve();
+      const caItem = (ovFixture.nativeElement as HTMLElement).querySelector(
+        '.se-ca-item',
+      ) as HTMLButtonElement;
+      expect(caItem).toBeTruthy();
+      expect(document.activeElement).toBe(caItem);
+      let caClosed = 0;
+      ovFixture.componentInstance.codeActionsClosed.subscribe(() => {
+        caClosed += 1;
+      });
+      caItem.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(caClosed).toBe(1);
+
+      // 4. EditorClipboardPopupComponent autofocuses filter input and closes on Escape
+      const clipFixture = TestBed.createComponent(EditorClipboardPopupComponent);
+      clipFixture.componentRef.setInput('entries', [
+        { id: 'c1', text: 'hello world', preview: 'hello world', lineCount: 1, wholeLine: false },
+      ]);
+      clipFixture.detectChanges();
+      await Promise.resolve();
+      const clipInput = (clipFixture.nativeElement as HTMLElement).querySelector(
+        '.ov-clip-filter',
+      ) as HTMLInputElement;
+      expect(document.activeElement).toBe(clipInput);
+      let clipClosed = 0;
+      clipFixture.componentInstance.closed.subscribe(() => {
+        clipClosed += 1;
+      });
+      clipInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(clipClosed).toBe(1);
+
+      // 5. EditorColorPickerComponent closes on Escape and outside pointerdown
+      const cpFixture = TestBed.createComponent(EditorColorPickerComponent);
+      cpFixture.componentRef.setInput('request', {
+        lineNumber: 1,
+        startCol: 0,
+        endCol: 7,
+        hex: '#2563eb',
+        raw: '#2563eb',
+      });
+      cpFixture.detectChanges();
+      await Promise.resolve();
+      let cpClosed = 0;
+      cpFixture.componentInstance.closed.subscribe(() => {
+        cpClosed += 1;
+      });
+      document.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(cpClosed).toBe(1);
+
+      // 6. EditorSvgPreviewComponent copy notice matches template check icon condition
+      const svgFixture = TestBed.createComponent(EditorSvgPreviewComponent);
+      svgFixture.componentRef.setInput('source', '<svg viewBox="0 0 10 10"><circle r="4"/></svg>');
+      svgFixture.detectChanges();
+      await svgFixture.componentInstance.onCopyDataUri();
+      expect(svgFixture.componentInstance.actionNotice()).toBe('Copied Data URI');
+
+      // 7. StructuredEditorComponent preserves single <dc-super-editor> across source <-> split <-> preview
+      const structFixture = TestBed.createComponent(StructuredEditorComponent);
+      structFixture.componentRef.setInput('mode', 'json');
+      structFixture.componentRef.setInput('layout', 'split');
+      structFixture.componentRef.setInput('content', '{"a": 1}');
+      structFixture.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+      const editorElBefore = (structFixture.nativeElement as HTMLElement).querySelector(
+        'dc-super-editor',
+      );
+      expect(editorElBefore).toBeTruthy();
+      structFixture.componentInstance.layout.set('source');
+      structFixture.detectChanges();
+      structFixture.componentInstance.layout.set('preview');
+      structFixture.detectChanges();
+      structFixture.componentInstance.layout.set('split');
+      structFixture.detectChanges();
+      const editorElAfter = (structFixture.nativeElement as HTMLElement).querySelector(
+        'dc-super-editor',
+      );
+      expect(editorElAfter).toBe(editorElBefore);
+
+      // 8. IdeWorkbenchController.onShowInlineBlameChange syncs settingsStore and clears blame when disabled
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+      const appFixture = TestBed.createComponent(App);
+      appFixture.detectChanges();
+      const wb = appFixture.componentInstance.wb;
+      wb.onShowInlineBlameChange(false);
+      expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(false);
+      expect(wb.activeEditorBlameAnnotations()).toEqual([]);
+      wb.onShowInlineBlameChange(true);
+      expect(wb.settingsStore.committed().versionControl.showInlineBlame).toBe(true);
+      appFixture.destroy();
+    });
+
+    it('Prompt 077: Color Scheme resolves valid hex for all 32 tokens, Keymap syncs filter & Escape, Stripe settings sync bidirectionally, and all 9 options reach runtime consumers', async () => {
+      // 1. All 32 COLOR_SCHEME_TOKENS have a cssVar mapping and resolveTokenStyleToHex never returns var(...)
+      expect(COLOR_SCHEME_TOKENS.length).toBeGreaterThanOrEqual(32);
+      for (const token of COLOR_SCHEME_TOKENS) {
+        expect(token.cssVar, `Missing cssVar on ${token.id}`).toBeTruthy();
+        const style = resolveTokenStyleToHex(token.id, {});
+        if (style.foreground !== null) {
+          expect(style.foreground).toMatch(/^#[0-9a-f]{6}$/i);
+          expect(style.foreground).not.toContain('var(');
+        }
+        if (style.background !== null) {
+          expect(style.background).toMatch(/^#[0-9a-f]{6}$/i);
+          expect(style.background).not.toContain('var(');
+        }
+      }
+      expect(resolveCssColorToHex('#abc')).toBe('#aabbcc');
+      expect(resolveCssColorToHex('rgb(37, 99, 235)')).toBe('#2563eb');
+
+      // 2. Keymap filter updates selectedActionId to a visible row (or null when empty), and Escape clears search without closing Settings
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [SettingsDialogComponent, SettingsKeymapPageComponent],
+      }).compileComponents();
+
+      const actionCatalog = TestBed.inject(ActionCatalogService);
+      const kmFixture = TestBed.createComponent(SettingsKeymapPageComponent);
+      kmFixture.detectChanges();
+      const km = kmFixture.componentInstance;
+      expect(km.selectedActionId()).toBeTruthy();
+
+      const allActions = actionCatalog.actions();
+      const targetAction = allActions[allActions.length - 1];
+      expect(targetAction).toBeTruthy();
+      km.filterQuery.set(targetAction.id);
+      kmFixture.detectChanges();
+      expect(km.selectedActionId()).toBe(targetAction.id);
+
+      km.filterQuery.set('___nonexistent_action___');
+      kmFixture.detectChanges();
+      expect(km.selectedActionId()).toBeNull();
+
+      const kmEsc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        cancelable: true,
+        bubbles: true,
+      });
+      km.onSearchKeydown(kmEsc);
+      expect(kmEsc.defaultPrevented).toBe(true);
+      expect(km.filterQuery()).toBe('');
+
+      // SettingsDialog 1st Escape in non-empty search clears search without closing dialog
+      const dlgFixture = TestBed.createComponent(SettingsDialogComponent);
+      dlgFixture.componentRef.setInput('open', true);
+      dlgFixture.detectChanges();
+      let dlgClosed = 0;
+      dlgFixture.componentInstance.closed.subscribe(() => {
+        dlgClosed += 1;
+      });
+      dlgFixture.componentInstance.searchQuery.set('keymap');
+      const dlgEsc = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        cancelable: true,
+        bubbles: true,
+      });
+      dlgFixture.componentInstance.onSearchEscape(dlgEsc);
+      expect(dlgEsc.defaultPrevented).toBe(true);
+      expect(dlgFixture.componentInstance.searchQuery()).toBe('');
+      expect(dlgClosed).toBe(0);
+
+      // 3. Tool-window stripe style & showToolWindowNames stay bidirectionally synchronized
+      const settingsStore = TestBed.inject(SettingsStoreService);
+      settingsStore.patchAppearance({ toolWindowStripeStyle: 'iconsAndLabels' });
+      settingsStore.apply();
+      expect(settingsStore.committed().appearance.showToolWindowNames).toBe(true);
+      expect(document.documentElement.getAttribute('data-dc-stripe-style')).toBe('iconsAndLabels');
+      expect(document.documentElement.getAttribute('data-dc-toolwindow-names')).toBe('true');
+
+      settingsStore.patchAppearance({ showToolWindowNames: false });
+      settingsStore.apply();
+      expect(settingsStore.committed().appearance.toolWindowStripeStyle).toBe('iconsOnly');
+      expect(document.documentElement.getAttribute('data-dc-stripe-style')).toBe('iconsOnly');
+      expect(document.documentElement.getAttribute('data-dc-toolwindow-names')).toBe('false');
+
+      // 4. All 9 previously dead runtime options reach their consumers
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+      const appFixture = TestBed.createComponent(App);
+      appFixture.detectChanges();
+      const appStore = TestBed.inject(SettingsStoreService);
+      const lsp = TestBed.inject(LspService);
+      const db = TestBed.inject(DatabaseService);
+      const ai = TestBed.inject(AiAssistantService);
+
+      appStore.patchAppearance({ supportScreenReaders: true });
+      appStore.patchEditorAppearance({
+        tagTreeHighlighting: true,
+        tagTreeLevels: 5,
+        tagTreeOpacity: 0.4,
+      });
+      appStore.patchVersionControl({ signCommits: true });
+      appStore.patchLanguagesAndTools({
+        tsServerMode: 'disabled',
+        sqlDefaultDialect: 'mysql',
+        aiDefaultProvider: 'gemini-cli',
+        aiInlineCompletionEnabled: false,
+      });
+      appStore.apply();
+      appFixture.detectChanges();
+      await Promise.resolve();
+
+      expect(document.documentElement.getAttribute('data-dc-screen-reader')).toBe('true');
+      expect(lsp.tsServerMode()).toBe('disabled');
+      expect(db.defaultDialect()).toBe('mysql');
+      expect(ai.preferredProviderSetting()).toBe('gemini-cli');
+
+      // SuperEditor consumes inlineCompletionEnabled, screenReaderMode, and tagTreeHighlighting
+      const edHost = (appFixture.nativeElement as HTMLElement).querySelector('dc-super-editor');
+      expect(edHost?.getAttribute('data-screen-reader')).toBe('true');
+      expect(edHost?.getAttribute('data-tag-tree')).toBe('true');
+      expect(appFixture.componentInstance.wb.editorRef()?.inlineCompletionEnabled()).toBe(false);
+      expect(appFixture.componentInstance.wb.editorRef()?.activeGhostText()).toBeNull();
+      expect(appStore.committed().versionControl.signCommits).toBe(true);
+
+      // GitBrowserComponent forwards signCommits to backend.commit()
+      const commitSpy = vi.fn().mockResolvedValue('abc1234567890');
+      const mockGit = new InMemoryGitBackend();
+      mockGit.commit = commitSpy;
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [GitBrowserComponent],
+        providers: [{ provide: GIT_BACKEND_API, useValue: mockGit }],
+      }).compileComponents();
+      const gbFixture = TestBed.createComponent(GitBrowserComponent);
+      gbFixture.componentRef.setInput('signCommits', true);
+      gbFixture.detectChanges();
+      gbFixture.componentInstance.commitMessage.set('feat: signed commit');
+      await gbFixture.componentInstance.submitCommit(false);
+      expect(commitSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        'feat: signed commit',
+        false,
+        true,
+      );
+
+      appFixture.destroy();
+    });
 
     it.fails(
       'Prompt 078: ArchitectureGraphService clears cached liveLevelSeeds when switching to another workspace',

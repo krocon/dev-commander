@@ -125,7 +125,17 @@
                 wb.settingsStore.committed().editorAppearance.fullLineHeightCaret
               "
               [showColorPreviews]="wb.settingsStore.committed().editorAppearance.cssColorPreview"
+              [tagTreeHighlighting]="
+                wb.settingsStore.committed().editorAppearance.tagTreeHighlighting
+              "
+              [tagTreeLevels]="wb.settingsStore.committed().editorAppearance.tagTreeLevels"
+              [tagTreeOpacity]="wb.settingsStore.committed().editorAppearance.tagTreeOpacity"
+              [inlineCompletionEnabled]="
+                wb.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled
+              "
+              [screenReaderMode]="wb.settingsStore.committed().appearance.supportScreenReaders"
               [showInlineBlame]="wb.settingsStore.committed().versionControl.showInlineBlame"
+              (showInlineBlameChange)="wb.onShowInlineBlameChange($event)"
               [gitHunks]="wb.activeEditorGitHunks()"
               [blameAnnotations]="wb.activeEditorBlameAnnotations()"
               [breakpoints]="wb.activeEditorBreakpoints()"

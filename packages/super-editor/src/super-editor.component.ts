@@ -44,6 +44,7 @@ import {
   detectLanguageFromPath,
 } from './editor-backend.api';
 import { ClipboardHistoryEntry, EditorClipboardService } from './editor-clipboard.service';
+import { analyzeHtmlTagTree } from './structured-modes';
 import {
   ActiveColorPickerRequest,
   EditorColorPickerComponent,
@@ -158,10 +159,13 @@ const IS_MAC =
     class: 'dc-super-editor-host',
     '[style.--ed-font-size.px]': 'fontSize()',
     '[style.--ed-caret-blink-ms.ms]': 'caretBlinkMs()',
+    '[style.--ed-tag-tree-opacity]': 'tagTreeOpacity()',
     '[attr.data-show-line-numbers]': 'showLineNumbers()',
     '[attr.data-caret-blink]': 'caretBlinkEnabled()',
     '[attr.data-caret-full-height]': 'fullLineHeightCaret()',
     '[attr.data-show-color-previews]': 'showColorPreviews()',
+    '[attr.data-screen-reader]': 'screenReaderMode()',
+    '[attr.data-tag-tree]': 'tagTreeHighlighting()',
     '[class.se-ligatures]': 'fontLigatures()',
     '[class.se-word-wrap]': 'wordWrap()',
     '[class.se-unfocused]': '!editorFocused()',
@@ -438,6 +442,7 @@ const IS_MAC =
                     [class.active-line]="line.isActiveLine"
                     [class.debug-line]="line.isDebugLine"
                     [class.whole-line-deco]="line.hasWholeLineDeco"
+                    [attr.data-tag-depth]="tagDepthForLine(line.lineNumber)"
                   >
                     <div
                       class="se-gutter"
@@ -650,7 +655,7 @@ const IS_MAC =
                       [hunk]="peekHunk"
                       (stageHunk)="stageGitHunk.emit($event)"
                       (revertHunk)="revertGitHunk.emit($event)"
-                      (closed)="activeHunkPeek.set(null)"
+                      (closed)="closeHunkPeek()"
                     />
                   }
 
@@ -1016,9 +1021,10 @@ const IS_MAC =
           (peekRequested)="openPeekDefinition()"
           (renameRequested)="openInlineRename()"
           (codeActionSelected)="applyCodeAction($event)"
+          (codeActionsClosed)="closeCodeActions()"
           (renameDraftChange)="inlineRenameDraft.set($event)"
           (renameCommitted)="commitInlineRename()"
-          (renameCanceled)="inlineRenameOpen.set(false)"
+          (renameCanceled)="cancelInlineRename()"
         />
 
         @if (activeColorPicker(); as colorReq) {
@@ -1030,7 +1036,7 @@ const IS_MAC =
             [containerWidth]="viewportWidthPx()"
             [containerHeight]="viewportHeightPx()"
             (applied)="applyColorPicker($event)"
-            (closed)="activeColorPicker.set(null)"
+            (closed)="closeColorPicker()"
           />
         }
 
@@ -1043,7 +1049,7 @@ const IS_MAC =
             [containerWidth]="viewportWidthPx()"
             [containerHeight]="viewportHeightPx()"
             (selected)="pasteFromHistory($event)"
-            (closed)="clipboardHistoryOpen.set(false)"
+            (closed)="closeClipboardHistory()"
           />
         }
 
@@ -1054,7 +1060,7 @@ const IS_MAC =
             [hasOverride]="hasFileTypeOverride(targetBuf.id)"
             (languageSelected)="applyFileTypeOverride(targetBuf.id, $event)"
             (reverted)="revertFileTypeOverride(targetBuf.id)"
-            (closed)="fileTypePickerBufferId.set(null)"
+            (closed)="closeFileTypePicker()"
           />
         }
 
@@ -1062,12 +1068,17 @@ const IS_MAC =
           <dc-editor-encoding-picker
             [currentEncoding]="primaryFrame()?.encoding ?? 'utf8'"
             (encodingSelected)="applyEncodingChange($event)"
-            (closed)="encodingPickerOpen.set(false)"
+            (closed)="closeEncodingPicker()"
           />
         }
       </div>
 
       <!-- Clickable Status Strip (hidden when host IDE provides a unified status bar) -->
+      @if (screenReaderMode()) {
+        <div class="se-sr-only" role="status" aria-live="polite">
+          {{ screenReaderStatus() }}
+        </div>
+      }
       @if (showStatusBar()) {
         <footer class="se-status" aria-label="Editor status bar">
           <div class="se-status-left">
@@ -1885,8 +1896,8 @@ const IS_MAC =
       padding: 1px 7px;
       border: none;
       border-radius: 999px;
-      background: var(--dc-bg-control);
-      color: var(--dc-text-muted);
+      background: var(--ed-token-folded-bg, var(--dc-bg-control));
+      color: var(--ed-token-folded, var(--dc-text-muted));
       font-family: var(--dc-font-ui);
       font-size: 10px;
       cursor: pointer;
@@ -1954,13 +1965,19 @@ const IS_MAC =
     }
 
     .se-error-lens[data-severity='error'] {
-      color: var(--dc-danger);
-      background: color-mix(in srgb, var(--dc-danger) 14%, transparent);
+      color: var(--ed-diag-error, var(--dc-danger));
+      background: var(
+        --ed-diag-error-bg,
+        color-mix(in srgb, var(--ed-diag-error, var(--dc-danger)) 14%, transparent)
+      );
     }
 
     .se-error-lens[data-severity='warning'] {
-      color: var(--dc-warning);
-      background: color-mix(in srgb, var(--dc-warning) 14%, transparent);
+      color: var(--ed-diag-warning, var(--dc-warning));
+      background: var(
+        --ed-diag-warning-bg,
+        color-mix(in srgb, var(--ed-diag-warning, var(--dc-warning)) 14%, transparent)
+      );
     }
 
     .se-remote-sel {
@@ -2134,26 +2151,104 @@ const IS_MAC =
     }
 
     .deco-error {
-      text-decoration: underline wavy var(--dc-danger);
+      color: var(--ed-diag-error, inherit);
+      background: var(--ed-diag-error-bg, transparent);
+      text-decoration: var(
+        --ed-diag-error-deco,
+        underline wavy var(--ed-diag-error, var(--dc-danger))
+      );
     }
     .deco-warning {
-      text-decoration: underline wavy var(--dc-warning);
+      color: var(--ed-diag-warning, inherit);
+      background: var(--ed-diag-warning-bg, transparent);
+      text-decoration: var(
+        --ed-diag-warning-deco,
+        underline wavy var(--ed-diag-warning, var(--dc-warning))
+      );
     }
     .deco-info {
-      text-decoration: underline dotted var(--dc-accent);
+      color: var(--ed-diag-weak-warning, inherit);
+      text-decoration: var(
+        --ed-diag-weak-warning-deco,
+        underline dotted var(--ed-diag-weak-warning, var(--dc-accent))
+      );
     }
     .deco-hint {
-      text-decoration: underline dotted var(--dc-text-muted);
+      text-decoration: underline dotted var(--ed-diag-weak-warning, var(--dc-text-muted));
     }
     .deco-deprecated {
-      text-decoration: line-through;
+      color: var(--ed-token-deprecated, inherit);
+      text-decoration: var(--ed-token-deprecated-deco, line-through);
     }
     .deco-unused {
+      color: var(--ed-token-unused, inherit);
       opacity: 0.65;
     }
     .deco-search-hit {
-      background: var(--ed-selection);
+      color: var(--ed-search-match, inherit);
+      background: var(--ed-search-match-bg, var(--ed-selection));
       border-radius: 2px;
+    }
+
+    .se-row[data-tag-depth='1'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-1) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+    .se-row[data-tag-depth='2'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-2) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+    .se-row[data-tag-depth='3'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-3) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+    .se-row[data-tag-depth='4'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-4) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+    .se-row[data-tag-depth='5'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-5) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+    .se-row[data-tag-depth='6'] .se-code-line {
+      box-shadow: inset 3px 0 0
+        color-mix(
+          in srgb,
+          var(--ed-bracket-6) calc(var(--ed-tag-tree-opacity, 0.25) * 100%),
+          transparent
+        );
+    }
+
+    .se-sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     .se-status {
@@ -2334,6 +2429,11 @@ export class SuperEditorComponent {
   readonly showColorPreviews = input<boolean>(true);
   readonly mouseWheelZoom = input<boolean>(true);
   readonly dragAndDropCode = input<boolean>(true);
+  readonly inlineCompletionEnabled = input<boolean>(true);
+  readonly screenReaderMode = input<boolean>(false);
+  readonly tagTreeHighlighting = input<boolean>(true);
+  readonly tagTreeLevels = input<number>(4);
+  readonly tagTreeOpacity = input<number>(0.25);
   readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();
@@ -2685,11 +2785,53 @@ export class SuperEditorComponent {
   });
 
   readonly activeGhostText = computed<string | null>(() => {
+    if (!this.inlineCompletionEnabled()) return null;
     const frame = this.primaryFrame();
     const text = this.activeBufferFullText();
     if (!frame || !text || !this.editorFocused() || this.readOnly()) return null;
     return this.intelligence.provideGhostCompletion(text, frame.language, frame.caret);
   });
+
+  readonly primaryTagTreeDepthMap = computed<ReadonlyMap<number, number>>(() => {
+    const map = new Map<number, number>();
+    if (!this.tagTreeHighlighting() || this.largeFileMode()) {
+      return map;
+    }
+    const frame = this.primaryFrame();
+    if (!frame || (frame.language !== 'html' && frame.language !== 'xml')) {
+      return map;
+    }
+    const maxLevels = Math.max(1, Math.min(6, Math.round(this.tagTreeLevels())));
+    const spans = analyzeHtmlTagTree(this.activeBufferFullText(), maxLevels);
+    for (const span of spans) {
+      const clampedDepth = Math.min(maxLevels, Math.max(1, span.depth));
+      for (let ln = span.startLine; ln <= span.endLine; ln += 1) {
+        const existing = map.get(ln) ?? 0;
+        if (clampedDepth > existing) {
+          map.set(ln, clampedDepth);
+        }
+      }
+    }
+    return map;
+  });
+
+  readonly screenReaderStatus = computed<string>(() => {
+    if (!this.screenReaderMode()) {
+      return '';
+    }
+    const buf = this.activeBuffer();
+    const frame = this.primaryFrame();
+    if (!buf || !frame) {
+      return 'Editor empty';
+    }
+    const lineDiag = this.inlineDiagnostics().find((d) => d.lineNumber === frame.caret.line);
+    const diagText = lineDiag ? ` - ${lineDiag.severity}: ${lineDiag.message}` : '';
+    return `${buf.title}, line ${frame.caret.line}, column ${frame.caret.column}${diagText}`;
+  });
+
+  tagDepthForLine(lineNumber: number): number | null {
+    return this.primaryTagTreeDepthMap().get(lineNumber) ?? null;
+  }
 
   readonly primaryLines = computed(() =>
     buildRenderedLines(this.primaryFrame(), {
@@ -4034,6 +4176,42 @@ export class SuperEditorComponent {
     this.activeColorPicker.set(null);
     await this.refreshBufferList();
     await this.syncActiveBufferText();
+    this.focusImeInput();
+  }
+
+  closeColorPicker(): void {
+    this.activeColorPicker.set(null);
+    this.focusImeInput();
+  }
+
+  closeClipboardHistory(): void {
+    this.clipboardHistoryOpen.set(false);
+    this.focusImeInput();
+  }
+
+  closeCodeActions(): void {
+    this.codeActionsOpen.set(false);
+    this.focusImeInput();
+  }
+
+  cancelInlineRename(): void {
+    this.inlineRenameOpen.set(false);
+    this.focusImeInput();
+  }
+
+  closeHunkPeek(): void {
+    this.activeHunkPeek.set(null);
+    this.focusImeInput();
+  }
+
+  closeFileTypePicker(): void {
+    this.fileTypePickerBufferId.set(null);
+    this.focusImeInput();
+  }
+
+  closeEncodingPicker(): void {
+    this.encodingPickerOpen.set(false);
+    this.focusImeInput();
   }
 
   async openFind(withReplace: boolean): Promise<void> {
@@ -4094,6 +4272,7 @@ export class SuperEditorComponent {
     if (!target) return;
     const frame = await this.backend.setSelection(id, target.start, target.end);
     this.primaryFrame.set(frame);
+    await this.ensureCaretVisible(frame.caret.line, frame.caret.column, 'primary');
   }
 
   async replaceCurrentMatch(): Promise<void> {
@@ -4349,6 +4528,7 @@ export class SuperEditorComponent {
       nextName === this.inlineRenameOriginal ||
       !this.guardWritable()
     ) {
+      this.focusImeInput();
       return;
     }
 
@@ -5787,17 +5967,23 @@ export class SuperEditorComponent {
     if (key === 'Escape' && !event.shiftKey && !mod && !event.altKey) {
       event.preventDefault();
       if (this.fileTypePickerBufferId()) {
-        this.fileTypePickerBufferId.set(null);
+        this.closeFileTypePicker();
       } else if (this.encodingPickerOpen()) {
-        this.encodingPickerOpen.set(false);
+        this.closeEncodingPicker();
+      } else if (this.activeColorPicker()) {
+        this.closeColorPicker();
       } else if (this.clipboardHistoryOpen()) {
-        this.clipboardHistoryOpen.set(false);
+        this.closeClipboardHistory();
       } else if (this.inlineRenameOpen()) {
-        this.inlineRenameOpen.set(false);
+        this.cancelInlineRename();
       } else if (this.codeActionsOpen()) {
-        this.codeActionsOpen.set(false);
+        this.closeCodeActions();
+      } else if (this.signatureHelp()) {
+        this.signatureHelp.set(null);
       } else if (this.hoverCard()) {
         this.hoverCard.set(null);
+      } else if (this.activeHunkPeek()) {
+        this.closeHunkPeek();
       } else if (this.peekLocations().length > 0) {
         this.peekLocations.set([]);
         this.peekAnchorLine.set(null);
@@ -6045,11 +6231,11 @@ export class SuperEditorComponent {
     return { line: bestLine.lineNumber, column: col };
   }
 
-  private ensureCaretVisible(
+  private async ensureCaretVisible(
     lineNumber: number,
     column?: number,
     pane: EditorViewId = 'primary',
-  ): void {
+  ): Promise<void> {
     const first = pane === 'secondary' ? this.secondaryFirstLine() : this.primaryFirstLine();
     const visible = this.effectiveVisibleRows();
     let changed = false;
@@ -6092,8 +6278,8 @@ export class SuperEditorComponent {
     }
 
     if (changed) {
-      if (pane === 'secondary') void this.refreshSecondaryFrame();
-      else void this.refreshPrimaryFrame();
+      if (pane === 'secondary') await this.refreshSecondaryFrame();
+      else await this.refreshPrimaryFrame();
     }
   }
 

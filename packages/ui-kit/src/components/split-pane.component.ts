@@ -10,7 +10,12 @@ import { SplitDirection } from '../layout.service';
       [class.horizontal]="direction() === 'horizontal'"
       [class.vertical]="direction() === 'vertical'"
     >
-      <div class="dc-split-first" [style.flexBasis.%]="ratio() * 100">
+      <div
+        class="dc-split-first"
+        [hidden]="!showFirst()"
+        [class.dc-split-solo]="showFirst() && !showSecond()"
+        [style.flexBasis.%]="showSecond() ? ratio() * 100 : null"
+      >
         <ng-content select="[dcSplitFirst]" />
       </div>
 
@@ -18,6 +23,7 @@ import { SplitDirection } from '../layout.service';
         class="dc-split-handle"
         role="separator"
         tabindex="0"
+        [hidden]="!showFirst() || !showSecond()"
         [attr.aria-label]="ariaLabel()"
         [attr.aria-orientation]="direction() === 'horizontal' ? 'vertical' : 'horizontal'"
         [attr.aria-valuenow]="Math.round(ratio() * 100)"
@@ -27,7 +33,7 @@ import { SplitDirection } from '../layout.service';
         (keydown)="onKeydown($event)"
       ></div>
 
-      <div class="dc-split-second">
+      <div class="dc-split-second" [hidden]="!showSecond()">
         <ng-content select="[dcSplitSecond]" />
       </div>
     </div>
@@ -76,6 +82,16 @@ import { SplitDirection } from '../layout.service';
       flex-shrink: 0;
     }
 
+    .dc-split-first.dc-split-solo {
+      flex: 1 1 0;
+    }
+
+    .dc-split-first[hidden],
+    .dc-split-second[hidden],
+    .dc-split-handle[hidden] {
+      display: none;
+    }
+
     .dc-split-second {
       flex: 1 1 0;
     }
@@ -113,6 +129,8 @@ export class SplitPaneComponent {
   readonly direction = input<SplitDirection>('horizontal');
   readonly ratio = model<number>(0.5);
   readonly ariaLabel = input<string>('Resize split pane');
+  readonly showFirst = input<boolean>(true);
+  readonly showSecond = input<boolean>(true);
   protected readonly Math = Math;
 
   private readonly destroyRef = inject(DestroyRef);

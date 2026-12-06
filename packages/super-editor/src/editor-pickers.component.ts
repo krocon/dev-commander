@@ -57,7 +57,7 @@ export interface EncodingSelectionEvent {
           aria-label="Filter file types"
           [value]="filter()"
           (input)="onFilter($event)"
-          (keydown.escape)="closed.emit()"
+          (keydown.escape)="onEscape($event)"
         />
       </div>
       @if (hasOverride()) {
@@ -99,6 +99,9 @@ export interface EncodingSelectionEvent {
       top: 40px;
       z-index: 60;
       width: 310px;
+      max-height: calc(100% - 48px);
+      display: flex;
+      flex-direction: column;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       border: 1px solid var(--dc-border);
@@ -190,6 +193,8 @@ export interface EncodingSelectionEvent {
     }
 
     .pk-list {
+      flex: 1 1 auto;
+      min-height: 0;
       max-height: 240px;
       overflow-y: auto;
       padding: 4px;
@@ -265,6 +270,12 @@ export class EditorFileTypePickerComponent {
   onFilter(event: Event): void {
     this.filter.set((event.target as HTMLInputElement).value);
   }
+
+  onEscape(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.closed.emit();
+  }
 }
 
 @Component({
@@ -274,7 +285,13 @@ export class EditorFileTypePickerComponent {
     '(window:keydown.escape)': 'closed.emit()',
   },
   template: `
-    <div class="enc-card" role="dialog" aria-label="File Encoding Conversion">
+    <div
+      #encCard
+      class="enc-card"
+      role="dialog"
+      tabindex="-1"
+      aria-label="File Encoding Conversion"
+    >
       <header class="enc-head">
         <span class="enc-title">
           <dc-icon name="code" [size]="13" tone="accent" />
@@ -340,6 +357,9 @@ export class EditorFileTypePickerComponent {
       bottom: 34px;
       z-index: 60;
       width: 320px;
+      max-height: calc(100% - 48px);
+      display: flex;
+      flex-direction: column;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       border: 1px solid var(--dc-border);
@@ -401,6 +421,8 @@ export class EditorFileTypePickerComponent {
     }
 
     .enc-list {
+      flex: 1 1 auto;
+      min-height: 0;
       max-height: 240px;
       overflow-y: auto;
       padding: 4px;
@@ -453,6 +475,11 @@ export class EditorEncodingPickerComponent {
 
   readonly mode = signal<'reopen' | 'save'>('reopen');
   readonly encodings = EDITOR_ENCODING_OPTIONS;
+  private readonly encCardRef = viewChild<ElementRef<HTMLElement>>('encCard');
+
+  constructor() {
+    queueMicrotask(() => this.encCardRef()?.nativeElement.focus());
+  }
 
   selectEncoding(opt: EditorEncodingOption): void {
     this.encodingSelected.emit({ encoding: opt.id, mode: this.mode() });

@@ -365,319 +365,161 @@ function flattenXmlNodeTree(root: XmlNode | null, maxNodes = 2000): FlattenedXml
         }
       }
 
-      <!-- Main Workspace Area: Source | Split | Preview -->
+      <!-- Main Workspace Area: Source | Split | Preview (single persistent SuperEditor across layouts) -->
       <div class="se-struct-body">
-        @switch (layout()) {
-          @case ('source') {
-            <div class="se-source-pane">
-              <dc-super-editor
-                #sourceSuperEditor
-                class="se-source-super"
-                [initialBuffers]="initialEditorBuffers()"
-                [showStatusBar]="false"
-                [minimapEnabled]="false"
-                (activeFrameChange)="onSuperEditorFrame($event)"
-              />
-            </div>
-          }
+        <dc-split-pane
+          direction="horizontal"
+          [ratio]="splitRatio()"
+          [showFirst]="layout() !== 'preview'"
+          [showSecond]="layout() !== 'source'"
+          (ratioChange)="splitRatio.set($event)"
+        >
+          <div dcSplitFirst class="se-source-pane">
+            <dc-super-editor
+              #sourceSuperEditor
+              class="se-source-super"
+              [initialBuffers]="initialEditorBuffers()"
+              [showStatusBar]="false"
+              [minimapEnabled]="false"
+              (activeFrameChange)="onSuperEditorFrame($event)"
+            />
+          </div>
 
-          @case ('preview') {
-            <div class="se-preview-pane">
-              @switch (mode()) {
-                @case ('json') {
-                  <div class="se-json-inspector">
-                    <div class="se-json-subtabs" role="tablist" aria-label="JSON preview mode">
-                      <button
-                        type="button"
-                        role="tab"
-                        class="se-chip-btn"
-                        [class.active]="jsonPreviewTab() === 'tree'"
-                        [attr.aria-selected]="jsonPreviewTab() === 'tree'"
-                        (click)="jsonPreviewTab.set('tree')"
-                      >
-                        Tree ({{ jsonTreeNodes().length }})
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        class="se-chip-btn"
-                        [class.active]="jsonPreviewTab() === 'table'"
-                        [attr.aria-selected]="jsonPreviewTab() === 'table'"
-                        [disabled]="!jsonTableData()"
-                        (click)="jsonPreviewTab.set('table')"
-                      >
-                        Table
-                        @if (jsonTableData(); as tbl) {
-                          ({{ tbl.totalRows }})
-                        }
-                      </button>
-                    </div>
+          <div dcSplitSecond class="se-preview-pane">
+            @switch (mode()) {
+              @case ('json') {
+                <div class="se-json-inspector">
+                  <div class="se-json-subtabs" role="tablist" aria-label="JSON preview mode">
+                    <button
+                      type="button"
+                      role="tab"
+                      class="se-chip-btn"
+                      [class.active]="jsonPreviewTab() === 'tree'"
+                      [attr.aria-selected]="jsonPreviewTab() === 'tree'"
+                      (click)="jsonPreviewTab.set('tree')"
+                    >
+                      Tree ({{ jsonTreeNodes().length }})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="se-chip-btn"
+                      [class.active]="jsonPreviewTab() === 'table'"
+                      [attr.aria-selected]="jsonPreviewTab() === 'table'"
+                      [disabled]="!jsonTableData()"
+                      (click)="jsonPreviewTab.set('table')"
+                    >
+                      Table
+                      @if (jsonTableData(); as tbl) {
+                        ({{ tbl.totalRows }})
+                      }
+                    </button>
+                  </div>
 
-                    @if (jsonPathQuery().trim()) {
-                      <div class="se-query-results" aria-label="JSONPath query results">
-                        @if (jsonPathResult().error; as err) {
-                          <div class="se-error-inline">{{ err }}</div>
-                        } @else {
-                          @for (match of jsonPathResult().matches; track match.path) {
-                            <div class="se-match-row">
-                              <span class="se-match-path">{{ match.path }}</span>
-                              <span class="se-match-val">{{ match.valuePreview }}</span>
-                            </div>
-                          }
-                        }
-                      </div>
-                    }
-
-                    @if (jsonPreviewTab() === 'table' && jsonTableModel(); as tblModel) {
-                      <div class="se-grid-wrap">
-                        <dc-data-grid
-                          ariaLabel="JSON array table view"
-                          [tableModel]="tblModel"
-                          [tableOptions]="jsonTableOptions"
-                          [(tableApi)]="jsonTableApi"
-                        />
-                      </div>
-                    } @else {
-                      <div class="se-tree-list" role="tree" aria-label="JSON structure tree">
-                        @for (node of jsonTreeNodes(); track node.path) {
-                          <div
-                            class="se-tree-row"
-                            role="treeitem"
-                            aria-selected="false"
-                            [style.paddingLeft.px]="10 + node.depth * 14"
-                          >
-                            <span class="se-tree-key">{{ node.key }}</span>
-                            <span class="se-tree-kind">{{ node.kind }}</span>
-                            <span class="se-tree-val">{{ node.valuePreview }}</span>
+                  @if (jsonPathQuery().trim()) {
+                    <div class="se-query-results" aria-label="JSONPath query results">
+                      @if (jsonPathResult().error; as err) {
+                        <div class="se-error-inline">{{ err }}</div>
+                      } @else {
+                        @for (match of jsonPathResult().matches; track match.path) {
+                          <div class="se-match-row">
+                            <span class="se-match-path">{{ match.path }}</span>
+                            <span class="se-match-val">{{ match.valuePreview }}</span>
                           </div>
                         }
-                      </div>
-                    }
-                  </div>
-                }
+                      }
+                    </div>
+                  }
 
-                @case ('xml') {
-                  <div class="se-xml-inspector">
-                    @if (xpathQuery().trim()) {
-                      <div class="se-query-results" aria-label="XPath query results">
-                        @if (xpathResult().error; as err) {
-                          <div class="se-error-inline">{{ err }}</div>
-                        } @else {
-                          @for (
-                            match of xpathResult().matches;
-                            track match.path + ':' + match.line
-                          ) {
-                            <div class="se-match-row">
-                              <span class="se-match-path">{{ match.path }}</span>
-                              <span class="se-match-val">{{ match.value || match.name }}</span>
-                            </div>
-                          }
-                        }
-                      </div>
-                    }
-                    <div class="se-tree-list" role="tree" aria-label="XML element tree">
-                      @for (row of xmlTreeRows(); track row.key) {
+                  @if (jsonPreviewTab() === 'table' && jsonTableModel(); as tblModel) {
+                    <div class="se-grid-wrap">
+                      <dc-data-grid
+                        ariaLabel="JSON array table view"
+                        [tableModel]="tblModel"
+                        [tableOptions]="jsonTableOptions"
+                        [(tableApi)]="jsonTableApi"
+                      />
+                    </div>
+                  } @else {
+                    <div class="se-tree-list" role="tree" aria-label="JSON structure tree">
+                      @for (node of jsonTreeNodes(); track node.path) {
                         <div
                           class="se-tree-row"
                           role="treeitem"
                           aria-selected="false"
-                          [style.paddingLeft.px]="10 + row.depth * 14"
+                          [style.paddingLeft.px]="10 + node.depth * 14"
                         >
-                          <span class="se-tree-key">&lt;{{ row.tag }}&gt;</span>
-                          @if (row.attrSummary) {
-                            <span class="se-tree-kind">{{ row.attrSummary }}</span>
-                          }
-                          @if (row.textPreview) {
-                            <span class="se-tree-val">{{ row.textPreview }}</span>
-                          }
-                          <span class="se-tree-line">L{{ row.line }}</span>
-                        </div>
-                      }
-                    </div>
-                  </div>
-                }
-
-                @case ('html') {
-                  <div class="se-html-stage">
-                    <iframe
-                      #htmlPreviewFrame
-                      class="se-html-frame"
-                      sandbox="allow-scripts"
-                      title="Sandboxed HTML live preview"
-                      [style.width]="htmlViewport()"
-                    ></iframe>
-                  </div>
-                }
-
-                @case ('markdown') {
-                  <article
-                    #markdownPreview
-                    class="se-md-preview"
-                    aria-label="Markdown live preview"
-                    (scroll)="onPreviewScroll()"
-                  ></article>
-                }
-              }
-            </div>
-          }
-
-          @case ('split') {
-            <dc-split-pane
-              direction="horizontal"
-              [ratio]="splitRatio()"
-              (ratioChange)="splitRatio.set($event)"
-            >
-              <div dcSplitFirst class="se-source-pane">
-                <dc-super-editor
-                  #sourceSuperEditor
-                  class="se-source-super"
-                  [initialBuffers]="initialEditorBuffers()"
-                  [showStatusBar]="false"
-                  [minimapEnabled]="false"
-                  (activeFrameChange)="onSuperEditorFrame($event)"
-                />
-              </div>
-
-              <div dcSplitSecond class="se-preview-pane">
-                @switch (mode()) {
-                  @case ('json') {
-                    <div class="se-json-inspector">
-                      <div class="se-json-subtabs" role="tablist" aria-label="JSON preview mode">
-                        <button
-                          type="button"
-                          role="tab"
-                          class="se-chip-btn"
-                          [class.active]="jsonPreviewTab() === 'tree'"
-                          [attr.aria-selected]="jsonPreviewTab() === 'tree'"
-                          (click)="jsonPreviewTab.set('tree')"
-                        >
-                          Tree ({{ jsonTreeNodes().length }})
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          class="se-chip-btn"
-                          [class.active]="jsonPreviewTab() === 'table'"
-                          [attr.aria-selected]="jsonPreviewTab() === 'table'"
-                          [disabled]="!jsonTableData()"
-                          (click)="jsonPreviewTab.set('table')"
-                        >
-                          Table
-                          @if (jsonTableData(); as tbl) {
-                            ({{ tbl.totalRows }})
-                          }
-                        </button>
-                      </div>
-
-                      @if (jsonPathQuery().trim()) {
-                        <div class="se-query-results" aria-label="JSONPath query results">
-                          @if (jsonPathResult().error; as err) {
-                            <div class="se-error-inline">{{ err }}</div>
-                          } @else {
-                            @for (match of jsonPathResult().matches; track match.path) {
-                              <div class="se-match-row">
-                                <span class="se-match-path">{{ match.path }}</span>
-                                <span class="se-match-val">{{ match.valuePreview }}</span>
-                              </div>
-                            }
-                          }
-                        </div>
-                      }
-
-                      @if (jsonPreviewTab() === 'table' && jsonTableModel(); as tblModel) {
-                        <div class="se-grid-wrap">
-                          <dc-data-grid
-                            ariaLabel="JSON array table view"
-                            [tableModel]="tblModel"
-                            [tableOptions]="jsonTableOptions"
-                            [(tableApi)]="jsonTableApi"
-                          />
-                        </div>
-                      } @else {
-                        <div class="se-tree-list" role="tree" aria-label="JSON structure tree">
-                          @for (node of jsonTreeNodes(); track node.path) {
-                            <div
-                              class="se-tree-row"
-                              role="treeitem"
-                              aria-selected="false"
-                              [style.paddingLeft.px]="10 + node.depth * 14"
-                            >
-                              <span class="se-tree-key">{{ node.key }}</span>
-                              <span class="se-tree-kind">{{ node.kind }}</span>
-                              <span class="se-tree-val">{{ node.valuePreview }}</span>
-                            </div>
-                          }
+                          <span class="se-tree-key">{{ node.key }}</span>
+                          <span class="se-tree-kind">{{ node.kind }}</span>
+                          <span class="se-tree-val">{{ node.valuePreview }}</span>
                         </div>
                       }
                     </div>
                   }
+                </div>
+              }
 
-                  @case ('xml') {
-                    <div class="se-xml-inspector">
-                      @if (xpathQuery().trim()) {
-                        <div class="se-query-results" aria-label="XPath query results">
-                          @if (xpathResult().error; as err) {
-                            <div class="se-error-inline">{{ err }}</div>
-                          } @else {
-                            @for (
-                              match of xpathResult().matches;
-                              track match.path + ':' + match.line
-                            ) {
-                              <div class="se-match-row">
-                                <span class="se-match-path">{{ match.path }}</span>
-                                <span class="se-match-val">{{ match.value || match.name }}</span>
-                              </div>
-                            }
-                          }
-                        </div>
-                      }
-                      <div class="se-tree-list" role="tree" aria-label="XML element tree">
-                        @for (row of xmlTreeRows(); track row.key) {
-                          <div
-                            class="se-tree-row"
-                            role="treeitem"
-                            aria-selected="false"
-                            [style.paddingLeft.px]="10 + row.depth * 14"
-                          >
-                            <span class="se-tree-key">&lt;{{ row.tag }}&gt;</span>
-                            @if (row.attrSummary) {
-                              <span class="se-tree-kind">{{ row.attrSummary }}</span>
-                            }
-                            @if (row.textPreview) {
-                              <span class="se-tree-val">{{ row.textPreview }}</span>
-                            }
-                            <span class="se-tree-line">L{{ row.line }}</span>
+              @case ('xml') {
+                <div class="se-xml-inspector">
+                  @if (xpathQuery().trim()) {
+                    <div class="se-query-results" aria-label="XPath query results">
+                      @if (xpathResult().error; as err) {
+                        <div class="se-error-inline">{{ err }}</div>
+                      } @else {
+                        @for (match of xpathResult().matches; track match.path + ':' + match.line) {
+                          <div class="se-match-row">
+                            <span class="se-match-path">{{ match.path }}</span>
+                            <span class="se-match-val">{{ match.value || match.name }}</span>
                           </div>
                         }
+                      }
+                    </div>
+                  }
+                  <div class="se-tree-list" role="tree" aria-label="XML element tree">
+                    @for (row of xmlTreeRows(); track row.key) {
+                      <div
+                        class="se-tree-row"
+                        role="treeitem"
+                        aria-selected="false"
+                        [style.paddingLeft.px]="10 + row.depth * 14"
+                      >
+                        <span class="se-tree-key">&lt;{{ row.tag }}&gt;</span>
+                        @if (row.attrSummary) {
+                          <span class="se-tree-kind">{{ row.attrSummary }}</span>
+                        }
+                        @if (row.textPreview) {
+                          <span class="se-tree-val">{{ row.textPreview }}</span>
+                        }
+                        <span class="se-tree-line">L{{ row.line }}</span>
                       </div>
-                    </div>
-                  }
+                    }
+                  </div>
+                </div>
+              }
 
-                  @case ('html') {
-                    <div class="se-html-stage">
-                      <iframe
-                        #htmlPreviewFrame
-                        class="se-html-frame"
-                        sandbox="allow-scripts"
-                        title="Sandboxed HTML live preview"
-                        [style.width]="htmlViewport()"
-                      ></iframe>
-                    </div>
-                  }
+              @case ('html') {
+                <div class="se-html-stage">
+                  <iframe
+                    #htmlPreviewFrame
+                    class="se-html-frame"
+                    sandbox="allow-scripts"
+                    title="Sandboxed HTML live preview"
+                    [style.width]="htmlViewport()"
+                  ></iframe>
+                </div>
+              }
 
-                  @case ('markdown') {
-                    <article
-                      #markdownPreview
-                      class="se-md-preview"
-                      aria-label="Markdown live preview"
-                      (scroll)="onPreviewScroll()"
-                    ></article>
-                  }
-                }
-              </div>
-            </dc-split-pane>
-          }
-        }
+              @case ('markdown') {
+                <article
+                  #markdownPreview
+                  class="se-md-preview"
+                  aria-label="Markdown live preview"
+                  (scroll)="onPreviewScroll()"
+                ></article>
+              }
+            }
+          </div>
+        </dc-split-pane>
       </div>
     </section>
   `,

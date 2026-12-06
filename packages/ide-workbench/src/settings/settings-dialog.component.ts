@@ -63,7 +63,7 @@ import {
               placeholder="Search settings..."
               [value]="searchQuery()"
               (input)="onSearchInput($event)"
-              (keydown.escape)="clearSearch()"
+              (keydown.escape)="onSearchEscape($event)"
             />
             @if (searchQuery()) {
               <button
@@ -625,6 +625,14 @@ export class SettingsDialogComponent {
     this.searchQuery.set('');
   }
 
+  onSearchEscape(event: Event): void {
+    if (this.searchQuery().length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.searchQuery.set('');
+    }
+  }
+
   pickPreviewToken(tokenId: string): void {
     const token = COLOR_SCHEME_TOKENS.find((t) => t.id === tokenId);
     if (token) {
@@ -647,6 +655,9 @@ export class SettingsDialogComponent {
   }
 
   onCancel(): void {
+    if (!this.store.editing() && !this.open()) {
+      return;
+    }
     this.store.cancel();
     this.closed.emit();
   }

@@ -1,4 +1,13 @@
-import { Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  computed,
+  effect,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import { clampOverlayPosition } from './editor-wrap-layout';
 
@@ -60,14 +69,19 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
 @Component({
   selector: 'dc-editor-color-picker',
   imports: [DcIconComponent],
+  host: {
+    '(document:keydown.escape)': 'onGlobalEscape($event)',
+    '(document:pointerdown)': 'onDocumentPointerDown($event)',
+  },
   template: `
     <div
+      #popoverEl
       class="cp-popover"
       role="dialog"
       aria-label="Inline CSS color picker"
       [style.left.px]="position().leftPx"
       [style.top.px]="position().topPx"
-      (keydown.escape)="closed.emit()"
+      (keydown.escape)="onGlobalEscape($event)"
     >
       <header class="cp-header">
         <span class="cp-title">
@@ -87,6 +101,7 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
       <div class="cp-body">
         <label class="cp-picker-row">
           <input
+            #colorInput
             type="color"
             class="cp-color-input"
             aria-label="Choose color"
@@ -253,6 +268,8 @@ export class EditorColorPickerComponent {
 
   readonly customHex = signal<string | null>(null);
   readonly format = signal<ColorOutputFormat>('hex');
+  private readonly popoverRef = viewChild<ElementRef<HTMLElement>>('popoverEl');
+  private readonly colorInputRef = viewChild<ElementRef<HTMLInputElement>>('colorInput');
 
   readonly draftHex = computed(() => this.customHex() ?? this.request().hex);
 
@@ -298,7 +315,26 @@ export class EditorColorPickerComponent {
       } else {
         this.format.set('hex');
       }
+      queueMicrotask(() => this.colorInputRef()?.nativeElement.focus());
     });
+  }
+
+  onGlobalEscape(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.closed.emit();
+  }
+
+  onDocumentPointerDown(event: Event): void {
+    const target = event.target;
+    const popover = this.popoverRef()?.nativeElement;
+    if (target instanceof Node && popover?.contains(target)) {
+      return;
+    }
+    if (target instanceof Element && target.closest('.se-color-swatch')) {
+      return;
+    }
+    this.closed.emit();
   }
 
   onColorInput(event: Event): void {

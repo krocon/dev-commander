@@ -33,13 +33,7 @@ import { ScrollbarStripe } from './ide-features';
       (pointerup)="onPointerUp($event)"
       (keydown)="onKeydown($event)"
     >
-      <canvas
-        #canvasEl
-        class="mm-canvas"
-        [attr.width]="canvasWidth()"
-        [attr.height]="canvasHeight()"
-        aria-hidden="true"
-      ></canvas>
+      <canvas #canvasEl class="mm-canvas" aria-hidden="true"></canvas>
 
       <div
         class="mm-slider"
@@ -95,6 +89,7 @@ import { ScrollbarStripe } from './ide-features';
       right: 2px;
       border-radius: 4px;
       background: var(--ed-minimap-slider);
+      border: 1px solid var(--dc-border-subtle);
       pointer-events: none;
       min-height: 16px;
       transition: background-color 140ms ease;
@@ -154,6 +149,7 @@ export class EditorMinimapComponent {
 
   readonly canvasWidth = signal<number>(76);
   readonly canvasHeight = signal<number>(400);
+  private readonly themeRevision = signal<number>(0);
 
   readonly sliderTopPct = computed(() => {
     const total = Math.max(1, this.totalLines());
@@ -168,7 +164,7 @@ export class EditorMinimapComponent {
   });
 
   constructor() {
-    effect(() => {
+    effect((onCleanup) => {
       const container = this.containerRef()?.nativeElement;
       if (!container || typeof ResizeObserver === 'undefined') {
         return;
@@ -187,10 +183,30 @@ export class EditorMinimapComponent {
       syncSize();
       const observer = new ResizeObserver(() => syncSize());
       observer.observe(container);
-      this.destroyRef.onDestroy(() => observer.disconnect());
+      onCleanup(() => observer.disconnect());
     });
 
+    if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+      const root = document.documentElement;
+      const themeObserver = new MutationObserver(() => {
+        this.themeRevision.update((v) => v + 1);
+      });
+      themeObserver.observe(root, {
+        attributes: true,
+        attributeFilter: [
+          'data-dc-theme',
+          'data-theme',
+          'data-ed-scheme',
+          'data-ed-scheme-mode',
+          'style',
+          'class',
+        ],
+      });
+      this.destroyRef.onDestroy(() => themeObserver.disconnect());
+    }
+
     effect(() => {
+      void this.themeRevision();
       const sampleLines = this.lines();
       const width = this.canvasWidth();
       const height = this.canvasHeight();

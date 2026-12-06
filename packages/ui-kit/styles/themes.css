@@ -74,7 +74,7 @@
   --ed-inlay-bg: rgba(100, 116, 139, 0.14);
   --ed-inlay-fg: var(--dc-text-muted);
   --ed-ghost-fg: rgba(100, 116, 139, 0.65);
-  --ed-minimap-slider: rgba(100, 116, 139, 0.08);
+  --ed-minimap-slider: rgba(100, 116, 139, 0.16);
   --dc-icon-stroke-width: 1.45;
   --ed-diff-added: rgba(32, 138, 60, 0.14);
   --ed-diff-removed: rgba(217, 48, 37, 0.14);
@@ -651,7 +651,7 @@
 
 /* Coupled to Editor Scheme Mode: Terminal 16-Color ANSI Palette & Minimap Slider */
 :root[data-ed-scheme-mode='dark'] {
-  --ed-minimap-slider: rgba(148, 163, 184, 0.16);
+  --ed-minimap-slider: rgba(148, 163, 184, 0.22);
   --ed-diff-added: rgba(87, 171, 90, 0.2);
   --ed-diff-removed: rgba(244, 112, 103, 0.2);
   --ed-diff-modified: rgba(99, 149, 255, 0.2);
@@ -1241,6 +1241,11 @@
 
 :root[data-dc-full-path-header='true'] .active-file-chip-short {
   display: none;
+}
+
+:root[data-dc-screen-reader='true'] :focus-visible {
+  outline: 2px solid var(--dc-accent);
+  outline-offset: 2px;
 }
 
 /* ---------- Keyboard-Accessible Floating Tooltip ---------- */

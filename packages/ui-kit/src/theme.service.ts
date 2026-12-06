@@ -62,7 +62,7 @@ export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
   colorVisionDeficiency: false,
   iconThemeId: 'islands',
   showIconsInMenus: true,
-  toolWindowStripeStyle: 'iconsAndLabels',
+  toolWindowStripeStyle: 'iconsOnly',
 };
 
 @Injectable({ providedIn: 'root' })
@@ -136,6 +136,10 @@ export class ThemeService {
       root.setAttribute('data-dc-icon-theme', current.iconThemeId);
       root.setAttribute('data-dc-menu-icons', String(current.showIconsInMenus));
       root.setAttribute('data-dc-stripe-style', current.toolWindowStripeStyle);
+      root.setAttribute(
+        'data-dc-toolwindow-names',
+        String(current.toolWindowStripeStyle === 'iconsAndLabels'),
+      );
       root.style.colorScheme = ideTheme.mode;
       root.style.setProperty('--dc-ui-zoom', String(current.uiZoom / 100));
       root.style.setProperty('--dc-font-size-ui', `${current.customUiFontSize}px`);

@@ -478,6 +478,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'TODO Comment',
     category: 'general',
     group: 'Code',
+    cssVar: '--ed-token-todo',
     sampleText: '//TODO: Visit Dev Commander resources',
     defaults: {
       foreground: '#0073bf',
@@ -493,6 +494,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Hyperlink',
     category: 'general',
     group: 'Hyperlinks',
+    cssVar: '--ed-token-hyperlink',
     sampleText: 'https://github.com/krocon/dev-commander',
     defaults: {
       foreground: '#2563eb',
@@ -508,6 +510,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Followed Hyperlink',
     category: 'general',
     group: 'Hyperlinks',
+    cssVar: '--ed-token-hyperlink-followed',
     sampleText: 'https://angular.dev/ai/develop-with-ai',
     defaults: {
       foreground: '#7c3aed',
@@ -523,6 +526,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Search Result',
     category: 'general',
     group: 'Search Results',
+    cssVar: '--ed-search-match',
     sampleText: 'text',
     defaults: {
       foreground: null,
@@ -538,6 +542,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Identifier Under Caret',
     category: 'general',
     group: 'Identifiers',
+    cssVar: '--ed-token-identifier-caret',
     sampleText: 'result',
     defaults: {
       foreground: null,
@@ -553,6 +558,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Folded Text',
     category: 'general',
     group: 'Text',
+    cssVar: '--ed-token-folded',
     sampleText: 'Folded text',
     defaults: {
       foreground: '#4b5563',
@@ -568,6 +574,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Live Template (Active)',
     category: 'general',
     group: 'Live Templates',
+    cssVar: '--ed-token-live-template',
     sampleText: 'active',
     defaults: {
       foreground: '#1d4ed8',
@@ -583,6 +590,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Injected Language Fragment',
     category: 'general',
     group: 'Code',
+    cssVar: '--ed-token-injected',
     sampleText: '\\.(gif|jpg|png)$',
     defaults: {
       foreground: '#065f46',
@@ -598,6 +606,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Error',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-diag-error',
     sampleText: 'Error',
     defaults: {
       foreground: '#b91c1c',
@@ -613,6 +622,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Warning',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-diag-warning',
     sampleText: 'Warning',
     defaults: {
       foreground: '#92400e',
@@ -628,6 +638,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Weak Warning',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-diag-weak-warning',
     sampleText: 'Weak warning',
     defaults: {
       foreground: '#4b5563',
@@ -643,6 +654,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Deprecated Symbol',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-token-deprecated',
     sampleText: 'Deprecated symbol',
     defaults: {
       foreground: '#6b7280',
@@ -659,6 +671,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Unused Symbol',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-token-unused',
     sampleText: 'Unused symbol',
     defaults: {
       foreground: '#9ca3af',
@@ -674,6 +687,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Unknown Symbol',
     category: 'general',
     group: 'Errors and Warnings',
+    cssVar: '--ed-token-unknown',
     sampleText: 'Unknown symbol',
     defaults: {
       foreground: '#dc2626',
@@ -771,6 +785,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Console Standard Output',
     category: 'console',
     group: 'Console',
+    cssVar: '--term-fg',
     sampleText: 'Built workspace in 1.8s',
     defaults: {
       foreground: '#1f2328',
@@ -786,6 +801,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Console Error Output',
     category: 'console',
     group: 'Console',
+    cssVar: '--term-ansi-1',
     sampleText: 'error[E0382]: borrow of moved value',
     defaults: {
       foreground: '#cf222e',
@@ -801,6 +817,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Added Lines',
     category: 'diff-merge',
     group: 'Diff',
+    cssVar: '--ed-diff-added',
     sampleText: '+ added line',
     defaults: {
       foreground: '#116329',
@@ -816,6 +833,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Deleted Lines',
     category: 'diff-merge',
     group: 'Diff',
+    cssVar: '--ed-diff-removed',
     sampleText: '- removed line',
     defaults: {
       foreground: '#a40e26',
@@ -831,6 +849,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Modified File',
     category: 'vcs',
     group: 'File Status',
+    cssVar: '--ed-diff-modified',
     sampleText: 'settings-dialog.component.ts',
     defaults: {
       foreground: '#0969da',
@@ -862,6 +881,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Angular Control Flow',
     category: 'angular-template',
     group: 'Control Flow',
+    cssVar: '--syn-angular-control',
     sampleText: '@for (item of items(); track item.id)',
     defaults: {
       foreground: '#8250df',
@@ -877,6 +897,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Rust Lifetime',
     category: 'rust',
     group: 'Types',
+    cssVar: '--syn-rust-lifetime',
     sampleText: "'static",
     defaults: {
       foreground: '#0e7490',
@@ -892,6 +913,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'SQL Clause',
     category: 'sql',
     group: 'Queries',
+    cssVar: '--syn-sql-keyword',
     sampleText: 'SELECT * FROM workspaces',
     defaults: {
       foreground: '#0033b3',
@@ -907,6 +929,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'HTML Tag Name',
     category: 'html',
     group: 'Markup',
+    cssVar: '--syn-html-tag',
     sampleText: '<dc-settings-dialog>',
     defaults: {
       foreground: '#0550ae',
@@ -938,6 +961,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'JSON Property Key',
     category: 'json',
     group: 'Structure',
+    cssVar: '--syn-json-key',
     sampleText: '"ideThemeId"',
     defaults: {
       foreground: '#871094',
@@ -953,6 +977,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'XML Attribute',
     category: 'xml',
     group: 'Markup',
+    cssVar: '--syn-xml-attr',
     sampleText: 'xmlns:dc="urn:dev-commander"',
     defaults: {
       foreground: '#1750eb',
@@ -968,6 +993,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Markdown Heading',
     category: 'markdown',
     group: 'Document',
+    cssVar: '--syn-md-heading',
     sampleText: '## Architecture Overview',
     defaults: {
       foreground: '#0033b3',
@@ -983,6 +1009,7 @@ export const COLOR_SCHEME_TOKENS: readonly ColorTokenDescriptor[] = [
     label: 'Dockerfile Instruction',
     category: 'dockerfile',
     group: 'Container',
+    cssVar: '--syn-docker-instr',
     sampleText: 'FROM rust:1.86-slim',
     defaults: {
       foreground: '#0969da',

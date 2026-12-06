@@ -13,6 +13,7 @@ import {
 import { DataGridComponent } from '@dev-commander/ui-kit';
 import {
   ColumnDef,
+  GeMouseEvent,
   SelectionModel,
   TableApi,
   TableFactory,
@@ -100,7 +101,6 @@ interface HighlightSegment {
             aria-label="Search query"
             [value]="searchService.query()"
             (input)="onQueryInput($event)"
-            (keydown.enter)="runSearch()"
           />
 
           <div class="dc-option-group" role="group" aria-label="Match options">
@@ -242,7 +242,11 @@ interface HighlightSegment {
       </div>
 
       <div class="dc-results-pane">
-        <div class="dc-grid-wrapper">
+        <div
+          class="dc-grid-wrapper"
+          (dblclick)="openSelectedHit()"
+          (keydown.enter)="openSelectedHit()"
+        >
           <dc-data-grid
             ariaLabel="Search results"
             [tableModel]="tableModel()"
@@ -734,6 +738,41 @@ export class FindInFilesComponent {
       }
     });
 
+    effect((onCleanup) => {
+      const api = this.tableApi();
+      if (!api) {
+        return;
+      }
+      let lastRowClickIdx = -1;
+      let lastRowClickTs = 0;
+      const unsubscribe = api.subscribe({
+        onMouseClicked: (evt: GeMouseEvent) => {
+          if (evt.areaIdent !== 'body' || evt.rowIndex < 0) {
+            return;
+          }
+          const hit = this.searchService.hits()[evt.rowIndex];
+          if (!hit) {
+            return;
+          }
+          void this.searchService.selectHitIndex(evt.rowIndex);
+          if (evt.columnIndex === 0) {
+            this.searchService.toggleFileSelectionForReplace(hit.filePath);
+            return;
+          }
+          const now = Date.now();
+          if (evt.rowIndex === lastRowClickIdx && now - lastRowClickTs < 400) {
+            lastRowClickIdx = -1;
+            lastRowClickTs = 0;
+            this.openHit(hit);
+          } else {
+            lastRowClickIdx = evt.rowIndex;
+            lastRowClickTs = now;
+          }
+        },
+      });
+      onCleanup(() => unsubscribe());
+    });
+
     this.selectionModel.addEventSelectionChangedListener({
       onSelectionChanged: (model) => {
         const selectedRows = model.getMergedRowIndices(this.searchService.hits().length);
@@ -797,6 +836,13 @@ export class FindInFilesComponent {
 
   stepSelection(delta: number): void {
     void this.searchService.selectHitIndex(this.searchService.selectedHitIndex() + delta);
+  }
+
+  openSelectedHit(): void {
+    const hit = this.searchService.selectedHit();
+    if (hit) {
+      this.openHit(hit);
+    }
   }
 
   openHit(hit: WorkspaceSearchHit): void {

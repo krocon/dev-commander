@@ -1035,7 +1035,7 @@ export class IdeWorkbenchController {
       this.hasHadWorkspaceRoot = true;
       this.securityService.setCurrentWorkspace(root);
       this.lspService.setWorkspaceRoot(root);
-      this.searchService.workspaceRoot.set(root);
+      this.searchService.setWorkspaceRoot(root);
       this.paletteWorkspaceFiles.set([]);
       void this.lspService.initialize();
       void this.backend.watchWorkspaceFiles(root);
@@ -1116,6 +1116,14 @@ export class IdeWorkbenchController {
     });
 
     effect(() => {
+      const editor = this.editorRef();
+      const paths = (editor?.buffers() ?? [])
+        .map((buf) => buf.path?.trim() ?? '')
+        .filter((p) => p.length > 0);
+      this.searchService.openFiles.set(paths);
+    });
+
+    effect(() => {
       if (this.unsavedCloseModalOpen()) {
         queueMicrotask(() => this.unsavedCancelBtn()?.nativeElement.focus());
       }
@@ -1142,6 +1150,25 @@ export class IdeWorkbenchController {
         this.activeEditorBlameAnnotations.set([]);
       }
     });
+
+    let lastSyncedAiProvider: 'claude-code' | 'gemini-cli' | 'codex' | null = null;
+    effect(() => {
+      const lt = this.settingsStore.committed().languagesAndTools;
+      this.lspService.setTsServerMode(lt.tsServerMode);
+      if (lt.aiDefaultProvider !== lastSyncedAiProvider) {
+        lastSyncedAiProvider = lt.aiDefaultProvider;
+        this.aiAssistantService.applyDefaultProviderSetting(lt.aiDefaultProvider);
+      }
+    });
+  }
+
+  private registerCleanup(cleanup: () => void): boolean {
+    if (this.destroyRef.destroyed) {
+      cleanup();
+      return false;
+    }
+    this.destroyRef.onDestroy(cleanup);
+    return true;
   }
 
   async init(): Promise<void> {
@@ -1149,7 +1176,9 @@ export class IdeWorkbenchController {
     const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
       void this.actionCatalog.execute(actionId);
     });
-    this.destroyRef.onDestroy(() => unlistenMenu());
+    if (!this.registerCleanup(() => unlistenMenu())) {
+      return;
+    }
     const unlistenCloseReq = await listenDesktopEvent<unknown>('dc://close-requested', () => {
       if (this.hasDirtyBuffers()) {
         this.unsavedCloseModalOpen.set(true);
@@ -1157,7 +1186,9 @@ export class IdeWorkbenchController {
         void this.backend.confirmCloseWindow();
       }
     });
-    this.destroyRef.onDestroy(() => unlistenCloseReq());
+    if (!this.registerCleanup(() => unlistenCloseReq())) {
+      return;
+    }
     const unlistenFsWatch = await listenDesktopEvent<
       readonly { readonly path: string; readonly kind: string }[]
     >('dc://file-changed', (events) => {
@@ -1166,7 +1197,9 @@ export class IdeWorkbenchController {
         void this.syncOpenFilesWithDisk(paths);
       }
     });
-    this.destroyRef.onDestroy(() => unlistenFsWatch());
+    if (!this.registerCleanup(() => unlistenFsWatch())) {
+      return;
+    }
     const unlistenDragDrop = await listenDragDropEvent((payload) => {
       if (payload.type === 'enter') {
         this.osFileDropActive.set(true);
@@ -1177,7 +1210,9 @@ export class IdeWorkbenchController {
         void this.handleDroppedPaths(payload.paths);
       }
     });
-    this.destroyRef.onDestroy(() => unlistenDragDrop());
+    if (!this.registerCleanup(() => unlistenDragDrop())) {
+      return;
+    }
     if (typeof window !== 'undefined') {
       const onBeforeUnload = (event: BeforeUnloadEvent): void => {
         if (this.hasDirtyBuffers()) {
@@ -1186,15 +1221,19 @@ export class IdeWorkbenchController {
         }
       };
       window.addEventListener('beforeunload', onBeforeUnload);
-      this.destroyRef.onDestroy(() => {
-        window.removeEventListener('beforeunload', onBeforeUnload);
-      });
+      if (
+        !this.registerCleanup(() => {
+          window.removeEventListener('beforeunload', onBeforeUnload);
+        })
+      ) {
+        return;
+      }
     }
     if (this.externalFileSource?.subscribe) {
       const unsubscribeExternal = this.externalFileSource.subscribe((paths) => {
         void this.syncOpenFilesWithDisk(paths);
       });
-      this.destroyRef.onDestroy(() => {
+      this.registerCleanup(() => {
         unsubscribeExternal();
       });
     }
@@ -1494,11 +1533,10 @@ export class IdeWorkbenchController {
     });
 
     // --- View ---
-    this.actionCatalog.registerHandler('view.commandPalette', () =>
-      this.commandPaletteOpen.set(true),
-    );
-    this.actionCatalog.registerHandler('view.searchEverywhere', () =>
-      this.commandPaletteOpen.set(true),
+    this.actionCatalog.registerHandler('view.commandPalette', () => this.openCommandPalette());
+    this.actionCatalog.registerHandler('view.searchEverywhere', () => this.openCommandPalette());
+    this.actionCatalog.registerHandler('navigate.searchEverywhere', () =>
+      this.openCommandPalette(),
     );
     this.actionCatalog.registerHandler('view.toggleProject', () => this.selectLeftTool('project'));
     this.actionCatalog.registerHandler('view.toggleStructure', () =>
@@ -2271,7 +2309,7 @@ export class IdeWorkbenchController {
     }
     this.packagesService.reset();
     this.lspService.resetWorkspace();
-    this.searchService.workspaceRoot.set('');
+    this.searchService.resetWorkspace();
     this.securityService.clearCurrentWorkspace();
     this.codeAnalysisService.resetWorkspace();
     this.architectureService.resetWorkspace();
@@ -2876,6 +2914,15 @@ export class IdeWorkbenchController {
   onSearchHitOpened(hit: WorkspaceSearchHit): void {
     void this.openFileInEditor(hit.filePath, hit.lineNumber, hit.column);
     this.lastRunMessage.set(`Opened ${hit.relPath}:${hit.lineNumber}`);
+  }
+
+  onFindInFilesPinToggled(pinned: boolean): void {
+    if (pinned) {
+      this.ensureBottomTool('find');
+      this.toastService.show('Pinned search results in Find tool window', { severity: 'info' });
+    } else {
+      this.toastService.show('Unpinned Find tool window', { severity: 'info' });
+    }
   }
 
   onBookmarkSelected(bookmark: BookmarkEntry): void {
@@ -3826,6 +3873,22 @@ export class IdeWorkbenchController {
       }));
       this.activeEditorBlameAnnotations.set(mappedBlame);
     } catch {
+      this.activeEditorBlameAnnotations.set([]);
+    }
+  }
+
+  onShowInlineBlameChange(enabled: boolean): void {
+    const current = this.settingsStore.committed().versionControl.showInlineBlame;
+    if (current !== enabled) {
+      this.settingsStore.patchVersionControl({ showInlineBlame: enabled });
+      if (!this.settingsStore.editing()) {
+        this.settingsStore.apply();
+      }
+    }
+    const bufferPath = this.activeEditorBuffer()?.path ?? null;
+    if (this.activeProjectRoot() && bufferPath) {
+      void this.refreshActiveEditorVcsOverlays(bufferPath, enabled);
+    } else if (!enabled) {
       this.activeEditorBlameAnnotations.set([]);
     }
   }

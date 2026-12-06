@@ -713,7 +713,7 @@ export class EditorSvgPreviewComponent {
         // Ignore permission failures in headless browsers.
       }
     }
-    this.flashNotice('Copied Sanitized Data URI');
+    this.flashNotice('Copied Data URI');
   }
 
   private flashNotice(message: string): void {

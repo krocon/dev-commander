@@ -511,49 +511,87 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       expect(taBox!.width).toBeGreaterThanOrEqual(220);
     });
 
-    test.fail(
-      'Prompt 075: Pressing Escape ONCE in Search Everywhere while query text is typed closes the dialog',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
+    test('Prompt 075: Pressing Escape ONCE in Search Everywhere while query text is typed closes the dialog, and opening Settings from Palette preserves Settings focus', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
 
-        await page
-          .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
-          .click();
-        await expect(page.locator('dialog[open]')).toHaveCount(1);
+      await page
+        .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
+        .click();
+      await expect(page.locator('dialog[open]')).toHaveCount(1);
 
-        const input = page.locator('input[aria-label="Search Everywhere"]');
-        await input.fill('index.html');
-        await page.keyboard.press('Escape');
+      const input = page.locator('input[aria-label="Search Everywhere"]');
+      await input.fill('zzzznotfound');
+      await page.keyboard.press('Escape');
 
-        await expect(page.locator('dialog[open]')).toHaveCount(0);
-      },
-    );
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
 
-    test.fail(
-      'Prompt 076: Code Minimap canvas renders non-transparent code preview pixels',
-      async ({ page }) => {
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await page.goto('/');
-        await expect(page.locator('.se-code-line').first()).toBeVisible();
+      // Opening Settings ("Appearance") via Enter from Command Palette keeps focus inside Settings dialog
+      await page
+        .getByRole('button', { name: 'Open Search Everywhere / Command Palette' })
+        .click();
+      await expect(input).toBeVisible();
+      await input.fill('Appearance');
+      await page.keyboard.press('Enter');
 
-        const canvas = page.locator('dc-editor-minimap canvas').first();
-        await expect(canvas).toBeVisible();
+      const settingsDialog = page.locator('dc-settings-dialog dialog[open]');
+      await expect(settingsDialog).toBeVisible();
+      await page.waitForTimeout(50);
+      const focusInsideSettings = await page.evaluate(() => {
+        const dlg = document.querySelector('dc-settings-dialog dialog[open]');
+        return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+      });
+      expect(focusInsideSettings).toBe(true);
+      await page.keyboard.press('Escape');
+    });
 
-        const nonTransparentPixels = await canvas.evaluate((el: HTMLCanvasElement) => {
-          const ctx = el.getContext('2d');
-          if (!ctx || el.width === 0 || el.height === 0) return 0;
-          const data = ctx.getImageData(0, 0, el.width, el.height).data;
-          let count = 0;
-          for (let i = 3; i < data.length; i += 4) {
-            if (data[i] > 0) count++;
-          }
-          return count;
-        });
+    test('Prompt 076: Code Minimap canvas renders non-transparent code preview pixels and Find Next scrolls to off-screen match in 150-line file', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.se-code-line').first()).toBeVisible();
 
-        expect(nonTransparentPixels).toBeGreaterThan(25);
-      },
-    );
+      const canvas = page.locator('dc-editor-minimap canvas').first();
+      await expect(canvas).toBeVisible();
+
+      const nonTransparentPixels = await canvas.evaluate((el: HTMLCanvasElement) => {
+        const ctx = el.getContext('2d');
+        if (!ctx || el.width === 0 || el.height === 0) return 0;
+        const data = ctx.getImageData(0, 0, el.width, el.height).data;
+        let count = 0;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] > 0) count++;
+        }
+        return count;
+      });
+
+      expect(nonTransparentPixels).toBeGreaterThan(25);
+
+      // Insert 150 lines with an off-screen needle on line 145, scroll back to top, then Cmd+F + Next Match
+      const primaryVp = page.locator('#se-primary-viewport');
+      await primaryVp.click({ position: { x: 120, y: 20 } });
+      await expect(primaryVp.locator('textarea.se-ime-capture')).toBeFocused();
+      const longDoc = Array.from({ length: 150 }, (_, idx) =>
+        idx === 144 ? 'export const NEEDLE_OFFSCREEN_145 = 145;' : `// filler line ${idx + 1}`,
+      ).join('\n');
+      await page.keyboard.insertText(`${longDoc}\n`);
+
+      // Scroll back to line 1 via top of minimap
+      await page.locator('dc-editor-minimap .mm-container').first().click({ position: { x: 20, y: 2 } });
+      await expect(primaryVp).not.toContainText('NEEDLE_OFFSCREEN_145');
+
+      // Open Find bar, search for the off-screen needle, and trigger Next Match
+      await primaryVp.click({ position: { x: 120, y: 20 } });
+      await page.keyboard.press('ControlOrMeta+f');
+      const findInput = page.locator('.se-find-input').first();
+      await expect(findInput).toBeVisible();
+      await findInput.fill('NEEDLE_OFFSCREEN_145');
+      await page.getByRole('button', { name: 'Next match' }).click();
+      await expect(primaryVp).toContainText('NEEDLE_OFFSCREEN_145');
+    });
 
     test('Prompt 068: Extensions detail tabs (Overview/Contributions/Permissions) are clickable and Docker/Architecture/Test Explorer have zero overlapping controls in 260px Left Dock', async ({
       page,
@@ -908,6 +946,58 @@ test.describe('Dev Commander Comprehensive Usability, Functional & Wave-5 Audit'
       await expect(promptInput).toBeFocused();
       await page.keyboard.press('Escape');
       await expect(promptInput).toHaveCount(0);
+    });
+
+    test('Prompt 077: Settings Color Scheme shows resolved hex (no var()), Keymap grid row click selects action, and 1st Escape clears Settings search without closing dialog', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+
+      // Open Settings via toolbar button
+      await page.getByRole('button', { name: 'Open Appearance Settings' }).click();
+      const settingsDialog = page.locator('dc-settings-dialog dialog[open]');
+      await expect(settingsDialog).toBeVisible();
+
+      // 1. Navigate to Editor -> Color Scheme and verify valid #rrggbb hex in Light & Dark Mode
+      const colorSchemeItem = settingsDialog.getByRole('treeitem', { name: 'Color Scheme' });
+      await colorSchemeItem.click();
+      const fgColorInput = settingsDialog.locator('input[aria-label="Token foreground color"]');
+      await expect(fgColorInput).toBeVisible();
+      expect(await fgColorInput.inputValue()).toMatch(/^#[0-9a-f]{6}$/i);
+      const inspectorText = await settingsDialog.locator('.dc-token-inspector').innerText();
+      expect(inspectorText).not.toContain('var(--');
+
+      // Switch to Dark Mode and re-check Color Scheme hex values
+      await settingsDialog.getByRole('treeitem', { name: 'Appearance & Behavior' }).click();
+      await settingsDialog.locator('#dc-set-ide-theme').selectOption('islands-dark');
+      await colorSchemeItem.click();
+      expect(await fgColorInput.inputValue()).toMatch(/^#[0-9a-f]{6}$/i);
+      const darkInspectorText = await settingsDialog.locator('.dc-token-inspector').innerText();
+      expect(darkInspectorText).not.toContain('var(--');
+
+      // 2. Navigate to Keymap, click a body row in the grid -> action dropdown updates
+      await settingsDialog.getByRole('treeitem', { name: 'Keymap' }).click();
+      const actionSelect = settingsDialog.locator('#dc-keymap-action-select');
+      await expect(actionSelect).toBeVisible();
+      const initialAction = await actionSelect.inputValue();
+      const keymapRow = settingsDialog
+        .locator('.dc-keymap-grid-wrap [role="row"]')
+        .nth(4);
+      await expect(keymapRow).toBeVisible();
+      await keymapRow.click();
+      await expect(actionSelect).not.toHaveValue(initialAction);
+
+      // 3. 1st Escape in Settings search clears query without closing dialog; 2nd Escape closes dialog
+      const settingsSearch = settingsDialog.locator('#dc-settings-search-input');
+      await settingsSearch.fill('keymap');
+      await expect(settingsSearch).toHaveValue('keymap');
+      await settingsSearch.press('Escape');
+      await expect(settingsSearch).toHaveValue('');
+      await expect(settingsDialog).toBeVisible();
+
+      await settingsSearch.press('Escape');
+      await expect(settingsDialog).toHaveCount(0);
     });
 
     test.fail(

@@ -267,7 +267,7 @@ export interface GitBackendApi {
   stageFile(repoPath: string, filePath: string): Promise<void>;
   unstageFile(repoPath: string, filePath: string): Promise<void>;
   rollbackFile?(repoPath: string, filePath: string): Promise<void>;
-  commit(repoPath: string, message: string, amend?: boolean): Promise<string>;
+  commit(repoPath: string, message: string, amend?: boolean, sign?: boolean): Promise<string>;
   push(
     repoPath: string,
     options?: {
@@ -1510,7 +1510,7 @@ export class InMemoryGitBackend implements GitBackendApi {
     );
   }
 
-  async commit(_repoPath: string, message: string, amend = false): Promise<string> {
+  async commit(_repoPath: string, message: string, amend = false, _sign = false): Promise<string> {
     const trimmed = message.trim();
     if (!trimmed) {
       throw new Error('Commit message must not be empty');

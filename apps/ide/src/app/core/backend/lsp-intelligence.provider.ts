@@ -94,6 +94,16 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     this.lensFetchKey.clear();
   }
 
+  private isLanguageLspEnabled(language: LanguageId): boolean {
+    if (
+      (language === 'typeScript' || language === 'javaScript') &&
+      this.lsp.tsServerMode() === 'disabled'
+    ) {
+      return false;
+    }
+    return this.lsp.isDesktopLive();
+  }
+
   async provideCompletions(
     text: string,
     language: LanguageId,
@@ -104,7 +114,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
     const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
 
-    if (this.lsp.isDesktopLive() && filePath) {
+    if (this.isLanguageLspEnabled(language) && filePath) {
       try {
         const lspItems = await this.lsp.requestCompletion(filePath, toLspPos(pos));
         if (lspItems.length > 0) {

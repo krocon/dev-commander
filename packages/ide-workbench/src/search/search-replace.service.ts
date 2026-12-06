@@ -108,6 +108,7 @@ export interface FileContextSnippet {
 }
 
 export interface WorkspaceSearchApi {
+  readonly isBrowserFake?: boolean;
   searchWorkspace(
     rootPath: string,
     options: WorkspaceSearchOptions,
@@ -315,6 +316,7 @@ function sortBookmarks(entries: readonly BookmarkEntry[]): BookmarkEntry[] {
  * In-memory browser fallback backend so `pnpm start` and Vitest tests run without Tauri.
  */
 export class BrowserWorkspaceSearchFake implements WorkspaceSearchApi {
+  readonly isBrowserFake = true;
   private readonly files = new Map<string, string>();
   private readonly symbols: WorkspaceSymbolEntry[] = [];
   private bookmarks: BookmarkEntry[] = [];
@@ -854,21 +856,25 @@ export class SearchReplaceService {
   private readonly navHistorySignal = signal<readonly NavigationLocation[]>([]);
   private readonly navCursorSignal = signal<number>(-1);
 
-  // Recent files state
-  private readonly recentFilesSignal = signal<readonly RecentFileEntry[]>([
-    {
-      filePath: `${DEFAULT_ROOT}/apps/ide/src/app/app.ts`,
-      relPath: 'apps/ide/src/app/app.ts',
-      fileName: 'app.ts',
-      lastOpenedMs: Date.now() - 60_000,
-    },
-    {
-      filePath: `${DEFAULT_ROOT}/crates/dc-core/src/search.rs`,
-      relPath: 'crates/dc-core/src/search.rs',
-      fileName: 'search.rs',
-      lastOpenedMs: Date.now() - 120_000,
-    },
-  ]);
+  // Recent files state (seeded only when running on the browser fake)
+  private readonly recentFilesSignal = signal<readonly RecentFileEntry[]>(
+    this.api.isBrowserFake === true
+      ? [
+          {
+            filePath: `${DEFAULT_ROOT}/apps/ide/src/app/app.ts`,
+            relPath: 'apps/ide/src/app/app.ts',
+            fileName: 'app.ts',
+            lastOpenedMs: Date.now() - 60_000,
+          },
+          {
+            filePath: `${DEFAULT_ROOT}/crates/dc-core/src/search.rs`,
+            relPath: 'crates/dc-core/src/search.rs',
+            fileName: 'search.rs',
+            lastOpenedMs: Date.now() - 120_000,
+          },
+        ]
+      : [],
+  );
 
   // Bookmarks state
   private readonly bookmarksSignal = signal<readonly BookmarkEntry[]>([]);
@@ -927,6 +933,29 @@ export class SearchReplaceService {
 
   constructor() {
     void this.loadBookmarks();
+  }
+
+  setWorkspaceRoot(root: string): void {
+    const trimmed = root.trim();
+    if (this.workspaceRoot() !== trimmed) {
+      this.workspaceRoot.set(trimmed);
+      this.resetWorkspace();
+    }
+  }
+
+  resetWorkspace(): void {
+    this.cancelSearch();
+    this.hitsSignal.set([]);
+    this.selectedHitIndexSignal.set(0);
+    this.excludedFilesSignal.set(new Set());
+    this.lastStatsSignal.set(null);
+    this.lastReplaceSummarySignal.set(null);
+    this.previewSnippetSignal.set(null);
+    this.errorMessageSignal.set(null);
+    this.scopeDirectory.set('');
+    if (this.scopeKind() === 'directory') {
+      this.scopeKind.set('project');
+    }
   }
 
   buildCurrentOptions(): WorkspaceSearchOptions {
