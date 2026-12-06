@@ -15,13 +15,15 @@ const RESTRICTED_ERROR = {
   path: '/workspace/dev-commander',
 };
 
+// Only the methods the run path uses are faked, so new handle methods do not break this spec.
 function fakeShell(run: ShellConsoleHandle['runCommandInActiveTab']): ShellConsoleHandle {
-  return {
+  const partial: Partial<ShellConsoleHandle> = {
     openCommandTab: vi.fn().mockResolvedValue(undefined),
     openNewTabInCwd: vi.fn().mockResolvedValue(undefined),
     launchProfileById: vi.fn().mockResolvedValue(undefined),
     runCommandInActiveTab: run,
   };
+  return partial as ShellConsoleHandle;
 }
 
 async function settle(): Promise<void> {
