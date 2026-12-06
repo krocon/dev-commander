@@ -253,6 +253,12 @@ function deriveMonogram(name: string): string {
   return 'PR';
 }
 
+/** A request to scroll the tree so that the row of `path` is visible. */
+export interface TreeScrollRequest {
+  readonly path: string;
+  readonly seq: number;
+}
+
 interface FakeHistoryEntry {
   readonly snapshot: HistorySnapshot;
   readonly content: string;
@@ -772,6 +778,9 @@ export class ProjectExplorerService {
   private readonly loadingSet = signal<ReadonlySet<string>>(new Set());
   private readonly childrenMap = signal<ReadonlyMap<string, readonly ProjectTreeNode[]>>(new Map());
   private readonly selectedPathSignal = signal<string | null>(null);
+  private readonly scrollRequestSignal = signal<TreeScrollRequest | null>(null);
+  private scrollRequestSeq = 0;
+  private openedFileRevealSeq = 0;
   private readonly filterQuerySignal = signal<string>('');
   private readonly gitStatusMap = signal<ReadonlyMap<string, GitFileStatus>>(
     this.backend.isBrowserFake === true
@@ -807,6 +816,8 @@ export class ProjectExplorerService {
   readonly expandedPaths = this.expandedSet.asReadonly();
   readonly loadingPaths = this.loadingSet.asReadonly();
   readonly selectedPath = this.selectedPathSignal.asReadonly();
+  /** Latest request to bring a tree row into view without moving keyboard focus. */
+  readonly scrollRequest = this.scrollRequestSignal.asReadonly();
   readonly filterQuery = this.filterQuerySignal.asReadonly();
   readonly gitStatuses = this.gitStatusMap.asReadonly();
   readonly historyOpen = this.historyOpenSignal.asReadonly();
@@ -1424,6 +1435,86 @@ export class ProjectExplorerService {
       await this.expandDirectory(project.id, cursor);
     }
     this.selectedPathSignal.set(cleanTarget);
+    return true;
+  }
+
+  /**
+   * Selects the file of the active editor tab in the tree ("scroll to source"):
+   * expands its parent directories and asks the tree to scroll the row into view.
+   * Does nothing, and reports nothing, for files outside the open projects,
+   * files that no longer exist, or rows hidden by "hide ignored files".
+   * Keyboard focus is left where it is.
+   */
+  async selectOpenedFile(filePath: string): Promise<boolean> {
+    const seq = ++this.openedFileRevealSeq;
+    const project = this.openProjects().find((p) => isInsideRoot(p.rootPath, filePath));
+    if (!project) {
+      return false;
+    }
+    const root = project.rootPath.replace(/[\\/]+$/, '') || project.rootPath;
+    const segments = filePath
+      .slice(root.length)
+      .split(/[\\/]+/)
+      .filter(Boolean);
+    if (segments.length === 0) {
+      return false;
+    }
+    const hideIgnored = this.settingsStore?.committed().directories.hideIgnoredFiles ?? false;
+
+    // Resolve the row first, so a miss leaves the tree exactly as it was.
+    const ancestors: string[] = [project.rootPath];
+    let cursor = project.rootPath;
+    let target: ProjectTreeNode | null = null;
+    for (let i = 0; i < segments.length; i += 1) {
+      let children = this.childrenMap().get(cursor);
+      if (!children) {
+        try {
+          children = await this.backend.readDirectoryTreeNode(
+            project.rootPath,
+            cursor,
+            project.marks,
+          );
+        } catch {
+          return false;
+        }
+        if (seq !== this.openedFileRevealSeq) {
+          return false;
+        }
+        const loaded = children;
+        const loadedPath = cursor;
+        this.childrenMap.update((prev) =>
+          prev.has(loadedPath) ? prev : new Map(prev).set(loadedPath, loaded),
+        );
+      }
+      const node = children.find((child) => child.name === segments[i]);
+      if (!node || (hideIgnored && node.isIgnored)) {
+        return false;
+      }
+      if (i === segments.length - 1) {
+        target = node;
+      } else if (!node.isDir) {
+        return false;
+      } else {
+        cursor = node.path;
+        ancestors.push(cursor);
+      }
+    }
+    if (!target || seq !== this.openedFileRevealSeq) {
+      return false;
+    }
+
+    if (ancestors.some((dir) => !this.expandedSet().has(dir))) {
+      this.expandedSet.update((prev) => {
+        const next = new Set(prev);
+        for (const dir of ancestors) {
+          next.add(dir);
+        }
+        return next;
+      });
+    }
+    this.selectedPathSignal.set(target.path);
+    this.scrollRequestSeq += 1;
+    this.scrollRequestSignal.set({ path: target.path, seq: this.scrollRequestSeq });
     return true;
   }
 

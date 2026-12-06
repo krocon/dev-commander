@@ -108,6 +108,18 @@ export class SettingsVcsPageComponent {
           />
           <span>Hide Git-ignored files in Project Explorer</span>
         </label>
+        <label
+          class="dc-checkbox-label"
+          [class.dc-search-hit]="matches('scroll to source always select opened file tab')"
+        >
+          <input
+            id="dc-dir-select-opened-file"
+            type="checkbox"
+            [checked]="draft().directories.selectOpenedFile"
+            (change)="onSelectOpenedFileChange($event)"
+          />
+          <span>Scroll to source: always select the opened file in Project Explorer</span>
+        </label>
       </div>
     </div>
   `,
@@ -125,6 +137,12 @@ export class SettingsDirectoriesPageComponent {
   onExcludedInput(event: Event): void {
     this.store.patchDirectories({
       excludedPatterns: (event.target as HTMLInputElement).value,
+    });
+  }
+
+  onSelectOpenedFileChange(event: Event): void {
+    this.store.patchDirectories({
+      selectOpenedFile: (event.target as HTMLInputElement).checked,
     });
   }
 

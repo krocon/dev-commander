@@ -2,12 +2,14 @@ import {
   Component,
   ElementRef,
   OnInit,
+  afterRenderEffect,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import {
@@ -33,6 +35,23 @@ import { SettingsStoreService } from '../settings/settings-store.service';
 
 const ROW_HEIGHT_PX = 24;
 const VIRTUAL_OVERSCAN = 8;
+
+/**
+ * Scroll offset that brings a row into view, or null when it is fully visible.
+ * A row outside the viewport is centered, so its neighbours stay readable.
+ */
+export function scrollTopToRevealRow(
+  rowIndex: number,
+  scrollTop: number,
+  viewportHeight: number,
+): number | null {
+  const rowTop = rowIndex * ROW_HEIGHT_PX;
+  const rowBottom = rowTop + ROW_HEIGHT_PX;
+  if (rowTop >= scrollTop && rowBottom <= scrollTop + viewportHeight) {
+    return null;
+  }
+  return Math.max(0, Math.round(rowTop - (viewportHeight - ROW_HEIGHT_PX) / 2));
+}
 
 type PromptMode = 'newFile' | 'newFolder' | 'rename' | 'renameProject';
 
@@ -1003,6 +1022,7 @@ export class ProjectExplorerComponent implements OnInit {
   private readonly treeViewportRef = viewChild<ElementRef<HTMLElement>>('treeViewport');
   private readonly promptInputRef = viewChild<ElementRef<HTMLInputElement>>('promptInput');
   private hadOpenInlinePrompt = false;
+  private handledScrollSeq = 0;
 
   constructor() {
     effect(() => {
@@ -1025,6 +1045,32 @@ export class ProjectExplorerComponent implements OnInit {
       } else if (this.hadOpenInlinePrompt) {
         this.hadOpenInlinePrompt = false;
         this.focusSelectedTreeRow();
+      }
+    });
+
+    // "Scroll to source": bring the row of the active editor tab into view.
+    // Only scrolls; keyboard focus stays in the editor. Runs after rendering,
+    // so the scroll range already covers directories that were just expanded.
+    afterRenderEffect(() => {
+      const request = this.explorer.scrollRequest();
+      const viewport = this.treeViewportRef()?.nativeElement;
+      if (!request || !viewport || request.seq === this.handledScrollSeq) {
+        return;
+      }
+      const rowIndex = this.visibleRows().findIndex((row) => row.node.path === request.path);
+      if (rowIndex < 0) {
+        return;
+      }
+      this.handledScrollSeq = request.seq;
+      // The real panel height: the virtualization height may be larger than it.
+      const viewHeight =
+        viewport.clientHeight > 0
+          ? viewport.clientHeight
+          : untracked(() => this.effectiveViewportHeight());
+      const nextScroll = scrollTopToRevealRow(rowIndex, viewport.scrollTop, viewHeight);
+      if (nextScroll !== null) {
+        viewport.scrollTop = nextScroll;
+        this.scrollTopPx.set(nextScroll);
       }
     });
 

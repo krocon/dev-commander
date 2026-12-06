@@ -164,6 +164,8 @@ export interface DirectoriesSettings {
   readonly excludedPatterns: string;
   readonly sourceRoots: string;
   readonly hideIgnoredFiles: boolean;
+  /** Select the file of the active editor tab in the Project tree ("scroll to source"). */
+  readonly selectOpenedFile: boolean;
 }
 
 export interface BuildDeploymentSettings {
@@ -359,7 +361,16 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
     id: 'directories',
     label: 'Directories',
     breadcrumb: ['Directories'],
-    keywords: ['directories', 'exclude', 'node_modules', 'target', 'dist', 'source roots'],
+    keywords: [
+      'directories',
+      'exclude',
+      'node_modules',
+      'target',
+      'dist',
+      'source roots',
+      'scroll to source',
+      'select opened file',
+    ],
   },
   {
     id: 'build-deployment',
@@ -1140,6 +1151,7 @@ export const DEFAULT_DIRECTORIES_SETTINGS: DirectoriesSettings = {
   excludedPatterns: 'node_modules; target; dist; .angular',
   sourceRoots: 'src; packages; crates',
   hideIgnoredFiles: false,
+  selectOpenedFile: true,
 };
 
 export const DEFAULT_BUILD_DEPLOYMENT_SETTINGS: BuildDeploymentSettings = {
