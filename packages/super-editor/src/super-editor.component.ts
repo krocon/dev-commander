@@ -116,6 +116,7 @@ import {
   computeFoldRangesClient,
   computeStickyLinesClient,
 } from './ide-features';
+import { PreviewImageLoader } from './preview-images';
 import { DcSafeHtmlDirective } from './safe-html.directive';
 import { renderMarkdownGfm } from './structured-modes';
 
@@ -773,6 +774,8 @@ const IS_MAC =
               class="se-md-preview-pane"
               aria-label="Markdown live preview"
               [dcSafeHtml]="markdownPreviewHtml()"
+              [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
+              [dcSafeHtmlImageLoader]="previewImageLoader"
             ></article>
           </div>
         } @else if (isMarkdownActiveBuffer() && markdownViewMode() === 'split') {
@@ -789,6 +792,8 @@ const IS_MAC =
                 class="se-md-preview-pane"
                 aria-label="Markdown live preview"
                 [dcSafeHtml]="markdownPreviewHtml()"
+                [dcSafeHtmlBasePath]="activeBuffer()?.path ?? null"
+                [dcSafeHtmlImageLoader]="previewImageLoader"
               ></article>
             </div>
           </dc-split-pane>
@@ -2729,6 +2734,11 @@ export class SuperEditorComponent {
     const target = (buf.path ?? buf.title ?? '').toLowerCase();
     return target.endsWith('.md') || target.endsWith('.markdown') || target.endsWith('.mdx');
   });
+
+  /** Loads relative README images from disk when the backend supports it (desktop only). */
+  readonly previewImageLoader: PreviewImageLoader | null = this.backend.readPreviewImage
+    ? (path) => this.backend.readPreviewImage?.(path) ?? Promise.resolve(null)
+    : null;
 
   readonly markdownPreviewHtml = computed(() => {
     if (!this.isMarkdownActiveBuffer()) {

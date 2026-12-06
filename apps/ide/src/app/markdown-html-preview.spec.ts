@@ -2,9 +2,11 @@ import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   DcSafeHtmlDirective,
+  hydrateLocalPreviewImages,
   isSafePreviewSrcset,
   mountSanitizedHtml,
   renderMarkdownGfm,
+  resolveLocalImagePath,
 } from '@dev-commander/super-editor';
 
 /** Renders Markdown exactly like the preview panes do: GFM render + allowlist sanitizer mount. */
@@ -260,5 +262,120 @@ describe('Markdown preview: embedded HTML fragments', () => {
     expect(article?.querySelector('h1')?.textContent?.trim()).toBe('Next');
     expect(article?.querySelector('script')).toBeNull();
     expect(article?.querySelector('img')).toBeNull();
+  });
+
+  describe('local images', () => {
+    const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+
+    it('resolves relative image paths against the previewed file', () => {
+      const base = '/Users/me/proj/README.md';
+      expect(resolveLocalImagePath('docs/a.png', base)).toBe('/Users/me/proj/docs/a.png');
+      expect(resolveLocalImagePath('./docs/../img/a%20b.png?raw=true#x', base)).toBe(
+        '/Users/me/proj/img/a b.png',
+      );
+      expect(resolveLocalImagePath('../../../../../etc/x.png', base)).toBe('/etc/x.png');
+      expect(resolveLocalImagePath('docs\\a.png', 'C:\\proj\\README.md')).toBe(
+        'C:\\proj\\docs\\a.png',
+      );
+      expect(resolveLocalImagePath('..\\..\\a.png', 'C:\\proj\\README.md')).toBe('C:\\a.png');
+
+      expect(resolveLocalImagePath('https://example.com/a.png', base)).toBeNull();
+      expect(resolveLocalImagePath('//example.com/a.png', base)).toBeNull();
+      expect(resolveLocalImagePath('data:image/png;base64,AAAA', base)).toBeNull();
+      expect(resolveLocalImagePath('/abs/a.png', base)).toBeNull();
+      expect(resolveLocalImagePath('#frag', base)).toBeNull();
+      expect(resolveLocalImagePath('docs/a.png', null)).toBeNull();
+      expect(resolveLocalImagePath('docs/a.png', 'README.md')).toBeNull();
+    });
+
+    it('loads relative images through the loader and leaves remote ones untouched', async () => {
+      const host = renderPreview(
+        [
+          '<picture>',
+          '  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png" />',
+          '  <source srcset="docs/missing.png 2x" />',
+          '  <img src="docs/light.png" alt="Shot" />',
+          '</picture>',
+          '',
+          '![Badge](https://img.shields.io/badge/a-b-green) ![Gone](docs/missing.png)',
+        ].join('\n'),
+      );
+      const requested: string[] = [];
+      const cache = new Map<string, string | null>();
+      const loader = async (path: string): Promise<string | null> => {
+        requested.push(path);
+        if (path.endsWith('missing.png')) {
+          throw new Error('not found');
+        }
+        return PNG;
+      };
+
+      hydrateLocalPreviewImages(host, '/proj/README.md', loader, cache);
+      // Unresolved relative URLs are removed synchronously so the webview never requests them.
+      expect(host.querySelector('img[alt="Shot"]')?.hasAttribute('src')).toBe(false);
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(requested.sort()).toEqual([
+        '/proj/docs/dark.png',
+        '/proj/docs/light.png',
+        '/proj/docs/missing.png',
+        '/proj/docs/missing.png',
+      ]);
+      expect(host.querySelector('img[alt="Shot"]')?.getAttribute('src')).toBe(PNG);
+      const sources = host.querySelectorAll('picture source');
+      expect(sources.length).toBe(1);
+      expect(sources[0]?.getAttribute('srcset')).toBe(PNG);
+      expect(host.querySelector('img[alt="Badge"]')?.getAttribute('src')).toBe(
+        'https://img.shields.io/badge/a-b-green',
+      );
+      const gone = host.querySelector('img[alt="Gone"]');
+      expect(gone).not.toBeNull();
+      expect(gone?.hasAttribute('src')).toBe(false);
+
+      // A re-render (typing) is served synchronously from the cache without new loads.
+      const again = renderPreview('<img src="docs/light.png" alt="Shot" />');
+      hydrateLocalPreviewImages(again, '/proj/README.md', loader, cache);
+      expect(again.querySelector('img')?.getAttribute('src')).toBe(PNG);
+      expect(requested.length).toBe(4);
+    });
+
+    it('ignores loader results that are not image data URLs and does nothing without a base path', async () => {
+      const host = renderPreview('<img src="a.png" alt="A" />');
+      hydrateLocalPreviewImages(host, null, async () => PNG, new Map());
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('a.png');
+
+      hydrateLocalPreviewImages(host, '/p/README.md', async () => 'javascript:evil()', new Map());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(host.querySelector('img')?.hasAttribute('src')).toBe(false);
+    });
+
+    it('hydrates local images when mounted through [dcSafeHtml] with a base path', async () => {
+      @Component({
+        imports: [DcSafeHtmlDirective],
+        template: `<article
+          [dcSafeHtml]="html"
+          dcSafeHtmlBasePath="/proj/docs/guide.md"
+          [dcSafeHtmlImageLoader]="loader"
+        ></article>`,
+      })
+      class HostComponent {
+        readonly html = renderMarkdownGfm('![Shot](../img/shot.png)').html;
+        readonly requested: string[] = [];
+        readonly loader = async (path: string): Promise<string | null> => {
+          this.requested.push(path);
+          return PNG;
+        };
+      }
+
+      TestBed.configureTestingModule({});
+      const fixture = TestBed.createComponent(HostComponent);
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fixture.componentInstance.requested).toEqual(['/proj/img/shot.png']);
+      const img = (fixture.nativeElement as HTMLElement).querySelector('img');
+      expect(img?.getAttribute('src')).toBe(PNG);
+      expect(img?.getAttribute('alt')).toBe('Shot');
+    });
   });
 });

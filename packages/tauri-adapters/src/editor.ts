@@ -98,6 +98,19 @@ export class TauriEditorBackend implements EditorBackendApi {
     return invokeCommand<string>('editor_get_text', { bufferId });
   }
 
+  async readPreviewImage(path: string): Promise<string | null> {
+    try {
+      const image = await invokeCommand<{ readonly mime: string; readonly dataBase64: string }>(
+        'read_preview_image',
+        { path },
+      );
+      return `data:${image.mime};base64,${image.dataBase64}`;
+    } catch {
+      // Missing, oversized, or non-image files keep their alt text in the preview.
+      return null;
+    }
+  }
+
   async getViewportFrame(
     bufferId: string,
     firstLine: number,

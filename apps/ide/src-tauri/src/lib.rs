@@ -78,6 +78,7 @@ pub fn run() {
             commands::pick_folder_dialog,
             commands::pick_file_dialog,
             commands::read_text_file,
+            commands::read_preview_image,
             commands::read_text_file_safe,
             commands::write_text_file,
             commands::set_unsaved_changes_state,

@@ -470,11 +470,182 @@ fn trim_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
     }
 }
 
+/// Largest image file that may cross IPC for an inline preview (Markdown / HTML previews).
+pub const MAX_PREVIEW_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A local image file prepared for display in a sandboxed preview (`data:` URL payload).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewImage {
+    pub mime: String,
+    pub data_base64: String,
+    pub byte_len: u64,
+}
+
+/// Detects the image MIME type from magic bytes (and `<svg` markup for SVG documents).
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"BM") && bytes.len() >= 26 {
+        return Some("image/bmp");
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("image/x-icon");
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some("image/avif");
+    }
+    let head_len = bytes.len().min(4096);
+    if let Ok(head) = std::str::from_utf8(trim_incomplete_utf8_tail(&bytes[..head_len])) {
+        let head = head.trim_start_matches('\u{feff}').trim_start();
+        if (head.starts_with("<?xml")
+            || head.starts_with("<!--")
+            || head.starts_with("<!DOCTYPE")
+            || head.starts_with("<svg"))
+            && head.contains("<svg")
+        {
+            return Some("image/svg+xml");
+        }
+    }
+    None
+}
+
+/// Standard padded Base64 (RFC 4648) without pulling in an extra dependency.
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Reads a local image for an inline preview. Only regular files up to
+/// [`MAX_PREVIEW_IMAGE_BYTES`] whose content is a recognized image format are returned, so a
+/// preview of untrusted Markdown can never pull arbitrary file contents across IPC.
+pub fn read_preview_image(path: &Path) -> DcResult<PreviewImage> {
+    let meta = std::fs::metadata(path).map_err(|err| DcError::from_io(err, path))?;
+    if !meta.is_file() {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Path is not a regular file",
+            path,
+        ));
+    }
+    if meta.len() > MAX_PREVIEW_IMAGE_BYTES {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Image size ({} bytes) exceeds the {} byte preview limit",
+                meta.len(),
+                MAX_PREVIEW_IMAGE_BYTES
+            ),
+            path,
+        ));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)
+        .map_err(|err| DcError::from_io(err, path))?
+        .take(MAX_PREVIEW_IMAGE_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|err| DcError::from_io(err, path))?;
+    let mime = sniff_image_mime(&bytes).ok_or_else(|| {
+        DcError::with_path(
+            DcErrorCode::InvalidInput,
+            "File is not a supported image format",
+            path,
+        )
+    })?;
+    Ok(PreviewImage {
+        mime: mime.to_string(),
+        data_base64: encode_base64(&bytes),
+        byte_len: bytes.len() as u64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn encodes_base64_with_padding() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode_base64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    #[test]
+    fn reads_preview_images_and_rejects_everything_else() {
+        let dir = TempDir::new().expect("create temp dir");
+        let png = dir.path().join("shot.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        fs::write(&png, png_bytes).expect("write png");
+        let image = read_preview_image(&png).expect("read png");
+        assert_eq!(image.mime, "image/png");
+        assert_eq!(image.byte_len, png_bytes.len() as u64);
+        assert_eq!(image.data_base64, encode_base64(png_bytes));
+
+        let svg = dir.path().join("logo.svg");
+        fs::write(
+            &svg,
+            "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .expect("write svg");
+        assert_eq!(
+            read_preview_image(&svg).expect("read svg").mime,
+            "image/svg+xml"
+        );
+
+        // A secret renamed to .png is not an image and must never be returned.
+        let fake = dir.path().join("id_rsa.png");
+        fs::write(&fake, "-----BEGIN OPENSSH PRIVATE KEY-----").expect("write fake");
+        let err = read_preview_image(&fake).expect_err("reject non-image");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+
+        let err = read_preview_image(dir.path()).expect_err("reject directory");
+        assert_eq!(err.code, DcErrorCode::InvalidPath);
+
+        let err = read_preview_image(&dir.path().join("missing.png")).expect_err("missing");
+        assert_eq!(err.code, DcErrorCode::NotFound);
+
+        let big = dir.path().join("big.png");
+        let file = fs::File::create(&big).expect("create big");
+        file.set_len(MAX_PREVIEW_IMAGE_BYTES + 1).expect("grow big");
+        let err = read_preview_image(&big).expect_err("reject oversized");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+    }
 
     #[test]
     fn lists_directories_before_files_sorted_alphabetically() {

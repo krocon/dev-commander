@@ -56,9 +56,9 @@ pub use external_terminal::{
     save_external_terminal_config, set_default_terminal_dir, spawn_external_terminal,
 };
 pub use fs::{
-    DirEntry, FilePreview, atomic_write_bytes, atomic_write_json, default_config_dir,
-    read_directory, read_json_optional, read_text_preview, resolve_confined_path,
-    resolve_confined_relative_path,
+    DirEntry, FilePreview, MAX_PREVIEW_IMAGE_BYTES, PreviewImage, atomic_write_bytes,
+    atomic_write_json, default_config_dir, read_directory, read_json_optional, read_preview_image,
+    read_text_preview, resolve_confined_path, resolve_confined_relative_path,
 };
 pub use fs_ops::{
     DeleteResult, FileKind, FsChangeEvent, FsChangeKind, IGNORED_WATCH_DIRS, ProjectTreeNode,

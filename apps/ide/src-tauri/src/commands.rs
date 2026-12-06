@@ -978,6 +978,15 @@ pub async fn read_text_file(path: String) -> DcResult<String> {
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
+/// Reads a local image (size-capped, content-sniffed) for inline Markdown / HTML previews.
+#[tauri::command]
+pub async fn read_preview_image(path: String) -> DcResult<dc_core::PreviewImage> {
+    let file_path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || dc_core::read_preview_image(&file_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
 #[tauri::command]
 pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
     let file_path = PathBuf::from(path);
