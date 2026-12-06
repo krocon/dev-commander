@@ -3,5 +3,10 @@
   "compilerOptions": {
     "types": ["vitest/globals"]
   },
-  "include": ["src/**/*.d.ts", "src/**/*.spec.ts", "../../packages/*/src/**/*.ts"]
+  "include": [
+    "src/**/*.d.ts",
+    "src/test-setup.ts",
+    "src/**/*.spec.ts",
+    "../../packages/*/src/**/*.ts"
+  ]
 }
