@@ -1096,6 +1096,23 @@ export class IdeWorkbenchController {
       untracked(() => this.layoutService.updateSession({ expandedPaths }));
     });
 
+    // "Scroll to source": keep the Project tree selection on the active editor tab.
+    // Covers every way the active tab changes (click, keyboard, closing a tab,
+    // session restore) and catches up when the Project panel is shown again.
+    const activeEditorFilePath = computed(() => this.activeEditorBuffer()?.path ?? null);
+    effect(() => {
+      const filePath = activeEditorFilePath();
+      const enabled = this.settingsStore.committed().directories.selectOpenedFile;
+      const dock = this.layoutService.leftDock();
+      const projectPanelShown =
+        dock.open && (dock.primaryToolId === 'project' || dock.secondaryToolId === 'project');
+      const hasProjects = this.explorerService.openProjects().length > 0;
+      if (!filePath || !enabled || !projectPanelShown || !hasProjects) {
+        return;
+      }
+      untracked(() => void this.explorerService.selectOpenedFile(filePath));
+    });
+
     effect(() => {
       const shell = this.shellRef();
       const pending = this.pendingShellAction();
