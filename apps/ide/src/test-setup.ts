@@ -1,0 +1,23 @@
+/**
+ * Global Vitest setup for the IDE unit tests.
+ *
+ * jsdom has no ResizeObserver, but the GuiExpert table (Project tree), the editor and the
+ * terminal viewport create one as soon as they render. Specs that mount the whole App used to
+ * stub it one by one; a spec that forgot to do so only failed when a render happened to land
+ * inside its run (an "Uncaught Exception" that turned a fully green run red). Installing the
+ * stub once for every spec file removes that race.
+ */
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  class ResizeObserverStub implements ResizeObserver {
+    observe(): void {
+      // jsdom never lays anything out, so there is nothing to observe.
+    }
+    unobserve(): void {
+      // jsdom never lays anything out, so there is nothing to observe.
+    }
+    disconnect(): void {
+      // jsdom never lays anything out, so there is nothing to observe.
+    }
+  }
+  globalThis.ResizeObserver = ResizeObserverStub;
+}
