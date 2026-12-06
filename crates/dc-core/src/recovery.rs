@@ -484,6 +484,11 @@ pub fn is_process_alive(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
+        // `pid_t` is signed: larger values cannot be real PIDs, and procps `kill` wraps
+        // `u32::MAX` to `-1` ("every process"), which would falsely report alive.
+        if i32::try_from(pid).is_err() {
+            return false;
+        }
         // On Unix, `kill -0 <pid>` probes process existence without sending a signal.
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])

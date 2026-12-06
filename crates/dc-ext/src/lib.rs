@@ -748,16 +748,19 @@ mod tests {
         assert!(res.bindings[4].is_removal);
         assert_eq!(res.bindings[4].action_id, "edit.duplicateLine");
 
-        // Cmd+S collides with existing `file.save`, and Cmd+Space collides with macOS Spotlight.
+        // Cmd+S collides with existing `file.save` on every OS.
         assert!(res.conflicts.iter().any(|c| {
             c.kind == ConflictKind::ActionCollision
                 && c.shortcut == "Cmd+S"
                 && c.action_ids == vec!["code.reformat", "file.save"]
         }));
-        assert!(
+        // Cmd+Space collides with macOS Spotlight; the importer reports system shortcuts
+        // for the host OS only, so other platforms must stay free of that false alarm.
+        assert_eq!(
             res.conflicts
                 .iter()
-                .any(|c| c.kind == ConflictKind::SystemShortcut && c.shortcut == "Cmd+Space")
+                .any(|c| c.kind == ConflictKind::SystemShortcut && c.shortcut == "Cmd+Space"),
+            cfg!(target_os = "macos")
         );
         assert!(
             res.warnings
