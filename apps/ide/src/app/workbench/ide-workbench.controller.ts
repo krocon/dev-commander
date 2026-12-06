@@ -502,6 +502,14 @@ export class IdeWorkbenchController {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly editorRef = signal<SuperEditorComponent | null>(null);
+
+  /** True once the previous session is restored; only then is the session recorded again. */
+  private readonly sessionRestoreDone = signal(false);
+  private sessionRestore: Promise<void> = Promise.resolve();
+  private resolveEditorMounted: (editor: SuperEditorComponent) => void = () => undefined;
+  private readonly editorMounted = new Promise<SuperEditorComponent>((resolve) => {
+    this.resolveEditorMounted = resolve;
+  });
   readonly shellRef = signal<ShellConsoleHandle | null>(null);
   private readonly pendingShellAction = signal<((shell: ShellConsoleHandle) => void) | null>(null);
   readonly gitBrowserRef = signal<GitBrowserHandle | null>(null);
@@ -1058,6 +1066,37 @@ export class IdeWorkbenchController {
     });
 
     effect(() => {
+      const editor = this.editorRef();
+      if (editor) {
+        this.resolveEditorMounted(editor);
+      }
+    });
+
+    // Record open editor tabs and the expanded project tree for the next start.
+    effect(() => {
+      const editor = this.editorRef();
+      if (!editor || !this.sessionRestoreDone()) {
+        return;
+      }
+      const buffers = editor.buffers();
+      const activeId = editor.activeBufferId();
+      const openFiles = buffers.map((b) => b.path).filter((p): p is string => !!p);
+      const activeFile = buffers.find((b) => b.id === activeId)?.path ?? null;
+      untracked(() => this.layoutService.updateSession({ openFiles, activeFile }));
+    });
+    effect(() => {
+      if (
+        !this.sessionRestoreDone() ||
+        this.explorerService.expandedRestorePending() ||
+        this.explorerService.openProjects().length === 0
+      ) {
+        return;
+      }
+      const expandedPaths = [...this.explorerService.expandedPaths()];
+      untracked(() => this.layoutService.updateSession({ expandedPaths }));
+    });
+
+    effect(() => {
       const shell = this.shellRef();
       const pending = this.pendingShellAction();
       if (shell && pending) {
@@ -1433,14 +1472,59 @@ export class IdeWorkbenchController {
     if (persistedOverrides?.overrides) {
       this.editorRef()?.applyPersistedFileTypeOverrides(persistedOverrides.overrides);
     }
+    // Runs in the background: it has to wait for the editor to be rendered.
+    this.sessionRestore = this.restoreSession();
     if (typeof window !== 'undefined' && window.location?.search) {
       const params = new URLSearchParams(window.location.search);
       const openFileParam = params.get('openFile')?.trim();
       if (openFileParam) {
-        void this.openFileInEditor(openFileParam, 1, 1);
+        void this.sessionRestore.then(() => this.openFileInEditor(openFileParam, 1, 1));
       }
     }
     await this.hydrateIdeCliLaunch();
+  }
+
+  /**
+   * Reopens the editor tabs and project tree directories of the previous
+   * session. Desktop only: the browser preview starts from its demo buffers.
+   * Files that no longer exist are skipped.
+   */
+  private async restoreSession(): Promise<void> {
+    if (!this.backend.isDesktop) {
+      return;
+    }
+    try {
+      await this.layoutService.whenHydrated;
+      // The project explorer only loads the workspace while its panel is shown;
+      // load it here so a start with that panel hidden still has its project.
+      if (this.explorerService.openProjects().length === 0) {
+        await this.explorerService.initialize();
+      }
+      const editor = await this.editorMounted;
+      await editor.ready;
+      const session = this.layoutService.session();
+      void this.explorerService.restoreExpandedDirectories(session.expandedPaths);
+      const restored: string[] = [];
+      for (const path of session.openFiles) {
+        try {
+          await editor.openFileAt(path);
+          restored.push(path);
+        } catch {
+          // Deleted or moved since the last session.
+        }
+      }
+      const active =
+        session.activeFile && restored.includes(session.activeFile)
+          ? session.activeFile
+          : restored[restored.length - 1];
+      if (active) {
+        await this.openFileInEditor(active, 1, 1);
+      }
+    } catch {
+      // A failed restore must never block the workbench from starting.
+    } finally {
+      this.sessionRestoreDone.set(true);
+    }
   }
 
   private async hydrateIdeCliLaunch(): Promise<void> {
@@ -1449,6 +1533,8 @@ export class IdeWorkbenchController {
       if (!cli) {
         return;
       }
+      // Files named on the command line open after, and on top of, the restored tabs.
+      await this.sessionRestore;
       const action = cli.action;
       if (action.kind === 'openWorkspace' && action.path) {
         await this.loadProjectAtPath(action.path, false);
@@ -4294,6 +4380,22 @@ export class IdeWorkbenchController {
       this.activeEditorBlameAnnotations.set(mappedBlame);
     } catch {
       this.activeEditorBlameAnnotations.set([]);
+    }
+  }
+
+  /** Toolbar minimap toggle: remembered with the session so it survives a restart. */
+  onEditorMinimapChange(enabled: boolean): void {
+    this.layoutService.updateSession({ minimapEnabled: enabled });
+  }
+
+  /** Toolbar word-wrap toggle: written back to Settings > Editor > General. */
+  onEditorWordWrapChange(enabled: boolean): void {
+    if (this.settingsStore.committed().editorGeneral.softWrapsEnabled === enabled) {
+      return;
+    }
+    this.settingsStore.patchEditorGeneral({ softWrapsEnabled: enabled });
+    if (!this.settingsStore.editing()) {
+      this.settingsStore.apply();
     }
   }
 

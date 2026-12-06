@@ -766,6 +766,9 @@ export class ProjectExplorerService {
     recentProjects: [],
   });
   private readonly expandedSet = signal<ReadonlySet<string>>(new Set());
+  private readonly pendingExpandedRestore = signal<readonly string[] | null>(null);
+  /** True while directories of the previous session still wait to be re-expanded. */
+  readonly expandedRestorePending = computed(() => this.pendingExpandedRestore() !== null);
   private readonly loadingSet = signal<ReadonlySet<string>>(new Set());
   private readonly childrenMap = signal<ReadonlyMap<string, readonly ProjectTreeNode[]>>(new Map());
   private readonly selectedPathSignal = signal<string | null>(null);
@@ -940,7 +943,17 @@ export class ProjectExplorerService {
     return rows;
   });
 
-  async initialize(): Promise<void> {
+  private initializing: Promise<void> | null = null;
+
+  /** Loads the open projects of the last session. Concurrent calls share one load. */
+  initialize(): Promise<void> {
+    this.initializing ??= this.loadInitialState().finally(() => {
+      this.initializing = null;
+    });
+    return this.initializing;
+  }
+
+  private async loadInitialState(): Promise<void> {
     try {
       this.errorMessageSignal.set(null);
       const state = await this.backend.loadWorkspaceState();
@@ -948,8 +961,53 @@ export class ProjectExplorerService {
       for (const project of state.openProjects) {
         await this.expandDirectory(project.id, project.rootPath);
       }
+      await this.applyExpandedRestore();
     } catch (err) {
       this.reportError(err);
+    }
+  }
+
+  /**
+   * Re-expands the directories that were open in the previous session. Applied
+   * right away when projects are loaded, otherwise at the end of `initialize()`.
+   * Directories that no longer exist are skipped silently.
+   */
+  async restoreExpandedDirectories(paths: readonly string[]): Promise<void> {
+    this.pendingExpandedRestore.set(paths);
+    if (this.openProjects().length > 0) {
+      await this.applyExpandedRestore();
+    }
+  }
+
+  private async applyExpandedRestore(): Promise<void> {
+    const paths = this.pendingExpandedRestore();
+    if (!paths) {
+      return;
+    }
+    try {
+      // Parents first, so every restored directory has its parent loaded.
+      const ordered = [...paths].sort((x, y) => x.length - y.length);
+      for (const dirPath of ordered) {
+        const project = this.openProjects().find((p) => isInsideRoot(p.rootPath, dirPath));
+        if (!project || this.expandedSet().has(dirPath)) {
+          continue;
+        }
+        try {
+          if (!this.childrenMap().has(dirPath)) {
+            const children = await this.backend.readDirectoryTreeNode(
+              project.rootPath,
+              dirPath,
+              project.marks,
+            );
+            this.childrenMap.update((prev) => new Map(prev).set(dirPath, children));
+          }
+          this.expandedSet.update((prev) => new Set(prev).add(dirPath));
+        } catch {
+          // The directory was removed or renamed since the last session.
+        }
+      }
+    } finally {
+      this.pendingExpandedRestore.set(null);
     }
   }
 
@@ -1535,4 +1593,14 @@ export class ProjectExplorerService {
     const message = err instanceof Error ? err.message : String(err);
     this.errorMessageSignal.set(message);
   }
+}
+
+function isInsideRoot(rootPath: string, candidate: string): boolean {
+  const root = rootPath.replace(/[\\/]+$/, '');
+  return (
+    candidate === rootPath ||
+    candidate === root ||
+    candidate.startsWith(`${root}/`) ||
+    candidate.startsWith(`${root}\\`)
+  );
 }

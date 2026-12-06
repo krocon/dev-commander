@@ -42,6 +42,10 @@ tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebViewConfiguration"] }
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true

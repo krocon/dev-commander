@@ -1140,6 +1140,8 @@ dependencies = [
  "dc-shell",
  "dc-sql",
  "dc-test",
+ "objc2",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "tauri",

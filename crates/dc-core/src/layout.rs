@@ -1,6 +1,7 @@
 use crate::error::DcResult;
 use crate::fs::{atomic_write_json, read_json_optional};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const WORKSPACE_LAYOUT_FILE_NAME: &str = "workspace_layout.json";
@@ -69,6 +70,37 @@ impl Default for BottomDockState {
     }
 }
 
+/// Slot of a left tool window inside the left dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SideToolPlacement {
+    Top,
+    Bottom,
+}
+
+/// Workbench state of the last session that is restored on the next start:
+/// open editor files, the active file, editor chrome toggles and the expanded
+/// directories of the project tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkbenchSession {
+    pub open_files: Vec<String>,
+    pub active_file: Option<String>,
+    pub minimap_enabled: bool,
+    pub expanded_paths: Vec<String>,
+}
+
+impl Default for WorkbenchSession {
+    fn default() -> Self {
+        Self {
+            open_files: Vec::new(),
+            active_file: None,
+            minimap_enabled: true,
+            expanded_paths: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceLayout {
@@ -77,6 +109,12 @@ pub struct WorkspaceLayout {
     pub bottom_dock: BottomDockState,
     pub editor_tree: SplitPaneNode,
     pub active_pane_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_left_tools: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_tool_placement: Option<BTreeMap<String, SideToolPlacement>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<WorkbenchSession>,
 }
 
 impl Default for WorkspaceLayout {
@@ -108,17 +146,22 @@ impl Default for WorkspaceLayout {
                 active_tab_id: Some("package.json".to_string()),
             },
             active_pane_id: "pane-main".to_string(),
+            pinned_left_tools: None,
+            left_tool_placement: None,
+            session: None,
         }
     }
 }
 
 impl WorkspaceLayout {
+    /// Clamps sizes to the same limits the workbench UI enforces, so a
+    /// restart never shrinks a dock the user resized.
     pub fn sanitized(mut self) -> Self {
-        self.left_dock.size_px = self.left_dock.size_px.clamp(160, 640);
-        self.left_dock.split_ratio = self.left_dock.split_ratio.clamp(0.2, 0.8);
-        self.right_dock.size_px = self.right_dock.size_px.clamp(160, 640);
-        self.right_dock.split_ratio = self.right_dock.split_ratio.clamp(0.2, 0.8);
-        self.bottom_dock.height_px = self.bottom_dock.height_px.clamp(120, 600);
+        self.left_dock.size_px = self.left_dock.size_px.clamp(160, 800);
+        self.left_dock.split_ratio = self.left_dock.split_ratio.clamp(0.15, 0.85);
+        self.right_dock.size_px = self.right_dock.size_px.clamp(160, 800);
+        self.right_dock.split_ratio = self.right_dock.split_ratio.clamp(0.15, 0.85);
+        self.bottom_dock.height_px = self.bottom_dock.height_px.clamp(120, 900);
         sanitize_tree(&mut self.editor_tree);
         self
     }
@@ -275,6 +318,67 @@ mod tests {
             reloaded.left_dock.secondary_tool_id.as_deref(),
             Some("structure")
         );
+    }
+
+    #[test]
+    fn round_trips_session_and_left_tool_slots_sent_by_the_workbench() {
+        let dir = TempDir::new().expect("temp dir");
+        let json = r#"{
+            "leftDock": {
+                "open": true,
+                "sizePx": 720,
+                "primaryToolId": "project",
+                "secondaryToolId": "npm",
+                "splitRatio": 0.84
+            },
+            "bottomDock": { "open": false, "heightPx": 850, "activeToolId": "terminal" },
+            "pinnedLeftTools": ["project", "npm"],
+            "leftToolPlacement": { "npm": "bottom", "docker": "top" },
+            "session": {
+                "openFiles": ["/work/app/package.json", "/work/app/src/main.ts"],
+                "activeFile": "/work/app/src/main.ts",
+                "minimapEnabled": false,
+                "expandedPaths": ["/work/app", "/work/app/src"]
+            }
+        }"#;
+        let layout: WorkspaceLayout = serde_json::from_str(json).expect("parse layout");
+
+        save_workspace_layout(dir.path(), layout).expect("save layout");
+        let reloaded = load_workspace_layout(dir.path()).expect("load layout");
+
+        assert_eq!(reloaded.left_dock.size_px, 720);
+        assert_eq!(reloaded.left_dock.secondary_tool_id.as_deref(), Some("npm"));
+        assert!((reloaded.left_dock.split_ratio - 0.84).abs() < 1e-6);
+        assert_eq!(reloaded.bottom_dock.height_px, 850);
+        assert_eq!(
+            reloaded.pinned_left_tools,
+            Some(vec!["project".to_string(), "npm".to_string()])
+        );
+        let placement = reloaded.left_tool_placement.expect("placements kept");
+        assert_eq!(placement.get("npm"), Some(&SideToolPlacement::Bottom));
+        assert_eq!(placement.get("docker"), Some(&SideToolPlacement::Top));
+        let session = reloaded.session.expect("session kept");
+        assert_eq!(
+            session.open_files,
+            vec!["/work/app/package.json", "/work/app/src/main.ts"]
+        );
+        assert_eq!(
+            session.active_file.as_deref(),
+            Some("/work/app/src/main.ts")
+        );
+        assert!(!session.minimap_enabled);
+        assert_eq!(session.expanded_paths, vec!["/work/app", "/work/app/src"]);
+    }
+
+    #[test]
+    fn layout_files_from_older_versions_load_without_a_session() {
+        let json = r#"{ "leftDock": { "open": false }, "activePaneId": "pane-main" }"#;
+        let layout: WorkspaceLayout = serde_json::from_str(json).expect("parse layout");
+        assert!(!layout.left_dock.open);
+        assert_eq!(layout.session, None);
+        assert_eq!(layout.pinned_left_tools, None);
+        let out = serde_json::to_string(&layout).expect("serialize");
+        assert!(!out.contains("session"));
     }
 
     #[test]
