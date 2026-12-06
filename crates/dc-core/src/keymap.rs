@@ -341,7 +341,8 @@ mod tests {
             },
         ];
 
-        let conflicts = detect_keymap_conflicts(&bindings);
+        // Pin the platform so the macOS system-shortcut check runs on every OS.
+        let conflicts = detect_keymap_conflicts_for_os(&bindings, true);
         assert!(conflicts.iter().any(|c| {
             c.kind == ConflictKind::ActionCollision
                 && c.shortcut == "Cmd+S"
@@ -354,6 +355,19 @@ mod tests {
         }));
         // Non-overlapping contexts ("git" vs "terminal") must NOT collide
         assert!(!conflicts.iter().any(|c| c.shortcut == "Cmd+P"));
+
+        // Off macOS the system shortcuts are not reported, action collisions still are.
+        let other_os = detect_keymap_conflicts_for_os(&bindings, false);
+        assert!(
+            !other_os
+                .iter()
+                .any(|c| c.kind == ConflictKind::SystemShortcut)
+        );
+        assert!(
+            other_os
+                .iter()
+                .any(|c| c.kind == ConflictKind::ActionCollision && c.shortcut == "Cmd+S")
+        );
     }
 
     #[test]
