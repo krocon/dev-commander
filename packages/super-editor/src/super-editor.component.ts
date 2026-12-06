@@ -379,7 +379,9 @@ const IS_MAC =
                 #primaryViewport
                 id="se-primary-viewport"
                 class="se-viewport"
-                [class.se-pane-focused]="activePane() === 'primary' && editorFocused()"
+                [class.se-pane-focused]="
+                  splitEnabled() && activePane() === 'primary' && editorFocused()
+                "
                 [style.--se-line-height-px.px]="lineHeightPx()"
                 role="textbox"
                 aria-multiline="true"
@@ -848,7 +850,9 @@ const IS_MAC =
                     #secondaryViewport
                     id="se-secondary-viewport"
                     class="se-viewport"
-                    [class.se-pane-focused]="activePane() === 'secondary' && secondaryFocused()"
+                    [class.se-pane-focused]="
+                      splitEnabled() && activePane() === 'secondary' && secondaryFocused()
+                    "
                     [style.--se-line-height-px.px]="lineHeightPx()"
                     role="textbox"
                     aria-multiline="true"
