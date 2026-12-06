@@ -1013,7 +1013,9 @@ mod tests {
                     break;
                 }
                 acc.push_str(&String::from_utf8_lossy(&tmp[..m]));
-                if acc.contains("event: reload") {
+                // The watcher may first report the earlier `docs/` directory creation as a
+                // full reload (seen on Windows); keep reading until the CSS event arrives.
+                if acc.contains("event: reload") && acc.contains("\"kind\":\"css\"") {
                     break;
                 }
             }
