@@ -107,7 +107,10 @@ export type ProjectExplorerActionKind =
   | 'runFile'
   | 'runHtmlServer'
   | 'showNpmScripts'
-  | 'gitHistory';
+  | 'gitHistory'
+  | 'closeProject'
+  | 'closeOtherProjects'
+  | 'closeAllProjects';
 
 export interface ProjectExplorerActionEvent {
   readonly kind: ProjectExplorerActionKind;

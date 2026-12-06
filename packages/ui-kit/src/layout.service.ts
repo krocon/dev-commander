@@ -135,27 +135,72 @@ export class LayoutService {
 
   toggleSideDock(side: 'left' | 'right', toolId?: string): void {
     this.state.update((prev) => {
-      const dock = side === 'left' ? prev.leftDock : prev.rightDock;
+      const dock = sanitizeSideDock(side === 'left' ? prev.leftDock : prev.rightDock);
       let nextDock: SideDockState;
       if (!toolId) {
         nextDock = { ...dock, open: !dock.open };
       } else if (dock.open && dock.primaryToolId === toolId) {
-        nextDock = { ...dock, open: false };
+        if (dock.secondaryToolId !== null) {
+          nextDock = {
+            ...dock,
+            open: true,
+            primaryToolId: dock.secondaryToolId,
+            secondaryToolId: null,
+          };
+        } else {
+          nextDock = { ...dock, open: false };
+        }
+      } else if (dock.open && dock.secondaryToolId === toolId) {
+        nextDock = { ...dock, open: true, secondaryToolId: null };
       } else {
-        nextDock = { ...dock, open: true, primaryToolId: toolId };
+        nextDock = {
+          ...dock,
+          open: true,
+          primaryToolId: toolId,
+          secondaryToolId: dock.secondaryToolId === toolId ? null : dock.secondaryToolId,
+        };
       }
+      const clean = sanitizeSideDock(nextDock);
+      return side === 'left' ? { ...prev, leftDock: clean } : { ...prev, rightDock: clean };
+    });
+  }
+
+  activateSideTool(side: 'left' | 'right', toolId: string): void {
+    this.state.update((prev) => {
+      const dock = sanitizeSideDock(side === 'left' ? prev.leftDock : prev.rightDock);
+      if (dock.open && (dock.primaryToolId === toolId || dock.secondaryToolId === toolId)) {
+        return prev;
+      }
+      const nextDock = sanitizeSideDock({
+        ...dock,
+        open: true,
+        primaryToolId: toolId,
+        secondaryToolId: dock.secondaryToolId === toolId ? null : dock.secondaryToolId,
+      });
       return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
     });
   }
 
   setSideSecondaryTool(side: 'left' | 'right', toolId: string | null): void {
     this.state.update((prev) => {
-      const dock = side === 'left' ? prev.leftDock : prev.rightDock;
-      const nextDock: SideDockState = {
+      const dock = sanitizeSideDock(side === 'left' ? prev.leftDock : prev.rightDock);
+      if (toolId === null) {
+        const nextDock = { ...dock, secondaryToolId: null };
+        return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
+      }
+      if (dock.primaryToolId === toolId) {
+        const nextDock = sanitizeSideDock({
+          ...dock,
+          open: true,
+          secondaryToolId: dock.secondaryToolId === toolId ? null : dock.secondaryToolId,
+        });
+        return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
+      }
+      const nextDock = sanitizeSideDock({
         ...dock,
         open: true,
         secondaryToolId: dock.secondaryToolId === toolId ? null : toolId,
-      };
+      });
       return side === 'left' ? { ...prev, leftDock: nextDock } : { ...prev, rightDock: nextDock };
     });
   }
@@ -297,7 +342,7 @@ export class LayoutService {
     try {
       const remote = await this.persistence.load();
       if (remote) {
-        this.state.set(remote);
+        this.state.set(sanitizeWorkspaceLayout(remote));
       }
     } catch {
       // Keep local layout when backend is unavailable.
@@ -310,7 +355,10 @@ export class LayoutService {
       if (!raw) {
         return DEFAULT_WORKSPACE_LAYOUT;
       }
-      return { ...DEFAULT_WORKSPACE_LAYOUT, ...(JSON.parse(raw) as Partial<WorkspaceLayout>) };
+      return sanitizeWorkspaceLayout({
+        ...DEFAULT_WORKSPACE_LAYOUT,
+        ...(JSON.parse(raw) as Partial<WorkspaceLayout>),
+      });
     } catch {
       return DEFAULT_WORKSPACE_LAYOUT;
     }
@@ -401,4 +449,38 @@ function updateLeafNode(
 
 function firstLeafId(node: SplitPaneNode): string {
   return node.kind === 'leaf' ? node.id : firstLeafId(node.first);
+}
+
+function sanitizeSideDock(dock: SideDockState): SideDockState {
+  const sizePx = Number.isFinite(dock.sizePx)
+    ? Math.min(800, Math.max(160, Math.round(dock.sizePx)))
+    : 260;
+  const splitRatio = Number.isFinite(dock.splitRatio)
+    ? Math.min(0.85, Math.max(0.15, Number(dock.splitRatio.toFixed(3))))
+    : 0.58;
+  const secondaryToolId =
+    dock.secondaryToolId && dock.secondaryToolId !== dock.primaryToolId
+      ? dock.secondaryToolId
+      : null;
+  if (
+    dock.sizePx === sizePx &&
+    dock.splitRatio === splitRatio &&
+    dock.secondaryToolId === secondaryToolId
+  ) {
+    return dock;
+  }
+  return {
+    ...dock,
+    sizePx,
+    splitRatio,
+    secondaryToolId,
+  };
+}
+
+function sanitizeWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  return {
+    ...layout,
+    leftDock: sanitizeSideDock({ ...DEFAULT_WORKSPACE_LAYOUT.leftDock, ...layout.leftDock }),
+    rightDock: sanitizeSideDock({ ...DEFAULT_WORKSPACE_LAYOUT.rightDock, ...layout.rightDock }),
+  };
 }

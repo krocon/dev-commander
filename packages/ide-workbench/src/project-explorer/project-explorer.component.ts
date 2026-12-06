@@ -1348,29 +1348,77 @@ export class ProjectExplorerComponent implements OnInit {
     event.stopPropagation();
     const target = event.currentTarget as HTMLElement | null;
     const rect = target?.getBoundingClientRect();
+    const openProjects = this.explorer.openProjects();
+    const activeProject = this.explorer.activeProject();
+    const items: ContextMenuItem[] = [
+      {
+        id: 'explorer.openFolder',
+        label: 'Open Project Folder...',
+        icon: 'folder-open',
+        action: () => this.openFolderRequested.emit(),
+      },
+      {
+        id: 'explorer.collapseAll',
+        label: 'Collapse All',
+        icon: 'collapse-all',
+        action: () => this.explorer.collapseAll(),
+      },
+      {
+        id: 'explorer.reloadAll',
+        label: 'Reload from Disk',
+        icon: 'refresh',
+        action: () => void this.explorer.reloadAll(),
+      },
+    ];
+    if (activeProject) {
+      const rootNode: ProjectTreeNode = {
+        name: activeProject.name,
+        path: activeProject.rootPath,
+        relativePath: '',
+        isDir: true,
+        isSymlink: false,
+        size: 0,
+        fileKind: 'directory',
+        extension: null,
+        isHidden: false,
+        isIgnored: false,
+        isExcluded: false,
+        directoryMark: null,
+        hasChildren: true,
+      };
+      items.push({
+        id: 'explorer.header.closeProject',
+        label:
+          openProjects.length > 1
+            ? `Close Project (${activeProject.name})`
+            : 'Close Project / Folder',
+        icon: 'close',
+        separatorBefore: true,
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'closeProject',
+            projectId: activeProject.id,
+            node: rootNode,
+          }),
+      });
+      if (openProjects.length > 1) {
+        items.push({
+          id: 'explorer.header.closeAllProjects',
+          label: 'Close All Projects',
+          icon: 'close',
+          action: () =>
+            this.actionRequested.emit({
+              kind: 'closeAllProjects',
+              projectId: activeProject.id,
+              node: rootNode,
+            }),
+        });
+      }
+    }
     this.contextMenu.openAt(
       rect ? rect.left : event.clientX,
       rect ? rect.bottom + 4 : event.clientY,
-      [
-        {
-          id: 'explorer.openFolder',
-          label: 'Open Project Folder...',
-          icon: 'folder-open',
-          action: () => this.openFolderRequested.emit(),
-        },
-        {
-          id: 'explorer.collapseAll',
-          label: 'Collapse All',
-          icon: 'collapse-all',
-          action: () => this.explorer.collapseAll(),
-        },
-        {
-          id: 'explorer.reloadAll',
-          label: 'Reload from Disk',
-          icon: 'refresh',
-          action: () => void this.explorer.reloadAll(),
-        },
-      ],
+      items,
       'Explorer Actions',
     );
   }
@@ -1508,6 +1556,34 @@ export class ProjectExplorerComponent implements OnInit {
         action: () => void this.explorer.reloadDirectory(row.projectId, parentDir),
       },
     ];
+
+    if (row.depth === 0) {
+      const multiRoot = this.explorer.openProjects().length > 1;
+      items.push({
+        id: 'explorer.closeProject',
+        label: multiRoot ? 'Close Project (Remove from Workspace)' : 'Close Project / Folder',
+        icon: 'close',
+        separatorBefore: true,
+        action: () =>
+          this.actionRequested.emit({
+            kind: 'closeProject',
+            projectId: row.projectId,
+            node: row.node,
+          }),
+      });
+      if (multiRoot) {
+        items.push({
+          id: 'explorer.closeOtherProjects',
+          label: 'Close Other Projects',
+          action: () =>
+            this.actionRequested.emit({
+              kind: 'closeOtherProjects',
+              projectId: row.projectId,
+              node: row.node,
+            }),
+        });
+      }
+    }
 
     if (row.node.isDir && row.depth > 0) {
       items.push(

@@ -39,8 +39,8 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
     'aria-label': 'Explorer Sidebar',
   },
   template: `
-    <ng-template #primaryToolView>
-      @switch (primaryTool()) {
+    <ng-template #toolView let-toolId>
+      @switch (toolId) {
         @case ('project') {
           <dc-project-explorer
             (fileOpened)="wb.onExplorerFileOpened($event)"
@@ -49,7 +49,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           />
         }
         @case ('structure') {
-          @defer (when primaryTool() === 'structure') {
+          @defer (when isToolVisible('structure')) {
             <dc-structure-panel
               [symbols]="wb.activeOutlineSymbols()"
               [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
@@ -61,7 +61,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('npm') {
-          @defer (when primaryTool() === 'npm') {
+          @defer (when isToolVisible('npm')) {
             <dc-npm-scripts-panel
               [workspaceRoot]="wb.activeProjectRoot()"
               (scriptRunRequested)="wb.onPackageScriptRun($event)"
@@ -75,7 +75,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('docker') {
-          @defer (when primaryTool() === 'docker') {
+          @defer (when isToolVisible('docker')) {
             <dc-docker-explorer
               [autoInitialize]="true"
               [workspaceRoot]="wb.activeProjectRoot()"
@@ -87,7 +87,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('bookmarks') {
-          @defer (when primaryTool() === 'bookmarks') {
+          @defer (when isToolVisible('bookmarks')) {
             <dc-bookmarks-panel
               [activeFilePath]="wb.activeFileDisplayPath()"
               [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
@@ -98,7 +98,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('tests') {
-          @defer (when primaryTool() === 'tests') {
+          @defer (when isToolVisible('tests')) {
             <dc-test-explorer
               [workspaceRoot]="wb.activeProjectRoot()"
               (openLocation)="wb.onTestOpenLocation($event)"
@@ -110,7 +110,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('power-tools') {
-          @defer (when primaryTool() === 'power-tools') {
+          @defer (when isToolVisible('power-tools')) {
             <dc-power-tools-panel
               [initialTab]="wb.powerToolsInitialTab()"
               [activeFilePath]="wb.activeFileDisplayPath()"
@@ -126,7 +126,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('extensions') {
-          @defer (when primaryTool() === 'extensions') {
+          @defer (when isToolVisible('extensions')) {
             <dc-extensions-panel
               [workspaceRoot]="wb.activeProjectRoot()"
               (extensionToggled)="wb.onExtensionToggled($event)"
@@ -137,7 +137,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('security') {
-          @defer (when primaryTool() === 'security') {
+          @defer (when isToolVisible('security')) {
             <dc-security-diagnostics-panel
               [initialTab]="wb.securityInitialTab()"
               [activeFilePath]="wb.activeFileDisplayPath()"
@@ -152,7 +152,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('analysis') {
-          @defer (when primaryTool() === 'analysis') {
+          @defer (when isToolVisible('analysis')) {
             <dc-code-analysis-panel
               [initialTab]="wb.analysisInitialTab()"
               (openLocation)="wb.onAnalysisOpenLocation($event)"
@@ -166,7 +166,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('arch') {
-          @defer (when primaryTool() === 'arch') {
+          @defer (when isToolVisible('arch')) {
             <dc-architecture-panel
               (openLocation)="wb.onArchOpenLocation($event)"
               (runAffectedTests)="wb.onArchRunAffectedTests($event)"
@@ -177,7 +177,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           }
         }
         @case ('marketplace') {
-          @defer (when primaryTool() === 'marketplace') {
+          @defer (when isToolVisible('marketplace')) {
             <dc-marketplace-panel
               (extensionInstalled)="wb.onMarketplaceInstalled($event)"
               (sampleCommandRegistered)="wb.onMarketplaceSampleCommand($event)"
@@ -189,56 +189,44 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
       }
     </ng-template>
 
-    @if (wb.layoutService.leftDock().secondaryToolId) {
+    @if (secondaryTool(); as secTool) {
       <dc-split-pane
         direction="vertical"
         [ratio]="wb.layoutService.leftDock().splitRatio"
         (ratioChange)="wb.layoutService.setSideSplitRatio('left', $event)"
       >
         <div dcSplitFirst class="dock-pane">
-          <ng-container [ngTemplateOutlet]="primaryToolView" />
+          <ng-container
+            [ngTemplateOutlet]="toolView"
+            [ngTemplateOutletContext]="{ $implicit: primaryTool() }"
+          />
         </div>
         <div dcSplitSecond class="dock-pane">
-          @if (wb.layoutService.leftDock().secondaryToolId === 'npm') {
-            @defer (when secondaryIsNpm()) {
-              <dc-npm-scripts-panel
-                [workspaceRoot]="wb.activeProjectRoot()"
-                (scriptRunRequested)="wb.onPackageScriptRun($event)"
-                (manifestOpenRequested)="wb.onNpmManifestOpen($event)"
-                (installRequested)="wb.onPackageInstallRequested($event)"
-                (runConfigRequested)="wb.onRunConfigRequested($event)"
-                (generatorRequested)="wb.generatorOpen.set(true)"
-              />
-            } @placeholder {
-              <p class="panel-hint">Loading npm / pnpm Scripts...</p>
-            }
-          } @else {
-            @defer (when secondaryIsStructure()) {
-              <dc-structure-panel
-                [symbols]="wb.activeOutlineSymbols()"
-                [activeLine]="wb.activeEditorFrame()?.caret?.line ?? 1"
-                [fileName]="wb.activeFileDisplayName()"
-                (symbolSelected)="wb.onSymbolSelected($event)"
-              />
-            } @placeholder {
-              <p class="panel-hint">Loading Structure Outline...</p>
-            }
-          }
+          <ng-container
+            [ngTemplateOutlet]="toolView"
+            [ngTemplateOutletContext]="{ $implicit: secTool }"
+          />
         </div>
       </dc-split-pane>
     } @else {
-      <ng-container [ngTemplateOutlet]="primaryToolView" />
+      <ng-container
+        [ngTemplateOutlet]="toolView"
+        [ngTemplateOutletContext]="{ $implicit: primaryTool() }"
+      />
     }
   `,
 })
 export class WorkbenchLeftDockComponent {
   readonly wb = inject(IdeWorkbenchController);
   readonly primaryTool = computed(() => this.wb.layoutService.leftDock().primaryToolId);
-  readonly secondaryIsNpm = computed(
-    () => this.wb.layoutService.leftDock().secondaryToolId === 'npm',
-  );
-  readonly secondaryIsStructure = computed(() => {
-    const sec = this.wb.layoutService.leftDock().secondaryToolId;
-    return sec !== null && sec !== 'npm';
+  readonly secondaryTool = computed(() => {
+    const dock = this.wb.layoutService.leftDock();
+    return dock.secondaryToolId && dock.secondaryToolId !== dock.primaryToolId
+      ? dock.secondaryToolId
+      : null;
   });
+
+  isToolVisible(toolId: string): boolean {
+    return this.primaryTool() === toolId || this.secondaryTool() === toolId;
+  }
 }

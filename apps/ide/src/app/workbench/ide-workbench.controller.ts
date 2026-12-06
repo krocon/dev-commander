@@ -807,7 +807,9 @@ export class IdeWorkbenchController {
     if (!dock.open) {
       return false;
     }
-    return this.overflowLeftToolItems().some((t) => t.id === dock.primaryToolId);
+    return this.overflowLeftToolItems().some(
+      (t) => t.id === dock.primaryToolId || t.id === dock.secondaryToolId,
+    );
   });
 
   readonly activeOverflowBottomTool = computed<BottomToolDescriptor | null>(() => {
@@ -1570,13 +1572,23 @@ export class IdeWorkbenchController {
       const proj = this.activeProject();
       if (proj) {
         void this.closeActiveProject(proj.id, proj.name);
+      } else {
+        this.toastService.show('No open project to close', { severity: 'info' });
       }
     });
     this.actionCatalog.registerHandler('file.closeOtherProjects', () => {
       const proj = this.activeProject();
-      if (proj) {
-        void this.explorerService.closeOtherProjects(proj.id);
+      if (!proj) {
+        this.toastService.show('No open project', { severity: 'info' });
+        return;
       }
+      if (this.explorerService.openProjects().length <= 1) {
+        this.toastService.show('No other open projects to close', { severity: 'info' });
+        return;
+      }
+      void this.explorerService.closeOtherProjects(proj.id).then(() => {
+        this.toastService.show(`Closed all projects except ${proj.name}`, { severity: 'info' });
+      });
     });
     this.actionCatalog.registerHandler('file.closeAllProjects', () => {
       void this.closeAllProjects();
@@ -2443,6 +2455,23 @@ export class IdeWorkbenchController {
           action: () => void this.switchToOpenProject(proj.id),
         });
       });
+      const activeProj = this.activeProject() ?? openProjects[0];
+      items.push({
+        id: 'project.closeActive',
+        label:
+          openProjects.length > 1 ? `Close Project (${activeProj.name})` : 'Close Project / Folder',
+        icon: 'close',
+        separatorBefore: true,
+        action: () => void this.closeActiveProject(activeProj.id, activeProj.name),
+      });
+      if (openProjects.length > 1) {
+        items.push({
+          id: 'project.closeAll',
+          label: 'Close All Projects',
+          icon: 'close',
+          action: () => void this.closeAllProjects(),
+        });
+      }
     }
 
     const recent = this.explorerService
@@ -3378,12 +3407,30 @@ export class IdeWorkbenchController {
       case 'runHtmlServer':
         void this.runHtmlFileInStaticServer(event.node.path, event.node.name);
         break;
+      case 'closeProject':
+        void this.closeActiveProject(event.projectId, event.node.name);
+        break;
+      case 'closeOtherProjects':
+        void this.explorerService.closeOtherProjects(event.projectId).then(() => {
+          this.toastService.show(`Closed all projects except ${event.node.name}`, {
+            severity: 'info',
+          });
+        });
+        break;
+      case 'closeAllProjects':
+        void this.closeAllProjects();
+        break;
     }
   }
 
   showNpmScriptsInLeftSplit(manifestPath?: string): void {
-    if (this.layoutService.leftDock().secondaryToolId !== 'npm') {
+    const dock = this.layoutService.leftDock();
+    if (dock.primaryToolId === 'npm') {
+      this.layoutService.activateSideTool('left', 'npm');
+    } else if (dock.secondaryToolId !== 'npm') {
       this.layoutService.setSideSecondaryTool('left', 'npm');
+    } else if (!dock.open) {
+      this.layoutService.activateSideTool('left', 'npm');
     }
     const targetDir = manifestPath
       ? this.parentDirectoryOf(manifestPath)
@@ -3744,13 +3791,29 @@ export class IdeWorkbenchController {
       })),
       {
         id: 'left-more.split',
-        label:
-          this.layoutService.leftDock().secondaryToolId === 'structure'
-            ? 'Close Split Outline'
-            : 'Split Sidebar (Outline)',
+        label: (() => {
+          const dock = this.layoutService.leftDock();
+          if (dock.secondaryToolId) {
+            const secLabel =
+              LEFT_STRIPE_TOOLS.find((t) => t.id === dock.secondaryToolId)?.label ??
+              dock.secondaryToolId;
+            return `Close Split (${secLabel})`;
+          }
+          return dock.primaryToolId === 'structure'
+            ? 'Split Sidebar (pnpm)'
+            : 'Split Sidebar (Outline)';
+        })(),
         icon: 'split-vertical',
         separatorBefore: true,
-        action: () => this.toggleLeftSecondary('structure'),
+        action: () => {
+          const dock = this.layoutService.leftDock();
+          if (dock.secondaryToolId) {
+            this.layoutService.setSideSecondaryTool('left', null);
+          } else {
+            const target = dock.primaryToolId === 'structure' ? 'npm' : 'structure';
+            this.toggleLeftSecondary(target);
+          }
+        },
       },
     ];
     this.contextMenu.openAt(
@@ -3765,25 +3828,42 @@ export class IdeWorkbenchController {
     event.preventDefault();
     event.stopPropagation();
     const pinned = this.layoutService.isLeftToolPinned(tool.id);
-    this.contextMenu.openAt(
-      event.clientX,
-      event.clientY,
-      [
-        {
-          id: `stripe.open.${tool.id}`,
-          label: `Open ${tool.label}`,
-          icon: tool.icon,
-          action: () => this.selectLeftTool(tool.id),
-        },
-        {
-          id: `stripe.pin.${tool.id}`,
-          label: pinned ? `Unpin ${tool.label} from Stripe` : `Pin ${tool.label} to Stripe`,
-          icon: 'pin',
-          action: () => this.layoutService.togglePinLeftTool(tool.id),
-        },
-      ],
-      tool.label,
-    );
+    const dock = this.layoutService.leftDock();
+    const isVisible =
+      dock.open && (dock.primaryToolId === tool.id || dock.secondaryToolId === tool.id);
+    const isSecondary = dock.open && dock.secondaryToolId === tool.id;
+    const canOpenInSplit = dock.open && dock.primaryToolId !== tool.id && !isSecondary;
+    const items: ContextMenuItem[] = [
+      {
+        id: `stripe.open.${tool.id}`,
+        label: isVisible ? `Close ${tool.label}` : `Open ${tool.label}`,
+        icon: tool.icon,
+        action: () => this.selectLeftTool(tool.id),
+      },
+    ];
+    if (isSecondary) {
+      items.push({
+        id: `stripe.closeSplit.${tool.id}`,
+        label: `Close Split (${tool.label})`,
+        icon: 'split-vertical',
+        action: () => this.layoutService.setSideSecondaryTool('left', null),
+      });
+    } else if (canOpenInSplit) {
+      items.push({
+        id: `stripe.split.${tool.id}`,
+        label: `Open ${tool.label} in Split View`,
+        icon: 'split-vertical',
+        action: () => this.toggleLeftSecondary(tool.id),
+      });
+    }
+    items.push({
+      id: `stripe.pin.${tool.id}`,
+      label: pinned ? `Unpin ${tool.label} from Stripe` : `Pin ${tool.label} to Stripe`,
+      icon: 'pin',
+      separatorBefore: true,
+      action: () => this.layoutService.togglePinLeftTool(tool.id),
+    });
+    this.contextMenu.openAt(event.clientX, event.clientY, items, tool.label);
   }
 
   openBottomOverflowMenu(event: MouseEvent): void {
@@ -3898,21 +3978,11 @@ export class IdeWorkbenchController {
   }
 
   private ensureLeftTool(tool: string): void {
-    if (
-      !this.layoutService.leftDock().open ||
-      this.layoutService.leftDock().primaryToolId !== tool
-    ) {
-      this.layoutService.toggleSideDock('left', tool);
-    }
+    this.layoutService.activateSideTool('left', tool);
   }
 
   ensureRightTool(tool: string): void {
-    if (
-      !this.layoutService.rightDock().open ||
-      this.layoutService.rightDock().primaryToolId !== tool
-    ) {
-      this.layoutService.toggleSideDock('right', tool);
-    }
+    this.layoutService.activateSideTool('right', tool);
   }
 
   private ensureBottomTool(tool: string): void {

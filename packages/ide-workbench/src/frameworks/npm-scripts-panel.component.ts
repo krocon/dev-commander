@@ -322,11 +322,15 @@ import {
       align-items: center;
       gap: 6px;
       min-width: 0;
+      overflow: hidden;
     }
 
     .dc-npm-title {
       font-weight: 600;
       text-transform: lowercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .dc-npm-badge {
@@ -337,6 +341,8 @@ import {
       color: var(--dc-text-muted);
       font-size: 10px;
       font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .dc-npm-toolbar {
@@ -566,6 +572,17 @@ import {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    @container (max-width: 310px) {
+      .dc-npm-badge {
+        display: none;
+      }
+
+      .dc-npm-header {
+        gap: 4px;
+        padding: 6px 8px;
+      }
     }
 
     @container (max-width: 300px) {

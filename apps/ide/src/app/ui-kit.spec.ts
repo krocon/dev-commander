@@ -102,6 +102,60 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     expect(layout.activePaneId()).toBe('pane-main');
   });
 
+  it('Prompt 085: prevents duplicate split tools and promotes/keeps remaining tool in full height on toggle', () => {
+    const layout = TestBed.inject(LayoutService);
+    layout.resetLayout();
+
+    // Open Outline (primary) + pnpm (secondary)
+    layout.toggleSideDock('left', 'structure');
+    layout.setSideSecondaryTool('left', 'npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('structure');
+    expect(layout.leftDock().secondaryToolId).toBe('npm');
+
+    // Case 1: Clicking Outline closes Outline and leaves pnpm in full height
+    layout.toggleSideDock('left', 'structure');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('npm');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+
+    // Attempting to set secondary to the same tool as primary must never duplicate it
+    layout.setSideSecondaryTool('left', 'npm');
+    expect(layout.leftDock().primaryToolId).toBe('npm');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+
+    // Case 2: Re-open Outline + pnpm, then click pnpm -> only pnpm closes, Outline stays in full height
+    layout.toggleSideDock('left', 'structure');
+    layout.setSideSecondaryTool('left', 'npm');
+    expect(layout.leftDock().primaryToolId).toBe('structure');
+    expect(layout.leftDock().secondaryToolId).toBe('npm');
+
+    layout.toggleSideDock('left', 'npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('structure');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+
+    // Case 3: Clicking the sole open tool closes the dock
+    layout.toggleSideDock('left', 'structure');
+    expect(layout.leftDock().open).toBe(false);
+
+    // Case 4: activateSideTool never toggles off an already-visible secondary tool
+    layout.toggleSideDock('left', 'project');
+    layout.setSideSecondaryTool('left', 'npm');
+    layout.activateSideTool('left', 'npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('project');
+    expect(layout.leftDock().secondaryToolId).toBe('npm');
+
+    // Case 5: Re-opening a closed dock with a tool that was previously secondary never duplicates
+    layout.toggleSideDock('left');
+    expect(layout.leftDock().open).toBe(false);
+    layout.toggleSideDock('left', 'npm');
+    expect(layout.leftDock().open).toBe(true);
+    expect(layout.leftDock().primaryToolId).toBe('npm');
+    expect(layout.leftDock().secondaryToolId).toBeNull();
+  });
+
   it('opens and closes context menus and manages toasts', () => {
     const menu = TestBed.inject(ContextMenuService);
     menu.openAt(120, 140, [{ id: 'a', label: 'Action A' }]);

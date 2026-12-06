@@ -14,7 +14,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         aria-label="AI Assistant"
         dcTooltip="AI Assistant (Claude / Gemini / Codex)"
         [class.active]="
-          wb.layoutService.rightDock().open && wb.layoutService.rightDock().primaryToolId === 'ai'
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'ai' ||
+            wb.layoutService.rightDock().secondaryToolId === 'ai')
+        "
+        [attr.aria-pressed]="
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'ai' ||
+            wb.layoutService.rightDock().secondaryToolId === 'ai')
         "
         (click)="wb.selectRightTool('ai')"
       >
@@ -28,7 +35,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         dcTooltip="Autonomous AI Agent, Multi-File Diff & Code Review"
         [class.active]="
           wb.layoutService.rightDock().open &&
-          wb.layoutService.rightDock().primaryToolId === 'ai-agent'
+          (wb.layoutService.rightDock().primaryToolId === 'ai-agent' ||
+            wb.layoutService.rightDock().secondaryToolId === 'ai-agent')
+        "
+        [attr.aria-pressed]="
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'ai-agent' ||
+            wb.layoutService.rightDock().secondaryToolId === 'ai-agent')
         "
         (click)="wb.selectRightTool('ai-agent')"
       >
@@ -42,7 +55,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         dcTooltip="Real-Time Collaborative Editing & Live Share"
         [class.active]="
           wb.layoutService.rightDock().open &&
-          wb.layoutService.rightDock().primaryToolId === 'collab'
+          (wb.layoutService.rightDock().primaryToolId === 'collab' ||
+            wb.layoutService.rightDock().secondaryToolId === 'collab')
+        "
+        [attr.aria-pressed]="
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'collab' ||
+            wb.layoutService.rightDock().secondaryToolId === 'collab')
         "
         (click)="wb.selectRightTool('collab')"
       >
@@ -55,7 +74,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         aria-label="Database and SQL Studio"
         dcTooltip="Database / SQL Studio"
         [class.active]="
-          wb.layoutService.rightDock().open && wb.layoutService.rightDock().primaryToolId === 'sql'
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'sql' ||
+            wb.layoutService.rightDock().secondaryToolId === 'sql')
+        "
+        [attr.aria-pressed]="
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'sql' ||
+            wb.layoutService.rightDock().secondaryToolId === 'sql')
         "
         (click)="wb.selectRightTool('sql')"
       >
@@ -68,7 +94,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         aria-label="HTTP, REST and GraphQL Client"
         dcTooltip="HTTP / REST / GraphQL Client"
         [class.active]="
-          wb.layoutService.rightDock().open && wb.layoutService.rightDock().primaryToolId === 'http'
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'http' ||
+            wb.layoutService.rightDock().secondaryToolId === 'http')
+        "
+        [attr.aria-pressed]="
+          wb.layoutService.rightDock().open &&
+          (wb.layoutService.rightDock().primaryToolId === 'http' ||
+            wb.layoutService.rightDock().secondaryToolId === 'http')
         "
         (click)="wb.selectRightTool('http')"
       >

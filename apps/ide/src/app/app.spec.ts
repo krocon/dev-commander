@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { EDITOR_BACKEND_API } from '@dev-commander/super-editor';
-import { ThemeService } from '@dev-commander/ui-kit';
+import { ContextMenuService, ThemeService } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
 import { App } from './app';
 import { IdeBackendApi } from './core/backend/ide-backend.api';
@@ -592,5 +592,91 @@ describe('App', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('Prompt 085: left stripe highlights both split tools, prevents duplicate pnpm panels, and closes only the clicked split tool', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.layoutService.resetLayout();
+    app.hideBottomPanel();
+    fixture.detectChanges();
+
+    // Open Outline (primary) + pnpm (secondary)
+    app.wb.selectLeftTool('structure');
+    app.wb.showNpmScriptsInLeftSplit('/workspace/demo/package.json');
+    fixture.detectChanges();
+
+    const outlineBtn = fixture.nativeElement.querySelector(
+      'nav[aria-label="Left Tool Windows"] button[aria-label="Structure Outline"]',
+    ) as HTMLButtonElement | null;
+    const pnpmBtn = fixture.nativeElement.querySelector(
+      'nav[aria-label="Left Tool Windows"] button[aria-label="npm and pnpm Scripts"]',
+    ) as HTMLButtonElement | null;
+    expect(outlineBtn?.classList.contains('active')).toBe(true);
+    expect(pnpmBtn?.classList.contains('active')).toBe(true);
+    expect(outlineBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(pnpmBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Clicking Outline closes Outline and promotes pnpm to full height (single primary panel)
+    outlineBtn?.click();
+    fixture.detectChanges();
+    expect(app.layoutService.leftDock().open).toBe(true);
+    expect(app.layoutService.leftDock().primaryToolId).toBe('npm');
+    expect(app.layoutService.leftDock().secondaryToolId).toBeNull();
+    expect(fixture.nativeElement.querySelector('dc-workbench-left-dock dc-split-pane')).toBeNull();
+
+    // Calling showNpmScriptsInLeftSplit while pnpm is already primary must NOT duplicate pnpm
+    app.wb.showNpmScriptsInLeftSplit('/workspace/demo/package.json');
+    fixture.detectChanges();
+    expect(app.layoutService.leftDock().primaryToolId).toBe('npm');
+    expect(app.layoutService.leftDock().secondaryToolId).toBeNull();
+  });
+
+  it('Prompt 086: exposes Close Project in toolbar project menu and handles Explorer closeProject action', async () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.hideBottomPanel();
+    fixture.detectChanges();
+    await app.explorerService.openProject('/Users/dev/demo-close');
+    fixture.detectChanges();
+
+    const projectBtn = fixture.nativeElement.querySelector(
+      'button[aria-label="Switch or open project folder"]',
+    ) as HTMLButtonElement | null;
+    expect(projectBtn).toBeTruthy();
+    projectBtn?.click();
+    fixture.detectChanges();
+
+    const contextMenu = TestBed.inject(ContextMenuService);
+    const menuItems = contextMenu.menu().items;
+    const closeItem = menuItems.find((item) => item.id === 'project.closeActive');
+    expect(closeItem).toBeTruthy();
+    expect(closeItem?.label).toContain('Close Project');
+
+    // Triggering closeProject via Explorer action closes the workspace cleanly
+    const active = app.explorerService.activeProject();
+    expect(active).toBeTruthy();
+    app.onExplorerAction({
+      kind: 'closeProject',
+      projectId: active!.id,
+      node: {
+        name: active!.name,
+        path: active!.rootPath,
+        relativePath: '',
+        isDir: true,
+        isSymlink: false,
+        size: 0,
+        fileKind: 'directory',
+        extension: null,
+        isHidden: false,
+        isIgnored: false,
+        isExcluded: false,
+        directoryMark: null,
+        hasChildren: true,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fixture.detectChanges();
+    expect(app.explorerService.openProjects().length).toBe(0);
   });
 });

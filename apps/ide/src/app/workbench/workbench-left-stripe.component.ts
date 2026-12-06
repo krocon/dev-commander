@@ -16,7 +16,13 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           [dcTooltip]="tool.tooltip + ' (Right-click to pin/unpin)'"
           [class.active]="
             wb.layoutService.leftDock().open &&
-            wb.layoutService.leftDock().primaryToolId === tool.id
+            (wb.layoutService.leftDock().primaryToolId === tool.id ||
+              wb.layoutService.leftDock().secondaryToolId === tool.id)
+          "
+          [attr.aria-pressed]="
+            wb.layoutService.leftDock().open &&
+            (wb.layoutService.leftDock().primaryToolId === tool.id ||
+              wb.layoutService.leftDock().secondaryToolId === tool.id)
           "
           (click)="wb.selectLeftTool(tool.id)"
           (contextmenu)="wb.onLeftStripeContextMenu($event, tool)"

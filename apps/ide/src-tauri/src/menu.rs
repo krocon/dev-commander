@@ -36,11 +36,16 @@ const APP_MENUS: &[MenuSpec] = &[
             item("file.open", "Open...", Some("CmdOrCtrl+O")),
             item("file.attachProject", "Attach Project...", None),
             item("file.saveAll", "Save All", Some("CmdOrCtrl+S")),
+            item("file.saveAs", "Save As...", Some("CmdOrCtrl+Shift+S")),
             item(
                 "file.reloadAllFromDisk",
                 "Reload All from Disk",
                 Some("CmdOrCtrl+Alt+Y"),
             ),
+            item("file.closeProject", "Close Project", None),
+            item("file.closeOtherProjects", "Close Other Projects", None),
+            item("file.closeAllProjects", "Close All Projects", None),
+            item("file.renameProject", "Rename Project...", None),
             item("file.localHistory", "Local History", None),
             item("file.settings", "Settings...", Some("CmdOrCtrl+,")),
         ],
@@ -322,7 +327,12 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 58);
+        assert_eq!(total_items, 63);
+        assert!(ids.contains("file.closeProject"));
+        assert!(ids.contains("file.closeOtherProjects"));
+        assert!(ids.contains("file.closeAllProjects"));
+        assert!(ids.contains("file.saveAs"));
+        assert!(ids.contains("file.renameProject"));
         assert!(accels.contains("CmdOrCtrl+K"));
         assert!(accels.contains("CmdOrCtrl+Alt+O"));
         assert!(accels.contains("CmdOrCtrl+Alt+L"));
