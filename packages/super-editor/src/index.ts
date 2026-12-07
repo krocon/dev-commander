@@ -1,5 +1,6 @@
 export * from './completion-ranking.helper';
 export * from './emmet-completion.helper';
+export * from './inline-completion.helper';
 export * from './live-templates.registry';
 export * from './snippet-session.helper';
 export * from './editor-backend.api';

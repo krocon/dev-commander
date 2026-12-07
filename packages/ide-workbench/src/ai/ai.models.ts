@@ -197,6 +197,57 @@ export interface InlineCodeProposal {
   readonly model: string;
 }
 
+export type InlineCompletionMode = 'disabled' | 'localFim' | 'cloudFim';
+
+export interface InlineCompletionOpenTabContext {
+  readonly path: string;
+  readonly language: string;
+  readonly header: string;
+}
+
+export interface InlineCompletionRequest {
+  readonly requestId: string;
+  readonly bufferId?: string;
+  readonly filePath: string;
+  readonly language: string;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly mode?: InlineCompletionMode;
+  readonly multiline?: boolean;
+  readonly maxCandidates?: number;
+  readonly model?: string | null;
+  readonly providerId?: string | null;
+  readonly baseUrl?: string | null;
+  readonly workspaceRoot?: string | null;
+  readonly openTabs?: readonly InlineCompletionOpenTabContext[];
+}
+
+export interface InlineCompletionCandidate {
+  readonly text: string;
+  readonly displayText: string;
+  readonly providerLabel: string;
+  readonly model: string;
+  readonly fromCache: boolean;
+}
+
+export interface InlineCompletionResponse {
+  readonly requestId: string;
+  readonly candidates: readonly InlineCompletionCandidate[];
+  readonly cancelled: boolean;
+  readonly fromCache: boolean;
+  readonly excludedByIgnore: boolean;
+  readonly redactedSecrets: number;
+  readonly latencyMs: number;
+}
+
+export interface LocalFimModelInfo {
+  readonly name: string;
+  readonly family: string;
+  readonly sizeBytes: number;
+  readonly supportsNativeFim: boolean;
+  readonly recommended: boolean;
+}
+
 export interface InlineAiAcceptEvent {
   readonly filePath: string;
   readonly originalCode: string;
@@ -239,6 +290,12 @@ export interface AiBackendApi {
     signal?: AbortSignal,
   ): Promise<void>;
   generateInlineCode(request: InlineCodeRequest): Promise<InlineCodeProposal>;
+  requestInlineCompletion?(
+    request: InlineCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<InlineCompletionResponse>;
+  cancelInlineCompletion?(requestId: string): Promise<void>;
+  detectLocalFimModels?(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]>;
   loadMcpServers(): Promise<readonly McpServerConfig[]>;
   saveMcpServers(servers: readonly McpServerConfig[]): Promise<readonly McpServerConfig[]>;
   listExposedIdeTools(optIn: boolean): Promise<readonly McpIdeToolDescriptor[]>;

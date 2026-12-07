@@ -752,6 +752,50 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     separatorBefore: true,
   },
   {
+    id: 'code.acceptInlineWord',
+    title: 'Accept Inline Completion Word',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Cmd+ArrowRight',
+      'webstorm-win-linux': 'Alt+ArrowRight',
+      vscode: 'Alt+ArrowRight',
+    },
+  },
+  {
+    id: 'code.acceptInlineLine',
+    title: 'Accept Inline Completion Line',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+End',
+      'webstorm-win-linux': 'Alt+End',
+      vscode: 'Alt+End',
+    },
+  },
+  {
+    id: 'code.nextInlineCompletion',
+    title: 'Next Inline Completion Suggestion',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+]',
+      'webstorm-win-linux': 'Alt+]',
+      vscode: 'Alt+]',
+    },
+  },
+  {
+    id: 'code.prevInlineCompletion',
+    title: 'Previous Inline Completion Suggestion',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+[',
+      'webstorm-win-linux': 'Alt+[',
+      vscode: 'Alt+[',
+    },
+  },
+  {
     id: 'code.inspectCode',
     title: 'Inspect Code...',
     category: 'Code',

@@ -81,6 +81,8 @@ import {
   EditorGitFileStatus,
   EditorGitHunk,
   EditorHoverCard,
+  EditorInlineCompletion,
+  EditorInlineCompletionRequest,
   EditorInlayHint,
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
@@ -102,6 +104,13 @@ import {
   EditorSnippetChoicesPopupComponent,
 } from './editor-overlays.component';
 import { buildEmmetCompletionItems } from './emmet-completion.helper';
+import {
+  extractFirstInlineLine,
+  extractNextInlineWord,
+  extractPrefixAndSuffixAtPosition,
+  sliceInlineCandidatesOnTypedText,
+  splitInlineGhostText,
+} from './inline-completion.helper';
 import {
   ActiveSnippetSession,
   advancePositionByTextOffset,
@@ -657,8 +666,15 @@ const IS_MAC =
                             @for (hint of line.inlayHints; track hint.column + hint.label) {
                               <span class="se-inlay-hint" aria-hidden="true">{{ hint.label }}</span>
                             }
-                            @if (line.isActiveLine && activeGhostText(); as ghost) {
-                              <span class="se-ghost-text" aria-hidden="true">{{ ghost }}</span>
+                            @if (line.isActiveLine && activeGhostText()) {
+                              @if (activeGhostFirstLine(); as ghostLine) {
+                                <span class="se-ghost-text" aria-hidden="true">{{
+                                  ghostLine
+                                }}</span>
+                              }
+                              <span class="se-ghost-hint-chip" aria-hidden="true">{{
+                                ghostHintLabel()
+                              }}</span>
                             }
                             @if (line.inlineDebugValue; as dbgVal) {
                               <span
@@ -685,6 +701,13 @@ const IS_MAC =
                             }
                           }
                         </span>
+                      }
+                      @if (line.isActiveLine && activeGhostBlockLines().length > 0) {
+                        <div class="se-ghost-block" aria-hidden="true">
+                          @for (ghostExtra of activeGhostBlockLines(); track $index) {
+                            <div class="se-ghost-block-line">{{ ghostExtra || ' ' }}</div>
+                          }
+                        </div>
                       }
                       @for (rp of line.remotePresences; track rp.participantId) {
                         <span
@@ -2104,6 +2127,8 @@ const IS_MAC =
 
     .se-inlay-hint,
     .se-ghost-text,
+    .se-ghost-hint-chip,
+    .se-ghost-block,
     .se-debug-inline,
     .se-blame-inline,
     .se-error-lens,
@@ -2124,8 +2149,44 @@ const IS_MAC =
     }
 
     .se-ghost-text {
-      color: var(--ed-ghost-fg);
+      color: var(--ed-ghost-fg, var(--dc-text-muted));
       font-style: italic;
+    }
+
+    .se-ghost-hint-chip {
+      margin-left: 10px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-elevated);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-ui);
+      font-style: normal;
+      font-size: 10px;
+      line-height: 1.4;
+      opacity: 0.85;
+      white-space: nowrap;
+    }
+
+    .se-ghost-block {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      z-index: 4;
+      padding: 0 12px;
+      color: var(--ed-ghost-fg, var(--dc-text-muted));
+      background: color-mix(in srgb, var(--ed-bg) 92%, var(--dc-bg-elevated));
+      border-left: 2px solid color-mix(in srgb, var(--dc-accent) 35%, transparent);
+      font-style: italic;
+      white-space: pre;
+    }
+
+    .se-ghost-block-line {
+      min-height: var(--se-line-height-px, 21.45px);
+      height: var(--se-line-height-px, 21.45px);
+      display: flex;
+      align-items: center;
     }
 
     .se-debug-inline {
@@ -2641,6 +2702,7 @@ export class SuperEditorComponent {
   readonly mouseWheelZoom = input<boolean>(true);
   readonly dragAndDropCode = input<boolean>(true);
   readonly inlineCompletionEnabled = input<boolean>(true);
+  readonly inlineCompletionDelayMs = input<number>(250);
   readonly screenReaderMode = input<boolean>(false);
   readonly tagTreeHighlighting = input<boolean>(true);
   readonly tagTreeLevels = input<number>(4);
@@ -2823,6 +2885,15 @@ export class SuperEditorComponent {
   private completionQuerySeq = 0;
   private autoPopupTimer: ReturnType<typeof setTimeout> | null = null;
   private completionResolveTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly ghostCandidates = signal<readonly EditorInlineCompletion[]>([]);
+  readonly ghostCandidateIndex = signal<number>(0);
+  private readonly ghostAnchorBufferId = signal<string | null>(null);
+  private readonly ghostAnchorPosition = signal<EditorPosition | null>(null);
+  private readonly ghostDismissed = signal<boolean>(false);
+  private ghostDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private ghostAbortController: AbortController | null = null;
+  private ghostActiveRequestId: string | null = null;
+  private ghostRequestSeq = 0;
   private readonly clientFrecency = new ClientCompletionFrecencyScorer();
   readonly signatureHelp = signal<EditorSignatureHelp | null>(null);
   readonly hoverCard = signal<EditorHoverCard | null>(null);
@@ -3077,12 +3148,74 @@ export class SuperEditorComponent {
     return this.intelligence.provideCodeLenses(text, frame.language, filePath);
   });
 
-  readonly activeGhostText = computed<string | null>(() => {
-    if (!this.inlineCompletionEnabled()) return null;
+  readonly activeGhostCandidate = computed<EditorInlineCompletion | null>(() => {
+    if (
+      !this.inlineCompletionEnabled() ||
+      this.largeFileMode() ||
+      !this.editorFocused() ||
+      this.readOnly() ||
+      this.completionOpen() ||
+      this.activeSnippetSession() !== null ||
+      this.ghostDismissed()
+    ) {
+      return null;
+    }
     const frame = this.primaryFrame();
-    const text = this.activeBufferFullText();
-    if (!frame || !text || !this.editorFocused() || this.readOnly()) return null;
-    return this.intelligence.provideGhostCompletion(text, frame.language, frame.caret);
+    const bufId = this.activeBufferId();
+    if (!frame || !bufId) {
+      return null;
+    }
+    const asyncCandidates = this.ghostCandidates();
+    const anchorBuf = this.ghostAnchorBufferId();
+    const anchorPos = this.ghostAnchorPosition();
+    if (
+      asyncCandidates.length > 0 &&
+      anchorBuf === bufId &&
+      anchorPos?.line === frame.caret.line &&
+      anchorPos?.column === frame.caret.column
+    ) {
+      const idx =
+        ((this.ghostCandidateIndex() % asyncCandidates.length) + asyncCandidates.length) %
+        asyncCandidates.length;
+      return asyncCandidates[idx] ?? asyncCandidates[0] ?? null;
+    }
+    if (!this.intelligence.provideInlineCompletionsAsync) {
+      const text = this.activeBufferFullText();
+      if (!text) return null;
+      const syncGhost = this.intelligence.provideGhostCompletion(text, frame.language, frame.caret);
+      return syncGhost ? { text: syncGhost, displayText: syncGhost } : null;
+    }
+    return null;
+  });
+
+  readonly activeGhostText = computed<string | null>(
+    () => this.activeGhostCandidate()?.text ?? null,
+  );
+
+  readonly activeGhostSplit = computed(() => {
+    const ghost = this.activeGhostText();
+    return ghost ? splitInlineGhostText(ghost) : null;
+  });
+
+  readonly activeGhostFirstLine = computed<string | null>(() => {
+    const split = this.activeGhostSplit();
+    return split && split.firstLine.length > 0 ? split.firstLine : null;
+  });
+
+  readonly activeGhostBlockLines = computed<readonly string[]>(
+    () => this.activeGhostSplit()?.extraLines ?? [],
+  );
+
+  readonly ghostHintLabel = computed<string>(() => {
+    const candidates = this.ghostCandidates();
+    if (candidates.length > 1) {
+      const activeIdx =
+        (((this.ghostCandidateIndex() % candidates.length) + candidates.length) %
+          candidates.length) +
+        1;
+      return `Tab · Alt+→ word · Esc · ${activeIdx}/${candidates.length} (Alt+])`;
+    }
+    return 'Tab · Alt+→ word · Esc';
   });
 
   readonly primaryTagTreeDepthMap = computed<ReadonlyMap<number, number>>(() => {
@@ -3517,6 +3650,7 @@ export class SuperEditorComponent {
         clearTimeout(this.completionResolveTimer);
         this.completionResolveTimer = null;
       }
+      this.cancelPendingInlineCompletion();
       if (this.pendingPointerMoveFrame !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.pendingPointerMoveFrame);
         this.pendingPointerMoveFrame = null;
@@ -3792,6 +3926,7 @@ export class SuperEditorComponent {
     this.peekAnchorLine.set(null);
     this.completionOpen.set(false);
     this.dismissSnippetSession();
+    this.clearGhostCompletion(false);
     this.hoverCard.set(null);
     this.hoverAnchorLeftPx.set(null);
     this.hoverAnchorTopPx.set(null);
@@ -4753,10 +4888,301 @@ export class SuperEditorComponent {
       clearTimeout(this.completionResolveTimer);
       this.completionResolveTimer = null;
     }
+    const wasOpen = this.completionOpen();
     this.completionOpen.set(false);
     this.completionRawItems = [];
     this.completionIsIncomplete = false;
     this.completionAnchorLine = -1;
+    if (wasOpen && this.editorFocused()) {
+      this.scheduleInlineCompletion();
+    }
+  }
+
+  private cancelPendingInlineCompletion(): void {
+    if (this.ghostDebounceTimer !== null) {
+      clearTimeout(this.ghostDebounceTimer);
+      this.ghostDebounceTimer = null;
+    }
+    if (this.ghostAbortController) {
+      this.ghostAbortController.abort();
+      this.ghostAbortController = null;
+    }
+    if (this.ghostActiveRequestId) {
+      const reqId = this.ghostActiveRequestId;
+      this.ghostActiveRequestId = null;
+      void this.intelligence.cancelInlineCompletion?.(reqId);
+    }
+  }
+
+  private clearGhostCompletion(markDismissed = false): void {
+    this.cancelPendingInlineCompletion();
+    this.ghostCandidates.set([]);
+    this.ghostCandidateIndex.set(0);
+    this.ghostAnchorBufferId.set(null);
+    this.ghostAnchorPosition.set(null);
+    this.ghostDismissed.set(markDismissed);
+  }
+
+  private scheduleInlineCompletion(): void {
+    this.cancelPendingInlineCompletion();
+    if (
+      this.destroyed ||
+      !this.intelligence.provideInlineCompletionsAsync ||
+      !this.inlineCompletionEnabled() ||
+      this.largeFileMode() ||
+      this.readOnly() ||
+      !this.editorFocused() ||
+      this.completionOpen() ||
+      this.activeSnippetSession() !== null
+    ) {
+      return;
+    }
+    this.ghostDismissed.set(false);
+    const delay = Math.max(0, Math.min(2_000, this.inlineCompletionDelayMs()));
+    this.ghostDebounceTimer = setTimeout(() => {
+      this.ghostDebounceTimer = null;
+      void this.fetchInlineCompletions();
+    }, delay);
+  }
+
+  private async fetchInlineCompletions(): Promise<void> {
+    if (
+      this.destroyed ||
+      !this.intelligence.provideInlineCompletionsAsync ||
+      !this.inlineCompletionEnabled() ||
+      this.largeFileMode() ||
+      this.readOnly() ||
+      !this.editorFocused() ||
+      this.completionOpen() ||
+      this.activeSnippetSession() !== null
+    ) {
+      return;
+    }
+    const buf = this.activeBuffer();
+    const frame = this.primaryFrame();
+    if (!buf || !frame) {
+      return;
+    }
+
+    const caretAtStart: EditorPosition = {
+      line: frame.caret.line,
+      column: frame.caret.column,
+    };
+    const fullText = await this.ensureIntelligenceText(true);
+    if (
+      this.destroyed ||
+      this.activeBufferId() !== buf.id ||
+      this.completionOpen() ||
+      this.activeSnippetSession() !== null ||
+      this.ghostDismissed()
+    ) {
+      return;
+    }
+
+    const { prefix, suffix } = extractPrefixAndSuffixAtPosition(fullText, caretAtStart);
+    const requestId = `inline-${++this.ghostRequestSeq}`;
+    const controller = new AbortController();
+    this.cancelPendingInlineCompletion();
+    this.ghostAbortController = controller;
+    this.ghostActiveRequestId = requestId;
+
+    const openTabs = this.buffers()
+      .filter((other) => other.id !== buf.id && !other.truncated)
+      .slice(0, 3)
+      .map((other) => ({
+        path: other.path ?? other.title,
+        language: other.language,
+        header: other.title,
+      }));
+
+    const req: EditorInlineCompletionRequest = {
+      requestId,
+      bufferId: buf.id,
+      filePath: buf.path ?? buf.title,
+      language: frame.language,
+      text: fullText,
+      prefix,
+      suffix,
+      position: caretAtStart,
+      multiline: true,
+      maxCandidates: 3,
+      openTabs,
+    };
+
+    try {
+      const items = await this.intelligence.provideInlineCompletionsAsync(req, controller.signal);
+      if (
+        controller.signal.aborted ||
+        this.destroyed ||
+        this.ghostActiveRequestId !== requestId ||
+        this.activeBufferId() !== buf.id ||
+        this.completionOpen() ||
+        this.activeSnippetSession() !== null ||
+        this.ghostDismissed()
+      ) {
+        return;
+      }
+      const latestFrame = this.primaryFrame();
+      if (
+        !latestFrame ||
+        latestFrame.caret.line !== caretAtStart.line ||
+        latestFrame.caret.column !== caretAtStart.column
+      ) {
+        return;
+      }
+      const valid = items.filter((item) => item.text.trim().length > 0);
+      this.ghostCandidates.set(valid);
+      this.ghostCandidateIndex.set(0);
+      this.ghostAnchorBufferId.set(valid.length > 0 ? buf.id : null);
+      this.ghostAnchorPosition.set(valid.length > 0 ? caretAtStart : null);
+    } catch {
+      // Never disrupt typing when an inline completion request fails or aborts.
+    } finally {
+      if (this.ghostActiveRequestId === requestId) {
+        this.ghostActiveRequestId = null;
+        this.ghostAbortController = null;
+      }
+    }
+  }
+
+  private insertInlineGhostText(
+    text: string,
+    pane: EditorViewId = 'primary',
+  ): Promise<ViewportFrame | null> {
+    return new Promise((resolve) => {
+      void this.enqueueEdit(async () => {
+        const id = this.bufferIdForPane(pane);
+        if (!id || !this.guardWritable()) {
+          resolve(null);
+          return;
+        }
+        const viewId = this.viewIdForPane(pane);
+        const frame = await this.backend.insertText(id, text, viewId);
+        this.applyMutatedFrame(pane, id, frame);
+        if (pane === 'primary') {
+          await this.syncActiveBufferText();
+        }
+        resolve(frame);
+      });
+    });
+  }
+
+  async acceptInlineCompletion(pane: EditorViewId = 'primary'): Promise<boolean> {
+    const ghost = pane === 'primary' ? this.activeGhostText() : null;
+    if (!ghost || !this.guardWritable()) {
+      return false;
+    }
+    this.clearGhostCompletion(false);
+    await this.insertInlineGhostText(ghost, pane);
+    return true;
+  }
+
+  async acceptInlineWord(pane: EditorViewId = 'primary'): Promise<boolean> {
+    const ghost = pane === 'primary' ? this.activeGhostText() : null;
+    if (!ghost || !this.guardWritable()) {
+      return false;
+    }
+    const { accepted, remaining } = extractNextInlineWord(ghost);
+    if (!accepted) {
+      return false;
+    }
+    const currentCandidates = this.ghostCandidates();
+    const activeCandidate = this.activeGhostCandidate();
+    this.cancelPendingInlineCompletion();
+
+    const frame = await this.insertInlineGhostText(accepted, pane);
+    if (!frame) {
+      this.clearGhostCompletion(false);
+      return false;
+    }
+
+    if (remaining.trim().length > 0) {
+      const bufId = this.activeBufferId();
+      const updated =
+        currentCandidates.length > 0
+          ? sliceInlineCandidatesOnTypedText(currentCandidates, accepted)
+          : activeCandidate
+            ? [{ ...activeCandidate, text: remaining, displayText: remaining, fromCache: true }]
+            : [{ text: remaining, displayText: remaining, fromCache: true }];
+      if (updated.length > 0 && bufId) {
+        this.ghostCandidates.set(updated);
+        this.ghostCandidateIndex.set(0);
+        this.ghostAnchorBufferId.set(bufId);
+        this.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
+        this.ghostDismissed.set(false);
+      } else {
+        this.clearGhostCompletion(false);
+      }
+    } else {
+      this.clearGhostCompletion(false);
+    }
+    return true;
+  }
+
+  async acceptInlineLine(pane: EditorViewId = 'primary'): Promise<boolean> {
+    const ghost = pane === 'primary' ? this.activeGhostText() : null;
+    if (!ghost || !this.guardWritable()) {
+      return false;
+    }
+    const { accepted, remaining } = extractFirstInlineLine(ghost);
+    if (!accepted) {
+      return false;
+    }
+    const currentCandidates = this.ghostCandidates();
+    const activeCandidate = this.activeGhostCandidate();
+    this.cancelPendingInlineCompletion();
+
+    const frame = await this.insertInlineGhostText(accepted, pane);
+    if (!frame) {
+      this.clearGhostCompletion(false);
+      return false;
+    }
+
+    if (remaining.trim().length > 0) {
+      const bufId = this.activeBufferId();
+      const updated =
+        currentCandidates.length > 0
+          ? sliceInlineCandidatesOnTypedText(currentCandidates, accepted)
+          : activeCandidate
+            ? [{ ...activeCandidate, text: remaining, displayText: remaining, fromCache: true }]
+            : [{ text: remaining, displayText: remaining, fromCache: true }];
+      if (updated.length > 0 && bufId) {
+        this.ghostCandidates.set(updated);
+        this.ghostCandidateIndex.set(0);
+        this.ghostAnchorBufferId.set(bufId);
+        this.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
+        this.ghostDismissed.set(false);
+      } else {
+        this.clearGhostCompletion(false);
+      }
+    } else {
+      this.clearGhostCompletion(false);
+    }
+    return true;
+  }
+
+  nextInlineCompletion(): boolean {
+    const candidates = this.ghostCandidates();
+    if (candidates.length <= 1 || !this.activeGhostText()) {
+      return false;
+    }
+    this.ghostCandidateIndex.update((i) => (i + 1) % candidates.length);
+    return true;
+  }
+
+  prevInlineCompletion(): boolean {
+    const candidates = this.ghostCandidates();
+    if (candidates.length <= 1 || !this.activeGhostText()) {
+      return false;
+    }
+    this.ghostCandidateIndex.update((i) => (i - 1 + candidates.length) % candidates.length);
+    return true;
+  }
+
+  dismissInlineCompletion(): boolean {
+    const hadGhost = Boolean(this.activeGhostText() || this.ghostActiveRequestId);
+    this.clearGhostCompletion(true);
+    return hadGhost;
   }
 
   toggleCompletionDocs(): void {
@@ -4941,6 +5367,9 @@ export class SuperEditorComponent {
     const ranked = this.filterCompletionItemsLocally(frame.language, wordPrefix, rawItems);
     this.completionItems.set(ranked);
     this.completionIndex.set(0);
+    if (ranked.length > 0) {
+      this.cancelPendingInlineCompletion();
+    }
     this.completionOpen.set(ranked.length > 0);
   }
 
@@ -5644,6 +6073,7 @@ export class SuperEditorComponent {
       this.secondaryFocused.set(false);
     } else {
       this.editorFocused.set(false);
+      this.cancelPendingInlineCompletion();
     }
     this.isComposing.set(false);
     const el =
@@ -6478,6 +6908,10 @@ export class SuperEditorComponent {
 
     const f = await this.backend.insertNewline(id, viewId);
     this.applyMutatedFrame(pane, id, f);
+    if (pane === 'primary') {
+      this.clearGhostCompletion(false);
+      this.scheduleInlineCompletion();
+    }
   }
 
   onEditorContextMenu(event: MouseEvent): void {
@@ -7075,6 +7509,8 @@ export class SuperEditorComponent {
         this.peekAnchorLine.set(null);
       } else if (this.findOpen()) {
         void this.closeFind();
+      } else if (pane === 'primary' && this.activeGhostText()) {
+        this.dismissInlineCompletion();
       } else {
         void this.backend
           .clearSecondaryCarets(id, viewId)
@@ -7137,8 +7573,11 @@ export class SuperEditorComponent {
         this.applyMutatedFrame(pane, id, f);
         if (pane === 'primary') {
           this.cancelAutoPopupTimer();
+          this.clearGhostCompletion(false);
           if (this.completionOpen()) {
             this.refreshOpenCompletionAfterEdit(f, true);
+          } else {
+            this.scheduleInlineCompletion();
           }
         }
       });
@@ -7190,7 +7629,7 @@ export class SuperEditorComponent {
       this.lastHandledTabAt = performance.now();
       const ghost = pane === 'primary' ? this.activeGhostText() : null;
       if (!event.shiftKey && ghost) {
-        void this.commitTextInput(ghost, pane);
+        void this.acceptInlineCompletion(pane);
         return;
       }
       if (!event.shiftKey) {
@@ -7230,6 +7669,53 @@ export class SuperEditorComponent {
         this.executeOperation(event.shiftKey ? 'unindentLines' : 'indentLines', pane),
       );
       return;
+    }
+
+    // Inline Ghost-Text Partial Accept & Candidate Cycling (Prompt 007)
+    if (
+      pane === 'primary' &&
+      this.activeGhostText() &&
+      !this.completionOpen() &&
+      !this.activeSnippetSession()
+    ) {
+      if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        (key === ']' || event.code === 'BracketRight')
+      ) {
+        event.preventDefault();
+        this.nextInlineCompletion();
+        return;
+      }
+      if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        (key === '[' || event.code === 'BracketLeft')
+      ) {
+        event.preventDefault();
+        this.prevInlineCompletion();
+        return;
+      }
+      const acceptWordChord =
+        key === 'ArrowRight' &&
+        !event.shiftKey &&
+        ((IS_MAC && event.metaKey && !event.altKey && !event.ctrlKey) ||
+          (event.altKey && !event.metaKey && !event.ctrlKey) ||
+          (!IS_MAC && event.ctrlKey && !event.altKey && !event.metaKey));
+      if (acceptWordChord) {
+        event.preventDefault();
+        void this.acceptInlineWord(pane);
+        return;
+      }
+      if (key === 'End' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        void this.acceptInlineLine(pane);
+        return;
+      }
     }
 
     // Multi-Cursor-Preserving Navigation & Shift-Selection (Prompt 049)
@@ -7305,6 +7791,9 @@ export class SuperEditorComponent {
       }
 
       if (this.backend.moveCarets) {
+        if (pane === 'primary') {
+          this.clearGhostCompletion(false);
+        }
         void this.backend
           .moveCarets(id, direction, granularity, event.shiftKey, viewId)
           .then((f) => {
@@ -7607,6 +8096,14 @@ export class SuperEditorComponent {
         }
       }
 
+      // Check for 0 ms client-side ghost continuation slicing before inserting text.
+      const prevGhostCandidates =
+        pane === 'primary' && this.activeGhostText() ? this.ghostCandidates() : [];
+      const continuationCandidates =
+        prevGhostCandidates.length > 0
+          ? sliceInlineCandidatesOnTypedText(prevGhostCandidates, text)
+          : [];
+
       const frame =
         text.length === 1
           ? await this.backend.insertWithAutoClose(id, text, viewId)
@@ -7614,6 +8111,17 @@ export class SuperEditorComponent {
       this.applyMutatedFrame(pane, id, frame);
 
       if (pane === 'primary') {
+        if (continuationCandidates.length > 0 && !this.completionOpen()) {
+          this.cancelPendingInlineCompletion();
+          this.ghostCandidates.set(continuationCandidates);
+          this.ghostCandidateIndex.set(0);
+          this.ghostAnchorBufferId.set(id);
+          this.ghostAnchorPosition.set({ line: frame.caret.line, column: frame.caret.column });
+          this.ghostDismissed.set(false);
+        } else {
+          this.clearGhostCompletion(false);
+        }
+
         const isTriggerChar =
           text === '.' ||
           text === ':' ||
@@ -7659,6 +8167,14 @@ export class SuperEditorComponent {
           if (this.completionOpen()) {
             this.closeCompletionPopup();
           }
+        }
+
+        if (
+          continuationCandidates.length === 0 &&
+          !this.completionOpen() &&
+          !this.activeSnippetSession()
+        ) {
+          this.scheduleInlineCompletion();
         }
       }
     });
