@@ -1304,3 +1304,97 @@ export class EditorFloatingOverlaysComponent {
     this.renameCommitted.emit();
   }
 }
+
+@Component({
+  selector: 'dc-editor-snippet-choices-popup',
+  template: `
+    @if (open() && choices().length > 0) {
+      <div
+        class="ov-snippet-choices"
+        role="listbox"
+        aria-label="Snippet choice values"
+        [style.left.px]="popupPos().leftPx"
+        [style.top.px]="popupPos().topPx"
+      >
+        @for (choice of choices(); track choice; let idx = $index) {
+          <button
+            type="button"
+            class="ov-choice-row"
+            role="option"
+            [class.active]="idx === selectedIndex()"
+            [attr.aria-selected]="idx === selectedIndex()"
+            (mousedown)="$event.preventDefault(); choiceSelected.emit(choice)"
+          >
+            {{ choice }}
+          </button>
+        }
+      </div>
+    }
+  `,
+  styles: [
+    `
+      .ov-snippet-choices {
+        position: absolute;
+        z-index: 44;
+        min-width: 120px;
+        max-width: 240px;
+        max-height: 180px;
+        overflow-y: auto;
+        padding: 3px;
+        background: var(--dc-bg-elevated);
+        border: 1px solid var(--dc-border);
+        border-radius: 5px;
+        box-shadow: var(--dc-shadow-md);
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .ov-choice-row {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        padding: 3px 8px;
+        border: 0;
+        border-radius: 3px;
+        background: transparent;
+        color: var(--dc-text);
+        font-family: var(--dc-font-mono);
+        font-size: 11px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .ov-choice-row:hover {
+        background: var(--dc-bg-hover);
+      }
+      .ov-choice-row.active {
+        background: var(--dc-accent-subtle);
+        color: var(--dc-text);
+        font-weight: 600;
+      }
+    `,
+  ],
+})
+export class EditorSnippetChoicesPopupComponent {
+  readonly open = input(false);
+  readonly choices = input<readonly string[]>([]);
+  readonly selectedIndex = input(0);
+  readonly anchorLeft = input(0);
+  readonly anchorTop = input(0);
+  readonly lineHeightPx = input(20);
+  readonly containerWidth = input(800);
+  readonly containerHeight = input(600);
+
+  readonly choiceSelected = output<string>();
+
+  readonly popupPos = computed(() =>
+    clampOverlayPosition(
+      this.anchorLeft(),
+      this.anchorTop(),
+      this.lineHeightPx(),
+      180,
+      Math.min(180, this.choices().length * 24 + 12),
+      this.containerWidth(),
+      this.containerHeight(),
+    ),
+  );
+}

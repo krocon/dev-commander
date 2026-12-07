@@ -4,14 +4,17 @@
 use crate::highlight::LanguageId;
 use serde::{Deserialize, Serialize};
 
-/// Expansion result returned by `expand_postfix`.
+/// Expansion result returned by `expand_postfix` / `expand_postfix_with_ast`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostfixExpansion {
     /// 0-based Unicode scalar column on the current line where replacement begins.
     pub replace_start_col: usize,
-    /// Replacement code replacing `line_prefix[replace_start_col..]`.
+    /// Plain expanded replacement code replacing `line_prefix[replace_start_col..]`.
     pub replacement: String,
+    /// LSP/TextMate snippet body with real `$1`/`$0` tabstops for interactive snippet sessions.
+    #[serde(default)]
+    pub snippet_body: String,
     /// Character offset inside `replacement` where the caret should be placed.
     pub caret_offset: usize,
     /// Human-readable description shown in completion popups.
@@ -58,7 +61,7 @@ pub fn expand_postfix(line_prefix: &str, lang: LanguageId) -> Option<PostfixExpa
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect();
 
-    let (replacement, caret_offset, description) = match lang {
+    let (replacement, snippet_body, caret_offset, description) = match lang {
         LanguageId::JavaScript | LanguageId::TypeScript => {
             expand_js_ts_postfix(expr, trigger, &indent)?
         }
@@ -69,85 +72,273 @@ pub fn expand_postfix(line_prefix: &str, lang: LanguageId) -> Option<PostfixExpa
     Some(PostfixExpansion {
         replace_start_col,
         replacement,
+        snippet_body,
         caret_offset,
         description: description.to_owned(),
     })
+}
+
+/// Tree-sitter AST-backed postfix expansion that accurately resolves chained calls
+/// (`a.b(1, 2).c.log`), generics/turbofish (`vec::<i32>().len().dbg`), and parenthesized
+/// expressions before `.trigger`, falling back to the lexical scanner if AST parsing is
+/// unavailable for `lang`.
+pub fn expand_postfix_with_ast(
+    full_source: &str,
+    line_1based: usize,
+    col_1based: usize,
+    lang: LanguageId,
+) -> Option<PostfixExpansion> {
+    let line_text = full_source.split('\n').nth(line_1based.saturating_sub(1))?;
+    let line_chars: Vec<(usize, char)> = line_text.char_indices().collect();
+    let end_char = col_1based.saturating_sub(1).min(line_chars.len());
+    let end_byte = if end_char < line_chars.len() {
+        line_chars[end_char].0
+    } else {
+        line_text.len()
+    };
+    let line_prefix = &line_text[..end_byte];
+    let dot_byte = line_prefix.rfind('.')?;
+    let trigger = &line_prefix[dot_byte + 1..];
+    if trigger.is_empty() || !trigger.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+
+    let before_dot = &line_prefix[..dot_byte];
+    let (replace_start_col, expr) = extract_postfix_expr_with_treesitter(before_dot, lang)
+        .or_else(|| extract_postfix_expr(before_dot))?;
+    if expr.is_empty() {
+        return None;
+    }
+
+    let indent: String = line_prefix
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+
+    let (replacement, snippet_body, caret_offset, description) = match lang {
+        LanguageId::JavaScript | LanguageId::TypeScript => {
+            expand_js_ts_postfix(expr, trigger, &indent)?
+        }
+        LanguageId::Rust => expand_rust_postfix(expr, trigger, &indent)?,
+        _ => return None,
+    };
+
+    Some(PostfixExpansion {
+        replace_start_col,
+        replacement,
+        snippet_body,
+        caret_offset,
+        description: description.to_owned(),
+    })
+}
+
+fn extract_postfix_expr_with_treesitter(
+    before_dot: &str,
+    lang: LanguageId,
+) -> Option<(usize, &str)> {
+    let ts_lang = crate::treesitter::ts_language_for(lang)?;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_lang).ok()?;
+
+    // Parse the line slice up to the dot (appending a semicolon for Rust/JS statement completeness)
+    // so Tree-sitter produces clean expression nodes even for incomplete lines.
+    let probe = format!("{before_dot};");
+    let tree = parser.parse(&probe, None)?;
+    let root = tree.root_node();
+    let target_byte = before_dot.trim_end().len().checked_sub(1)?;
+    let mut node = root.descendant_for_byte_range(target_byte, target_byte)?;
+
+    let mut best_start = node.start_byte();
+    let end_byte = before_dot.trim_end().len();
+
+    loop {
+        if node.end_byte() == end_byte && is_postfix_expr_node_kind(node.kind()) {
+            best_start = node.start_byte();
+        }
+        let Some(parent) = node.parent() else {
+            break;
+        };
+        if parent.end_byte() > end_byte {
+            // Do not climb into a statement/assignment that extends past the expression
+            // (except when the extra byte is only our synthetic trailing `;`).
+            let trailing_only_semi =
+                parent.end_byte() == end_byte + 1 && is_postfix_expr_node_kind(parent.kind());
+            if !trailing_only_semi {
+                break;
+            }
+        }
+        if is_postfix_boundary_node_kind(parent.kind()) {
+            break;
+        }
+        node = parent;
+    }
+
+    if best_start >= end_byte || !before_dot.is_char_boundary(best_start) {
+        return None;
+    }
+    let expr = before_dot[best_start..end_byte].trim();
+    if expr.is_empty() {
+        return None;
+    }
+    let replace_start_col = before_dot[..best_start].chars().count();
+    Some((replace_start_col, expr))
+}
+
+fn is_postfix_expr_node_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "identifier"
+            | "property_identifier"
+            | "field_identifier"
+            | "member_expression"
+            | "subscript_expression"
+            | "call_expression"
+            | "new_expression"
+            | "parenthesized_expression"
+            | "await_expression"
+            | "unary_expression"
+            | "non_null_expression"
+            | "as_expression"
+            | "type_assertion"
+            | "this"
+            | "super"
+            | "string"
+            | "template_string"
+            | "number"
+            | "true"
+            | "false"
+            | "array"
+            | "object"
+            // Rust AST expression kinds
+            | "field_expression"
+            | "index_expression"
+            | "scoped_identifier"
+            | "generic_function"
+            | "macro_invocation"
+            | "reference_expression"
+            | "dereference_expression"
+            | "try_expression"
+            | "tuple_expression"
+            | "array_expression"
+            | "struct_expression"
+            | "self"
+            | "string_literal"
+            | "integer_literal"
+            | "float_literal"
+            | "boolean_literal"
+    )
+}
+
+fn is_postfix_boundary_node_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "program"
+            | "source_file"
+            | "expression_statement"
+            | "lexical_declaration"
+            | "variable_declarator"
+            | "assignment_expression"
+            | "binary_expression"
+            | "return_statement"
+            | "let_declaration"
+            | "block"
+            | "statement_block"
+            | "ERROR"
+    )
 }
 
 fn expand_js_ts_postfix(
     expr: &str,
     trigger: &str,
     indent: &str,
-) -> Option<(String, usize, &'static str)> {
+) -> Option<(String, String, usize, &'static str)> {
     match trigger {
         "log" => {
             let out = format!("console.log({expr})");
+            let snippet = format!("console.log({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Wrap expression in console.log(...)"))
+            Some((out, snippet, caret, "Wrap expression in console.log(...)"))
         }
         "if" => {
             let prefix = format!("if ({expr}) {{\n{indent}  ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Wrap expression in if (...) block"))
+            let snippet = format!("if ({expr}) {{\n  $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in if (...) block"))
         }
         "else" => {
             let negated = negate_expr(expr);
             let prefix = format!("if ({negated}) {{\n{indent}  ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Wrap negated expression in if (!...) block"))
+            let snippet = format!("if ({negated}) {{\n  $0\n}}");
+            Some((
+                out,
+                snippet,
+                caret,
+                "Wrap negated expression in if (!...) block",
+            ))
         }
         "not" => {
             let out = negate_expr(expr);
+            let snippet = format!("{out}$0");
             let caret = out.chars().count();
-            Some((out, caret, "Negate boolean expression"))
+            Some((out, snippet, caret, "Negate boolean expression"))
         }
         "for" => {
             let prefix = format!("for (const item of {expr}) {{\n{indent}  ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Iterate over expression with for..of"))
+            let snippet = format!("for (const ${{1:item}} of {expr}) {{\n  $0\n}}");
+            Some((out, snippet, caret, "Iterate over expression with for..of"))
         }
         "fori" => {
             let prefix = format!("for (let i = 0; i < {expr}.length; i++) {{\n{indent}  ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Iterate with indexed for loop"))
+            let snippet = format!("for (let ${{1:i}} = 0; $1 < {expr}.length; $1++) {{\n  $0\n}}");
+            Some((out, snippet, caret, "Iterate with indexed for loop"))
         }
         "await" => {
             let out = format!("await {expr}");
+            let snippet = format!("await {expr}$0");
             let caret = out.chars().count();
-            Some((out, caret, "Await promise expression"))
+            Some((out, snippet, caret, "Await promise expression"))
         }
         "return" => {
             let out = format!("return {expr};");
+            let snippet = format!("return {expr};$0");
             let caret = out.chars().count();
-            Some((out, caret, "Return expression from function"))
+            Some((out, snippet, caret, "Return expression from function"))
         }
         "const" => {
             let out = format!("const name = {expr};");
-            Some((out, 6, "Introduce const variable"))
+            let snippet = format!("const ${{1:value}} = {expr};$0");
+            Some((out, snippet, 6, "Introduce const variable"))
         }
         "let" => {
             let out = format!("let name = {expr};");
-            Some((out, 4, "Introduce let variable"))
+            let snippet = format!("let ${{1:value}} = {expr};$0");
+            Some((out, snippet, 4, "Introduce let variable"))
         }
         "try" => {
             let prefix = format!("try {{\n{indent}  {expr}\n{indent}}} catch (err) {{\n{indent}  ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Wrap expression in try / catch"))
+            let snippet = format!("try {{\n  {expr}\n}} catch (${{1:err}}) {{\n  $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in try / catch"))
         }
         "typeof" => {
             let out = format!("typeof {expr}");
+            let snippet = format!("typeof {expr}$0");
             let caret = out.chars().count();
-            Some((out, caret, "Apply typeof operator"))
+            Some((out, snippet, caret, "Apply typeof operator"))
         }
         "par" => {
             let out = format!("({expr})");
+            let snippet = format!("({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Parenthesize expression"))
+            Some((out, snippet, caret, "Parenthesize expression"))
         }
         _ => None,
     }
@@ -157,67 +348,80 @@ fn expand_rust_postfix(
     expr: &str,
     trigger: &str,
     indent: &str,
-) -> Option<(String, usize, &'static str)> {
+) -> Option<(String, String, usize, &'static str)> {
     match trigger {
         "dbg" => {
             let out = format!("dbg!({expr})");
+            let snippet = format!("dbg!({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Wrap expression in dbg!(...)"))
+            Some((out, snippet, caret, "Wrap expression in dbg!(...)"))
         }
         "println" => {
             let out = format!("println!(\"{{:?}}\", {expr});");
+            let snippet = format!("println!(\"{{:?}}\", {expr});$0");
             let caret = out.chars().count();
-            Some((out, caret, "Print expression with println!"))
+            Some((out, snippet, caret, "Print expression with println!"))
         }
         "if" => {
             let prefix = format!("if {expr} {{\n{indent}    ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}\n{indent}}}");
-            Some((out, caret, "Wrap expression in if block"))
+            let snippet = format!("if {expr} {{\n    $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in if block"))
         }
         "let" => {
             let out = format!("let name = {expr};");
-            Some((out, 4, "Bind expression to immutable variable"))
+            let snippet = format!("let ${{1:value}} = {expr};$0");
+            Some((out, snippet, 4, "Bind expression to immutable variable"))
         }
         "letm" => {
             let out = format!("let mut name = {expr};");
-            Some((out, 8, "Bind expression to mutable variable"))
+            let snippet = format!("let mut ${{1:value}} = {expr};$0");
+            Some((out, snippet, 8, "Bind expression to mutable variable"))
         }
         "match" => {
             let prefix = format!("match {expr} {{\n{indent}    ");
             let caret = prefix.chars().count();
             let out = format!("{prefix}_ => todo!(),\n{indent}}}");
-            Some((out, caret, "Match on expression"))
+            let snippet =
+                format!("match {expr} {{\n    ${{1:pattern}} => $0,\n    _ => todo!(),\n}}");
+            Some((out, snippet, caret, "Match on expression"))
         }
         "some" => {
             let out = format!("Some({expr})");
+            let snippet = format!("Some({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Wrap expression in Some(...)"))
+            Some((out, snippet, caret, "Wrap expression in Some(...)"))
         }
         "ok" => {
             let out = format!("Ok({expr})");
+            let snippet = format!("Ok({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Wrap expression in Ok(...)"))
+            Some((out, snippet, caret, "Wrap expression in Ok(...)"))
         }
         "err" => {
             let out = format!("Err({expr})");
+            let snippet = format!("Err({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Wrap expression in Err(...)"))
+            Some((out, snippet, caret, "Wrap expression in Err(...)"))
         }
         "ref" => {
             let out = format!("&{expr}");
+            let snippet = format!("&{expr}$0");
             let caret = out.chars().count();
-            Some((out, caret, "Borrow expression with &"))
+            Some((out, snippet, caret, "Borrow expression with &"))
         }
         "box" => {
             let out = format!("Box::new({expr})");
+            let snippet = format!("Box::new({expr})$0");
             let caret = out.chars().count();
-            Some((out, caret, "Allocate expression in Box::new(...)"))
+            Some((out, snippet, caret, "Allocate expression in Box::new(...)"))
         }
         "await" => {
             let out = format!("{expr}.await");
+            let snippet = format!("{expr}.await$0");
             let caret = out.chars().count();
-            Some((out, caret, "Await future expression"))
+            Some((out, snippet, caret, "Await future expression"))
         }
         _ => None,
     }
@@ -241,6 +445,7 @@ fn extract_postfix_expr(before_dot: &str) -> Option<(usize, &str)> {
     let mut paren = 0_usize;
     let mut bracket = 0_usize;
     let mut brace = 0_usize;
+    let mut angle = 0_usize;
     let mut in_quote: Option<char> = None;
 
     while i > 0 {
@@ -254,15 +459,17 @@ fn extract_postfix_expr(before_dot: &str) -> Option<(usize, &str)> {
             continue;
         }
 
-        if paren > 0 || bracket > 0 || brace > 0 {
+        if paren > 0 || bracket > 0 || brace > 0 || angle > 0 {
             match ch {
                 '"' | '\'' | '`' => in_quote = Some(ch),
                 ')' => paren += 1,
                 ']' => bracket += 1,
                 '}' => brace += 1,
+                '>' if angle > 0 => angle += 1,
                 '(' => paren = paren.saturating_sub(1),
                 '[' => bracket = bracket.saturating_sub(1),
                 '{' => brace = brace.saturating_sub(1),
+                '<' if angle > 0 => angle = angle.saturating_sub(1),
                 _ => {}
             }
             i -= 1;
@@ -281,6 +488,16 @@ fn extract_postfix_expr(before_dot: &str) -> Option<(usize, &str)> {
             '}' => {
                 brace += 1;
                 i -= 1;
+            }
+            '>' => {
+                // Allow Rust turbofish / TS generic arguments like `vec::<i32>()` or `Array<T>`
+                let has_matching_open = indexed[..i - 1].iter().any(|(_, c)| *c == '<');
+                if has_matching_open {
+                    angle += 1;
+                    i -= 1;
+                } else {
+                    break;
+                }
             }
             '"' | '\'' | '`' => {
                 in_quote = Some(ch);
@@ -315,7 +532,13 @@ fn extract_postfix_expr(before_dot: &str) -> Option<(usize, &str)> {
         }
     }
 
-    if paren != 0 || bracket != 0 || brace != 0 || in_quote.is_some() || i >= indexed.len() {
+    if paren != 0
+        || bracket != 0
+        || brace != 0
+        || angle != 0
+        || in_quote.is_some()
+        || i >= indexed.len()
+    {
         return None;
     }
 
@@ -851,5 +1074,46 @@ export class DemoComponent {
         assert_eq!(rust_spans.len(), 1);
         assert_eq!(rust_spans[0].language, LanguageId::Sql);
         assert_eq!(rust_spans[0].start_line, 2);
+    }
+
+    #[test]
+    fn ast_postfix_handles_chains_call_args_generics_and_emits_snippet_tabstops() {
+        let ts_line = "  const x = a.b(1, 2).c.log";
+        let ts_exp = expand_postfix_with_ast(
+            ts_line,
+            1,
+            ts_line.chars().count() + 1,
+            LanguageId::TypeScript,
+        )
+        .expect("TS AST postfix");
+        assert_eq!(ts_exp.replace_start_col, 12);
+        assert_eq!(ts_exp.replacement, "console.log(a.b(1, 2).c)");
+        assert_eq!(ts_exp.snippet_body, "console.log(a.b(1, 2).c)$0");
+
+        let ts_const = "  items.filter((x) => x > 0).const";
+        let ts_const_exp = expand_postfix_with_ast(
+            ts_const,
+            1,
+            ts_const.chars().count() + 1,
+            LanguageId::TypeScript,
+        )
+        .expect("TS const postfix");
+        assert_eq!(ts_const_exp.replace_start_col, 2);
+        assert_eq!(
+            ts_const_exp.snippet_body,
+            "const ${1:value} = items.filter((x) => x > 0);$0"
+        );
+
+        let rust_line = "    vec::<i32>().len().dbg";
+        let rust_exp = expand_postfix_with_ast(
+            rust_line,
+            1,
+            rust_line.chars().count() + 1,
+            LanguageId::Rust,
+        )
+        .expect("Rust turbofish AST postfix");
+        assert_eq!(rust_exp.replace_start_col, 4);
+        assert_eq!(rust_exp.replacement, "dbg!(vec::<i32>().len())");
+        assert_eq!(rust_exp.snippet_body, "dbg!(vec::<i32>().len())$0");
     }
 }

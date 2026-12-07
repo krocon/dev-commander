@@ -1,6 +1,8 @@
 import { InjectionToken } from '@angular/core';
 import { EditorPosition, EncodingKind, LanguageId } from './editor-backend.api';
+import { buildEmmetCompletionItems } from './emmet-completion.helper';
 import { buildJsDocCodeAction, buildJsDocTagCompletions } from './jsdoc.helper';
+import { previewSnippetExpanded } from './snippet-session.helper';
 
 /** Git working-tree file status used for WebStorm-style file/tab text coloring. */
 export type EditorGitFileStatus =
@@ -432,19 +434,19 @@ export function buildPostfixCompletionItems(
             label: '.dbg',
             detail: `dbg!(${target})`,
             doc: 'Wrap expression in dbg!()',
-            insertText: `dbg!(${target})`,
+            insertText: `dbg!(${target})$0`,
           },
           {
             label: '.println',
             detail: `println!("{:?}", ${target});`,
             doc: 'Print debug representation',
-            insertText: `println!("{:?}", ${target});`,
+            insertText: `println!("{:?}", ${target});$0`,
           },
           {
             label: '.some',
             detail: `Some(${target})`,
             doc: 'Wrap expression in Option::Some',
-            insertText: `Some(${target})`,
+            insertText: `Some(${target})$0`,
           },
           {
             label: '.ok',
@@ -453,16 +455,28 @@ export function buildPostfixCompletionItems(
             insertText: `Ok(${target})`,
           },
           {
+            label: '.let',
+            detail: `let value = ${target};`,
+            doc: 'Bind expression to immutable variable',
+            insertText: `let \${1:value} = ${target};$0`,
+          },
+          {
+            label: '.letm',
+            detail: `let mut value = ${target};`,
+            doc: 'Bind expression to mutable variable',
+            insertText: `let mut \${1:value} = ${target};$0`,
+          },
+          {
             label: '.if',
             detail: `if ${target} { ... }`,
             doc: 'Wrap expression in if block',
-            insertText: `if ${target} {\n    \n}`,
+            insertText: `if ${target} {\n    $0\n}`,
           },
           {
             label: '.match',
             detail: `match ${target} { ... }`,
             doc: 'Expand match block',
-            insertText: `match ${target} {\n    _ => todo!(),\n}`,
+            insertText: `match ${target} {\n    \${1:pattern} => $0,\n    _ => todo!(),\n}`,
           },
         ]
       : [
@@ -476,31 +490,49 @@ export function buildPostfixCompletionItems(
             label: '.if',
             detail: `if (${target}) { ... }`,
             doc: 'Wrap expression in if block',
-            insertText: `if (${target}) {\n  \n}`,
+            insertText: `if (${target}) {\n  $0\n}`,
           },
           {
             label: '.for',
             detail: `for (const item of ${target})`,
             doc: 'Iterate over collection',
-            insertText: `for (const item of ${target}) {\n  \n}`,
+            insertText: `for (const \${1:item} of ${target}) {\n  $0\n}`,
+          },
+          {
+            label: '.fori',
+            detail: `for (let i = 0; i < ${target}.length; i++)`,
+            doc: 'Iterate with indexed for loop',
+            insertText: `for (let \${1:i} = 0; $1 < ${target}.length; $1++) {\n  $0\n}`,
           },
           {
             label: '.await',
             detail: `await ${target}`,
             doc: 'Await promise expression',
-            insertText: `await ${target}`,
+            insertText: `await ${target}$0`,
           },
           {
             label: '.return',
             detail: `return ${target};`,
             doc: 'Return expression',
-            insertText: `return ${target};`,
+            insertText: `return ${target};$0`,
           },
           {
             label: '.const',
             detail: `const value = ${target};`,
             doc: 'Extract const variable',
-            insertText: `const value = ${target};`,
+            insertText: `const \${1:value} = ${target};$0`,
+          },
+          {
+            label: '.let',
+            detail: `let value = ${target};`,
+            doc: 'Extract let variable',
+            insertText: `let \${1:value} = ${target};$0`,
+          },
+          {
+            label: '.try',
+            detail: `try { ${target} } catch (err) { ... }`,
+            doc: 'Wrap expression in try / catch',
+            insertText: `try {\n  ${target}\n} catch (\${1:err}) {\n  $0\n}`,
           },
         ];
 
@@ -561,16 +593,23 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     const items: EditorCompletionItem[] = [];
     const seen = new Set<string>();
 
-    // Built-in Live Templates
+    // Emmet live suggestions in HTML, Svelte, CSS, JSX/TSX, and Angular inline templates
+    const emmetItems = buildEmmetCompletionItems(text, language, pos);
+    for (const em of emmetItems) {
+      items.push(em);
+      seen.add(em.label);
+    }
+
+    // Built-in Live Templates (preserving full $1/$0 snippet tabstops!)
     for (const tpl of BUILTIN_LIVE_TEMPLATES) {
       if (tpl.languages.includes(language)) {
-        const cleanBody = tpl.body.replace(/\$\d+/g, '');
+        const preview = previewSnippetExpanded(tpl.body);
         items.push({
           label: tpl.trigger,
           kind: 'snippet',
           detail: `Live Template - ${tpl.description}`,
-          documentation: `Expands to:\n\`\`\`\n${tpl.body}\n\`\`\``,
-          insertText: cleanBody,
+          documentation: `${tpl.description}\n\n\`\`\`${language}\n${preview}\n\`\`\``,
+          insertText: tpl.body,
           isSnippet: true,
         });
         seen.add(tpl.trigger);

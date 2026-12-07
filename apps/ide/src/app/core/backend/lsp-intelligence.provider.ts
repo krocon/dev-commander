@@ -29,6 +29,8 @@ import {
   EditorTextEdit,
   EditorWorkspaceEditPayload,
   LanguageId,
+  LiveTemplateRegistryService,
+  buildEmmetCompletionItems,
   buildJsDocTagCompletions,
   buildPostfixCompletionItems,
 } from '@dev-commander/super-editor';
@@ -94,10 +96,6 @@ function fromLspCompletionTextEdit(
   };
 }
 
-function stripSnippetPlaceholdersForBasicInsert(raw: string): string {
-  return raw.replace(/\$\{\d+:([^}]*)\}/g, '$1').replace(/\$\d+/g, '');
-}
-
 function mapLspItemToEditorItem(
   item: LspCompletionItem,
   supportsResolve: boolean,
@@ -124,8 +122,7 @@ function mapLspItemToEditorItem(
     filterText: item.filterText ?? undefined,
     preselect: item.preselect ?? false,
     deprecated: item.deprecated ?? false,
-    insertText:
-      item.insertTextFormat === 2 ? stripSnippetPlaceholdersForBasicInsert(rawInsert) : rawInsert,
+    insertText: rawInsert,
     isSnippet: item.insertTextFormat === 2,
     textEdit: mappedTextEdit,
     additionalTextEdits,
@@ -173,6 +170,7 @@ export function hashTextContentFnv1a(text: string): string {
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
+  private readonly liveTemplates = inject(LiveTemplateRegistryService);
   private readonly fallback = new DefaultEditorIntelligenceProvider();
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
@@ -187,6 +185,22 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       this.lsp.workspaceRevision();
       this.clearCaches();
     });
+    if (this.lsp.isDesktopLive()) {
+      void this.lsp.loadLiveTemplates().then((entries) => {
+        if (entries.length > 0) {
+          this.liveTemplates.setUserTemplates(
+            entries.map((entry) => ({
+              trigger: entry.trigger,
+              description: entry.description,
+              body: entry.body,
+              languages: entry.languages as readonly LanguageId[],
+              source: 'user',
+              enabled: entry.enabled,
+            })),
+          );
+        }
+      });
+    }
   }
 
   clearCaches(): void {
@@ -269,10 +283,16 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
     const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
+    const emmet = buildEmmetCompletionItems(text, language, pos);
     const wordPrefix = (/([A-Za-z0-9_$]*)$/.exec(prefix)?.[1] ?? '').trim();
+    const liveTemplateItems =
+      !prefix.includes('.') && wordPrefix.length > 0
+        ? this.liveTemplates.buildCompletionItems(language, wordPrefix)
+        : [];
+    const localPrefixExtras: EditorCompletionItem[] = [...postfix, ...emmet, ...liveTemplateItems];
 
     let isIncomplete = false;
-    let combined: EditorCompletionItem[] = [...postfix];
+    let combined: EditorCompletionItem[] = [...localPrefixExtras];
 
     if (this.isLanguageLspEnabled(language) && filePath) {
       try {
@@ -309,7 +329,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           const mapped = completionList.items.map((item) =>
             mapLspItemToEditorItem(item, supportsResolve),
           );
-          combined = [...postfix, ...mapped];
+          combined = [...localPrefixExtras, ...mapped];
         }
       } catch {
         if (reqSeq !== this.completionRequestSeq) {
@@ -319,9 +339,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       }
     }
 
-    if (combined.length === postfix.length) {
+    if (combined.length === localPrefixExtras.length) {
       const localItems = await this.fallback.provideCompletions(text, language, pos, prefix);
-      combined = [...postfix, ...localItems];
+      const seenLabels = new Set(localPrefixExtras.map((item) => item.label));
+      const dedupedLocal = localItems.filter((item) => !seenLabels.has(item.label));
+      combined = [...localPrefixExtras, ...dedupedLocal];
     }
 
     // WebStorm Level 2 completion (second Ctrl+Space): merge unimported workspace index symbols.

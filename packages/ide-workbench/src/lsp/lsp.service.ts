@@ -15,7 +15,9 @@ import {
   LspEvent,
   LspHover,
   LspInlayHint,
+  LspLiveTemplateEntry,
   LspLocation,
+  LspParsedSnippet,
   LspPosition,
   LspRange,
   LspScoredCompletion,
@@ -24,6 +26,7 @@ import {
   LspServerState,
   LspServerStatus,
   LspSignatureHelp,
+  LspSnippetContext,
   LspTextEdit,
   LspWorkspaceEdit,
   ProblemsScope,
@@ -866,6 +869,39 @@ export class LspService {
     } catch {
       // Non-critical telemetry/frecency update
     }
+  }
+
+  async parseSnippet(
+    body: string,
+    context: LspSnippetContext,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspParsedSnippet | null> {
+    if (!this.backend.parseSnippet) {
+      return null;
+    }
+    try {
+      return await this.backend.parseSnippet(body, context, indentStyle);
+    } catch {
+      return null;
+    }
+  }
+
+  async loadLiveTemplates(): Promise<readonly LspLiveTemplateEntry[]> {
+    if (!this.backend.loadLiveTemplates) {
+      return [];
+    }
+    try {
+      return await this.backend.loadLiveTemplates();
+    } catch {
+      return [];
+    }
+  }
+
+  async saveLiveTemplates(templates: readonly LspLiveTemplateEntry[]): Promise<void> {
+    if (!this.backend.saveLiveTemplates) {
+      return;
+    }
+    await this.backend.saveLiveTemplates(templates);
   }
 
   async requestHover(filePath: string, position: LspPosition): Promise<LspHover | null> {

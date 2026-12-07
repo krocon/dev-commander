@@ -193,7 +193,9 @@ import {
   LspEvent,
   LspHover,
   LspInlayHint,
+  LspLiveTemplateEntry,
   LspLocation,
+  LspParsedSnippet,
   LspPosition,
   LspPrepareRenameResult,
   LspRange,
@@ -202,6 +204,7 @@ import {
   LspServerKind,
   LspServerStatus,
   LspSignatureHelp,
+  LspSnippetContext,
   LspTextEdit,
   LspWorkspaceEdit,
   McpIdeToolDescriptor,
@@ -974,6 +977,31 @@ export class TauriLspBackend implements LspBackendApi {
     await invokeCommand<void>('editor_record_completion_selection', {
       language,
       symbol,
+      configDir: null,
+    });
+  }
+
+  async parseSnippet(
+    body: string,
+    context: LspSnippetContext,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspParsedSnippet> {
+    return invokeCommand<LspParsedSnippet>('editor_parse_snippet', {
+      body,
+      context,
+      indentStyle: indentStyle ?? null,
+    });
+  }
+
+  async loadLiveTemplates(): Promise<readonly LspLiveTemplateEntry[]> {
+    return invokeCommand<LspLiveTemplateEntry[]>('editor_load_live_templates', {
+      configDir: null,
+    });
+  }
+
+  async saveLiveTemplates(templates: readonly LspLiveTemplateEntry[]): Promise<void> {
+    await invokeCommand<void>('editor_save_live_templates', {
+      templates,
       configDir: null,
     });
   }

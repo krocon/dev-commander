@@ -99,7 +99,19 @@ import {
   EditorFloatingOverlaysComponent,
   EditorHunkPeekComponent,
   EditorPeekZoneComponent,
+  EditorSnippetChoicesPopupComponent,
 } from './editor-overlays.component';
+import { buildEmmetCompletionItems } from './emmet-completion.helper';
+import {
+  ActiveSnippetSession,
+  advancePositionByTextOffset,
+  buildActiveSnippetSession,
+  comparePositions,
+  editActiveTabstopMirrored,
+  isPositionInRange,
+  parseSnippetClient,
+  replaceActiveTabstopText,
+} from './snippet-session.helper';
 import {
   EditorBannersComponent,
   EditorEncodingPickerComponent,
@@ -167,6 +179,7 @@ const IS_MAC =
     EditorMinimapComponent,
     EditorColorPickerComponent,
     EditorCompletionPopupComponent,
+    EditorSnippetChoicesPopupComponent,
     EditorFloatingOverlaysComponent,
     EditorHunkPeekComponent,
     EditorPeekZoneComponent,
@@ -586,6 +599,16 @@ const IS_MAC =
                           [style.height.px]="lineHeightPx()"
                           [style.left.px]="rect.startVisualCol * charWidthPx() + 12"
                           [style.width.px]="rect.widthVisualCols * charWidthPx()"
+                          aria-hidden="true"
+                        ></span>
+                      }
+                      @for (tabRect of snippetTabstopRectsForLine(line.lineNumber); track $index) {
+                        <span
+                          class="se-snippet-tabstop"
+                          [class.active]="tabRect.active"
+                          [style.height.px]="lineHeightPx()"
+                          [style.left.px]="tabRect.startCol * charWidthPx() + 12"
+                          [style.width.px]="Math.max(4, tabRect.widthCols * charWidthPx())"
                           aria-hidden="true"
                         ></span>
                       }
@@ -1084,6 +1107,20 @@ const IS_MAC =
             (activeIndexChange)="onCompletionIndexChange($event)"
             (accepted)="acceptCompletion($event, 'insert')"
             (toggleDocs)="toggleCompletionDocs()"
+          />
+        }
+
+        @if (activeSnippetChoices().length > 0 && !completionOpen()) {
+          <dc-editor-snippet-choices-popup
+            [open]="true"
+            [choices]="activeSnippetChoices()"
+            [selectedIndex]="snippetChoiceIndex()"
+            [anchorLeft]="imeLeftPx()"
+            [anchorTop]="imeTopPx()"
+            [lineHeightPx]="lineHeightPx()"
+            [containerWidth]="viewportWidthPx()"
+            [containerHeight]="viewportHeightPx()"
+            (choiceSelected)="acceptSnippetChoice($event)"
           />
         }
 
@@ -2026,6 +2063,21 @@ const IS_MAC =
       background: var(--ed-selection-inactive);
     }
 
+    .se-snippet-tabstop {
+      position: absolute;
+      top: 0;
+      border-radius: 2px;
+      border: 1px dashed var(--ed-snippet-tabstop);
+      background: color-mix(in srgb, var(--ed-snippet-tabstop) 18%, transparent);
+      pointer-events: none;
+    }
+
+    .se-snippet-tabstop.active {
+      border-style: solid;
+      border-color: var(--ed-snippet-tabstop-active);
+      background: color-mix(in srgb, var(--ed-snippet-tabstop-active) 24%, transparent);
+    }
+
     .se-color-swatch {
       display: inline-block;
       width: 11px;
@@ -2755,6 +2807,14 @@ export class SuperEditorComponent {
   readonly completionItems = signal<readonly EditorCompletionItem[]>([]);
   readonly completionIndex = signal<number>(0);
   readonly completionDocsVisible = signal<boolean>(true);
+  readonly activeSnippetSession = signal<ActiveSnippetSession | null>(null);
+  readonly snippetChoiceIndex = signal<number>(0);
+  readonly activeSnippetChoices = computed<readonly string[]>(() => {
+    const session = this.activeSnippetSession();
+    if (!session) return [];
+    return session.groups[session.activeGroupIdx]?.choices ?? [];
+  });
+  protected readonly Math = Math;
   private completionRawItems: readonly EditorCompletionItem[] = [];
   private completionIsIncomplete = false;
   private completionAnchorLine = -1;
@@ -3731,6 +3791,7 @@ export class SuperEditorComponent {
     this.peekLocations.set([]);
     this.peekAnchorLine.set(null);
     this.completionOpen.set(false);
+    this.dismissSnippetSession();
     this.hoverCard.set(null);
     this.hoverAnchorLeftPx.set(null);
     this.hoverAnchorTopPx.set(null);
@@ -4976,6 +5037,24 @@ export class SuperEditorComponent {
     }
 
     const primaryIndex = batchEdits.length;
+    const isSnippetInsert = Boolean(resolved.isSnippet);
+    let parsedSnippet: ReturnType<typeof parseSnippetClient> | null = null;
+    if (isSnippetInsert) {
+      const startLineText = lines[primaryStart.line - 1] ?? '';
+      const baseIndent = /^[\t ]*/.exec(startLineText)?.[0] ?? '';
+      parsedSnippet = parseSnippetClient(
+        primaryText,
+        {
+          baseIndent,
+          filePath: filePath ?? null,
+          currentLine: startLineText,
+          selectedText: '',
+        },
+        frame.indentStyle,
+      );
+      primaryText = parsedSnippet.expandedText;
+    }
+
     batchEdits.push({
       start: primaryStart,
       end: primaryEnd,
@@ -4983,9 +5062,52 @@ export class SuperEditorComponent {
       utf16Columns: primaryUtf16,
     });
 
-    const nextFrame = this.backend.applyBatchEdits
+    // Compute shifted insert origin when additionalTextEdits (e.g. auto-imports) insert lines above primaryStart.
+    let lineDeltaBeforePrimary = 0;
+    for (let i = 0; i < primaryIndex; i += 1) {
+      const extra = batchEdits[i]!;
+      if (extra.end.line <= primaryStart.line) {
+        const removedLines = Math.max(0, extra.end.line - extra.start.line);
+        const addedLines = (extra.newText.match(/\n/g) ?? []).length;
+        lineDeltaBeforePrimary += addedLines - removedLines;
+      }
+    }
+    const effectiveInsertOrigin: EditorPosition = {
+      line: Math.max(1, primaryStart.line + lineDeltaBeforePrimary),
+      column: primaryStart.column,
+    };
+
+    let nextFrame = this.backend.applyBatchEdits
       ? await this.backend.applyBatchEdits(id, batchEdits, primaryIndex)
       : await this.backend.replaceRange(id, primaryStart, primaryEnd, primaryText);
+
+    if (parsedSnippet) {
+      const session = buildActiveSnippetSession(effectiveInsertOrigin, parsedSnippet);
+      if (session) {
+        this.activeSnippetSession.set(session);
+        this.snippetChoiceIndex.set(0);
+        const firstRange = session.groups[0]?.ranges[0];
+        if (firstRange) {
+          nextFrame =
+            comparePositions(firstRange.start, firstRange.end) !== 0
+              ? await this.backend.setSelection(id, firstRange.start, firstRange.end)
+              : await this.backend.setCaret(id, firstRange.start);
+        }
+      } else {
+        this.dismissSnippetSession();
+        const finalStop = parsedSnippet.tabstops.find((t) => t.index === 0)?.ranges[0];
+        if (finalStop) {
+          const finalPos = advancePositionByTextOffset(
+            effectiveInsertOrigin,
+            parsedSnippet.expandedText,
+            finalStop.startOffset,
+          );
+          nextFrame = await this.backend.setCaret(id, finalPos);
+        }
+      }
+    } else {
+      this.dismissSnippetSession();
+    }
 
     this.clientFrecency.recordSelection(frame.language, resolved.label);
     this.intelligence.recordCompletionSelection?.(frame.language, resolved.label);
@@ -4995,6 +5117,106 @@ export class SuperEditorComponent {
     await this.refreshBufferList();
     await this.syncActiveBufferText();
     this.focusImeInput();
+  }
+
+  dismissSnippetSession(): void {
+    this.activeSnippetSession.set(null);
+    this.snippetChoiceIndex.set(0);
+  }
+
+  snippetTabstopRectsForLine(lineNumber: number): readonly {
+    readonly startCol: number;
+    readonly widthCols: number;
+    readonly active: boolean;
+  }[] {
+    const session = this.activeSnippetSession();
+    const frame = this.primaryFrame();
+    if (!session || !frame) return [];
+    const firstCol = frame.firstCol;
+    const out: { startCol: number; widthCols: number; active: boolean }[] = [];
+    for (let gIdx = 0; gIdx < session.groups.length; gIdx += 1) {
+      const group = session.groups[gIdx]!;
+      const isActive = gIdx === session.activeGroupIdx;
+      if (group.index === 0 && !isActive) continue;
+      for (const range of group.ranges) {
+        if (lineNumber < range.start.line || lineNumber > range.end.line) continue;
+        const startCol = Math.max(
+          0,
+          (lineNumber === range.start.line ? range.start.column - 1 : 0) - firstCol,
+        );
+        const endCol =
+          lineNumber === range.end.line
+            ? Math.max(startCol, range.end.column - 1 - firstCol)
+            : startCol + 1;
+        out.push({
+          startCol,
+          widthCols: Math.max(0.25, endCol - startCol),
+          active: isActive,
+        });
+      }
+    }
+    return out;
+  }
+
+  async advanceSnippetTabstop(delta: 1 | -1): Promise<boolean> {
+    const session = this.activeSnippetSession();
+    const id = this.activeBufferId();
+    if (!session || !id) return false;
+    const nextIdx = session.activeGroupIdx + delta;
+    if (nextIdx < 0) {
+      return false;
+    }
+    if (nextIdx >= session.groups.length) {
+      this.dismissSnippetSession();
+      return false;
+    }
+    const targetGroup = session.groups[nextIdx]!;
+    const targetRange = targetGroup.ranges[0];
+    if (!targetRange) {
+      this.dismissSnippetSession();
+      return false;
+    }
+
+    const nextFrame =
+      comparePositions(targetRange.start, targetRange.end) !== 0
+        ? await this.backend.setSelection(id, targetRange.start, targetRange.end)
+        : await this.backend.setCaret(id, targetRange.start);
+    this.primaryFrame.set(nextFrame);
+    this.ensureCaretVisible(nextFrame.caret.line, nextFrame.caret.column, 'primary');
+
+    if (targetGroup.index === 0) {
+      this.dismissSnippetSession();
+    } else {
+      this.activeSnippetSession.set({
+        ...session,
+        activeGroupIdx: nextIdx,
+      });
+      this.snippetChoiceIndex.set(0);
+    }
+    this.focusImeInput();
+    return true;
+  }
+
+  async acceptSnippetChoice(choice: string): Promise<void> {
+    const session = this.activeSnippetSession();
+    const id = this.activeBufferId();
+    if (!session || !id || !this.guardWritable()) return;
+    const fullText = await this.ensureIntelligenceText(true);
+    const replaced = replaceActiveTabstopText(session, fullText, choice);
+    if (replaced.edits.length === 0) return;
+
+    const frame = this.backend.applyBatchEdits
+      ? await this.backend.applyBatchEdits(id, replaced.edits, replaced.primaryIndex)
+      : await this.backend.replaceRange(
+          id,
+          replaced.edits[0]!.start,
+          replaced.edits[0]!.end,
+          replaced.edits[0]!.newText,
+        );
+    this.activeSnippetSession.set(replaced.nextSession);
+    this.applyMutatedFrame('primary', id, frame);
+    await this.syncActiveBufferText();
+    await this.advanceSnippetTabstop(1);
   }
 
   async triggerHoverAtCaret(): Promise<void> {
@@ -5528,6 +5750,12 @@ export class SuperEditorComponent {
     if (!id || !frame) return;
     const viewId = this.viewIdForPane(pane);
     const pos = this.hitTestCodeLine(event, line, pane);
+    if (pane === 'primary') {
+      const session = this.activeSnippetSession();
+      if (session && !isPositionInRange(pos, session.bounds)) {
+        this.dismissSnippetSession();
+      }
+    }
 
     // Cmd/Ctrl+Click -> Go to / Peek definition
     if (
@@ -6557,6 +6785,51 @@ export class SuperEditorComponent {
       }
     }
 
+    // Snippet choice popup & active snippet tabstop navigation (Priority 2 & 3)
+    if (pane === 'primary' && this.activeSnippetSession() && !this.completionOpen()) {
+      const choices = this.activeSnippetChoices();
+      if (choices.length > 0) {
+        if (key === 'ArrowDown') {
+          event.preventDefault();
+          this.snippetChoiceIndex.update((i) => (i + 1) % choices.length);
+          return;
+        }
+        if (key === 'ArrowUp') {
+          event.preventDefault();
+          this.snippetChoiceIndex.update((i) => (i - 1 + choices.length) % choices.length);
+          return;
+        }
+        if (key === 'Enter') {
+          event.preventDefault();
+          this.lastHandledEnterAt = performance.now();
+          const chosen = choices[this.snippetChoiceIndex()] ?? choices[0];
+          if (chosen !== undefined) {
+            void this.enqueueEdit(() => this.acceptSnippetChoice(chosen));
+          }
+          return;
+        }
+      }
+      if (key === 'Tab') {
+        event.preventDefault();
+        this.lastHandledTabAt = performance.now();
+        void this.enqueueEdit(async () => {
+          await this.advanceSnippetTabstop(event.shiftKey ? -1 : 1);
+        });
+        return;
+      }
+      if (
+        key === 'Escape' &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        event.preventDefault();
+        this.dismissSnippetSession();
+        return;
+      }
+    }
+
     // IntelliSense, Quick Fix, Peek, Rename
     if (event.ctrlKey && !event.shiftKey && key === ' ') {
       event.preventDefault();
@@ -6829,6 +7102,37 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       void this.enqueueEdit(async () => {
+        if (pane === 'primary' && this.activeSnippetSession()) {
+          const curSession = this.activeSnippetSession()!;
+          const curFrame = this.primaryFrame();
+          const primaryCaret = curFrame?.carets[0];
+          if (curFrame && primaryCaret) {
+            const fullText = await this.ensureIntelligenceText(true);
+            const mirrored = editActiveTabstopMirrored(
+              curSession,
+              fullText,
+              primaryCaret.anchor,
+              primaryCaret.head,
+              'deleteBackward',
+            );
+            if (mirrored) {
+              const edited = this.backend.applyBatchEdits
+                ? await this.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
+                : await this.backend.replaceRange(
+                    id,
+                    mirrored.edits[0]!.start,
+                    mirrored.edits[0]!.end,
+                    mirrored.edits[0]!.newText,
+                  );
+              const positioned = await this.backend.setCaret(id, mirrored.nextCaret, viewId);
+              this.activeSnippetSession.set(mirrored.nextSession);
+              this.applyMutatedFrame(pane, id, positioned ?? edited);
+              await this.syncActiveBufferText();
+              return;
+            }
+            this.dismissSnippetSession();
+          }
+        }
         const f = await this.backend.deleteBackward(id, viewId);
         this.applyMutatedFrame(pane, id, f);
         if (pane === 'primary') {
@@ -6844,6 +7148,37 @@ export class SuperEditorComponent {
       event.preventDefault();
       if (!this.guardWritable()) return;
       void this.enqueueEdit(async () => {
+        if (pane === 'primary' && this.activeSnippetSession()) {
+          const curSession = this.activeSnippetSession()!;
+          const curFrame = this.primaryFrame();
+          const primaryCaret = curFrame?.carets[0];
+          if (curFrame && primaryCaret) {
+            const fullText = await this.ensureIntelligenceText(true);
+            const mirrored = editActiveTabstopMirrored(
+              curSession,
+              fullText,
+              primaryCaret.anchor,
+              primaryCaret.head,
+              'deleteForward',
+            );
+            if (mirrored) {
+              const edited = this.backend.applyBatchEdits
+                ? await this.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
+                : await this.backend.replaceRange(
+                    id,
+                    mirrored.edits[0]!.start,
+                    mirrored.edits[0]!.end,
+                    mirrored.edits[0]!.newText,
+                  );
+              const positioned = await this.backend.setCaret(id, mirrored.nextCaret, viewId);
+              this.activeSnippetSession.set(mirrored.nextSession);
+              this.applyMutatedFrame(pane, id, positioned ?? edited);
+              await this.syncActiveBufferText();
+              return;
+            }
+            this.dismissSnippetSession();
+          }
+        }
         const f = await this.backend.deleteForward(id, viewId);
         this.applyMutatedFrame(pane, id, f);
       });
@@ -6867,6 +7202,18 @@ export class SuperEditorComponent {
         if (expandPostfixClient(prefix, frame.language)) {
           void this.executeOperation('expandPostfix', pane);
           return;
+        }
+        if (pane === 'primary') {
+          const currentText = this.activeBufferFullText();
+          const emmetItems = buildEmmetCompletionItems(
+            currentText || (curRow?.text ?? ''),
+            frame.language,
+            frame.caret,
+          );
+          if (emmetItems.length > 0 && emmetItems[0]) {
+            void this.acceptCompletion(emmetItems[0], 'insert');
+            return;
+          }
         }
       }
       const hasSelection = frame.carets.some(
@@ -6963,6 +7310,12 @@ export class SuperEditorComponent {
           .then((f) => {
             this.setFrameForPane(pane, f);
             this.ensureCaretVisible(f.caret.line, f.caret.column, pane);
+            if (pane === 'primary') {
+              const session = this.activeSnippetSession();
+              if (session && !isPositionInRange(f.caret, session.bounds)) {
+                this.dismissSnippetSession();
+              }
+            }
           });
       }
     }
@@ -7217,6 +7570,40 @@ export class SuperEditorComponent {
           const afterCommit = await this.backend.insertWithAutoClose(id, text, viewId);
           this.applyMutatedFrame(pane, id, afterCommit);
           return;
+        }
+      }
+
+      // Mirrored snippet tabstop editing (keeps subsequent tabstops shifted & mirrors `$1` live)
+      if (pane === 'primary' && this.activeSnippetSession()) {
+        const curSession = this.activeSnippetSession()!;
+        const curFrame = this.primaryFrame();
+        const primaryCaret = curFrame?.carets[0];
+        if (curFrame && primaryCaret) {
+          const fullText = await this.ensureIntelligenceText(true);
+          const mirrored = editActiveTabstopMirrored(
+            curSession,
+            fullText,
+            primaryCaret.anchor,
+            primaryCaret.head,
+            'insert',
+            text,
+          );
+          if (mirrored) {
+            const edited = this.backend.applyBatchEdits
+              ? await this.backend.applyBatchEdits(id, mirrored.edits, mirrored.primaryIndex)
+              : await this.backend.replaceRange(
+                  id,
+                  mirrored.edits[0]!.start,
+                  mirrored.edits[0]!.end,
+                  mirrored.edits[0]!.newText,
+                );
+            const positioned = await this.backend.setCaret(id, mirrored.nextCaret, viewId);
+            this.activeSnippetSession.set(mirrored.nextSession);
+            this.applyMutatedFrame(pane, id, positioned ?? edited);
+            await this.syncActiveBufferText();
+            return;
+          }
+          this.dismissSnippetSession();
         }
       }
 

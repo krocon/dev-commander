@@ -1,4 +1,7 @@
 export * from './completion-ranking.helper';
+export * from './emmet-completion.helper';
+export * from './live-templates.registry';
+export * from './snippet-session.helper';
 export * from './editor-backend.api';
 export * from './editor-context-menus.helper';
 export * from './editor-hit-test';

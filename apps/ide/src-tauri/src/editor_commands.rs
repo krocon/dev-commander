@@ -9,9 +9,11 @@ use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
     DecorationKind, Document, EditorPosition, EditorSession, EncodingKind, FoldRange, IndentStyle,
-    LanguageId, LineEnding, MoveDirection, MoveGranularity, ScoredCompletion, SearchMatch,
-    SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words, compute_sticky_lines,
-    extract_structure_outline, parse_syntax_tree, search_document,
+    LanguageId, LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
+    ScoredCompletion, SearchMatch, SearchOptions, SnippetContext, StickyLine, SymbolNode,
+    ViewportFrame, complete_words, compute_sticky_lines, extract_structure_outline,
+    load_user_live_templates, parse_snippet, parse_syntax_tree, save_user_live_templates,
+    search_document,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -1216,6 +1218,48 @@ pub async fn editor_record_completion_selection(
         let dir = resolve_config_dir(config_dir);
         let _ = snapshot.save_to_dir(&dir);
         Ok(())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_parse_snippet(
+    body: String,
+    context: SnippetContext,
+    indent_style: Option<IndentStyle>,
+) -> DcResult<ParsedSnippet> {
+    tokio::task::spawn_blocking(move || {
+        Ok(parse_snippet(
+            &body,
+            &context,
+            indent_style.unwrap_or_default(),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_load_live_templates(
+    config_dir: Option<String>,
+) -> DcResult<Vec<LiveTemplateEntry>> {
+    tokio::task::spawn_blocking(move || {
+        let dir = resolve_config_dir(config_dir);
+        Ok(load_user_live_templates(&dir))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_save_live_templates(
+    templates: Vec<LiveTemplateEntry>,
+    config_dir: Option<String>,
+) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let dir = resolve_config_dir(config_dir);
+        save_user_live_templates(&dir, &templates)
     })
     .await
     .map_err(join_err)?

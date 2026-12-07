@@ -19,6 +19,7 @@ pub mod read_only_encoding;
 pub mod search;
 pub mod semantic;
 pub mod session;
+pub mod snippets;
 pub mod ssr;
 pub mod sticky;
 pub mod structured;
@@ -60,6 +61,7 @@ pub use ops::{
 };
 pub use postfix::{
     InjectedLanguageSpan, PostfixExpansion, detect_injected_languages, expand_postfix,
+    expand_postfix_with_ast,
 };
 pub use read_only_encoding::{
     DEFAULT_LARGE_FILE_MAX_BYTES, DEFAULT_LARGE_FILE_MAX_LINES, EncodingConversionResult,
@@ -80,6 +82,10 @@ pub use semantic::{
 pub use session::{
     BatchTextEdit, Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
     grapheme_display_width, next_grapheme_col, prev_grapheme_col, slice_visible_columns,
+};
+pub use snippets::{
+    LiveTemplateEntry, ParsedSnippet, SnippetContext, SnippetTabstopGroup, SnippetTabstopRange,
+    load_user_live_templates, parse_snippet, save_user_live_templates,
 };
 pub use ssr::{SsrMatch, structural_replace, structural_search};
 pub use sticky::{StickyLine, compute_sticky_lines};

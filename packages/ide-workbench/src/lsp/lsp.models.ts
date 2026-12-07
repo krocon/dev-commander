@@ -291,6 +291,43 @@ export interface LspScoredCompletion {
   readonly matched: boolean;
 }
 
+export interface LspSnippetContext {
+  readonly baseIndent: string;
+  readonly filePath?: string | null;
+  readonly currentLine?: string | null;
+  readonly selectedText?: string | null;
+  readonly clipboard?: string | null;
+  readonly currentYear?: string | null;
+  readonly currentMonth?: string | null;
+  readonly currentDate?: string | null;
+}
+
+export interface LspSnippetTabstopRange {
+  readonly startOffset: number;
+  readonly endOffset: number;
+}
+
+export interface LspSnippetTabstopGroup {
+  readonly index: number;
+  readonly ranges: readonly LspSnippetTabstopRange[];
+  readonly defaultText: string;
+  readonly choices: readonly string[];
+}
+
+export interface LspParsedSnippet {
+  readonly expandedText: string;
+  readonly tabstops: readonly LspSnippetTabstopGroup[];
+}
+
+export interface LspLiveTemplateEntry {
+  readonly trigger: string;
+  readonly description: string;
+  readonly languages: readonly string[];
+  readonly body: string;
+  readonly source: 'builtin' | 'user' | 'imported';
+  readonly enabled: boolean;
+}
+
 export interface LspBackendApi {
   readonly isDesktopLive?: boolean;
   setWorkspaceRoot?(root: string): void;
@@ -320,6 +357,13 @@ export interface LspBackendApi {
     filterNonMatching?: boolean,
   ): Promise<readonly LspScoredCompletion[]>;
   recordCompletionSelection?(language: string, symbol: string): Promise<void>;
+  parseSnippet?(
+    body: string,
+    context: LspSnippetContext,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspParsedSnippet>;
+  loadLiveTemplates?(): Promise<readonly LspLiveTemplateEntry[]>;
+  saveLiveTemplates?(templates: readonly LspLiveTemplateEntry[]): Promise<void>;
   requestHover(uri: string, position: LspPosition): Promise<LspHover | null>;
   requestSignatureHelp?(uri: string, position: LspPosition): Promise<LspSignatureHelp | null>;
   requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
