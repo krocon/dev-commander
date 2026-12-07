@@ -3,9 +3,10 @@
 use crate::commands::{BackendState, ensure_workspace_trusted};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path};
 use dc_lsp::{
-    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionItem, LspDecodedSemanticToken,
-    LspDiagnostic, LspDocumentSymbol, LspEvent, LspHover, LspInlayHint, LspLinkedEditingRanges,
-    LspLocation, LspPosition, LspPrepareRenameResult, LspRange, LspServerKind, LspServerState,
+    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext, LspCompletionItem,
+    LspCompletionList, LspDecodedSemanticToken, LspDiagnostic, LspDocumentSymbol, LspEvent,
+    LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation, LspPosition,
+    LspPrepareRenameResult, LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState,
     LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult,
     LspWorkspaceEdit, TextDocumentContentChange, apply_lsp_semantic_delta,
     decode_lsp_semantic_tokens, detect_language_servers_for_trust, file_uri_to_path,
@@ -255,12 +256,38 @@ pub async fn lsp_did_close(uri: String, state: State<'_, BackendState>) -> DcRes
 pub async fn lsp_completion(
     uri: String,
     position: LspPosition,
+    context: Option<LspCompletionContext>,
     state: State<'_, BackendState>,
-) -> DcResult<Vec<LspCompletionItem>> {
+) -> DcResult<LspCompletionList> {
     let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
+        return Ok(LspCompletionList::default());
     };
-    client.request_completion(&uri, position).await
+    client
+        .request_completion_with_context(&uri, position, context)
+        .await
+}
+
+#[tauri::command]
+pub async fn lsp_completion_resolve(
+    uri: String,
+    item: LspCompletionItem,
+    state: State<'_, BackendState>,
+) -> DcResult<LspCompletionItem> {
+    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
+        return Ok(item);
+    };
+    client.resolve_completion_item(&item).await
+}
+
+#[tauri::command]
+pub async fn lsp_server_capabilities(
+    uri: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Option<LspServerCapabilitiesSummary>> {
+    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
+        return Ok(None);
+    };
+    Ok(Some(client.capabilities_summary()))
 }
 
 #[tauri::command]

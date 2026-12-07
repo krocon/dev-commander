@@ -1,5 +1,8 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
 import {
+  LspCompletionContext,
+  LspCompletionItem,
+  LspServerCapabilitiesSummary,
   LspService,
   LspTextEdit,
   LspWorkspaceEdit,
@@ -23,6 +26,19 @@ import {
   buildJsDocTagCompletions,
   buildPostfixCompletionItems,
 } from '@dev-commander/super-editor';
+
+function inferCompletionContext(
+  lineBefore: string,
+  serverTriggers?: readonly string[],
+): LspCompletionContext {
+  const lastChar = lineBefore.slice(-1);
+  const triggers =
+    serverTriggers && serverTriggers.length > 0 ? serverTriggers : ['.', ':', '@', '/', '<'];
+  if (lastChar && triggers.includes(lastChar)) {
+    return { triggerKind: 2, triggerCharacter: lastChar };
+  }
+  return { triggerKind: 1 };
+}
 
 function toLspPos(pos: EditorPosition): { line: number; character: number } {
   return {
@@ -80,6 +96,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly lensCache = new Map<string, readonly EditorCodeLens[]>();
   private readonly lensFetchKey = new Map<string, string>();
   private readonly cacheRevision = signal(0);
+  private completionRequestSeq = 0;
 
   constructor() {
     effect(() => {
@@ -105,13 +122,33 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     return this.lsp.isDesktopLive();
   }
 
+  async getServerCapabilities(filePath: string): Promise<LspServerCapabilitiesSummary | null> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return null;
+    }
+    return this.lsp.getServerCapabilities(filePath);
+  }
+
+  async resolveCompletionItem(
+    filePath: string,
+    item: LspCompletionItem,
+  ): Promise<LspCompletionItem> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return item;
+    }
+    return this.lsp.resolveCompletionItem(filePath, item);
+  }
+
   async provideCompletions(
     text: string,
     language: LanguageId,
     pos: EditorPosition,
     prefix: string,
     filePath?: string,
+    context?: LspCompletionContext,
   ): Promise<readonly EditorCompletionItem[]> {
+    const reqSeq = ++this.completionRequestSeq;
+
     const jsDocTags = buildJsDocTagCompletions(text, language, pos);
     if (jsDocTags.length > 0) {
       return jsDocTags;
@@ -122,12 +159,34 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     if (this.isLanguageLspEnabled(language) && filePath) {
       try {
-        const lspItems = await this.lsp.requestCompletion(filePath, toLspPos(pos));
-        if (lspItems.length > 0) {
-          const mapped: EditorCompletionItem[] = lspItems.slice(0, 40).map((item) => ({
+        // Flush any pending debounced didChange BEFORE querying completions so the server
+        // always observes the exact latest buffer content at the caret (eliminating the 250 ms race).
+        await this.lsp.flushDocumentSync(filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return [];
+        }
+
+        const caps = await this.lsp.getServerCapabilities(filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return [];
+        }
+
+        const effectiveContext =
+          context ?? inferCompletionContext(lineBefore, caps?.completionTriggerCharacters);
+        const completionList = await this.lsp.requestCompletion(
+          filePath,
+          toLspPos(pos),
+          effectiveContext,
+        );
+        if (reqSeq !== this.completionRequestSeq) {
+          return [];
+        }
+
+        if (completionList.items.length > 0) {
+          const mapped: EditorCompletionItem[] = completionList.items.slice(0, 40).map((item) => ({
             label: item.label,
             kind: item.kind,
-            detail: item.detail ?? undefined,
+            detail: item.detail ?? item.labelDetails?.detail ?? undefined,
             documentation: item.documentation ?? undefined,
             insertText: (item.insertText ?? item.label)
               .replace(/\$\{\d+:([^}]*)\}/g, '$1')
@@ -138,6 +197,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           return [...postfix, ...mapped];
         }
       } catch {
+        if (reqSeq !== this.completionRequestSeq) {
+          return [];
+        }
         // Fall through to local intelligence when server is warming up or unavailable.
       }
     }

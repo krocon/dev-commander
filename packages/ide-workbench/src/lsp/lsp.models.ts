@@ -63,14 +63,62 @@ export interface LspWorkspaceEdit {
   readonly changes: Readonly<Record<string, readonly LspTextEdit[]>>;
 }
 
+export interface LspCompletionLabelDetails {
+  readonly detail?: string | null;
+  readonly description?: string | null;
+}
+
+export type LspCompletionTextEdit =
+  | {
+      readonly kind: 'textEdit';
+      readonly range: LspRange;
+      readonly newText: string;
+    }
+  | {
+      readonly kind: 'insertReplace';
+      readonly newText: string;
+      readonly insert: LspRange;
+      readonly replace: LspRange;
+    };
+
+/**
+ * LSP 3.17 CompletionContext: `triggerKind` 1 = Invoked, 2 = TriggerCharacter, 3 = TriggerForIncompleteCompletions.
+ */
+export interface LspCompletionContext {
+  readonly triggerKind: 1 | 2 | 3;
+  readonly triggerCharacter?: string | null;
+}
+
+export interface LspCompletionList {
+  readonly isIncomplete: boolean;
+  readonly items: readonly LspCompletionItem[];
+}
+
+export interface LspServerCapabilitiesSummary {
+  readonly completionTriggerCharacters: readonly string[];
+  readonly completionCommitCharacters: readonly string[];
+  readonly completionResolveProvider: boolean;
+  readonly signatureHelpTriggerCharacters: readonly string[];
+  readonly signatureHelpRetriggerCharacters: readonly string[];
+  readonly incrementalSync: boolean;
+}
+
 export interface LspCompletionItem {
   readonly label: string;
   readonly kind: CompletionItemKind;
+  readonly labelDetails?: LspCompletionLabelDetails | null;
   readonly detail?: string | null;
   readonly documentation?: string | null;
+  readonly sortText?: string | null;
+  readonly filterText?: string | null;
+  readonly preselect?: boolean;
+  readonly deprecated?: boolean;
   readonly insertText?: string | null;
   readonly insertTextFormat?: number | null;
+  readonly textEdit?: LspCompletionTextEdit | null;
   readonly additionalTextEdits: readonly LspTextEdit[];
+  readonly commitCharacters?: readonly string[];
+  readonly data?: unknown;
 }
 
 export interface LspHover {
@@ -237,7 +285,13 @@ export interface LspBackendApi {
   didSave?(uri: string, text?: string): Promise<void>;
   didClose?(uri: string): Promise<void>;
   getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]>;
-  requestCompletion(uri: string, position: LspPosition): Promise<readonly LspCompletionItem[]>;
+  requestCompletion(
+    uri: string,
+    position: LspPosition,
+    context?: LspCompletionContext,
+  ): Promise<LspCompletionList | readonly LspCompletionItem[]>;
+  resolveCompletionItem?(uri: string, item: LspCompletionItem): Promise<LspCompletionItem>;
+  getServerCapabilities?(uri: string): Promise<LspServerCapabilitiesSummary | null>;
   requestHover(uri: string, position: LspPosition): Promise<LspHover | null>;
   requestSignatureHelp?(uri: string, position: LspPosition): Promise<LspSignatureHelp | null>;
   requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;

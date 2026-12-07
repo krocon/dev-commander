@@ -343,4 +343,116 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
     const wsPayload = emittedWorkspaceEdits[0] as { changes: Record<string, unknown[]> };
     expect(Object.keys(wsPayload.changes)).toContain('/workspace/demo/src/other.ts');
   });
+
+  it('flushes pending debounced didChange strictly before requesting LSP completions and discards stale responses', async () => {
+    const callOrder: string[] = [];
+    const deferred: {
+      resolve: ((val: { isIncomplete: boolean; items: LspCompletionItem[] }) => void) | null;
+      entered: (() => void) | null;
+    } = { resolve: null, entered: null };
+    const firstEntered = new Promise<void>((resolve) => {
+      deferred.entered = resolve;
+    });
+    let completionCallIndex = 0;
+
+    const trackingBackend: LspBackendApi = {
+      isDesktopLive: true,
+      listServerStatuses: async () => [],
+      restartServer: async () => ({
+        kind: 'typeScript',
+        name: 'vtsls',
+        state: 'ready',
+        restartCount: 0,
+      }),
+      getDiagnostics: async () => [],
+      extractRustRunnables: async () => [],
+      didChange: async (_uri, _version, text) => {
+        callOrder.push(`didChange:${text}`);
+      },
+      getServerCapabilities: async () => ({
+        completionTriggerCharacters: ['.', '@'],
+        completionCommitCharacters: ['('],
+        completionResolveProvider: true,
+        signatureHelpTriggerCharacters: ['('],
+        signatureHelpRetriggerCharacters: [','],
+        incrementalSync: true,
+      }),
+      requestCompletion: async (_uri, _pos, context) => {
+        completionCallIndex += 1;
+        callOrder.push(
+          `completion#${completionCallIndex}:kind=${context?.triggerKind ?? 0}:char=${context?.triggerCharacter ?? ''}`,
+        );
+        if (completionCallIndex === 1) {
+          deferred.entered?.();
+          return new Promise((resolve) => {
+            deferred.resolve = resolve;
+          });
+        }
+        return {
+          isIncomplete: false,
+          items: [
+            {
+              label: 'freshItem',
+              kind: 'method',
+              additionalTextEdits: [],
+            },
+          ],
+        };
+      },
+      requestHover: async () => null,
+      requestCodeActions: async () => [],
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: LSP_BACKEND_API, useValue: trackingBackend },
+        LspEditorIntelligenceProvider,
+      ],
+    });
+    const lsp = TestBed.inject(LspService);
+    const provider = TestBed.inject(LspEditorIntelligenceProvider);
+
+    let debounceFired = false;
+    const pendingTimer = setTimeout(() => {
+      debounceFired = true;
+    }, 250);
+    let flushed = false;
+    lsp.registerDocumentSyncFlusher(async (filePath) => {
+      if (!flushed) {
+        clearTimeout(pendingTimer);
+        flushed = true;
+        await lsp.didChangeDocument(filePath, 'user.');
+      }
+    });
+
+    const firstPromise = provider.provideCompletions(
+      'user.',
+      'typeScript',
+      { line: 1, column: 6 },
+      'user.',
+      '/workspace/demo/src/app.ts',
+    );
+    await firstEntered;
+
+    const secondItems = await provider.provideCompletions(
+      'user.n',
+      'typeScript',
+      { line: 1, column: 7 },
+      'user.n',
+      '/workspace/demo/src/app.ts',
+    );
+
+    deferred.resolve?.({
+      isIncomplete: false,
+      items: [{ label: 'staleItem', kind: 'method', additionalTextEdits: [] }],
+    });
+    const firstItems = await firstPromise;
+
+    expect(debounceFired).toBe(false);
+    expect(callOrder[0]).toBe('didChange:user.');
+    expect(callOrder[1]).toBe('completion#1:kind=2:char=.');
+    expect(firstItems).toEqual([]);
+    expect(secondItems.some((i) => i.label === 'freshItem')).toBe(true);
+    lsp.registerDocumentSyncFlusher(null);
+  });
 });

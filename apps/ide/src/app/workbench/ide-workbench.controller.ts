@@ -1150,7 +1150,9 @@ export class IdeWorkbenchController {
   private paletteFileQuerySeq = 0;
 
   constructor() {
+    this.lspService.registerDocumentSyncFlusher((filePath) => this.flushDocumentSync(filePath));
     this.destroyRef.onDestroy(() => {
+      this.lspService.registerDocumentSyncFlusher(null);
       if (this.lspChangeSyncTimer !== null) {
         clearTimeout(this.lspChangeSyncTimer);
         this.lspChangeSyncTimer = null;
@@ -4498,25 +4500,46 @@ export class IdeWorkbenchController {
     }
     this.lspChangeSyncTimer = setTimeout(() => {
       this.lspChangeSyncTimer = null;
-      void this.editorRef()
-        ?.getActiveBufferText()
-        .then((text) => {
-          if (this.lastLspSyncedText.get(targetPath) === text) {
-            return;
-          }
-          this.lastLspSyncedText.set(targetPath, text);
-          if (!this.lspOpenedPaths.has(targetPath)) {
-            this.lspOpenedPaths.add(targetPath);
-            void this.lspService.didOpenDocument(
-              targetPath,
-              this.mapLanguageToLspId(targetLang, targetPath),
-              text,
-            );
-          } else {
-            void this.lspService.didChangeDocument(targetPath, text);
-          }
-        });
+      void this.syncActiveBufferToLsp(targetPath, targetLang);
     }, 250);
+  }
+
+  /**
+   * Cancels any pending debounced `didChange` timer and immediately synchronizes the active
+   * editor buffer text to the language server before a completion or hover request runs.
+   */
+  async flushDocumentSync(filePath: string): Promise<void> {
+    if (!filePath) {
+      return;
+    }
+    if (this.lspChangeSyncTimer !== null) {
+      clearTimeout(this.lspChangeSyncTimer);
+      this.lspChangeSyncTimer = null;
+    }
+    const buffer = this.activeEditorBuffer();
+    if (!buffer?.path || !sameFsPath(buffer.path, filePath)) {
+      return;
+    }
+    await this.syncActiveBufferToLsp(buffer.path, buffer.language);
+  }
+
+  private async syncActiveBufferToLsp(targetPath: string, targetLang: LanguageId): Promise<void> {
+    const editor = this.editorRef();
+    const text = editor ? await editor.getActiveBufferText() : this.activeBufferText();
+    if (this.lastLspSyncedText.get(targetPath) === text && this.lspOpenedPaths.has(targetPath)) {
+      return;
+    }
+    this.lastLspSyncedText.set(targetPath, text);
+    if (!this.lspOpenedPaths.has(targetPath)) {
+      this.lspOpenedPaths.add(targetPath);
+      await this.lspService.didOpenDocument(
+        targetPath,
+        this.mapLanguageToLspId(targetLang, targetPath),
+        text,
+      );
+    } else {
+      await this.lspService.didChangeDocument(targetPath, text);
+    }
   }
 
   onLspStatusPillClick(): void {

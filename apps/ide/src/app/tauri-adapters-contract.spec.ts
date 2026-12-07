@@ -416,6 +416,27 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
         case 'lsp_linked_editing_range':
         case 'debug_data_breakpoint_info':
           return { ranges: [] };
+        case 'lsp_completion':
+          return {
+            isIncomplete: false,
+            items: [{ label: 'map', kind: 'method', additionalTextEdits: [] }],
+          };
+        case 'lsp_completion_resolve':
+          return {
+            label: 'map',
+            kind: 'method',
+            documentation: 'Resolved docs',
+            additionalTextEdits: [],
+          };
+        case 'lsp_server_capabilities':
+          return {
+            completionTriggerCharacters: ['.'],
+            completionCommitCharacters: ['('],
+            completionResolveProvider: true,
+            signatureHelpTriggerCharacters: ['('],
+            signatureHelpRetriggerCharacters: [','],
+            incrementalSync: true,
+          };
         case 'sql_export_result_dialect':
           return 'INSERT INTO t VALUES (1);';
         case 'docker_stream_logs':
@@ -459,6 +480,17 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     await lsp.requestCallHierarchy('file:///repo/a.ts', { line: 0, character: 0 });
     await lsp.requestTypeHierarchy('file:///repo/a.ts', { line: 0, character: 0 });
     await lsp.requestLinkedEditingRange('file:///repo/a.html', { line: 0, character: 1 });
+    await lsp.requestCompletion(
+      'file:///repo/a.ts',
+      { line: 1, character: 5 },
+      { triggerKind: 2, triggerCharacter: '.' },
+    );
+    await lsp.resolveCompletionItem('file:///repo/a.ts', {
+      label: 'map',
+      kind: 'method',
+      additionalTextEdits: [],
+    });
+    await lsp.getServerCapabilities('file:///repo/a.ts');
 
     const db = new TauriDatabaseBackend();
     await db.splitStatements('SELECT 1; SELECT 2;', 'postgres');
@@ -552,6 +584,34 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       {
         workspaceRoot: '/repo',
         configDir: null,
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_completion',
+      {
+        uri: 'file:///repo/a.ts',
+        position: { line: 1, character: 5 },
+        context: { triggerKind: 2, triggerCharacter: '.' },
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_completion_resolve',
+      {
+        uri: 'file:///repo/a.ts',
+        item: {
+          label: 'map',
+          kind: 'method',
+          additionalTextEdits: [],
+        },
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_server_capabilities',
+      {
+        uri: 'file:///repo/a.ts',
       },
       undefined,
     );

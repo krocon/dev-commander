@@ -2,15 +2,17 @@
 
 use crate::discovery::DetectedServer;
 use crate::protocol::{
-    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionItem, LspDiagnostic,
-    LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation,
-    LspPosition, LspPrepareRenameResult, LspProgressStatus, LspRange, LspServerKind,
-    LspServerState, LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit,
-    LspTypeHierarchyResult, LspWorkspaceEdit, TextDocumentContentChange, diagnostic_to_lsp_wire,
+    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext, LspCompletionItem,
+    LspCompletionList, LspDiagnostic, LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint,
+    LspLinkedEditingRanges, LspLocation, LspPosition, LspPrepareRenameResult, LspProgressStatus,
+    LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus,
+    LspSignatureHelp, LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceEdit,
+    TextDocumentContentChange, completion_item_to_lsp_wire, diagnostic_to_lsp_wire,
     encode_rpc_message, parse_call_hierarchy_calls, parse_call_hierarchy_item, parse_code_actions,
-    parse_code_lenses, parse_completion_response, parse_document_symbols, parse_hover_response,
-    parse_inlay_hints, parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
-    parse_progress_params, parse_publish_diagnostics, parse_signature_help, parse_text_edits,
+    parse_code_lenses, parse_completion_item, parse_completion_list, parse_document_symbols,
+    parse_hover_response, parse_inlay_hints, parse_linked_editing_ranges, parse_location_response,
+    parse_prepare_rename, parse_progress_params, parse_publish_diagnostics,
+    parse_server_capabilities_summary, parse_signature_help, parse_text_edits,
     parse_type_hierarchy_item, parse_workspace_edit, parse_workspace_symbols, read_rpc_message,
 };
 use crate::semantic_tokens::{
@@ -192,6 +194,8 @@ pub struct LspClient {
     diagnostics: Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
     status: Arc<RwLock<LspServerStatus>>,
     semantic_legend: Arc<RwLock<Option<LspSemanticTokenLegend>>>,
+    capabilities_summary: Arc<RwLock<LspServerCapabilitiesSummary>>,
+    active_completion_requests: Arc<AsyncMutex<HashMap<String, u64>>>,
     logs: Arc<RwLock<VecDeque<String>>>,
     shutting_down: Arc<AtomicBool>,
     events: broadcast::Sender<LspEvent>,
@@ -234,6 +238,8 @@ impl LspClient {
         };
         let status = Arc::new(RwLock::new(initial_status));
         let semantic_legend = Arc::new(RwLock::new(None));
+        let capabilities_summary = Arc::new(RwLock::new(LspServerCapabilitiesSummary::default()));
+        let active_completion_requests = Arc::new(AsyncMutex::new(HashMap::new()));
         let logs = Arc::new(RwLock::new(VecDeque::with_capacity(MAX_RECENT_LOGS)));
         let shutting_down = Arc::new(AtomicBool::new(false));
 
@@ -308,6 +314,8 @@ impl LspClient {
             diagnostics,
             status,
             semantic_legend,
+            capabilities_summary,
+            active_completion_requests,
             logs,
             shutting_down,
             events,
@@ -413,6 +421,14 @@ impl LspClient {
         }
     }
 
+    /// Returns the completion, signature-help, and sync capabilities advertised by the server.
+    pub fn capabilities_summary(&self) -> LspServerCapabilitiesSummary {
+        match self.capabilities_summary.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     pub fn is_shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::SeqCst)
     }
@@ -455,6 +471,10 @@ impl LspClient {
     /// Sends a raw JSON-RPC 2.0 request and awaits the correlated response.
     pub async fn send_request(&self, method: &str, params: Value) -> DcResult<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send_request_with_id(id, method, params).await
+    }
+
+    async fn send_request_with_id(&self, id: u64, method: &str, params: Value) -> DcResult<Value> {
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -493,6 +513,19 @@ impl LspClient {
                 ))
             }
         }
+    }
+
+    /// Cancels an in-flight JSON-RPC request via LSP `$/cancelRequest`.
+    pub fn cancel_request(&self, id: u64) -> DcResult<()> {
+        if let Ok(mut pending) = self.pending.try_lock()
+            && let Some(tx) = pending.remove(&id)
+        {
+            let _ = tx.send(Err(DcError::new(
+                DcErrorCode::Cancelled,
+                format!("LSP request {id} cancelled"),
+            )));
+        }
+        self.send_notification("$/cancelRequest", json!({ "id": id }))
     }
 
     /// Sends a JSON-RPC 2.0 notification (no response expected).
@@ -553,7 +586,13 @@ impl LspClient {
                     "completion": {
                         "completionItem": {
                             "snippetSupport": true,
+                            "commitCharactersSupport": true,
                             "documentationFormat": ["markdown", "plaintext"],
+                            "deprecatedSupport": true,
+                            "preselectSupport": true,
+                            "tagSupport": { "valueSet": [1] },
+                            "insertReplaceSupport": true,
+                            "labelDetailsSupport": true,
                             "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
                         }
                     },
@@ -614,14 +653,22 @@ impl LspClient {
         });
 
         let result = self.send_request("initialize", params).await?;
-        if let Some(caps) = result.get("capabilities")
-            && let Some(legend) = parse_semantic_token_legend(caps)
-        {
-            let mut guard = match self.semantic_legend.write() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *guard = Some(legend);
+        if let Some(caps) = result.get("capabilities") {
+            let summary = parse_server_capabilities_summary(caps);
+            {
+                let mut guard = match self.capabilities_summary.write() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *guard = summary;
+            }
+            if let Some(legend) = parse_semantic_token_legend(caps) {
+                let mut guard = match self.semantic_legend.write() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *guard = Some(legend);
+            }
         }
         self.send_notification("initialized", json!({}))?;
         self.update_status(|st| {
@@ -695,22 +742,125 @@ impl LspClient {
         )
     }
 
+    /// Requests completion items at `position` with optional LSP 3.17 [`LspCompletionContext`].
+    ///
+    /// Automatically sends `$/cancelRequest` for any earlier in-flight completion request on the
+    /// same `uri`.
+    pub async fn request_completion_with_context(
+        &self,
+        uri: &str,
+        position: LspPosition,
+        context: Option<LspCompletionContext>,
+    ) -> DcResult<LspCompletionList> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let previous_id = {
+            let mut active = self.active_completion_requests.lock().await;
+            active.insert(uri.to_owned(), id)
+        };
+        if let Some(prev_id) = previous_id {
+            {
+                let mut pending = self.pending.lock().await;
+                if let Some(tx) = pending.remove(&prev_id) {
+                    let _ = tx.send(Err(DcError::new(
+                        DcErrorCode::Cancelled,
+                        format!("superseded completion request {prev_id}"),
+                    )));
+                }
+            }
+            let _ = self.send_notification("$/cancelRequest", json!({ "id": prev_id }));
+        }
+
+        let mut params = json!({
+            "textDocument": { "uri": uri },
+            "position": position,
+        });
+        if let Some(ctx) = context
+            && let Some(map) = params.as_object_mut()
+        {
+            let mut ctx_obj = serde_json::Map::new();
+            ctx_obj.insert("triggerKind".to_owned(), json!(ctx.trigger_kind));
+            if let Some(ch) = ctx.trigger_character {
+                ctx_obj.insert("triggerCharacter".to_owned(), Value::String(ch));
+            }
+            map.insert("context".to_owned(), Value::Object(ctx_obj));
+        }
+
+        let res = self
+            .send_request_with_id(id, "textDocument/completion", params)
+            .await;
+
+        {
+            let mut active = self.active_completion_requests.lock().await;
+            if active.get(uri).copied() == Some(id) {
+                active.remove(uri);
+            }
+        }
+
+        Ok(parse_completion_list(&res?))
+    }
+
     /// Requests completion items at `position`.
     pub async fn request_completion(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Vec<LspCompletionItem>> {
-        let res = self
-            .send_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": uri },
-                    "position": position,
-                }),
-            )
-            .await?;
-        Ok(parse_completion_response(&res))
+        self.request_completion_with_context(uri, position, None)
+            .await
+            .map(|list| list.items)
+    }
+
+    /// Resolves additional metadata (`documentation`, `detail`, `additionalTextEdits`, `textEdit`)
+    /// for a completion item via `completionItem/resolve`.
+    pub async fn resolve_completion_item(
+        &self,
+        item: &LspCompletionItem,
+    ) -> DcResult<LspCompletionItem> {
+        let wire = completion_item_to_lsp_wire(item);
+        let res = self.send_request("completionItem/resolve", wire).await?;
+        let Some(mut resolved) = parse_completion_item(&res) else {
+            return Ok(item.clone());
+        };
+        if resolved.label_details.is_none() {
+            resolved.label_details.clone_from(&item.label_details);
+        }
+        if resolved.detail.is_none() {
+            resolved.detail.clone_from(&item.detail);
+        }
+        if resolved.documentation.is_none() {
+            resolved.documentation.clone_from(&item.documentation);
+        }
+        if resolved.sort_text.is_none() {
+            resolved.sort_text.clone_from(&item.sort_text);
+        }
+        if resolved.filter_text.is_none() {
+            resolved.filter_text.clone_from(&item.filter_text);
+        }
+        if resolved.insert_text.is_none() {
+            resolved.insert_text.clone_from(&item.insert_text);
+        }
+        if resolved.insert_text_format.is_none() {
+            resolved.insert_text_format = item.insert_text_format;
+        }
+        if resolved.text_edit.is_none() {
+            resolved.text_edit.clone_from(&item.text_edit);
+        }
+        if resolved.additional_text_edits.is_empty() && !item.additional_text_edits.is_empty() {
+            resolved
+                .additional_text_edits
+                .clone_from(&item.additional_text_edits);
+        }
+        if resolved.commit_characters.is_empty() && !item.commit_characters.is_empty() {
+            resolved
+                .commit_characters
+                .clone_from(&item.commit_characters);
+        }
+        if resolved.data.is_none() {
+            resolved.data.clone_from(&item.data);
+        }
+        resolved.preselect |= item.preselect;
+        resolved.deprecated |= item.deprecated;
+        Ok(resolved)
     }
 
     /// Requests hover documentation at `position`.
@@ -1184,6 +1334,88 @@ impl LspClient {
     }
 }
 
+/// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`].
+pub fn build_workspace_configuration_response(kind: LspServerKind, params: &Value) -> Value {
+    let Some(items) = params.get("items").and_then(Value::as_array) else {
+        return Value::Array(Vec::new());
+    };
+    let values: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let section = item.get("section").and_then(Value::as_str).unwrap_or("");
+            workspace_configuration_value(kind, section)
+        })
+        .collect();
+    Value::Array(values)
+}
+
+fn typescript_suggest_config() -> Value {
+    json!({
+        "autoImports": true,
+        "completeFunctionCalls": false
+    })
+}
+
+fn typescript_preferences_config() -> Value {
+    json!({
+        "includeCompletionsForModuleExports": true,
+        "includeCompletionsWithInsertText": true
+    })
+}
+
+fn typescript_language_config() -> Value {
+    json!({
+        "suggest": typescript_suggest_config(),
+        "preferences": typescript_preferences_config()
+    })
+}
+
+fn rust_analyzer_completion_config() -> Value {
+    json!({
+        "autoimport": { "enable": true },
+        "postfix": { "enable": true },
+        "callable": { "snippets": "fill_arguments" }
+    })
+}
+
+fn workspace_configuration_value(kind: LspServerKind, section: &str) -> Value {
+    match kind {
+        LspServerKind::TypeScript => match section {
+            "" => json!({
+                "typescript": typescript_language_config(),
+                "javascript": typescript_language_config(),
+                "vtsls": {
+                    "autoUseWorkspaceTsdk": true,
+                    "experimental": {
+                        "completion": { "enableServerSideFuzzyMatch": true }
+                    }
+                }
+            }),
+            "typescript" | "javascript" => typescript_language_config(),
+            "typescript.suggest" | "javascript.suggest" => typescript_suggest_config(),
+            "typescript.preferences" | "javascript.preferences" => typescript_preferences_config(),
+            "vtsls" => json!({
+                "autoUseWorkspaceTsdk": true,
+                "experimental": {
+                    "completion": { "enableServerSideFuzzyMatch": true }
+                }
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::RustAnalyzer => match section {
+            "" | "rust-analyzer" => json!({
+                "completion": rust_analyzer_completion_config()
+            }),
+            "rust-analyzer.completion" => rust_analyzer_completion_config(),
+            "rust-analyzer.completion.autoimport" => json!({ "enable": true }),
+            "rust-analyzer.completion.postfix" => json!({ "enable": true }),
+            "rust-analyzer.completion.callable" => json!({ "snippets": "fill_arguments" }),
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    }
+}
+
 fn push_bounded_log(logs: &Arc<RwLock<VecDeque<String>>>, line: String) {
     let mut guard = match logs.write() {
         Ok(g) => g,
@@ -1237,14 +1469,7 @@ async fn dispatch_incoming_message(
         let params = msg.get("params").unwrap_or(&Value::Null);
         let response_result = match req_method {
             // LSP 3.17 requires the returned array to match `params.items.len()` 1:1.
-            "workspace/configuration" => {
-                let count = params
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0);
-                Value::Array(vec![Value::Null; count])
-            }
+            "workspace/configuration" => build_workspace_configuration_response(kind, params),
             "workspace/applyEdit" => {
                 let label = params
                     .get("label")

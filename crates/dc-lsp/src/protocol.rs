@@ -437,6 +437,69 @@ pub struct LspWorkspaceEdit {
     pub changes: BTreeMap<String, Vec<LspTextEdit>>,
 }
 
+/// Additional label details returned on LSP 3.17 completion items (`CompletionItemLabelDetails`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCompletionLabelDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Primary text edit associated with an LSP 3.17 completion item (`TextEdit | InsertReplaceEdit`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LspCompletionTextEdit {
+    #[serde(rename_all = "camelCase")]
+    TextEdit { range: LspRange, new_text: String },
+    #[serde(rename_all = "camelCase")]
+    InsertReplace {
+        new_text: String,
+        insert: LspRange,
+        replace: LspRange,
+    },
+}
+
+/// Trigger context passed to `textDocument/completion` (`CompletionContext`).
+///
+/// `trigger_kind`: `1` = Invoked, `2` = TriggerCharacter, `3` = TriggerForIncompleteCompletions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCompletionContext {
+    pub trigger_kind: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_character: Option<String>,
+}
+
+/// Completion list response returned by `textDocument/completion` (`CompletionList`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspCompletionList {
+    #[serde(default)]
+    pub is_incomplete: bool,
+    #[serde(default)]
+    pub items: Vec<LspCompletionItem>,
+}
+
+/// Summary of server capabilities advertised during `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LspServerCapabilitiesSummary {
+    #[serde(default)]
+    pub completion_trigger_characters: Vec<String>,
+    #[serde(default)]
+    pub completion_commit_characters: Vec<String>,
+    #[serde(default)]
+    pub completion_resolve_provider: bool,
+    #[serde(default)]
+    pub signature_help_trigger_characters: Vec<String>,
+    #[serde(default)]
+    pub signature_help_retrigger_characters: Vec<String>,
+    #[serde(default)]
+    pub incremental_sync: bool,
+}
+
 /// A code completion item returned by `textDocument/completion`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,15 +507,31 @@ pub struct LspCompletionItem {
     pub label: String,
     pub kind: CompletionItemKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_details: Option<LspCompletionLabelDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documentation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
+    #[serde(default)]
+    pub preselect: bool,
+    #[serde(default)]
+    pub deprecated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert_text_format: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_edit: Option<LspCompletionTextEdit>,
     #[serde(default)]
     pub additional_text_edits: Vec<LspTextEdit>,
+    #[serde(default)]
+    pub commit_characters: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// Hover documentation returned by `textDocument/hover`.
@@ -891,55 +970,258 @@ pub fn diagnostic_to_lsp_wire(diag: &LspDiagnostic) -> Value {
     obj
 }
 
+fn parse_completion_label_details(val: Option<&Value>) -> Option<LspCompletionLabelDetails> {
+    let obj = val?.as_object()?;
+    let detail = obj
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if detail.is_none() && description.is_none() {
+        return None;
+    }
+    Some(LspCompletionLabelDetails {
+        detail,
+        description,
+    })
+}
+
+fn parse_completion_text_edit(val: Option<&Value>) -> Option<LspCompletionTextEdit> {
+    let obj = val?.as_object()?;
+    let new_text = obj.get("newText")?.as_str()?.to_owned();
+    if let (Some(insert), Some(replace)) = (
+        obj.get("insert").and_then(parse_range),
+        obj.get("replace").and_then(parse_range),
+    ) {
+        return Some(LspCompletionTextEdit::InsertReplace {
+            new_text,
+            insert,
+            replace,
+        });
+    }
+    let range = obj.get("range").and_then(parse_range)?;
+    Some(LspCompletionTextEdit::TextEdit { range, new_text })
+}
+
+fn parse_string_array(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parses a single LSP 3.17 `CompletionItem`.
+pub fn parse_completion_item(item: &Value) -> Option<LspCompletionItem> {
+    let label = item.get("label")?.as_str()?.to_owned();
+    let kind = item
+        .get("kind")
+        .and_then(Value::as_u64)
+        .map(CompletionItemKind::from_lsp_code)
+        .unwrap_or(CompletionItemKind::Text);
+    let label_details = parse_completion_label_details(item.get("labelDetails"));
+    let detail = item
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let documentation = parse_documentation(item.get("documentation"));
+    let sort_text = item
+        .get("sortText")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let filter_text = item
+        .get("filterText")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let preselect = item
+        .get("preselect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deprecated_flag = item
+        .get("deprecated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deprecated_tag = item
+        .get("tags")
+        .and_then(Value::as_array)
+        .is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(1)));
+    let deprecated = deprecated_flag || deprecated_tag;
+    let insert_text = item
+        .get("insertText")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let insert_text_format = item
+        .get("insertTextFormat")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let text_edit = parse_completion_text_edit(item.get("textEdit"));
+    let additional_text_edits = item
+        .get("additionalTextEdits")
+        .and_then(Value::as_array)
+        .map(|edits| edits.iter().filter_map(parse_text_edit).collect())
+        .unwrap_or_default();
+    let commit_characters = parse_string_array(item.get("commitCharacters"));
+    let data = item.get("data").filter(|v| !v.is_null()).cloned();
+
+    Some(LspCompletionItem {
+        label,
+        kind,
+        label_details,
+        detail,
+        documentation,
+        sort_text,
+        filter_text,
+        preselect,
+        deprecated,
+        insert_text,
+        insert_text_format,
+        text_edit,
+        additional_text_edits,
+        commit_characters,
+        data,
+    })
+}
+
+/// Converts an [`LspCompletionItem`] back into LSP 3.17 JSON wire format for `completionItem/resolve`.
+pub fn completion_item_to_lsp_wire(item: &LspCompletionItem) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("label".to_owned(), Value::String(item.label.clone()));
+    obj.insert("kind".to_owned(), json!(item.kind.to_lsp_code()));
+    if let Some(ld) = &item.label_details {
+        let mut ld_obj = serde_json::Map::new();
+        if let Some(d) = &ld.detail {
+            ld_obj.insert("detail".to_owned(), Value::String(d.clone()));
+        }
+        if let Some(desc) = &ld.description {
+            ld_obj.insert("description".to_owned(), Value::String(desc.clone()));
+        }
+        if !ld_obj.is_empty() {
+            obj.insert("labelDetails".to_owned(), Value::Object(ld_obj));
+        }
+    }
+    if let Some(detail) = &item.detail {
+        obj.insert("detail".to_owned(), Value::String(detail.clone()));
+    }
+    if let Some(doc) = &item.documentation {
+        obj.insert(
+            "documentation".to_owned(),
+            json!({ "kind": "markdown", "value": doc }),
+        );
+    }
+    if let Some(sort_text) = &item.sort_text {
+        obj.insert("sortText".to_owned(), Value::String(sort_text.clone()));
+    }
+    if let Some(filter_text) = &item.filter_text {
+        obj.insert("filterText".to_owned(), Value::String(filter_text.clone()));
+    }
+    if item.preselect {
+        obj.insert("preselect".to_owned(), Value::Bool(true));
+    }
+    if item.deprecated {
+        obj.insert("deprecated".to_owned(), Value::Bool(true));
+        obj.insert("tags".to_owned(), json!([1]));
+    }
+    if let Some(insert_text) = &item.insert_text {
+        obj.insert("insertText".to_owned(), Value::String(insert_text.clone()));
+    }
+    if let Some(fmt) = item.insert_text_format {
+        obj.insert("insertTextFormat".to_owned(), json!(fmt));
+    }
+    if let Some(edit) = &item.text_edit {
+        let wire_edit = match edit {
+            LspCompletionTextEdit::TextEdit { range, new_text } => {
+                json!({ "range": range, "newText": new_text })
+            }
+            LspCompletionTextEdit::InsertReplace {
+                new_text,
+                insert,
+                replace,
+            } => {
+                json!({ "newText": new_text, "insert": insert, "replace": replace })
+            }
+        };
+        obj.insert("textEdit".to_owned(), wire_edit);
+    }
+    if !item.additional_text_edits.is_empty() {
+        obj.insert(
+            "additionalTextEdits".to_owned(),
+            json!(item.additional_text_edits),
+        );
+    }
+    if !item.commit_characters.is_empty() {
+        obj.insert("commitCharacters".to_owned(), json!(item.commit_characters));
+    }
+    if let Some(data) = &item.data {
+        obj.insert("data".to_owned(), data.clone());
+    }
+    Value::Object(obj)
+}
+
+/// Parses a `textDocument/completion` response (`CompletionList | CompletionItem[] | null`)
+/// preserving the `isIncomplete` flag.
+pub fn parse_completion_list(result: &Value) -> LspCompletionList {
+    if let Some(arr) = result.as_array() {
+        return LspCompletionList {
+            is_incomplete: false,
+            items: arr.iter().filter_map(parse_completion_item).collect(),
+        };
+    }
+    if let Some(arr) = result.get("items").and_then(Value::as_array) {
+        let is_incomplete = result
+            .get("isIncomplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return LspCompletionList {
+            is_incomplete,
+            items: arr.iter().filter_map(parse_completion_item).collect(),
+        };
+    }
+    LspCompletionList::default()
+}
+
 /// Parses a `textDocument/completion` response (`CompletionList | CompletionItem[] | null`).
 pub fn parse_completion_response(result: &Value) -> Vec<LspCompletionItem> {
-    let items = if let Some(arr) = result.as_array() {
-        arr
-    } else if let Some(arr) = result.get("items").and_then(Value::as_array) {
-        arr
-    } else {
-        return Vec::new();
+    parse_completion_list(result).items
+}
+
+/// Extracts completion, signature-help, and document-sync capabilities from `initialize.result.capabilities`.
+pub fn parse_server_capabilities_summary(caps: &Value) -> LspServerCapabilitiesSummary {
+    let comp = caps.get("completionProvider");
+    let completion_trigger_characters =
+        parse_string_array(comp.and_then(|c| c.get("triggerCharacters")));
+    let completion_commit_characters =
+        parse_string_array(comp.and_then(|c| c.get("allCommitCharacters")));
+    let completion_resolve_provider = comp
+        .and_then(|c| c.get("resolveProvider"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let sig = caps.get("signatureHelpProvider");
+    let signature_help_trigger_characters =
+        parse_string_array(sig.and_then(|s| s.get("triggerCharacters")));
+    let signature_help_retrigger_characters =
+        parse_string_array(sig.and_then(|s| s.get("retriggerCharacters")));
+
+    let incremental_sync = match caps.get("textDocumentSync") {
+        Some(Value::Number(n)) => n.as_u64() == Some(2),
+        Some(Value::Object(map)) => map.get("change").and_then(Value::as_u64) == Some(2),
+        _ => false,
     };
 
-    items
-        .iter()
-        .filter_map(|item| {
-            let label = item.get("label")?.as_str()?.to_owned();
-            let kind = item
-                .get("kind")
-                .and_then(Value::as_u64)
-                .map(CompletionItemKind::from_lsp_code)
-                .unwrap_or(CompletionItemKind::Text);
-            let detail = item
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let documentation = parse_documentation(item.get("documentation"));
-            let insert_text = item
-                .get("insertText")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let insert_text_format = item
-                .get("insertTextFormat")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok());
-            let additional_text_edits = item
-                .get("additionalTextEdits")
-                .and_then(Value::as_array)
-                .map(|edits| edits.iter().filter_map(parse_text_edit).collect())
-                .unwrap_or_default();
-
-            Some(LspCompletionItem {
-                label,
-                kind,
-                detail,
-                documentation,
-                insert_text,
-                insert_text_format,
-                additional_text_edits,
-            })
-        })
-        .collect()
+    LspServerCapabilitiesSummary {
+        completion_trigger_characters,
+        completion_commit_characters,
+        completion_resolve_provider,
+        signature_help_trigger_characters,
+        signature_help_retrigger_characters,
+        incremental_sync,
+    }
 }
 
 fn extract_hover_contents(contents: &Value) -> String {
@@ -1548,5 +1830,117 @@ mod tests {
         }))
         .expect("parse hover");
         assert!(hover.contents.contains("fn main()"));
+    }
+
+    #[test]
+    fn parses_full_lsp_317_completion_list_and_capabilities() {
+        let list_payload = json!({
+            "isIncomplete": true,
+            "items": [
+                {
+                    "label": "useEffect",
+                    "kind": 3,
+                    "labelDetails": {
+                        "detail": "(effect: EffectCallback)",
+                        "description": "react"
+                    },
+                    "detail": "Auto import from 'react'",
+                    "sortText": "0001",
+                    "filterText": "useEffect",
+                    "preselect": true,
+                    "tags": [1],
+                    "insertText": "useEffect(() => {\n  $0\n})",
+                    "insertTextFormat": 2,
+                    "textEdit": {
+                        "newText": "useEffect",
+                        "insert": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 3 } },
+                        "replace": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 9 } }
+                    },
+                    "commitCharacters": ["(", "."],
+                    "data": { "entryName": "useEffect", "source": "react" }
+                },
+                {
+                    "label": "legacyFn",
+                    "kind": 3,
+                    "deprecated": true,
+                    "textEdit": {
+                        "range": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 6 } },
+                        "newText": "legacyFn()"
+                    }
+                }
+            ]
+        });
+
+        let parsed = parse_completion_list(&list_payload);
+        assert!(parsed.is_incomplete);
+        assert_eq!(parsed.items.len(), 2);
+
+        let first = &parsed.items[0];
+        assert_eq!(first.label, "useEffect");
+        assert_eq!(
+            first.label_details,
+            Some(LspCompletionLabelDetails {
+                detail: Some("(effect: EffectCallback)".to_owned()),
+                description: Some("react".to_owned()),
+            })
+        );
+        assert_eq!(first.sort_text.as_deref(), Some("0001"));
+        assert_eq!(first.filter_text.as_deref(), Some("useEffect"));
+        assert!(first.preselect);
+        assert!(first.deprecated);
+        assert_eq!(
+            first.commit_characters,
+            vec!["(".to_owned(), ".".to_owned()]
+        );
+        assert_eq!(
+            first.data,
+            Some(json!({ "entryName": "useEffect", "source": "react" }))
+        );
+        assert_eq!(
+            first.text_edit,
+            Some(LspCompletionTextEdit::InsertReplace {
+                new_text: "useEffect".to_owned(),
+                insert: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 3)),
+                replace: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 9)),
+            })
+        );
+
+        let wire = completion_item_to_lsp_wire(first);
+        let roundtripped = parse_completion_item(&wire).expect("wire roundtrip");
+        assert_eq!(roundtripped, *first);
+
+        let second = &parsed.items[1];
+        assert!(second.deprecated);
+        assert_eq!(
+            second.text_edit,
+            Some(LspCompletionTextEdit::TextEdit {
+                range: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 6)),
+                new_text: "legacyFn()".to_owned(),
+            })
+        );
+
+        let array_list = parse_completion_list(&json!([{ "label": "plain", "kind": 6 }]));
+        assert!(!array_list.is_incomplete);
+        assert_eq!(array_list.items.len(), 1);
+        assert!(!array_list.items[0].deprecated);
+
+        let caps = parse_server_capabilities_summary(&json!({
+            "textDocumentSync": { "openClose": true, "change": 2 },
+            "completionProvider": {
+                "triggerCharacters": [".", ":", "@"],
+                "allCommitCharacters": [";", "("],
+                "resolveProvider": true
+            },
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","],
+                "retriggerCharacters": [","]
+            }
+        }));
+        assert_eq!(caps.completion_trigger_characters, vec![".", ":", "@"]);
+        assert_eq!(caps.completion_commit_characters, vec![";", "("]);
+        assert!(caps.completion_resolve_provider);
+        assert_eq!(caps.signature_help_trigger_characters, vec!["(", ","]);
+        assert_eq!(caps.signature_help_retrigger_characters, vec![","]);
+        assert!(caps.incremental_sync);
     }
 }

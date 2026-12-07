@@ -6,7 +6,9 @@ import {
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
+  LspCompletionContext,
   LspCompletionItem,
+  LspCompletionList,
   LspDiagnostic,
   LspEvent,
   LspHover,
@@ -14,6 +16,7 @@ import {
   LspLocation,
   LspPosition,
   LspRange,
+  LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerState,
   LspServerStatus,
@@ -299,27 +302,57 @@ export class BrowserLspBackendFake implements LspBackendApi {
     return this.diagnostics.filter((d) => d.uri === uri);
   }
 
-  async requestCompletion(): Promise<readonly LspCompletionItem[]> {
-    return [
-      {
-        label: 'detect_language_servers',
-        kind: 'function',
-        detail: 'fn(workspace_root: &Path) -> Vec<DetectedServer>',
-        documentation: 'Detects JS/TS and Rust language servers in workspace and PATH.',
-        insertText: 'detect_language_servers($1)',
-        insertTextFormat: 2,
-        additionalTextEdits: [],
-      },
-      {
-        label: 'LspOrchestrator',
-        kind: 'struct',
-        detail: 'struct dc_lsp::LspOrchestrator',
-        documentation: 'Coordinates multiple active language servers per workspace.',
-        insertText: 'LspOrchestrator',
-        insertTextFormat: 1,
-        additionalTextEdits: [],
-      },
-    ];
+  async requestCompletion(): Promise<LspCompletionList> {
+    return {
+      isIncomplete: false,
+      items: [
+        {
+          label: 'detect_language_servers',
+          kind: 'function',
+          labelDetails: {
+            detail: '(workspace_root: &Path)',
+            description: 'dc_lsp::discovery',
+          },
+          detail: 'fn(workspace_root: &Path) -> Vec<DetectedServer>',
+          documentation: 'Detects JS/TS and Rust language servers in workspace and PATH.',
+          insertText: 'detect_language_servers($1)',
+          insertTextFormat: 2,
+          additionalTextEdits: [],
+          commitCharacters: ['('],
+        },
+        {
+          label: 'LspOrchestrator',
+          kind: 'struct',
+          labelDetails: {
+            description: 'dc_lsp',
+          },
+          detail: 'struct dc_lsp::LspOrchestrator',
+          documentation: 'Coordinates multiple active language servers per workspace.',
+          insertText: 'LspOrchestrator',
+          insertTextFormat: 1,
+          additionalTextEdits: [],
+        },
+      ],
+    };
+  }
+
+  async resolveCompletionItem(_uri: string, item: LspCompletionItem): Promise<LspCompletionItem> {
+    return {
+      ...item,
+      documentation:
+        item.documentation ?? `Resolved documentation for \`${item.label}\` (${item.kind}).`,
+    };
+  }
+
+  async getServerCapabilities(): Promise<LspServerCapabilitiesSummary | null> {
+    return {
+      completionTriggerCharacters: ['.', ':', '@', '/'],
+      completionCommitCharacters: ['(', '.'],
+      completionResolveProvider: true,
+      signatureHelpTriggerCharacters: ['(', ','],
+      signatureHelpRetriggerCharacters: [','],
+      incrementalSync: true,
+    };
   }
 
   async requestHover(): Promise<LspHover | null> {
@@ -479,6 +512,8 @@ export class LspService {
     {},
   );
   private readonly docVersions = new Map<string, number>();
+  private readonly capabilitiesCache = new Map<string, LspServerCapabilitiesSummary | null>();
+  private documentSyncFlusher: ((filePath: string) => Promise<void>) | null = null;
   private eventsSubscribed = false;
 
   readonly servers = this.serversSignal.asReadonly();
@@ -659,6 +694,7 @@ export class LspService {
     this.workspaceRootSignal.set(trimmed);
     if (changed) {
       this.docVersions.clear();
+      this.capabilitiesCache.clear();
       this.logsSignal.set({});
       this.diagnosticsSignal.set([]);
       this.selectedDiagnosticKeySignal.set(null);
@@ -672,6 +708,7 @@ export class LspService {
 
   resetWorkspace(): void {
     this.docVersions.clear();
+    this.capabilitiesCache.clear();
     this.logsSignal.set({});
     this.activeFileUriSignal.set(null);
     this.selectedDiagnosticKeySignal.set(null);
@@ -737,11 +774,61 @@ export class LspService {
     }
   }
 
+  /**
+   * Registers the workbench document-sync flusher so completion / hover requests can
+   * synchronously flush any pending debounced `didChange` before querying the language server.
+   */
+  registerDocumentSyncFlusher(flusher: ((filePath: string) => Promise<void>) | null): void {
+    this.documentSyncFlusher = flusher;
+  }
+
+  /**
+   * Immediately flushes any pending debounced document edits for `filePath` to the language server.
+   */
+  async flushDocumentSync(filePath: string): Promise<void> {
+    if (!filePath || !this.documentSyncFlusher) {
+      return;
+    }
+    await this.documentSyncFlusher(filePath);
+  }
+
   async requestCompletion(
     filePath: string,
     position: LspPosition,
-  ): Promise<readonly LspCompletionItem[]> {
-    return this.backend.requestCompletion(pathToFileUri(filePath), position);
+    context?: LspCompletionContext,
+  ): Promise<LspCompletionList> {
+    const raw = await this.backend.requestCompletion(pathToFileUri(filePath), position, context);
+    if (Array.isArray(raw)) {
+      return { isIncomplete: false, items: raw };
+    }
+    return raw as LspCompletionList;
+  }
+
+  async resolveCompletionItem(
+    filePath: string,
+    item: LspCompletionItem,
+  ): Promise<LspCompletionItem> {
+    if (!this.backend.resolveCompletionItem) {
+      return item;
+    }
+    return this.backend.resolveCompletionItem(pathToFileUri(filePath), item);
+  }
+
+  async getServerCapabilities(filePath: string): Promise<LspServerCapabilitiesSummary | null> {
+    if (!filePath || !this.backend.getServerCapabilities) {
+      return null;
+    }
+    const uri = pathToFileUri(filePath);
+    if (this.capabilitiesCache.has(uri)) {
+      return this.capabilitiesCache.get(uri) ?? null;
+    }
+    try {
+      const caps = await this.backend.getServerCapabilities(uri);
+      this.capabilitiesCache.set(uri, caps);
+      return caps;
+    } catch {
+      return null;
+    }
   }
 
   async requestHover(filePath: string, position: LspPosition): Promise<LspHover | null> {

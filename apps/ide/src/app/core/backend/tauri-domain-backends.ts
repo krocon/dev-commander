@@ -183,7 +183,9 @@ import {
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
+  LspCompletionContext,
   LspCompletionItem,
+  LspCompletionList,
   LspDecodedSemanticToken,
   LspDiagnostic,
   LspEvent,
@@ -193,6 +195,7 @@ import {
   LspPosition,
   LspPrepareRenameResult,
   LspRange,
+  LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerStatus,
   LspSignatureHelp,
@@ -931,8 +934,21 @@ export class TauriLspBackend implements LspBackendApi {
   async requestCompletion(
     uri: string,
     position: LspPosition,
-  ): Promise<readonly LspCompletionItem[]> {
-    return invokeCommand<LspCompletionItem[]>('lsp_completion', { uri, position });
+    context?: LspCompletionContext,
+  ): Promise<LspCompletionList> {
+    return invokeCommand<LspCompletionList>('lsp_completion', {
+      uri,
+      position,
+      context: context ?? null,
+    });
+  }
+
+  async resolveCompletionItem(uri: string, item: LspCompletionItem): Promise<LspCompletionItem> {
+    return invokeCommand<LspCompletionItem>('lsp_completion_resolve', { uri, item });
+  }
+
+  async getServerCapabilities(uri: string): Promise<LspServerCapabilitiesSummary | null> {
+    return invokeCommand<LspServerCapabilitiesSummary | null>('lsp_server_capabilities', { uri });
   }
 
   async requestHover(uri: string, position: LspPosition): Promise<LspHover | null> {

@@ -11,8 +11,8 @@ pub mod protocol;
 pub mod semantic_tokens;
 
 pub use client::{
-    LspClient, LspEvent, LspOrchestrator, file_uri_to_path, path_to_file_uri,
-    server_kind_for_language_id, server_kind_for_path,
+    LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response, file_uri_to_path,
+    path_to_file_uri, server_kind_for_language_id, server_kind_for_path,
 };
 pub use discovery::{
     DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
@@ -22,19 +22,21 @@ pub use discovery::{
 };
 pub use protocol::{
     CompletionItemKind, DiagnosticSeverity, FileChangeType, LspCallHierarchyCall,
-    LspCallHierarchyItem, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionItem,
+    LspCallHierarchyItem, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext,
+    LspCompletionItem, LspCompletionLabelDetails, LspCompletionList, LspCompletionTextEdit,
     LspDiagnostic, LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint, LspLinkedEditingRanges,
     LspLocation, LspParameterInfo, LspPosition, LspPrepareRenameResult, LspProgressStatus,
-    LspRange, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp, LspSignatureInfo,
-    LspSymbolInformation, LspTextEdit, LspTypeHierarchyItem, LspTypeHierarchyResult,
-    LspWorkspaceEdit, MAX_HEADER_LINE_BYTES, MAX_HEADERS_PER_MESSAGE, MAX_RPC_MESSAGE_BYTES,
-    TextDocumentContentChange, diagnostic_to_lsp_wire, encode_rpc_bytes, encode_rpc_message,
-    parse_call_hierarchy_calls, parse_call_hierarchy_item, parse_code_actions, parse_code_lenses,
-    parse_completion_response, parse_document_symbols, parse_hover_response, parse_inlay_hints,
-    parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
-    parse_progress_params, parse_publish_diagnostics, parse_signature_help, parse_text_edits,
-    parse_type_hierarchy_item, parse_workspace_edit, parse_workspace_symbols, read_rpc_message,
-    read_rpc_message_sync,
+    LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus,
+    LspSignatureHelp, LspSignatureInfo, LspSymbolInformation, LspTextEdit, LspTypeHierarchyItem,
+    LspTypeHierarchyResult, LspWorkspaceEdit, MAX_HEADER_LINE_BYTES, MAX_HEADERS_PER_MESSAGE,
+    MAX_RPC_MESSAGE_BYTES, TextDocumentContentChange, completion_item_to_lsp_wire,
+    diagnostic_to_lsp_wire, encode_rpc_bytes, encode_rpc_message, parse_call_hierarchy_calls,
+    parse_call_hierarchy_item, parse_code_actions, parse_code_lenses, parse_completion_item,
+    parse_completion_list, parse_completion_response, parse_document_symbols, parse_hover_response,
+    parse_inlay_hints, parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
+    parse_progress_params, parse_publish_diagnostics, parse_server_capabilities_summary,
+    parse_signature_help, parse_text_edits, parse_type_hierarchy_item, parse_workspace_edit,
+    parse_workspace_symbols, read_rpc_message, read_rpc_message_sync,
 };
 pub use semantic_tokens::{
     DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,
@@ -968,5 +970,287 @@ mod tests {
 
         client.shutdown().await.expect("shutdown");
         server_task.await.expect("server exited cleanly");
+    }
+
+    #[tokio::test]
+    async fn completion_context_resolve_and_cancel_request_work_end_to_end() {
+        let (client_to_server_tx, client_to_server_rx) = tokio::io::duplex(64 * 1024);
+        let (server_to_client_tx, server_to_client_rx) = tokio::io::duplex(64 * 1024);
+
+        let (first_seen_tx, first_seen_rx) = tokio::sync::oneshot::channel::<u64>();
+        let (cancel_seen_tx, cancel_seen_rx) = tokio::sync::oneshot::channel::<u64>();
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_server_rx);
+            let mut writer = server_to_client_tx;
+            let mut first_seen = Some(first_seen_tx);
+            let mut cancel_seen = Some(cancel_seen_tx);
+            let mut completion_call_count = 0_u32;
+
+            while let Ok(Some(msg)) = read_rpc_message(&mut reader).await {
+                let id = msg.get("id").cloned();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let params = msg.get("params").unwrap_or(&Value::Null);
+
+                match method {
+                    "initialize" => {
+                        let comp_caps =
+                            &params["capabilities"]["textDocument"]["completion"]["completionItem"];
+                        assert_eq!(comp_caps["insertReplaceSupport"], json!(true));
+                        assert_eq!(comp_caps["labelDetailsSupport"], json!(true));
+                        assert_eq!(comp_caps["tagSupport"]["valueSet"], json!([1]));
+                        assert_eq!(comp_caps["commitCharactersSupport"], json!(true));
+                        assert_eq!(comp_caps["preselectSupport"], json!(true));
+
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "capabilities": {
+                                        "textDocumentSync": 2,
+                                        "completionProvider": {
+                                            "triggerCharacters": [".", "@"],
+                                            "allCommitCharacters": ["(", ";"],
+                                            "resolveProvider": true
+                                        },
+                                        "signatureHelpProvider": {
+                                            "triggerCharacters": ["(", ","],
+                                            "retriggerCharacters": [","]
+                                        }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/completion" => {
+                        completion_call_count += 1;
+                        if completion_call_count == 1 {
+                            // Verify CompletionContext payload and hold response to test $/cancelRequest.
+                            assert_eq!(params["context"]["triggerKind"], json!(2));
+                            assert_eq!(params["context"]["triggerCharacter"], json!("."));
+                            if let (Some(tx), Some(req_id)) =
+                                (first_seen.take(), id.as_ref().and_then(Value::as_u64))
+                            {
+                                let _ = tx.send(req_id);
+                            }
+                        } else {
+                            assert_eq!(params["context"]["triggerKind"], json!(3));
+                            write_framed(
+                                &mut writer,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "isIncomplete": true,
+                                        "items": [
+                                            {
+                                                "label": "map",
+                                                "kind": 2,
+                                                "labelDetails": {
+                                                    "detail": "<U>(fn: (v: T) => U)",
+                                                    "description": "Array<T>"
+                                                },
+                                                "preselect": true,
+                                                "commitCharacters": ["("],
+                                                "textEdit": {
+                                                    "newText": "map($1)",
+                                                    "insert": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 6 } },
+                                                    "replace": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 9 } }
+                                                },
+                                                "insertTextFormat": 2,
+                                                "data": { "symbol": "Array.prototype.map" }
+                                            }
+                                        ]
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                    }
+                    "$/cancelRequest" => {
+                        if let (Some(tx), Some(cancelled_id)) =
+                            (cancel_seen.take(), params["id"].as_u64())
+                        {
+                            let _ = tx.send(cancelled_id);
+                        }
+                    }
+                    "completionItem/resolve" => {
+                        assert_eq!(params["label"], json!("map"));
+                        assert_eq!(params["data"]["symbol"], json!("Array.prototype.map"));
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "label": "map",
+                                    "kind": 2,
+                                    "detail": "(method) Array<T>.map<U>(callbackfn: (value: T) => U): U[]",
+                                    "documentation": {
+                                        "kind": "markdown",
+                                        "value": "Calls a defined callback function on each element of an array."
+                                    },
+                                    "additionalTextEdits": [
+                                        {
+                                            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                                            "newText": "import { mapHelper } from './utils';\n"
+                                        }
+                                    ],
+                                    "data": params["data"]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+        });
+
+        let client = Arc::new(LspClient::from_io(
+            LspServerKind::TypeScript,
+            "vtsls-317",
+            server_to_client_rx,
+            client_to_server_tx,
+            Some("/workspace".to_owned()),
+            None,
+            0,
+        ));
+        client
+            .initialize(Path::new("/workspace"))
+            .await
+            .expect("init");
+
+        let caps = client.capabilities_summary();
+        assert_eq!(caps.completion_trigger_characters, vec![".", "@"]);
+        assert_eq!(caps.completion_commit_characters, vec!["(", ";"]);
+        assert!(caps.completion_resolve_provider);
+        assert_eq!(caps.signature_help_trigger_characters, vec!["(", ","]);
+        assert!(caps.incremental_sync);
+
+        let uri = "file:///workspace/src/main.ts";
+        let client_clone = Arc::clone(&client);
+        let first_req = tokio::spawn(async move {
+            client_clone
+                .request_completion_with_context(
+                    uri,
+                    LspPosition::new(1, 5),
+                    Some(LspCompletionContext {
+                        trigger_kind: 2,
+                        trigger_character: Some(".".to_owned()),
+                    }),
+                )
+                .await
+        });
+
+        let first_id = first_seen_rx.await.expect("server saw first request");
+
+        let second_list = client
+            .request_completion_with_context(
+                uri,
+                LspPosition::new(1, 6),
+                Some(LspCompletionContext {
+                    trigger_kind: 3,
+                    trigger_character: None,
+                }),
+            )
+            .await
+            .expect("second completion succeeds");
+
+        let cancelled_id = cancel_seen_rx.await.expect("server saw $/cancelRequest");
+        assert_eq!(cancelled_id, first_id);
+
+        let first_err = first_req
+            .await
+            .expect("first task joined")
+            .expect_err("first request must be cancelled");
+        assert_eq!(first_err.code, dc_core::DcErrorCode::Cancelled);
+
+        assert!(second_list.is_incomplete);
+        assert_eq!(second_list.items.len(), 1);
+        let unresolved = &second_list.items[0];
+        assert!(unresolved.documentation.is_none());
+        assert!(unresolved.additional_text_edits.is_empty());
+
+        let resolved = client
+            .resolve_completion_item(unresolved)
+            .await
+            .expect("resolve succeeds");
+        assert!(
+            resolved
+                .documentation
+                .as_deref()
+                .is_some_and(|d| d.contains("callback function"))
+        );
+        assert_eq!(resolved.additional_text_edits.len(), 1);
+        assert_eq!(
+            resolved.additional_text_edits[0].new_text,
+            "import { mapHelper } from './utils';\n"
+        );
+        // Preserves original fields omitted by resolve response.
+        assert!(resolved.preselect);
+        assert!(resolved.text_edit.is_some());
+
+        client.shutdown().await.expect("shutdown");
+        server_task.await.expect("server exited cleanly");
+    }
+
+    #[test]
+    fn builds_targeted_workspace_configuration_for_typescript_and_rust_analyzer() {
+        let ts_reply = build_workspace_configuration_response(
+            LspServerKind::TypeScript,
+            &json!({
+                "items": [
+                    { "section": "typescript" },
+                    { "section": "javascript.suggest" },
+                    { "section": "unknown.section" }
+                ]
+            }),
+        );
+        let ts_arr = ts_reply.as_array().expect("ts array");
+        assert_eq!(ts_arr.len(), 3);
+        assert_eq!(ts_arr[0]["suggest"]["autoImports"], json!(true));
+        assert_eq!(ts_arr[0]["suggest"]["completeFunctionCalls"], json!(false));
+        assert_eq!(
+            ts_arr[0]["preferences"]["includeCompletionsForModuleExports"],
+            json!(true)
+        );
+        assert_eq!(ts_arr[1]["autoImports"], json!(true));
+        assert!(ts_arr[2].is_null());
+
+        let rust_reply = build_workspace_configuration_response(
+            LspServerKind::RustAnalyzer,
+            &json!({
+                "items": [
+                    { "section": "rust-analyzer" },
+                    { "section": "rust-analyzer.completion.callable" },
+                    { "section": "other" }
+                ]
+            }),
+        );
+        let rust_arr = rust_reply.as_array().expect("rust array");
+        assert_eq!(rust_arr.len(), 3);
+        assert_eq!(
+            rust_arr[0]["completion"]["autoimport"]["enable"],
+            json!(true)
+        );
+        assert_eq!(rust_arr[0]["completion"]["postfix"]["enable"], json!(true));
+        assert_eq!(
+            rust_arr[0]["completion"]["callable"]["snippets"],
+            json!("fill_arguments")
+        );
+        assert_eq!(rust_arr[1]["snippets"], json!("fill_arguments"));
+        assert!(rust_arr[2].is_null());
     }
 }

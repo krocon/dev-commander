@@ -185,6 +185,8 @@ pub fn run() {
             lsp_commands::lsp_did_save,
             lsp_commands::lsp_did_close,
             lsp_commands::lsp_completion,
+            lsp_commands::lsp_completion_resolve,
+            lsp_commands::lsp_server_capabilities,
             lsp_commands::lsp_hover,
             lsp_commands::lsp_signature_help,
             lsp_commands::lsp_definition,

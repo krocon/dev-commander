@@ -47,7 +47,7 @@ Nach `003` koennen die Sprachpakete **Python (`005`)** und **Java (`006`)** sowi
 
 | Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
 |---|---|---|---|---|---|---|
-| 001 | `001-lsp-317-completion-protocol-and-sync-flush.md` | Vollstaendiges LSP-3.17-Completion-Modell (`InsertReplaceEdit`, `completionItem/resolve`, `CompletionContext`, `triggerCharacters`, `$/cancelRequest`), synchroner `didChange`-Flush vor Completion (Ende der 250-ms-Race-Condition) & TS/Rust-Server-Config | P0 | - | M-L | Offen |
+| 001 | `done/001-lsp-317-completion-protocol-and-sync-flush.md` | Vollstaendiges LSP-3.17-Completion-Modell (`InsertReplaceEdit`, `completionItem/resolve`, `CompletionContext`, `triggerCharacters`, `$/cancelRequest`), synchroner `didChange`-Flush vor Completion (Ende der 250-ms-Race-Condition) & TS/Rust-Server-Config | P0 | - | M-L | Erledigt |
 | 002 | `002-super-editor-auto-popup-ranking-enter-tab-and-auto-import.md` | Auto-Popup beim Tippen, inkrementelles Filtern, `CompletionFrecencyScorer`-Verdrahtung, WebStorm `Enter` (Insert) vs. `Tab` (Replace), echte `LspRange`-Auto-Imports, Match-Highlighting & Markdown-Doc-Pane | P0 | 001 | L | Offen |
 | 003 | `003-snippet-tabstops-live-templates-and-postfix-engine.md` | Echte LSP-/TextMate-Snippet-Tabstop-Engine (`$1`, `${1:default}`, `${1|a,b|}`, gespiegelte Platzhalter), Live-Template-Registry, Emmet im Popup & Tree-sitter-basierte Postfix-Expansion | P1 | 002 | M-L | Offen |
 | 004 | `004-smart-type-matching-statement-and-hippie-completion.md` | Smart Type-Matching Completion (`Ctrl+Shift+Space`), Complete Current Statement (`Cmd/Ctrl+Shift+Enter`), Hippie / Cyclic Expand Word (`Alt+/`) & Import-/Pfad-Completion | P1 | 001, 002, 003 | L | Offen |
