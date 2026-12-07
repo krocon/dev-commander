@@ -950,6 +950,13 @@ export class LspService {
     }
   }
 
+  async resetCompletionFrecency(): Promise<void> {
+    if (!this.backend.resetCompletionFrecency) {
+      return;
+    }
+    await this.backend.resetCompletionFrecency();
+  }
+
   async parseSnippet(
     body: string,
     context: LspSnippetContext,

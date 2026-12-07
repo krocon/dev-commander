@@ -2723,8 +2723,11 @@ export class SuperEditorComponent {
   readonly completionCaseSensitivity = input<CompletionCaseSensitivity>('firstLetter');
   readonly sortByFrecency = input<boolean>(true);
   readonly showDocumentationPopup = input<boolean>(true);
+  readonly showParameterInfoPopup = input<boolean>(true);
   readonly insertSelectedOnCommitChars = input<boolean>(false);
   readonly tabAcceptMode = input<'replace' | 'insert'>('replace');
+  readonly postfixExpandKey = input<'tab' | 'enter' | 'space'>('tab');
+  readonly disabledPostfixIds = input<readonly string[]>([]);
   readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();
@@ -5276,8 +5279,26 @@ export class SuperEditorComponent {
     wordPrefix: string,
     rawItems: readonly EditorCompletionItem[],
   ): readonly EditorCompletionItem[] {
-    const hasPostfix = rawItems.some((item) => item.replaceStartCol !== undefined);
-    const ranked = this.clientFrecency.rankItems(language, wordPrefix, rawItems, {
+    const disabledSet = new Set(this.disabledPostfixIds());
+    const langPrefix =
+      language === 'typeScript' || language === 'javaScript'
+        ? 'ts'
+        : language === 'rust'
+          ? 'rust'
+          : language === 'python'
+            ? 'python'
+            : language === 'java'
+              ? 'java'
+              : language;
+    const enabledItems =
+      disabledSet.size > 0
+        ? rawItems.filter(
+            (item) =>
+              item.replaceStartCol === undefined || !disabledSet.has(`${langPrefix}:${item.label}`),
+          )
+        : rawItems;
+    const hasPostfix = enabledItems.some((item) => item.replaceStartCol !== undefined);
+    const ranked = this.clientFrecency.rankItems(language, wordPrefix, enabledItems, {
       caseSensitivity: this.completionCaseSensitivity(),
       sortByFrecency: this.sortByFrecency(),
       filterNonMatching: wordPrefix.length > 0 && !hasPostfix,
@@ -8443,15 +8464,17 @@ export class SuperEditorComponent {
           if (this.completionOpen()) {
             this.closeCompletionPopup();
           }
-          const full = await this.ensureIntelligenceText();
-          const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
-          const sig = await this.intelligence.provideSignatureHelp(
-            full,
-            frame.language,
-            frame.caret,
-            filePath,
-          );
-          this.signatureHelp.set(sig);
+          if (this.showParameterInfoPopup()) {
+            const full = await this.ensureIntelligenceText();
+            const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+            const sig = await this.intelligence.provideSignatureHelp(
+              full,
+              frame.language,
+              frame.caret,
+              filePath,
+            );
+            this.signatureHelp.set(sig);
+          }
         } else {
           this.cancelAutoPopupTimer();
           if (this.completionOpen()) {

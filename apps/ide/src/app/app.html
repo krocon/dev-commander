@@ -137,8 +137,30 @@
               [tagTreeLevels]="wb.settingsStore.committed().editorAppearance.tagTreeLevels"
               [tagTreeOpacity]="wb.settingsStore.committed().editorAppearance.tagTreeOpacity"
               [inlineCompletionEnabled]="
+                wb.settingsStore.committed().codeCompletion.inlineCompletionMode !== 'off' &&
                 wb.settingsStore.committed().languagesAndTools.aiInlineCompletionEnabled
               "
+              [inlineCompletionDelayMs]="
+                wb.settingsStore.committed().codeCompletion.inlineCompletionDelayMs
+              "
+              [autoPopupEnabled]="wb.settingsStore.committed().codeCompletion.autoPopupEnabled"
+              [autoPopupDelayMs]="wb.settingsStore.committed().codeCompletion.autoPopupDelayMs"
+              [completionCaseSensitivity]="
+                wb.settingsStore.committed().codeCompletion.caseSensitivity
+              "
+              [sortByFrecency]="wb.settingsStore.committed().codeCompletion.sortByFrecency"
+              [showDocumentationPopup]="
+                wb.settingsStore.committed().codeCompletion.showDocumentationPopup
+              "
+              [showParameterInfoPopup]="
+                wb.settingsStore.committed().codeCompletion.showParameterInfoPopup
+              "
+              [insertSelectedOnCommitChars]="
+                wb.settingsStore.committed().codeCompletion.insertSelectedOnCommitChars
+              "
+              [tabAcceptMode]="wb.settingsStore.committed().codeCompletion.tabAcceptMode"
+              [postfixExpandKey]="wb.settingsStore.committed().codeCompletion.postfixExpandKey"
+              [disabledPostfixIds]="wb.settingsStore.committed().codeCompletion.disabledPostfixIds"
               [screenReaderMode]="wb.settingsStore.committed().appearance.supportScreenReaders"
               [showInlineBlame]="wb.settingsStore.committed().versionControl.showInlineBlame"
               (showInlineBlameChange)="wb.onShowInlineBlameChange($event)"

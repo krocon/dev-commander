@@ -991,6 +991,12 @@ export class TauriLspBackend implements LspBackendApi {
     });
   }
 
+  async resetCompletionFrecency(): Promise<void> {
+    await invokeCommand<void>('editor_reset_completion_frecency', {
+      configDir: null,
+    });
+  }
+
   async parseSnippet(
     body: string,
     context: LspSnippetContext,

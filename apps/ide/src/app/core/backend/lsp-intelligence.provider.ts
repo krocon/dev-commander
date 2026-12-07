@@ -1,6 +1,7 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/analysis-service';
+import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
 import {
   LspCompletionContext,
   LspCompletionItem,
@@ -185,6 +186,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   private readonly lsp = inject(LspService);
   private readonly aiService = inject(AiAssistantService, { optional: true });
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
+  private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
   private readonly fallback = new DefaultEditorIntelligenceProvider();
   private readonly localFrecency = new ClientCompletionFrecencyScorer();
@@ -503,6 +505,10 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
             : 'number'
           : null);
 
+    const ccSettings = this.settingsStore?.committed().codeCompletion;
+    const caseSensitivity = ccSettings?.caseSensitivity ?? 'none';
+    const sortByFrecency = ccSettings?.sortByFrecency ?? true;
+
     // Rank through Rust CompletionFrecencyScorer when available on desktop, else local scorer.
     if (combined.length > 0 && this.lsp.isDesktopLive()) {
       const candidates = combined.map((c) => ({
@@ -519,7 +525,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         language,
         wordPrefix,
         candidates,
-        'none',
+        caseSensitivity,
         false,
       );
       if (reqSeq !== this.completionRequestSeq) {
@@ -555,7 +561,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     return {
       isIncomplete,
       items: this.localFrecency.rankItems(language, wordPrefix, combined, {
-        caseSensitivity: 'none',
+        caseSensitivity,
+        sortByFrecency,
         filterNonMatching: false,
         limit: 200,
       }),

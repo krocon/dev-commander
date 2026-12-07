@@ -8,6 +8,9 @@ export type SettingsPageId =
   | 'appearance'
   | 'keymap'
   | 'editor-general'
+  | 'editor-code-completion'
+  | 'editor-postfix-completion'
+  | 'editor-live-templates'
   | 'editor-tabs'
   | 'editor-appearance'
   | 'editor-color-scheme'
@@ -15,6 +18,8 @@ export type SettingsPageId =
   | 'directories'
   | 'build-deployment'
   | 'languages-frameworks'
+  | 'languages-python'
+  | 'languages-java'
   | 'tools';
 
 export interface AppearanceSettings extends AppearancePreferences {
@@ -248,12 +253,53 @@ export interface BuildDeploymentSettings {
   readonly openRunToolWindowOnStart: boolean;
 }
 
+export type CodeCompletionCaseSensitivity = 'firstLetter' | 'all' | 'none';
+export type CodeCompletionTabAcceptMode = 'replace' | 'insert';
+export type CodeCompletionInlineMode = 'off' | 'localFullLine' | 'localMultiLine' | 'cloud';
+export type PostfixExpandKeyKind = 'tab' | 'enter' | 'space';
+export type PythonServerPreference = 'auto' | 'basedpyright' | 'pyright' | 'pylsp';
+export type PythonTypeCheckingMode = 'off' | 'basic' | 'standard' | 'strict';
+
+export interface CodeCompletionSettings {
+  readonly autoPopupEnabled: boolean;
+  readonly autoPopupDelayMs: number;
+  readonly caseSensitivity: CodeCompletionCaseSensitivity;
+  readonly sortByFrecency: boolean;
+  readonly showParameterInfoPopup: boolean;
+  readonly showDocumentationPopup: boolean;
+  readonly insertSelectedOnCommitChars: boolean;
+  readonly tabAcceptMode: CodeCompletionTabAcceptMode;
+  readonly inlineCompletionMode: CodeCompletionInlineMode;
+  readonly inlineCompletionDelayMs: number;
+  readonly localFimBaseUrl: string;
+  readonly localFimModel: string;
+  readonly postfixExpandKey: PostfixExpandKeyKind;
+  readonly disabledPostfixIds: readonly string[];
+}
+
+export interface PythonLanguageSettings {
+  readonly interpreterPath: string;
+  readonly serverPreference: PythonServerPreference;
+  readonly ruffEnabled: boolean;
+  readonly typeCheckingMode: PythonTypeCheckingMode;
+}
+
+export interface JavaLanguageSettings {
+  readonly javaHome: string;
+  readonly jdtlsPath: string;
+  readonly mavenImportEnabled: boolean;
+  readonly gradleImportEnabled: boolean;
+}
+
 export interface IdeSettingsDocument {
   readonly version: 1;
   readonly appearance: AppearanceSettings;
   readonly keymap: KeymapSettings;
   readonly editorGeneral: EditorGeneralSettings;
   readonly editorAppearance: EditorAppearanceSettings;
+  readonly codeCompletion: CodeCompletionSettings;
+  readonly pythonLanguage: PythonLanguageSettings;
+  readonly javaLanguage: JavaLanguageSettings;
   readonly colorSchemeOverrides: ColorSchemeOverrideDocument;
   readonly languagesAndTools: LanguagesAndToolsSettings;
   readonly versionControl: VersionControlSettings;
@@ -347,6 +393,60 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'smooth scrolling',
     ],
     children: [
+      {
+        id: 'editor-code-completion',
+        label: 'Code Completion',
+        breadcrumb: ['Editor', 'General', 'Code Completion'],
+        keywords: [
+          'code completion',
+          'intellisense',
+          'auto popup',
+          'autocomplete',
+          'case sensitivity',
+          'frecency',
+          'parameter info',
+          'documentation popup',
+          'commit characters',
+          'tab replace',
+          'inline completion',
+          'ghost text',
+          'fim',
+          'ollama',
+          'full line',
+        ],
+      },
+      {
+        id: 'editor-postfix-completion',
+        label: 'Postfix Completion',
+        breadcrumb: ['Editor', 'General', 'Postfix Completion'],
+        keywords: [
+          'postfix',
+          'log',
+          'sout',
+          'print',
+          'expand key',
+          'templates',
+          'rust',
+          'python',
+          'java',
+          'typescript',
+        ],
+      },
+      {
+        id: 'editor-live-templates',
+        label: 'Live Templates',
+        breadcrumb: ['Editor', 'Live Templates'],
+        keywords: [
+          'live templates',
+          'snippets',
+          'tabstops',
+          'abbreviation',
+          'psvm',
+          'pytest',
+          'forof',
+          'custom template',
+        ],
+      },
       {
         id: 'editor-tabs',
         label: 'Editor Tabs',
@@ -488,6 +588,43 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
       'postgresql',
       'sqlite',
       'angular',
+      'python',
+      'java',
+    ],
+    children: [
+      {
+        id: 'languages-python',
+        label: 'Python',
+        breadcrumb: ['Languages & Frameworks', 'Python'],
+        keywords: [
+          'python',
+          'venv',
+          'virtualenv',
+          'interpreter',
+          'basedpyright',
+          'pyright',
+          'pylsp',
+          'ruff',
+          'type checking',
+          'poetry',
+          'conda',
+        ],
+      },
+      {
+        id: 'languages-java',
+        label: 'Java',
+        breadcrumb: ['Languages & Frameworks', 'Java'],
+        keywords: [
+          'java',
+          'jdk',
+          'java_home',
+          'jdtls',
+          'eclipse',
+          'maven',
+          'gradle',
+          'workspace cache',
+        ],
+      },
     ],
   },
   {
@@ -1253,6 +1390,37 @@ export const DEFAULT_BUILD_DEPLOYMENT_SETTINGS: BuildDeploymentSettings = {
   openRunToolWindowOnStart: true,
 };
 
+export const DEFAULT_CODE_COMPLETION_SETTINGS: CodeCompletionSettings = {
+  autoPopupEnabled: true,
+  autoPopupDelayMs: 60,
+  caseSensitivity: 'firstLetter',
+  sortByFrecency: true,
+  showParameterInfoPopup: true,
+  showDocumentationPopup: true,
+  insertSelectedOnCommitChars: false,
+  tabAcceptMode: 'replace',
+  inlineCompletionMode: 'localFullLine',
+  inlineCompletionDelayMs: 140,
+  localFimBaseUrl: 'http://127.0.0.1:11434',
+  localFimModel: '',
+  postfixExpandKey: 'tab',
+  disabledPostfixIds: [],
+};
+
+export const DEFAULT_PYTHON_LANGUAGE_SETTINGS: PythonLanguageSettings = {
+  interpreterPath: '',
+  serverPreference: 'auto',
+  ruffEnabled: true,
+  typeCheckingMode: 'standard',
+};
+
+export const DEFAULT_JAVA_LANGUAGE_SETTINGS: JavaLanguageSettings = {
+  javaHome: '',
+  jdtlsPath: '',
+  mavenImportEnabled: true,
+  gradleImportEnabled: true,
+};
+
 export function createDefaultIdeSettings(): IdeSettingsDocument {
   return {
     version: 1,
@@ -1263,6 +1431,12 @@ export function createDefaultIdeSettings(): IdeSettingsDocument {
     },
     editorGeneral: { ...DEFAULT_EDITOR_GENERAL_SETTINGS },
     editorAppearance: { ...DEFAULT_EDITOR_APPEARANCE_SETTINGS },
+    codeCompletion: {
+      ...DEFAULT_CODE_COMPLETION_SETTINGS,
+      disabledPostfixIds: [],
+    },
+    pythonLanguage: { ...DEFAULT_PYTHON_LANGUAGE_SETTINGS },
+    javaLanguage: { ...DEFAULT_JAVA_LANGUAGE_SETTINGS },
     colorSchemeOverrides: {
       ...DEFAULT_COLOR_SCHEME_OVERRIDES,
       customSchemes: {},
@@ -1306,6 +1480,12 @@ export function cloneIdeSettings(doc: IdeSettingsDocument): IdeSettingsDocument 
     },
     editorGeneral: { ...doc.editorGeneral },
     editorAppearance: { ...doc.editorAppearance },
+    codeCompletion: {
+      ...doc.codeCompletion,
+      disabledPostfixIds: [...doc.codeCompletion.disabledPostfixIds],
+    },
+    pythonLanguage: { ...doc.pythonLanguage },
+    javaLanguage: { ...doc.javaLanguage },
     colorSchemeOverrides: {
       activeSchemeName: doc.colorSchemeOverrides.activeSchemeName,
       baseSchemeId: doc.colorSchemeOverrides.baseSchemeId,

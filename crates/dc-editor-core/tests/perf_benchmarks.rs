@@ -1,6 +1,6 @@
 use dc_editor_core::{
-    EditorSession, LanguageId, SemanticTokenLegend, decode_semantic_tokens_data,
-    merge_semantic_over_syntax,
+    CompletionCandidate, CompletionCaseSensitivity, CompletionFrecencyScorer, EditorSession,
+    LanguageId, SemanticTokenLegend, decode_semantic_tokens_data, merge_semantic_over_syntax,
 };
 use std::time::Instant;
 
@@ -120,6 +120,76 @@ fn measure_semantic_merge_100k_lines() {
     assert!(
         elapsed.as_millis() < 5,
         "Expected semantic merge for 60-line viewport on 100k lines < 5ms, got {:?}",
+        elapsed
+    );
+}
+
+#[test]
+#[ignore = "Performance benchmark: run with cargo test --release -- --ignored measure_"]
+fn measure_completion_ranking_2000_candidates() {
+    let mut scorer = CompletionFrecencyScorer::new();
+    for i in 0..80 {
+        scorer.record_selection("typeScript", &format!("fetchUserProfile{i}"));
+    }
+
+    let kinds = [
+        "method",
+        "function",
+        "variable",
+        "property",
+        "class",
+        "interface",
+    ];
+    let mut candidates = Vec::with_capacity(2_000);
+    for i in 0..2_000 {
+        let label = match i % 5 {
+            0 => format!("fetchUserProfile{i}"),
+            1 => format!("formatUserAddress{i}"),
+            2 => format!("filterPendingOrders{i}"),
+            3 => format!("computeInvoiceTotal{i}"),
+            _ => format!("renderWorkspacePanel{i}"),
+        };
+        candidates.push(CompletionCandidate {
+            label,
+            filter_text: None,
+            sort_text: Some(format!("{:04}", i % 500)),
+            kind: Some(kinds[i % kinds.len()].to_owned()),
+            scope_distance: Some((i % 7) as u32),
+            matches_expected_type: i % 11 == 0,
+            preselect: i == 0,
+            deprecated: i % 53 == 0,
+        });
+    }
+
+    // Warm up then time 2,000-candidate ranking with frecency + character match indices.
+    let _ = scorer.rank_candidates_with_options(
+        "typeScript",
+        "fUP",
+        &candidates,
+        CompletionCaseSensitivity::FirstLetter,
+        true,
+    );
+
+    let started = Instant::now();
+    let ranked = scorer.rank_candidates_with_options(
+        "typeScript",
+        "fUP",
+        &candidates,
+        CompletionCaseSensitivity::FirstLetter,
+        true,
+    );
+    let elapsed = started.elapsed();
+
+    assert!(!ranked.is_empty());
+    assert!(!ranked[0].match_indices.is_empty());
+    eprintln!(
+        "[bench] dc-editor-core completion ranking (2,000 candidates, {} matched): {:?}",
+        ranked.len(),
+        elapsed
+    );
+    assert!(
+        elapsed.as_millis() < 10,
+        "Expected 2,000-candidate completion ranking < 10ms, got {:?}",
         elapsed
     );
 }

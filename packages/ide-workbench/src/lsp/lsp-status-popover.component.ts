@@ -1,0 +1,480 @@
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { DcIconComponent } from '@dev-commander/ui-kit';
+import { LspServerKind, LspServerStatus } from './lsp.models';
+import { LspService } from './lsp.service';
+
+interface LspPopoverRow {
+  readonly kind: LspServerKind;
+  readonly label: string;
+  readonly status: LspServerStatus | null;
+  readonly badgeLabel: string;
+  readonly badgeTone: 'ready' | 'busy' | 'warn' | 'muted';
+  readonly binaryOrEnv: string | null;
+  readonly installHint: string;
+}
+
+const CORE_LSP_ROWS: readonly {
+  readonly kind: LspServerKind;
+  readonly label: string;
+  readonly defaultHint: string;
+}[] = [
+  {
+    kind: 'typeScript',
+    label: 'TypeScript / JavaScript',
+    defaultHint: 'pnpm add -D @vtsls/language-server typescript',
+  },
+  {
+    kind: 'rustAnalyzer',
+    label: 'Rust (rust-analyzer)',
+    defaultHint: 'rustup component add rust-analyzer',
+  },
+  {
+    kind: 'python',
+    label: 'Python (basedpyright / pyright)',
+    defaultHint: 'pip install basedpyright',
+  },
+  {
+    kind: 'pythonRuff',
+    label: 'Python Ruff Linter',
+    defaultHint: 'pip install ruff',
+  },
+  {
+    kind: 'java',
+    label: 'Java (Eclipse jdtls)',
+    defaultHint: 'brew install jdtls (requires JDK 17+)',
+  },
+  {
+    kind: 'html',
+    label: 'HTML',
+    defaultHint: 'npm i -g vscode-langservers-extracted',
+  },
+  {
+    kind: 'css',
+    label: 'CSS / SCSS',
+    defaultHint: 'npm i -g vscode-langservers-extracted',
+  },
+  {
+    kind: 'json',
+    label: 'JSON',
+    defaultHint: 'npm i -g vscode-langservers-extracted',
+  },
+  {
+    kind: 'sql',
+    label: 'SQL',
+    defaultHint: 'npm i -g sql-language-server',
+  },
+];
+
+@Component({
+  selector: 'dc-lsp-status-popover',
+  imports: [DcIconComponent],
+  host: {
+    '(document:keydown.escape)': 'onEscape()',
+  },
+  template: `
+    @if (open()) {
+      <div class="lsp-pop-backdrop" aria-hidden="true" (click)="closed.emit()"></div>
+      <section
+        class="lsp-pop-panel"
+        role="dialog"
+        aria-label="Language Server Status"
+        aria-modal="false"
+      >
+        <header class="lsp-pop-header">
+          <div class="lsp-pop-title">
+            <dc-icon name="terminal" [size]="13" tone="accent" />
+            <strong>Language Servers</strong>
+          </div>
+          <div class="lsp-pop-header-actions">
+            <button
+              type="button"
+              class="lsp-pop-btn"
+              (click)="openSettingsRequested.emit('editor-code-completion')"
+            >
+              Settings
+            </button>
+            <button
+              type="button"
+              class="lsp-pop-icon-btn"
+              aria-label="Close language server status popover"
+              (click)="closed.emit()"
+            >
+              <dc-icon name="close" [size]="12" />
+            </button>
+          </div>
+        </header>
+
+        @if (restrictedMode()) {
+          <div class="lsp-pop-restricted" role="status">
+            <div class="lsp-pop-restricted-text">
+              <dc-icon name="shield-alert" [size]="13" tone="warning" />
+              <span>
+                Restricted Mode: workspace-local binaries (.venv, node_modules) and Maven/Gradle
+                imports are blocked.
+              </span>
+            </div>
+            <button
+              type="button"
+              class="lsp-pop-btn lsp-pop-btn-primary"
+              (click)="trustFolderRequested.emit()"
+            >
+              Trust Folder
+            </button>
+          </div>
+        }
+
+        <div class="lsp-pop-list" role="list" aria-label="Configured language servers">
+          @for (row of rows(); track row.kind) {
+            <div class="lsp-pop-row" role="listitem">
+              <div class="lsp-pop-row-main">
+                <div class="lsp-pop-row-top">
+                  <span class="lsp-pop-name">{{ row.label }}</span>
+                  <span class="lsp-pop-badge" [attr.data-tone]="row.badgeTone">
+                    {{ row.badgeLabel }}
+                  </span>
+                </div>
+                @if (row.binaryOrEnv) {
+                  <div class="lsp-pop-meta" [title]="row.binaryOrEnv">{{ row.binaryOrEnv }}</div>
+                }
+                @if (row.badgeLabel === 'Not Found') {
+                  <div class="lsp-pop-hint">
+                    <code>{{ row.installHint }}</code>
+                    <button
+                      type="button"
+                      class="lsp-pop-copy-btn"
+                      [attr.aria-label]="'Copy install command for ' + row.label"
+                      (click)="copyHint(row.kind, row.installHint)"
+                    >
+                      {{ copiedKind() === row.kind ? 'Copied' : 'Copy' }}
+                    </button>
+                  </div>
+                }
+              </div>
+
+              <div class="lsp-pop-row-actions">
+                @if (
+                  row.status?.state === 'ready' ||
+                  row.status?.state === 'indexing' ||
+                  row.status?.state === 'starting'
+                ) {
+                  <button
+                    type="button"
+                    class="lsp-pop-btn"
+                    [attr.aria-label]="'Restart ' + row.label"
+                    (click)="restartServer(row.kind)"
+                  >
+                    Restart
+                  </button>
+                } @else if (row.badgeLabel !== 'Not Found') {
+                  <button
+                    type="button"
+                    class="lsp-pop-btn"
+                    [attr.aria-label]="'Start ' + row.label"
+                    (click)="startServer(row.kind)"
+                  >
+                    Start
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="lsp-pop-btn"
+                  [attr.aria-label]="'Show logs for ' + row.label"
+                  (click)="showLogsRequested.emit(row.kind)"
+                >
+                  Show Logs
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      </section>
+    }
+  `,
+  styles: [
+    `
+      .lsp-pop-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 980;
+        background: transparent;
+      }
+      .lsp-pop-panel {
+        position: fixed;
+        right: 12px;
+        bottom: 30px;
+        z-index: 990;
+        width: min(520px, calc(100vw - 24px));
+        max-height: min(460px, calc(100vh - 64px));
+        display: flex;
+        flex-direction: column;
+        background: var(--dc-bg-elevated);
+        border: 1px solid var(--dc-border);
+        border-radius: var(--dc-radius-md);
+        box-shadow: var(--dc-shadow-lg, var(--dc-shadow-md));
+        color: var(--dc-text);
+        overflow: hidden;
+      }
+      .lsp-pop-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--dc-border-subtle);
+        background: var(--dc-bg-header);
+        font-size: 12px;
+      }
+      .lsp-pop-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .lsp-pop-header-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .lsp-pop-restricted {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        background: color-mix(in oklab, var(--dc-warning) 14%, var(--dc-bg-surface));
+        border-bottom: 1px solid var(--dc-border-subtle);
+        font-size: 11px;
+      }
+      .lsp-pop-restricted-text {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .lsp-pop-list {
+        overflow-y: auto;
+        padding: 6px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .lsp-pop-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        border: 1px solid var(--dc-border-subtle);
+        border-radius: var(--dc-radius-sm);
+        background: var(--dc-bg-surface);
+      }
+      .lsp-pop-row-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .lsp-pop-row-top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .lsp-pop-name {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .lsp-pop-badge {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--dc-border);
+        color: var(--dc-text-muted);
+      }
+      .lsp-pop-badge[data-tone='ready'] {
+        border-color: var(--dc-success);
+        color: var(--dc-success);
+      }
+      .lsp-pop-badge[data-tone='busy'] {
+        border-color: var(--dc-accent);
+        color: var(--dc-accent);
+      }
+      .lsp-pop-badge[data-tone='warn'] {
+        border-color: var(--dc-warning);
+        color: var(--dc-warning);
+      }
+      .lsp-pop-meta {
+        font-family: var(--dc-font-mono);
+        font-size: 10.5px;
+        color: var(--dc-text-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .lsp-pop-hint {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 2px;
+        font-size: 10.5px;
+      }
+      .lsp-pop-hint code {
+        padding: 2px 6px;
+        border-radius: 3px;
+        background: var(--dc-bg-elevated);
+        border: 1px solid var(--dc-border-subtle);
+        font-family: var(--dc-font-mono);
+        color: var(--dc-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .lsp-pop-row-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+      .lsp-pop-btn,
+      .lsp-pop-copy-btn,
+      .lsp-pop-icon-btn {
+        height: 22px;
+        padding: 0 7px;
+        border-radius: var(--dc-radius-sm);
+        border: 1px solid var(--dc-border);
+        background: var(--dc-bg-elevated);
+        color: var(--dc-text);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .lsp-pop-btn:hover,
+      .lsp-pop-copy-btn:hover,
+      .lsp-pop-icon-btn:hover {
+        background: var(--dc-bg-hover);
+      }
+      .lsp-pop-btn-primary {
+        background: var(--dc-accent);
+        border-color: var(--dc-accent);
+        color: var(--dc-accent-fg);
+        font-weight: 600;
+      }
+      .lsp-pop-btn:focus-visible,
+      .lsp-pop-copy-btn:focus-visible,
+      .lsp-pop-icon-btn:focus-visible {
+        outline: none;
+        box-shadow: var(--dc-focus-ring);
+      }
+    `,
+  ],
+})
+export class LspStatusPopoverComponent {
+  private readonly lsp = inject(LspService);
+
+  readonly open = input(false);
+  readonly restrictedMode = input(false);
+
+  readonly closed = output<void>();
+  readonly showLogsRequested = output<LspServerKind>();
+  readonly trustFolderRequested = output<void>();
+  readonly openSettingsRequested = output<'editor-code-completion'>();
+
+  readonly copiedKind = signal<LspServerKind | null>(null);
+
+  readonly rows = computed<readonly LspPopoverRow[]>(() => {
+    const statuses = this.lsp.servers();
+    const byKind = new Map<LspServerKind, LspServerStatus>();
+    for (const s of statuses) {
+      byKind.set(s.kind, s);
+    }
+    const pyEnv = this.lsp.pythonEnvironment();
+    const javaEnv = this.lsp.javaEnvironment();
+    const restricted = this.restrictedMode();
+
+    return CORE_LSP_ROWS.map((spec) => {
+      const st = byKind.get(spec.kind) ?? null;
+      let badgeLabel = 'Stopped';
+      let badgeTone: LspPopoverRow['badgeTone'] = 'muted';
+
+      if (!st) {
+        badgeLabel = this.lsp.isDesktopLive() ? 'Not Found' : 'Stopped';
+        badgeTone = this.lsp.isDesktopLive() ? 'warn' : 'muted';
+      } else if (st.state === 'ready') {
+        badgeLabel = 'Ready';
+        badgeTone = 'ready';
+      } else if (st.state === 'indexing') {
+        const pct = st.progress?.percentage != null ? ` ${st.progress.percentage}%` : '';
+        badgeLabel = `Indexing${pct}`;
+        badgeTone = 'busy';
+      } else if (st.state === 'starting') {
+        badgeLabel = 'Starting';
+        badgeTone = 'busy';
+      } else if (
+        st.state === 'error' &&
+        (st.message?.toLowerCase().includes('not found') ||
+          st.message?.toLowerCase().includes('not installed') ||
+          !st.binaryPath)
+      ) {
+        badgeLabel = 'Not Found';
+        badgeTone = 'warn';
+      } else if (st.state === 'error') {
+        badgeLabel = restricted ? 'Restricted Mode' : 'Stopped';
+        badgeTone = 'warn';
+      } else {
+        badgeLabel =
+          restricted && (spec.kind === 'java' || spec.kind === 'python')
+            ? 'Restricted Mode'
+            : 'Stopped';
+        badgeTone = badgeLabel === 'Restricted Mode' ? 'warn' : 'muted';
+      }
+
+      let binaryOrEnv = st?.binaryPath ?? null;
+      if (spec.kind === 'python' && pyEnv?.selected?.pythonPath) {
+        binaryOrEnv = binaryOrEnv
+          ? `${binaryOrEnv} | Python: ${pyEnv.selected.pythonPath}`
+          : `Python: ${pyEnv.selected.pythonPath}`;
+      } else if (spec.kind === 'java' && javaEnv?.jdk?.javaHome) {
+        const ver = javaEnv.jdk.majorVersion ? ` ${javaEnv.jdk.majorVersion}` : '';
+        binaryOrEnv = binaryOrEnv
+          ? `${binaryOrEnv} | JDK${ver}: ${javaEnv.jdk.javaHome}`
+          : `JDK${ver}: ${javaEnv.jdk.javaHome}`;
+      }
+
+      return {
+        kind: spec.kind,
+        label: spec.label,
+        status: st,
+        badgeLabel,
+        badgeTone,
+        binaryOrEnv,
+        installHint: st?.message && badgeLabel === 'Not Found' ? st.message : spec.defaultHint,
+      };
+    });
+  });
+
+  onEscape(): void {
+    if (this.open()) {
+      this.closed.emit();
+    }
+  }
+
+  async startServer(kind: LspServerKind): Promise<void> {
+    await this.lsp.restartServer(kind);
+  }
+
+  async restartServer(kind: LspServerKind): Promise<void> {
+    await this.lsp.restartServer(kind);
+  }
+
+  async copyHint(kind: LspServerKind, hint: string): Promise<void> {
+    try {
+      await navigator.clipboard?.writeText(hint);
+    } catch {
+      // Ignore clipboard unavailability in headless environments
+    }
+    this.copiedKind.set(kind);
+    setTimeout(() => {
+      if (this.copiedKind() === kind) {
+        this.copiedKind.set(null);
+      }
+    }, 1500);
+  }
+}

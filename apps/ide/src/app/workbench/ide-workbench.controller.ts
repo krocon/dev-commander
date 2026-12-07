@@ -66,6 +66,7 @@ import {
   LocalHistoryRevertEvent,
   LocalHistorySelectionRange,
   LspDiagnostic,
+  LspServerKind,
   LspService,
   LspWorkspaceEdit,
   ManifestOpenRequest,
@@ -1131,6 +1132,7 @@ export class IdeWorkbenchController {
     () => this.pendingUnsavedAction()?.kind ?? 'closeWindow',
   );
   readonly unsavedCancelBtn = signal<ElementRef<HTMLButtonElement> | null>(null);
+  readonly lspStatusPopoverOpen = signal(false);
   readonly dirtyBuffers = computed(() =>
     (this.editorRef()?.buffers() ?? []).filter((b) => b.dirty),
   );
@@ -1169,6 +1171,24 @@ export class IdeWorkbenchController {
       const editor = this.editorRef();
       if (editor) {
         this.resolveEditorMounted(editor);
+      }
+    });
+
+    // Live-sync Code Completion inline FIM settings into AiAssistantService (zero dead options).
+    effect(() => {
+      const cc = this.settingsStore.committed().codeCompletion;
+      const mappedMode =
+        cc.inlineCompletionMode === 'off'
+          ? 'disabled'
+          : cc.inlineCompletionMode === 'cloud'
+            ? 'cloudFim'
+            : 'localFim';
+      this.aiAssistantService.setInlineCompletionMode(mappedMode);
+      if (cc.localFimBaseUrl) {
+        this.aiAssistantService.setLocalFimBaseUrl(cc.localFimBaseUrl);
+      }
+      if (cc.localFimModel) {
+        this.aiAssistantService.setLocalFimModel(cc.localFimModel);
       }
     });
 
@@ -4569,12 +4589,39 @@ export class IdeWorkbenchController {
   }
 
   onLspStatusPillClick(): void {
+    const nextOpen = !this.lspStatusPopoverOpen();
+    this.lspStatusPopoverOpen.set(nextOpen);
+    if (nextOpen) {
+      void this.lspService.refresh();
+      const wsRoot = this.lspService.workspaceRoot();
+      if (wsRoot) {
+        void this.lspService.detectPythonEnvironment(
+          wsRoot,
+          this.settingsStore.committed().pythonLanguage.interpreterPath || null,
+        );
+        void this.lspService.detectJavaEnvironment(wsRoot);
+      }
+    }
+  }
+
+  onLspPopoverShowLogs(kind: LspServerKind): void {
+    this.lspStatusPopoverOpen.set(false);
     this.ensureBottomTool('problems');
-    const summary = this.lspService.statusBarSummary();
-    if (summary.primaryKind) {
-      void this.lspService.loadServerLogs(summary.primaryKind);
+    void this.lspService.loadServerLogs(kind);
+  }
+
+  onLspPopoverTrustFolder(): void {
+    this.lspStatusPopoverOpen.set(false);
+    const root = this.lspService.workspaceRoot() ?? this.securityService.currentWorkspacePath();
+    if (root) {
+      this.securityService.trustFolder(root);
     }
     void this.lspService.refresh();
+  }
+
+  onLspPopoverOpenSettings(page: SettingsPageId): void {
+    this.lspStatusPopoverOpen.set(false);
+    this.openSettings(page);
   }
 
   async onEditorWorkspaceEdit(payload: EditorWorkspaceEditPayload): Promise<void> {

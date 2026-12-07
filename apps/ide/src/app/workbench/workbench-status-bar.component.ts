@@ -1,10 +1,11 @@
 import { Component, inject } from '@angular/core';
+import { LspStatusPopoverComponent } from '@dev-commander/ide-workbench/lsp';
 import { BreadcrumbsComponent, DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 
 @Component({
   selector: 'dc-workbench-status-bar',
-  imports: [BreadcrumbsComponent, DcIconComponent, TooltipDirective],
+  imports: [BreadcrumbsComponent, DcIconComponent, LspStatusPopoverComponent, TooltipDirective],
   host: { style: 'display: contents' },
   template: `
     <footer class="status-bar" role="contentinfo">
@@ -99,8 +100,12 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <button
           type="button"
           class="status-pill"
-          [class.status-pill-active]="wb.lspService.statusBarSummary().tone === 'ready'"
+          [class.status-pill-active]="
+            wb.lspStatusPopoverOpen() || wb.lspService.statusBarSummary().tone === 'ready'
+          "
           [class.status-pill-warn]="wb.lspService.statusBarSummary().tone === 'error'"
+          [attr.aria-expanded]="wb.lspStatusPopoverOpen()"
+          aria-haspopup="dialog"
           aria-label="Language server status"
           [dcTooltip]="wb.lspService.statusBarSummary().tooltip"
           (click)="wb.onLspStatusPillClick()"
@@ -108,6 +113,14 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <dc-icon name="terminal" [size]="11" />
           <span>{{ wb.lspService.statusBarSummary().label }}</span>
         </button>
+        <dc-lsp-status-popover
+          [open]="wb.lspStatusPopoverOpen()"
+          [restrictedMode]="wb.securityService.restrictedMode()"
+          (closed)="wb.lspStatusPopoverOpen.set(false)"
+          (showLogsRequested)="wb.onLspPopoverShowLogs($event)"
+          (trustFolderRequested)="wb.onLspPopoverTrustFolder()"
+          (openSettingsRequested)="wb.onLspPopoverOpenSettings($event)"
+        />
         @if (!wb.showWelcomeScreen()) {
           @if (wb.activeBufferIsImage()) {
             @if (wb.statusImageDimensionsLabel(); as dims) {

@@ -125,7 +125,11 @@ pub use security::{
     run_dependency_audit, save_workspace_trust, scan_text_for_secrets, trust_folder,
     workspace_trust_decision, workspace_trust_prompt_state,
 };
-pub use settings::{AppearanceSettings, load_appearance_settings, save_appearance_settings};
+pub use settings::{
+    AppearanceSettings, CODE_COMPLETION_SETTINGS_FILE_NAME, CodeCompletionSettings,
+    JavaLanguageSettings, PythonLanguageSettings, load_appearance_settings,
+    load_code_completion_settings, save_appearance_settings, save_code_completion_settings,
+};
 pub use tasks::{
     ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,
     mock_listening_ports, parse_lsof_listening_ports, parse_netstat_listening_ports,

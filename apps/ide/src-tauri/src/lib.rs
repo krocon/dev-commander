@@ -121,6 +121,7 @@ pub fn run() {
             editor_commands::editor_complete_words,
             editor_commands::editor_rank_completions,
             editor_commands::editor_record_completion_selection,
+            editor_commands::editor_reset_completion_frecency,
             editor_commands::editor_parse_snippet,
             editor_commands::editor_load_live_templates,
             editor_commands::editor_save_live_templates,

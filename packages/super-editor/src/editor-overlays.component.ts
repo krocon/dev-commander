@@ -30,9 +30,6 @@ import { renderMarkdownGfm } from './structured-modes';
   template: `
     <div
       class="ov-completion"
-      role="listbox"
-      aria-label="Code completion suggestions"
-      [attr.aria-activedescendant]="activeOptionId()"
       [style.left.px]="position().leftPx"
       [style.top.px]="position().topPx"
     >
@@ -48,7 +45,12 @@ import { renderMarkdownGfm } from './structured-modes';
         @if (smartFallbackMessage(); as fallbackMsg) {
           <div class="ov-comp-smart-fallback">{{ fallbackMsg }}</div>
         }
-        <div class="ov-comp-list">
+        <div
+          class="ov-comp-list"
+          role="listbox"
+          aria-label="Code completion suggestions"
+          [attr.aria-activedescendant]="activeOptionId()"
+        >
           @for (
             item of items();
             track item.label +

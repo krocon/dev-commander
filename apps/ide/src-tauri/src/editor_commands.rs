@@ -1226,6 +1226,26 @@ pub async fn editor_record_completion_selection(
 }
 
 #[tauri::command]
+pub async fn editor_reset_completion_frecency(
+    config_dir: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let frecency = Arc::clone(&state.frecency);
+    tokio::task::spawn_blocking(move || {
+        let snapshot = {
+            let mut guard = frecency.lock().map_err(|_| lock_err())?;
+            guard.clear();
+            guard.clone()
+        };
+        let dir = resolve_config_dir(config_dir);
+        let _ = snapshot.save_to_dir(&dir);
+        Ok(())
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
 pub async fn editor_parse_snippet(
     body: String,
     context: SnippetContext,

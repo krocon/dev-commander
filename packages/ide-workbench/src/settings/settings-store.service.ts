@@ -18,6 +18,7 @@ import {
   AppearanceSettings,
   BuildDeploymentSettings,
   COLOR_SCHEME_TOKENS,
+  CodeCompletionSettings,
   ColorSchemeOverrideDocument,
   ColorTokenStyleOverride,
   CustomColorScheme,
@@ -26,8 +27,10 @@ import {
   EditorGeneralSettings,
   FileStatusColorOverrides,
   IdeSettingsDocument,
+  JavaLanguageSettings,
   KeymapSettings,
   LanguagesAndToolsSettings,
+  PythonLanguageSettings,
   VCS_FILE_STATUS_COLORS,
   VcsFileStatusColorKey,
   VersionControlSettings,
@@ -307,12 +310,94 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
     ),
   };
 
+  const rawCc = partial.codeCompletion;
+  const codeCompletion: CodeCompletionSettings = {
+    ...base.codeCompletion,
+    ...(rawCc ?? {}),
+    autoPopupDelayMs: Math.round(
+      clamp(rawCc?.autoPopupDelayMs ?? base.codeCompletion.autoPopupDelayMs, 0, 500),
+    ),
+    caseSensitivity:
+      rawCc?.caseSensitivity === 'firstLetter' ||
+      rawCc?.caseSensitivity === 'all' ||
+      rawCc?.caseSensitivity === 'none'
+        ? rawCc.caseSensitivity
+        : base.codeCompletion.caseSensitivity,
+    tabAcceptMode:
+      rawCc?.tabAcceptMode === 'replace' || rawCc?.tabAcceptMode === 'insert'
+        ? rawCc.tabAcceptMode
+        : base.codeCompletion.tabAcceptMode,
+    inlineCompletionMode:
+      rawCc?.inlineCompletionMode === 'off' ||
+      rawCc?.inlineCompletionMode === 'localFullLine' ||
+      rawCc?.inlineCompletionMode === 'localMultiLine' ||
+      rawCc?.inlineCompletionMode === 'cloud'
+        ? rawCc.inlineCompletionMode
+        : base.codeCompletion.inlineCompletionMode,
+    inlineCompletionDelayMs: Math.round(
+      clamp(
+        rawCc?.inlineCompletionDelayMs ?? base.codeCompletion.inlineCompletionDelayMs,
+        50,
+        1000,
+      ),
+    ),
+    localFimBaseUrl: rawCc?.localFimBaseUrl?.trim() || base.codeCompletion.localFimBaseUrl,
+    localFimModel: rawCc?.localFimModel?.trim() ?? base.codeCompletion.localFimModel,
+    postfixExpandKey:
+      rawCc?.postfixExpandKey === 'tab' ||
+      rawCc?.postfixExpandKey === 'enter' ||
+      rawCc?.postfixExpandKey === 'space'
+        ? rawCc.postfixExpandKey
+        : base.codeCompletion.postfixExpandKey,
+    disabledPostfixIds: Array.isArray(rawCc?.disabledPostfixIds)
+      ? Array.from(
+          new Set(
+            rawCc.disabledPostfixIds.filter(
+              (id): id is string => typeof id === 'string' && id.trim().length > 0,
+            ),
+          ),
+        )
+      : [],
+  };
+
+  const rawPy = partial.pythonLanguage;
+  const pythonLanguage: PythonLanguageSettings = {
+    ...base.pythonLanguage,
+    ...(rawPy ?? {}),
+    interpreterPath: rawPy?.interpreterPath?.trim() ?? base.pythonLanguage.interpreterPath,
+    serverPreference:
+      rawPy?.serverPreference === 'auto' ||
+      rawPy?.serverPreference === 'basedpyright' ||
+      rawPy?.serverPreference === 'pyright' ||
+      rawPy?.serverPreference === 'pylsp'
+        ? rawPy.serverPreference
+        : base.pythonLanguage.serverPreference,
+    typeCheckingMode:
+      rawPy?.typeCheckingMode === 'off' ||
+      rawPy?.typeCheckingMode === 'basic' ||
+      rawPy?.typeCheckingMode === 'standard' ||
+      rawPy?.typeCheckingMode === 'strict'
+        ? rawPy.typeCheckingMode
+        : base.pythonLanguage.typeCheckingMode,
+  };
+
+  const rawJava = partial.javaLanguage;
+  const javaLanguage: JavaLanguageSettings = {
+    ...base.javaLanguage,
+    ...(rawJava ?? {}),
+    javaHome: rawJava?.javaHome?.trim() ?? base.javaLanguage.javaHome,
+    jdtlsPath: rawJava?.jdtlsPath?.trim() ?? base.javaLanguage.jdtlsPath,
+  };
+
   return {
     version: 1,
     appearance,
     keymap,
     editorGeneral,
     editorAppearance,
+    codeCompletion,
+    pythonLanguage,
+    javaLanguage,
     colorSchemeOverrides,
     languagesAndTools,
     versionControl,
@@ -551,6 +636,56 @@ export class SettingsStoreService {
         scrollJumpHorizontal: Math.round(
           clamp(patch.scrollJumpHorizontal ?? prev.editorGeneral.scrollJumpHorizontal, 0, 40),
         ),
+      },
+    }));
+  }
+
+  patchCodeCompletion(patch: Partial<CodeCompletionSettings>): void {
+    this.updateDraft((prev) => ({
+      ...prev,
+      codeCompletion: {
+        ...prev.codeCompletion,
+        ...patch,
+        autoPopupDelayMs: Math.round(
+          clamp(patch.autoPopupDelayMs ?? prev.codeCompletion.autoPopupDelayMs, 0, 500),
+        ),
+        inlineCompletionDelayMs: Math.round(
+          clamp(
+            patch.inlineCompletionDelayMs ?? prev.codeCompletion.inlineCompletionDelayMs,
+            50,
+            1000,
+          ),
+        ),
+        localFimBaseUrl:
+          (patch.localFimBaseUrl ?? prev.codeCompletion.localFimBaseUrl).trim() ||
+          'http://127.0.0.1:11434',
+        localFimModel: (patch.localFimModel ?? prev.codeCompletion.localFimModel).trim(),
+        disabledPostfixIds: patch.disabledPostfixIds
+          ? Array.from(new Set(patch.disabledPostfixIds))
+          : prev.codeCompletion.disabledPostfixIds,
+      },
+    }));
+  }
+
+  patchPythonLanguage(patch: Partial<PythonLanguageSettings>): void {
+    this.updateDraft((prev) => ({
+      ...prev,
+      pythonLanguage: {
+        ...prev.pythonLanguage,
+        ...patch,
+        interpreterPath: (patch.interpreterPath ?? prev.pythonLanguage.interpreterPath).trim(),
+      },
+    }));
+  }
+
+  patchJavaLanguage(patch: Partial<JavaLanguageSettings>): void {
+    this.updateDraft((prev) => ({
+      ...prev,
+      javaLanguage: {
+        ...prev.javaLanguage,
+        ...patch,
+        javaHome: (patch.javaHome ?? prev.javaLanguage.javaHome).trim(),
+        jdtlsPath: (patch.jdtlsPath ?? prev.javaLanguage.jdtlsPath).trim(),
       },
     }));
   }

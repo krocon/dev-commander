@@ -497,6 +497,7 @@ export interface LspBackendApi {
     filterNonMatching?: boolean,
   ): Promise<readonly LspScoredCompletion[]>;
   recordCompletionSelection?(language: string, symbol: string): Promise<void>;
+  resetCompletionFrecency?(): Promise<void>;
   parseSnippet?(
     body: string,
     context: LspSnippetContext,

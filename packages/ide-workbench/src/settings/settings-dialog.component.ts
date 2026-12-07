@@ -20,6 +20,13 @@ import {
   SettingsEditorTabsPageComponent,
 } from './pages/settings-editor-pages.component';
 import { SettingsKeymapPageComponent } from './pages/settings-keymap-page.component';
+import {
+  SettingsCodeCompletionPageComponent,
+  SettingsJavaLanguagePageComponent,
+  SettingsLiveTemplatesPageComponent,
+  SettingsPostfixCompletionPageComponent,
+  SettingsPythonLanguagePageComponent,
+} from './pages/settings-completion-pages.component';
 import { SETTINGS_PAGE_STYLES } from './pages/settings-page-styles';
 import {
   SettingsBuildPageComponent,
@@ -37,6 +44,9 @@ import {
     SettingsAppearancePageComponent,
     SettingsKeymapPageComponent,
     SettingsEditorGeneralPageComponent,
+    SettingsCodeCompletionPageComponent,
+    SettingsPostfixCompletionPageComponent,
+    SettingsLiveTemplatesPageComponent,
     SettingsEditorTabsPageComponent,
     SettingsEditorAppearancePageComponent,
     SettingsColorSchemePageComponent,
@@ -44,6 +54,8 @@ import {
     SettingsDirectoriesPageComponent,
     SettingsBuildPageComponent,
     SettingsLanguagesPageComponent,
+    SettingsPythonLanguagePageComponent,
+    SettingsJavaLanguagePageComponent,
     SettingsToolsPageComponent,
   ],
   template: `
@@ -264,6 +276,15 @@ import {
               @case ('editor-general') {
                 <dc-settings-editor-general-page [searchQuery]="searchQuery()" />
               }
+              @case ('editor-code-completion') {
+                <dc-settings-code-completion-page [searchQuery]="searchQuery()" />
+              }
+              @case ('editor-postfix-completion') {
+                <dc-settings-postfix-completion-page [searchQuery]="searchQuery()" />
+              }
+              @case ('editor-live-templates') {
+                <dc-settings-live-templates-page [searchQuery]="searchQuery()" />
+              }
               @case ('editor-tabs') {
                 <dc-settings-editor-tabs-page [searchQuery]="searchQuery()" />
               }
@@ -289,6 +310,12 @@ import {
               }
               @case ('languages-frameworks') {
                 <dc-settings-languages-page [searchQuery]="searchQuery()" />
+              }
+              @case ('languages-python') {
+                <dc-settings-python-language-page [searchQuery]="searchQuery()" />
+              }
+              @case ('languages-java') {
+                <dc-settings-java-language-page [searchQuery]="searchQuery()" />
               }
               @case ('tools') {
                 <dc-settings-tools-page [searchQuery]="searchQuery()" />
@@ -550,7 +577,9 @@ export class SettingsDialogComponent {
 
   readonly draft = this.store.draft;
   readonly searchQuery = signal<string>('');
-  readonly expandedNodes = signal<ReadonlySet<SettingsPageId>>(new Set(['editor-general']));
+  readonly expandedNodes = signal<ReadonlySet<SettingsPageId>>(
+    new Set(['editor-general', 'languages-frameworks']),
+  );
   readonly history = signal<readonly SettingsPageId[]>(['appearance']);
   readonly historyIndex = signal<number>(0);
 
