@@ -137,6 +137,22 @@ const APP_MENUS: &[MenuSpec] = &[
             item("code.generateWithAi", "Generate Code with AI...", None),
             item("code.completion", "Code Completion", Some("Ctrl+Space")),
             item(
+                "code.smartCompletion",
+                "Code Completion: Type-Matching",
+                Some("Ctrl+Shift+Space"),
+            ),
+            item(
+                "code.completeStatement",
+                "Complete Current Statement",
+                Some("CmdOrCtrl+Shift+Enter"),
+            ),
+            item("code.hippieCompletion", "Cyclic Expand Word", Some("Alt+/")),
+            item(
+                "code.hippieCompletionBackward",
+                "Cyclic Expand Word (Backward)",
+                Some("Alt+Shift+/"),
+            ),
+            item(
                 "code.lineComment",
                 "Comment with Line Comment",
                 Some("CmdOrCtrl+/"),
@@ -327,7 +343,11 @@ mod tests {
             }
         }
 
-        assert_eq!(total_items, 63);
+        assert_eq!(total_items, 67);
+        assert!(ids.contains("code.smartCompletion"));
+        assert!(ids.contains("code.completeStatement"));
+        assert!(ids.contains("code.hippieCompletion"));
+        assert!(ids.contains("code.hippieCompletionBackward"));
         assert!(ids.contains("file.closeProject"));
         assert!(ids.contains("file.closeOtherProjects"));
         assert!(ids.contains("file.closeAllProjects"));

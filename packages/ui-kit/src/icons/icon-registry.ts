@@ -1060,6 +1060,12 @@ export function resolveSymbolIcon(kind: string): ResolvedSymbolIcon {
       return { icon: 'wand', tone: 'success' };
     case 'keyword':
       return { icon: 'command', tone: 'keyword' };
+    case 'folder':
+      return { icon: 'folder', tone: 'warning' };
+    case 'file':
+      return { icon: 'file', tone: 'muted' };
+    case 'enumMember':
+      return { icon: 'symbol-constant', tone: 'warning' };
     default:
       return { icon: 'symbol-property', tone: 'muted' };
   }

@@ -8,11 +8,13 @@ use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir
 use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
-    DecorationKind, Document, EditorPosition, EditorSession, EncodingKind, FoldRange, IndentStyle,
-    LanguageId, LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
-    ScoredCompletion, SearchMatch, SearchOptions, SnippetContext, StickyLine, SymbolNode,
-    ViewportFrame, complete_words, compute_sticky_lines, extract_structure_outline,
-    load_user_live_templates, parse_snippet, parse_syntax_tree, save_user_live_templates,
+    DecorationKind, Document, EditorPosition, EditorSession, EncodingKind, ExpectedTypeHint,
+    FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LineEnding, LiveTemplateEntry,
+    MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem, ScoredCompletion,
+    SearchMatch, SearchOptions, SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode,
+    ViewportFrame, analyze_expected_type, collect_hippie_candidates, complete_current_statement,
+    complete_words, compute_sticky_lines, extract_structure_outline, load_user_live_templates,
+    parse_snippet, parse_syntax_tree, resolve_path_completions, save_user_live_templates,
     search_document,
 };
 use serde::{Deserialize, Serialize};
@@ -1260,6 +1262,77 @@ pub async fn editor_save_live_templates(
     tokio::task::spawn_blocking(move || {
         let dir = resolve_config_dir(config_dir);
         save_user_live_templates(&dir, &templates)
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_expected_type(
+    text: String,
+    language: LanguageId,
+    position: EditorPosition,
+) -> DcResult<ExpectedTypeHint> {
+    tokio::task::spawn_blocking(move || Ok(analyze_expected_type(&text, language, position)))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_complete_statement(
+    text: String,
+    language: LanguageId,
+    position: EditorPosition,
+    indent_style: Option<IndentStyle>,
+) -> DcResult<StatementCompletionEdit> {
+    tokio::task::spawn_blocking(move || {
+        Ok(complete_current_statement(
+            &text,
+            language,
+            position,
+            indent_style.unwrap_or_default(),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_hippie_candidates(
+    text: String,
+    position: EditorPosition,
+    other_buffers: Option<Vec<(String, String)>>,
+    max_candidates: Option<usize>,
+) -> DcResult<HippieCompletionResult> {
+    tokio::task::spawn_blocking(move || {
+        let others = other_buffers.unwrap_or_default();
+        Ok(collect_hippie_candidates(
+            &text,
+            position,
+            &others,
+            max_candidates.unwrap_or(64),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_path_completions(
+    workspace_root: String,
+    file_path: String,
+    text: String,
+    language: LanguageId,
+    position: EditorPosition,
+) -> DcResult<Vec<PathCompletionItem>> {
+    tokio::task::spawn_blocking(move || {
+        resolve_path_completions(
+            &PathBuf::from(&workspace_root),
+            &PathBuf::from(&file_path),
+            &text,
+            language,
+            position,
+        )
     })
     .await
     .map_err(join_err)?

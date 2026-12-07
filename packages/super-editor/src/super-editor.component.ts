@@ -30,6 +30,14 @@ import {
   CompletionCaseSensitivity,
   findSmartImportInsertLine,
 } from './completion-ranking.helper';
+import { ActiveHippieSession, collectHippieCandidatesClient } from './hippie-completion.helper';
+import { detectPathCompletionContext } from './path-completion.helper';
+import {
+  analyzeExpectedTypeClient,
+  applySmartTypeMatching,
+  enrichExpectedTypeFromSignatureHelp,
+} from './smart-completion.helper';
+import { completeCurrentStatementClient } from './statement-complete.helper';
 import {
   BatchTextEdit,
   BracketColorSpan,
@@ -1099,6 +1107,9 @@ const IS_MAC =
             [items]="completionItems()"
             [activeIndex]="completionIndex()"
             [showDocs]="completionDocsVisible()"
+            [smartMode]="completionSmartMode()"
+            [expectedTypeLabel]="completionExpectedTypeLabel()"
+            [smartFallbackMessage]="completionSmartFallbackMessage()"
             [anchorLeft]="imeLeftPx()"
             [anchorTop]="imeTopPx()"
             [lineHeightPx]="lineHeightPx()"
@@ -2807,6 +2818,10 @@ export class SuperEditorComponent {
   readonly completionItems = signal<readonly EditorCompletionItem[]>([]);
   readonly completionIndex = signal<number>(0);
   readonly completionDocsVisible = signal<boolean>(true);
+  readonly completionSmartMode = signal<boolean>(false);
+  readonly completionExpectedTypeLabel = signal<string | null>(null);
+  readonly completionSmartFallbackMessage = signal<string | null>(null);
+  readonly activeHippieSession = signal<ActiveHippieSession | null>(null);
   readonly activeSnippetSession = signal<ActiveSnippetSession | null>(null);
   readonly snippetChoiceIndex = signal<number>(0);
   readonly activeSnippetChoices = computed<readonly string[]>(() => {
@@ -4754,9 +4769,18 @@ export class SuperEditorComponent {
       this.completionResolveTimer = null;
     }
     this.completionOpen.set(false);
+    this.completionSmartMode.set(false);
+    this.completionExpectedTypeLabel.set(null);
+    this.completionSmartFallbackMessage.set(null);
     this.completionRawItems = [];
     this.completionIsIncomplete = false;
     this.completionAnchorLine = -1;
+  }
+
+  resetHippieSession(): void {
+    if (this.activeHippieSession() !== null) {
+      this.activeHippieSession.set(null);
+    }
   }
 
   toggleCompletionDocs(): void {
@@ -4889,8 +4913,152 @@ export class SuperEditorComponent {
     }
   }
 
+  async triggerSmartCompletions(): Promise<void> {
+    const secondInvocation = this.completionOpen() && this.completionSmartMode();
+    await this.triggerCompletions({
+      triggerKind: 1,
+      smartMode: true,
+      secondInvocation,
+    });
+  }
+
+  async completeCurrentStatement(): Promise<boolean> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame || !this.guardWritable()) return false;
+    this.closeCompletionPopup();
+    this.resetHippieSession();
+    this.dismissSnippetSession();
+
+    const text = await this.ensureIntelligenceText(true);
+    const edit = this.intelligence.completeCurrentStatement
+      ? await this.intelligence.completeCurrentStatement(
+          text,
+          frame.language,
+          frame.caret,
+          frame.indentStyle,
+        )
+      : completeCurrentStatementClient(text, frame.language, frame.caret, frame.indentStyle);
+    if (!edit || !edit.changed || edit.edits.length === 0) {
+      return false;
+    }
+
+    let nextFrame: ViewportFrame;
+    if (this.backend.applyBatchEdits) {
+      nextFrame = await this.backend.applyBatchEdits(id, edit.edits, edit.edits.length - 1);
+    } else {
+      const first = edit.edits[0]!;
+      nextFrame = await this.backend.replaceRange(id, first.start, first.end, first.newText);
+    }
+    nextFrame = await this.backend.setCaret(id, edit.nextCaret);
+    this.primaryFrame.set(nextFrame);
+    this.promotePreviewTab(id);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    this.focusImeInput();
+    return true;
+  }
+
+  async triggerHippieCompletion(direction: 1 | -1 = 1): Promise<boolean> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    if (!id || !frame || !this.guardWritable()) return false;
+    this.closeCompletionPopup();
+
+    const existing = this.activeHippieSession();
+    if (
+      existing &&
+      existing.bufferId === id &&
+      existing.candidates.length > 0 &&
+      existing.currentEnd.line === frame.caret.line &&
+      existing.currentEnd.column === frame.caret.column
+    ) {
+      const len = existing.candidates.length;
+      const nextIdx = (existing.activeIndex + direction + len) % len;
+      const nextWord = existing.candidates[nextIdx]!.word;
+      // Undo previous cycle insertion so a single Undo always restores the original prefix
+      await this.backend.undo(id);
+      const replaceEnd: EditorPosition = {
+        line: existing.replaceStart.line,
+        column: existing.replaceStart.column + existing.prefix.length,
+      };
+      let nextFrame = await this.backend.replaceRange(
+        id,
+        existing.replaceStart,
+        replaceEnd,
+        nextWord,
+      );
+      const nextCaret: EditorPosition = {
+        line: existing.replaceStart.line,
+        column: existing.replaceStart.column + nextWord.length,
+      };
+      nextFrame = await this.backend.setCaret(id, nextCaret);
+      this.activeHippieSession.set({
+        ...existing,
+        currentEnd: nextCaret,
+        activeIndex: nextIdx,
+      });
+      this.primaryFrame.set(nextFrame);
+      await this.syncActiveBufferText();
+      this.focusImeInput();
+      return true;
+    }
+
+    const activeText = await this.ensureIntelligenceText(true);
+    const otherBuffers: [string, string][] = [];
+    for (const buf of this.buffers()) {
+      if (buf.id === id) continue;
+      try {
+        const bufText = await this.backend.getBufferText(buf.id);
+        if (bufText) {
+          otherBuffers.push([buf.id, bufText]);
+        }
+      } catch {
+        // Ignore unreadable/closed tab during hippie scan
+      }
+    }
+
+    const result = this.intelligence.provideHippieCandidates
+      ? await this.intelligence.provideHippieCandidates(activeText, frame.caret, otherBuffers)
+      : collectHippieCandidatesClient(activeText, frame.caret, otherBuffers, 64);
+
+    if (!result || result.candidates.length === 0) {
+      this.resetHippieSession();
+      return false;
+    }
+
+    const initialIdx = direction > 0 ? 0 : result.candidates.length - 1;
+    const chosenWord = result.candidates[initialIdx]!.word;
+    let nextFrame = await this.backend.replaceRange(
+      id,
+      result.replaceStart,
+      result.replaceEnd,
+      chosenWord,
+    );
+    const nextCaret: EditorPosition = {
+      line: result.replaceStart.line,
+      column: result.replaceStart.column + chosenWord.length,
+    };
+    nextFrame = await this.backend.setCaret(id, nextCaret);
+    this.activeHippieSession.set({
+      bufferId: id,
+      prefix: result.prefix,
+      replaceStart: result.replaceStart,
+      currentEnd: nextCaret,
+      candidates: result.candidates,
+      activeIndex: initialIdx,
+    });
+    this.primaryFrame.set(nextFrame);
+    this.promotePreviewTab(id);
+    await this.refreshBufferList();
+    await this.syncActiveBufferText();
+    this.focusImeInput();
+    return true;
+  }
+
   async triggerCompletions(options?: EditorCompletionRequestOptions): Promise<void> {
     this.cancelAutoPopupTimer();
+    this.resetHippieSession();
     const frame = this.primaryFrame();
     if (!frame) return;
     const reqSeq = ++this.completionQuerySeq;
@@ -4905,6 +5073,10 @@ export class SuperEditorComponent {
 
     let rawItems: readonly EditorCompletionItem[];
     let isIncomplete = false;
+    let smartMode = Boolean(options?.smartMode);
+    let expectedTypeName: string | null = null;
+    let smartFallbackMessage: string | null = null;
+    let isPathCompletion = false;
 
     if (this.intelligence.provideCompletionList) {
       const result = await this.intelligence.provideCompletionList(
@@ -4917,15 +5089,76 @@ export class SuperEditorComponent {
       );
       rawItems = result.items;
       isIncomplete = result.isIncomplete;
+      smartMode = result.smartMode ?? smartMode;
+      expectedTypeName = result.expectedTypeName ?? null;
+      smartFallbackMessage = result.smartFallbackMessage ?? null;
+      isPathCompletion = Boolean(result.isPathCompletion);
     } else {
-      rawItems = await this.intelligence.provideCompletions(
-        text,
-        frame.language,
-        frame.caret,
-        prefix,
-        filePath,
-        options,
-      );
+      const pathCtx = detectPathCompletionContext(text, frame.language, frame.caret);
+      if (pathCtx && this.intelligence.providePathCompletions) {
+        const pathItems = await this.intelligence.providePathCompletions(
+          text,
+          frame.language,
+          frame.caret,
+          filePath,
+        );
+        if (pathItems.length > 0) {
+          rawItems = pathItems;
+          isPathCompletion = true;
+        } else {
+          rawItems = await this.intelligence.provideCompletions(
+            text,
+            frame.language,
+            frame.caret,
+            prefix,
+            filePath,
+            options,
+          );
+        }
+      } else {
+        rawItems = await this.intelligence.provideCompletions(
+          text,
+          frame.language,
+          frame.caret,
+          prefix,
+          filePath,
+          options,
+        );
+      }
+
+      if (smartMode && !isPathCompletion) {
+        let hint = this.intelligence.analyzeExpectedType
+          ? await this.intelligence.analyzeExpectedType(text, frame.language, frame.caret)
+          : analyzeExpectedTypeClient(text, frame.language, frame.caret);
+        if (hint && hint.contextKind === 'callArgument' && !hint.typeName) {
+          const sig = await this.intelligence.provideSignatureHelp(
+            text,
+            frame.language,
+            frame.caret,
+            filePath,
+          );
+          hint = enrichExpectedTypeFromSignatureHelp(hint, sig);
+        }
+        if (hint) {
+          expectedTypeName =
+            hint.typeName ??
+            (hint.isBooleanContext
+              ? frame.language === 'rust'
+                ? 'bool'
+                : 'boolean'
+              : hint.isNumericContext
+                ? 'number'
+                : null);
+          const filteredSmart = applySmartTypeMatching(
+            rawItems,
+            hint,
+            true,
+            Boolean(options?.secondInvocation),
+          );
+          rawItems = filteredSmart.items;
+          smartFallbackMessage = filteredSmart.fallbackMessage ?? null;
+        }
+      }
     }
 
     if (this.destroyed || reqSeq !== this.completionQuerySeq) {
@@ -4937,8 +5170,13 @@ export class SuperEditorComponent {
     this.completionAnchorLine = frame.caret.line;
     this.completionAnchorCol = Math.max(1, frame.caret.column - wordPrefix.length);
     this.completionAnchorPrefixLen = wordPrefix.length;
+    this.completionSmartMode.set(smartMode);
+    this.completionExpectedTypeLabel.set(expectedTypeName);
+    this.completionSmartFallbackMessage.set(smartFallbackMessage);
 
-    const ranked = this.filterCompletionItemsLocally(frame.language, wordPrefix, rawItems);
+    const ranked = isPathCompletion
+      ? rawItems
+      : this.filterCompletionItemsLocally(frame.language, wordPrefix, rawItems);
     this.completionItems.set(ranked);
     this.completionIndex.set(0);
     this.completionOpen.set(ranked.length > 0);
@@ -5117,6 +5355,11 @@ export class SuperEditorComponent {
     await this.refreshBufferList();
     await this.syncActiveBufferText();
     this.focusImeInput();
+
+    // Selecting a directory in File-Path Completion appends `/` and keeps popup open for the next level
+    if (resolved.kind === 'folder' && primaryText.endsWith('/')) {
+      void this.triggerCompletions({ triggerKind: 2, triggerCharacter: '/' });
+    }
   }
 
   dismissSnippetSession(): void {
@@ -6755,7 +6998,7 @@ export class SuperEditorComponent {
         this.toggleCompletionDocs();
         return;
       }
-      if (key === 'Enter') {
+      if (key === 'Enter' && !mod && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         this.lastHandledEnterAt = performance.now();
         const chosen = this.completionItems()[this.completionIndex()];
@@ -6830,10 +7073,44 @@ export class SuperEditorComponent {
       }
     }
 
-    // IntelliSense, Quick Fix, Peek, Rename
+    // IntelliSense, Smart Completion, Complete Statement, Hippie Expand, Quick Fix, Peek, Rename
+    const isHippieShortcut =
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      (key === '/' || key === '?' || event.code === 'Slash');
+    if (isHippieShortcut) {
+      event.preventDefault();
+      void this.enqueueEdit(async () => {
+        await this.triggerHippieCompletion(event.shiftKey ? -1 : 1);
+      });
+      return;
+    }
+    if (
+      key !== 'Shift' &&
+      key !== 'Alt' &&
+      key !== 'Control' &&
+      key !== 'Meta' &&
+      this.activeHippieSession() !== null
+    ) {
+      this.resetHippieSession();
+    }
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && key === ' ') {
+      event.preventDefault();
+      void this.triggerSmartCompletions();
+      return;
+    }
+    if (mod && event.shiftKey && !event.altKey && key === 'Enter') {
+      event.preventDefault();
+      this.lastHandledEnterAt = performance.now();
+      void this.enqueueEdit(async () => {
+        await this.completeCurrentStatement();
+      });
+      return;
+    }
     if (event.ctrlKey && !event.shiftKey && key === ' ') {
       event.preventDefault();
-      const secondInvocation = this.completionOpen();
+      const secondInvocation = this.completionOpen() && !this.completionSmartMode();
       void this.triggerCompletions({ triggerKind: 1, secondInvocation });
       return;
     }
@@ -7556,6 +7833,9 @@ export class SuperEditorComponent {
       const id = this.bufferIdForPane(pane);
       if (!id || !this.guardWritable()) return;
       const viewId = this.viewIdForPane(pane);
+      if (pane === 'primary') {
+        this.resetHippieSession();
+      }
 
       // Optional commitCharacters auto-accept (WebStorm setting, off by default)
       if (
@@ -7618,12 +7898,22 @@ export class SuperEditorComponent {
           text === '.' ||
           text === ':' ||
           text === '<' ||
+          text === '/' ||
           (text === '@' && isJsDocLanguage(frame.language));
         const isIdentifierChar = text.length === 1 && /^[\p{L}\p{N}_$]$/u.test(text);
 
         if (isTriggerChar) {
           this.cancelAutoPopupTimer();
-          void this.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
+          if (text === '/') {
+            const full = await this.ensureIntelligenceText(true);
+            if (detectPathCompletionContext(full, frame.language, frame.caret)) {
+              void this.triggerCompletions({ triggerKind: 2, triggerCharacter: '/' });
+            } else if (this.completionOpen()) {
+              this.closeCompletionPopup();
+            }
+          } else {
+            void this.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
+          }
         } else if (isIdentifierChar) {
           if (this.completionOpen()) {
             this.refreshOpenCompletionAfterEdit(frame, false);

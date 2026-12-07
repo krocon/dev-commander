@@ -328,6 +328,86 @@ export interface LspLiveTemplateEntry {
   readonly enabled: boolean;
 }
 
+export type LspExpectedTypeCategory =
+  | 'unknown'
+  | 'boolean'
+  | 'number'
+  | 'string'
+  | 'array'
+  | 'object'
+  | 'function'
+  | 'promise'
+  | 'option'
+  | 'result'
+  | 'enum'
+  | 'class'
+  | 'interface'
+  | 'struct'
+  | 'custom';
+
+export type LspExpectedTypeContextKind =
+  | 'declaration'
+  | 'assignment'
+  | 'return'
+  | 'callArgument'
+  | 'condition'
+  | 'propertyValue'
+  | 'unknown';
+
+export interface LspExpectedTypeHint {
+  readonly typeName?: string | null;
+  readonly category: LspExpectedTypeCategory;
+  readonly contextKind: LspExpectedTypeContextKind;
+  readonly isBooleanContext: boolean;
+  readonly isNumericContext: boolean;
+  readonly confidence: number;
+  readonly argIndex?: number | null;
+  readonly propertyName?: string | null;
+}
+
+export interface LspEditorPos1Based {
+  readonly line: number;
+  readonly column: number;
+}
+
+export interface LspBatchTextEdit {
+  readonly start: LspEditorPos1Based;
+  readonly end: LspEditorPos1Based;
+  readonly newText: string;
+  readonly utf16Columns?: boolean;
+}
+
+export interface LspStatementCompletionEdit {
+  readonly edits: readonly LspBatchTextEdit[];
+  readonly nextCaret: LspEditorPos1Based;
+  readonly description: string;
+  readonly changed: boolean;
+}
+
+export interface LspHippieCandidate {
+  readonly word: string;
+  readonly sourceBufferId?: string | null;
+  readonly lineDistance: number;
+  readonly aboveCaret: boolean;
+}
+
+export interface LspHippieCompletionResult {
+  readonly prefix: string;
+  readonly replaceStart: LspEditorPos1Based;
+  readonly replaceEnd: LspEditorPos1Based;
+  readonly candidates: readonly LspHippieCandidate[];
+}
+
+export interface LspPathCompletionItem {
+  readonly label: string;
+  readonly insertText: string;
+  readonly kind: string;
+  readonly detail?: string | null;
+  readonly isDir: boolean;
+  readonly replaceStart: LspEditorPos1Based;
+  readonly replaceEnd: LspEditorPos1Based;
+}
+
 export interface LspBackendApi {
   readonly isDesktopLive?: boolean;
   setWorkspaceRoot?(root: string): void;
@@ -364,6 +444,30 @@ export interface LspBackendApi {
   ): Promise<LspParsedSnippet>;
   loadLiveTemplates?(): Promise<readonly LspLiveTemplateEntry[]>;
   saveLiveTemplates?(templates: readonly LspLiveTemplateEntry[]): Promise<void>;
+  analyzeExpectedType?(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<LspExpectedTypeHint>;
+  completeStatement?(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspStatementCompletionEdit>;
+  hippieCandidates?(
+    text: string,
+    position: LspEditorPos1Based,
+    otherBuffers?: readonly (readonly [string, string])[],
+    maxCandidates?: number,
+  ): Promise<LspHippieCompletionResult>;
+  pathCompletions?(
+    workspaceRoot: string,
+    filePath: string,
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<readonly LspPathCompletionItem[]>;
   requestHover(uri: string, position: LspPosition): Promise<LspHover | null>;
   requestSignatureHelp?(uri: string, position: LspPosition): Promise<LspSignatureHelp | null>;
   requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;

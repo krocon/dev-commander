@@ -12,12 +12,16 @@ import {
   LspCompletionList,
   LspCompletionRankCandidate,
   LspDiagnostic,
+  LspEditorPos1Based,
   LspEvent,
+  LspExpectedTypeHint,
+  LspHippieCompletionResult,
   LspHover,
   LspInlayHint,
   LspLiveTemplateEntry,
   LspLocation,
   LspParsedSnippet,
+  LspPathCompletionItem,
   LspPosition,
   LspRange,
   LspScoredCompletion,
@@ -27,6 +31,7 @@ import {
   LspServerStatus,
   LspSignatureHelp,
   LspSnippetContext,
+  LspStatementCompletionEdit,
   LspTextEdit,
   LspWorkspaceEdit,
   ProblemsScope,
@@ -902,6 +907,70 @@ export class LspService {
       return;
     }
     await this.backend.saveLiveTemplates(templates);
+  }
+
+  async analyzeExpectedType(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<LspExpectedTypeHint | null> {
+    if (!this.backend.analyzeExpectedType) {
+      return null;
+    }
+    try {
+      return await this.backend.analyzeExpectedType(text, language, position);
+    } catch {
+      return null;
+    }
+  }
+
+  async completeStatement(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspStatementCompletionEdit | null> {
+    if (!this.backend.completeStatement) {
+      return null;
+    }
+    try {
+      return await this.backend.completeStatement(text, language, position, indentStyle);
+    } catch {
+      return null;
+    }
+  }
+
+  async hippieCandidates(
+    text: string,
+    position: LspEditorPos1Based,
+    otherBuffers?: readonly (readonly [string, string])[],
+    maxCandidates = 64,
+  ): Promise<LspHippieCompletionResult | null> {
+    if (!this.backend.hippieCandidates) {
+      return null;
+    }
+    try {
+      return await this.backend.hippieCandidates(text, position, otherBuffers, maxCandidates);
+    } catch {
+      return null;
+    }
+  }
+
+  async pathCompletions(
+    filePath: string,
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<readonly LspPathCompletionItem[]> {
+    const wsRoot = this.workspaceRootSignal();
+    if (!wsRoot || !filePath || !this.backend.pathCompletions) {
+      return [];
+    }
+    try {
+      return await this.backend.pathCompletions(wsRoot, filePath, text, language, position);
+    } catch {
+      return [];
+    }
   }
 
   async requestHover(filePath: string, position: LspPosition): Promise<LspHover | null> {

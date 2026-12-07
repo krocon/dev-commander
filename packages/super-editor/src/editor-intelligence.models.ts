@@ -1,8 +1,11 @@
 import { InjectionToken } from '@angular/core';
-import { EditorPosition, EncodingKind, LanguageId } from './editor-backend.api';
+import { EditorPosition, EncodingKind, IndentStyle, LanguageId } from './editor-backend.api';
 import { buildEmmetCompletionItems } from './emmet-completion.helper';
+import { HippieCompletionResult } from './hippie-completion.helper';
 import { buildJsDocCodeAction, buildJsDocTagCompletions } from './jsdoc.helper';
+import { ExpectedTypeHint } from './smart-completion.helper';
 import { previewSnippetExpanded } from './snippet-session.helper';
+import { StatementCompletionEdit } from './statement-complete.helper';
 
 /** Git working-tree file status used for WebStorm-style file/tab text coloring. */
 export type EditorGitFileStatus =
@@ -151,11 +154,16 @@ export interface EditorCompletionRequestOptions {
   readonly triggerKind?: 1 | 2 | 3;
   readonly triggerCharacter?: string;
   readonly secondInvocation?: boolean;
+  readonly smartMode?: boolean;
 }
 
 export interface EditorCompletionListResult {
   readonly isIncomplete: boolean;
   readonly items: readonly EditorCompletionItem[];
+  readonly smartMode?: boolean;
+  readonly expectedTypeName?: string | null;
+  readonly smartFallbackMessage?: string;
+  readonly isPathCompletion?: boolean;
 }
 
 export interface EditorWorkspaceEditPayload {
@@ -402,6 +410,28 @@ export interface EditorIntelligenceProvider {
     filePath: string,
     language: LanguageId,
   ): Promise<readonly EditorTextEdit[]>;
+  analyzeExpectedType?(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<ExpectedTypeHint | null>;
+  completeCurrentStatement?(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    indentStyle?: IndentStyle,
+  ): Promise<StatementCompletionEdit | null>;
+  provideHippieCandidates?(
+    text: string,
+    pos: EditorPosition,
+    otherBuffers?: readonly (readonly [string, string])[],
+  ): Promise<HippieCompletionResult | null>;
+  providePathCompletions?(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    filePath?: string,
+  ): Promise<readonly EditorCompletionItem[]>;
 }
 
 /**

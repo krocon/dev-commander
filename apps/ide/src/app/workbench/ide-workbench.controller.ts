@@ -2375,6 +2375,18 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('code.completion', () => {
       void this.editorRef()?.triggerCompletions();
     });
+    this.actionCatalog.registerHandler('code.smartCompletion', () => {
+      void this.editorRef()?.triggerSmartCompletions();
+    });
+    this.actionCatalog.registerHandler('code.completeStatement', () => {
+      void this.editorRef()?.completeCurrentStatement();
+    });
+    this.actionCatalog.registerHandler('code.hippieCompletion', () => {
+      void this.editorRef()?.triggerHippieCompletion(1);
+    });
+    this.actionCatalog.registerHandler('code.hippieCompletionBackward', () => {
+      void this.editorRef()?.triggerHippieCompletion(-1);
+    });
     this.actionCatalog.registerHandler('code.inspectCode', () => {
       this.openAnalysisSection('metrics');
       this.ensureBottomTool('problems');

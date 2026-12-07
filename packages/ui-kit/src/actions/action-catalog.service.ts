@@ -752,6 +752,50 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     separatorBefore: true,
   },
   {
+    id: 'code.smartCompletion',
+    title: 'Code Completion: Type-Matching',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+Shift+Space',
+      'webstorm-win-linux': 'Ctrl+Shift+Space',
+      vscode: 'Ctrl+Shift+Space',
+    },
+  },
+  {
+    id: 'code.completeStatement',
+    title: 'Complete Current Statement',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Shift+Cmd+Enter',
+      'webstorm-win-linux': 'Ctrl+Shift+Enter',
+      vscode: 'Shift+Cmd+Enter',
+    },
+  },
+  {
+    id: 'code.hippieCompletion',
+    title: 'Code Completion: Cyclic Expand Word',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+/',
+      'webstorm-win-linux': 'Alt+/',
+      vscode: 'Alt+/',
+    },
+  },
+  {
+    id: 'code.hippieCompletionBackward',
+    title: 'Code Completion: Cyclic Expand Word (Backward)',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+/',
+      'webstorm-win-linux': 'Alt+Shift+/',
+      vscode: 'Alt+Shift+/',
+    },
+  },
+  {
     id: 'code.inspectCode',
     title: 'Inspect Code...',
     category: 'Code',

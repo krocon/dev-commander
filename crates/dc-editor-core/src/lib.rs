@@ -9,11 +9,14 @@ pub mod ast;
 pub mod brackets;
 pub mod deco;
 pub mod document;
+pub mod expected_type;
 pub mod extras;
 pub mod folding;
 pub mod gutter;
 pub mod highlight;
+pub mod hippie;
 pub mod ops;
+pub mod path_completion;
 pub mod postfix;
 pub mod read_only_encoding;
 pub mod search;
@@ -21,6 +24,7 @@ pub mod semantic;
 pub mod session;
 pub mod snippets;
 pub mod ssr;
+pub mod statement_complete;
 pub mod sticky;
 pub mod structured;
 pub mod treesitter;
@@ -44,6 +48,10 @@ pub use document::{
     CoalesceKind, Document, EditChange, EditDelta, EditTransaction, EditorPosition, EncodingKind,
     LineEnding, UndoStack, decode_bytes, detect_line_ending, encode_text,
 };
+pub use expected_type::{
+    ExpectedTypeCategory, ExpectedTypeContextKind, ExpectedTypeHint, analyze_expected_type,
+    classify_type_name, types_are_compatible, unwrap_type_wrappers,
+};
 pub use extras::{
     ColorSwatch, CommentStyle, CompletionItem, FrameColorSwatch, SnippetExpansion, TabStop,
     comment_style_for, complete_words, detect_runnable_script, expand_snippet, extract_css_colors,
@@ -55,9 +63,16 @@ pub use gutter::{
     compute_gutter_display_number, compute_overview_stripes, extract_gutter_markers,
 };
 pub use highlight::{HighlightSpan, Highlighter, LanguageId, LexState, TokenKind, tokenize_line};
+pub use hippie::{
+    HippieCandidate, HippieCompletionResult, HippieCycleSession, collect_hippie_candidates,
+};
 pub use ops::{
     convert_indents, duplicate_line_or_selection, expand_word_selection, indent_lines, join_lines,
     reverse_lines, sort_lines, toggle_case, transpose_lines, unindent_lines,
+};
+pub use path_completion::{
+    PathCompletionContext, PathCompletionItem, detect_path_completion_context,
+    resolve_path_completions,
 };
 pub use postfix::{
     InjectedLanguageSpan, PostfixExpansion, detect_injected_languages, expand_postfix,
@@ -88,6 +103,7 @@ pub use snippets::{
     load_user_live_templates, parse_snippet, save_user_live_templates,
 };
 pub use ssr::{SsrMatch, structural_replace, structural_search};
+pub use statement_complete::{StatementCompletionEdit, complete_current_statement};
 pub use sticky::{StickyLine, compute_sticky_lines};
 pub use treesitter::{
     IncrementalTsState, MAX_TREESITTER_BYTES, parse_with_tree_sitter,

@@ -37,6 +37,17 @@ import { renderMarkdownGfm } from './structured-modes';
       [style.top.px]="position().topPx"
     >
       <div class="ov-comp-main">
+        @if (smartMode()) {
+          <div class="ov-comp-smart-bar" role="status" aria-live="polite">
+            <span class="ov-comp-smart-badge">Smart</span>
+            @if (expectedTypeLabel(); as expectedType) {
+              <span class="ov-comp-smart-type">Expected: {{ expectedType }}</span>
+            }
+          </div>
+        }
+        @if (smartFallbackMessage(); as fallbackMsg) {
+          <div class="ov-comp-smart-fallback">{{ fallbackMsg }}</div>
+        }
         <div class="ov-comp-list">
           @for (
             item of items();
@@ -57,6 +68,7 @@ import { renderMarkdownGfm } from './structured-modes';
               [id]="'dc-comp-opt-' + idx"
               [class.active]="idx === activeIndex()"
               [class.deprecated]="item.deprecated"
+              [class.smart-match]="smartMode() && item.matchesExpectedType"
               [attr.aria-selected]="idx === activeIndex()"
               (mouseenter)="activeIndexChange.emit(idx)"
               (click)="accepted.emit(item)"
@@ -163,6 +175,48 @@ import { renderMarkdownGfm } from './structured-modes';
     .ov-comp-row.deprecated .ov-comp-label {
       text-decoration: line-through;
       opacity: 0.72;
+    }
+
+    .ov-comp-row.smart-match {
+      border-left: 2px solid var(--dc-accent);
+      padding-left: 6px;
+    }
+
+    .ov-comp-smart-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-size: 10px;
+    }
+
+    .ov-comp-smart-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 5px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-accent);
+      color: var(--dc-accent);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .ov-comp-smart-type {
+      font-family: var(--dc-font-mono);
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ov-comp-smart-fallback {
+      padding: 3px 8px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      font-size: 10px;
     }
 
     .ov-comp-label-wrap {
@@ -308,6 +362,9 @@ export class EditorCompletionPopupComponent {
   readonly items = input.required<readonly EditorCompletionItem[]>();
   readonly activeIndex = input<number>(0);
   readonly showDocs = input<boolean>(true);
+  readonly smartMode = input<boolean>(false);
+  readonly expectedTypeLabel = input<string | null>(null);
+  readonly smartFallbackMessage = input<string | null>(null);
   readonly anchorLeft = input<number>(72);
   readonly anchorTop = input<number>(28);
   readonly lineHeightPx = input<number>(20);

@@ -28,11 +28,22 @@ import {
   EditorSignatureHelp,
   EditorTextEdit,
   EditorWorkspaceEditPayload,
+  ExpectedTypeHint,
+  HippieCompletionResult,
+  IndentStyle,
   LanguageId,
   LiveTemplateRegistryService,
+  StatementCompletionEdit,
+  analyzeExpectedTypeClient,
+  applySmartTypeMatching,
   buildEmmetCompletionItems,
   buildJsDocTagCompletions,
   buildPostfixCompletionItems,
+  collectHippieCandidatesClient,
+  completeCurrentStatementClient,
+  detectPathCompletionContext,
+  enrichExpectedTypeFromSignatureHelp,
+  mapPathDtoToCompletionItem,
 } from '@dev-commander/super-editor';
 
 function inferCompletionContext(
@@ -266,6 +277,65 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     void this.lsp.recordCompletionSelection(language, symbol);
   }
 
+  async analyzeExpectedType(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+  ): Promise<ExpectedTypeHint | null> {
+    if (this.lsp.isDesktopLive()) {
+      const fromRust = await this.lsp.analyzeExpectedType(text, language, pos);
+      if (fromRust) {
+        return fromRust;
+      }
+    }
+    return analyzeExpectedTypeClient(text, language, pos);
+  }
+
+  async completeCurrentStatement(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    indentStyle?: IndentStyle,
+  ): Promise<StatementCompletionEdit | null> {
+    if (this.lsp.isDesktopLive()) {
+      const fromRust = await this.lsp.completeStatement(text, language, pos, indentStyle);
+      if (fromRust) {
+        return fromRust;
+      }
+    }
+    return completeCurrentStatementClient(text, language, pos, indentStyle);
+  }
+
+  async provideHippieCandidates(
+    text: string,
+    pos: EditorPosition,
+    otherBuffers: readonly (readonly [string, string])[] = [],
+  ): Promise<HippieCompletionResult | null> {
+    if (this.lsp.isDesktopLive()) {
+      const fromRust = await this.lsp.hippieCandidates(text, pos, otherBuffers, 64);
+      if (fromRust) {
+        return fromRust;
+      }
+    }
+    return collectHippieCandidatesClient(text, pos, otherBuffers, 64);
+  }
+
+  async providePathCompletions(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    filePath?: string,
+  ): Promise<readonly EditorCompletionItem[]> {
+    if (!filePath || !detectPathCompletionContext(text, language, pos)) {
+      return [];
+    }
+    if (this.lsp.isDesktopLive()) {
+      const dtos = await this.lsp.pathCompletions(filePath, text, language, pos);
+      return dtos.map(mapPathDtoToCompletionItem);
+    }
+    return [];
+  }
+
   async provideCompletionList(
     text: string,
     language: LanguageId,
@@ -279,6 +349,18 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     const jsDocTags = buildJsDocTagCompletions(text, language, pos);
     if (jsDocTags.length > 0) {
       return { isIncomplete: false, items: jsDocTags };
+    }
+
+    // Confined File-Path & Import-Alias Completion inside string literals
+    const pathCtx = detectPathCompletionContext(text, language, pos);
+    if (pathCtx && filePath) {
+      const pathItems = await this.providePathCompletions(text, language, pos, filePath);
+      if (reqSeq !== this.completionRequestSeq) {
+        return { isIncomplete: false, items: [] };
+      }
+      if (pathItems.length > 0) {
+        return { isIncomplete: false, items: pathItems, isPathCompletion: true };
+      }
     }
 
     const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
@@ -377,6 +459,46 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       }
     }
 
+    // Expected-type analysis & Smart Type-Matching filter (Prompt 004)
+    const smartMode = Boolean(options?.smartMode);
+    let expectedTypeHint: ExpectedTypeHint | null = null;
+    let smartFallbackMessage: string | undefined;
+    if (smartMode || combined.length > 0) {
+      let hint = await this.analyzeExpectedType(text, language, pos);
+      if (reqSeq !== this.completionRequestSeq) {
+        return { isIncomplete: false, items: [] };
+      }
+      if (hint && hint.contextKind === 'callArgument' && !hint.typeName) {
+        const sig = await this.provideSignatureHelp(text, language, pos, filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+        hint = enrichExpectedTypeFromSignatureHelp(hint, sig);
+      }
+      if (hint) {
+        expectedTypeHint = hint;
+        const smartResult = applySmartTypeMatching(
+          combined,
+          hint,
+          smartMode,
+          Boolean(options?.secondInvocation),
+        );
+        combined = [...smartResult.items];
+        smartFallbackMessage = smartResult.fallbackMessage;
+      }
+    }
+    const expectedTypeName =
+      expectedTypeHint?.typeName ??
+      (expectedTypeHint?.isBooleanContext
+        ? language === 'rust'
+          ? 'bool'
+          : 'boolean'
+        : expectedTypeHint?.isNumericContext
+          ? language === 'rust'
+            ? 'number'
+            : 'number'
+          : null);
+
     // Rank through Rust CompletionFrecencyScorer when available on desktop, else local scorer.
     if (combined.length > 0 && this.lsp.isDesktopLive()) {
       const candidates = combined.map((c) => ({
@@ -415,7 +537,13 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           }
         }
         if (ordered.length > 0) {
-          return { isIncomplete, items: ordered };
+          return {
+            isIncomplete,
+            items: ordered,
+            smartMode,
+            expectedTypeName,
+            smartFallbackMessage,
+          };
         }
       }
     }
@@ -427,6 +555,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         filterNonMatching: false,
         limit: 200,
       }),
+      smartMode,
+      expectedTypeName,
+      smartFallbackMessage,
     };
   }
 

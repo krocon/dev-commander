@@ -190,12 +190,16 @@ import {
   LspCompletionRankCandidate,
   LspDecodedSemanticToken,
   LspDiagnostic,
+  LspEditorPos1Based,
   LspEvent,
+  LspExpectedTypeHint,
+  LspHippieCompletionResult,
   LspHover,
   LspInlayHint,
   LspLiveTemplateEntry,
   LspLocation,
   LspParsedSnippet,
+  LspPathCompletionItem,
   LspPosition,
   LspPrepareRenameResult,
   LspRange,
@@ -205,6 +209,7 @@ import {
   LspServerStatus,
   LspSignatureHelp,
   LspSnippetContext,
+  LspStatementCompletionEdit,
   LspTextEdit,
   LspWorkspaceEdit,
   McpIdeToolDescriptor,
@@ -1003,6 +1008,62 @@ export class TauriLspBackend implements LspBackendApi {
     await invokeCommand<void>('editor_save_live_templates', {
       templates,
       configDir: null,
+    });
+  }
+
+  async analyzeExpectedType(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<LspExpectedTypeHint> {
+    return invokeCommand<LspExpectedTypeHint>('editor_expected_type', {
+      text,
+      language,
+      position,
+    });
+  }
+
+  async completeStatement(
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+    indentStyle?: { readonly useTabs: boolean; readonly size: number },
+  ): Promise<LspStatementCompletionEdit> {
+    return invokeCommand<LspStatementCompletionEdit>('editor_complete_statement', {
+      text,
+      language,
+      position,
+      indentStyle: indentStyle ?? null,
+    });
+  }
+
+  async hippieCandidates(
+    text: string,
+    position: LspEditorPos1Based,
+    otherBuffers?: readonly (readonly [string, string])[],
+    maxCandidates = 64,
+  ): Promise<LspHippieCompletionResult> {
+    return invokeCommand<LspHippieCompletionResult>('editor_hippie_candidates', {
+      text,
+      position,
+      otherBuffers: otherBuffers ?? null,
+      maxCandidates,
+    });
+  }
+
+  async pathCompletions(
+    workspaceRoot: string,
+    filePath: string,
+    text: string,
+    language: string,
+    position: LspEditorPos1Based,
+  ): Promise<readonly LspPathCompletionItem[]> {
+    return invokeCommand<LspPathCompletionItem[]>('editor_path_completions', {
+      workspaceRoot,
+      filePath,
+      text,
+      language,
+      position,
     });
   }
 
