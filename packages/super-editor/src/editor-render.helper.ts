@@ -214,6 +214,91 @@ export interface BuildRenderedOptions {
   readonly lineHeightPx: number;
 }
 
+const EDITOR_TODO_TAG_COLON_RE = /\b(?:TODO|FIXME|HACK|BUG|NOTE)\b(?:\([^)]*\))?\s*:/i;
+const EDITOR_TODO_TAG_UPPER_RE = /\b(?:TODO|FIXME|HACK|BUG|NOTE)\b(?:\([^)]*\))?(?:\s|$|\*\/|-->)/;
+
+function isTodoCommentText(commentText: string): boolean {
+  return EDITOR_TODO_TAG_COLON_RE.test(commentText) || EDITOR_TODO_TAG_UPPER_RE.test(commentText);
+}
+
+/**
+ * Identifies visible lines whose comment spans belong to single-line or multiline TODO comments.
+ */
+export function computeTodoCommentLines(
+  lines: ViewportFrame['lines'],
+  spansByLine: ViewportFrame['spans'],
+): ReadonlySet<number> {
+  const result = new Set<number>();
+  let activeContinuation: 'none' | 'block' | 'line' = 'none';
+  let lineCommentPrefix = '';
+  let lineBaseIndent = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line) continue;
+    const spans = spansByLine[i] ?? [];
+    const commentSpans = spans.filter((s) => s.tokenKind === 'comment');
+    if (commentSpans.length === 0) {
+      activeContinuation = 'none';
+      continue;
+    }
+    const commentText = commentSpans
+      .map((s) => sliceCodePoints(line.text, s.startCol, s.endCol))
+      .join(' ');
+    const trimmed = line.text.trim();
+
+    if (isTodoCommentText(commentText)) {
+      result.add(line.lineNumber);
+      const openIdx = line.text.indexOf('/*');
+      if (openIdx >= 0 && line.text.indexOf('*/', openIdx + 2) < 0) {
+        activeContinuation = 'block';
+      } else if (trimmed.startsWith('//') || trimmed.startsWith('--') || trimmed.startsWith('#')) {
+        const prefix = trimmed.startsWith('//') ? '//' : trimmed.startsWith('--') ? '--' : '#';
+        const rest = trimmed.slice(prefix.length);
+        const body = rest.replace(/^[ \t]+/, '');
+        activeContinuation = 'line';
+        lineCommentPrefix = prefix;
+        lineBaseIndent = rest.length - body.length;
+      } else {
+        activeContinuation = 'none';
+      }
+      continue;
+    }
+
+    if (activeContinuation === 'block') {
+      const closeIdx = line.text.indexOf('*/');
+      const beforeClose = closeIdx >= 0 ? line.text.slice(0, closeIdx) : line.text;
+      const body = beforeClose
+        .trim()
+        .replace(/^\*\s?/, '')
+        .trim();
+      if (body.length > 0) {
+        result.add(line.lineNumber);
+      } else {
+        activeContinuation = 'none';
+      }
+      if (closeIdx >= 0) {
+        activeContinuation = 'none';
+      }
+      continue;
+    }
+
+    if (activeContinuation === 'line' && trimmed.startsWith(lineCommentPrefix)) {
+      const rest = trimmed.slice(lineCommentPrefix.length);
+      const body = rest.replace(/^[ \t]+/, '');
+      const indent = rest.length - body.length;
+      if (body.trim().length > 0 && indent > lineBaseIndent) {
+        result.add(line.lineNumber);
+        continue;
+      }
+    }
+
+    activeContinuation = 'none';
+  }
+
+  return result;
+}
+
 function sliceSegmentsForRange(
   lineNumber: number,
   text: string,
@@ -223,6 +308,7 @@ function sliceSegmentsForRange(
   lineDecos: readonly FrameDecoration[],
   lineBrackets: Map<number, BracketColorInfo> | undefined,
   showWhitespace: boolean,
+  isTodoCommentLine = false,
 ): RenderedSegment[] {
   const boundaries = new Set<number>([rangeStartCp, rangeEndCp]);
   for (const span of lineSpans) {
@@ -263,10 +349,16 @@ function sliceSegmentsForRange(
       ? rawSeg.replace(/ /g, '\u00b7').replace(/\t/g, '\u2192 ')
       : rawSeg;
 
+    const baseTokenClass = spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain';
+    const tokenClass =
+      isTodoCommentLine && spanMatch?.tokenKind === 'comment' && rawSeg.trim() !== '*/'
+        ? 'syn-todo'
+        : baseTokenClass;
+
     segments.push({
       key: `${lineNumber}:${start}-${end}`,
       text: displaySeg,
-      tokenClass: spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain',
+      tokenClass,
       decoClass: decoMatch ? DECO_CLASS_MAP[decoMatch.kind] : '',
       bracketClass: brInfo
         ? brInfo.unmatched
@@ -291,6 +383,8 @@ export function buildRenderedLines(
   const activeLine = frame.caret.line;
   const activeLineNumbers = new Set(frame.carets.map((c) => c.head.line));
   const tabSize = Math.max(1, frame.indentStyle.size);
+
+  const todoHighlightedLines = computeTodoCommentLines(frame.lines, frame.spans);
 
   const caretsByLine = new Map<number, number[]>();
   const caretCoordsByLine = new Map<number, WrappedCaretCoords[]>();
@@ -439,6 +533,7 @@ export function buildRenderedLines(
         lineDecos,
         lineBrackets,
         opts.showWhitespace,
+        todoHighlightedLines.has(line.lineNumber),
       ),
     }));
     const flatSegments =

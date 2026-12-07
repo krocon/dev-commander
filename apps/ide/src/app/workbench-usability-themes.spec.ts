@@ -3,10 +3,19 @@ import {
   BrowserDockerBackendFake,
   DOCKER_BACKEND_API,
   DockerService,
+  IdeSettingsDocument,
+  SETTINGS_PERSISTENCE,
   SettingsDialogComponent,
+  SettingsPersistenceAdapter,
+  SettingsStoreService,
+  createDefaultIdeSettings,
 } from '@dev-commander/ide-workbench';
 import {
+  APPEARANCE_PERSISTENCE,
+  AppearancePersistenceAdapter,
+  AppearancePreferences,
   BUILTIN_THEMES,
+  DEFAULT_APPEARANCE_PREFERENCES,
   DataGridComponent,
   LayoutService,
   ThemeService,
@@ -43,7 +52,7 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
 
   it('syncs data-theme attribute for GuiExpert Table across light and dark themes', () => {
     const themeService = TestBed.inject(ThemeService);
-    expect(BUILTIN_THEMES.length).toBe(24);
+    expect(BUILTIN_THEMES.length).toBe(25);
 
     themeService.setIdeTheme('islands-dark');
     TestBed.flushEffects();
@@ -56,6 +65,22 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     expect(document.documentElement.getAttribute('data-dc-theme')).toBe('high-contrast-light');
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     expect(document.documentElement.getAttribute('data-ed-scheme')).toBe('high-contrast-light');
+
+    themeService.setIdeTheme('2026-dark-mid');
+    TestBed.flushEffects();
+    expect(document.documentElement.getAttribute('data-dc-theme')).toBe('2026-dark-mid');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(document.documentElement.getAttribute('data-ed-scheme')).toBe('2026-dark-mid');
+    expect(document.documentElement.getAttribute('data-ed-scheme-mode')).toBe('dark');
+
+    // Even after decoupling the editor scheme, unified toolbar selection switches both UI and editor.
+    themeService.setEditorScheme('dracula');
+    expect(themeService.linkEditorToIdeTheme()).toBe(false);
+    themeService.setIdeTheme('2026-dark-mid', { linkEditor: true });
+    TestBed.flushEffects();
+    expect(themeService.linkEditorToIdeTheme()).toBe(true);
+    expect(document.documentElement.getAttribute('data-dc-theme')).toBe('2026-dark-mid');
+    expect(document.documentElement.getAttribute('data-ed-scheme')).toBe('2026-dark-mid');
   });
 
   it('renders error toasts with role="alert" and cancels timers on dismiss', () => {
@@ -116,11 +141,46 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     const leftButtons = fixture.nativeElement.querySelectorAll(
       'nav[aria-label="Left Tool Windows"] .stripe-btn',
     );
-    expect(leftButtons.length).toBe(8);
+    // 6 pinned left tools + More + 3 bottom shortcuts (Console, Problems, Git) + Panel toggle
+    expect(leftButtons.length).toBe(11);
+
+    const consoleBtn = fixture.nativeElement.querySelector(
+      'nav[aria-label="Left Tool Windows"] button[aria-label="Terminal Console"]',
+    ) as HTMLButtonElement | null;
+    const problemsBtn = fixture.nativeElement.querySelector(
+      'nav[aria-label="Left Tool Windows"] button[aria-label="Problems"]',
+    ) as HTMLButtonElement | null;
+    const gitBtn = fixture.nativeElement.querySelector(
+      'nav[aria-label="Left Tool Windows"] button[aria-label="Git"]',
+    ) as HTMLButtonElement | null;
+    expect(consoleBtn).toBeTruthy();
+    expect(problemsBtn).toBeTruthy();
+    expect(gitBtn).toBeTruthy();
+
+    consoleBtn?.click();
+    fixture.detectChanges();
+    expect(layout.bottomDock().open).toBe(true);
+    expect(layout.bottomDock().activeToolId).toBe('terminal');
+
+    problemsBtn?.click();
+    fixture.detectChanges();
+    expect(layout.bottomDock().activeToolId).toBe('problems');
+
+    gitBtn?.click();
+    fixture.detectChanges();
+    expect(layout.bottomDock().activeToolId).toBe('git');
 
     const bottomTabsText = fixture.nativeElement.querySelector('.bottom-tabs')?.textContent ?? '';
     expect(bottomTabsText).not.toContain('GuiExpert Table');
     expect(bottomTabsText).toContain('Git');
+
+    // Tool window stripes must never display horizontal or vertical scrollbars.
+    const appStyles = (
+      (App as unknown as { ɵcmp?: { styles?: string[] } }).ɵcmp?.styles ?? []
+    ).join('\n');
+    expect(appStyles).toMatch(/\.tool-stripe\s*\{[^}]*overflow-x:\s*hidden/);
+    expect(appStyles).toMatch(/\.tool-stripe\s*\{[^}]*scrollbar-width:\s*none/);
+    expect(appStyles).toMatch(/\.tool-stripe::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
     expect(bottomTabsText).toContain('Terminal');
     expect(fixture.nativeElement.querySelector('.bottom-header .status-note')).toBeNull();
 
@@ -228,5 +288,140 @@ describe('Prompt 047: Workbench Usability, Islands Declutter, Themes & Honest UI
     const zoomSelect = fixture.nativeElement.querySelector('#dc-set-zoom') as HTMLSelectElement;
     expect(zoomSelect).toBeTruthy();
     expect(zoomSelect.value).toBe('100');
+  });
+
+  it('persists UI and Editor theme preferences reliably without startup hydration race or split-brain', async () => {
+    localStorage.clear();
+    let savedAppearance: AppearancePreferences = {
+      ...DEFAULT_APPEARANCE_PREFERENCES,
+      ideThemeId: 'darcula',
+      editorSchemeId: '2026-dark-mid',
+      linkEditorToIdeTheme: false,
+    };
+    const defaultDoc = createDefaultIdeSettings();
+    let savedSettings: IdeSettingsDocument = {
+      ...defaultDoc,
+      appearance: {
+        ...defaultDoc.appearance,
+        ideThemeId: 'darcula',
+        editorSchemeId: '2026-dark-mid',
+        linkEditorToIdeTheme: false,
+      },
+      colorSchemeOverrides: {
+        ...defaultDoc.colorSchemeOverrides,
+        baseSchemeId: '2026-dark-mid',
+        activeSchemeName: '2026 Dark Mid (Default)',
+      },
+    };
+    const appearanceSaveCalls: AppearancePreferences[] = [];
+    const settingsSaveCalls: IdeSettingsDocument[] = [];
+
+    const appearanceAdapter: AppearancePersistenceAdapter = {
+      async load() {
+        await new Promise((r) => setTimeout(r, 15));
+        return { ...savedAppearance };
+      },
+      async save(prefs) {
+        savedAppearance = { ...prefs };
+        appearanceSaveCalls.push({ ...prefs });
+      },
+    };
+    const settingsAdapter: SettingsPersistenceAdapter = {
+      async load() {
+        await new Promise((r) => setTimeout(r, 10));
+        return structuredClone(savedSettings);
+      },
+      async save(doc) {
+        savedSettings = structuredClone(doc);
+        settingsSaveCalls.push(structuredClone(doc));
+      },
+    };
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: APPEARANCE_PERSISTENCE, useValue: appearanceAdapter },
+        { provide: SETTINGS_PERSISTENCE, useValue: settingsAdapter },
+      ],
+    });
+    const theme = TestBed.inject(ThemeService);
+    const store = TestBed.inject(SettingsStoreService);
+    TestBed.flushEffects();
+
+    // Must not overwrite saved preferences with defaults before hydration finishes.
+    expect(appearanceSaveCalls.length).toBe(0);
+    await store.hydrationComplete;
+    TestBed.flushEffects();
+
+    expect(theme.ideThemeId()).toBe('darcula');
+    expect(theme.editorSchemeId()).toBe('2026-dark-mid');
+    expect(theme.linkEditorToIdeTheme()).toBe(false);
+    expect(appearanceSaveCalls.length).toBe(0);
+
+    // Changing UI/Editor theme via toolbar must update BOTH appearance and ide_settings stores.
+    theme.setIdeTheme('islands-dark', { linkEditor: true });
+    TestBed.flushEffects();
+    expect(appearanceSaveCalls.at(-1)?.ideThemeId).toBe('islands-dark');
+    expect(settingsSaveCalls.at(-1)?.appearance.ideThemeId).toBe('islands-dark');
+    expect(settingsSaveCalls.at(-1)?.appearance.editorSchemeId).toBe('islands-dark');
+    expect(settingsSaveCalls.at(-1)?.appearance.linkEditorToIdeTheme).toBe(true);
+    expect(settingsSaveCalls.at(-1)?.colorSchemeOverrides.baseSchemeId).toBe('islands-dark');
+
+    // Settings dialog live preview must not persist uncommitted drafts on cancel.
+    const savesBeforePreview = appearanceSaveCalls.length;
+    const settingsSavesBeforePreview = settingsSaveCalls.length;
+    store.beginEdit();
+    store.patchAppearance({
+      ideThemeId: 'intellij-light',
+      editorSchemeId: 'dracula',
+      linkEditorToIdeTheme: false,
+    });
+    TestBed.flushEffects();
+    expect(theme.ideThemeId()).toBe('intellij-light');
+    expect(theme.editorSchemeId()).toBe('dracula');
+    expect(appearanceSaveCalls.length).toBe(savesBeforePreview);
+    expect(settingsSaveCalls.length).toBe(settingsSavesBeforePreview);
+
+    store.cancel();
+    TestBed.flushEffects();
+    expect(theme.ideThemeId()).toBe('islands-dark');
+    expect(theme.editorSchemeId()).toBe('islands-dark');
+    expect(appearanceSaveCalls.length).toBe(savesBeforePreview);
+    expect(settingsSaveCalls.length).toBe(settingsSavesBeforePreview);
+
+    // Committing decoupled UI + Editor themes persists cleanly across simulated restart.
+    store.beginEdit();
+    store.patchAppearance({
+      ideThemeId: 'intellij-light',
+      editorSchemeId: 'monokai-pro',
+      linkEditorToIdeTheme: false,
+    });
+    store.commitAndClose();
+    TestBed.flushEffects();
+
+    expect(savedAppearance.ideThemeId).toBe('intellij-light');
+    expect(savedAppearance.editorSchemeId).toBe('monokai-pro');
+    expect(savedAppearance.linkEditorToIdeTheme).toBe(false);
+    expect(savedSettings.appearance.ideThemeId).toBe('intellij-light');
+    expect(savedSettings.appearance.editorSchemeId).toBe('monokai-pro');
+    expect(savedSettings.appearance.linkEditorToIdeTheme).toBe(false);
+    expect(savedSettings.colorSchemeOverrides.baseSchemeId).toBe('monokai-pro');
+
+    // Simulated restart with fresh TestBed services
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: APPEARANCE_PERSISTENCE, useValue: appearanceAdapter },
+        { provide: SETTINGS_PERSISTENCE, useValue: settingsAdapter },
+      ],
+    });
+    const restartedTheme = TestBed.inject(ThemeService);
+    const restartedStore = TestBed.inject(SettingsStoreService);
+    await restartedStore.hydrationComplete;
+    expect(restartedTheme.ideThemeId()).toBe('intellij-light');
+    expect(restartedTheme.editorSchemeId()).toBe('monokai-pro');
+    expect(restartedTheme.linkEditorToIdeTheme()).toBe(false);
+    expect(restartedStore.committed().appearance.ideThemeId).toBe('intellij-light');
+    expect(restartedStore.committed().appearance.editorSchemeId).toBe('monokai-pro');
   });
 });

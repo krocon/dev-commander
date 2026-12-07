@@ -53,7 +53,7 @@ impl GitRepo {
 
     /// Returns current HEAD metadata and working-tree/index file status.
     pub fn status(&self) -> DcResult<GitStatusSummary> {
-        let bytes = self.run_git_bytes(&["status", "--porcelain=v2", "--branch", "-z"])?;
+        let bytes = self.run_git_bytes(&["status", "--porcelain=v2", "--branch", "-uall", "-z"])?;
         Ok(parse_porcelain_v2_status(&bytes))
     }
 
@@ -1040,12 +1040,85 @@ impl GitRepo {
 
     /// Returns commit graph history scoped to a single file path (following renames).
     pub fn file_history(&self, path: &str, limit: Option<usize>) -> DcResult<Vec<CommitGraphRow>> {
+        self.file_history_with_options(path, None, None, None, limit)
+    }
+
+    /// Returns commit graph history scoped to a single file path with optional branch filter
+    /// (e.g. `Some("HEAD")` for current branch) and optional 1-based inclusive line range
+    /// (`start_line..=end_line`, powered by `git log -L`).
+    pub fn file_history_with_options(
+        &self,
+        path: &str,
+        branch: Option<&str>,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        limit: Option<usize>,
+    ) -> DcResult<Vec<CommitGraphRow>> {
         validate_path_arg(path)?;
+        let normalized_path = path.trim().replace('\\', "/");
+        let clean_branch = branch.map(str::trim).filter(|b| !b.is_empty());
+        if let Some(b) = clean_branch {
+            validate_ref_arg(b)?;
+        }
+
+        if let (Some(start), Some(end)) = (start_line, end_line)
+            && start >= 1
+            && end >= start
+        {
+            let mut args: Vec<String> = vec![
+                "log".to_string(),
+                "--no-patch".to_string(),
+                "--pretty=format:%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%P%x1f%D%x1e".to_string(),
+            ];
+            if let Some(b) = clean_branch {
+                args.push(b.to_string());
+            }
+            if let Some(max) = limit {
+                args.push(format!("--max-count={max}"));
+            }
+            args.push(format!("-L{start},{end}:{normalized_path}"));
+
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let raw = self.run_git_raw(&arg_refs)?;
+            if raw.success {
+                let output = String::from_utf8_lossy(&raw.stdout);
+                let mut commits = parse_log_records(&output);
+                return Ok(build_commit_graph_rows(&mut commits));
+            }
+        }
+
         self.log_commits(&CommitFilter {
-            path: Some(path.to_string()),
+            branch: clean_branch.map(str::to_string),
+            path: Some(normalized_path),
             limit,
             ..CommitFilter::default()
         })
+    }
+
+    /// Reads two versions of `path`: `left_rev` versus either `right_rev` or the current working tree.
+    pub fn compare_file_revisions(
+        &self,
+        path: &str,
+        left_rev: &str,
+        right_rev: Option<&str>,
+    ) -> DcResult<(String, String)> {
+        validate_path_arg(path)?;
+        let normalized_path = path.trim().replace('\\', "/");
+        let left_content = self
+            .file_content_at_revision(left_rev, &normalized_path)
+            .unwrap_or_default();
+        let right_content = match right_rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(rev) => self
+                .file_content_at_revision(rev, &normalized_path)
+                .unwrap_or_default(),
+            None => {
+                let abs = resolve_confined_relative_path(&self.root, Path::new(&normalized_path))?;
+                std::fs::read(&abs)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+            }
+        };
+        Ok((left_content, right_content))
     }
 
     /// Computes live editor gutter diff hunks for `path` compared against `HEAD`.
@@ -2004,5 +2077,60 @@ index 111..222 100644
         let repo = GitRepo::new(dir.path().to_path_buf());
         let err = repo.commit_with_options("   ", false, true).unwrap_err();
         assert_eq!(err.code, DcErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn supports_branch_and_line_range_file_history_and_revision_compare() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let repo = GitRepo::init(dir.path()).expect("init repo");
+        repo.run_git(&["config", "user.name", "Tester"])
+            .expect("name");
+        repo.run_git(&["config", "user.email", "tester@example.com"])
+            .expect("email");
+
+        let file_path = dir.path().join("sample.txt");
+        std::fs::write(&file_path, "line 1\nline 2\nline 3\nline 4\n").expect("write v1");
+        repo.stage_file("sample.txt").expect("stage v1");
+        let c1 = repo.commit("initial sample", false).expect("commit v1");
+
+        std::fs::write(&file_path, "line 1\nline 2 edited\nline 3\nline 4\n").expect("write v2");
+        repo.stage_file("sample.txt").expect("stage v2");
+        let c2 = repo.commit("edit line 2", false).expect("commit v2");
+
+        std::fs::write(&file_path, "line 1\nline 2 edited\nline 3\nline 4 edited\n")
+            .expect("write v3");
+        repo.stage_file("sample.txt").expect("stage v3");
+        let _c3 = repo.commit("edit line 4", false).expect("commit v3");
+
+        let head_history = repo
+            .file_history_with_options("sample.txt", Some("HEAD"), None, None, Some(20))
+            .expect("head file history");
+        assert_eq!(head_history.len(), 3);
+
+        // Line 2 was only touched in c1 and c2, not c3.
+        let line_history = repo
+            .file_history_with_options("sample.txt", Some("HEAD"), Some(2), Some(2), Some(20))
+            .expect("line range history");
+        assert_eq!(line_history.len(), 2);
+        assert_eq!(line_history[0].commit.subject, "edit line 2");
+
+        // Compare two arbitrary revisions.
+        let (left, right) = repo
+            .compare_file_revisions("sample.txt", &c1, Some(&c2))
+            .expect("compare c1 vs c2");
+        assert!(left.contains("line 2\n"));
+        assert!(right.contains("line 2 edited\n"));
+
+        // Compare older revision vs modified working tree.
+        std::fs::write(
+            &file_path,
+            "line 1\nline 2 working\nline 3\nline 4 edited\n",
+        )
+        .expect("write working");
+        let (rev_text, local_text) = repo
+            .compare_file_revisions("sample.txt", &c2, None)
+            .expect("compare c2 vs local");
+        assert!(rev_text.contains("line 2 edited"));
+        assert!(local_text.contains("line 2 working"));
     }
 }

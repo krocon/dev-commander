@@ -122,7 +122,9 @@ import {
   BrowserWorkspacePackagesApiFake,
   BrowserWorkspaceSearchFake,
   buildEffectiveHeaders,
+  ClaudeLoginMode,
   CliAgentProfile,
+  CliAuthStatus,
   CodeSnippetLanguage,
   ComposeAction,
   ComposeProject,
@@ -157,6 +159,7 @@ import {
   FileContextSnippet,
   FrameworkGeneratorKind,
   GeneratedFile,
+  HistoryAction,
   HistorySnapshot,
   HttpBodyMode,
   HttpClientBackendApi,
@@ -385,12 +388,71 @@ export class TauriWorkspaceBackend implements WorkspaceBackendApi {
     return invokeCommand<HistorySnapshot[]>('list_local_history', { filePath });
   }
 
+  async listProjectHistorySnapshots(
+    projectRoot: string,
+    limit = 500,
+  ): Promise<readonly HistorySnapshot[]> {
+    return invokeCommand<HistorySnapshot[]>('list_project_local_history', {
+      projectRoot,
+      limit,
+    });
+  }
+
+  async searchHistorySnapshots(
+    scopePath: string,
+    query: string,
+    isProjectScope: boolean,
+    limit = 500,
+  ): Promise<readonly HistorySnapshot[]> {
+    return invokeCommand<HistorySnapshot[]>('search_local_history', {
+      scopePath,
+      query,
+      isProjectScope,
+      limit,
+    });
+  }
+
+  async recordHistorySnapshot(
+    filePath: string,
+    content: string,
+    action: HistoryAction = 'save',
+    label?: string,
+  ): Promise<HistorySnapshot> {
+    return invokeCommand<HistorySnapshot>('record_local_history_snapshot', {
+      filePath,
+      content,
+      action,
+      label: label ?? null,
+    });
+  }
+
+  async putHistoryLabel(
+    filePath: string,
+    content: string,
+    label: string,
+  ): Promise<HistorySnapshot> {
+    return invokeCommand<HistorySnapshot>('local_history_put_label', {
+      filePath,
+      content,
+      label,
+      configDir: null,
+    });
+  }
+
   async readHistorySnapshotContent(snapshotId: string): Promise<string> {
     return invokeCommand<string>('read_history_snapshot', { snapshotId });
   }
 
   async restoreHistorySnapshot(snapshotId: string, targetPath: string): Promise<HistorySnapshot> {
     return invokeCommand<HistorySnapshot>('restore_local_history', { snapshotId, targetPath });
+  }
+
+  async readCurrentFileContent(filePath: string): Promise<string | null> {
+    try {
+      return await invokeCommand<string>('read_text_file', { path: filePath });
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -1158,6 +1220,36 @@ export class TauriAiBackend implements AiBackendApi {
     providers: readonly ApiProviderConfig[],
   ): Promise<readonly ApiProviderConfig[]> {
     return invokeCommand<ApiProviderConfig[]>('ai_save_providers', { providers });
+  }
+
+  async setProviderApiKey(
+    providerId: string,
+    apiKey: string,
+  ): Promise<readonly ApiProviderConfig[]> {
+    return invokeCommand<ApiProviderConfig[]>('ai_set_provider_api_key', {
+      providerId,
+      apiKey,
+    });
+  }
+
+  async deleteProviderApiKey(providerId: string): Promise<readonly ApiProviderConfig[]> {
+    return invokeCommand<ApiProviderConfig[]>('ai_delete_provider_api_key', { providerId });
+  }
+
+  async getClaudeAuthStatus(): Promise<CliAuthStatus> {
+    return invokeCommand<CliAuthStatus>('ai_claude_auth_status');
+  }
+
+  async loginClaudeAuth(mode: ClaudeLoginMode = 'claudeAi'): Promise<CliAuthStatus> {
+    return invokeCommand<CliAuthStatus>('ai_claude_auth_login', { mode });
+  }
+
+  async cancelClaudeAuthLogin(): Promise<boolean> {
+    return invokeCommand<boolean>('ai_claude_auth_cancel');
+  }
+
+  async logoutClaudeAuth(): Promise<CliAuthStatus> {
+    return invokeCommand<CliAuthStatus>('ai_claude_auth_logout');
   }
 
   async detectCliAgents(): Promise<readonly CliAgentProfile[]> {
@@ -2982,9 +3074,11 @@ interface RustScratchFileEntry {
 interface RustTodoEntry {
   readonly filePath: string;
   readonly line: number;
+  readonly endLine?: number;
   readonly column: number;
   readonly tag: string;
   readonly text: string;
+  readonly continuationLines?: readonly string[];
 }
 
 interface RustWorkspaceSsrMatch {
@@ -3115,9 +3209,12 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
         filePath: normPath,
         relPath,
         line: t.line,
+        endLine: t.endLine && t.endLine >= t.line ? t.endLine : t.line,
         column: t.column,
         tag: mapTodoTag(t.tag),
         text: t.text,
+        continuationLines:
+          t.continuationLines && t.continuationLines.length > 0 ? t.continuationLines : undefined,
       };
     });
   }

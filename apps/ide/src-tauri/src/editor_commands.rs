@@ -4,8 +4,8 @@
 //! operations execute inside `crates/dc-editor-core` on `tokio::task::spawn_blocking`, sending
 //! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
 
-use crate::commands::{BackendState, ensure_workspace_trusted};
-use dc_core::{DcError, DcErrorCode, DcResult};
+use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
+use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
     BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition, EditorSession,
     EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection, MoveGranularity,
@@ -297,7 +297,11 @@ pub async fn editor_open_file(
         let cancel = AtomicBool::new(false);
         let session = match EditorSession::open_file(&file_path, Some(&cancel)) {
             Ok(s) => s,
-            Err(_) if initial_text.is_some() => {
+            Err(err)
+                if err.code != DcErrorCode::InvalidInput
+                    && !dc_core::is_unsupported_binary_path(&file_path)
+                    && initial_text.is_some() =>
+            {
                 let text = initial_text.unwrap_or_default();
                 let doc = Document::from_text(&text).with_path(file_path.clone());
                 EditorSession::from_document(doc)
@@ -306,6 +310,19 @@ pub async fn editor_open_file(
         };
         let title = title_for_path(&file_path);
         let summary = summarize_session(&next_id, &title, &session);
+
+        // Capture a one-time baseline snapshot when a file is opened for the first time
+        // so the user can always diff against the original content after their first save.
+        if !summary.truncated
+            && file_path.is_file()
+            && let Ok(meta) = std::fs::metadata(&file_path)
+            && meta.len() <= 2 * 1024 * 1024
+            && let Ok(bytes) = std::fs::read(&file_path)
+        {
+            let history_dir = resolve_config_dir(None).join("local-history");
+            let store = LocalHistoryStore::new(&history_dir);
+            let _ = store.record_baseline_if_absent(&file_path, &bytes);
+        }
 
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let mut order_guard = order.lock().map_err(|_| lock_err())?;
@@ -448,7 +465,38 @@ pub async fn editor_save_file(
             .to_path_buf();
 
         ensure_workspace_trusted(&check_path, config_dir.as_deref())?;
+
+        // Record Local History: capture any unrecorded external/pre-save disk version first,
+        // then save atomically and record the newly saved revision (deduplicated by SHA-256).
+        let history_dir = resolve_config_dir(config_dir.clone()).join("local-history");
+        let pre_save_bytes = if check_path.is_file()
+            && std::fs::metadata(&check_path)
+                .map(|m| m.len() <= 4 * 1024 * 1024)
+                .unwrap_or(false)
+        {
+            std::fs::read(&check_path).ok()
+        } else {
+            None
+        };
+
         session.atomic_save(resolved_target.as_deref())?;
+
+        let store = LocalHistoryStore::new(&history_dir);
+        if let Some(before) = pre_save_bytes {
+            let _ = store.record_snapshot_if_changed(
+                &check_path,
+                &before,
+                HistoryAction::ExternalChange,
+                None,
+            );
+        }
+        if let Ok(meta) = std::fs::metadata(&check_path)
+            && meta.len() <= 4 * 1024 * 1024
+            && let Ok(after) = std::fs::read(&check_path)
+        {
+            let _ =
+                store.record_snapshot_if_changed(&check_path, &after, HistoryAction::Save, None);
+        }
 
         let title = session
             .document()

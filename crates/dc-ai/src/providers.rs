@@ -1,3 +1,8 @@
+use crate::claude_cli::{
+    ClaudeStreamEvent, CliAuthStatus, build_claude_cli_prompts, parse_claude_stream_json_line,
+    resolve_cli_binary,
+};
+use crate::credentials::SecretStore;
 use crate::models::{
     AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole,
     CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind,
@@ -540,9 +545,109 @@ impl AiProvider for LocalOpenAiProvider {
     }
 }
 
+/// Local Claude Code CLI provider authenticated via `claude auth login` (browser OAuth).
+///
+/// Chat streaming runs through [`crate::claude_cli::stream_claude_cli_chat`] rather than raw HTTP;
+/// this `AiProvider` implementation exposes the sanitized descriptor and NDJSON parser uniformly.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ClaudeCodeCliProvider;
+
+impl AiProvider for ClaudeCodeCliProvider {
+    fn kind(&self) -> AiProviderKind {
+        AiProviderKind::ClaudeCodeCli
+    }
+
+    fn build_request(
+        &self,
+        config: &ApiProviderConfig,
+        request: &AiChatRequest,
+        _api_key: Option<&str>,
+    ) -> DcResult<AiHttpRequest> {
+        config.validate()?;
+        let model = resolve_model(config, request);
+        let (system_prompt, user_prompt) = build_claude_cli_prompts(request);
+        Ok(AiHttpRequest {
+            method: "CLI".to_string(),
+            url: config.base_url.clone(),
+            headers: Vec::new(),
+            body: json!({
+                "model": model,
+                "system": system_prompt,
+                "prompt": user_prompt,
+                "stream": request.stream,
+            }),
+        })
+    }
+
+    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
+        let Some(event) = parse_claude_stream_json_line(data) else {
+            return Ok(None);
+        };
+        match event {
+            ClaudeStreamEvent::MessageStart => Ok(None),
+            ClaudeStreamEvent::Delta { text } => Ok(Some(AiStreamChunk {
+                delta_text: text,
+                done: false,
+                finish_reason: None,
+                usage_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: None,
+            })),
+            ClaudeStreamEvent::AssistantMessage {
+                text,
+                input_tokens,
+                output_tokens,
+            } => Ok(Some(AiStreamChunk {
+                delta_text: text,
+                done: false,
+                finish_reason: None,
+                usage_tokens: None,
+                input_tokens,
+                output_tokens,
+                estimated_cost_usd: None,
+            })),
+            ClaudeStreamEvent::Result {
+                text,
+                is_error,
+                input_tokens,
+                output_tokens,
+                total_cost_usd,
+                stop_reason,
+            } => {
+                if is_error {
+                    return Err(DcError::new(
+                        DcErrorCode::PermissionDenied,
+                        redact_secrets_in_text(
+                            text.as_deref()
+                                .unwrap_or("Claude Code CLI returned an error"),
+                        ),
+                    ));
+                }
+                let usage_tokens = match (input_tokens, output_tokens) {
+                    (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                    (Some(i), None) => Some(i),
+                    (None, Some(o)) => Some(o),
+                    (None, None) => None,
+                };
+                Ok(Some(AiStreamChunk {
+                    delta_text: text.unwrap_or_default(),
+                    done: true,
+                    finish_reason: stop_reason.or_else(|| Some("stop".to_string())),
+                    usage_tokens,
+                    input_tokens,
+                    output_tokens,
+                    estimated_cost_usd: total_cost_usd,
+                }))
+            }
+        }
+    }
+}
+
 /// Instantiates the concrete `AiProvider` implementation for a given `AiProviderKind`.
 pub fn provider_for_kind(kind: AiProviderKind) -> Box<dyn AiProvider> {
     match kind {
+        AiProviderKind::ClaudeCodeCli => Box::new(ClaudeCodeCliProvider),
         AiProviderKind::Anthropic => Box::new(AnthropicProvider),
         AiProviderKind::OpenAi => Box::new(OpenAiProvider),
         AiProviderKind::Gemini => Box::new(GeminiProvider),
@@ -749,6 +854,22 @@ pub fn parse_non_stream_response(kind: AiProviderKind, val: &Value) -> DcResult<
     }
 
     match kind {
+        AiProviderKind::ClaudeCodeCli => {
+            let text = val
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok(AiStreamChunk {
+                delta_text: text,
+                done: true,
+                finish_reason: Some("stop".to_string()),
+                usage_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: val.get("total_cost_usd").and_then(Value::as_f64),
+            })
+        }
         AiProviderKind::Anthropic => {
             let mut text = String::new();
             if let Some(blocks) = val.get("content").and_then(Value::as_array) {
@@ -1085,13 +1206,36 @@ impl SseStreamAssembler {
     }
 }
 
+/// Built-in provider descriptor for locally authenticated Claude Code CLI (`claude auth login`).
+pub fn default_claude_code_cli_provider() -> ApiProviderConfig {
+    ApiProviderConfig {
+        id: "claude-code-cli".to_string(),
+        kind: AiProviderKind::ClaudeCodeCli,
+        label: "Claude Code (CLI / Login)".to_string(),
+        model: "sonnet".to_string(),
+        base_url: "https://claude.ai".to_string(),
+        api_key_env_var: None,
+        enabled: true,
+    }
+}
+
 /// Loads persisted API provider configs from `<config_dir>/ai_providers.json`, falling back to
-/// [`default_api_providers`] if no file exists yet. Never stores or reads plaintext API keys.
+/// [`default_api_providers`] if no file exists yet. Automatically merges the built-in
+/// `claude-code-cli` entry into legacy config files so existing installations see it immediately.
+/// Never stores or reads plaintext API keys.
 pub fn load_api_providers(config_dir: &Path) -> DcResult<Vec<ApiProviderConfig>> {
     let target = config_dir.join(AI_PROVIDERS_FILE_NAME);
     let stored: Option<Vec<ApiProviderConfig>> = read_json_optional(&target)?;
     match stored {
-        Some(list) if !list.is_empty() => Ok(list),
+        Some(mut list) if !list.is_empty() => {
+            if !list
+                .iter()
+                .any(|p| p.kind == AiProviderKind::ClaudeCodeCli || p.id == "claude-code-cli")
+            {
+                list.insert(0, default_claude_code_cli_provider());
+            }
+            Ok(list)
+        }
         _ => Ok(default_api_providers()),
     }
 }
@@ -1118,7 +1262,33 @@ pub fn resolve_provider_api_key(config: &ApiProviderConfig) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Computes non-sensitive credential readiness status for every configured API provider.
+/// Resolves a provider's API key from environment variable first, then from the provided OS keyring
+/// `SecretStore`. Returns `(secret, credential_source)` where source is `env:<VAR>` or `keyring:<VAR>`.
+pub fn resolve_provider_api_key_with_store(
+    config: &ApiProviderConfig,
+    store: &dyn SecretStore,
+) -> Option<(String, String)> {
+    let env_name = config.api_key_env_var.as_deref()?.trim();
+    if env_name.is_empty() {
+        return None;
+    }
+    if let Ok(val) = std::env::var(env_name) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some((trimmed.to_string(), format!("env:{env_name}")));
+        }
+    }
+    if let Ok(Some(val)) = store.get_secret(env_name) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some((trimmed.to_string(), format!("keyring:{env_name}")));
+        }
+    }
+    None
+}
+
+/// Computes non-sensitive credential readiness status for every configured API provider using
+/// environment variables only (deterministic for pure unit tests).
 pub fn provider_credential_statuses(
     providers: &[ApiProviderConfig],
 ) -> Vec<ProviderCredentialStatus> {
@@ -1126,6 +1296,7 @@ pub fn provider_credential_statuses(
         .iter()
         .map(|cfg| {
             let (has_credentials, credential_source) = match cfg.kind {
+                AiProviderKind::ClaudeCodeCli => (false, "claude-login-required".to_string()),
                 AiProviderKind::LocalOpenAi => {
                     if let Some(env_var) = cfg.api_key_env_var.as_deref()
                         && resolve_provider_api_key(cfg).is_some()
@@ -1160,9 +1331,62 @@ pub fn provider_credential_statuses(
         .collect()
 }
 
+/// Computes non-sensitive credential readiness status combining environment variables,
+/// the OS keyring `SecretStore`, and the live Claude Code CLI authentication status.
+pub fn provider_credential_statuses_with_store(
+    providers: &[ApiProviderConfig],
+    store: &dyn SecretStore,
+    claude_auth: Option<&CliAuthStatus>,
+) -> Vec<ProviderCredentialStatus> {
+    providers
+        .iter()
+        .map(|cfg| {
+            let (has_credentials, credential_source) = match cfg.kind {
+                AiProviderKind::ClaudeCodeCli => match claude_auth {
+                    Some(status) => (
+                        status.installed && status.logged_in,
+                        status.display_credential_source(),
+                    ),
+                    None => (false, "claude-login-required".to_string()),
+                },
+                AiProviderKind::LocalOpenAi => {
+                    if let Some((_, source)) = resolve_provider_api_key_with_store(cfg, store) {
+                        (true, source)
+                    } else {
+                        (true, "local-no-key".to_string())
+                    }
+                }
+                _ => {
+                    if let Some((_, source)) = resolve_provider_api_key_with_store(cfg, store) {
+                        (true, source)
+                    } else if let Some(env_var) = cfg.api_key_env_var.as_deref() {
+                        (false, format!("missing:{env_var}"))
+                    } else {
+                        (false, "missing".to_string())
+                    }
+                }
+            };
+            let ready = cfg.enabled && has_credentials && cfg.validate().is_ok();
+            ProviderCredentialStatus {
+                id: cfg.id.clone(),
+                kind: cfg.kind,
+                label: cfg.label.clone(),
+                model: cfg.model.clone(),
+                base_url: cfg.base_url.clone(),
+                api_key_env_var: cfg.api_key_env_var.clone(),
+                enabled: cfg.enabled,
+                has_credentials,
+                ready,
+                credential_source,
+            }
+        })
+        .collect()
+}
+
 /// Built-in default API provider configurations (zero raw API keys).
 pub fn default_api_providers() -> Vec<ApiProviderConfig> {
     vec![
+        default_claude_code_cli_provider(),
         ApiProviderConfig {
             id: "anthropic-claude".to_string(),
             kind: AiProviderKind::Anthropic,
@@ -1250,10 +1474,14 @@ pub fn default_cli_agent_profiles() -> Vec<CliAgentProfile> {
     ]
 }
 
-/// Detects locally installed CLI agents (`claude`, `gemini`, `codex`) using the host `PATH`.
+/// Detects locally installed CLI agents (`claude`, `gemini`, `codex`) using `PATH` plus common
+/// user-local install paths (so Finder-launched desktop bundles also find `~/.local/bin/claude`).
 pub fn detect_cli_agents() -> Vec<CliAgentProfile> {
-    let path_var = std::env::var_os("PATH");
-    detect_cli_agents_in_path(path_var.as_deref())
+    let mut profiles = default_cli_agent_profiles();
+    for profile in &mut profiles {
+        profile.available = resolve_cli_binary(&profile.binary).is_some();
+    }
+    profiles
 }
 
 /// Detects CLI agents using an explicit `PATH` value (deterministic for unit tests).

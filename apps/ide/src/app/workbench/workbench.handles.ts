@@ -26,6 +26,10 @@ export interface GitBrowserHandle {
   openMergeDialog(): void;
   openResetHeadDialog(): void;
   filterByFilePath(filePath: string): void;
+  openFileHistory(
+    filePath: string,
+    options?: { readonly startLine?: number; readonly endLine?: number },
+  ): void;
   openManageRemotesDialog(): Promise<void>;
 }
 

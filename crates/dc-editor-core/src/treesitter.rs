@@ -1560,20 +1560,8 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
         return Some(TokenKind::Type);
     }
 
-    // Properties & attributes
-    if matches!(
-        kind,
-        "property_identifier"
-            | "shorthand_property_identifier"
-            | "shorthand_property_identifier_pattern"
-            | "field_identifier"
-            | "property_name"
-            | "attribute_name"
-    ) {
-        return Some(TokenKind::Property);
-    }
-
-    // Function & method identifiers (via parent context)
+    // Function & method identifiers (checked BEFORE properties so member calls
+    // like `document.getElementById(...)` and `vec.push(...)` get Function tokens).
     if matches!(
         kind,
         "identifier" | "field_identifier" | "property_identifier"
@@ -1590,11 +1578,31 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
                     | "method_definition"
                     | "method_signature"
             );
-        let is_call_fn = parent.child_by_field_name("function") == Some(node)
-            && matches!(pk, "call_expression" | "macro_invocation");
-        if is_decl_name || is_call_fn {
+        let is_call_fn = (parent.child_by_field_name("function") == Some(node)
+            && matches!(pk, "call_expression" | "macro_invocation"))
+            || (parent.child_by_field_name("constructor") == Some(node) && pk == "new_expression");
+        let is_member_call = matches!(pk, "member_expression" | "field_expression")
+            && (parent.child_by_field_name("property") == Some(node)
+                || parent.child_by_field_name("field") == Some(node))
+            && parent.parent().is_some_and(|gp| {
+                gp.kind() == "call_expression" && gp.child_by_field_name("function") == Some(parent)
+            });
+        if is_decl_name || is_call_fn || is_member_call {
             return Some(TokenKind::Function);
         }
+    }
+
+    // Properties & attributes
+    if matches!(
+        kind,
+        "property_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "field_identifier"
+            | "property_name"
+            | "attribute_name"
+    ) {
+        return Some(TokenKind::Property);
     }
 
     // Markdown headings
@@ -1636,6 +1644,13 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
                 | ":"
                 | "??"
         ) {
+            if kind == ":"
+                && node
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), "pair" | "type_annotation"))
+            {
+                return None;
+            }
             return Some(TokenKind::Operator);
         }
     }
@@ -1768,4 +1783,47 @@ pub fn ts_compute_bracket_color_spans(
 
 const fn matches_pair(open: char, close: char) -> bool {
     matches!((open, close), ('(', ')') | ('[', ']') | ('{', '}'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_js_member_method_calls_as_function_and_object_keys_as_property() {
+        let src = "const el = {\n  scrollProgress: document.getElementById('scroll-progress'),\n  map: new Map(),\n};\n";
+        let tree = parse_with_tree_sitter(src, LanguageId::JavaScript, None).expect("js tree");
+        let lines: Vec<&str> = src.lines().collect();
+
+        let line2_text = lines[1];
+        let line2 = ts_highlight_line(&tree, line2_text, 1, LanguageId::JavaScript);
+        let key_start = line2_text.find("scrollProgress").expect("key");
+        let call_start = line2_text.find("getElementById").expect("call");
+        let colon_pos = line2_text.find(':').expect("colon");
+
+        assert!(line2.iter().any(|s| {
+            s.start_col == key_start
+                && s.end_col == key_start + "scrollProgress".len()
+                && s.token_kind == TokenKind::Property
+        }));
+        assert!(line2.iter().any(|s| {
+            s.start_col == call_start
+                && s.end_col == call_start + "getElementById".len()
+                && s.token_kind == TokenKind::Function
+        }));
+        assert!(
+            !line2
+                .iter()
+                .any(|s| s.start_col == colon_pos && s.token_kind == TokenKind::Operator)
+        );
+
+        let line3_text = lines[2];
+        let line3 = ts_highlight_line(&tree, line3_text, 2, LanguageId::JavaScript);
+        let map_start = line3_text.find("Map").expect("Map");
+        assert!(line3.iter().any(|s| {
+            s.start_col == map_start
+                && s.end_col == map_start + 3
+                && s.token_kind == TokenKind::Function
+        }));
+    }
 }

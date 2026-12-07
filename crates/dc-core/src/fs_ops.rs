@@ -430,8 +430,11 @@ pub fn classify_file_kind(name: &str, is_dir: bool) -> FileKind {
         "md" | "mdx" | "markdown" => FileKind::Markdown,
         "yml" | "yaml" => FileKind::Yaml,
         "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" => FileKind::Shell,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "pdf" | "wasm" | "zip" | "tar" | "gz"
-        | "7z" | "exe" | "dll" | "so" | "dylib" => FileKind::Binary,
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "pjp" | "gif" | "webp"
+        | "bmp" | "dib" | "ico" | "cur" | "avif" | "tif" | "tiff" | "heic" | "heif" | "jxl"
+        | "pdf" | "wasm" | "zip" | "tar" | "gz" | "7z" | "exe" | "dll" | "so" | "dylib" => {
+            FileKind::Binary
+        }
         _ => FileKind::Text,
     }
 }

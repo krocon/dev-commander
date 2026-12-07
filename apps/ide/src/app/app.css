@@ -668,8 +668,16 @@
   gap: 6px;
   align-items: center;
   padding-top: 4px;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.tool-stripe::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .stripe-btn {
@@ -678,8 +686,10 @@
   align-items: center;
   justify-content: center;
   gap: 3px;
-  width: 40px;
-  padding: 6px 2px;
+  width: 100%;
+  max-width: 44px;
+  min-width: 0;
+  padding: 6px 1px;
   border-radius: 8px;
   border: none;
   background: transparent;
@@ -688,6 +698,14 @@
   font-weight: 600;
   cursor: pointer;
   transition: background-color 120ms ease;
+}
+
+.stripe-label {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 :root[data-dc-stripe-style='iconsOnly'] .stripe-label {
@@ -710,10 +728,21 @@
   color: var(--dc-accent);
 }
 
-.stripe-btn-bottom {
+.stripe-bottom-group {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 6px;
   border-top: 1px solid var(--dc-border-subtle);
-  padding-top: 8px;
+}
+
+.stripe-btn-bottom {
+  border-top: 1px solid var(--dc-border-subtle);
+  padding-top: 6px;
   border-radius: 8px;
 }
 

@@ -15,9 +15,13 @@ const BINARY_SNIFF_BYTES: usize = 8_192;
 pub struct TodoEntry {
     pub file_path: String,
     pub line: usize,
+    #[serde(default)]
+    pub end_line: usize,
     pub column: usize,
     pub tag: String,
     pub text: String,
+    #[serde(default)]
+    pub continuation_lines: Vec<String>,
 }
 
 /// Scans `root` in parallel for TODO-style markers matching `tags` (defaulting to
@@ -210,19 +214,154 @@ fn scan_file_todos(path: &Path, matcher: &TodoMatcher) -> Option<Vec<TodoEntry>>
     let content = String::from_utf8(bytes).ok()?;
     let file_path = path.to_string_lossy().replace('\\', "/");
 
+    Some(scan_text_todos(&file_path, &content, matcher))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TodoCommentStyle {
+    BlockOpen,
+    Line(&'static str),
+    Plain,
+}
+
+fn classify_comment_style(line: &str, in_block_comment: bool) -> (TodoCommentStyle, bool) {
+    let opens_block = line.contains("/*");
+    let closes_block = line.contains("*/");
+    if opens_block {
+        let open_idx = line.find("/*").unwrap_or(0);
+        let closed_after_open = line[open_idx + 2..].contains("*/");
+        if !closed_after_open {
+            return (TodoCommentStyle::BlockOpen, true);
+        }
+        return (TodoCommentStyle::Plain, false);
+    }
+    if in_block_comment {
+        return (
+            if closes_block {
+                TodoCommentStyle::Plain
+            } else {
+                TodoCommentStyle::BlockOpen
+            },
+            !closes_block,
+        );
+    }
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") {
+        return (TodoCommentStyle::Line("//"), false);
+    }
+    if trimmed.starts_with("--") {
+        return (TodoCommentStyle::Line("--"), false);
+    }
+    if trimmed.starts_with('#') {
+        return (TodoCommentStyle::Line("#"), false);
+    }
+    (TodoCommentStyle::Plain, false)
+}
+
+fn leading_spaces_after_prefix<'a>(line: &'a str, prefix: &str) -> Option<(usize, &'a str)> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix(prefix)?;
+    let body = rest.trim_start_matches([' ', '\t']);
+    let indent = rest.len().saturating_sub(body.len());
+    Some((indent, body))
+}
+
+fn scan_text_todos(file_path: &str, content: &str, matcher: &TodoMatcher) -> Vec<TodoEntry> {
+    let lines: Vec<&str> = content.lines().collect();
     let mut entries = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
+    let mut in_block_comment = false;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let (style, next_in_block) = classify_comment_style(line, in_block_comment);
         if let Some((column, tag, text)) = matcher.match_line(line) {
+            let start_line = i + 1;
+            let mut end_line = start_line;
+            let mut continuation_lines = Vec::new();
+            let mut cursor = i + 1;
+            let mut block_open = next_in_block;
+
+            match style {
+                TodoCommentStyle::BlockOpen => {
+                    while cursor < lines.len() && block_open {
+                        let next_line = lines[cursor];
+                        if matcher.match_line(next_line).is_some() {
+                            break;
+                        }
+                        let closes_here = next_line.contains("*/");
+                        let raw_segment = if let Some(pos) = next_line.find("*/") {
+                            &next_line[..pos]
+                        } else {
+                            next_line
+                        };
+                        let trimmed = raw_segment.trim();
+                        let stripped = trimmed.strip_prefix('*').map(str::trim).unwrap_or(trimmed);
+                        if stripped.is_empty() {
+                            if closes_here {
+                                block_open = false;
+                                cursor += 1;
+                            }
+                            break;
+                        }
+                        continuation_lines.push(stripped.to_string());
+                        end_line = cursor + 1;
+                        cursor += 1;
+                        if closes_here {
+                            block_open = false;
+                            break;
+                        }
+                    }
+                    in_block_comment = block_open;
+                    i = cursor;
+                }
+                TodoCommentStyle::Line(prefix) => {
+                    let base_indent = leading_spaces_after_prefix(line, prefix)
+                        .map(|(ind, _)| ind)
+                        .unwrap_or(0);
+                    while cursor < lines.len() {
+                        let next_line = lines[cursor];
+                        if matcher.match_line(next_line).is_some() {
+                            break;
+                        }
+                        let Some((ind, body)) = leading_spaces_after_prefix(next_line, prefix)
+                        else {
+                            break;
+                        };
+                        let clean = body.trim();
+                        if clean.is_empty() || ind <= base_indent {
+                            break;
+                        }
+                        continuation_lines.push(clean.to_string());
+                        end_line = cursor + 1;
+                        cursor += 1;
+                    }
+                    in_block_comment = false;
+                    i = cursor;
+                }
+                TodoCommentStyle::Plain => {
+                    in_block_comment = next_in_block;
+                    i += 1;
+                }
+            }
+
             entries.push(TodoEntry {
-                file_path: file_path.clone(),
-                line: idx + 1,
+                file_path: file_path.to_string(),
+                line: start_line,
+                end_line,
                 column,
                 tag,
                 text,
+                continuation_lines,
             });
+            continue;
         }
+
+        in_block_comment = next_in_block;
+        i += 1;
     }
-    Some(entries)
+
+    entries
 }
 
 fn find_comment_offset(line: &str) -> Option<usize> {
@@ -355,5 +494,53 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].tag, "PERF");
         assert_eq!(entries[0].text, "optimize hot loop");
+    }
+
+    #[test]
+    fn scans_multiline_block_and_line_todo_comments() {
+        let ws = TempDir::new().expect("workspace temp dir");
+        fs::write(
+            ws.path().join("descendant.ts"),
+            concat!(
+                "export class Descendant extends Parent {\n",
+                "    /*TODO Add some useful code here*/\n",
+                "\n",
+                "    /*FIXME Add more classes:\n",
+                "       - Child\n",
+                "       - Pet\n",
+                "     */\n",
+                "    /*Please be careful!*/\n",
+                "    // TODO: clean up helpers\n",
+                "    //   - remove deprecated bridge\n",
+                "    //   - add docs\n",
+                "    // normal trailing comment\n",
+                "}\n",
+            ),
+        )
+        .expect("write descendant.ts");
+
+        let entries = scan_workspace_todos(ws.path(), &[]).expect("scan multiline");
+        assert_eq!(entries.len(), 3);
+
+        assert_eq!(entries[0].tag, "TODO");
+        assert_eq!(entries[0].line, 2);
+        assert_eq!(entries[0].end_line, 2);
+        assert_eq!(entries[0].text, "Add some useful code here");
+        assert!(entries[0].continuation_lines.is_empty());
+
+        assert_eq!(entries[1].tag, "FIXME");
+        assert_eq!(entries[1].line, 4);
+        assert_eq!(entries[1].end_line, 6);
+        assert_eq!(entries[1].text, "Add more classes:");
+        assert_eq!(entries[1].continuation_lines, vec!["- Child", "- Pet"]);
+
+        assert_eq!(entries[2].tag, "TODO");
+        assert_eq!(entries[2].line, 9);
+        assert_eq!(entries[2].end_line, 11);
+        assert_eq!(entries[2].text, "clean up helpers");
+        assert_eq!(
+            entries[2].continuation_lines,
+            vec!["- remove deprecated bridge", "- add docs"]
+        );
     }
 }

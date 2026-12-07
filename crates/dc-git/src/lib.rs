@@ -624,4 +624,34 @@ mod tests {
         repo.remove_remote("origin").expect("remove origin");
         assert!(repo.list_remotes().expect("empty remotes").is_empty());
     }
+
+    #[test]
+    fn status_reports_nested_untracked_files_and_modified_files_individually() {
+        let (dir, repo) = init_configured_repo();
+        fs::create_dir_all(dir.path().join("data")).expect("mkdir data");
+        fs::write(dir.path().join("data/garten.json"), "{\"v\":1}\n").expect("write garten");
+        repo.stage_file("data/garten.json").expect("stage garten");
+        repo.commit("init", false).expect("commit");
+
+        // Modify tracked file and create an untracked file inside a new nested directory.
+        fs::write(dir.path().join("data/garten.json"), "{\"v\":2}\n").expect("modify garten");
+        fs::create_dir_all(dir.path().join("new-dir/sub")).expect("mkdir new-dir");
+        fs::write(dir.path().join("new-dir/sub/draft.json"), "{}\n").expect("write draft");
+
+        let st = repo.status().expect("status");
+        assert!(
+            st.files
+                .iter()
+                .any(|f| f.path == "data/garten.json" && f.status == FileStatusKind::Modified),
+            "expected modified data/garten.json in {:?}",
+            st.files
+        );
+        assert!(
+            st.files.iter().any(|f| {
+                f.path == "new-dir/sub/draft.json" && f.status == FileStatusKind::Untracked
+            }),
+            "expected individual nested untracked file in {:?}",
+            st.files
+        );
+    }
 }

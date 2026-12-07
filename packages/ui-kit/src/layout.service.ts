@@ -62,6 +62,41 @@ export type SideToolPlacement = 'top' | 'bottom';
 export const DEFAULT_BOTTOM_LEFT_TOOLS: readonly string[] = ['npm', 'structure'];
 
 /**
+ * Per-project editor tabs and expanded directory state restored when switching
+ * back to or reopening a project. Mirrors `ProjectSession` in `crates/dc-core/src/layout.rs`.
+ */
+export interface ProjectSession {
+  /** Paths of the files open in editor tabs for this project, in tab order. */
+  readonly openFiles: readonly string[];
+  readonly activeFile: string | null;
+  /** Expanded directories of this project's tree. */
+  readonly expandedPaths: readonly string[];
+}
+
+export const DEFAULT_PROJECT_SESSION: ProjectSession = {
+  openFiles: [],
+  activeFile: null,
+  expandedPaths: [],
+};
+
+const MAX_STORED_PROJECT_SESSIONS = 30;
+
+/**
+ * Normalizes a project root path into a stable lookup key for per-project sessions.
+ */
+export function normalizeSessionProjectRoot(rootPath: string): string {
+  const trimmed = rootPath.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!trimmed) {
+    return rootPath.trim().startsWith('/') ? '/' : '';
+  }
+  return /^[a-zA-Z]:$/.test(trimmed) || /^[a-zA-Z]:\//.test(trimmed)
+    ? trimmed.toLowerCase()
+    : trimmed;
+}
+
+export type MarkdownViewMode = 'source' | 'split' | 'preview';
+
+/**
  * Workbench state of the last session that is restored on the next start.
  * Mirrors `WorkbenchSession` in `crates/dc-core/src/layout.rs`.
  */
@@ -70,14 +105,19 @@ export interface WorkbenchSession {
   readonly openFiles: readonly string[];
   readonly activeFile: string | null;
   readonly minimapEnabled: boolean;
+  /** Remembered Markdown editor view mode (source / split / preview). */
+  readonly markdownViewMode?: MarkdownViewMode;
   /** Expanded directories of the project tree. */
   readonly expandedPaths: readonly string[];
+  /** Saved tabs and expanded directories keyed by normalized project root path. */
+  readonly projectSessions?: Readonly<Record<string, ProjectSession>>;
 }
 
 export const DEFAULT_WORKBENCH_SESSION: WorkbenchSession = {
   openFiles: [],
   activeFile: null,
   minimapEnabled: true,
+  markdownViewMode: 'split',
   expandedPaths: [],
 };
 
@@ -183,6 +223,48 @@ export class LayoutService {
       const current = sanitizeSession(prev.session);
       const next = sanitizeSession({ ...current, ...patch });
       return sessionsEqual(current, next) && prev.session ? prev : { ...prev, session: next };
+    });
+  }
+
+  /** Returns the persisted tab/tree session for `projectRoot`, or `null` if none exists yet. */
+  projectSession(projectRoot: string): ProjectSession | null {
+    const key = normalizeSessionProjectRoot(projectRoot);
+    if (!key) {
+      return null;
+    }
+    const stored = this.session().projectSessions?.[key];
+    return stored ?? null;
+  }
+
+  /** Records tab/tree session state scoped to a single project root. */
+  updateProjectSession(projectRoot: string, patch: Partial<ProjectSession>): void {
+    const key = normalizeSessionProjectRoot(projectRoot);
+    if (!key) {
+      return;
+    }
+    this.state.update((prev) => {
+      const current = sanitizeSession(prev.session);
+      const existingMap = current.projectSessions ?? {};
+      const existingEntry = existingMap[key] ?? DEFAULT_PROJECT_SESSION;
+      const nextEntry = sanitizeProjectSession({ ...existingEntry, ...patch });
+      if (existingMap[key] && projectSessionsEqual(existingEntry, nextEntry)) {
+        return prev;
+      }
+      const nextMap: Record<string, ProjectSession> = {};
+      for (const [k, v] of Object.entries(existingMap)) {
+        if (k !== key) {
+          nextMap[k] = v;
+        }
+      }
+      nextMap[key] = nextEntry;
+      const keys = Object.keys(nextMap);
+      if (keys.length > MAX_STORED_PROJECT_SESSIONS) {
+        for (const staleKey of keys.slice(0, keys.length - MAX_STORED_PROJECT_SESSIONS)) {
+          delete nextMap[staleKey];
+        }
+      }
+      const nextSession = sanitizeSession({ ...current, projectSessions: nextMap });
+      return { ...prev, session: nextSession };
     });
   }
 
@@ -634,12 +716,16 @@ function sanitizeSideDock(dock: SideDockState): SideDockState {
 }
 
 function mergeStoredLayout(local: WorkspaceLayout, remote: WorkspaceLayout): WorkspaceLayout {
+  const mergedSession =
+    remote.session && local.session?.projectSessions && !remote.session.projectSessions
+      ? { ...remote.session, projectSessions: local.session.projectSessions }
+      : (remote.session ?? local.session);
   return {
     ...local,
     ...remote,
     pinnedLeftTools: remote.pinnedLeftTools ?? local.pinnedLeftTools,
     leftToolPlacement: remote.leftToolPlacement ?? local.leftToolPlacement,
-    session: remote.session ?? local.session,
+    session: mergedSession,
   };
 }
 
@@ -656,9 +742,11 @@ function sanitizeStringList(value: unknown): readonly string[] {
   return [...seen];
 }
 
-function sanitizeSession(session: Partial<WorkbenchSession> | null | undefined): WorkbenchSession {
+function sanitizeProjectSession(
+  session: Partial<ProjectSession> | null | undefined,
+): ProjectSession {
   if (!session || typeof session !== 'object') {
-    return DEFAULT_WORKBENCH_SESSION;
+    return DEFAULT_PROJECT_SESSION;
   }
   const openFiles = sanitizeStringList(session.openFiles);
   const activeFile =
@@ -668,24 +756,94 @@ function sanitizeSession(session: Partial<WorkbenchSession> | null | undefined):
   return {
     openFiles,
     activeFile,
+    expandedPaths: sanitizeStringList(session.expandedPaths),
+  };
+}
+
+function sanitizeProjectSessionsMap(
+  raw: unknown,
+): Readonly<Record<string, ProjectSession>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const result: Record<string, ProjectSession> = {};
+  let count = 0;
+  for (const [rawKey, value] of Object.entries(raw as Record<string, unknown>)) {
+    const key = normalizeSessionProjectRoot(rawKey);
+    if (!key || !value || typeof value !== 'object') {
+      continue;
+    }
+    result[key] = sanitizeProjectSession(value as Partial<ProjectSession>);
+    count += 1;
+  }
+  return count > 0 ? result : undefined;
+}
+
+function sanitizeMarkdownViewMode(raw: unknown): MarkdownViewMode {
+  return raw === 'source' || raw === 'split' || raw === 'preview' ? raw : 'split';
+}
+
+function sanitizeSession(session: Partial<WorkbenchSession> | null | undefined): WorkbenchSession {
+  if (!session || typeof session !== 'object') {
+    return DEFAULT_WORKBENCH_SESSION;
+  }
+  const openFiles = sanitizeStringList(session.openFiles);
+  const activeFile =
+    typeof session.activeFile === 'string' && openFiles.includes(session.activeFile)
+      ? session.activeFile
+      : null;
+  const projectSessions = sanitizeProjectSessionsMap(session.projectSessions);
+  const base: WorkbenchSession = {
+    openFiles,
+    activeFile,
     minimapEnabled:
       typeof session.minimapEnabled === 'boolean'
         ? session.minimapEnabled
         : DEFAULT_WORKBENCH_SESSION.minimapEnabled,
+    markdownViewMode: sanitizeMarkdownViewMode(session.markdownViewMode),
     expandedPaths: sanitizeStringList(session.expandedPaths),
   };
+  return projectSessions ? { ...base, projectSessions } : base;
 }
 
 function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
 
+function projectSessionsEqual(a: ProjectSession, b: ProjectSession): boolean {
+  return (
+    a.activeFile === b.activeFile &&
+    sameList(a.openFiles, b.openFiles) &&
+    sameList(a.expandedPaths, b.expandedPaths)
+  );
+}
+
+function projectSessionsMapsEqual(
+  a: Readonly<Record<string, ProjectSession>> | undefined,
+  b: Readonly<Record<string, ProjectSession>> | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) {
+    return false;
+  }
+  return aKeys.every((k) => Boolean(b[k]) && projectSessionsEqual(a[k], b[k]));
+}
+
 function sessionsEqual(a: WorkbenchSession, b: WorkbenchSession): boolean {
   return (
     a.activeFile === b.activeFile &&
     a.minimapEnabled === b.minimapEnabled &&
+    (a.markdownViewMode ?? 'split') === (b.markdownViewMode ?? 'split') &&
     sameList(a.openFiles, b.openFiles) &&
-    sameList(a.expandedPaths, b.expandedPaths)
+    sameList(a.expandedPaths, b.expandedPaths) &&
+    projectSessionsMapsEqual(a.projectSessions, b.projectSessions)
   );
 }
 

@@ -528,7 +528,7 @@ import {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 3px 8px 3px 20px;
+      padding: 3px 8px 3px 14px;
     }
 
     .dc-npm-script-row:hover {
@@ -536,8 +536,8 @@ import {
     }
 
     .dc-npm-run-trigger {
-      flex: 1;
-      min-width: 0;
+      flex: 1 1 auto;
+      min-inline-size: 0;
       display: flex;
       align-items: center;
       gap: 6px;
@@ -546,6 +546,7 @@ import {
       color: var(--dc-text);
       text-align: left;
       padding: 2px 0;
+      outline-offset: -2px;
       cursor: pointer;
     }
 
@@ -556,10 +557,11 @@ import {
     }
 
     .dc-npm-script-copy {
+      flex: 1 1 auto;
       display: flex;
       align-items: baseline;
       gap: 8px;
-      min-width: 0;
+      min-inline-size: 0;
       overflow: hidden;
     }
 
@@ -567,10 +569,7 @@ import {
       font-family: var(--dc-font-mono);
       font-size: 12px;
       font-weight: 500;
-      flex-shrink: 1;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      flex: 0 0 auto;
       white-space: nowrap;
     }
 
@@ -606,6 +605,8 @@ import {
 
     .dc-npm-script-cmd,
     .dc-npm-script-meta {
+      flex: 1 1 0;
+      min-inline-size: 0;
       font-family: var(--dc-font-mono);
       font-size: 11px;
       color: var(--dc-text-muted);

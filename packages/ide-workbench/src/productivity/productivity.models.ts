@@ -74,16 +74,19 @@ export interface SsrSourceDocument {
 
 export type TodoTag = 'TODO' | 'FIXME' | 'HACK' | 'NOTE' | 'BUG';
 
-export type TodoScopeFilter = 'project' | 'currentFile' | 'changedFiles';
+export type TodoScopeFilter =
+  'project' | 'currentFile' | 'changedFiles' | 'openFiles' | 'currentDirectory';
 
 export interface TodoItem {
   readonly id: string;
   readonly filePath: string;
   readonly relPath: string;
   readonly line: number;
+  readonly endLine?: number;
   readonly column: number;
   readonly tag: TodoTag;
   readonly text: string;
+  readonly continuationLines?: readonly string[];
   readonly inChangedFile?: boolean;
 }
 

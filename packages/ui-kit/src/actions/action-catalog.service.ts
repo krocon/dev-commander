@@ -138,7 +138,39 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
   },
   {
     id: 'file.localHistory',
-    title: 'Local History',
+    title: 'Local History: Show History...',
+    category: 'File',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'file.localHistorySelection',
+    title: 'Local History: Show History for Selection...',
+    category: 'File',
+    when: 'editor',
+    shortcuts: {},
+  },
+  {
+    id: 'file.localHistoryProject',
+    title: 'Local History: Show Project History...',
+    category: 'File',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
+    id: 'file.recentChanges',
+    title: 'Local History: Recent Changes',
+    category: 'File',
+    when: 'global',
+    shortcuts: {
+      'webstorm-macos': 'Alt+Shift+C',
+      'webstorm-win-linux': 'Alt+Shift+C',
+      vscode: 'Alt+Shift+C',
+    },
+  },
+  {
+    id: 'file.localHistoryPutLabel',
+    title: 'Local History: Put Label...',
     category: 'File',
     when: 'global',
     shortcuts: {},
@@ -567,6 +599,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'global',
     shortcuts: { 'webstorm-macos': 'Cmd+8', 'webstorm-win-linux': 'Alt+8', vscode: '' },
   },
+  {
+    id: 'view.toggleTodo',
+    title: 'Toggle TODO Tool Window',
+    category: 'View',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': 'Cmd+6', 'webstorm-win-linux': 'Alt+6', vscode: '' },
+  },
 
   // --- Navigate ---
   {
@@ -685,6 +724,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     category: 'Code',
     when: 'editor',
     shortcuts: { 'webstorm-macos': 'Ctrl+Enter', 'webstorm-win-linux': 'Alt+Insert', vscode: '' },
+  },
+  {
+    id: 'code.createJsDoc',
+    title: 'Create JSDoc Comment',
+    category: 'Code',
+    when: 'editor',
+    shortcuts: {},
   },
   {
     id: 'code.generateWithAi',
@@ -1200,6 +1246,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     when: 'editor',
     shortcuts: {},
     separatorBefore: true,
+  },
+  {
+    id: 'git.fileHistorySelection',
+    title: 'Current File: Show History for Selection',
+    category: 'Git',
+    when: 'editor',
+    shortcuts: {},
   },
   {
     id: 'git.blame',

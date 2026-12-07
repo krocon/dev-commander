@@ -79,9 +79,11 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideAppInitializer(() => {
-      // Instantiate SettingsStoreService during bootstrap so saved themes, DOM
-      // attributes, keymap overrides, and syntax token overrides apply on startup.
-      inject(SettingsStoreService);
+      // Instantiate and await SettingsStoreService hydration during bootstrap so saved
+      // UI & Editor themes, DOM attributes, keymap overrides, and syntax tokens apply
+      // deterministically on startup without a save/load race.
+      const store = inject(SettingsStoreService);
+      return store.hydrationComplete.catch(() => undefined);
     }),
     {
       provide: APPEARANCE_PERSISTENCE,

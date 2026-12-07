@@ -34,6 +34,7 @@
     "./services-panel": "./src/entrypoints/services-panel.ts",
     "./services-panel-service": "./src/entrypoints/services-panel-service.ts",
     "./tab-actions": "./src/entrypoints/tab-actions.ts",
+    "./local-history": "./src/entrypoints/local-history.ts",
     "./security": "./src/entrypoints/security.ts",
     "./security-service": "./src/entrypoints/security-service.ts",
     "./analysis": "./src/entrypoints/analysis.ts",

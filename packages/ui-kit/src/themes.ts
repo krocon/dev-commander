@@ -341,6 +341,21 @@ export const BUILTIN_THEMES: readonly IdeThemeDefinition[] = [
     description: 'Neutral graphite studio with electric cyan accents',
   },
   {
+    id: '2026-dark-mid',
+    name: '2026 Dark Mid',
+    mode: 'dark',
+    accent: '#499bf3',
+    accentFg: '#0a0b0c',
+    background: '#0b0c0d',
+    surface: '#0f1011',
+    text: '#bfbfbf',
+    textMuted: '#8c8c8c',
+    editorBg: '#0a0b0c',
+    editorText: '#c9d1d9',
+    description:
+      'Deep charcoal 2026 Dark Mid palette with crisp coral, lavender, and ice-blue syntax',
+  },
+  {
     id: 'high-contrast-dark',
     name: 'High Contrast Dark',
     mode: 'dark',

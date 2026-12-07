@@ -1007,3 +1007,83 @@ export function findActiveSymbolPath(
   }
   return [];
 }
+
+/**
+ * For tabs that share the same display title (e.g. two `package.json` files),
+ * returns the shortest unique parent directory suffix for each colliding tab ID.
+ * Tabs with unique titles are omitted from the returned map.
+ */
+export function computeTabDisambiguators(
+  tabs: readonly { readonly id: string; readonly title: string; readonly path: string | null }[],
+): ReadonlyMap<string, string> {
+  const byTitle = new Map<
+    string,
+    { readonly id: string; readonly dirSegments: readonly string[] }[]
+  >();
+
+  for (const tab of tabs) {
+    const key = tab.title.toLowerCase();
+    const normPath = (tab.path ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const parts = normPath.split('/').filter(Boolean);
+    const dirSegments = parts.length > 1 ? parts.slice(0, -1) : [];
+    const group = byTitle.get(key);
+    if (group) {
+      group.push({ id: tab.id, dirSegments });
+    } else {
+      byTitle.set(key, [{ id: tab.id, dirSegments }]);
+    }
+  }
+
+  const result = new Map<string, string>();
+  for (const group of byTitle.values()) {
+    if (group.length < 2) {
+      continue;
+    }
+    const maxDepth = group.reduce((max, item) => Math.max(max, item.dirSegments.length), 0);
+    if (maxDepth === 0) {
+      continue;
+    }
+
+    const depths = new Map<string, number>();
+    for (const item of group) {
+      depths.set(item.id, item.dirSegments.length > 0 ? 1 : 0);
+    }
+
+    const labelFor = (item: { readonly id: string; readonly dirSegments: readonly string[] }) => {
+      const depth = depths.get(item.id) ?? 0;
+      if (depth <= 0 || item.dirSegments.length === 0) {
+        return '';
+      }
+      return item.dirSegments.slice(-depth).join('/');
+    };
+
+    for (let step = 0; step < maxDepth; step += 1) {
+      const counts = new Map<string, number>();
+      for (const item of group) {
+        const lbl = labelFor(item);
+        counts.set(lbl, (counts.get(lbl) ?? 0) + 1);
+      }
+      let expandedAny = false;
+      for (const item of group) {
+        const lbl = labelFor(item);
+        const curDepth = depths.get(item.id) ?? 0;
+        if ((counts.get(lbl) ?? 0) > 1 && curDepth < item.dirSegments.length) {
+          depths.set(item.id, curDepth + 1);
+          expandedAny = true;
+        }
+      }
+      if (!expandedAny) {
+        break;
+      }
+    }
+
+    for (const item of group) {
+      const lbl = labelFor(item);
+      if (lbl) {
+        result.set(item.id, lbl);
+      }
+    }
+  }
+
+  return result;
+}

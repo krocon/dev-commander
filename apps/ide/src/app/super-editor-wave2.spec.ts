@@ -7,6 +7,7 @@ import {
   camelFuzzyMatch,
   computeBracketColorMap,
   computeLineSelectionRects,
+  computeTabDisambiguators,
   expandPostfixClient,
   findMatchingBracketInLines,
   findWordBoundsAt,
@@ -507,5 +508,55 @@ describe('Super-Editor Wave 2: Mouse Selection, VS Code Editing, IntelliSense & 
     expect(comp.markdownViewMode()).toBe('preview');
     expect(host.querySelector('.se-viewport')).toBeFalsy();
     expect(host.querySelector('.se-md-preview-pane')).toBeTruthy();
+  });
+
+  it('disambiguates tabs sharing the same filename with their shortest unique parent path', async () => {
+    const map = computeTabDisambiguators([
+      { id: '1', title: 'package.json', path: '/Users/dev/mein-haus/package.json' },
+      { id: '2', title: 'package.json', path: '/Users/dev/color-commander/package.json' },
+      { id: '3', title: 'README.md', path: '/Users/dev/mein-haus/README.md' },
+      { id: '4', title: 'index.ts', path: '/repo/apps/ide/src/index.ts' },
+      { id: '5', title: 'index.ts', path: '/repo/packages/ui-kit/src/index.ts' },
+    ]);
+    expect(map.get('1')).toBe('mein-haus');
+    expect(map.get('2')).toBe('color-commander');
+    expect(map.has('3')).toBe(false);
+    expect(map.get('4')).toBe('ide/src');
+    expect(map.get('5')).toBe('ui-kit/src');
+
+    const fixture = TestBed.createComponent(SuperEditorComponent);
+    const comp = fixture.componentInstance;
+    fixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'package.json',
+        path: '/Users/dev/mein-haus/package.json',
+        text: '{"name":"mein-haus"}',
+      },
+      {
+        title: 'package.json',
+        path: '/Users/dev/color-commander/package.json',
+        text: '{"name":"color-commander"}',
+      },
+      {
+        title: 'README.md',
+        path: '/Users/dev/mein-haus/README.md',
+        text: '# Mein Haus',
+      },
+    ]);
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const disambigTexts = Array.from(host.querySelectorAll('.se-tab-path')).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(disambigTexts).toEqual(['mein-haus', 'color-commander']);
+
+    const secondId = comp.buffers()[1]?.id;
+    expect(secondId).toBeTruthy();
+    await comp.closeTab(secondId!, { force: true });
+    fixture.detectChanges();
+    expect(host.querySelectorAll('.se-tab-path').length).toBe(0);
   });
 });

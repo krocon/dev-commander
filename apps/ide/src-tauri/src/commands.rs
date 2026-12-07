@@ -341,12 +341,16 @@ pub async fn create_fs_entry(
     config_dir: Option<String>,
 ) -> DcResult<()> {
     let target = PathBuf::from(path);
+    let history_dir = resolve_config_dir(config_dir.clone()).join("local-history");
     tokio::task::spawn_blocking(move || {
         ensure_workspace_trusted(&target, config_dir.as_deref())?;
         if is_dir {
             dc_core::create_directory(&target)
         } else {
-            dc_core::create_file(&target, Some(b""))
+            dc_core::create_file(&target, Some(b""))?;
+            let store = LocalHistoryStore::new(&history_dir);
+            let _ = store.record_snapshot(&target, b"", HistoryAction::Create, None);
+            Ok(())
         }
     })
     .await
@@ -357,10 +361,34 @@ pub async fn create_fs_entry(
 pub async fn rename_fs_entry(from: String, to: String, config_dir: Option<String>) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
+    let history_dir = resolve_config_dir(config_dir.clone()).join("local-history");
     tokio::task::spawn_blocking(move || {
         ensure_workspace_trusted(&src, config_dir.as_deref())?;
         ensure_workspace_trusted(&dst, config_dir.as_deref())?;
-        dc_core::rename_entry(&src, &dst)
+        let pre_bytes = if src.is_file()
+            && std::fs::metadata(&src)
+                .map(|m| m.len() <= 2 * 1024 * 1024)
+                .unwrap_or(false)
+        {
+            std::fs::read(&src).ok()
+        } else {
+            None
+        };
+        dc_core::rename_entry(&src, &dst)?;
+        if let Some(bytes) = pre_bytes {
+            let store = LocalHistoryStore::new(&history_dir);
+            let old_name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let _ = store.record_snapshot(
+                &dst,
+                &bytes,
+                HistoryAction::Rename,
+                Some(format!("Renamed from {old_name}")),
+            );
+        }
+        Ok(())
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -375,9 +403,24 @@ pub async fn delete_fs_entry(
 ) -> DcResult<DeleteResult> {
     let target = PathBuf::from(path);
     let root = PathBuf::from(workspace_root);
+    let history_dir = resolve_config_dir(config_dir.clone()).join("local-history");
     tokio::task::spawn_blocking(move || {
         ensure_workspace_trusted(&root, config_dir.as_deref())?;
         let confined_target = dc_core::resolve_confined_path(&root, &target)?;
+        if confined_target.is_file()
+            && std::fs::metadata(&confined_target)
+                .map(|m| m.len() <= 2 * 1024 * 1024)
+                .unwrap_or(false)
+            && let Ok(bytes) = std::fs::read(&confined_target)
+        {
+            let store = LocalHistoryStore::new(&history_dir);
+            let _ = store.record_snapshot(
+                &confined_target,
+                &bytes,
+                HistoryAction::Delete,
+                Some("Deleted file".to_string()),
+            );
+        }
         dc_core::delete_entry(&confined_target, permanent, Some(&root))
     })
     .await
@@ -400,24 +443,70 @@ pub async fn list_local_history(
 }
 
 #[tauri::command]
+pub async fn list_project_local_history(
+    project_root: String,
+    limit: Option<usize>,
+    config_dir: Option<String>,
+) -> DcResult<Vec<HistorySnapshot>> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    let root = PathBuf::from(project_root);
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        store.list_project_snapshots(&root, limit.or(Some(500)))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn search_local_history(
+    scope_path: String,
+    query: String,
+    is_project_scope: bool,
+    limit: Option<usize>,
+    config_dir: Option<String>,
+) -> DcResult<Vec<HistorySnapshot>> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    let scope = PathBuf::from(scope_path);
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        store.search_snapshots(&scope, &query, is_project_scope, limit.or(Some(500)))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn record_local_history_snapshot(
+    file_path: String,
+    content: String,
+    action: Option<HistoryAction>,
+    label: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<HistorySnapshot> {
+    let dir = resolve_config_dir(config_dir).join("local-history");
+    let path = PathBuf::from(file_path);
+    let act = action.unwrap_or(HistoryAction::Save);
+    tokio::task::spawn_blocking(move || {
+        let store = LocalHistoryStore::new(&dir);
+        store.record_snapshot(&path, content.as_bytes(), act, label)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
 pub async fn restore_local_history(
     snapshot_id: String,
     target_path: String,
     config_dir: Option<String>,
 ) -> DcResult<HistorySnapshot> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+    let dir = resolve_config_dir(config_dir.clone()).join("local-history");
     let target = PathBuf::from(target_path);
     tokio::task::spawn_blocking(move || {
+        ensure_workspace_trusted(&target, config_dir.as_deref())?;
         let store = LocalHistoryStore::new(&dir);
-        let bytes = store.read_snapshot_content(&snapshot_id)?;
-        let snap = store.record_snapshot(
-            &target,
-            &bytes,
-            HistoryAction::Save,
-            Some("Restored from Local History".to_string()),
-        )?;
-        store.restore_snapshot(&snapshot_id, &target)?;
-        Ok(snap)
+        store.restore_snapshot_with_backup(&snapshot_id, &target)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -987,6 +1076,15 @@ pub async fn read_preview_image(path: String) -> DcResult<dc_core::PreviewImage>
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
+/// Reads a local image file (content-sniffed, up to 32 MiB) for the editor image viewer.
+#[tauri::command]
+pub async fn read_image_file(path: String) -> DcResult<dc_core::PreviewImage> {
+    let file_path = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || dc_core::read_image_file(&file_path))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
 #[tauri::command]
 pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
     let file_path = PathBuf::from(path);
@@ -1179,6 +1277,84 @@ pub async fn reveal_in_os_file_manager(path: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || reveal_path_native(&target))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+pub(crate) fn validate_associated_app_path(path: &str) -> DcResult<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Path must not be empty",
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Path must not contain control characters",
+        ));
+    }
+    let target = PathBuf::from(trimmed);
+    if !target.exists() {
+        return Err(DcError::with_path(
+            DcErrorCode::NotFound,
+            "Target path does not exist",
+            &target,
+        ));
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+pub async fn open_in_associated_app(path: String) -> DcResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let target = validate_associated_app_path(&path)?;
+        open_associated_path_native(&target)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[cfg(target_os = "macos")]
+fn open_associated_path_native(path: &std::path::Path) -> DcResult<()> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to open path in associated application: {err}"),
+            )
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn open_associated_path_native(path: &std::path::Path) -> DcResult<()> {
+    std::process::Command::new("rundll32")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to open path in associated application: {err}"),
+            )
+        })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_associated_path_native(path: &std::path::Path) -> DcResult<()> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to open path in associated application: {err}"),
+            )
+        })
 }
 
 #[cfg(target_os = "macos")]
@@ -1810,11 +1986,22 @@ pub async fn git_file_history(
     repo_path: String,
     file_path: String,
     limit: Option<usize>,
+    branch: Option<String>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
 ) -> DcResult<Vec<CommitGraphRow>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).file_history(&file_path, limit))
-        .await
-        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).file_history_with_options(
+            &file_path,
+            branch.as_deref(),
+            start_line,
+            end_line,
+            limit,
+        )
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -1841,33 +2028,53 @@ pub async fn git_file_diff_pair(
     repo_path: String,
     file_path: String,
     commit_hash: Option<String>,
+    base_commit_hash: Option<String>,
+    compare_with_local: Option<bool>,
 ) -> DcResult<GitFileDiffPairDto> {
     let root = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         let repo = GitRepo::new(&root);
         if let Some(hash) = commit_hash {
-            let short: String = hash.chars().take(7).collect();
-            let left_content = repo
-                .file_content_at_revision(&format!("{hash}^"), &file_path)
-                .unwrap_or_default();
-            let right_content = repo
-                .file_content_at_revision(&hash, &file_path)
-                .unwrap_or_default();
+            let short: String = hash.chars().take(8).collect();
+            if compare_with_local.unwrap_or(false) {
+                let (left_content, right_content) =
+                    repo.compare_file_revisions(&file_path, &hash, None)?;
+                return Ok(GitFileDiffPairDto {
+                    path: file_path.clone(),
+                    left_label: format!("{short} {file_path}"),
+                    right_label: format!("{file_path} (Current)"),
+                    left_content,
+                    right_content,
+                });
+            }
+            if let Some(base) = base_commit_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+            {
+                let base_short: String = base.chars().take(8).collect();
+                let (left_content, right_content) =
+                    repo.compare_file_revisions(&file_path, base, Some(&hash))?;
+                return Ok(GitFileDiffPairDto {
+                    path: file_path.clone(),
+                    left_label: format!("{base_short} {file_path}"),
+                    right_label: format!("{short} {file_path}"),
+                    left_content,
+                    right_content,
+                });
+            }
+            let (left_content, right_content) =
+                repo.compare_file_revisions(&file_path, &format!("{hash}^"), Some(&hash))?;
             Ok(GitFileDiffPairDto {
                 path: file_path.clone(),
-                left_label: format!("{file_path} ({short}^)"),
-                right_label: format!("{file_path} ({short})"),
+                left_label: format!("{short}^ {file_path}"),
+                right_label: format!("{short} {file_path}"),
                 left_content,
                 right_content,
             })
         } else {
-            let left_content = repo
-                .file_content_at_revision("HEAD", &file_path)
-                .unwrap_or_default();
-            let full_path = root.join(&file_path);
-            let right_content = std::fs::read(&full_path)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
+            let (left_content, right_content) =
+                repo.compare_file_revisions(&file_path, "HEAD", None)?;
             Ok(GitFileDiffPairDto {
                 path: file_path.clone(),
                 left_label: format!("{file_path} (HEAD)"),
@@ -2039,7 +2246,8 @@ mod tests {
         assert_eq!(info.name, "Dev Commander");
 
         let themes = list_themes().await.expect("list_themes");
-        assert_eq!(themes.len(), 24);
+        assert_eq!(themes.len(), 25);
+        assert!(themes.iter().any(|t| t.id == "2026-dark-mid"));
 
         let shells = detect_shell_profiles(None, None, None)
             .await
@@ -2183,5 +2391,27 @@ mod tests {
             .expect_err("revoked trust delete must fail");
         assert_eq!(del_err.code, DcErrorCode::PermissionDenied);
         assert!(file_path.exists());
+    }
+
+    #[test]
+    fn validate_associated_app_path_rejects_invalid_and_accepts_existing() {
+        let empty = validate_associated_app_path("   ").expect_err("empty path must fail");
+        assert_eq!(empty.code, DcErrorCode::InvalidPath);
+
+        let ctrl =
+            validate_associated_app_path("/tmp/foo\nbar").expect_err("control char must fail");
+        assert_eq!(ctrl.code, DcErrorCode::InvalidPath);
+
+        let dir = TempDir::new().expect("temp dir");
+        let missing = dir.path().join("does-not-exist.json");
+        let missing_err = validate_associated_app_path(&missing.to_string_lossy())
+            .expect_err("missing path must fail");
+        assert_eq!(missing_err.code, DcErrorCode::NotFound);
+
+        let existing = dir.path().join("sample.json");
+        std::fs::write(&existing, "{}").expect("write sample");
+        let ok = validate_associated_app_path(&existing.to_string_lossy())
+            .expect("existing path succeeds");
+        assert_eq!(ok, existing);
     }
 }

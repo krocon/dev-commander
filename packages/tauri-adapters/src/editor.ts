@@ -9,6 +9,7 @@ import {
   EditorViewId,
   EncodingKind,
   FoldRange,
+  ImageAssetData,
   InMemoryEditorBackend,
   IndentStyle,
   LanguageId,
@@ -109,6 +110,19 @@ export class TauriEditorBackend implements EditorBackendApi {
       // Missing, oversized, or non-image files keep their alt text in the preview.
       return null;
     }
+  }
+
+  async readImageAsset(path: string): Promise<ImageAssetData> {
+    const image = await invokeCommand<{
+      readonly mime: string;
+      readonly dataBase64: string;
+      readonly byteLen: number;
+    }>('read_image_file', { path });
+    return {
+      dataUrl: `data:${image.mime};base64,${image.dataBase64}`,
+      mime: image.mime,
+      byteLen: image.byteLen,
+    };
   }
 
   async getViewportFrame(

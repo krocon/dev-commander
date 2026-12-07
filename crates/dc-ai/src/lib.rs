@@ -1,6 +1,8 @@
 //! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
 
 pub mod agent;
+pub mod claude_cli;
+pub mod credentials;
 pub mod live_workflows;
 pub mod mcp;
 pub mod models;
@@ -24,6 +26,17 @@ pub use live_workflows::{
     run_live_agent_session, suggest_terminal_command_live,
 };
 
+pub use claude_cli::{
+    ClaudeLoginMode, ClaudeStreamEvent, CliAuthStatus, build_claude_cli_args,
+    build_claude_cli_prompts, check_claude_auth_status, parse_claude_auth_status,
+    parse_claude_stream_json_line, resolve_cli_binary, run_claude_auth_login,
+    run_claude_auth_logout, stream_claude_cli_chat, stream_claude_cli_chat_with_options,
+};
+pub use credentials::{
+    CachedSecretStore, InMemorySecretStore, KEYRING_SERVICE_NAME, OsKeyringStore, SecretStore,
+    build_macos_security_add_stdin, encode_hex_lower, validate_secret_account,
+    validate_secret_value,
+};
 pub use mcp::{
     IdeMcpBridgeSnapshot, MCP_SERVERS_FILE_NAME, McpClientManager, handle_ide_bridge_jsonrpc,
     list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers, save_mcp_servers,
@@ -39,12 +52,13 @@ pub use models::{
 };
 pub use providers::{
     AI_PROVIDERS_FILE_NAME, AiChatRequest, AiHttpRequest, AiProvider, AnthropicProvider,
-    CliAgentCommand, CliAgentMode, GeminiProvider, LocalOpenAiProvider, OpenAiProvider,
-    PROJECT_RULE_FILES, SseStreamAssembler, build_cli_agent_command, build_quick_action_prompt,
-    collect_project_rule_files, default_api_providers, default_cli_agent_profiles,
-    detect_cli_agents, detect_cli_agents_in_path, estimate_cost_usd, load_api_providers,
-    parse_non_stream_response, provider_credential_statuses, provider_for_kind,
-    resolve_provider_api_key, save_api_providers,
+    ClaudeCodeCliProvider, CliAgentCommand, CliAgentMode, GeminiProvider, LocalOpenAiProvider,
+    OpenAiProvider, PROJECT_RULE_FILES, SseStreamAssembler, build_cli_agent_command,
+    build_quick_action_prompt, collect_project_rule_files, default_api_providers,
+    default_claude_code_cli_provider, default_cli_agent_profiles, detect_cli_agents,
+    detect_cli_agents_in_path, estimate_cost_usd, load_api_providers, parse_non_stream_response,
+    provider_credential_statuses, provider_credential_statuses_with_store, provider_for_kind,
+    resolve_provider_api_key, resolve_provider_api_key_with_store, save_api_providers,
 };
 pub use transport::{
     AiHttpTransport, AiStreamResult, AiTransportConfig, CancellationHandle, LlmToolCallRequest,
@@ -447,5 +461,66 @@ mod tests {
             env: std::collections::BTreeMap::new(),
         }];
         assert!(save_mcp_servers(dir.path(), &leaky).is_err());
+    }
+
+    #[test]
+    fn merges_claude_code_cli_into_legacy_provider_configs_and_resolves_keyring_and_claude_login() {
+        let dir = TempDir::new().expect("temp dir");
+        // Write a legacy ai_providers.json without claude-code-cli
+        let legacy = vec![ApiProviderConfig {
+            id: "anthropic-claude".to_string(),
+            kind: AiProviderKind::Anthropic,
+            label: "Anthropic Claude".to_string(),
+            model: "claude-sonnet-4-5".to_string(),
+            base_url: "https://api.anthropic.com".to_string(),
+            api_key_env_var: Some("DC_TEST_KEYRING_ANTHROPIC_KEY".to_string()),
+            enabled: true,
+        }];
+        save_api_providers(dir.path(), &legacy).expect("save legacy");
+        let loaded = load_api_providers(dir.path()).expect("load merged");
+        assert!(
+            loaded
+                .iter()
+                .any(|p| p.id == "claude-code-cli" && p.kind == AiProviderKind::ClaudeCodeCli),
+            "load_api_providers must merge claude-code-cli into legacy files"
+        );
+
+        let store = InMemorySecretStore::new();
+        store
+            .set_secret(
+                "DC_TEST_KEYRING_ANTHROPIC_KEY",
+                "sk-ant-test-key-from-store",
+            )
+            .expect("store secret");
+
+        let claude_auth = CliAuthStatus {
+            agent: CliAgentKind::ClaudeCode,
+            installed: true,
+            logged_in: true,
+            auth_method: Some("claude.ai".to_string()),
+            account_label: Some("user@example.com".to_string()),
+            subscription: Some("pro".to_string()),
+            detail: None,
+        };
+
+        let statuses = provider_credential_statuses_with_store(&loaded, &store, Some(&claude_auth));
+        let cli_status = statuses
+            .iter()
+            .find(|s| s.id == "claude-code-cli")
+            .expect("cli status");
+        assert!(cli_status.ready);
+        assert!(cli_status.has_credentials);
+        assert_eq!(cli_status.credential_source, "claude-login:pro");
+
+        let api_status = statuses
+            .iter()
+            .find(|s| s.id == "anthropic-claude")
+            .expect("api status");
+        assert!(api_status.ready);
+        assert!(api_status.has_credentials);
+        assert_eq!(
+            api_status.credential_source,
+            "keyring:DC_TEST_KEYRING_ANTHROPIC_KEY"
+        );
     }
 }

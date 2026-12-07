@@ -658,6 +658,7 @@ fn attach_tools_to_body(kind: AiProviderKind, body: &mut Value, tools: &[LlmTool
         return;
     };
     match kind {
+        AiProviderKind::ClaudeCodeCli => {}
         AiProviderKind::Anthropic => {
             let anthropic_tools: Vec<Value> = tools
                 .iter()
@@ -732,6 +733,12 @@ fn parse_tool_turn_response(
     let mut total_tokens = None;
 
     match kind {
+        AiProviderKind::ClaudeCodeCli => {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Claude Code CLI provider uses CLI streaming rather than raw HTTP tool-turn JSON",
+            ));
+        }
         AiProviderKind::Anthropic => {
             if let Some(blocks) = val.get("content").and_then(Value::as_array) {
                 for block in blocks {

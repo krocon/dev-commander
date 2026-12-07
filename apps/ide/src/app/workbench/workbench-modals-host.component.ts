@@ -1,6 +1,7 @@
 import { Component, ElementRef, effect, inject, viewChild } from '@angular/core';
 import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
 import { FrameworkGeneratorComponent } from '@dev-commander/ide-workbench/frameworks';
+import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
 import {
   RecentLocationsComponent,
   SwitcherModalComponent,
@@ -32,6 +33,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     DcIconComponent,
     FrameworkGeneratorComponent,
     InlineAiPromptComponent,
+    LocalHistoryDialogComponent,
     LocalHistoryLabelDialogComponent,
     ModalDialogComponent,
     QuickNavComponent,
@@ -68,8 +70,12 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     >
       <div class="conflict-modal-body">
         <p class="conflict-modal-desc">
-          You have {{ wb.dirtyBuffers().length }} unsaved file(s). Save your changes before closing
-          Dev Commander?
+          You have {{ wb.dirtyBuffers().length }} unsaved file(s). Save your changes before
+          {{
+            wb.pendingUnsavedActionKind() === 'switchProject'
+              ? 'switching projects'
+              : 'closing Dev Commander'
+          }}?
         </p>
         @if (wb.dirtyBuffers().length > 0) {
           <ul class="conflict-modal-path">
@@ -87,7 +93,11 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           Discard Changes
         </button>
         <button type="button" class="icon-btn run-btn" (click)="wb.saveAllAndCloseWindow()">
-          Save All &amp; Close
+          {{
+            wb.pendingUnsavedActionKind() === 'switchProject'
+              ? 'Save All & Switch'
+              : 'Save All & Close'
+          }}
         </button>
       </div>
     </dc-modal-dialog>
@@ -315,6 +325,22 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
           [filePath]="wb.historyLabelTargetPath() || wb.activeFileDisplayPath()"
           (labelCreated)="wb.onLocalHistoryLabelCreated($event)"
           (closed)="wb.historyLabelDialogOpen.set(false)"
+        />
+      }
+    }
+
+    @if (wb.localHistoryDialogOpen()) {
+      @defer (when wb.localHistoryDialogOpen()) {
+        <dc-local-history-dialog
+          [open]="wb.localHistoryDialogOpen()"
+          [mode]="wb.localHistoryMode()"
+          [filePath]="wb.localHistoryTargetPath() || wb.activeFileDisplayPath()"
+          [projectRoot]="wb.activeProjectRoot()"
+          [selectionRange]="wb.localHistorySelectionRange()"
+          [currentBufferContent]="wb.localHistoryCurrentContent()"
+          (reverted)="wb.onLocalHistoryReverted($event)"
+          (labelCreated)="wb.onLocalHistoryDialogLabelCreated($event)"
+          (closed)="wb.localHistoryDialogOpen.set(false)"
         />
       }
     }

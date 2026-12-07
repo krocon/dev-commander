@@ -4,10 +4,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Supported direct LLM API provider protocols.
+/// Supported LLM provider protocols (direct HTTP APIs and official local CLI login bridges).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AiProviderKind {
+    ClaudeCodeCli,
     Anthropic,
     OpenAi,
     Gemini,
@@ -17,6 +18,7 @@ pub enum AiProviderKind {
 impl AiProviderKind {
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::ClaudeCodeCli => "Claude Code (CLI / Login)",
             Self::Anthropic => "Anthropic Claude",
             Self::OpenAi => "OpenAI ChatGPT / Codex",
             Self::Gemini => "Google Gemini",

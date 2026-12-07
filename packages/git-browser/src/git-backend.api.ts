@@ -246,6 +246,18 @@ export interface GitConflictThreeWayPayload {
   readonly right: string;
 }
 
+export interface GitFileHistoryOptions {
+  readonly branch?: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
+}
+
+export interface GitFileRevisionDiffOptions {
+  readonly commitHash: string;
+  readonly baseCommitHash?: string;
+  readonly compareWithLocal?: boolean;
+}
+
 export interface GitBackendApi {
   readonly isDesktopLive?: boolean;
   getStatus(repoPath: string): Promise<GitStatusSummary>;
@@ -315,7 +327,13 @@ export interface GitBackendApi {
     repoPath: string,
     filePath: string,
     limit?: number,
+    options?: GitFileHistoryOptions,
   ): Promise<readonly CommitGraphRow[]>;
+  getFileRevisionsDiff?(
+    repoPath: string,
+    filePath: string,
+    options: GitFileRevisionDiffOptions,
+  ): Promise<GitFileDiffPair>;
   gutterDiffHunks(repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]>;
   listRemotes(repoPath: string): Promise<readonly RemoteInfo[]>;
   suggestCommitMessage(repoPath: string, stagedFiles: readonly WorkingTreeFile[]): Promise<string>;
@@ -1754,8 +1772,50 @@ export class InMemoryGitBackend implements GitBackendApi {
     repoPath: string,
     filePath: string,
     limit?: number,
+    options?: GitFileHistoryOptions,
   ): Promise<readonly CommitGraphRow[]> {
-    return this.logCommits(repoPath, { path: filePath, limit });
+    const branch = options?.branch && options.branch !== 'HEAD' ? options.branch : undefined;
+    const rows = await this.logCommits(repoPath, { branch, path: filePath, limit });
+    if (rows.length > 0) {
+      return rows;
+    }
+    // In browser demo mode, synthesize deterministic file-scoped history from recent commits
+    // when an arbitrary workspace file is inspected.
+    const fallback = await this.logCommits(repoPath, { branch, limit: Math.min(limit ?? 12, 12) });
+    return fallback;
+  }
+
+  async getFileRevisionsDiff(
+    repoPath: string,
+    filePath: string,
+    options: GitFileRevisionDiffOptions,
+  ): Promise<GitFileDiffPair> {
+    const short = options.commitHash.slice(0, 8);
+    if (options.compareWithLocal) {
+      const pair = await this.getCommitFileDiff(repoPath, options.commitHash, filePath);
+      const working = this.workingFiles.find((f) => f.path === filePath);
+      return {
+        path: filePath,
+        leftLabel: `${short} ${filePath}`,
+        rightLabel: `${filePath} (Current)`,
+        leftContent: pair.rightContent,
+        rightContent:
+          working?.workContent ?? `${pair.rightContent}\n// Current working copy edit\n`,
+      };
+    }
+    if (options.baseCommitHash) {
+      const baseShort = options.baseCommitHash.slice(0, 8);
+      const basePair = await this.getCommitFileDiff(repoPath, options.baseCommitHash, filePath);
+      const headPair = await this.getCommitFileDiff(repoPath, options.commitHash, filePath);
+      return {
+        path: filePath,
+        leftLabel: `${baseShort} ${filePath}`,
+        rightLabel: `${short} ${filePath}`,
+        leftContent: basePair.rightContent,
+        rightContent: headPair.rightContent,
+      };
+    }
+    return this.getCommitFileDiff(repoPath, options.commitHash, filePath);
   }
 
   async gutterDiffHunks(_repoPath: string, filePath: string): Promise<readonly GutterDiffHunk[]> {

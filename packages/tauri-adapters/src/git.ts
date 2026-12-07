@@ -8,6 +8,8 @@ import {
   GitChangelistState,
   GitConflictThreeWayPayload,
   GitFileDiffPair,
+  GitFileHistoryOptions,
+  GitFileRevisionDiffOptions,
   GitHunkPatchRequest,
   GitInteractiveRebaseResult,
   GitPullRequestDetail,
@@ -287,11 +289,29 @@ export class TauriGitBackend implements GitBackendApi {
     repoPath: string,
     filePath: string,
     limit?: number,
+    options?: GitFileHistoryOptions,
   ): Promise<readonly CommitGraphRow[]> {
     return invokeCommand<CommitGraphRow[]>('git_file_history', {
       repoPath,
       filePath,
-      limit: limit ?? 100,
+      limit: limit ?? 200,
+      branch: options?.branch ?? null,
+      startLine: options?.startLine ?? null,
+      endLine: options?.endLine ?? null,
+    });
+  }
+
+  async getFileRevisionsDiff(
+    repoPath: string,
+    filePath: string,
+    options: GitFileRevisionDiffOptions,
+  ): Promise<GitFileDiffPair> {
+    return invokeCommand<GitFileDiffPair>('git_file_diff_pair', {
+      repoPath,
+      filePath,
+      commitHash: options.commitHash,
+      baseCommitHash: options.baseCommitHash ?? null,
+      compareWithLocal: options.compareWithLocal ?? false,
     });
   }
 

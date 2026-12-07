@@ -55,27 +55,86 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
         <span class="stripe-label">More</span>
       </button>
 
-      <button
-        type="button"
-        class="stripe-btn stripe-btn-bottom"
-        aria-label="Collapse or expand bottom panel"
-        [attr.aria-expanded]="wb.layoutService.bottomDock().open"
-        [dcTooltip]="
-          wb.layoutService.bottomDock().open
-            ? 'Collapse Bottom Panel (Shift+Esc)'
-            : 'Expand Bottom Panel (Shift+Esc)'
-        "
-        [class.active]="wb.layoutService.bottomDock().open"
-        (click)="wb.toggleBottomPanel()"
-      >
-        <dc-icon
-          [name]="wb.layoutService.bottomDock().open ? 'panel-bottom' : 'chevron-up'"
-          [size]="19"
-        />
-        <span class="stripe-label">{{
-          wb.layoutService.bottomDock().open ? 'Panel' : 'Open'
-        }}</span>
-      </button>
+      <div class="stripe-bottom-group" role="group" aria-label="Bottom Tool Window Shortcuts">
+        <button
+          type="button"
+          class="stripe-btn"
+          aria-label="Terminal Console"
+          dcTooltip="Terminal / Console (Alt+F12)"
+          [class.active]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'terminal'
+          "
+          [attr.aria-pressed]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'terminal'
+          "
+          (click)="wb.selectBottomTool('terminal')"
+        >
+          <dc-icon name="terminal" [size]="19" />
+          <span class="stripe-label">Console</span>
+        </button>
+
+        <button
+          type="button"
+          class="stripe-btn"
+          aria-label="Problems"
+          dcTooltip="Problems & Diagnostics"
+          [class.active]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'problems'
+          "
+          [attr.aria-pressed]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'problems'
+          "
+          (click)="wb.selectBottomTool('problems')"
+        >
+          <dc-icon name="warning" [size]="19" />
+          <span class="stripe-label">Problems</span>
+        </button>
+
+        <button
+          type="button"
+          class="stripe-btn"
+          aria-label="Git"
+          dcTooltip="Git (Cmd+9)"
+          [class.active]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'git'
+          "
+          [attr.aria-pressed]="
+            wb.layoutService.bottomDock().open &&
+            wb.layoutService.bottomDock().activeToolId === 'git'
+          "
+          (click)="wb.selectBottomTool('git')"
+        >
+          <dc-icon name="git-branch" [size]="19" />
+          <span class="stripe-label">Git</span>
+        </button>
+
+        <button
+          type="button"
+          class="stripe-btn stripe-btn-bottom"
+          aria-label="Collapse or expand bottom panel"
+          [attr.aria-expanded]="wb.layoutService.bottomDock().open"
+          [dcTooltip]="
+            wb.layoutService.bottomDock().open
+              ? 'Collapse Bottom Panel (Shift+Esc)'
+              : 'Expand Bottom Panel (Shift+Esc)'
+          "
+          [class.active]="wb.layoutService.bottomDock().open"
+          (click)="wb.toggleBottomPanel()"
+        >
+          <dc-icon
+            [name]="wb.layoutService.bottomDock().open ? 'panel-bottom' : 'chevron-up'"
+            [size]="19"
+          />
+          <span class="stripe-label">{{
+            wb.layoutService.bottomDock().open ? 'Panel' : 'Open'
+          }}</span>
+        </button>
+      </div>
     </nav>
   `,
 })

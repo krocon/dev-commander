@@ -1,4 +1,6 @@
-import { Component, inject, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
+import { ThemeService } from '@dev-commander/ui-kit';
+import { AiAssistantService } from '../../ai/ai.service';
 import {
   AiProviderKind,
   DefaultShellKind,
@@ -6,6 +8,9 @@ import {
   SqlDialectKind,
   TerminalCursorShape,
   TsServerMode,
+  VCS_FILE_STATUS_COLORS,
+  VcsFileStatusColorDescriptor,
+  VcsFileStatusColorKey,
 } from '../settings.models';
 import { SettingsStoreService } from '../settings-store.service';
 import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-styles';
@@ -55,17 +60,164 @@ import { SETTINGS_PAGE_STYLES, matchesSettingsSearch } from './settings-page-sty
           <span>Sign Git commits with GPG / SSH key</span>
         </label>
       </div>
+
+      <div
+        class="dc-section"
+        [class.dc-search-hit]="
+          matches(
+            'file status colors modified added unversioned untracked ignored conflict blue green red'
+          )
+        "
+      >
+        <div class="dc-vcs-header-row">
+          <h2 class="dc-section-title">File Status Colors</h2>
+          <button
+            type="button"
+            class="dc-btn-subtle dc-btn-compact"
+            [disabled]="!hasCustomFileColors()"
+            (click)="store.resetVcsFileStatusColors()"
+          >
+            Reset All Colors
+          </button>
+        </div>
+        <label class="dc-checkbox-label">
+          <input
+            id="dc-vcs-enable-file-colors"
+            type="checkbox"
+            [checked]="draft().versionControl.enableFileStatusColors"
+            (change)="onBool('enableFileStatusColors', $event)"
+          />
+          <span>Show Git file status colors in Project Tree and Editor Tabs</span>
+        </label>
+        <p class="dc-help">
+          Color-codes file names in the Project Explorer and Editor Tabs by Git status (Blue:
+          Modified, Green: Added/Staged, Red: Unversioned/Conflicted, Grey-Brown: Ignored).
+        </p>
+
+        <div class="dc-vcs-color-list">
+          @for (item of statusColors; track item.key) {
+            <div class="dc-vcs-color-row">
+              <div class="dc-vcs-color-meta">
+                <label class="dc-vcs-color-label" [for]="'dc-vcs-color-' + item.key">
+                  {{ item.label }}
+                </label>
+                <span class="dc-vcs-color-desc">{{ item.description }}</span>
+              </div>
+              <span
+                class="dc-vcs-sample"
+                [style.color]="
+                  draft().versionControl.enableFileStatusColors
+                    ? resolvedColor(item)
+                    : 'var(--dc-text)'
+                "
+              >
+                {{ item.sampleFile }}
+              </span>
+              <input
+                [id]="'dc-vcs-color-' + item.key"
+                type="color"
+                class="dc-color-input"
+                [attr.aria-label]="item.label + ' file status color'"
+                [disabled]="!draft().versionControl.enableFileStatusColors"
+                [value]="resolvedColor(item)"
+                (input)="onColorPick(item.key, $event)"
+              />
+              <button
+                type="button"
+                class="dc-btn-subtle dc-btn-compact"
+                [disabled]="!draft().versionControl.fileStatusColors[item.key]"
+                (click)="store.setVcsFileStatusColor(item.key, null)"
+              >
+                Reset
+              </button>
+            </div>
+          }
+        </div>
+      </div>
     </div>
   `,
-  styles: [SETTINGS_PAGE_STYLES],
+  styles: [
+    SETTINGS_PAGE_STYLES,
+    `
+      .dc-vcs-header-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .dc-vcs-color-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 4px;
+      }
+
+      .dc-vcs-color-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(100px, auto) auto auto;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 8px;
+        border-radius: var(--dc-radius-sm);
+        border: 1px solid var(--dc-border-subtle);
+        background: var(--dc-bg-surface-alt);
+      }
+
+      .dc-vcs-color-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+      }
+
+      .dc-vcs-color-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--dc-text);
+      }
+
+      .dc-vcs-color-desc {
+        font-size: 11px;
+        color: var(--dc-text-muted);
+      }
+
+      .dc-vcs-sample {
+        font-family: var(--dc-font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        padding: 2px 8px;
+        border-radius: var(--dc-radius-sm);
+        background: var(--dc-bg-surface);
+        border: 1px solid var(--dc-border-subtle);
+        white-space: nowrap;
+      }
+    `,
+  ],
 })
 export class SettingsVcsPageComponent {
+  private readonly themeService = inject(ThemeService);
   readonly searchQuery = input<string>('');
   readonly store = inject(SettingsStoreService);
   readonly draft = this.store.draft;
+  readonly statusColors = VCS_FILE_STATUS_COLORS;
+
+  readonly hasCustomFileColors = computed(
+    () => Object.keys(this.draft().versionControl.fileStatusColors).length > 0,
+  );
 
   matches(keywords: string): boolean {
     return matchesSettingsSearch(this.searchQuery(), keywords);
+  }
+
+  resolvedColor(item: VcsFileStatusColorDescriptor): string {
+    const custom = this.draft().versionControl.fileStatusColors[item.key];
+    if (custom) {
+      return custom;
+    }
+    return this.themeService.activeIdeTheme().mode === 'dark'
+      ? item.defaultDark
+      : item.defaultLight;
   }
 
   onDiffModeChange(event: Event): void {
@@ -74,8 +226,13 @@ export class SettingsVcsPageComponent {
     });
   }
 
-  onBool(key: 'signCommits' | 'showInlineBlame', event: Event): void {
+  onBool(key: 'signCommits' | 'showInlineBlame' | 'enableFileStatusColors', event: Event): void {
     this.store.patchVersionControl({ [key]: (event.target as HTMLInputElement).checked });
+  }
+
+  onColorPick(key: VcsFileStatusColorKey, event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.store.setVcsFileStatusColor(key, value);
   }
 }
 
@@ -421,6 +578,43 @@ export class SettingsLanguagesPageComponent {
           />
           <span>Enable inline AI code suggestions</span>
         </label>
+
+        @if (ai) {
+          <div
+            class="dc-row-inline"
+            [class.dc-search-hit]="matches('claude login browser oauth keychain token api key')"
+          >
+            <span class="dc-label">Claude Code login:</span>
+            <span class="dc-hint">
+              @if (ai.claudeCodeLoggedIn()) {
+                Connected{{
+                  ai.claudeAuthStatus()?.accountLabel
+                    ? ' (' + ai.claudeAuthStatus()?.accountLabel + ')'
+                    : ''
+                }}
+              } @else if (ai.claudeCodeInstalled()) {
+                Not signed in
+              } @else {
+                CLI not installed
+              }
+            </span>
+            @if (ai.claudeAuthBusy()) {
+              <button type="button" class="dc-btn" (click)="ai.cancelClaudeBrowserLogin()">
+                Cancel Login
+              </button>
+            } @else if (ai.claudeCodeLoggedIn()) {
+              <button type="button" class="dc-btn" (click)="ai.signOutClaude()">Sign Out</button>
+            } @else if (ai.claudeCodeInstalled()) {
+              <button type="button" class="dc-btn" (click)="ai.signInWithClaudeBrowser('claudeAi')">
+                Sign in with Claude (Browser)
+              </button>
+            }
+          </div>
+          <p class="dc-hint">
+            API keys for Anthropic, OpenAI, and Gemini can be saved securely in the OS Keychain
+            directly from the AI Assistant panel.
+          </p>
+        }
       </div>
     </div>
   `,
@@ -429,6 +623,7 @@ export class SettingsLanguagesPageComponent {
 export class SettingsToolsPageComponent {
   readonly searchQuery = input<string>('');
   readonly store = inject(SettingsStoreService);
+  protected readonly ai = inject(AiAssistantService, { optional: true });
   readonly draft = this.store.draft;
 
   matches(keywords: string): boolean {

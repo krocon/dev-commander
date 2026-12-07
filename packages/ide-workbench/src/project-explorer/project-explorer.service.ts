@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { isRasterImagePath, isUnsupportedBinaryPath } from '@dev-commander/super-editor';
 import { SettingsStoreService } from '../settings/settings-store.service';
 import {
   DeleteResult,
@@ -16,6 +17,128 @@ import {
   WorkspaceBackendApi,
   WorkspaceState,
 } from './project-explorer.models';
+
+const README_NAME_PRIORITY: readonly string[] = [
+  'readme.md',
+  'readme.mdx',
+  'readme.markdown',
+  'readme.txt',
+  'readme.rst',
+  'readme.adoc',
+  'readme',
+];
+
+const PREFERRED_ROOT_FILE_NAMES: readonly string[] = [
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'go.mod',
+  'pom.xml',
+  'build.gradle.kts',
+  'build.gradle',
+  'composer.json',
+  'gemfile',
+  'cmakelists.txt',
+  'makefile',
+  'index.html',
+  'index.ts',
+  'index.tsx',
+  'index.js',
+  'main.ts',
+  'main.tsx',
+  'main.rs',
+  'main.py',
+  'main.go',
+  'app.ts',
+  'app.tsx',
+  'app.js',
+  'agents.md',
+  'claude.md',
+  'gemini.md',
+  'contributing.md',
+  'changelog.md',
+  'license.md',
+  'license',
+];
+
+const LOCKFILE_OR_NOISE_NAMES = new Set<string>([
+  '.ds_store',
+  'thumbs.db',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'cargo.lock',
+  'bun.lockb',
+  'bun.lock',
+  'composer.lock',
+  'poetry.lock',
+  'gemfile.lock',
+  'flake.lock',
+  'go.sum',
+]);
+
+/**
+ * Ranks files in a project root directory by suitability as the default file to display
+ * when a project is open with zero editor tabs:
+ * 1. README files (`README.md`, `readme.md`, `README.txt`, ...)
+ * 2. Common project manifests / entry points / overview docs (`package.json`, `Cargo.toml`, ...)
+ * 3. Other visible non-lockfile text/code files in the root
+ * 4. Remaining non-binary text files in the root (e.g. dotfiles if nothing else exists)
+ *
+ * Excludes directories, unsupported binary files, raster images, and OS metadata noise.
+ */
+export function rankDefaultRootFiles(
+  entries: readonly ProjectTreeNode[],
+): readonly ProjectTreeNode[] {
+  const candidates = entries.filter((node) => {
+    if (node.isDir) {
+      return false;
+    }
+    const lower = node.name.toLowerCase();
+    if (lower === '.ds_store' || lower === 'thumbs.db') {
+      return false;
+    }
+    if (
+      node.fileKind === 'binary' ||
+      isUnsupportedBinaryPath(node.path) ||
+      isRasterImagePath(node.path)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const scoreOf = (node: ProjectTreeNode): number => {
+    const lower = node.name.toLowerCase();
+    const readmeIdx = README_NAME_PRIORITY.indexOf(lower);
+    if (readmeIdx >= 0) {
+      return readmeIdx;
+    }
+    if (/^readme(\.[a-z0-9]+)?$/i.test(node.name)) {
+      return 50;
+    }
+    const preferredIdx = PREFERRED_ROOT_FILE_NAMES.indexOf(lower);
+    if (preferredIdx >= 0) {
+      return 100 + preferredIdx;
+    }
+    const isLock = LOCKFILE_OR_NOISE_NAMES.has(lower) || lower.endsWith('.lock');
+    if (!node.isHidden && !node.isIgnored && !isLock) {
+      return 500;
+    }
+    if (!isLock) {
+      return 700;
+    }
+    return 900;
+  };
+
+  return [...candidates].sort((a, b) => {
+    const diff = scoreOf(a) - scoreOf(b);
+    if (diff !== 0) {
+      return diff;
+    }
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+}
 
 export function classifyFileKindFromName(name: string, isDir: boolean): FileKind {
   if (isDir) {
@@ -348,6 +471,27 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
       'save',
       'Added Project Explorer',
       Date.now() - 60_000,
+    );
+    this.pushHistory(
+      `${root}/package.json`,
+      '{\n  "name": "dev-commander-mono",\n  "version": "0.0.1",\n  "scripts": {\n    "start": "pnpm --filter @dev-commander/ide start"\n  }\n}\n',
+      'externalChange',
+      'External change',
+      Date.now() - 7_200_000,
+    );
+    this.pushHistory(
+      `${root}/package.json`,
+      '{\n  "name": "dev-commander-mono",\n  "version": "0.1.0",\n  "scripts": {\n    "start": "pnpm --filter @dev-commander/ide start",\n    "test": "pnpm --filter @dev-commander/ide test"\n  }\n}\n',
+      'save',
+      'Commit changes: feat(ide): add test script',
+      Date.now() - 3_600_000,
+    );
+    this.pushHistory(
+      `${root}/package.json`,
+      '{\n  "name": "dev-commander-mono",\n  "version": "0.1.0",\n  "scripts": {\n    "start": "pnpm --filter @dev-commander/ide start",\n    "test": "pnpm --filter @dev-commander/ide test",\n    "check": "pnpm lint && pnpm test"\n  }\n}\n',
+      'vcsUpdate',
+      'Update from VCS',
+      Date.now() - 1_200_000,
     );
   }
 
@@ -695,6 +839,76 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
       .sort((a, b) => b.timestampMs - a.timestampMs);
   }
 
+  async listProjectHistorySnapshots(
+    projectRoot: string,
+    limit = 500,
+  ): Promise<readonly HistorySnapshot[]> {
+    const cleanRoot = normalizePath(projectRoot).replace(/\/+$/, '');
+    const prefix = cleanRoot ? `${cleanRoot}/` : '/';
+    return this.history
+      .filter(
+        (entry) =>
+          entry.snapshot.filePath === cleanRoot || entry.snapshot.filePath.startsWith(prefix),
+      )
+      .map((entry) => entry.snapshot)
+      .sort((a, b) => b.timestampMs - a.timestampMs)
+      .slice(0, limit);
+  }
+
+  async searchHistorySnapshots(
+    scopePath: string,
+    query: string,
+    isProjectScope: boolean,
+    limit = 500,
+  ): Promise<readonly HistorySnapshot[]> {
+    const cleanScope = normalizePath(scopePath).replace(/\/+$/, '');
+    const prefix = cleanScope ? `${cleanScope}/` : '/';
+    const needle = query.trim().toLowerCase();
+    return this.history
+      .filter((entry) => {
+        const inScope = isProjectScope
+          ? entry.snapshot.filePath === cleanScope || entry.snapshot.filePath.startsWith(prefix)
+          : entry.snapshot.filePath === cleanScope;
+        if (!inScope) {
+          return false;
+        }
+        if (!needle) {
+          return true;
+        }
+        return (
+          (entry.snapshot.label?.toLowerCase().includes(needle) ?? false) ||
+          entry.snapshot.filePath.toLowerCase().includes(needle) ||
+          entry.snapshot.action.toLowerCase().includes(needle) ||
+          entry.content.toLowerCase().includes(needle)
+        );
+      })
+      .map((entry) => entry.snapshot)
+      .sort((a, b) => b.timestampMs - a.timestampMs)
+      .slice(0, limit);
+  }
+
+  async recordHistorySnapshot(
+    filePath: string,
+    content: string,
+    action: HistoryAction = 'save',
+    label?: string,
+  ): Promise<HistorySnapshot> {
+    this.pushHistory(filePath, content, action, label, Date.now());
+    return this.history[this.history.length - 1].snapshot;
+  }
+
+  async putHistoryLabel(
+    filePath: string,
+    content: string,
+    label: string,
+  ): Promise<HistorySnapshot> {
+    const cleanLabel = label.trim();
+    if (!cleanLabel) {
+      throw new Error('Local history label must not be empty');
+    }
+    return this.recordHistorySnapshot(filePath, content, 'label', cleanLabel);
+  }
+
   async readHistorySnapshotContent(snapshotId: string): Promise<string> {
     const entry = this.history.find((item) => item.snapshot.id === snapshotId);
     if (!entry) {
@@ -709,9 +923,19 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
       throw new Error(`Snapshot not found: ${snapshotId}`);
     }
     const cleanTarget = normalizePath(targetPath);
+    const prevContent = this.files.get(cleanTarget);
+    if (prevContent !== undefined && prevContent !== entry.content) {
+      this.pushHistory(cleanTarget, prevContent, 'revert', 'Before revert', Date.now() - 1);
+    }
     this.ensureParents(parentDirOf(cleanTarget));
     this.files.set(cleanTarget, entry.content);
+    this.pushHistory(cleanTarget, entry.content, 'revert', 'Restored from Local History');
     return entry.snapshot;
+  }
+
+  async readCurrentFileContent(filePath: string): Promise<string | null> {
+    const clean = normalizePath(filePath);
+    return this.files.get(clean) ?? null;
   }
 
   private ensureParents(dir: string): void {
@@ -827,6 +1051,11 @@ export class ProjectExplorerService {
   readonly historyPreviewContent = this.historyPreviewContentSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
+
+  /** Returns the currently cached tree entries for `dirPath` (or empty array if not yet loaded). */
+  getDirectoryChildren(dirPath: string): readonly ProjectTreeNode[] {
+    return this.childrenMap().get(dirPath) ?? [];
+  }
 
   /**
    * Flattened visible tree rows ready for O(viewport) virtualized rendering across 100k+ files.
@@ -1620,13 +1849,25 @@ export class ProjectExplorerService {
     node: ProjectTreeNode,
     gitMap: ReadonlyMap<string, GitFileStatus>,
   ): GitFileStatus {
+    const normPath = normalizePath(node.path);
+    const normRel = normalizePath(node.relativePath);
     const direct =
       gitMap.get(node.path) ??
-      gitMap.get(normalizePath(node.path)) ??
+      gitMap.get(normPath) ??
       gitMap.get(node.relativePath) ??
-      gitMap.get(normalizePath(node.relativePath));
+      gitMap.get(normRel);
     if (direct) {
       return direct;
+    }
+    // If an entire directory is reported untracked (e.g. `new-dir/`), propagate to descendants.
+    for (const [key, status] of gitMap) {
+      if (status !== 'untracked') {
+        continue;
+      }
+      const prefix = key.endsWith('/') ? key : `${key}/`;
+      if (normPath.startsWith(prefix) || (normRel.length > 0 && normRel.startsWith(prefix))) {
+        return 'untracked';
+      }
     }
     if (node.isIgnored || node.isExcluded) {
       return 'ignored';

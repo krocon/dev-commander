@@ -48,6 +48,7 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           (launchCliAgent)="wb.onAiLaunchCli($event)"
           (insertCodeAtCaret)="wb.onAiInsertCodeAtCaret($event)"
           (applyCodeViaDiff)="wb.onAiApplyDiff($event)"
+          (openExternalUrl)="wb.openExternalUrl($event)"
         />
       } @placeholder {
         <p class="panel-hint">Loading AI Assistant...</p>

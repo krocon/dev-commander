@@ -965,11 +965,25 @@ export function resolveFileIcon(
     case 'ps1':
       return { icon: 'terminal', tone: 'success', variant: 'shell' };
     case 'png':
+    case 'apng':
     case 'jpg':
     case 'jpeg':
+    case 'jpe':
+    case 'jfif':
+    case 'pjpeg':
+    case 'pjp':
     case 'gif':
     case 'webp':
+    case 'bmp':
+    case 'dib':
     case 'ico':
+    case 'cur':
+    case 'avif':
+    case 'tif':
+    case 'tiff':
+    case 'heic':
+    case 'heif':
+    case 'jxl':
       return { icon: 'file-image', tone: 'property', variant: 'image' };
     default:
       return { icon: 'file', tone: 'muted', variant: 'file' };

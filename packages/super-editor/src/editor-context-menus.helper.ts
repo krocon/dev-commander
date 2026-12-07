@@ -39,6 +39,7 @@ export interface EditorContextMenuCallbacks {
   readonly openPeekDefinition: () => void;
   readonly openInlineRename: () => void;
   readonly toggleCodeActions: () => void;
+  readonly createJsDocComment?: () => void;
   readonly cutSelection: () => void;
   readonly copySelection: () => void;
   readonly pasteFromClipboard: () => void;
@@ -46,6 +47,18 @@ export interface EditorContextMenuCallbacks {
   readonly compareWithClipboard: () => void;
   readonly foldAll: () => void;
   readonly unfoldAll: () => void;
+  readonly hasSelection?: boolean;
+  readonly showInlineBlame?: boolean;
+  readonly onLocalHistoryShow?: () => void;
+  readonly onLocalHistoryShowSelection?: () => void;
+  readonly onLocalHistoryShowProject?: () => void;
+  readonly onLocalHistoryRecentChanges?: () => void;
+  readonly onLocalHistoryPutLabel?: () => void;
+  readonly onGitShowHistory?: () => void;
+  readonly onGitShowHistorySelection?: () => void;
+  readonly onGitCompareWithHead?: () => void;
+  readonly onGitCommitFile?: () => void;
+  readonly onGitAnnotateBlame?: () => void;
 }
 
 export function buildTabContextMenu(
@@ -289,9 +302,23 @@ export function buildTabContextMenu(
       children: [
         {
           id: 'tab.localHistory.show',
-          label: 'Show History',
+          label: 'Show History...',
           icon: 'history',
           action: () => cb.emitTabAction('localHistoryShow', tab),
+        },
+        {
+          id: 'tab.localHistory.showProject',
+          label: 'Show Project History...',
+          icon: 'folder-open',
+          separatorBefore: true,
+          action: () => cb.emitTabAction('localHistoryShowProject', tab),
+        },
+        {
+          id: 'tab.localHistory.recentChanges',
+          label: 'Recent Changes',
+          shortcut: 'Alt+Shift+C',
+          icon: 'history',
+          action: () => cb.emitTabAction('localHistoryRecentChanges', tab),
         },
         {
           id: 'tab.localHistory.putLabel',
@@ -317,6 +344,12 @@ export function buildTabContextMenu(
           label: 'Show History',
           icon: 'history',
           action: () => cb.emitTabAction('gitShowHistory', tab),
+        },
+        {
+          id: 'tab.git.compareHead',
+          label: 'Compare with HEAD',
+          icon: 'git-diff',
+          action: () => cb.emitTabAction('gitCompareWithHead', tab),
         },
         {
           id: 'tab.git.blame',
@@ -411,6 +444,16 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
       icon: 'lightbulb',
       action: () => cb.toggleCodeActions(),
     },
+    ...(cb.createJsDocComment
+      ? [
+          {
+            id: 'ed.createJsDoc',
+            label: 'Create JSDoc Comment',
+            icon: 'file-code',
+            action: () => cb.createJsDocComment?.(),
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     {
       id: 'ed.cut',
       label: 'Cut',
@@ -440,9 +483,106 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
       icon: 'history',
       action: () => cb.openClipboardHistory(),
     },
+    ...(cb.onLocalHistoryShow || cb.onLocalHistoryShowProject || cb.onLocalHistoryPutLabel
+      ? [
+          {
+            id: 'ed.localHistory',
+            label: 'Local History',
+            icon: 'history',
+            separatorBefore: true,
+            children: [
+              {
+                id: 'ed.localHistory.show',
+                label: 'Show History...',
+                icon: 'history',
+                disabled: !cb.onLocalHistoryShow,
+                action: () => cb.onLocalHistoryShow?.(),
+              },
+              {
+                id: 'ed.localHistory.showSelection',
+                label: 'Show History for Selection...',
+                icon: 'history',
+                disabled: !cb.hasSelection || !cb.onLocalHistoryShowSelection,
+                action: () => cb.onLocalHistoryShowSelection?.(),
+              },
+              {
+                id: 'ed.localHistory.showProject',
+                label: 'Show Project History...',
+                icon: 'folder-open',
+                separatorBefore: true,
+                disabled: !cb.onLocalHistoryShowProject,
+                action: () => cb.onLocalHistoryShowProject?.(),
+              },
+              {
+                id: 'ed.localHistory.recentChanges',
+                label: 'Recent Changes',
+                shortcut: 'Alt+Shift+C',
+                icon: 'history',
+                disabled: !cb.onLocalHistoryRecentChanges,
+                action: () => cb.onLocalHistoryRecentChanges?.(),
+              },
+              {
+                id: 'ed.localHistory.putLabel',
+                label: 'Put Label...',
+                icon: 'tag',
+                disabled: !cb.onLocalHistoryPutLabel,
+                action: () => cb.onLocalHistoryPutLabel?.(),
+              },
+            ],
+          } satisfies ContextMenuItem,
+        ]
+      : []),
+    ...(cb.onGitShowHistory || cb.onGitCompareWithHead || cb.onGitCommitFile
+      ? [
+          {
+            id: 'ed.git',
+            label: 'Git',
+            icon: 'git-branch',
+            children: [
+              {
+                id: 'ed.git.showHistory',
+                label: 'Show History',
+                icon: 'history',
+                disabled: !cb.onGitShowHistory,
+                action: () => cb.onGitShowHistory?.(),
+              },
+              {
+                id: 'ed.git.showHistorySelection',
+                label: 'Show History for Selection',
+                icon: 'history',
+                disabled: !cb.hasSelection || !cb.onGitShowHistorySelection,
+                action: () => cb.onGitShowHistorySelection?.(),
+              },
+              {
+                id: 'ed.git.compareHead',
+                label: 'Compare with HEAD',
+                icon: 'git-diff',
+                separatorBefore: true,
+                disabled: !cb.onGitCompareWithHead,
+                action: () => cb.onGitCompareWithHead?.(),
+              },
+              {
+                id: 'ed.git.commit',
+                label: 'Commit File...',
+                icon: 'git-commit',
+                disabled: !cb.onGitCommitFile,
+                action: () => cb.onGitCommitFile?.(),
+              },
+              {
+                id: 'ed.git.blame',
+                label: 'Annotate with Git Blame',
+                icon: 'user',
+                checked: cb.showInlineBlame,
+                disabled: !cb.onGitAnnotateBlame,
+                action: () => cb.onGitAnnotateBlame?.(),
+              },
+            ],
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     {
       id: 'ed.compareClip',
-      label: 'Compare Active File with Clipboard',
+      label: 'Compare with Clipboard',
       icon: 'git-diff',
       separatorBefore: true,
       action: () => cb.compareWithClipboard(),

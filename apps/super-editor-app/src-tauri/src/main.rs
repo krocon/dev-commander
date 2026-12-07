@@ -106,6 +106,7 @@ fn main() {
             dc_tauri_bridge::common::save_file_dialog,
             dc_tauri_bridge::common::read_text_file,
             dc_tauri_bridge::common::read_preview_image,
+            dc_tauri_bridge::common::read_image_file,
             dc_tauri_bridge::editor::editor_list_buffers,
             dc_tauri_bridge::editor::editor_open_file,
             dc_tauri_bridge::editor::editor_create_buffer,

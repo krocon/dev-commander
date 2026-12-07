@@ -14,10 +14,11 @@ describe('UI-Kit Theme Engine & Workbench Primitives', () => {
     TestBed.configureTestingModule({});
   });
 
-  it('provides 24 unique themes that all meet WCAG AA contrast minimums', () => {
-    expect(BUILTIN_THEMES.length).toBe(24);
+  it('provides 25 unique themes that all meet WCAG AA contrast minimums', () => {
+    expect(BUILTIN_THEMES.length).toBe(25);
     const ids = new Set(BUILTIN_THEMES.map((t) => t.id));
-    expect(ids.size).toBe(24);
+    expect(ids.size).toBe(25);
+    expect(ids.has('2026-dark-mid')).toBe(true);
 
     for (const theme of BUILTIN_THEMES) {
       expect(

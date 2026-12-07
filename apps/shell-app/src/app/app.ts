@@ -222,7 +222,7 @@ export class App {
   onThemeChange(event: Event): void {
     const target = event.target as HTMLSelectElement | null;
     if (target?.value) {
-      this.themeService.setIdeTheme(target.value);
+      this.themeService.setIdeTheme(target.value, { linkEditor: true });
     }
   }
 

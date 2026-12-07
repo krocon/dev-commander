@@ -274,6 +274,35 @@ impl EditorSession {
     }
 
     pub fn open_file(path: &Path, cancel: Option<&AtomicBool>) -> DcResult<Self> {
+        if dc_core::is_raster_image_path(path) {
+            let meta = std::fs::metadata(path).map_err(|err| DcError::from_io(err, path))?;
+            if !meta.is_file() {
+                return Err(DcError::with_path(
+                    DcErrorCode::InvalidPath,
+                    "Path is not a regular file",
+                    path,
+                ));
+            }
+            let doc = Document::from_text("").with_path(path.to_path_buf());
+            let mut session = Self::from_document(doc);
+            session.set_read_only_with_reason(Some(ReadOnlyReason::BinaryAsset));
+            return Ok(session);
+        }
+        if dc_core::sniff_is_binary_file(path)? {
+            let byte_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("binary file");
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Binary file '{name}' ({}) cannot be displayed in the editor",
+                    dc_core::format_byte_size(byte_len)
+                ),
+                path,
+            ));
+        }
         let doc = Document::open_file(path, cancel)?;
         let mut session = Self::from_document(doc);
         if let Some(reason) = detect_read_only_reason(path) {
@@ -325,6 +354,28 @@ impl EditorSession {
     }
 
     pub fn reopen_with_encoding(&mut self, encoding: EncodingKind) -> DcResult<()> {
+        if self
+            .document
+            .path()
+            .is_some_and(dc_core::is_raster_image_path)
+        {
+            self.set_read_only_with_reason(Some(ReadOnlyReason::BinaryAsset));
+            return Ok(());
+        }
+        if let Some(path) = self.document.path()
+            && dc_core::sniff_is_binary_file(path)
+                .unwrap_or_else(|_| dc_core::is_unsupported_binary_path(path))
+        {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("binary file");
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidInput,
+                format!("Binary file '{name}' cannot be displayed in the editor"),
+                path,
+            ));
+        }
         self.document.reopen_with_encoding(encoding)?;
         self.highlighter.invalidate_from_line(0);
         self.ts_state.invalidate();
@@ -652,7 +703,11 @@ impl EditorSession {
     }
 
     /// Enables or disables read-only mode (uses [`ReadOnlyReason::ManualToggle`] when enabling).
+    /// Binary image assets remain locked read-only to prevent text saves from corrupting them.
     pub fn set_read_only(&mut self, read_only: bool) {
+        if !read_only && self.read_only_reason == Some(ReadOnlyReason::BinaryAsset) {
+            return;
+        }
         self.read_only = read_only;
         self.read_only_reason = if read_only {
             Some(ReadOnlyReason::ManualToggle)
@@ -1511,5 +1566,80 @@ mod tests {
         assert_eq!(slice.len(), 200);
         assert_eq!(slice.first().map(String::as_str), Some("line_1"));
         assert_eq!(slice.last().map(String::as_str), Some("line_10000"));
+    }
+
+    #[test]
+    fn opens_raster_images_as_empty_read_only_sessions_without_decoding_binary_bytes() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let png_path = dir.path().join("favicon.png");
+        let raw_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x80\xfe\xff\x01binary";
+        std::fs::write(&png_path, raw_png).expect("write png");
+
+        let mut session = EditorSession::open_file(&png_path, None).expect("open png");
+        assert!(
+            session.text().is_empty(),
+            "must not decode binary PNG bytes as text"
+        );
+        assert!(session.is_read_only());
+        assert_eq!(
+            session.read_only_reason(),
+            Some(ReadOnlyReason::BinaryAsset)
+        );
+
+        // Attempting to unlock or save must never overwrite the binary image on disk.
+        session.set_read_only(false);
+        assert!(session.is_read_only());
+        let save_err = session
+            .atomic_save(None)
+            .expect_err("refuse saving binary image as text");
+        assert_eq!(save_err.code, DcErrorCode::PermissionDenied);
+        assert_eq!(std::fs::read(&png_path).expect("re-read png"), raw_png);
+
+        // Reopening with another encoding keeps the binary image session empty and read-only.
+        session
+            .reopen_with_encoding(EncodingKind::Windows1252)
+            .expect("reopen_with_encoding no-op");
+        assert!(session.text().is_empty());
+        assert!(session.is_read_only());
+
+        // Missing image file still yields NotFound.
+        let missing = EditorSession::open_file(&dir.path().join("missing.webp"), None)
+            .expect_err("missing webp");
+        assert_eq!(missing.code, DcErrorCode::NotFound);
+    }
+
+    #[test]
+    fn rejects_unsupported_binary_files_without_loading_into_editor() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+
+        let webm_path = dir.path().join("demo.webm");
+        std::fs::write(&webm_path, b"\x1a\x45\xdf\xa3\x00\x00\x00\x20webm").expect("write webm");
+        let webm_err =
+            EditorSession::open_file(&webm_path, None).expect_err("must reject webm video");
+        assert_eq!(webm_err.code, DcErrorCode::InvalidInput);
+        assert!(
+            webm_err
+                .message
+                .contains("cannot be displayed in the editor")
+        );
+
+        let mp4_path = dir.path().join("recording.mp4");
+        std::fs::write(&mp4_path, b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42")
+            .expect("write mp4");
+        let mp4_err = EditorSession::open_file(&mp4_path, None).expect_err("must reject mp4 video");
+        assert_eq!(mp4_err.code, DcErrorCode::InvalidInput);
+
+        let unknown_bin = dir.path().join("blob-without-ext");
+        std::fs::write(&unknown_bin, b"\x7fELF\x02\x01\x01\x00\x00\x00binary")
+            .expect("write raw binary");
+        let bin_err =
+            EditorSession::open_file(&unknown_bin, None).expect_err("must reject raw binary blob");
+        assert_eq!(bin_err.code, DcErrorCode::InvalidInput);
+
+        // TypeScript files (.ts/.mts/.cts) must still open normally.
+        let ts_path = dir.path().join("module.ts");
+        std::fs::write(&ts_path, "export const x = 42;\n").expect("write ts");
+        let ts_session = EditorSession::open_file(&ts_path, None).expect("open ts");
+        assert_eq!(ts_session.text(), "export const x = 42;\n");
     }
 }

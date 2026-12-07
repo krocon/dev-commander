@@ -1,0 +1,377 @@
+import { TestBed } from '@angular/core/testing';
+import { FileCompareComponent, FileCompareSaveEvent } from '@dev-commander/file-compare';
+import { GitBrowserComponent } from '@dev-commander/git-browser';
+import { GIT_BACKEND_API, InMemoryGitBackend } from '@dev-commander/git-browser/backend';
+import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
+import {
+  BrowserWorkspaceBackendFake,
+  LocalHistoryLabelCreatedEvent,
+  LocalHistoryRevertEvent,
+  WORKSPACE_BACKEND_API,
+} from '@dev-commander/ide-workbench/tokens';
+import { buildEditorContextMenu, buildTabContextMenu } from '@dev-commander/super-editor';
+import { ActionCatalogService, ContextMenuItem } from '@dev-commander/ui-kit';
+import { vi } from 'vitest';
+import { IdeWorkbenchController } from './workbench/ide-workbench.controller';
+import type { GitBrowserHandle } from './workbench/workbench.handles';
+
+async function flushUi(fixture?: {
+  detectChanges(): void;
+  whenStable(): Promise<unknown>;
+}): Promise<void> {
+  await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  if (fixture) {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+}
+
+describe('Git Show History, Local History & Enhanced File Compare', () => {
+  beforeEach(() => {
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      class ResizeObserverStub {
+        observe(): void {
+          /* no-op */
+        }
+        unobserve(): void {
+          /* no-op */
+        }
+        disconnect(): void {
+          /* no-op */
+        }
+      }
+      globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+    }
+  });
+
+  it('supports embedded WebStorm compare mode, collapsible equal lines, read-only locks, partial hunk apply, and binary hex preview', async () => {
+    const fixture = TestBed.createComponent(FileCompareComponent);
+    const cmp = fixture.componentInstance;
+
+    const leftLines = Array.from({ length: 30 }, (_, i) => `line ${i + 1} content`);
+    const rightLines = [...leftLines];
+    rightLines[1] = 'line 2 MODIFIED content';
+    rightLines[28] = 'line 29 MODIFIED content';
+
+    fixture.componentRef.setInput('embedded', true);
+    fixture.componentRef.setInput('leftReadOnly', true);
+    fixture.componentRef.setInput('rightReadOnly', false);
+    fixture.componentRef.setInput('showApplyButton', true);
+    fixture.componentRef.setInput('collapseUnchanged', true);
+    fixture.componentRef.setInput('leftLabel', 'Before 12/5/26, 2:37 PM');
+    fixture.componentRef.setInput('rightLabel', 'Current');
+    fixture.componentRef.setInput('leftContent', leftLines.join('\n'));
+    fixture.componentRef.setInput('rightContent', rightLines.join('\n'));
+    fixture.detectChanges();
+    await flushUi(fixture);
+
+    // Compact embedded toolbar + WebStorm difference counter + read-only lock icon
+    const toolbar = fixture.nativeElement.querySelector(
+      '.dc-fc-controls.embedded-controls',
+    ) as HTMLElement | null;
+    expect(toolbar).toBeTruthy();
+    expect(toolbar?.textContent).toContain('2 differences');
+    expect(
+      fixture.nativeElement.querySelector('.dc-fc-pane-header dc-icon[name="lock"]'),
+    ).toBeTruthy();
+
+    // Collapsible unchanged context lines show a clickable skip gap
+    const skipBtn = fixture.nativeElement.querySelector(
+      '.dc-fc-skip-btn',
+    ) as HTMLButtonElement | null;
+    expect(skipBtn).toBeTruthy();
+    expect(skipBtn?.textContent).toContain('equal lines');
+    skipBtn?.click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.dc-fc-skip-btn')).toBeNull();
+
+    // Partial hunk revert emits rightApplyRequested when clicking Apply Changes
+    const applied: string[] = [];
+    cmp.rightApplyRequested.subscribe((text) => applied.push(text));
+    const hunks = cmp.diffResult().hunks;
+    expect(hunks.length).toBeGreaterThan(0);
+    await cmp.applyHunkToRight(hunks[0]);
+    fixture.detectChanges();
+    expect(cmp.rightDirty()).toBe(true);
+    cmp.emitRightApply();
+    expect(applied.length).toBe(1);
+    expect(applied[0]).toContain('line 2 content');
+
+    // Binary NUL-byte fallback renders hex dump preview instead of mangling bytes
+    fixture.componentRef.setInput('leftContent', '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR');
+    fixture.componentRef.setInput('rightContent', '\x89PNG\r\n\x1a\n\x00\x00\x00\rIEND');
+    fixture.detectChanges();
+    await flushUi(fixture);
+    expect(cmp.isBinaryDiff()).toBe(true);
+    const hexPreview = fixture.nativeElement.querySelector(
+      '.dc-fc-binary-view',
+    ) as HTMLElement | null;
+    expect(hexPreview).toBeTruthy();
+    expect(hexPreview?.textContent).toContain('Binary files differ');
+  });
+
+  it('opens closable History: <filename> tabs in GitBrowserComponent with Branch: HEAD, selection range, diff switcher, and restore', async () => {
+    const gitBackend = new InMemoryGitBackend();
+    TestBed.configureTestingModule({
+      providers: [{ provide: GIT_BACKEND_API, useValue: gitBackend }],
+    });
+    const fixture = TestBed.createComponent(GitBrowserComponent);
+    const git = fixture.componentInstance;
+    fixture.detectChanges();
+    await flushUi(fixture);
+
+    const savedEvents: FileCompareSaveEvent[] = [];
+    git.saveFileRequested.subscribe((ev) => savedEvents.push(ev));
+
+    git.openFileHistory('package.json', { startLine: 10, endLine: 25 });
+    fixture.detectChanges();
+    await flushUi(fixture);
+
+    expect(git.fileHistoryTabs().length).toBe(1);
+    const tab = git.fileHistoryTabs()[0];
+    expect(tab.title).toBe('History: package.json (L10-25)');
+    expect(git.activeHistoryTabId()).toBe(tab.id);
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('History: package.json');
+    expect(el.textContent).toContain('Branch: HEAD');
+    expect(el.textContent).toContain('Lines 10-25');
+
+    // History tab renders the embedded right-hand diff pane with <dc-file-compare>
+    const diffPane = el.querySelector('.dc-gh-right dc-file-compare');
+    expect(diffPane).toBeTruthy();
+
+    // Closing the tab returns to standard Git Log tab
+    git.closeFileHistoryTab(tab.id);
+    fixture.detectChanges();
+    expect(git.fileHistoryTabs().length).toBe(0);
+    expect(git.activeHistoryTabId()).toBeNull();
+  });
+
+  it('renders WebStorm Local History dialog with search by content, Put Label, side-by-side compare, and revert', async () => {
+    const workspaceFake = new BrowserWorkspaceBackendFake();
+    const targetPath = '/workspace/dev-commander/package.json';
+    await workspaceFake.recordHistorySnapshot(
+      targetPath,
+      '{\n  "name": "dev-commander",\n  "version": "0.1.0-alpha"\n}\n',
+      'save',
+      'Alpha baseline',
+    );
+    await workspaceFake.recordHistorySnapshot(
+      targetPath,
+      '{\n  "name": "dev-commander",\n  "version": "0.2.0-beta"\n}\n',
+      'externalChange',
+      'External change',
+    );
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: WORKSPACE_BACKEND_API, useValue: workspaceFake }],
+    });
+    const fixture = TestBed.createComponent(LocalHistoryDialogComponent);
+    const cmp = fixture.componentInstance;
+    const reverted: LocalHistoryRevertEvent[] = [];
+    const labels: LocalHistoryLabelCreatedEvent[] = [];
+    cmp.reverted.subscribe((ev) => reverted.push(ev));
+    cmp.labelCreated.subscribe((ev) => labels.push(ev));
+
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('mode', 'file');
+    fixture.componentRef.setInput('filePath', targetPath);
+    fixture.componentRef.setInput('projectRoot', '/workspace/dev-commander');
+    fixture.componentRef.setInput(
+      'currentBufferContent',
+      '{\n  "name": "dev-commander",\n  "version": "0.3.0-current"\n}\n',
+    );
+    fixture.detectChanges();
+    await flushUi(fixture);
+
+    expect(cmp.dialogTitle()).toBe('Local History: package.json');
+    expect(cmp.snapshots().length).toBeGreaterThanOrEqual(2);
+    expect(cmp.leftCompareLabel()).toContain('Before ');
+    expect(cmp.rightCompareLabel()).toBe('Current');
+
+    // Search by content filters to the matching revision
+    cmp.onSearchInput({ target: { value: '0.1.0-alpha' } } as unknown as Event);
+    await new Promise((r) => setTimeout(r, 220));
+    await flushUi(fixture);
+    expect(cmp.snapshots().length).toBe(1);
+    expect(cmp.snapshots()[0]?.label).toBe('Alpha baseline');
+
+    // Put Label persists a new milestone snapshot
+    cmp.onSearchInput({ target: { value: '' } } as unknown as Event);
+    await new Promise((r) => setTimeout(r, 220));
+    await flushUi(fixture);
+    cmp.toggleLabelForm();
+    cmp.labelDraft.set('Before Refactor');
+    await cmp.submitQuickLabel({ preventDefault: () => undefined } as Event);
+    await flushUi(fixture);
+    expect(labels.length).toBe(1);
+    expect(labels[0]?.label).toBe('Before Refactor');
+
+    // Revert emits the selected snapshot content
+    const alphaSnap = cmp.snapshots().find((s) => s.label === 'Alpha baseline');
+    expect(alphaSnap).toBeTruthy();
+    if (alphaSnap) {
+      cmp.selectedSnapshot.set(alphaSnap);
+      await flushUi(fixture);
+      await cmp.revertSelectedRevision();
+      expect(reverted.length).toBe(1);
+      expect(reverted[0]?.content).toContain('0.1.0-alpha');
+    }
+
+    // Project History mode shows cross-file snapshots
+    fixture.componentRef.setInput('mode', 'project');
+    fixture.detectChanges();
+    await flushUi(fixture);
+    expect(cmp.dialogTitle()).toBe('Local History: dev-commander');
+    expect(cmp.snapshots().length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('exposes WebStorm Local History and Git submenus in Editor & Tab context menus and wires workbench actions', async () => {
+    const noop = () => undefined;
+    const called: string[] = [];
+    const editorItemsNoSel = buildEditorContextMenu({
+      openPeekDefinition: noop,
+      openInlineRename: noop,
+      toggleCodeActions: noop,
+      cutSelection: noop,
+      copySelection: noop,
+      pasteFromClipboard: noop,
+      openClipboardHistory: noop,
+      compareWithClipboard: noop,
+      foldAll: noop,
+      unfoldAll: noop,
+      hasSelection: false,
+      onLocalHistoryShow: () => called.push('lh.show'),
+      onLocalHistoryShowSelection: () => called.push('lh.sel'),
+      onLocalHistoryShowProject: () => called.push('lh.proj'),
+      onLocalHistoryRecentChanges: () => called.push('lh.recent'),
+      onLocalHistoryPutLabel: () => called.push('lh.label'),
+      onGitShowHistory: () => called.push('git.hist'),
+      onGitShowHistorySelection: () => called.push('git.sel'),
+      onGitCompareWithHead: () => called.push('git.head'),
+      onGitCommitFile: () => called.push('git.commit'),
+      onGitAnnotateBlame: () => called.push('git.blame'),
+    });
+
+    const lhMenu = editorItemsNoSel.find((i: ContextMenuItem) => i.id === 'ed.localHistory');
+    expect(lhMenu?.children?.map((c) => c.label)).toEqual([
+      'Show History...',
+      'Show History for Selection...',
+      'Show Project History...',
+      'Recent Changes',
+      'Put Label...',
+    ]);
+    expect(lhMenu?.children?.[1]?.disabled).toBe(true);
+
+    const gitMenu = editorItemsNoSel.find((i: ContextMenuItem) => i.id === 'ed.git');
+    expect(gitMenu?.children?.map((c) => c.label)).toEqual([
+      'Show History',
+      'Show History for Selection',
+      'Compare with HEAD',
+      'Commit File...',
+      'Annotate with Git Blame',
+    ]);
+    expect(gitMenu?.children?.[1]?.disabled).toBe(true);
+
+    const tabMenu = buildTabContextMenu(
+      {
+        id: 'b1',
+        title: 'package.json',
+        path: '/workspace/dev-commander/package.json',
+        language: 'json',
+        dirty: false,
+        lineCount: 40,
+        lineEnding: 'lf',
+        encoding: 'utf8',
+        indentStyle: { useTabs: false, size: 2 },
+      },
+      {
+        orderedBuffers: [],
+        hasClosedTabs: false,
+        isReadOnly: false,
+        showInlineBlame: false,
+        isTabPinned: () => false,
+        hasFileTypeOverride: () => false,
+        isTabIgnoredInFile: () => false,
+        closeTab: noop,
+        closeOtherTabs: noop,
+        closeAllTabs: noop,
+        closeTabsToLeft: noop,
+        closeTabsToRight: noop,
+        closeSavedTabs: noop,
+        closeUnmodifiedTabs: noop,
+        closeIgnoredTabs: noop,
+        reopenClosedTab: noop,
+        openSplitForTab: noop,
+        splitAndMove: noop,
+        pinTab: noop,
+        toggleReadOnly: noop,
+        openFileTypePicker: noop,
+        revertFileTypeOverride: noop,
+        toggleInlineBlame: noop,
+        toggleIgnoreFileForTab: noop,
+        emitTabAction: (action) => called.push(action),
+      },
+    );
+    const tabLh = tabMenu.find((i) => i.id === 'tab.localHistory');
+    expect(tabLh?.children?.length).toBe(4);
+
+    // Verify IdeWorkbenchController wires all Local History & Git History actions
+    TestBed.configureTestingModule({
+      providers: [IdeWorkbenchController],
+    });
+    const wb = TestBed.inject(IdeWorkbenchController);
+    await wb.init();
+    const openFileHistorySpy = vi.fn();
+    wb.gitBrowserRef.set({
+      setTab: vi.fn(),
+      setWorkingPreviewMode: vi.fn().mockResolvedValue(undefined),
+      openNewBranchFlow: vi.fn(),
+      focusBranchesPane: vi.fn(),
+      openCreateTagDialog: vi.fn(),
+      openMergeDialog: vi.fn(),
+      openResetHeadDialog: vi.fn(),
+      filterByFilePath: vi.fn(),
+      openFileHistory: openFileHistorySpy,
+      openManageRemotesDialog: vi.fn().mockResolvedValue(undefined),
+    } satisfies GitBrowserHandle);
+
+    const catalog = TestBed.inject(ActionCatalogService);
+    catalog.execute('file.localHistory');
+    expect(wb.localHistoryDialogOpen()).toBe(true);
+    expect(wb.localHistoryMode()).toBe('file');
+
+    catalog.execute('file.localHistoryProject');
+    expect(wb.localHistoryMode()).toBe('project');
+
+    catalog.execute('file.recentChanges');
+    expect(wb.localHistoryMode()).toBe('recentChanges');
+
+    wb.onEditorTabAction({
+      action: 'localHistoryShowSelection',
+      bufferId: 'b1',
+      title: 'package.json',
+      path: '/workspace/dev-commander/package.json',
+      selectionStartLine: 5,
+      selectionEndLine: 15,
+    });
+    expect(wb.localHistoryMode()).toBe('selection');
+    expect(wb.localHistorySelectionRange()).toEqual({ startLine: 5, endLine: 15 });
+
+    wb.onEditorTabAction({
+      action: 'gitShowHistorySelection',
+      bufferId: 'b1',
+      title: 'package.json',
+      path: '/workspace/dev-commander/package.json',
+      selectionStartLine: 12,
+      selectionEndLine: 24,
+    });
+    expect(openFileHistorySpy).toHaveBeenCalledWith('package.json', {
+      startLine: 12,
+      endLine: 24,
+    });
+  });
+});

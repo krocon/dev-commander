@@ -36,6 +36,7 @@ import {
   ViewModeKey,
   ViewModeState,
 } from './productivity.models';
+import { scanTextTodos } from './todo-scanner.helper';
 
 export interface SafeDeleteCheckResult {
   readonly targetPath: string;
@@ -984,18 +985,48 @@ export class ProductivityService {
   readonly todoScopeFilter = signal<TodoScopeFilter>('project');
   readonly todoTagFilter = signal<'ALL' | TodoTag>('ALL');
   readonly todoSearchQuery = signal<string>('');
+  readonly todoOpenFilePaths = signal<readonly string[]>([]);
+  readonly todoChangedFilePaths = signal<ReadonlySet<string>>(new Set());
+
+  private matchesTodoScope(
+    item: TodoItem,
+    scope: TodoScopeFilter,
+    currentFile: string,
+    openFiles: ReadonlySet<string>,
+    changedFiles: ReadonlySet<string>,
+    activeDir: string,
+  ): boolean {
+    const normItemPath = item.filePath.replace(/\\/g, '/');
+    if (scope === 'currentFile') {
+      return Boolean(currentFile) && normItemPath === currentFile;
+    }
+    if (scope === 'changedFiles') {
+      return Boolean(item.inChangedFile) || changedFiles.has(normItemPath);
+    }
+    if (scope === 'openFiles') {
+      return openFiles.has(normItemPath);
+    }
+    if (scope === 'currentDirectory') {
+      if (!activeDir) {
+        return true;
+      }
+      return normItemPath === activeDir || normItemPath.startsWith(`${activeDir}/`);
+    }
+    return true;
+  }
 
   readonly filteredTodos = computed<readonly TodoItem[]>(() => {
     const scope = this.todoScopeFilter();
     const tag = this.todoTagFilter();
     const query = this.todoSearchQuery().trim().toLowerCase();
-    const currentFile = this.activeFilePath();
+    const currentFile = this.activeFilePath().replace(/\\/g, '/');
+    const openFiles = new Set(this.todoOpenFilePaths().map((p) => p.replace(/\\/g, '/')));
+    const changedFiles = this.todoChangedFilePaths();
+    const slashIdx = currentFile.lastIndexOf('/');
+    const activeDir = slashIdx > 0 ? currentFile.slice(0, slashIdx) : '';
 
     return this.todos().filter((item) => {
-      if (scope === 'currentFile' && item.filePath !== currentFile) {
-        return false;
-      }
-      if (scope === 'changedFiles' && !item.inChangedFile) {
+      if (!this.matchesTodoScope(item, scope, currentFile, openFiles, changedFiles, activeDir)) {
         return false;
       }
       if (tag !== 'ALL' && item.tag !== tag) {
@@ -1004,11 +1035,14 @@ export class ProductivityService {
       if (!query) {
         return true;
       }
-      return (
+      if (
         item.text.toLowerCase().includes(query) ||
         item.relPath.toLowerCase().includes(query) ||
         item.tag.toLowerCase().includes(query)
-      );
+      ) {
+        return true;
+      }
+      return (item.continuationLines ?? []).some((line) => line.toLowerCase().includes(query));
     });
   });
 
@@ -1022,13 +1056,14 @@ export class ProductivityService {
       BUG: 0,
     };
     const scope = this.todoScopeFilter();
-    const currentFile = this.activeFilePath();
+    const currentFile = this.activeFilePath().replace(/\\/g, '/');
+    const openFiles = new Set(this.todoOpenFilePaths().map((p) => p.replace(/\\/g, '/')));
+    const changedFiles = this.todoChangedFilePaths();
+    const slashIdx = currentFile.lastIndexOf('/');
+    const activeDir = slashIdx > 0 ? currentFile.slice(0, slashIdx) : '';
 
     for (const item of this.todos()) {
-      if (scope === 'currentFile' && item.filePath !== currentFile) {
-        continue;
-      }
-      if (scope === 'changedFiles' && !item.inChangedFile) {
+      if (!this.matchesTodoScope(item, scope, currentFile, openFiles, changedFiles, activeDir)) {
         continue;
       }
       counts.ALL += 1;
@@ -1679,6 +1714,33 @@ export class ProductivityService {
 
   setTodos(items: readonly TodoItem[]): void {
     this.todos.set(items);
+  }
+
+  syncChangedFilePaths(paths: ReadonlySet<string>): void {
+    const normalized = new Set<string>();
+    for (const p of paths) {
+      normalized.add(p.replace(/\\/g, '/'));
+    }
+    this.todoChangedFilePaths.set(normalized);
+  }
+
+  syncOpenFilePaths(paths: readonly string[]): void {
+    this.todoOpenFilePaths.set(paths.map((p) => p.replace(/\\/g, '/')));
+  }
+
+  syncActiveFileTodos(filePath: string, relPath: string, text: string): void {
+    const normPath = filePath.replace(/\\/g, '/').trim();
+    if (!normPath) {
+      return;
+    }
+    const isChanged = this.todoChangedFilePaths().has(normPath);
+    const liveItems = scanTextTodos(normPath, relPath || normPath, text, isChanged);
+    this.todos.update((existing) => {
+      const others = existing.filter((item) => item.filePath.replace(/\\/g, '/') !== normPath);
+      return [...others, ...liveItems].sort(
+        (a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line || a.column - b.column,
+      );
+    });
   }
 
   // --- Call & Type Hierarchy API (Prompt 029) ---

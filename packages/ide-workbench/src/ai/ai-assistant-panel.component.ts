@@ -1,4 +1,5 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import { DcSafeHtmlDirective, renderMarkdownGfm } from '@dev-commander/super-editor';
 import { DcIconComponent } from '@dev-commander/ui-kit';
 import {
   AiCodeApplyRequest,
@@ -11,6 +12,7 @@ import {
 import {
   AiAssistantService,
   formatContextBytes,
+  getProviderConsoleUrl,
   getProviderKindLabel,
   parseMarkdownSegments,
 } from './ai.service';
@@ -29,7 +31,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 
 @Component({
   selector: 'dc-ai-assistant-panel',
-  imports: [DcIconComponent],
+  imports: [DcIconComponent, DcSafeHtmlDirective],
   host: {
     class: 'dc-ai-assistant-host',
   },
@@ -43,16 +45,23 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
             AI Assistant
           </span>
           @if (ai.activeProvider(); as provider) {
-            <span
+            <button
+              type="button"
               class="dc-ai-key-badge"
-              [title]="
-                provider.apiKeyEnvVar
-                  ? 'API key loaded from ' + provider.apiKeyEnvVar + ' or OS keyring'
-                  : 'Local OpenAI-compatible server (no API key required)'
-              "
+              [class.connected]="provider.ready !== false && provider.hasCredentials !== false"
+              [class.active]="connectDrawerOpen()"
+              [attr.aria-expanded]="connectDrawerOpen()"
+              aria-controls="dc-ai-connect-drawer"
+              [title]="providerBadgeTooltip(provider)"
+              (click)="toggleConnectDrawer()"
             >
-              {{ provider.apiKeyEnvVar ? 'Env: ' + provider.apiKeyEnvVar : 'Local' }}
-            </span>
+              <span
+                class="dc-ai-dot"
+                [class.online]="provider.ready !== false && provider.hasCredentials !== false"
+                aria-hidden="true"
+              ></span>
+              <span>{{ providerBadgeLabel(provider) }}</span>
+            </button>
           }
           <button
             type="button"
@@ -244,23 +253,62 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         }
       </div>
 
-      <!-- Error / Setup Onboarding Banners -->
+      <!-- Error / Status / Setup Onboarding / Connect Keychain & Claude Login -->
       @if (ai.activeProviderNeedsSetup()) {
         <div class="dc-ai-setup-banner" role="status" aria-live="polite">
           <div class="dc-ai-setup-copy">
             <strong>Connect Claude, OpenAI, Gemini or Local Ollama</strong>
             <span class="dc-ai-muted">
               @if (ai.activeProvider(); as provider) {
-                Configure environment variable
-                <code>{{ provider.apiKeyEnvVar ?? 'API_KEY' }}</code> / API settings, switch to
-                Local Ollama, or launch a CLI agent in Terminal.
+                @if (provider.kind === 'claudeCodeCli') {
+                  Sign in with your Claude account in the browser (token is managed and refreshed
+                  automatically by Claude Code), or switch to an API key / Local Ollama.
+                } @else {
+                  Sign in with Claude Code in the browser, store an API key in OS Keychain (<code>{{
+                    provider.apiKeyEnvVar ?? 'API_KEY'
+                  }}</code
+                  >), or switch to Local Ollama.
+                }
               } @else {
-                Configure an API key environment variable or launch a CLI agent in Terminal.
+                Sign in with Claude Code in the browser, store an API key in OS Keychain, or launch
+                a CLI agent in Terminal.
               }
             </span>
           </div>
           <div class="dc-ai-setup-actions">
-            <button type="button" class="dc-ai-mini-btn primary" (click)="ai.selectLocalOllama()">
+            @if (ai.claudeCodeInstalled()) {
+              @if (ai.claudeCodeLoggedIn()) {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn primary"
+                  (click)="ai.selectClaudeCodeCli()"
+                >
+                  Use Claude Code (Connected)
+                </button>
+              } @else if (ai.claudeAuthBusy()) {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn"
+                  (click)="ai.cancelClaudeBrowserLogin()"
+                >
+                  Cancel Browser Login
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn primary"
+                  (click)="startClaudeBrowserLogin('claudeAi')"
+                >
+                  Sign in with Claude (Browser)
+                </button>
+              }
+            }
+            @if (ai.activeProvider()?.apiKeyEnvVar) {
+              <button type="button" class="dc-ai-mini-btn" (click)="openConnectDrawer()">
+                Connect API Key
+              </button>
+            }
+            <button type="button" class="dc-ai-mini-btn" (click)="ai.selectLocalOllama()">
               Use Local Ollama
             </button>
             @if (firstAvailableCliAgent(); as cli) {
@@ -270,6 +318,156 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
             }
           </div>
         </div>
+      }
+
+      @if (connectDrawerOpen() && ai.activeProvider(); as activeProv) {
+        <section
+          id="dc-ai-connect-drawer"
+          class="dc-ai-connect-drawer"
+          aria-label="Provider authentication and OS keychain"
+        >
+          <div class="dc-ai-connect-head">
+            <strong>{{ activeProv.label }} Connection</strong>
+            <button
+              type="button"
+              class="dc-ai-mini-btn"
+              aria-label="Close connection settings"
+              (click)="connectDrawerOpen.set(false)"
+            >
+              Close
+            </button>
+          </div>
+
+          @if (activeProv.kind === 'claudeCodeCli') {
+            <p class="dc-ai-muted">
+              @if (ai.claudeCodeLoggedIn()) {
+                Signed in via Claude Code{{
+                  ai.claudeAuthStatus()?.accountLabel
+                    ? ' (' + ai.claudeAuthStatus()?.accountLabel + ')'
+                    : ''
+                }}{{
+                  ai.claudeAuthStatus()?.subscription
+                    ? ' - ' + ai.claudeAuthStatus()?.subscription
+                    : ''
+                }}. Tokens are stored and refreshed automatically by Claude Code.
+              } @else if (ai.claudeCodeInstalled()) {
+                Click below to open your browser and sign in to your Claude account. Dev Commander
+                streams responses directly through the authenticated Claude Code CLI.
+              } @else {
+                Claude Code CLI (<code>claude</code>) was not detected on PATH. Install it first or
+                switch to an API Key provider.
+              }
+            </p>
+            <div class="dc-ai-connect-actions">
+              @if (ai.claudeAuthBusy()) {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn"
+                  (click)="ai.cancelClaudeBrowserLogin()"
+                >
+                  Cancel Browser Login
+                </button>
+              } @else if (ai.claudeCodeLoggedIn()) {
+                <button type="button" class="dc-ai-mini-btn" (click)="ai.refreshClaudeAuthStatus()">
+                  Refresh Status
+                </button>
+                <button type="button" class="dc-ai-mini-btn" (click)="ai.signOutClaude()">
+                  Sign Out
+                </button>
+              } @else if (ai.claudeCodeInstalled()) {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn primary"
+                  (click)="startClaudeBrowserLogin('claudeAi')"
+                >
+                  Sign in with Claude (Browser)
+                </button>
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn"
+                  (click)="startClaudeBrowserLogin('console')"
+                >
+                  Sign in (Console Billing)
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn primary"
+                  (click)="openProviderConsole('https://claude.ai/code')"
+                >
+                  Install Claude Code
+                </button>
+              }
+            </div>
+          } @else if (activeProv.apiKeyEnvVar) {
+            <p class="dc-ai-muted">
+              Save your API key once in your OS Keychain (macOS Keychain / Windows Credential
+              Manager / Linux Secret Service) or set <code>{{ activeProv.apiKeyEnvVar }}</code>.
+              Keys are never written to project or config files.
+            </p>
+            <form class="dc-ai-key-form" (submit)="submitApiKey($event, activeProv.id)">
+              <label class="dc-sr-only" for="dc-ai-key-input"
+                >API Key for {{ activeProv.label }}</label
+              >
+              <div class="dc-ai-key-input-row">
+                <input
+                  id="dc-ai-key-input"
+                  class="dc-ai-input"
+                  [type]="apiKeyVisible() ? 'text' : 'password'"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [placeholder]="'Paste ' + activeProv.apiKeyEnvVar + '...'"
+                  [value]="draftApiKey()"
+                  (input)="onApiKeyInput($event)"
+                />
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn"
+                  (click)="apiKeyVisible.set(!apiKeyVisible())"
+                >
+                  {{ apiKeyVisible() ? 'Hide' : 'Show' }}
+                </button>
+              </div>
+              <div class="dc-ai-connect-actions">
+                <button
+                  type="submit"
+                  class="dc-ai-mini-btn primary"
+                  [disabled]="draftApiKey().trim().length === 0 || ai.keychainBusy()"
+                >
+                  {{ ai.keychainBusy() ? 'Saving...' : 'Save to Keychain' }}
+                </button>
+                @if (consoleUrlForActiveProvider(); as consoleUrl) {
+                  <button
+                    type="button"
+                    class="dc-ai-mini-btn"
+                    (click)="openProviderConsole(consoleUrl)"
+                  >
+                    Open Console in Browser
+                  </button>
+                }
+                @if (ai.activeProviderHasStoredKey()) {
+                  <button
+                    type="button"
+                    class="dc-ai-mini-btn"
+                    [disabled]="ai.keychainBusy()"
+                    (click)="removeStoredApiKey(activeProv.id)"
+                  >
+                    Remove Keychain Key
+                  </button>
+                }
+              </div>
+            </form>
+          } @else {
+            <p class="dc-ai-muted">
+              Local OpenAI-compatible endpoint (<code>{{ activeProv.baseUrl }}</code
+              >) does not require an API key.
+            </p>
+          }
+        </section>
+      }
+
+      @if (ai.statusMessage(); as infoMsg) {
+        <div class="dc-ai-status-banner" role="status" aria-live="polite">{{ infoMsg }}</div>
       }
       @if (ai.errorMessage(); as err) {
         <div class="dc-ai-error" role="alert">{{ err }}</div>
@@ -302,7 +500,15 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
             <div class="dc-ai-msg-body">
               @for (seg of segmentsFor(msg.content); track $index) {
                 @if (seg.kind === 'text') {
-                  <p class="dc-ai-text-block">{{ seg.text }}</p>
+                  @if (msg.role === 'assistant') {
+                    <div
+                      class="dc-ai-markdown"
+                      [dcSafeHtml]="renderMarkdownHtml(seg.text)"
+                      (click)="onMarkdownClick($event)"
+                    ></div>
+                  } @else {
+                    <p class="dc-ai-text-block">{{ seg.text }}</p>
+                  }
                 } @else {
                   <div class="dc-ai-code-card">
                     <div class="dc-ai-code-header">
@@ -580,7 +786,10 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
     }
 
     .dc-ai-key-badge {
-      padding: 1px 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface-alt);
@@ -590,6 +799,67 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .dc-ai-key-badge.connected {
+      border-color: var(--dc-success);
+      color: var(--dc-text);
+    }
+
+    .dc-ai-key-badge.active {
+      border-color: var(--dc-accent);
+      color: var(--dc-accent);
+    }
+
+    .dc-ai-connect-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      flex-shrink: 0;
+    }
+
+    .dc-ai-connect-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .dc-ai-key-form {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .dc-ai-key-input-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dc-ai-key-input-row .dc-ai-input {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .dc-ai-connect-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dc-ai-status-banner {
+      padding: 6px 10px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-accent);
+      color: var(--dc-text);
+      font-size: 11px;
+      flex-shrink: 0;
     }
 
     .dc-ai-provider-row {
@@ -1096,16 +1366,25 @@ export class AiAssistantPanelComponent {
   readonly insertCodeAtCaret = output<string>();
   readonly applyCodeViaDiff = output<AiCodeApplyRequest>();
   readonly commitMessageGenerated = output<string>();
+  readonly openExternalUrl = output<string>();
 
   protected readonly quickActions = QUICK_ACTIONS;
   protected readonly draftPrompt = signal<string>('');
   protected readonly inspectedContextId = signal<string | null>(null);
   protected readonly mcpDrawerOpen = signal<boolean>(false);
+  protected readonly connectDrawerOpen = signal<boolean>(false);
+  protected readonly draftApiKey = signal<string>('');
+  protected readonly apiKeyVisible = signal<boolean>(false);
   protected readonly addMcpFormOpen = signal<boolean>(false);
   protected readonly newMcpName = signal<string>('');
   protected readonly newMcpCommand = signal<string>('');
   protected readonly newMcpArgs = signal<string>('');
   protected readonly copyFeedback = signal<string | null>(null);
+
+  protected readonly consoleUrlForActiveProvider = computed<string | null>(() => {
+    const provider = this.ai.activeProvider();
+    return provider ? getProviderConsoleUrl(provider.kind) : null;
+  });
 
   protected readonly formattedContextBytes = computed(() =>
     formatContextBytes(this.ai.includedContextBytes()),
@@ -1151,6 +1430,23 @@ export class AiAssistantPanelComponent {
 
   protected segmentsFor(markdown: string): readonly AiMarkdownSegment[] {
     return parseMarkdownSegments(markdown);
+  }
+
+  protected renderMarkdownHtml(text: string): string {
+    return renderMarkdownGfm(text).html;
+  }
+
+  protected onMarkdownClick(event: MouseEvent): void {
+    const target = event.target as HTMLElement | null;
+    const anchor = target?.closest<HTMLAnchorElement>('a[href]');
+    if (!anchor) {
+      return;
+    }
+    const href = anchor.getAttribute('href')?.trim() ?? '';
+    if (/^https?:\/\//i.test(href)) {
+      event.preventDefault();
+      this.openExternalUrl.emit(href);
+    }
   }
 
   protected onProviderChange(event: Event): void {
@@ -1247,6 +1543,99 @@ export class AiAssistantPanelComponent {
 
   protected toggleMcpDrawer(): void {
     this.mcpDrawerOpen.update((open) => !open);
+  }
+
+  protected toggleConnectDrawer(): void {
+    this.connectDrawerOpen.update((open) => !open);
+  }
+
+  protected openConnectDrawer(): void {
+    this.connectDrawerOpen.set(true);
+  }
+
+  protected providerBadgeLabel(provider: {
+    readonly kind: Parameters<typeof getProviderKindLabel>[0];
+    readonly apiKeyEnvVar: string | null;
+    readonly credentialSource?: string;
+    readonly ready?: boolean;
+    readonly hasCredentials?: boolean;
+  }): string {
+    if (provider.kind === 'claudeCodeCli') {
+      return provider.ready !== false && provider.hasCredentials !== false
+        ? 'Claude Login'
+        : 'Sign in';
+    }
+    if (provider.kind === 'localOpenAi') {
+      return 'Local';
+    }
+    const source = provider.credentialSource ?? '';
+    if (source.startsWith('keyring:')) {
+      return 'Keychain';
+    }
+    if (source.startsWith('env:')) {
+      return `Env: ${provider.apiKeyEnvVar ?? 'KEY'}`;
+    }
+    if (provider.ready === false || provider.hasCredentials === false) {
+      return 'Connect Key';
+    }
+    return provider.apiKeyEnvVar ? `Env: ${provider.apiKeyEnvVar}` : 'Connected';
+  }
+
+  protected providerBadgeTooltip(provider: {
+    readonly kind: Parameters<typeof getProviderKindLabel>[0];
+    readonly apiKeyEnvVar: string | null;
+    readonly credentialSource?: string;
+    readonly ready?: boolean;
+    readonly hasCredentials?: boolean;
+  }): string {
+    if (provider.kind === 'claudeCodeCli') {
+      const auth = this.ai.claudeAuthStatus();
+      if (auth?.loggedIn) {
+        const who = auth.accountLabel ?? auth.subscription ?? 'claude.ai';
+        return `Signed in to Claude Code (${who}). Click to manage login.`;
+      }
+      return 'Click to sign in to Claude Code in your browser.';
+    }
+    if (provider.kind === 'localOpenAi') {
+      return 'Local OpenAI-compatible server (no API key required)';
+    }
+    const source = provider.credentialSource ?? '';
+    if (source.startsWith('keyring:')) {
+      return `API key loaded securely from OS Keychain (${provider.apiKeyEnvVar ?? 'KEY'}). Click to update or remove.`;
+    }
+    if (source.startsWith('env:')) {
+      return `API key loaded from environment variable ${provider.apiKeyEnvVar ?? 'KEY'}. Click to also store in OS Keychain.`;
+    }
+    return `Click to save ${provider.apiKeyEnvVar ?? 'API key'} in OS Keychain.`;
+  }
+
+  protected async startClaudeBrowserLogin(mode: 'claudeAi' | 'console'): Promise<void> {
+    const status = await this.ai.signInWithClaudeBrowser(mode);
+    if (status?.loggedIn) {
+      this.connectDrawerOpen.set(false);
+    }
+  }
+
+  protected onApiKeyInput(event: Event): void {
+    this.draftApiKey.set((event.target as HTMLInputElement).value);
+  }
+
+  protected async submitApiKey(event: Event, providerId: string): Promise<void> {
+    event.preventDefault();
+    const saved = await this.ai.saveProviderApiKey(providerId, this.draftApiKey());
+    if (saved) {
+      this.draftApiKey.set('');
+      this.apiKeyVisible.set(false);
+      this.connectDrawerOpen.set(false);
+    }
+  }
+
+  protected async removeStoredApiKey(providerId: string): Promise<void> {
+    await this.ai.removeProviderApiKey(providerId);
+  }
+
+  protected openProviderConsole(url: string): void {
+    this.openExternalUrl.emit(url);
   }
 
   protected toggleAddMcpForm(): void {

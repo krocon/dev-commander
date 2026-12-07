@@ -20,6 +20,7 @@ pub enum ReadOnlyReason {
     ManualToggle,
     OsPermission,
     LibraryPath,
+    BinaryAsset,
 }
 
 impl ReadOnlyReason {
@@ -30,6 +31,7 @@ impl ReadOnlyReason {
             Self::ManualToggle => "manual toggle",
             Self::OsPermission => "OS read-only file",
             Self::LibraryPath => "library/vendor path",
+            Self::BinaryAsset => "binary image asset",
         }
     }
 }

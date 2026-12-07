@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { ProjectExplorerService } from '@dev-commander/ide-workbench/tokens';
 import { EDITOR_BACKEND_API } from '@dev-commander/super-editor';
 import { ContextMenuService, ThemeService } from '@dev-commander/ui-kit';
 import { vi } from 'vitest';
@@ -477,6 +478,7 @@ describe('App', () => {
     vi.spyOn(backend, 'getCliLaunchContext').mockResolvedValue(null);
     vi.spyOn(backend, 'watchWorkspaceFiles').mockResolvedValue();
     vi.spyOn(backend, 'setUnsavedChangesState').mockResolvedValue();
+    vi.spyOn(TestBed.inject(ProjectExplorerService), 'initialize').mockResolvedValue();
 
     try {
       const fixture = TestBed.createComponent(App);

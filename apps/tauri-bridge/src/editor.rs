@@ -298,7 +298,11 @@ pub async fn editor_open_file(
         let cancel = AtomicBool::new(false);
         let session = match EditorSession::open_file(&file_path, Some(&cancel)) {
             Ok(s) => s,
-            Err(_) if initial_text.is_some() => {
+            Err(err)
+                if err.code != DcErrorCode::InvalidInput
+                    && !dc_core::is_unsupported_binary_path(&file_path)
+                    && initial_text.is_some() =>
+            {
                 let text = initial_text.unwrap_or_default();
                 let doc = Document::from_text(&text).with_path(file_path.clone());
                 EditorSession::from_document(doc)

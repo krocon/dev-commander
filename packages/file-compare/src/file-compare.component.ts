@@ -80,17 +80,47 @@ interface CompareUndoSnapshot {
   readonly manualMergeEdited: boolean;
 }
 
+type DisplaySideBySideItem =
+  | { readonly kind: 'row'; readonly rawIndex: number; readonly row: SideBySideRow }
+  | { readonly kind: 'skip'; readonly rawStartIndex: number; readonly skippedCount: number };
+
+type DisplayUnifiedItem =
+  | { readonly kind: 'line'; readonly rawIndex: number; readonly line: DiffLine }
+  | { readonly kind: 'skip'; readonly rawStartIndex: number; readonly skippedCount: number };
+
 interface IndexedSideBySideRow {
   readonly index: number;
-  readonly row: SideBySideRow;
+  readonly skipCount: number | null;
+  readonly rawStartIndex: number;
+  readonly row: SideBySideRow | null;
   readonly leftSyntax: readonly DiffSyntaxToken[];
   readonly rightSyntax: readonly DiffSyntaxToken[];
 }
 
 interface IndexedUnifiedLine {
   readonly index: number;
-  readonly line: DiffLine;
+  readonly skipCount: number | null;
+  readonly rawStartIndex: number;
+  readonly line: DiffLine | null;
   readonly syntax: readonly DiffSyntaxToken[];
+}
+
+const COLLAPSE_CONTEXT_LINES = 3;
+const COLLAPSE_MIN_GAP = 7;
+
+function formatBinaryHexPreview(text: string, maxBytes = 128): string {
+  const bytes = new TextEncoder().encode(text.slice(0, maxBytes));
+  const lines: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 16) {
+    const slice = bytes.subarray(offset, Math.min(offset + 16, bytes.length));
+    const addr = offset.toString(16).padStart(8, '0');
+    const hex = Array.from(slice, (b) => b.toString(16).padStart(2, '0')).join(' ');
+    const ascii = Array.from(slice, (b) =>
+      b >= 32 && b < 127 ? String.fromCharCode(b) : '.',
+    ).join('');
+    lines.push(`${addr}  ${hex.padEnd(47, ' ')}  |${ascii}|`);
+  }
+  return lines.join('\n') || '(empty)';
 }
 
 export type CompareViewMode = 'sideBySide' | 'unified' | 'merge' | 'folder';
@@ -386,56 +416,58 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
   template: `
     <section class="dc-fc-root" aria-label="File Compare and Merge">
       <!-- Primary Toolbar -->
-      <header class="dc-fc-toolbar">
-        <div class="dc-fc-tabs" role="tablist" aria-label="Compare mode">
-          <button
-            type="button"
-            role="tab"
-            class="dc-fc-tab"
-            [class.active]="mode() === 'sideBySide'"
-            [attr.aria-selected]="mode() === 'sideBySide'"
-            (click)="setMode('sideBySide')"
-          >
-            <dc-icon name="split-horizontal" [size]="14" />
-            <span>Side-by-Side</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="dc-fc-tab"
-            [class.active]="mode() === 'unified'"
-            [attr.aria-selected]="mode() === 'unified'"
-            (click)="setMode('unified')"
-          >
-            <dc-icon name="list-tree" [size]="14" />
-            <span>Unified</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="dc-fc-tab"
-            [class.active]="mode() === 'merge'"
-            [attr.aria-selected]="mode() === 'merge'"
-            (click)="setMode('merge')"
-          >
-            <dc-icon name="git-merge" [size]="14" />
-            <span>3-Way</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="dc-fc-tab"
-            [class.active]="mode() === 'folder'"
-            [attr.aria-selected]="mode() === 'folder'"
-            (click)="setMode('folder')"
-          >
-            <dc-icon name="folder" [size]="14" />
-            <span>Folder</span>
-          </button>
-        </div>
+      <header class="dc-fc-toolbar" [class.embedded]="embedded()">
+        @if (!embedded()) {
+          <div class="dc-fc-tabs" role="tablist" aria-label="Compare mode">
+            <button
+              type="button"
+              role="tab"
+              class="dc-fc-tab"
+              [class.active]="mode() === 'sideBySide'"
+              [attr.aria-selected]="mode() === 'sideBySide'"
+              (click)="setMode('sideBySide')"
+            >
+              <dc-icon name="split-horizontal" [size]="14" />
+              <span>Side-by-Side</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="dc-fc-tab"
+              [class.active]="mode() === 'unified'"
+              [attr.aria-selected]="mode() === 'unified'"
+              (click)="setMode('unified')"
+            >
+              <dc-icon name="list-tree" [size]="14" />
+              <span>Unified</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="dc-fc-tab"
+              [class.active]="mode() === 'merge'"
+              [attr.aria-selected]="mode() === 'merge'"
+              (click)="setMode('merge')"
+            >
+              <dc-icon name="git-merge" [size]="14" />
+              <span>3-Way</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="dc-fc-tab"
+              [class.active]="mode() === 'folder'"
+              [attr.aria-selected]="mode() === 'folder'"
+              (click)="setMode('folder')"
+            >
+              <dc-icon name="folder" [size]="14" />
+              <span>Folder</span>
+            </button>
+          </div>
+        }
 
         @if (mode() === 'sideBySide' || mode() === 'unified') {
-          <div class="dc-fc-controls">
+          <div class="dc-fc-controls" [class.embedded-controls]="embedded()">
             <div class="dc-fc-nav" role="group" aria-label="Difference navigation">
               <button
                 type="button"
@@ -462,19 +494,34 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               </button>
             </div>
 
-            <label class="dc-fc-field">
-              <span class="dc-fc-sr">Algorithm</span>
-              <select
-                class="dc-fc-select"
-                aria-label="Diff algorithm"
-                [value]="options().algorithm"
-                (change)="onAlgorithmChange($event)"
-              >
-                <option value="histogram">Histogram</option>
-                <option value="patience">Patience</option>
-                <option value="myers">Myers</option>
-              </select>
-            </label>
+            <button
+              type="button"
+              class="dc-fc-btn"
+              [class.active]="collapseUnchanged()"
+              [attr.aria-pressed]="collapseUnchanged()"
+              title="Collapse unchanged fragments"
+              aria-label="Collapse unchanged fragments"
+              (click)="toggleCollapseUnchanged()"
+            >
+              <dc-icon [name]="collapseUnchanged() ? 'expand-all' : 'collapse-all'" [size]="13" />
+              <span>{{ collapseUnchanged() ? 'Whole File' : 'Collapse Equal' }}</span>
+            </button>
+
+            @if (!embedded()) {
+              <label class="dc-fc-field">
+                <span class="dc-fc-sr">Algorithm</span>
+                <select
+                  class="dc-fc-select"
+                  aria-label="Diff algorithm"
+                  [value]="options().algorithm"
+                  (change)="onAlgorithmChange($event)"
+                >
+                  <option value="histogram">Histogram</option>
+                  <option value="patience">Patience</option>
+                  <option value="myers">Myers</option>
+                </select>
+              </label>
+            }
 
             <label class="dc-fc-field">
               <span class="dc-fc-sr">Whitespace</span>
@@ -499,16 +546,18 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               <span>Case</span>
             </label>
 
-            <label class="dc-fc-check" title="Ignore EOL">
-              <input
-                type="checkbox"
-                [checked]="options().ignoreEol"
-                (change)="toggleOption('ignoreEol')"
-              />
-              <span>EOL</span>
-            </label>
+            @if (!embedded()) {
+              <label class="dc-fc-check" title="Ignore EOL">
+                <input
+                  type="checkbox"
+                  [checked]="options().ignoreEol"
+                  (change)="toggleOption('ignoreEol')"
+                />
+                <span>EOL</span>
+              </label>
+            }
 
-            @if (mode() === 'sideBySide') {
+            @if (!embedded() && mode() === 'sideBySide' && (!leftReadOnly() || !rightReadOnly())) {
               <button
                 type="button"
                 class="dc-fc-btn"
@@ -520,40 +569,80 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               </button>
             }
 
-            <button
-              type="button"
-              class="dc-fc-btn"
-              aria-label="Undo last compare change"
-              title="Undo (Cmd/Ctrl+Z)"
-              [disabled]="undoStack().length === 0"
-              (click)="undoChange()"
-            >
-              <dc-icon name="undo" [size]="13" />
-              <span>Undo</span>
-            </button>
+            @if (!leftReadOnly() || !rightReadOnly()) {
+              <button
+                type="button"
+                class="dc-fc-btn"
+                aria-label="Undo last compare change"
+                title="Undo (Cmd/Ctrl+Z)"
+                [disabled]="undoStack().length === 0"
+                (click)="undoChange()"
+              >
+                <dc-icon name="undo" [size]="13" />
+                @if (!embedded()) {
+                  <span>Undo</span>
+                }
+              </button>
 
-            <button
-              type="button"
-              class="dc-fc-btn"
-              aria-label="Redo compare change"
-              title="Redo (Cmd/Ctrl+Shift+Z)"
-              [disabled]="redoStack().length === 0"
-              (click)="redoChange()"
-            >
-              <dc-icon name="redo" [size]="13" />
-              <span>Redo</span>
-            </button>
+              <button
+                type="button"
+                class="dc-fc-btn"
+                aria-label="Redo compare change"
+                title="Redo (Cmd/Ctrl+Shift+Z)"
+                [disabled]="redoStack().length === 0"
+                (click)="redoChange()"
+              >
+                <dc-icon name="redo" [size]="13" />
+                @if (!embedded()) {
+                  <span>Redo</span>
+                }
+              </button>
+            }
 
-            <button
-              type="button"
-              class="dc-fc-btn"
-              aria-label="Swap left and right sides"
-              title="Swap left and right sides"
-              (click)="swapSides()"
-            >
-              <dc-icon name="arrow-swap" [size]="13" />
-              <span>Swap</span>
-            </button>
+            @if (!embedded()) {
+              <button
+                type="button"
+                class="dc-fc-btn"
+                aria-label="Swap left and right sides"
+                title="Swap left and right sides"
+                (click)="swapSides()"
+              >
+                <dc-icon name="arrow-swap" [size]="13" />
+                <span>Swap</span>
+              </button>
+            }
+
+            @if (embedded()) {
+              <span class="dc-fc-diff-summary" aria-live="polite">
+                {{ differenceCountLabel() }}
+              </span>
+              <div class="dc-fc-view-switch" role="tablist" aria-label="Diff viewer layout">
+                <button
+                  type="button"
+                  role="tab"
+                  class="dc-fc-view-btn"
+                  [class.active]="mode() === 'sideBySide'"
+                  [attr.aria-selected]="mode() === 'sideBySide'"
+                  title="Side-by-Side Viewer"
+                  aria-label="Side-by-Side Viewer"
+                  (click)="setMode('sideBySide')"
+                >
+                  <dc-icon name="split-horizontal" [size]="13" />
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="dc-fc-view-btn"
+                  [class.active]="mode() === 'unified'"
+                  [attr.aria-selected]="mode() === 'unified'"
+                  title="Unified Viewer"
+                  aria-label="Unified Viewer"
+                  (click)="setMode('unified')"
+                >
+                  <dc-icon name="list-tree" [size]="13" />
+                </button>
+              </div>
+            }
 
             @if (openedPairLabels()) {
               <button
@@ -572,7 +661,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       </header>
 
       <!-- Stats & Status Sub-Bar for 2-Way Diff -->
-      @if (mode() === 'sideBySide' || mode() === 'unified') {
+      @if (!embedded() && (mode() === 'sideBySide' || mode() === 'unified')) {
         <div class="dc-fc-stats" aria-live="polite">
           <span class="dc-fc-badge added">+{{ diffResult().added }} added</span>
           <span class="dc-fc-badge removed">-{{ diffResult().removed }} removed</span>
@@ -587,8 +676,31 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
         </div>
       }
 
+      @if ((mode() === 'sideBySide' || mode() === 'unified') && isBinaryDiff()) {
+        <div class="dc-fc-binary-view" role="status" aria-live="polite">
+          <div class="dc-fc-binary-head">
+            <dc-icon name="file" [size]="14" tone="warning" />
+            <span>{{ binarySummaryLabel() }}</span>
+          </div>
+          <div class="dc-fc-binary-grid">
+            <div class="dc-fc-binary-pane">
+              <div class="dc-fc-pane-header">
+                <span class="dc-fc-pane-title">{{ activeLeftLabel() }}</span>
+              </div>
+              <pre class="dc-fc-hex">{{ leftHexPreview() }}</pre>
+            </div>
+            <div class="dc-fc-binary-pane">
+              <div class="dc-fc-pane-header">
+                <span class="dc-fc-pane-title">{{ activeRightLabel() }}</span>
+              </div>
+              <pre class="dc-fc-hex">{{ rightHexPreview() }}</pre>
+            </div>
+          </div>
+        </div>
+      }
+
       <!-- SIDE-BY-SIDE VIEW -->
-      @if (mode() === 'sideBySide') {
+      @if (mode() === 'sideBySide' && !isBinaryDiff()) {
         @if (rawEditMode()) {
           <div class="dc-fc-raw-split">
             <div class="dc-fc-raw-pane">
@@ -599,6 +711,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               <textarea
                 class="dc-fc-textarea"
                 aria-label="Left file content"
+                [readOnly]="leftReadOnly()"
                 [value]="leftContent()"
                 (input)="onRawContentChange('left', $event)"
               ></textarea>
@@ -611,6 +724,7 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               <textarea
                 class="dc-fc-textarea"
                 aria-label="Right file content"
+                [readOnly]="rightReadOnly()"
                 [value]="rightContent()"
                 (input)="onRawContentChange('right', $event)"
               ></textarea>
@@ -619,65 +733,96 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
         } @else {
           <div class="dc-fc-sbs-headers">
             <div class="dc-fc-pane-header">
+              @if (leftReadOnly()) {
+                <dc-icon name="lock" [size]="12" tone="muted" />
+              }
               <dc-file-icon [path]="activeLeftLabel()" [size]="14" />
-              <input
-                type="text"
-                class="dc-fc-path-input"
-                aria-label="Left file path"
-                [placeholder]="activeLeftLabel()"
-                [value]="leftPath()"
-                (input)="onSidePathInput('left', $event)"
-                (keydown.enter)="loadSideFromDisk('left')"
-              />
-              <button
-                type="button"
-                class="dc-fc-mini-btn"
-                title="Load left file from disk"
-                [disabled]="!leftPath().trim()"
-                (click)="loadSideFromDisk('left')"
-              >
-                Open
-              </button>
-              <button
-                type="button"
-                class="dc-fc-mini-btn"
-                title="Save left file to disk"
-                [disabled]="!effectivePathForSide('left')"
-                (click)="saveSideToDisk('left')"
-              >
-                Save{{ leftDirty() ? '*' : '' }}
-              </button>
+              @if (embedded()) {
+                <span class="dc-fc-pane-title" [title]="activeLeftLabel()">{{
+                  activeLeftLabel()
+                }}</span>
+              } @else {
+                <input
+                  type="text"
+                  class="dc-fc-path-input"
+                  aria-label="Left file path"
+                  [placeholder]="activeLeftLabel()"
+                  [value]="leftPath()"
+                  (input)="onSidePathInput('left', $event)"
+                  (keydown.enter)="loadSideFromDisk('left')"
+                />
+                <button
+                  type="button"
+                  class="dc-fc-mini-btn"
+                  title="Load left file from disk"
+                  [disabled]="!leftPath().trim()"
+                  (click)="loadSideFromDisk('left')"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  class="dc-fc-mini-btn"
+                  title="Save left file to disk"
+                  [disabled]="!effectivePathForSide('left')"
+                  (click)="saveSideToDisk('left')"
+                >
+                  Save{{ leftDirty() ? '*' : '' }}
+                </button>
+              }
             </div>
-            <div class="dc-fc-gutter-header" aria-hidden="true">Hunks</div>
+            <div class="dc-fc-gutter-header" aria-hidden="true">
+              {{ embedded() ? '' : 'Hunks' }}
+            </div>
             <div class="dc-fc-pane-header">
+              @if (rightReadOnly()) {
+                <dc-icon name="lock" [size]="12" tone="muted" />
+              }
               <dc-file-icon [path]="activeRightLabel()" [size]="14" />
-              <input
-                type="text"
-                class="dc-fc-path-input"
-                aria-label="Right file path"
-                [placeholder]="activeRightLabel()"
-                [value]="rightPath()"
-                (input)="onSidePathInput('right', $event)"
-                (keydown.enter)="loadSideFromDisk('right')"
-              />
-              <button
-                type="button"
-                class="dc-fc-mini-btn"
-                title="Load right file from disk"
-                [disabled]="!rightPath().trim()"
-                (click)="loadSideFromDisk('right')"
-              >
-                Open
-              </button>
-              <button
-                type="button"
-                class="dc-fc-mini-btn"
-                title="Save right file to disk"
-                [disabled]="!effectivePathForSide('right')"
-                (click)="saveSideToDisk('right')"
-              >
-                Save{{ rightDirty() ? '*' : '' }}
-              </button>
+              @if (embedded()) {
+                <span class="dc-fc-pane-title" [title]="activeRightLabel()">{{
+                  activeRightLabel()
+                }}</span>
+                @if (showApplyButton() && rightDirty() && !rightReadOnly()) {
+                  <button
+                    type="button"
+                    class="dc-fc-mini-btn dc-fc-apply-btn"
+                    title="Apply modified right content to file"
+                    (click)="emitRightApply()"
+                  >
+                    <dc-icon name="check" [size]="11" />
+                    <span>Apply Changes</span>
+                  </button>
+                }
+              } @else {
+                <input
+                  type="text"
+                  class="dc-fc-path-input"
+                  aria-label="Right file path"
+                  [placeholder]="activeRightLabel()"
+                  [value]="rightPath()"
+                  (input)="onSidePathInput('right', $event)"
+                  (keydown.enter)="loadSideFromDisk('right')"
+                />
+                <button
+                  type="button"
+                  class="dc-fc-mini-btn"
+                  title="Load right file from disk"
+                  [disabled]="!rightPath().trim()"
+                  (click)="loadSideFromDisk('right')"
+                >
+                  Open
+                </button>
+                <button
+                  type="button"
+                  class="dc-fc-mini-btn"
+                  title="Save right file to disk"
+                  [disabled]="!effectivePathForSide('right')"
+                  (click)="saveSideToDisk('right')"
+                >
+                  Save{{ rightDirty() ? '*' : '' }}
+                </button>
+              }
             </div>
           </div>
 
@@ -699,58 +844,81 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                   [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
                 >
                   @for (item of visibleSideBySideRows(); track item.index) {
-                    <div
-                      class="dc-fc-row"
-                      [class.kind-added]="item.row.kind === 'added'"
-                      [class.kind-removed]="item.row.kind === 'removed'"
-                      [class.kind-modified]="item.row.kind === 'modified'"
-                      [class.active-hunk]="
-                        item.row.hunkId !== null && item.row.hunkId === activeHunkId()
-                      "
-                      [style.height.px]="rowHeightPx"
-                    >
-                      <span class="dc-fc-lnum">{{ item.row.leftLine ?? '' }}</span>
-                      <div class="dc-fc-code">
-                        @if (item.row.leftLine !== null) {
-                          @if (isEditing('left', item.row.leftLine)) {
-                            <input
-                              #inlineEditInput
-                              type="text"
-                              class="dc-fc-inline-input"
-                              aria-label="Edit left line"
-                              [value]="editingCell()?.draft ?? ''"
-                              (input)="updateInlineDraft($event)"
-                              (keydown.enter)="commitInlineEdit()"
-                              (keydown.escape)="cancelInlineEdit()"
-                              (blur)="commitInlineEdit()"
-                            />
-                          } @else {
-                            <button
-                              type="button"
-                              class="dc-fc-line-btn"
-                              [attr.aria-label]="'Edit left line ' + item.row.leftLine"
-                              (click)="
-                                beginInlineEdit('left', item.row.leftLine, item.row.leftText ?? '')
-                              "
-                            >
-                              @if (item.row.leftSegments.length > 0) {
-                                @for (seg of item.row.leftSegments; track $index) {
-                                  <span [class.dc-fc-seg-emph]="seg.emphasized">{{
-                                    seg.text
-                                  }}</span>
-                                }
-                              } @else {
-                                @for (tok of item.leftSyntax; track $index) {
-                                  <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
-                                }
-                              }
-                            </button>
-                          }
-                        } @else {
-                          <span class="dc-fc-filler" aria-hidden="true"></span>
-                        }
+                    @if (item.skipCount !== null) {
+                      <div class="dc-fc-row dc-fc-skip-row" [style.height.px]="rowHeightPx">
+                        <span class="dc-fc-lnum">...</span>
+                        <button
+                          type="button"
+                          class="dc-fc-skip-btn"
+                          (click)="expandSkippedGap(item.rawStartIndex)"
+                        >
+                          ... {{ item.skipCount }} equal lines (click to expand) ...
+                        </button>
                       </div>
-                    </div>
+                    } @else if (item.row; as row) {
+                      <div
+                        class="dc-fc-row"
+                        [class.kind-added]="row.kind === 'added'"
+                        [class.kind-removed]="row.kind === 'removed'"
+                        [class.kind-modified]="row.kind === 'modified'"
+                        [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
+                        [style.height.px]="rowHeightPx"
+                      >
+                        <span class="dc-fc-lnum">{{ row.leftLine ?? '' }}</span>
+                        <div class="dc-fc-code">
+                          @if (row.leftLine !== null) {
+                            @if (!leftReadOnly() && isEditing('left', row.leftLine)) {
+                              <input
+                                #inlineEditInput
+                                type="text"
+                                class="dc-fc-inline-input"
+                                aria-label="Edit left line"
+                                [value]="editingCell()?.draft ?? ''"
+                                (input)="updateInlineDraft($event)"
+                                (keydown.enter)="commitInlineEdit()"
+                                (keydown.escape)="cancelInlineEdit()"
+                                (blur)="commitInlineEdit()"
+                              />
+                            } @else if (leftReadOnly()) {
+                              <span class="dc-fc-readonly-line">
+                                @if (row.leftSegments.length > 0) {
+                                  @for (seg of row.leftSegments; track $index) {
+                                    <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                      seg.text
+                                    }}</span>
+                                  }
+                                } @else {
+                                  @for (tok of item.leftSyntax; track $index) {
+                                    <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                  }
+                                }
+                              </span>
+                            } @else {
+                              <button
+                                type="button"
+                                class="dc-fc-line-btn"
+                                [attr.aria-label]="'Edit left line ' + row.leftLine"
+                                (click)="beginInlineEdit('left', row.leftLine, row.leftText ?? '')"
+                              >
+                                @if (row.leftSegments.length > 0) {
+                                  @for (seg of row.leftSegments; track $index) {
+                                    <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                      seg.text
+                                    }}</span>
+                                  }
+                                } @else {
+                                  @for (tok of item.leftSyntax; track $index) {
+                                    <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                  }
+                                }
+                              </button>
+                            }
+                          } @else {
+                            <span class="dc-fc-filler" aria-hidden="true"></span>
+                          }
+                        </div>
+                      </div>
+                    }
                   }
                 </div>
               </div>
@@ -777,27 +945,41 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                   }
                 </svg>
 
-                @for (conn of visibleHunkConnectors(); track conn.hunk.id) {
-                  <div class="dc-fc-hunk-actions" [style.top.px]="conn.buttonTopPx">
-                    <button
-                      type="button"
-                      class="dc-fc-hunk-btn"
-                      title="Apply left hunk to right"
-                      [attr.aria-label]="'Apply left hunk ' + (conn.hunk.id + 1) + ' to right'"
-                      (click)="applyHunkToRight(conn.hunk)"
+                @if (!leftReadOnly() || !rightReadOnly()) {
+                  @for (conn of visibleHunkConnectors(); track conn.hunk.id) {
+                    <div
+                      class="dc-fc-hunk-actions"
+                      [class.single-action]="leftReadOnly() || rightReadOnly()"
+                      [style.top.px]="conn.buttonTopPx"
                     >
-                      <dc-icon name="arrow-right" [size]="11" />
-                    </button>
-                    <button
-                      type="button"
-                      class="dc-fc-hunk-btn"
-                      title="Apply right hunk to left"
-                      [attr.aria-label]="'Apply right hunk ' + (conn.hunk.id + 1) + ' to left'"
-                      (click)="applyHunkToLeft(conn.hunk)"
-                    >
-                      <dc-icon name="arrow-left" [size]="11" />
-                    </button>
-                  </div>
+                      @if (!rightReadOnly()) {
+                        <button
+                          type="button"
+                          class="dc-fc-hunk-btn"
+                          [title]="
+                            leftReadOnly()
+                              ? 'Revert hunk (apply left to right)'
+                              : 'Apply left hunk to right'
+                          "
+                          [attr.aria-label]="'Apply left hunk ' + (conn.hunk.id + 1) + ' to right'"
+                          (click)="applyHunkToRight(conn.hunk)"
+                        >
+                          <dc-icon name="arrow-right" [size]="11" />
+                        </button>
+                      }
+                      @if (!leftReadOnly()) {
+                        <button
+                          type="button"
+                          class="dc-fc-hunk-btn"
+                          title="Apply right hunk to left"
+                          [attr.aria-label]="'Apply right hunk ' + (conn.hunk.id + 1) + ' to left'"
+                          (click)="applyHunkToLeft(conn.hunk)"
+                        >
+                          <dc-icon name="arrow-left" [size]="11" />
+                        </button>
+                      }
+                    </div>
+                  }
                 }
               </div>
             </div>
@@ -819,62 +1001,83 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
                   [style.transform]="'translateY(' + virtualOffsetTopPx() + 'px)'"
                 >
                   @for (item of visibleSideBySideRows(); track item.index) {
-                    <div
-                      class="dc-fc-row"
-                      [class.kind-added]="item.row.kind === 'added'"
-                      [class.kind-removed]="item.row.kind === 'removed'"
-                      [class.kind-modified]="item.row.kind === 'modified'"
-                      [class.active-hunk]="
-                        item.row.hunkId !== null && item.row.hunkId === activeHunkId()
-                      "
-                      [style.height.px]="rowHeightPx"
-                    >
-                      <span class="dc-fc-lnum">{{ item.row.rightLine ?? '' }}</span>
-                      <div class="dc-fc-code">
-                        @if (item.row.rightLine !== null) {
-                          @if (isEditing('right', item.row.rightLine)) {
-                            <input
-                              #inlineEditInput
-                              type="text"
-                              class="dc-fc-inline-input"
-                              aria-label="Edit right line"
-                              [value]="editingCell()?.draft ?? ''"
-                              (input)="updateInlineDraft($event)"
-                              (keydown.enter)="commitInlineEdit()"
-                              (keydown.escape)="cancelInlineEdit()"
-                              (blur)="commitInlineEdit()"
-                            />
-                          } @else {
-                            <button
-                              type="button"
-                              class="dc-fc-line-btn"
-                              [attr.aria-label]="'Edit right line ' + item.row.rightLine"
-                              (click)="
-                                beginInlineEdit(
-                                  'right',
-                                  item.row.rightLine,
-                                  item.row.rightText ?? ''
-                                )
-                              "
-                            >
-                              @if (item.row.rightSegments.length > 0) {
-                                @for (seg of item.row.rightSegments; track $index) {
-                                  <span [class.dc-fc-seg-emph]="seg.emphasized">{{
-                                    seg.text
-                                  }}</span>
-                                }
-                              } @else {
-                                @for (tok of item.rightSyntax; track $index) {
-                                  <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
-                                }
-                              }
-                            </button>
-                          }
-                        } @else {
-                          <span class="dc-fc-filler" aria-hidden="true"></span>
-                        }
+                    @if (item.skipCount !== null) {
+                      <div class="dc-fc-row dc-fc-skip-row" [style.height.px]="rowHeightPx">
+                        <span class="dc-fc-lnum">...</span>
+                        <button
+                          type="button"
+                          class="dc-fc-skip-btn"
+                          (click)="expandSkippedGap(item.rawStartIndex)"
+                        >
+                          ... {{ item.skipCount }} equal lines (click to expand) ...
+                        </button>
                       </div>
-                    </div>
+                    } @else if (item.row; as row) {
+                      <div
+                        class="dc-fc-row"
+                        [class.kind-added]="row.kind === 'added'"
+                        [class.kind-removed]="row.kind === 'removed'"
+                        [class.kind-modified]="row.kind === 'modified'"
+                        [class.active-hunk]="row.hunkId !== null && row.hunkId === activeHunkId()"
+                        [style.height.px]="rowHeightPx"
+                      >
+                        <span class="dc-fc-lnum">{{ row.rightLine ?? '' }}</span>
+                        <div class="dc-fc-code">
+                          @if (row.rightLine !== null) {
+                            @if (!rightReadOnly() && isEditing('right', row.rightLine)) {
+                              <input
+                                #inlineEditInput
+                                type="text"
+                                class="dc-fc-inline-input"
+                                aria-label="Edit right line"
+                                [value]="editingCell()?.draft ?? ''"
+                                (input)="updateInlineDraft($event)"
+                                (keydown.enter)="commitInlineEdit()"
+                                (keydown.escape)="cancelInlineEdit()"
+                                (blur)="commitInlineEdit()"
+                              />
+                            } @else if (rightReadOnly()) {
+                              <span class="dc-fc-readonly-line">
+                                @if (row.rightSegments.length > 0) {
+                                  @for (seg of row.rightSegments; track $index) {
+                                    <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                      seg.text
+                                    }}</span>
+                                  }
+                                } @else {
+                                  @for (tok of item.rightSyntax; track $index) {
+                                    <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                  }
+                                }
+                              </span>
+                            } @else {
+                              <button
+                                type="button"
+                                class="dc-fc-line-btn"
+                                [attr.aria-label]="'Edit right line ' + row.rightLine"
+                                (click)="
+                                  beginInlineEdit('right', row.rightLine, row.rightText ?? '')
+                                "
+                              >
+                                @if (row.rightSegments.length > 0) {
+                                  @for (seg of row.rightSegments; track $index) {
+                                    <span [class.dc-fc-seg-emph]="seg.emphasized">{{
+                                      seg.text
+                                    }}</span>
+                                  }
+                                } @else {
+                                  @for (tok of item.rightSyntax; track $index) {
+                                    <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                                  }
+                                }
+                              </button>
+                            }
+                          } @else {
+                            <span class="dc-fc-filler" aria-hidden="true"></span>
+                          }
+                        </div>
+                      </div>
+                    }
                   }
                 </div>
               </div>
@@ -884,7 +1087,19 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       }
 
       <!-- UNIFIED DIFF VIEW (Virtualized) -->
-      @if (mode() === 'unified') {
+      @if (mode() === 'unified' && !isBinaryDiff()) {
+        @if (embedded()) {
+          <div class="dc-fc-unified-revs">
+            <div class="dc-fc-rev-line">
+              <dc-icon name="lock" [size]="11" tone="muted" />
+              <span class="dc-fc-rev-label">{{ activeLeftLabel() }}</span>
+            </div>
+            <div class="dc-fc-rev-line">
+              <dc-icon [name]="rightReadOnly() ? 'lock' : 'edit'" [size]="11" tone="muted" />
+              <span class="dc-fc-rev-label">{{ activeRightLabel() }}</span>
+            </div>
+          </div>
+        }
         <div
           #unifiedPane
           class="dc-fc-unified"
@@ -901,25 +1116,37 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
               [style.transform]="'translateY(' + unifiedVirtualOffsetTopPx() + 'px)'"
             >
               @for (item of visibleUnifiedLines(); track item.index) {
-                <div
-                  class="dc-fc-row unified"
-                  [class.kind-added]="item.line.kind === 'added'"
-                  [class.kind-removed]="item.line.kind === 'removed'"
-                  [style.height.px]="rowHeightPx"
-                >
-                  <span class="dc-fc-lnum">{{ item.line.leftLine ?? '' }}</span>
-                  <span class="dc-fc-lnum">{{ item.line.rightLine ?? '' }}</span>
-                  <span class="dc-fc-prefix">
-                    {{
-                      item.line.kind === 'added' ? '+' : item.line.kind === 'removed' ? '-' : ' '
-                    }}
-                  </span>
-                  <span class="dc-fc-unified-text">
-                    @for (tok of item.syntax; track $index) {
-                      <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
-                    }
-                  </span>
-                </div>
+                @if (item.skipCount !== null) {
+                  <div class="dc-fc-row unified dc-fc-skip-row" [style.height.px]="rowHeightPx">
+                    <span class="dc-fc-lnum">...</span>
+                    <span class="dc-fc-lnum">...</span>
+                    <button
+                      type="button"
+                      class="dc-fc-skip-btn"
+                      (click)="expandSkippedGap(item.rawStartIndex)"
+                    >
+                      ... {{ item.skipCount }} equal lines (click to expand) ...
+                    </button>
+                  </div>
+                } @else if (item.line; as line) {
+                  <div
+                    class="dc-fc-row unified"
+                    [class.kind-added]="line.kind === 'added'"
+                    [class.kind-removed]="line.kind === 'removed'"
+                    [style.height.px]="rowHeightPx"
+                  >
+                    <span class="dc-fc-lnum">{{ line.leftLine ?? '' }}</span>
+                    <span class="dc-fc-lnum">{{ line.rightLine ?? '' }}</span>
+                    <span class="dc-fc-prefix">
+                      {{ line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' ' }}
+                    </span>
+                    <span class="dc-fc-unified-text">
+                      @for (tok of item.syntax; track $index) {
+                        <span [class]="'fc-syn-' + tok.kind">{{ tok.text }}</span>
+                      }
+                    </span>
+                  </div>
+                }
               }
             </div>
           </div>
@@ -2028,6 +2255,184 @@ function formatStatusLabel(status: DirDiffEntry['status']): string {
       min-height: 0;
       overflow: hidden;
     }
+
+    .dc-fc-toolbar.embedded {
+      padding: 4px 8px;
+      gap: 6px;
+      justify-content: space-between;
+    }
+
+    .dc-fc-controls.embedded-controls {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .dc-fc-diff-summary {
+      margin-left: auto;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dc-text-muted);
+      white-space: nowrap;
+    }
+
+    .dc-fc-view-switch {
+      display: inline-flex;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      overflow: hidden;
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-fc-view-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 22px;
+      border: 0;
+      background: transparent;
+      color: var(--dc-text-muted);
+      cursor: pointer;
+    }
+
+    .dc-fc-view-btn:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-fc-view-btn.active {
+      background: var(--dc-bg-selected);
+      color: var(--dc-accent);
+    }
+
+    .dc-fc-view-btn:focus-visible,
+    .dc-fc-skip-btn:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
+    }
+
+    .dc-fc-readonly-line {
+      display: block;
+      width: 100%;
+      min-height: 22px;
+      white-space: pre;
+      user-select: text;
+    }
+
+    .dc-fc-hunk-actions.single-action {
+      justify-content: center;
+    }
+
+    .dc-fc-apply-btn {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--dc-accent);
+      color: var(--dc-accent-fg);
+      border-color: var(--dc-accent);
+      font-weight: 600;
+    }
+
+    .dc-fc-skip-row {
+      background: var(--dc-bg-surface-alt);
+      border-top: 1px dashed var(--dc-border-subtle);
+      border-bottom: 1px dashed var(--dc-border-subtle);
+    }
+
+    .dc-fc-skip-btn {
+      flex: 1 1 auto;
+      border: 0;
+      background: transparent;
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-ui);
+      font-size: 11px;
+      font-style: italic;
+      text-align: left;
+      padding: 0 10px;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    .dc-fc-skip-btn:hover {
+      color: var(--dc-accent);
+      background: var(--dc-bg-hover);
+    }
+
+    .dc-fc-unified-revs {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 4px 10px;
+      background: var(--dc-bg-header);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 11px;
+      font-family: var(--dc-font-mono);
+      color: var(--dc-text-muted);
+    }
+
+    .dc-fc-rev-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .dc-fc-rev-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-fc-binary-view {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--ed-bg);
+    }
+
+    .dc-fc-binary-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 12px;
+      color: var(--dc-text);
+    }
+
+    .dc-fc-binary-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 8px;
+      padding: 8px;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .dc-fc-binary-pane {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      overflow: hidden;
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-fc-hex {
+      margin: 0;
+      padding: 8px;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--ed-text);
+      overflow: auto;
+      flex: 1 1 auto;
+    }
   `,
 })
 export class FileCompareComponent {
@@ -2036,6 +2441,11 @@ export class FileCompareComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly mode = model<CompareViewMode>('sideBySide');
+  readonly embedded = input<boolean>(false);
+  readonly leftReadOnly = input<boolean>(false);
+  readonly rightReadOnly = input<boolean>(false);
+  readonly showApplyButton = input<boolean>(false);
+  readonly collapseUnchanged = model<boolean>(false);
   readonly leftLabel = input<string>('Left (Original)');
   readonly rightLabel = input<string>('Right (Modified)');
   readonly baseLabel = input<string>('Base (Ancestor)');
@@ -2055,6 +2465,9 @@ export class FileCompareComponent {
   readonly mergedOutput = output<string>();
   readonly fileOpened = output<FileComparePair>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
+  readonly rightApplyRequested = output<string>();
+
+  private readonly expandedSkipStarts = signal<ReadonlySet<number>>(new Set());
 
   readonly rowHeightPx = ROW_HEIGHT_PX;
   readonly gutterWidthPx = GUTTER_WIDTH_PX;
@@ -2128,6 +2541,27 @@ export class FileCompareComponent {
   readonly activeLeftLabel = computed(() => this.openedPairLabels()?.left ?? this.leftLabel());
   readonly activeRightLabel = computed(() => this.openedPairLabels()?.right ?? this.rightLabel());
   readonly hunkCount = computed(() => this.diffResult().hunks.length);
+  readonly differenceCountLabel = computed(() => {
+    const count = this.hunkCount();
+    if (count === 0) {
+      return 'No differences';
+    }
+    return count === 1 ? '1 difference' : `${count} differences`;
+  });
+  readonly isBinaryDiff = computed(
+    () => this.leftContent().includes('\0') || this.rightContent().includes('\0'),
+  );
+  readonly binarySummaryLabel = computed(() => {
+    const left = this.leftContent();
+    const right = this.rightContent();
+    if (left === right) {
+      return `Binary files are identical (${left.length} B).`;
+    }
+    return `Binary files differ (left: ${left.length} B, right: ${right.length} B). Showing first 128 bytes.`;
+  });
+  readonly leftHexPreview = computed(() => formatBinaryHexPreview(this.leftContent()));
+  readonly rightHexPreview = computed(() => formatBinaryHexPreview(this.rightContent()));
+
   readonly activeHunkId = computed<number | null>(() => {
     const hunks = this.diffResult().hunks;
     if (hunks.length === 0) {
@@ -2137,16 +2571,94 @@ export class FileCompareComponent {
     return hunks[idx].id;
   });
 
+  readonly displayedSideBySideRows = computed<readonly DisplaySideBySideItem[]>(() => {
+    const rows = this.diffResult().rows;
+    if (!this.collapseUnchanged() || this.diffResult().hunks.length === 0) {
+      return rows.map((row, rawIndex) => ({ kind: 'row' as const, rawIndex, row }));
+    }
+    const expanded = this.expandedSkipStarts();
+    const out: DisplaySideBySideItem[] = [];
+    let i = 0;
+    while (i < rows.length) {
+      if (rows[i].kind !== 'equal') {
+        out.push({ kind: 'row', rawIndex: i, row: rows[i] });
+        i += 1;
+        continue;
+      }
+      const runStart = i;
+      while (i < rows.length && rows[i].kind === 'equal') {
+        i += 1;
+      }
+      const runLen = i - runStart;
+      const keepHead = runStart === 0 ? 0 : Math.min(COLLAPSE_CONTEXT_LINES, runLen);
+      const keepTail = i === rows.length ? 0 : Math.min(COLLAPSE_CONTEXT_LINES, runLen - keepHead);
+      const skipped = runLen - keepHead - keepTail;
+      if (skipped < COLLAPSE_MIN_GAP || expanded.has(runStart)) {
+        for (let k = runStart; k < i; k += 1) {
+          out.push({ kind: 'row', rawIndex: k, row: rows[k] });
+        }
+      } else {
+        for (let k = runStart; k < runStart + keepHead; k += 1) {
+          out.push({ kind: 'row', rawIndex: k, row: rows[k] });
+        }
+        out.push({ kind: 'skip', rawStartIndex: runStart, skippedCount: skipped });
+        for (let k = i - keepTail; k < i; k += 1) {
+          out.push({ kind: 'row', rawIndex: k, row: rows[k] });
+        }
+      }
+    }
+    return out;
+  });
+
+  readonly displayedUnifiedLines = computed<readonly DisplayUnifiedItem[]>(() => {
+    const lines = this.diffResult().unifiedLines;
+    if (!this.collapseUnchanged() || this.diffResult().hunks.length === 0) {
+      return lines.map((line, rawIndex) => ({ kind: 'line' as const, rawIndex, line }));
+    }
+    const expanded = this.expandedSkipStarts();
+    const out: DisplayUnifiedItem[] = [];
+    let i = 0;
+    while (i < lines.length) {
+      if (lines[i].kind !== 'equal') {
+        out.push({ kind: 'line', rawIndex: i, line: lines[i] });
+        i += 1;
+        continue;
+      }
+      const runStart = i;
+      while (i < lines.length && lines[i].kind === 'equal') {
+        i += 1;
+      }
+      const runLen = i - runStart;
+      const keepHead = runStart === 0 ? 0 : Math.min(COLLAPSE_CONTEXT_LINES, runLen);
+      const keepTail = i === lines.length ? 0 : Math.min(COLLAPSE_CONTEXT_LINES, runLen - keepHead);
+      const skipped = runLen - keepHead - keepTail;
+      if (skipped < COLLAPSE_MIN_GAP || expanded.has(runStart)) {
+        for (let k = runStart; k < i; k += 1) {
+          out.push({ kind: 'line', rawIndex: k, line: lines[k] });
+        }
+      } else {
+        for (let k = runStart; k < runStart + keepHead; k += 1) {
+          out.push({ kind: 'line', rawIndex: k, line: lines[k] });
+        }
+        out.push({ kind: 'skip', rawStartIndex: runStart, skippedCount: skipped });
+        for (let k = i - keepTail; k < i; k += 1) {
+          out.push({ kind: 'line', rawIndex: k, line: lines[k] });
+        }
+      }
+    }
+    return out;
+  });
+
   readonly totalContentHeightPx = computed(() =>
-    Math.max(ROW_HEIGHT_PX, this.diffResult().rows.length * ROW_HEIGHT_PX),
+    Math.max(ROW_HEIGHT_PX, this.displayedSideBySideRows().length * ROW_HEIGHT_PX),
   );
 
   readonly totalUnifiedHeightPx = computed(() =>
-    Math.max(ROW_HEIGHT_PX, this.diffResult().unifiedLines.length * ROW_HEIGHT_PX),
+    Math.max(ROW_HEIGHT_PX, this.displayedUnifiedLines().length * ROW_HEIGHT_PX),
   );
 
   readonly virtualWindow = computed(() => {
-    const total = this.diffResult().rows.length;
+    const total = this.displayedSideBySideRows().length;
     const overscan = 24;
     const start = Math.max(0, Math.floor(this.scrollTopPx() / ROW_HEIGHT_PX) - overscan);
     const visibleCount = Math.ceil(this.viewportHeightPx() / ROW_HEIGHT_PX) + overscan * 2;
@@ -2158,27 +2670,43 @@ export class FileCompareComponent {
 
   readonly visibleSideBySideRows = computed<readonly IndexedSideBySideRow[]>(() => {
     const { start, end } = this.virtualWindow();
-    const rows = this.diffResult().rows;
+    const items = this.displayedSideBySideRows();
     const out: IndexedSideBySideRow[] = [];
     for (let i = start; i < end; i += 1) {
-      const row = rows[i];
-      if (!row) continue;
-      out.push({
-        index: i,
-        row,
-        leftSyntax:
-          row.leftSegments.length === 0 && row.leftText ? tokenizeDiffSyntaxLine(row.leftText) : [],
-        rightSyntax:
-          row.rightSegments.length === 0 && row.rightText
-            ? tokenizeDiffSyntaxLine(row.rightText)
-            : [],
-      });
+      const entry = items[i];
+      if (!entry) continue;
+      if (entry.kind === 'skip') {
+        out.push({
+          index: i,
+          skipCount: entry.skippedCount,
+          rawStartIndex: entry.rawStartIndex,
+          row: null,
+          leftSyntax: [],
+          rightSyntax: [],
+        });
+      } else {
+        const row = entry.row;
+        out.push({
+          index: i,
+          skipCount: null,
+          rawStartIndex: entry.rawIndex,
+          row,
+          leftSyntax:
+            row.leftSegments.length === 0 && row.leftText
+              ? tokenizeDiffSyntaxLine(row.leftText)
+              : [],
+          rightSyntax:
+            row.rightSegments.length === 0 && row.rightText
+              ? tokenizeDiffSyntaxLine(row.rightText)
+              : [],
+        });
+      }
     }
     return out;
   });
 
   readonly unifiedVirtualWindow = computed(() => {
-    const total = this.diffResult().unifiedLines.length;
+    const total = this.displayedUnifiedLines().length;
     const overscan = 24;
     const start = Math.max(0, Math.floor(this.unifiedScrollTopPx() / ROW_HEIGHT_PX) - overscan);
     const visibleCount = Math.ceil(this.viewportHeightPx() / ROW_HEIGHT_PX) + overscan * 2;
@@ -2211,24 +2739,37 @@ export class FileCompareComponent {
 
   readonly visibleUnifiedLines = computed<readonly IndexedUnifiedLine[]>(() => {
     const { start, end } = this.unifiedVirtualWindow();
-    const lines = this.diffResult().unifiedLines;
+    const items = this.displayedUnifiedLines();
     const out: IndexedUnifiedLine[] = [];
     for (let i = start; i < end; i += 1) {
-      const line = lines[i];
-      if (!line) continue;
-      out.push({
-        index: i,
-        line,
-        syntax: tokenizeDiffSyntaxLine(line.text),
-      });
+      const entry = items[i];
+      if (!entry) continue;
+      if (entry.kind === 'skip') {
+        out.push({
+          index: i,
+          skipCount: entry.skippedCount,
+          rawStartIndex: entry.rawStartIndex,
+          line: null,
+          syntax: [],
+        });
+      } else {
+        out.push({
+          index: i,
+          skipCount: null,
+          rawStartIndex: entry.rawIndex,
+          line: entry.line,
+          syntax: tokenizeDiffSyntaxLine(entry.line.text),
+        });
+      }
     }
     return out;
   });
 
-  // Single-pass O(N) connector builder (fixes previous O(hunks * rows) quadratic bottleneck on 50k lines).
+  // Single-pass O(N) connector builder aligned to displayed rows (works with both whole-file & collapsed views).
   readonly hunkConnectors = computed<readonly HunkConnectorGeometry[]>(() => {
     const result = this.diffResult();
     if (result.hunks.length === 0) return [];
+    const displayed = this.displayedSideBySideRows();
     const bounds = new Map<
       number,
       {
@@ -2240,21 +2781,24 @@ export class FileCompareComponent {
       }
     >();
 
-    for (let i = 0; i < result.rows.length; i += 1) {
-      const row = result.rows[i];
-      if (row.hunkId === null) continue;
-      let entry = bounds.get(row.hunkId);
-      if (!entry) {
-        entry = { firstRow: i, leftFirst: -1, leftLast: -1, rightFirst: -1, rightLast: -1 };
-        bounds.set(row.hunkId, entry);
+    for (let i = 0; i < displayed.length; i += 1) {
+      const entry = displayed[i];
+      if (entry.kind !== 'row') continue;
+      const row = entry.row;
+      const hunkId = row.hunkId;
+      if (hunkId === null) continue;
+      let b = bounds.get(hunkId);
+      if (!b) {
+        b = { firstRow: i, leftFirst: -1, leftLast: -1, rightFirst: -1, rightLast: -1 };
+        bounds.set(hunkId, b);
       }
       if (row.leftLine !== null) {
-        if (entry.leftFirst === -1) entry.leftFirst = i;
-        entry.leftLast = i;
+        if (b.leftFirst === -1) b.leftFirst = i;
+        b.leftLast = i;
       }
       if (row.rightLine !== null) {
-        if (entry.rightFirst === -1) entry.rightFirst = i;
-        entry.rightLast = i;
+        if (b.rightFirst === -1) b.rightFirst = i;
+        b.rightLast = i;
       }
     }
 
@@ -2579,6 +3123,29 @@ export class FileCompareComponent {
     this.options.update((prev) => ({ ...prev, whitespace: value }));
   }
 
+  toggleCollapseUnchanged(): void {
+    this.expandedSkipStarts.set(new Set());
+    this.collapseUnchanged.update((v) => !v);
+  }
+
+  expandSkippedGap(rawStartIndex: number): void {
+    this.expandedSkipStarts.update((prev) => {
+      const next = new Set(prev);
+      next.add(rawStartIndex);
+      return next;
+    });
+  }
+
+  emitRightApply(): void {
+    const content = this.rightContent();
+    this.rightDirty.set(false);
+    this.rightApplyRequested.emit(content);
+    const path = this.effectivePathForSide('right');
+    if (path) {
+      this.saveFileRequested.emit({ side: 'right', path, content });
+    }
+  }
+
   toggleOption(field: 'ignoreCase' | 'ignoreEol'): void {
     this.options.update((prev) => ({ ...prev, [field]: !prev[field] }));
   }
@@ -2679,6 +3246,9 @@ export class FileCompareComponent {
   }
 
   beginInlineEdit(side: 'left' | 'right', lineNumber: number, text: string): void {
+    if ((side === 'left' && this.leftReadOnly()) || (side === 'right' && this.rightReadOnly())) {
+      return;
+    }
     this.editingCell.set({ side, lineNumber, draft: text });
     afterNextRender(
       () => {
@@ -2734,6 +3304,9 @@ export class FileCompareComponent {
   }
 
   async applyHunkToRight(hunk: DiffHunk): Promise<void> {
+    if (this.rightReadOnly()) {
+      return;
+    }
     this.pushUndoSnapshot();
     const updated = await this.backend.applyHunkToRight(
       this.leftContent(),
@@ -2745,6 +3318,9 @@ export class FileCompareComponent {
   }
 
   async applyHunkToLeft(hunk: DiffHunk): Promise<void> {
+    if (this.leftReadOnly()) {
+      return;
+    }
     this.pushUndoSnapshot();
     const updated = await this.backend.applyHunkToLeft(
       this.leftContent(),
@@ -2996,11 +3572,12 @@ export class FileCompareComponent {
   }
 
   private findUnifiedRowIndexForHunk(hunkIndex: number): number {
-    const lines = this.diffResult().unifiedLines;
+    const items = this.displayedUnifiedLines();
     let blockIdx = -1;
     let inChangedBlock = false;
-    for (let i = 0; i < lines.length; i += 1) {
-      const changed = lines[i].kind !== 'equal';
+    for (let i = 0; i < items.length; i += 1) {
+      const entry = items[i];
+      const changed = entry.kind === 'line' && entry.line.kind !== 'equal';
       if (changed && !inChangedBlock) {
         blockIdx += 1;
         if (blockIdx === hunkIndex) {

@@ -3,6 +3,7 @@ import { FileCompareComponent } from '@dev-commander/file-compare';
 import { GitBrowserComponent } from '@dev-commander/git-browser';
 import { DebugPanelComponent } from '@dev-commander/ide-workbench/debug';
 import { ProblemsPanelComponent } from '@dev-commander/ide-workbench/lsp';
+import { TodoPanelComponent } from '@dev-commander/ide-workbench/productivity';
 import { ProfilerPanelComponent } from '@dev-commander/ide-workbench/profiler';
 import { RemoteK8sPanelComponent } from '@dev-commander/ide-workbench/remote';
 import { FindInFilesComponent } from '@dev-commander/ide-workbench/search';
@@ -26,6 +27,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
     RemoteK8sPanelComponent,
     ServicesPanelComponent,
     ShellConsoleComponent,
+    TodoPanelComponent,
     TooltipDirective,
     WebStudioPanelComponent,
   ],
@@ -53,7 +55,9 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
                 tool.id === 'problems' &&
                 wb.lspService.errorCount() + wb.lspService.warningCount() > 0
                   ? ' (' + (wb.lspService.errorCount() + wb.lspService.warningCount()) + ')'
-                  : ''
+                  : tool.id === 'todo' && wb.productivityService.todos().length > 0
+                    ? ' (' + wb.productivityService.todos().length + ')'
+                    : ''
               }}
             </span>
           </button>
@@ -114,6 +118,7 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
               [repoPath]="wb.activeProjectRoot()"
               [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
               (branchChanged)="wb.gitBranchLabel.set($event)"
+              (statusChanged)="wb.onGitBrowserStatusChanged($event)"
               (openFileRequested)="
                 wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
               "
@@ -215,6 +220,20 @@ import type { GitBrowserHandle, ShellConsoleHandle } from './workbench.handles';
             <dc-problems-panel (diagnosticSelected)="wb.onDiagnosticSelected($event)" />
           } @placeholder {
             <p class="panel-hint">Loading Problems...</p>
+          }
+        }
+        @case ('todo') {
+          @defer (when activeTool() === 'todo') {
+            <dc-todo-panel
+              [workspaceRoot]="wb.activeProjectRoot()"
+              [projectName]="wb.activeProjectName()"
+              [activeFilePath]="wb.activeFileDisplayPath()"
+              [activeBufferText]="wb.activeBufferText()"
+              [readFilePreview]="wb.todoPreviewReader"
+              (openLocation)="wb.onPowerToolsNavigate($event)"
+            />
+          } @placeholder {
+            <p class="panel-hint">Loading TODO Panel...</p>
           }
         }
         @case ('debug') {

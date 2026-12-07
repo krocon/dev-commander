@@ -78,16 +78,38 @@ pub enum SideToolPlacement {
     Bottom,
 }
 
+/// Per-project editor tabs and expanded directory state restored when
+/// reopening or switching back to that project.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectSession {
+    pub open_files: Vec<String>,
+    pub active_file: Option<String>,
+    pub expanded_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownViewMode {
+    Source,
+    #[default]
+    Split,
+    Preview,
+}
+
 /// Workbench state of the last session that is restored on the next start:
-/// open editor files, the active file, editor chrome toggles and the expanded
-/// directories of the project tree.
+/// open editor files, the active file, editor chrome toggles, expanded
+/// directories of the project tree, and per-project tab/tree sessions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkbenchSession {
     pub open_files: Vec<String>,
     pub active_file: Option<String>,
     pub minimap_enabled: bool,
+    pub markdown_view_mode: MarkdownViewMode,
     pub expanded_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_sessions: BTreeMap<String, ProjectSession>,
 }
 
 impl Default for WorkbenchSession {
@@ -96,7 +118,9 @@ impl Default for WorkbenchSession {
             open_files: Vec::new(),
             active_file: None,
             minimap_enabled: true,
+            markdown_view_mode: MarkdownViewMode::Split,
             expanded_paths: Vec::new(),
+            project_sessions: BTreeMap::new(),
         }
     }
 }
@@ -338,6 +362,7 @@ mod tests {
                 "openFiles": ["/work/app/package.json", "/work/app/src/main.ts"],
                 "activeFile": "/work/app/src/main.ts",
                 "minimapEnabled": false,
+                "markdownViewMode": "preview",
                 "expandedPaths": ["/work/app", "/work/app/src"]
             }
         }"#;
@@ -367,6 +392,7 @@ mod tests {
             Some("/work/app/src/main.ts")
         );
         assert!(!session.minimap_enabled);
+        assert_eq!(session.markdown_view_mode, MarkdownViewMode::Preview);
         assert_eq!(session.expanded_paths, vec!["/work/app", "/work/app/src"]);
     }
 
@@ -379,6 +405,60 @@ mod tests {
         assert_eq!(layout.pinned_left_tools, None);
         let out = serde_json::to_string(&layout).expect("serialize");
         assert!(!out.contains("session"));
+    }
+
+    #[test]
+    fn round_trips_per_project_sessions_and_omits_empty_map() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut layout = WorkspaceLayout::default();
+        let mut project_sessions = BTreeMap::new();
+        project_sessions.insert(
+            "/work/mein-haus".to_string(),
+            ProjectSession {
+                open_files: vec!["/work/mein-haus/package.json".to_string()],
+                active_file: Some("/work/mein-haus/package.json".to_string()),
+                expanded_paths: vec!["/work/mein-haus".to_string()],
+            },
+        );
+        project_sessions.insert(
+            "/work/color-commander".to_string(),
+            ProjectSession {
+                open_files: vec!["/work/color-commander/README.md".to_string()],
+                active_file: Some("/work/color-commander/README.md".to_string()),
+                expanded_paths: vec!["/work/color-commander".to_string()],
+            },
+        );
+        layout.session = Some(WorkbenchSession {
+            open_files: vec!["/work/mein-haus/package.json".to_string()],
+            active_file: Some("/work/mein-haus/package.json".to_string()),
+            minimap_enabled: true,
+            markdown_view_mode: MarkdownViewMode::Source,
+            expanded_paths: vec!["/work/mein-haus".to_string()],
+            project_sessions,
+        });
+
+        save_workspace_layout(dir.path(), layout).expect("save layout");
+        let reloaded = load_workspace_layout(dir.path()).expect("load layout");
+        let session = reloaded.session.expect("session persisted");
+        assert_eq!(session.project_sessions.len(), 2);
+        assert_eq!(
+            session
+                .project_sessions
+                .get("/work/mein-haus")
+                .map(|s| s.open_files.as_slice()),
+            Some(&["/work/mein-haus/package.json".to_string()][..])
+        );
+        assert_eq!(
+            session
+                .project_sessions
+                .get("/work/color-commander")
+                .and_then(|s| s.active_file.as_deref()),
+            Some("/work/color-commander/README.md")
+        );
+
+        let empty_session_json =
+            serde_json::to_string(&WorkbenchSession::default()).expect("serialize default session");
+        assert!(!empty_session_json.contains("projectSessions"));
     }
 
     #[test]

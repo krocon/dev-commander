@@ -26,7 +26,16 @@ export type FileKind =
 export type GitFileStatus =
   'clean' | 'modified' | 'added' | 'untracked' | 'ignored' | 'conflict' | 'deleted' | 'renamed';
 
-export type HistoryAction = 'save' | 'rename' | 'delete' | 'batchReplace';
+export type HistoryAction =
+  | 'save'
+  | 'rename'
+  | 'delete'
+  | 'batchReplace'
+  | 'label'
+  | 'externalChange'
+  | 'revert'
+  | 'create'
+  | 'vcsUpdate';
 
 export type FsChangeKind = 'created' | 'modified' | 'removed' | 'renamed';
 
@@ -104,10 +113,22 @@ export type ProjectExplorerActionKind =
   | 'compareWith'
   | 'copyPath'
   | 'openInFinder'
+  | 'openInAssociatedApp'
+  | 'openPathPopup'
+  | 'openInTerminal'
+  | 'openInExternalTerminal'
+  | 'openInRightSplit'
+  | 'openInNewWindow'
+  | 'openInBrowser'
   | 'runFile'
   | 'runHtmlServer'
   | 'showNpmScripts'
   | 'gitHistory'
+  | 'gitCompareWithHead'
+  | 'localHistoryShow'
+  | 'localHistoryProject'
+  | 'localHistoryRecentChanges'
+  | 'localHistoryPutLabel'
   | 'closeProject'
   | 'closeOtherProjects'
   | 'closeAllProjects';
@@ -146,8 +167,26 @@ export interface WorkspaceBackendApi {
   deleteEntry(path: string, permanent: boolean): Promise<DeleteResult>;
   copyPathReference(projectRoot: string, targetPath: string, line?: number): Promise<string>;
   listHistorySnapshots(filePath: string): Promise<readonly HistorySnapshot[]>;
+  listProjectHistorySnapshots?(
+    projectRoot: string,
+    limit?: number,
+  ): Promise<readonly HistorySnapshot[]>;
+  searchHistorySnapshots?(
+    scopePath: string,
+    query: string,
+    isProjectScope: boolean,
+    limit?: number,
+  ): Promise<readonly HistorySnapshot[]>;
+  recordHistorySnapshot?(
+    filePath: string,
+    content: string,
+    action?: HistoryAction,
+    label?: string,
+  ): Promise<HistorySnapshot>;
+  putHistoryLabel?(filePath: string, content: string, label: string): Promise<HistorySnapshot>;
   readHistorySnapshotContent(snapshotId: string): Promise<string>;
   restoreHistorySnapshot(snapshotId: string, targetPath: string): Promise<HistorySnapshot>;
+  readCurrentFileContent?(filePath: string): Promise<string | null>;
 }
 
 export const WORKSPACE_BACKEND_API = new InjectionToken<WorkspaceBackendApi>(

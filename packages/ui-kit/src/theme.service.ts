@@ -74,6 +74,12 @@ export class ThemeService {
 
   private readonly prefs = signal<AppearancePreferences>(this.loadLocalPreferences());
   private readonly osPrefersDark = signal<boolean>(this.detectOsDark());
+  private readonly userMutationSeqSignal = signal<number>(0);
+  private readonly userMutationListeners = new Set<(prefs: AppearancePreferences) => void>();
+
+  private userMutated = false;
+  readonly userMutationSeq = this.userMutationSeqSignal.asReadonly();
+  readonly hydrationComplete: Promise<void>;
 
   readonly preferences = computed(() => this.prefs());
 
@@ -115,7 +121,7 @@ export class ThemeService {
 
   constructor() {
     this.listenToOsColorScheme();
-    void this.hydrateFromPersistence();
+    this.hydrationComplete = this.hydrateFromPersistence();
 
     effect(() => {
       const root = this.document.documentElement;
@@ -153,27 +159,56 @@ export class ThemeService {
       } else {
         root.style.removeProperty('--dc-project-accent');
       }
-
-      this.saveLocalPreferences(current);
-      if (this.persistence) {
-        void this.persistence.save(current);
-      }
     });
   }
 
-  setIdeTheme(themeId: string): void {
+  onUserMutation(listener: (prefs: AppearancePreferences) => void): () => void {
+    this.userMutationListeners.add(listener);
+    return () => {
+      this.userMutationListeners.delete(listener);
+    };
+  }
+
+  private commitUserUpdate(updater: (prev: AppearancePreferences) => AppearancePreferences): void {
+    this.userMutated = true;
+    let nextPrefs: AppearancePreferences | null = null;
+    this.prefs.update((prev) => {
+      nextPrefs = updater(prev);
+      return nextPrefs;
+    });
+    if (nextPrefs) {
+      this.persistPreferences(nextPrefs);
+      for (const listener of this.userMutationListeners) {
+        listener(nextPrefs);
+      }
+    }
+    this.userMutationSeqSignal.update((n) => n + 1);
+  }
+
+  private persistPreferences(prefs: AppearancePreferences): void {
+    this.saveLocalPreferences(prefs);
+    if (this.persistence) {
+      void this.persistence.save(prefs);
+    }
+  }
+
+  setIdeTheme(themeId: string, options?: { readonly linkEditor?: boolean }): void {
     const resolved = findThemeById(themeId).id;
-    this.prefs.update((prev) => ({
-      ...prev,
-      syncWithOs: false,
-      ideThemeId: resolved,
-      editorSchemeId: prev.linkEditorToIdeTheme ? resolved : prev.editorSchemeId,
-    }));
+    this.commitUserUpdate((prev) => {
+      const nextLinked = options?.linkEditor ?? prev.linkEditorToIdeTheme;
+      return {
+        ...prev,
+        syncWithOs: false,
+        linkEditorToIdeTheme: nextLinked,
+        ideThemeId: resolved,
+        editorSchemeId: nextLinked ? resolved : prev.editorSchemeId,
+      };
+    });
   }
 
   setEditorScheme(schemeId: string): void {
     const resolved = findThemeById(schemeId).id;
-    this.prefs.update((prev) => ({
+    this.commitUserUpdate((prev) => ({
       ...prev,
       linkEditorToIdeTheme: false,
       editorSchemeId: resolved,
@@ -181,7 +216,7 @@ export class ThemeService {
   }
 
   setLinkEditorToIdeTheme(linked: boolean): void {
-    this.prefs.update((prev) => ({
+    this.commitUserUpdate((prev) => ({
       ...prev,
       linkEditorToIdeTheme: linked,
       editorSchemeId: linked ? prev.ideThemeId : prev.editorSchemeId,
@@ -189,75 +224,105 @@ export class ThemeService {
   }
 
   setSyncWithOs(syncWithOs: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, syncWithOs }));
+    this.commitUserUpdate((prev) => ({ ...prev, syncWithOs }));
   }
 
   setCompactMode(compactMode: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, compactMode }));
+    this.commitUserUpdate((prev) => ({ ...prev, compactMode }));
   }
 
   setUiZoom(zoom: number): void {
     const clamped = Math.min(150, Math.max(80, Math.round(zoom)));
-    this.prefs.update((prev) => ({ ...prev, uiZoom: clamped }));
+    this.commitUserUpdate((prev) => ({ ...prev, uiZoom: clamped }));
   }
 
   setCustomUiFont(font: string | null): void {
     const clean = font?.trim() || null;
-    this.prefs.update((prev) => ({ ...prev, customUiFont: clean }));
+    this.commitUserUpdate((prev) => ({ ...prev, customUiFont: clean }));
   }
 
   setCustomUiFontSize(size: number): void {
     const clamped = Math.min(24, Math.max(10, Math.round(size)));
-    this.prefs.update((prev) => ({ ...prev, customUiFontSize: clamped }));
+    this.commitUserUpdate((prev) => ({ ...prev, customUiFontSize: clamped }));
   }
 
   setDifferentToolWindowBackground(enabled: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, differentToolWindowBackground: enabled }));
+    this.commitUserUpdate((prev) => ({ ...prev, differentToolWindowBackground: enabled }));
   }
 
   setUseProjectColorsInMainToolbar(enabled: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, useProjectColorsInMainToolbar: enabled }));
+    this.commitUserUpdate((prev) => ({ ...prev, useProjectColorsInMainToolbar: enabled }));
   }
 
   setProjectAccentColor(color: string | null): void {
     const clean = color && /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : null;
-    this.prefs.update((prev) => ({ ...prev, projectAccentColor: clean }));
+    this.commitUserUpdate((prev) => ({ ...prev, projectAccentColor: clean }));
   }
 
   setUseContrastScrollbars(enabled: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, useContrastScrollbars: enabled }));
+    this.commitUserUpdate((prev) => ({ ...prev, useContrastScrollbars: enabled }));
   }
 
   setColorVisionDeficiency(enabled: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, colorVisionDeficiency: enabled }));
+    this.commitUserUpdate((prev) => ({ ...prev, colorVisionDeficiency: enabled }));
   }
 
   setIconTheme(iconThemeId: DcIconThemeId): void {
-    this.prefs.update((prev) => ({ ...prev, iconThemeId }));
+    this.commitUserUpdate((prev) => ({ ...prev, iconThemeId }));
   }
 
   setShowIconsInMenus(showIconsInMenus: boolean): void {
-    this.prefs.update((prev) => ({ ...prev, showIconsInMenus }));
+    this.commitUserUpdate((prev) => ({ ...prev, showIconsInMenus }));
   }
 
   setToolWindowStripeStyle(toolWindowStripeStyle: DcToolWindowStripeStyle): void {
-    this.prefs.update((prev) => ({ ...prev, toolWindowStripeStyle }));
+    this.commitUserUpdate((prev) => ({ ...prev, toolWindowStripeStyle }));
   }
 
-  applySnapshot(snapshot: Partial<AppearancePreferences>): void {
-    this.prefs.update((prev) => ({
-      ...prev,
-      ...snapshot,
-      uiZoom: Math.min(150, Math.max(80, Math.round(snapshot.uiZoom ?? prev.uiZoom))),
-      customUiFontSize: Math.min(
-        24,
-        Math.max(10, Math.round(snapshot.customUiFontSize ?? prev.customUiFontSize)),
-      ),
-    }));
+  applySnapshot(
+    snapshot: Partial<AppearancePreferences>,
+    options?: { readonly persist?: boolean; readonly markUserMutation?: boolean },
+  ): void {
+    const shouldPersist = options?.persist ?? true;
+    if (options?.markUserMutation) {
+      this.userMutated = true;
+    }
+    let nextPrefs: AppearancePreferences | null = null;
+    this.prefs.update((prev) => {
+      const mergedIdeTheme = findThemeById(snapshot.ideThemeId ?? prev.ideThemeId).id;
+      const mergedLinked = snapshot.linkEditorToIdeTheme ?? prev.linkEditorToIdeTheme;
+      const mergedEditorScheme = mergedLinked
+        ? mergedIdeTheme
+        : findThemeById(snapshot.editorSchemeId ?? prev.editorSchemeId).id;
+      nextPrefs = {
+        ...prev,
+        ...snapshot,
+        ideThemeId: mergedIdeTheme,
+        editorSchemeId: mergedEditorScheme,
+        linkEditorToIdeTheme: mergedLinked,
+        uiZoom: Math.min(150, Math.max(80, Math.round(snapshot.uiZoom ?? prev.uiZoom))),
+        customUiFontSize: Math.min(
+          24,
+          Math.max(10, Math.round(snapshot.customUiFontSize ?? prev.customUiFontSize)),
+        ),
+      };
+      return nextPrefs;
+    });
+    if (nextPrefs && shouldPersist) {
+      this.persistPreferences(nextPrefs);
+    }
+    if (options?.markUserMutation) {
+      if (nextPrefs) {
+        for (const listener of this.userMutationListeners) {
+          listener(nextPrefs);
+        }
+      }
+      this.userMutationSeqSignal.update((n) => n + 1);
+    }
   }
 
   resetDefaults(): void {
-    this.prefs.set({ ...DEFAULT_APPEARANCE_PREFERENCES });
+    this.commitUserUpdate(() => ({ ...DEFAULT_APPEARANCE_PREFERENCES }));
   }
 
   /** Exposed for deterministic unit testing of OS theme changes. */
@@ -271,8 +336,9 @@ export class ThemeService {
     }
     try {
       const remote = await this.persistence.load();
-      if (remote) {
-        this.applySnapshot(remote);
+      if (remote && !this.userMutated) {
+        this.applySnapshot(remote, { persist: false });
+        this.saveLocalPreferences(this.prefs());
       }
     } catch {
       // Fallback to local storage values if backend persistence is unavailable.

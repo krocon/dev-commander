@@ -4,9 +4,24 @@ import {
   StructuredEditorComponent,
   StructuredMode,
   SuperEditorComponent,
+  binaryFileCategoryLabel,
+  extractBinaryErrorMessage,
+  isUnsupportedBinaryError,
+  isUnsupportedBinaryPath,
 } from '@dev-commander/super-editor';
 import { StandaloneDesktopBridge } from '@dev-commander/tauri-adapters/standalone';
-import { ThemeService } from '@dev-commander/ui-kit';
+import { MarkdownViewMode, ThemeService } from '@dev-commander/ui-kit';
+
+const MARKDOWN_VIEW_MODE_STORAGE_KEY = 'dev-commander.super-editor.markdown-view-mode.v1';
+
+function loadStoredMarkdownViewMode(): MarkdownViewMode {
+  try {
+    const raw = globalThis.localStorage?.getItem(MARKDOWN_VIEW_MODE_STORAGE_KEY);
+    return raw === 'source' || raw === 'split' || raw === 'preview' ? raw : 'split';
+  } catch {
+    return 'split';
+  }
+}
 
 type EditorSurface = 'code' | 'structured';
 
@@ -135,6 +150,8 @@ const DEFAULT_STRUCTURED_SAMPLE = JSON.stringify(
           <dc-super-editor
             [initialBuffers]="initialBuffers()"
             [initialFilePaths]="cliFilePaths()"
+            [markdownViewMode]="markdownViewMode()"
+            (markdownViewModeChange)="onMarkdownViewModeChange($event)"
           />
         } @else {
           <dc-structured-editor
@@ -335,6 +352,7 @@ export class App {
   readonly cliFilePaths = signal<readonly string[]>([]);
   readonly structuredMode = signal<StructuredMode>('json');
   readonly structuredContent = signal<string>(DEFAULT_STRUCTURED_SAMPLE);
+  readonly markdownViewMode = signal<MarkdownViewMode>(loadStoredMarkdownViewMode());
   readonly statusMessage = signal<string | null>(null);
   readonly closePromptOpen = signal<boolean>(false);
 
@@ -364,10 +382,19 @@ export class App {
     void this.registerDesktopListeners();
   }
 
+  onMarkdownViewModeChange(mode: MarkdownViewMode): void {
+    this.markdownViewMode.set(mode);
+    try {
+      globalThis.localStorage?.setItem(MARKDOWN_VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+
   onThemeChange(event: Event): void {
     const target = event.target as HTMLSelectElement | null;
     if (target?.value) {
-      this.themeService.setIdeTheme(target.value);
+      this.themeService.setIdeTheme(target.value, { linkEditor: true });
     }
   }
 
@@ -380,11 +407,26 @@ export class App {
   }
 
   async openPath(filePath: string): Promise<void> {
+    const fileName = filePath.split(/[\\/]/).pop() ?? filePath;
+    if (isUnsupportedBinaryPath(filePath)) {
+      this.statusMessage.set(
+        `Cannot display binary file ${fileName} (${binaryFileCategoryLabel(filePath)}) in editor`,
+      );
+      return;
+    }
     this.surface.set('code');
     const editor = this.editorComp();
     if (editor) {
-      await editor.openFileAt(filePath, 1, 1);
-      this.statusMessage.set(`Opened ${filePath.split(/[\\/]/).pop() ?? filePath}`);
+      try {
+        await editor.openFileAt(filePath, 1, 1);
+        this.statusMessage.set(`Opened ${fileName}`);
+      } catch (err: unknown) {
+        if (isUnsupportedBinaryError(err)) {
+          this.statusMessage.set(extractBinaryErrorMessage(err));
+        } else {
+          this.statusMessage.set(`Failed to open ${fileName}`);
+        }
+      }
     } else {
       this.cliFilePaths.update((paths) => [...paths, filePath]);
     }

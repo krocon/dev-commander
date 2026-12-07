@@ -250,6 +250,7 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       vi.spyOn(backend, 'getCliLaunchContext').mockResolvedValue(null);
       vi.spyOn(backend, 'watchWorkspaceFiles').mockResolvedValue();
       vi.spyOn(backend, 'setUnsavedChangesState').mockResolvedValue();
+      vi.spyOn(TestBed.inject(ProjectExplorerService), 'initialize').mockResolvedValue();
 
       try {
         const fixture = TestBed.createComponent(App);
@@ -2854,7 +2855,7 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
       expect(copiedSpy).not.toHaveBeenCalled();
 
       // 3. edit.delete calls deleteSelectionOrForwardChar (never deleteLines), removeFromIgnoreFile toasts "Removed",
-      //    setDefaultExternalTerminalDir stores parent directory, configureEditorTabs opens 'editor-tabs', localHistoryShow switches to 'timeline'
+      //    setDefaultExternalTerminalDir stores parent directory, configureEditorTabs opens 'editor-tabs', localHistoryShow opens Local History dialog
       const wb = TestBed.inject(IdeWorkbenchController);
       await wb.init();
       const actionCatalog = TestBed.inject(ActionCatalogService);
@@ -2903,7 +2904,9 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
         title: 'app.ts',
         path: '/projects/other/src/app.ts',
       });
-      expect(wb.powerToolsInitialTab()).toBe('timeline');
+      expect(wb.localHistoryDialogOpen()).toBe(true);
+      expect(wb.localHistoryMode()).toBe('file');
+      expect(wb.localHistoryTargetPath()).toBe('/projects/other/src/app.ts');
 
       // 4. F6 shortcut conflict resolved (refactor.moveSymbol no longer bound to F6)
       const moveDef = actionCatalog.actions().find((d) => d.id === 'refactor.moveSymbol');

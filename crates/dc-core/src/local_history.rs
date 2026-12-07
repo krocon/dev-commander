@@ -20,6 +20,11 @@ pub enum HistoryAction {
     Rename,
     Delete,
     BatchReplace,
+    Label,
+    ExternalChange,
+    Revert,
+    Create,
+    VcsUpdate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +148,246 @@ impl LocalHistoryStore {
         index.snapshots.push(snapshot.clone());
         self.save_index_locked(&index)?;
         Ok(snapshot)
+    }
+
+    /// Records a snapshot only when the file content differs from the most recent snapshot
+    /// for `file_path` (or when an explicit non-empty `label` is provided).
+    pub fn record_snapshot_if_changed(
+        &self,
+        file_path: &Path,
+        content: &[u8],
+        action: HistoryAction,
+        label: Option<String>,
+    ) -> DcResult<Option<HistorySnapshot>> {
+        let normalized_path = normalize_history_path(file_path)?;
+        let sha256 = sha256_hex(content);
+        let clean_label = label
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+
+        let _guard = self.acquire_lock()?;
+        let mut index = self.load_index_locked()?;
+
+        if clean_label.is_none()
+            && let Some(latest) = index
+                .snapshots
+                .iter()
+                .rev()
+                .find(|snap| snap.file_path == normalized_path)
+            && latest.sha256 == sha256
+        {
+            return Ok(None);
+        }
+
+        let object_path = self.object_path(&sha256);
+        if !object_path.exists() {
+            atomic_write_bytes(&object_path, content)?;
+        }
+
+        let timestamp_ms = current_epoch_ms();
+        let seq = SNAPSHOT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let short_hash = &sha256[..8];
+        let snapshot = HistorySnapshot {
+            id: format!("snap-{timestamp_ms}-{seq}-{short_hash}"),
+            file_path: normalized_path,
+            timestamp_ms,
+            action,
+            label: clean_label,
+            sha256,
+            byte_len: content.len() as u64,
+        };
+
+        index.snapshots.push(snapshot.clone());
+        self.save_index_locked(&index)?;
+        Ok(Some(snapshot))
+    }
+
+    /// Records an initial baseline snapshot when no local history exists yet for `file_path`.
+    pub fn record_baseline_if_absent(
+        &self,
+        file_path: &Path,
+        content: &[u8],
+    ) -> DcResult<Option<HistorySnapshot>> {
+        let normalized_path = normalize_history_path(file_path)?;
+        let _guard = self.acquire_lock()?;
+        let mut index = self.load_index_locked()?;
+        if index
+            .snapshots
+            .iter()
+            .any(|snap| snap.file_path == normalized_path)
+        {
+            return Ok(None);
+        }
+
+        let sha256 = sha256_hex(content);
+        let object_path = self.object_path(&sha256);
+        if !object_path.exists() {
+            atomic_write_bytes(&object_path, content)?;
+        }
+
+        let timestamp_ms = current_epoch_ms();
+        let seq = SNAPSHOT_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let short_hash = &sha256[..8];
+        let snapshot = HistorySnapshot {
+            id: format!("snap-{timestamp_ms}-{seq}-{short_hash}"),
+            file_path: normalized_path,
+            timestamp_ms,
+            action: HistoryAction::ExternalChange,
+            label: Some("Initial baseline".to_string()),
+            sha256,
+            byte_len: content.len() as u64,
+        };
+
+        index.snapshots.push(snapshot.clone());
+        self.save_index_locked(&index)?;
+        Ok(Some(snapshot))
+    }
+
+    /// Lists all snapshots inside `project_root`, sorted newest-first and optionally bounded.
+    pub fn list_project_snapshots(
+        &self,
+        project_root: &Path,
+        limit: Option<usize>,
+    ) -> DcResult<Vec<HistorySnapshot>> {
+        let normalized_root = normalize_history_path(project_root)?;
+        let trimmed_root = normalized_root.trim_end_matches('/');
+        let prefix = if trimmed_root.is_empty() {
+            "/".to_string()
+        } else {
+            format!("{trimmed_root}/")
+        };
+
+        let _guard = self.acquire_lock()?;
+        let index = self.load_index_locked()?;
+
+        let mut matched: Vec<(usize, HistorySnapshot)> = index
+            .snapshots
+            .into_iter()
+            .enumerate()
+            .filter(|(_, snap)| {
+                snap.file_path == trimmed_root || snap.file_path.starts_with(&prefix)
+            })
+            .collect();
+
+        matched.sort_by(|(idx_a, a), (idx_b, b)| {
+            b.timestamp_ms
+                .cmp(&a.timestamp_ms)
+                .then_with(|| idx_b.cmp(idx_a))
+        });
+
+        let iter = matched.into_iter().map(|(_, snap)| snap);
+        Ok(match limit {
+            Some(max) => iter.take(max).collect(),
+            None => iter.collect(),
+        })
+    }
+
+    /// Searches local history snapshots by label, file path, action, or snapshot content
+    /// (case-insensitive) within either a single file or a project/directory subtree.
+    pub fn search_snapshots(
+        &self,
+        scope_path: &Path,
+        query: &str,
+        is_project_scope: bool,
+        limit: Option<usize>,
+    ) -> DcResult<Vec<HistorySnapshot>> {
+        let trimmed_query = query.trim();
+        if trimmed_query.is_empty() {
+            return if is_project_scope {
+                self.list_project_snapshots(scope_path, limit)
+            } else {
+                let mut snaps = self.list_snapshots(scope_path)?;
+                if let Some(max) = limit {
+                    snaps.truncate(max);
+                }
+                Ok(snaps)
+            };
+        }
+
+        let needle = trimmed_query.to_lowercase();
+        let candidates = if is_project_scope {
+            self.list_project_snapshots(scope_path, None)?
+        } else {
+            self.list_snapshots(scope_path)?
+        };
+
+        let _guard = self.acquire_lock()?;
+        let mut blob_match_cache: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+        let mut results = Vec::new();
+        let max_results = limit.unwrap_or(usize::MAX);
+
+        for snap in candidates {
+            if results.len() >= max_results {
+                break;
+            }
+            let meta_hit = snap
+                .label
+                .as_deref()
+                .is_some_and(|l| l.to_lowercase().contains(&needle))
+                || snap.file_path.to_lowercase().contains(&needle)
+                || format!("{:?}", snap.action)
+                    .to_lowercase()
+                    .contains(&needle);
+
+            if meta_hit {
+                results.push(snap);
+                continue;
+            }
+
+            let content_hit = if let Some(&cached) = blob_match_cache.get(&snap.sha256) {
+                cached
+            } else {
+                let hit = self
+                    .validated_object_path(&snap.sha256)
+                    .ok()
+                    .and_then(|p| std::fs::read(p).ok())
+                    .is_some_and(|bytes| {
+                        String::from_utf8_lossy(&bytes)
+                            .to_lowercase()
+                            .contains(&needle)
+                    });
+                blob_match_cache.insert(snap.sha256.clone(), hit);
+                hit
+            };
+
+            if content_hit {
+                results.push(snap);
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Restores `snapshot_id` to `target_path`, recording a `"Before revert"` backup snapshot
+    /// of the current disk content first when it differs so reverts remain undoable.
+    pub fn restore_snapshot_with_backup(
+        &self,
+        snapshot_id: &str,
+        target_path: &Path,
+    ) -> DcResult<HistorySnapshot> {
+        let bytes = self.read_snapshot_content(snapshot_id)?;
+        let target_sha = sha256_hex(&bytes);
+
+        if target_path.is_file()
+            && let Ok(current_bytes) = std::fs::read(target_path)
+            && sha256_hex(&current_bytes) != target_sha
+        {
+            let _ = self.record_snapshot_if_changed(
+                target_path,
+                &current_bytes,
+                HistoryAction::Revert,
+                Some("Before revert".to_string()),
+            );
+        }
+
+        atomic_write_bytes(target_path, &bytes)?;
+        self.record_snapshot(
+            target_path,
+            &bytes,
+            HistoryAction::Revert,
+            Some("Restored from Local History".to_string()),
+        )
     }
 
     /// Lists all snapshots for `file_path`, sorted newest-first.
@@ -587,5 +832,102 @@ mod tests {
             .read_snapshot_content("evil-1")
             .expect_err("must reject invalid sha256");
         assert_eq!(err.code, DcErrorCode::InvalidPath);
+    }
+
+    #[test]
+    fn deduplicates_unchanged_snapshots_searches_content_and_backs_up_before_revert() {
+        let store_root = TempDir::new().expect("store temp dir");
+        let work_root = TempDir::new().expect("work temp dir");
+        let store = LocalHistoryStore::new(store_root.path());
+
+        let file_a = work_root.path().join("src/alpha.ts");
+        let file_b = work_root.path().join("src/beta.ts");
+        let other = Path::new("/outside/project/gamma.ts");
+
+        let baseline = store
+            .record_baseline_if_absent(&file_a, b"export const version = 1;\n")
+            .expect("baseline")
+            .expect("baseline created");
+        assert_eq!(baseline.label.as_deref(), Some("Initial baseline"));
+        assert!(
+            store
+                .record_baseline_if_absent(&file_a, b"ignored")
+                .expect("second baseline")
+                .is_none()
+        );
+
+        // Identical content without label must be deduplicated.
+        assert!(
+            store
+                .record_snapshot_if_changed(
+                    &file_a,
+                    b"export const version = 1;\n",
+                    HistoryAction::Save,
+                    None
+                )
+                .expect("dedup save")
+                .is_none()
+        );
+
+        let snap_v2 = store
+            .record_snapshot_if_changed(
+                &file_a,
+                b"export const version = 2;\nexport const needle = 'WebStormParity';\n",
+                HistoryAction::Save,
+                None,
+            )
+            .expect("v2 save")
+            .expect("v2 created");
+        store
+            .record_snapshot(
+                &file_b,
+                b"export const other = true;\n",
+                HistoryAction::Create,
+                None,
+            )
+            .expect("beta");
+        store
+            .record_snapshot(
+                other,
+                b"outside content needle WebStormParity",
+                HistoryAction::Save,
+                None,
+            )
+            .expect("outside");
+
+        let project_snaps = store
+            .list_project_snapshots(work_root.path(), Some(20))
+            .expect("project snapshots");
+        assert_eq!(project_snaps.len(), 3);
+        assert!(
+            project_snaps
+                .iter()
+                .all(|s| !s.file_path.contains("outside"))
+        );
+
+        let hits = store
+            .search_snapshots(work_root.path(), "webstormparity", true, Some(10))
+            .expect("search content");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, snap_v2.id);
+
+        // Write v3 on disk, then revert to baseline: must back up v3 before restoring v1.
+        fs::create_dir_all(file_a.parent().expect("parent")).expect("mkdir");
+        fs::write(&file_a, b"export const version = 3;\n").expect("write v3");
+        let restored = store
+            .restore_snapshot_with_backup(&baseline.id, &file_a)
+            .expect("restore with backup");
+        assert_eq!(restored.action, HistoryAction::Revert);
+        assert_eq!(
+            fs::read_to_string(&file_a).expect("read restored"),
+            "export const version = 1;\n"
+        );
+
+        let history_after = store.list_snapshots(&file_a).expect("list after revert");
+        assert!(
+            history_after
+                .iter()
+                .any(|s| s.label.as_deref() == Some("Before revert"))
+        );
     }
 }

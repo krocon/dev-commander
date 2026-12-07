@@ -10,7 +10,11 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { FileCompareComponent, FileCompareSaveEvent } from '@dev-commander/file-compare';
+import {
+  DIFF_BACKEND_API,
+  FileCompareComponent,
+  FileCompareSaveEvent,
+} from '@dev-commander/file-compare';
 import {
   DataGridComponent,
   DcFileIconComponent,
@@ -26,12 +30,12 @@ import {
   ColumnDef,
   GeMouseEvent,
   RendererCleanupFnType,
+  Size,
   TableApi,
   TableFactory,
   TableModelIf,
-  px100,
+  px120,
   px130,
-  px140,
   px400,
   px80,
 } from '@guiexpert/table';
@@ -57,6 +61,18 @@ import {
   buildBranchTree,
 } from './git-backend.api';
 import { GitAdvancedPanelsComponent } from './git-advanced-panels.component';
+import {
+  GitFileHistoryTabComponent,
+  GitHistoryRestoreEvent,
+} from './git-file-history-tab.component';
+
+export interface GitFileHistoryTabEntry {
+  readonly id: string;
+  readonly filePath: string;
+  readonly title: string;
+  readonly startLine: number | null;
+  readonly endLine: number | null;
+}
 
 export type GitBrowserTab =
   'log' | 'commit' | 'worktrees' | 'stash' | 'changelists' | 'rebase' | 'prs';
@@ -77,6 +93,7 @@ interface CommitGridRow {
   readonly shortHash: string;
   readonly graphRow: CommitGraphRow;
   readonly incomingLanes: ReadonlySet<number>;
+  readonly isHead: boolean;
 }
 
 interface ConfirmActionState {
@@ -129,6 +146,9 @@ function isCommitGridRow(value: unknown): value is CommitGridRow {
   );
 }
 
+const GRAPH_LANE_STEP = 12;
+const GRAPH_PAD_X = 11;
+
 /**
  * GuiExpert Table body cell renderer drawing the deterministic Metro branch graph using SVG
  * paths and theme CSS custom properties.
@@ -147,10 +167,12 @@ class MetroGraphCellRenderer implements CellRendererIf {
     }
 
     const row = rawRow.graphRow;
-    const laneStep = 14;
-    const padX = 12;
-    const rowH = 26;
+    const laneStep = GRAPH_LANE_STEP;
+    const padX = GRAPH_PAD_X;
+    const measuredRowH = areaModel.getRowHeight(rowIndex);
+    const rowH = measuredRowH > 0 ? measuredRowH : 26;
     const midY = rowH / 2;
+    const bleed = 0.5;
 
     let maxLane = row.lane;
     for (const active of row.activeLanes) {
@@ -167,14 +189,19 @@ class MetroGraphCellRenderer implements CellRendererIf {
       }
     }
 
-    const width = Math.max(96, padX * 2 + (maxLane + 1) * laneStep);
+    const width = Math.max(40, padX * 2 + (maxLane + 1) * laneStep);
     const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.classList.add('dc-gb-graph-svg');
     svg.setAttribute('width', String(width));
     svg.setAttribute('height', String(rowH));
     svg.setAttribute('viewBox', `0 0 ${width} ${rowH}`);
     svg.setAttribute('aria-hidden', 'true');
     svg.style.display = 'block';
+    svg.style.height = '100%';
     svg.style.overflow = 'visible';
+
+    // Track pass-through rails drawn in a single unbroken vertical segment from top to bottom.
+    const drawnPassThroughLanes = new Set<number>();
 
     // Top half incoming rails ONLY for lanes connected from the previous row's outgoing edges
     // (prevents hanging top rails on branch heads below row 0).
@@ -191,11 +218,16 @@ class MetroGraphCellRenderer implements CellRendererIf {
           ? laneColor(row.colorIndex)
           : laneColor(matchingEdge?.colorIndex ?? activeLane);
 
+      const isPassThrough = activeLane !== row.lane && matchingEdge !== undefined;
+      if (isPassThrough) {
+        drawnPassThroughLanes.add(activeLane);
+      }
+
       const line = document.createElementNS(SVG_NS, 'line');
       line.setAttribute('x1', String(x));
-      line.setAttribute('y1', '0');
+      line.setAttribute('y1', String(-bleed));
       line.setAttribute('x2', String(x));
-      line.setAttribute('y2', String(midY));
+      line.setAttribute('y2', String(isPassThrough ? rowH + bleed : midY));
       line.setAttribute('stroke', color);
       line.setAttribute('stroke-width', '2');
       svg.appendChild(line);
@@ -203,6 +235,9 @@ class MetroGraphCellRenderer implements CellRendererIf {
 
     // Outgoing downward rails & Bezier merge/fork connections.
     for (const edge of row.edges) {
+      if (edge.fromLane === edge.toLane && drawnPassThroughLanes.has(edge.fromLane)) {
+        continue;
+      }
       const x1 = padX + edge.fromLane * laneStep;
       const x2 = padX + edge.toLane * laneStep;
       const color = laneColor(edge.colorIndex);
@@ -212,13 +247,13 @@ class MetroGraphCellRenderer implements CellRendererIf {
         line.setAttribute('x1', String(x1));
         line.setAttribute('y1', String(midY));
         line.setAttribute('x2', String(x2));
-        line.setAttribute('y2', String(rowH));
+        line.setAttribute('y2', String(rowH + bleed));
         line.setAttribute('stroke', color);
         line.setAttribute('stroke-width', '2');
         svg.appendChild(line);
       } else {
         const path = document.createElementNS(SVG_NS, 'path');
-        const d = `M ${x1} ${midY} C ${x1} ${rowH}, ${x2} ${midY}, ${x2} ${rowH}`;
+        const d = `M ${x1} ${midY} C ${x1} ${rowH}, ${x2} ${midY}, ${x2} ${rowH} L ${x2} ${rowH + bleed}`;
         path.setAttribute('d', d);
         path.setAttribute('fill', 'none');
         path.setAttribute('stroke', color);
@@ -227,17 +262,38 @@ class MetroGraphCellRenderer implements CellRendererIf {
       }
     }
 
-    // Commit node dot.
+    // Commit node dot (checked-out HEAD commit gets a concentric outer ring like WebStorm).
     const cx = padX + row.lane * laneStep;
+    const nodeColor = laneColor(row.colorIndex);
     const isMerge = row.commit.parents.length > 1;
-    const circle = document.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', String(cx));
-    circle.setAttribute('cy', String(midY));
-    circle.setAttribute('r', isMerge ? '4.5' : '3.8');
-    circle.setAttribute('fill', isMerge ? 'var(--dc-bg-surface)' : laneColor(row.colorIndex));
-    circle.setAttribute('stroke', laneColor(row.colorIndex));
-    circle.setAttribute('stroke-width', isMerge ? '2.2' : '1.5');
-    svg.appendChild(circle);
+    if (rawRow.isHead) {
+      const outerRing = document.createElementNS(SVG_NS, 'circle');
+      outerRing.classList.add('dc-gb-head-ring');
+      outerRing.setAttribute('cx', String(cx));
+      outerRing.setAttribute('cy', String(midY));
+      outerRing.setAttribute('r', '5.8');
+      outerRing.setAttribute('fill', 'var(--dc-bg-surface)');
+      outerRing.setAttribute('stroke', nodeColor);
+      outerRing.setAttribute('stroke-width', '1.6');
+      svg.appendChild(outerRing);
+
+      const innerDot = document.createElementNS(SVG_NS, 'circle');
+      innerDot.classList.add('dc-gb-head-dot');
+      innerDot.setAttribute('cx', String(cx));
+      innerDot.setAttribute('cy', String(midY));
+      innerDot.setAttribute('r', '2.9');
+      innerDot.setAttribute('fill', nodeColor);
+      svg.appendChild(innerDot);
+    } else {
+      const circle = document.createElementNS(SVG_NS, 'circle');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', String(midY));
+      circle.setAttribute('r', isMerge ? '4.2' : '3.6');
+      circle.setAttribute('fill', isMerge ? 'var(--dc-bg-surface)' : nodeColor);
+      circle.setAttribute('stroke', nodeColor);
+      circle.setAttribute('stroke-width', isMerge ? '2' : '1.4');
+      svg.appendChild(circle);
+    }
 
     cellDiv.replaceChildren(svg);
     return undefined;
@@ -265,7 +321,8 @@ class CommitSubjectCellRenderer implements CellRendererIf {
     const wrap = document.createElement('div');
     wrap.style.display = 'flex';
     wrap.style.alignItems = 'center';
-    wrap.style.gap = '6px';
+    wrap.style.gap = '5px';
+    wrap.style.padding = '0 6px 0 2px';
     wrap.style.height = '100%';
     wrap.style.overflow = 'hidden';
     wrap.style.whiteSpace = 'nowrap';
@@ -281,13 +338,13 @@ class CommitSubjectCellRenderer implements CellRendererIf {
         const pill = document.createElement('span');
         pill.textContent = refName;
         pill.title = refName;
-        pill.style.fontSize = '11px';
-        pill.style.lineHeight = '16px';
+        pill.style.fontSize = '12px';
+        pill.style.lineHeight = '17px';
         pill.style.padding = '0 5px';
         pill.style.borderRadius = '4px';
         pill.style.fontWeight = '600';
         pill.style.flexShrink = '0';
-        pill.style.maxWidth = '96px';
+        pill.style.maxWidth = '104px';
         pill.style.overflow = 'hidden';
         pill.style.textOverflow = 'ellipsis';
         pill.style.border = '1px solid var(--dc-border)';
@@ -312,8 +369,8 @@ class CommitSubjectCellRenderer implements CellRendererIf {
         const more = document.createElement('span');
         more.textContent = `+${hiddenRefs.length}`;
         more.title = hiddenRefs.join(', ');
-        more.style.fontSize = '10px';
-        more.style.lineHeight = '16px';
+        more.style.fontSize = '11px';
+        more.style.lineHeight = '17px';
         more.style.padding = '0 4px';
         more.style.borderRadius = '4px';
         more.style.fontWeight = '600';
@@ -372,6 +429,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     DcIconComponent,
     FileCompareComponent,
     GitAdvancedPanelsComponent,
+    GitFileHistoryTabComponent,
     ModalDialogComponent,
   ],
   host: {
@@ -386,8 +444,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'log'"
-            [attr.aria-selected]="activeTab() === 'log'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'log'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'log'"
             (click)="setTab('log')"
           >
             <dc-icon name="history" [size]="14" />
@@ -397,8 +455,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'commit'"
-            [attr.aria-selected]="activeTab() === 'commit'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'commit'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'commit'"
             (click)="setTab('commit')"
           >
             <dc-icon name="git-commit" [size]="14" />
@@ -411,8 +469,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'worktrees'"
-            [attr.aria-selected]="activeTab() === 'worktrees'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'worktrees'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'worktrees'"
             (click)="setTab('worktrees')"
           >
             <dc-icon name="layers" [size]="14" />
@@ -423,8 +481,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'stash'"
-            [attr.aria-selected]="activeTab() === 'stash'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'stash'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'stash'"
             (click)="setTab('stash')"
           >
             <dc-icon name="stash" [size]="14" />
@@ -437,8 +495,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'changelists'"
-            [attr.aria-selected]="activeTab() === 'changelists'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'changelists'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'changelists'"
             (click)="setTab('changelists')"
           >
             <dc-icon name="layers" [size]="14" />
@@ -448,8 +506,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'rebase'"
-            [attr.aria-selected]="activeTab() === 'rebase'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'rebase'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'rebase'"
             (click)="setTab('rebase')"
           >
             <dc-icon name="git-merge" [size]="14" />
@@ -459,13 +517,41 @@ function statusBadgeLetter(status: FileStatusKind): string {
             type="button"
             role="tab"
             class="dc-gb-tab"
-            [class.active]="activeTab() === 'prs'"
-            [attr.aria-selected]="activeTab() === 'prs'"
+            [class.active]="!activeHistoryTabId() && activeTab() === 'prs'"
+            [attr.aria-selected]="!activeHistoryTabId() && activeTab() === 'prs'"
             (click)="setTab('prs')"
           >
             <dc-icon name="git-pull-request" [size]="14" />
             <span>PRs</span>
           </button>
+          @for (histTab of fileHistoryTabs(); track histTab.id) {
+            <div
+              class="dc-gb-history-tab-wrap"
+              [class.active]="activeHistoryTabId() === histTab.id"
+            >
+              <button
+                type="button"
+                role="tab"
+                class="dc-gb-tab dc-gb-history-tab-btn"
+                [class.active]="activeHistoryTabId() === histTab.id"
+                [attr.aria-selected]="activeHistoryTabId() === histTab.id"
+                [title]="'Git File History: ' + histTab.filePath"
+                (click)="selectFileHistoryTab(histTab.id)"
+              >
+                <dc-icon name="history" [size]="13" />
+                <span>{{ histTab.title }}</span>
+              </button>
+              <button
+                type="button"
+                class="dc-gb-tab-close"
+                [attr.aria-label]="'Close ' + histTab.title"
+                title="Close History Tab"
+                (click)="closeFileHistoryTab(histTab.id)"
+              >
+                <dc-icon name="close" [size]="11" />
+              </button>
+            </div>
+          }
         </div>
 
         <div class="dc-gb-top-actions">
@@ -585,7 +671,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 1: 3-COLUMN GIT LOG (img_git.png) -->
-      @if (isGitRepo() && activeTab() === 'log') {
+      @if (isGitRepo() && !activeHistoryTabId() && activeTab() === 'log') {
         <div
           class="dc-gb-log-layout"
           [style.--dc-gb-branch-w.px]="branchPaneWidth()"
@@ -659,7 +745,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
                   [class.selected]="selectedBranchFilter() === ''"
                   (click)="selectBranchFilter('')"
                 >
-                  <dc-icon name="git-branch" [size]="13" tone="muted" />
+                  <dc-icon name="git-branch" [size]="14" tone="muted" />
                   <span class="dc-gb-tree-label">All Branches</span>
                   <span class="dc-gb-tree-meta">{{ branches().length }}</span>
                 </button>
@@ -673,7 +759,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     !item.node.isFolder && selectedBranchFilter() === (item.node.fullName ?? '')
                   "
                   [attr.aria-expanded]="item.node.isFolder ? item.expanded : null"
-                  [style.padding-left.px]="8 + item.depth * 14"
+                  [style.padding-left.px]="4 + item.depth * 12"
                 >
                   @if (item.node.isFolder) {
                     <button
@@ -683,12 +769,12 @@ function statusBadgeLetter(status: FileStatusKind): string {
                     >
                       <dc-icon
                         [name]="item.expanded ? 'chevron-down' : 'chevron-right'"
-                        [size]="12"
+                        [size]="13"
                         tone="muted"
                       />
                       <dc-icon
                         [name]="branchNodeIcon(item.node, item.expanded)"
-                        [size]="13"
+                        [size]="14"
                         [tone]="branchNodeTone(item.node)"
                       />
                       <span class="dc-gb-tree-label">{{ item.node.label }}</span>
@@ -702,9 +788,16 @@ function statusBadgeLetter(status: FileStatusKind): string {
                       [class.head]="item.node.isHead"
                       (click)="selectBranchFilter(item.node.fullName ?? '')"
                     >
+                      @if (item.node.isHead) {
+                        <span
+                          class="dc-gb-head-circle"
+                          aria-hidden="true"
+                          title="Checked-out branch (HEAD)"
+                        ></span>
+                      }
                       <dc-icon
                         [name]="branchNodeIcon(item.node, false)"
-                        [size]="13"
+                        [size]="14"
                         [tone]="branchNodeTone(item.node)"
                       />
                       <span class="dc-gb-tree-label">{{ item.node.label }}</span>
@@ -1060,7 +1153,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 2: COMMIT / UNCOMMITTED CHANGES PANEL -->
-      @if (isGitRepo() && activeTab() === 'commit') {
+      @if (isGitRepo() && !activeHistoryTabId() && activeTab() === 'commit') {
         <div class="dc-gb-commit-layout" [style.--dc-gb-staging-w.px]="stagingPaneWidth()">
           <div class="dc-gb-staging-pane">
             <div class="dc-gb-section-bar">
@@ -1403,7 +1496,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 3: WORKTREES PANEL -->
-      @if (isGitRepo() && activeTab() === 'worktrees') {
+      @if (isGitRepo() && !activeHistoryTabId() && activeTab() === 'worktrees') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
             <h2 class="dc-gb-card-title">
@@ -1484,7 +1577,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       }
 
       <!-- TAB 4: STASH & PATCH PANEL -->
-      @if (isGitRepo() && activeTab() === 'stash') {
+      @if (isGitRepo() && !activeHistoryTabId() && activeTab() === 'stash') {
         <div class="dc-gb-panel-scroll">
           <div class="dc-gb-card">
             <h2 class="dc-gb-card-title">
@@ -1605,6 +1698,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       <!-- TAB 5-7: CHANGELISTS/SHELF, INTERACTIVE REBASE & PULL REQUESTS (Prompts 031 & 052) -->
       @if (
         isGitRepo() &&
+        !activeHistoryTabId() &&
         (activeTab() === 'changelists' || activeTab() === 'rebase' || activeTab() === 'prs')
       ) {
         <dc-git-advanced-panels
@@ -1622,6 +1716,18 @@ function statusBadgeLetter(status: FileStatusKind): string {
           (openFileRequested)="openFileRequested.emit($event)"
           (rebaseExecuted)="onRebaseExecuted()"
           (stateChanged)="refreshAll()"
+        />
+      }
+
+      <!-- DYNAMIC FILE HISTORY TABS (WebStorm "History: <file>") -->
+      @if (isGitRepo() && activeHistoryTab(); as histTab) {
+        <dc-git-file-history-tab
+          [repoPath]="repoPath()"
+          [filePath]="histTab.filePath"
+          [startLine]="histTab.startLine"
+          [endLine]="histTab.endLine"
+          (openFileRequested)="openFileRequested.emit($event)"
+          (restoreContentRequested)="onHistoryRestoreRequested($event)"
         />
       }
 
@@ -1907,6 +2013,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
   `,
   styles: `
     :host {
+      --dc-gb-font-size: calc(var(--dc-font-size-ui) + 0.5px);
       display: flex;
       flex-direction: column;
       width: 100%;
@@ -1915,7 +2022,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       color: var(--dc-text);
       background: var(--dc-bg-toolwindow);
       font-family: var(--dc-font-ui);
-      font-size: var(--dc-font-size-ui);
+      font-size: var(--dc-gb-font-size);
     }
 
     .dc-gb-shell {
@@ -1932,7 +2039,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 3px 8px;
+      padding: 2px 6px;
       min-height: 30px;
       background: var(--dc-bg-surface);
       border-bottom: 1px solid var(--dc-border-subtle);
@@ -1966,7 +2073,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       background: transparent;
       color: var(--dc-text-muted);
       font: inherit;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 500;
       white-space: nowrap;
       flex-shrink: 0;
@@ -2027,9 +2134,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3px 9px;
+      padding: 2px 8px;
       border-radius: var(--dc-radius-sm);
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 600;
       border: none;
     }
@@ -2055,13 +2162,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       justify-content: center;
       gap: 5px;
-      padding: 5px 10px;
+      padding: 4px 9px;
       border-radius: var(--dc-radius-sm);
       border: none;
       background: var(--dc-bg-control);
       color: var(--dc-text);
       font: inherit;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 500;
       cursor: pointer;
     }
@@ -2091,13 +2198,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-btn.compact {
-      padding: 3px 7px;
-      font-size: 11px;
+      padding: 2px 7px;
+      font-size: 12px;
     }
 
     .dc-gb-btn.compact.icon-only {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       padding: 0;
       flex-shrink: 0;
     }
@@ -2147,9 +2254,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
     /* 3-Column Git Log Layout */
     .dc-gb-log-layout {
       display: grid;
-      grid-template-columns: var(--dc-gb-branch-w, 230px) 6px minmax(0, 1fr) 6px var(
+      grid-template-columns: var(--dc-gb-branch-w, 224px) 5px minmax(0, 1fr) 5px var(
           --dc-gb-detail-w,
-          360px
+          350px
         );
       grid-template-rows: minmax(0, 1fr);
       flex: 1 1 auto;
@@ -2159,7 +2266,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     @container (max-width: 860px) {
       .dc-gb-log-layout {
-        grid-template-columns: minmax(150px, 28%) 6px minmax(0, 1fr);
+        grid-template-columns: minmax(150px, 28%) 5px minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr) minmax(110px, 38%);
       }
 
@@ -2198,13 +2305,23 @@ function statusBadgeLetter(status: FileStatusKind): string {
       background: transparent;
     }
 
+    .dc-gb-sash::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      width: 1px;
+      background: var(--dc-border-subtle);
+    }
+
     .dc-gb-sash::after {
       content: '';
       position: absolute;
-      top: 4px;
-      bottom: 4px;
-      left: 2px;
-      right: 2px;
+      top: 0;
+      bottom: 0;
+      left: 1px;
+      right: 1px;
       border-radius: 999px;
       background: transparent;
       transition: background 120ms ease;
@@ -2240,7 +2357,9 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       gap: 4px;
       padding: 3px 6px;
+      min-height: 30px;
       background: transparent;
+      border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
     }
 
@@ -2248,7 +2367,6 @@ function statusBadgeLetter(status: FileStatusKind): string {
       flex-wrap: nowrap;
       overflow-x: auto;
       scrollbar-width: none;
-      border-bottom: 1px solid var(--dc-border-subtle);
     }
 
     .dc-gb-input,
@@ -2259,8 +2377,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       background: var(--dc-bg-control);
       color: var(--dc-text);
       font: inherit;
-      font-size: 12px;
-      padding: 4px 8px;
+      font-size: 13px;
+      padding: 3px 7px;
     }
 
     .dc-gb-search-box {
@@ -2272,7 +2390,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       border: none;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-control);
-      padding: 0 8px;
+      padding: 0 7px;
     }
 
     .dc-gb-search-box:focus-within {
@@ -2280,13 +2398,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-search-box.filter-text {
-      min-width: 150px;
+      min-width: 140px;
     }
 
     .dc-gb-search-box .dc-gb-input {
       border: 0;
       background: transparent;
-      padding: 4px 0;
+      padding: 3px 0;
     }
 
     .dc-gb-search-box .dc-gb-input:focus-visible {
@@ -2302,8 +2420,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       padding: 0;
       border-radius: var(--dc-radius-sm);
       border: none;
@@ -2321,7 +2439,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     .dc-gb-count {
       margin-left: auto;
-      font-size: 11px;
+      font-size: 12px;
       color: var(--dc-text-muted);
       white-space: nowrap;
     }
@@ -2345,15 +2463,15 @@ function statusBadgeLetter(status: FileStatusKind): string {
       flex: 1 1 auto;
       min-height: 0;
       overflow: auto;
-      padding: 4px 0;
+      padding: 3px 4px;
     }
 
     .dc-gb-tree-item {
       position: relative;
       display: flex;
       align-items: center;
-      gap: 3px;
-      padding-right: 6px;
+      gap: 2px;
+      padding-right: 4px;
       min-width: 0;
       overflow: hidden;
     }
@@ -2428,16 +2546,18 @@ function statusBadgeLetter(status: FileStatusKind): string {
     .dc-gb-tree-row {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex: 1 1 auto;
       min-width: 0;
-      padding: 4px 8px;
+      min-height: 24px;
+      padding: 2px 6px;
       border: 0;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text);
       font: inherit;
-      font-size: 12px;
+      font-size: var(--dc-gb-font-size);
+      line-height: 1.3;
       text-align: left;
       cursor: pointer;
     }
@@ -2451,9 +2571,34 @@ function statusBadgeLetter(status: FileStatusKind): string {
       font-weight: 600;
     }
 
-    .dc-gb-tree-row.folder {
+    .dc-gb-tree-row.head {
       font-weight: 600;
-      color: var(--dc-text-muted);
+    }
+
+    .dc-gb-head-circle {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1.6px solid var(--dc-accent);
+      background: var(--dc-bg-surface);
+      flex-shrink: 0;
+    }
+
+    .dc-gb-head-circle::after {
+      content: '';
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--dc-accent);
+    }
+
+    .dc-gb-tree-row.folder {
+      font-weight: 500;
+      color: var(--dc-text);
     }
 
     .dc-gb-tree-label {
@@ -2464,7 +2609,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
     }
 
     .dc-gb-tree-meta {
-      font-size: 11px;
+      font-size: 12px;
       color: var(--dc-text-muted);
     }
 
@@ -2473,8 +2618,8 @@ function statusBadgeLetter(status: FileStatusKind): string {
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-surface);
       color: var(--dc-text-muted);
-      font-size: 10px;
-      padding: 2px 5px;
+      font-size: 11px;
+      padding: 2px 6px;
       cursor: pointer;
       flex-shrink: 0;
     }
@@ -2492,7 +2637,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     /* Commit Details Pane */
     .dc-gb-detail-header {
-      padding: 10px;
+      padding: 8px 10px;
       border-bottom: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface);
       flex-shrink: 0;
@@ -2500,13 +2645,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     .dc-gb-detail-subject {
       font-weight: 600;
-      font-size: 13px;
+      font-size: 14px;
       margin-bottom: 4px;
     }
 
     .dc-gb-detail-body {
       margin: 4px 0 8px;
-      font-size: 12px;
+      font-size: 13px;
       color: var(--dc-text-muted);
       white-space: pre-wrap;
     }
@@ -2515,7 +2660,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       display: flex;
       flex-direction: column;
       gap: 4px;
-      font-size: 12px;
+      font-size: 13px;
     }
 
     .dc-gb-meta-row {
@@ -2532,7 +2677,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
 
     .dc-gb-hash {
       font-family: var(--dc-font-mono);
-      font-size: 11px;
+      font-size: 12px;
       padding: 1px 5px;
       border-radius: var(--dc-radius-sm);
       background: var(--dc-bg-surface-alt);
@@ -2552,7 +2697,7 @@ function statusBadgeLetter(status: FileStatusKind): string {
       gap: 4px;
       padding: 1px 6px;
       border-radius: 4px;
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 600;
       background: var(--dc-bg-selected);
       color: var(--dc-text);
@@ -2608,13 +2753,13 @@ function statusBadgeLetter(status: FileStatusKind): string {
       align-items: center;
       gap: 6px;
       width: 100%;
-      padding: 5px 6px;
+      padding: 4px 6px;
       border: 0;
       border-radius: var(--dc-radius-sm);
       background: transparent;
       color: var(--dc-text);
       font: inherit;
-      font-size: 12px;
+      font-size: 13px;
       text-align: left;
       cursor: pointer;
     }
@@ -2660,14 +2805,14 @@ function statusBadgeLetter(status: FileStatusKind): string {
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: var(--dc-font-mono);
-      font-size: 11px;
+      font-size: 12px;
     }
 
     .dc-gb-diffstat {
       display: inline-flex;
       gap: 4px;
       font-family: var(--dc-font-mono);
-      font-size: 11px;
+      font-size: 12px;
       flex-shrink: 0;
     }
 
@@ -3137,10 +3282,55 @@ function statusBadgeLetter(status: FileStatusKind): string {
       font-size: 12px;
       color: var(--dc-text);
     }
+
+    .dc-gb-history-tab-wrap {
+      display: inline-flex;
+      align-items: center;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      padding-right: 2px;
+    }
+
+    .dc-gb-history-tab-wrap.active {
+      border-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-gb-history-tab-btn {
+      border: 0;
+      background: transparent;
+      padding-right: 4px;
+    }
+
+    .dc-gb-tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text-muted);
+      cursor: pointer;
+    }
+
+    .dc-gb-tab-close:hover {
+      background: var(--dc-bg-hover);
+      color: var(--dc-text);
+    }
+
+    .dc-gb-tab-close:focus-visible {
+      outline: none;
+      box-shadow: var(--dc-focus-ring);
+    }
   `,
 })
 export class GitBrowserComponent {
   private readonly backend = inject(GIT_BACKEND_API);
+  private readonly diffBackend = inject(DIFF_BACKEND_API);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly repoPath = input<string>('/workspace/dev-commander');
@@ -3148,6 +3338,7 @@ export class GitBrowserComponent {
 
   readonly commitSelected = output<CommitDetail>();
   readonly branchChanged = output<string>();
+  readonly statusChanged = output<GitStatusSummary>();
   readonly openFileRequested = output<string>();
   readonly resolveConflictRequested = output<GitConflictThreeWayPayload>();
   readonly saveFileRequested = output<FileCompareSaveEvent>();
@@ -3165,6 +3356,13 @@ export class GitBrowserComponent {
     viewChild<ElementRef<HTMLInputElement>>('newRemoteNameInput');
 
   readonly activeTab = signal<GitBrowserTab>('log');
+  readonly fileHistoryTabs = signal<readonly GitFileHistoryTabEntry[]>([]);
+  readonly activeHistoryTabId = signal<string | null>(null);
+  readonly activeHistoryTab = computed<GitFileHistoryTabEntry | null>(() => {
+    const id = this.activeHistoryTabId();
+    if (!id) return null;
+    return this.fileHistoryTabs().find((t) => t.id === id) ?? null;
+  });
   readonly branchPaneWidth = signal<number>(185);
   readonly detailPaneWidth = signal<number>(280);
   readonly stagingPaneWidth = signal<number>(340);
@@ -3318,6 +3516,8 @@ export class GitBrowserComponent {
       body: 26,
       footer: 0,
     },
+    horizontalBorderVisible: false,
+    verticalBorderVisible: false,
   };
 
   readonly tagNameSet = computed(
@@ -3399,6 +3599,9 @@ export class GitBrowserComponent {
 
   readonly commitGridRows = computed<readonly CommitGridRow[]>(() => {
     const rows = this.commitRows();
+    const status = this.status();
+    const headHash = status.headHash?.trim() ?? '';
+    const headBranch = !status.detached ? (status.branch?.trim() ?? '') : '';
     return rows.map((graphRow, idx) => {
       const incoming = new Set<number>();
       if (idx > 0) {
@@ -3406,26 +3609,60 @@ export class GitBrowserComponent {
           incoming.add(edge.toLane);
         }
       }
+      const commit = graphRow.commit;
+      const isHead =
+        (headHash.length > 0 &&
+          (commit.hash === headHash ||
+            headHash.startsWith(commit.hash) ||
+            commit.hash.startsWith(headHash) ||
+            commit.shortHash === headHash)) ||
+        commit.refs.includes('HEAD') ||
+        (headBranch.length > 0 && commit.refs.includes(headBranch));
       return {
         graph: '',
-        subject: graphRow.commit.subject,
-        author: graphRow.commit.author,
-        date: formatCompactTimestamp(graphRow.commit.timestamp),
-        shortHash: graphRow.commit.shortHash,
+        subject: commit.subject,
+        author: commit.author,
+        date: formatCompactTimestamp(commit.timestamp),
+        shortHash: commit.shortHash,
         graphRow,
         incomingLanes: incoming,
+        isHead,
       };
     });
+  });
+
+  readonly graphColumnWidthPx = computed<number>(() => {
+    let maxLane = 0;
+    for (const row of this.commitRows()) {
+      if (row.lane > maxLane) {
+        maxLane = row.lane;
+      }
+      for (const active of row.activeLanes) {
+        if (active > maxLane) {
+          maxLane = active;
+        }
+      }
+      for (const edge of row.edges) {
+        if (edge.fromLane > maxLane) {
+          maxLane = edge.fromLane;
+        }
+        if (edge.toLane > maxLane) {
+          maxLane = edge.toLane;
+        }
+      }
+    }
+    return Math.min(180, Math.max(50, GRAPH_PAD_X * 2 + (maxLane + 1) * GRAPH_LANE_STEP + 4));
   });
 
   readonly commitTableModel = computed<TableModelIf>(() =>
     TableFactory.createTableModel({
       rows: [...this.commitGridRows()],
+      defaultRowHeights: this.commitTableOptions.defaultRowHeights,
       columnDefs: [
         ColumnDef.create({
           property: 'graph',
           headerLabel: 'Graph',
-          width: px100,
+          width: new Size(this.graphColumnWidthPx(), 'px'),
           bodyRenderer: this.metroGraphRenderer,
         }),
         ColumnDef.create({
@@ -3437,12 +3674,12 @@ export class GitBrowserComponent {
         ColumnDef.create({
           property: 'author',
           headerLabel: 'Author',
-          width: px130,
+          width: px120,
         }),
         ColumnDef.create({
           property: 'date',
           headerLabel: 'Date',
-          width: px140,
+          width: px130,
         }),
         ColumnDef.create({
           property: 'shortHash',
@@ -3697,7 +3934,79 @@ export class GitBrowserComponent {
   }
 
   setTab(tab: GitBrowserTab): void {
+    this.activeHistoryTabId.set(null);
     this.activeTab.set(tab);
+  }
+
+  openFileHistory(
+    filePath: string,
+    options?: { readonly startLine?: number; readonly endLine?: number },
+  ): void {
+    const normalized = filePath.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!normalized) {
+      return;
+    }
+    const startLine =
+      options?.startLine && options.startLine >= 1 ? Math.floor(options.startLine) : null;
+    const endLine =
+      options?.endLine && startLine !== null && options.endLine >= startLine
+        ? Math.floor(options.endLine)
+        : null;
+    const baseName = normalized.includes('/')
+      ? normalized.slice(normalized.lastIndexOf('/') + 1)
+      : normalized;
+    const id =
+      startLine !== null && endLine !== null
+        ? `hist:${normalized}:${startLine}-${endLine}`
+        : `hist:${normalized}`;
+    const title =
+      startLine !== null && endLine !== null
+        ? `History: ${baseName} (L${startLine}-${endLine})`
+        : `History: ${baseName}`;
+
+    const existing = this.fileHistoryTabs().find((t) => t.id === id);
+    if (!existing) {
+      this.fileHistoryTabs.update((tabs) => [
+        ...tabs,
+        { id, filePath: normalized, title, startLine, endLine },
+      ]);
+    }
+    this.activeHistoryTabId.set(id);
+  }
+
+  selectFileHistoryTab(id: string): void {
+    if (this.fileHistoryTabs().some((t) => t.id === id)) {
+      this.activeHistoryTabId.set(id);
+    }
+  }
+
+  closeFileHistoryTab(id: string): void {
+    const remaining = this.fileHistoryTabs().filter((t) => t.id !== id);
+    this.fileHistoryTabs.set(remaining);
+    if (this.activeHistoryTabId() === id) {
+      this.activeHistoryTabId.set(remaining[remaining.length - 1]?.id ?? null);
+    }
+  }
+
+  async onHistoryRestoreRequested(ev: GitHistoryRestoreEvent): Promise<void> {
+    const repo = this.repoPath().trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    const normalizedRel = ev.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const isAbs = ev.path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(ev.path);
+    const absPath =
+      repo && !isAbs && !normalizedRel.startsWith(repo) ? `${repo}/${normalizedRel}` : ev.path;
+    try {
+      if (this.diffBackend.saveTextFile) {
+        await this.diffBackend.saveTextFile(absPath, ev.content);
+      }
+      this.saveFileRequested.emit({
+        side: 'right',
+        path: absPath,
+        content: ev.content,
+      });
+      this.notify(`Restored ${ev.path} from commit ${ev.commitShortHash}.`, false);
+    } catch (err: unknown) {
+      this.notify(err instanceof Error ? err.message : `Failed to restore ${ev.path}`, true);
+    }
   }
 
   formatTimestamp(iso: string): string {
@@ -4695,6 +5004,7 @@ export class GitBrowserComponent {
       this.isGitRepo.set(true);
       this.nonGitReason.set(null);
       this.status.set(status);
+      this.statusChanged.emit(status);
       this.branches.set(branches);
       this.worktrees.set(worktrees);
       this.stashes.set(stashes);
@@ -4717,6 +5027,7 @@ export class GitBrowserComponent {
       const next = await this.backend.getStatus(trimmed);
       if (this.repoPath().trim() === trimmed) {
         this.status.set(next);
+        this.statusChanged.emit(next);
       }
     } catch (err) {
       this.notify(err instanceof Error ? err.message : 'Failed to refresh Git status', true);

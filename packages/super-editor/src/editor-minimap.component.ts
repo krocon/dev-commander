@@ -10,7 +10,306 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { HighlightSpan, LanguageId, TokenKind, highlightLineInMemory } from './editor-backend.api';
 import { ScrollbarStripe } from './ide-features';
+
+export type MinimapTokenKind = TokenKind | 'todo' | 'accent';
+
+export interface MinimapSegment {
+  readonly startCol: number;
+  readonly endCol: number;
+  readonly kind: MinimapTokenKind;
+}
+
+export interface MinimapPalette {
+  readonly keyword: string;
+  readonly string: string;
+  readonly number: string;
+  readonly type: string;
+  readonly function: string;
+  readonly property: string;
+  readonly comment: string;
+  readonly operator: string;
+  readonly plain: string;
+  readonly todo: string;
+  readonly accent: string;
+}
+
+const MINIMAP_TODO_RE = /\b(?:TODO|FIXME|HACK|BUG|NOTE)\b(?:\([^)]*\))?(?:\s*:|\s|$|\*\/|-->)/;
+
+export function resolveMinimapPalette(style: CSSStyleDeclaration | null): MinimapPalette {
+  const readVar = (name: string, fallback: string): string => {
+    const val = style?.getPropertyValue(name).trim();
+    return val || fallback;
+  };
+  const plain = readVar('--ed-text', readVar('--ed-gutter-fg', style?.color || 'GrayText'));
+  const accent = readVar('--dc-accent', 'Highlight');
+  return {
+    keyword: readVar('--syn-keyword', accent),
+    string: readVar('--syn-string', plain),
+    number: readVar('--syn-number', plain),
+    type: readVar('--syn-type', plain),
+    function: readVar('--syn-function', accent),
+    property: readVar('--syn-property', plain),
+    comment: readVar('--syn-comment', plain),
+    operator: readVar('--syn-operator', plain),
+    plain,
+    todo: readVar('--ed-token-todo', accent),
+    accent,
+  };
+}
+
+function splitNonWhitespaceSegments(
+  line: string,
+  rangeStart: number,
+  rangeEnd: number,
+  kind: MinimapTokenKind,
+  out: MinimapSegment[],
+): void {
+  let cursor = rangeStart;
+  while (cursor < rangeEnd) {
+    while (cursor < rangeEnd && /\s/.test(line[cursor] ?? '')) {
+      cursor += 1;
+    }
+    const segStart = cursor;
+    while (cursor < rangeEnd && !/\s/.test(line[cursor] ?? '')) {
+      cursor += 1;
+    }
+    if (cursor > segStart) {
+      out.push({ startCol: segStart, endCol: cursor, kind });
+    }
+  }
+}
+
+/**
+ * Produces syntax-colored minimap token segments for a single line, tracking multi-line
+ * block comments (`/* ... *\/`), section markers, and TODO comments.
+ */
+export function computeMinimapLineSegments(
+  line: string,
+  language: LanguageId,
+  inBlockComment = false,
+): { readonly segments: readonly MinimapSegment[]; readonly nextInBlockComment: boolean } {
+  const len = line.length;
+  if (len === 0) {
+    return { segments: [], nextInBlockComment: inBlockComment };
+  }
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return { segments: [], nextInBlockComment: inBlockComment };
+  }
+
+  const segments: MinimapSegment[] = [];
+  const supportsBlockComment =
+    language !== 'markdown' &&
+    language !== 'yaml' &&
+    language !== 'toml' &&
+    language !== 'shell' &&
+    language !== 'dockerfile' &&
+    language !== 'http' &&
+    language !== 'plainText';
+
+  // Prominent explicit section markers (`// MARK:`, `#region`)
+  if (trimmed.startsWith('// MARK:') || trimmed.startsWith('#region')) {
+    const startCol = line.length - line.trimStart().length;
+    segments.push({ startCol, endCol: len, kind: 'accent' });
+    return { segments, nextInBlockComment: inBlockComment };
+  }
+
+  let codeStart = 0;
+  let nextInBlock = inBlockComment;
+
+  if (supportsBlockComment && inBlockComment) {
+    const closeIdx = line.indexOf('*/');
+    if (closeIdx < 0) {
+      const kind: MinimapTokenKind = MINIMAP_TODO_RE.test(line) ? 'todo' : 'comment';
+      splitNonWhitespaceSegments(line, 0, len, kind, segments);
+      return { segments, nextInBlockComment: true };
+    }
+    const commentEnd = closeIdx + 2;
+    const kind: MinimapTokenKind = MINIMAP_TODO_RE.test(line.slice(0, commentEnd))
+      ? 'todo'
+      : 'comment';
+    splitNonWhitespaceSegments(line, 0, commentEnd, kind, segments);
+    codeStart = commentEnd;
+    nextInBlock = false;
+  }
+
+  const tail = codeStart > 0 ? line.slice(codeStart) : line;
+  if (!tail.trim()) {
+    return { segments, nextInBlockComment: nextInBlock };
+  }
+
+  // Handle block comment openings on this line
+  let codeEnd = len;
+  let trailingCommentStart: number | null = null;
+  if (supportsBlockComment) {
+    const openRel = tail.indexOf('/*');
+    const lineCommentRel = tail.indexOf('//');
+    if (openRel >= 0 && (lineCommentRel < 0 || openRel < lineCommentRel)) {
+      const openAbs = codeStart + openRel;
+      const closeAbs = line.indexOf('*/', openAbs + 2);
+      if (closeAbs < 0) {
+        codeEnd = openAbs;
+        trailingCommentStart = openAbs;
+        nextInBlock = true;
+      } else {
+        // Inline `/* ... */` block comment on same line: highlight prefix code, comment, and suffix
+        const beforeSlice = line.slice(codeStart, openAbs);
+        if (beforeSlice.trim()) {
+          appendHighlightedCodeSegments(beforeSlice, codeStart, language, segments);
+        }
+        const commentSlice = line.slice(openAbs, closeAbs + 2);
+        const commentKind: MinimapTokenKind = MINIMAP_TODO_RE.test(commentSlice)
+          ? 'todo'
+          : 'comment';
+        splitNonWhitespaceSegments(line, openAbs, closeAbs + 2, commentKind, segments);
+        const afterStart = closeAbs + 2;
+        if (afterStart < len && line.slice(afterStart).trim()) {
+          appendHighlightedCodeSegments(line.slice(afterStart), afterStart, language, segments);
+        }
+        return { segments, nextInBlockComment: false };
+      }
+    }
+  }
+
+  const codeSlice = line.slice(codeStart, codeEnd);
+  if (codeSlice.trim()) {
+    appendHighlightedCodeSegments(codeSlice, codeStart, language, segments);
+  }
+
+  if (trailingCommentStart !== null) {
+    const commentSlice = line.slice(trailingCommentStart, len);
+    const kind: MinimapTokenKind = MINIMAP_TODO_RE.test(commentSlice) ? 'todo' : 'comment';
+    splitNonWhitespaceSegments(line, trailingCommentStart, len, kind, segments);
+  }
+
+  return { segments, nextInBlockComment: nextInBlock };
+}
+
+function appendHighlightedCodeSegments(
+  slice: string,
+  baseOffset: number,
+  language: LanguageId,
+  out: MinimapSegment[],
+): void {
+  const spans: readonly HighlightSpan[] =
+    language === 'plainText'
+      ? []
+      : highlightLineInMemory(language, slice, 0, slice.length, 'normal');
+
+  if (spans.length === 0) {
+    const tmp: MinimapSegment[] = [];
+    splitNonWhitespaceSegments(slice, 0, slice.length, 'plain', tmp);
+    for (const s of tmp) {
+      out.push({
+        startCol: s.startCol + baseOffset,
+        endCol: s.endCol + baseOffset,
+        kind: s.kind,
+      });
+    }
+    return;
+  }
+
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.startCol > cursor) {
+      const tmp: MinimapSegment[] = [];
+      splitNonWhitespaceSegments(slice, cursor, span.startCol, 'plain', tmp);
+      for (const s of tmp) {
+        out.push({
+          startCol: s.startCol + baseOffset,
+          endCol: s.endCol + baseOffset,
+          kind: s.kind,
+        });
+      }
+    }
+    const segText = slice.slice(span.startCol, span.endCol);
+    const kind: MinimapTokenKind =
+      span.tokenKind === 'comment' && MINIMAP_TODO_RE.test(segText) ? 'todo' : span.tokenKind;
+    const tmp: MinimapSegment[] = [];
+    splitNonWhitespaceSegments(slice, span.startCol, span.endCol, kind, tmp);
+    for (const s of tmp) {
+      out.push({
+        startCol: s.startCol + baseOffset,
+        endCol: s.endCol + baseOffset,
+        kind: s.kind,
+      });
+    }
+    cursor = Math.max(cursor, span.endCol);
+  }
+
+  if (cursor < slice.length) {
+    const tmp: MinimapSegment[] = [];
+    splitNonWhitespaceSegments(slice, cursor, slice.length, 'plain', tmp);
+    for (const s of tmp) {
+      out.push({
+        startCol: s.startCol + baseOffset,
+        endCol: s.endCol + baseOffset,
+        kind: s.kind,
+      });
+    }
+  }
+}
+
+export interface MinimapLayout {
+  readonly topPadPx: number;
+  readonly usableHeightPx: number;
+  readonly contentHeightPx: number;
+  readonly useProportional: boolean;
+  readonly lineStepPx: number;
+  readonly sliderTopPx: number;
+  readonly sliderHeightPx: number;
+}
+
+const MINIMAP_TOP_PAD_PX = 2;
+const MINIMAP_BOTTOM_PAD_PX = 2;
+const MINIMAP_NATURAL_LINE_STEP_PX = 2.4;
+
+/**
+ * Computes the single-source-of-truth geometry shared by the minimap canvas lines,
+ * viewport slider, overview stripes, and pointer click/drag mapping so short files
+ * and huge 5,000+ line files stay pixel-synchronized with the editor viewport.
+ */
+export function computeMinimapLayout(
+  totalLines: number,
+  firstLine: number,
+  visibleRows: number,
+  canvasHeight: number,
+): MinimapLayout {
+  const total = Math.max(1, totalLines);
+  const visible = Math.max(1, visibleRows);
+  const usableHeightPx = Math.max(16, canvasHeight - MINIMAP_TOP_PAD_PX - MINIMAP_BOTTOM_PAD_PX);
+  const naturalHeightPx = total * MINIMAP_NATURAL_LINE_STEP_PX;
+  const useProportional = naturalHeightPx > usableHeightPx;
+  const contentHeightPx = useProportional ? usableHeightPx : naturalHeightPx;
+  const lineStepPx = contentHeightPx / total;
+
+  const minSliderPx = useProportional ? 16 : Math.min(contentHeightPx, 12);
+  const sliderHeightPx = Math.min(contentHeightPx, Math.max(minSliderPx, visible * lineStepPx));
+  const maxSliderTravelPx = Math.max(0, contentHeightPx - sliderHeightPx);
+
+  let sliderTopOffsetPx: number;
+  if (total <= visible) {
+    sliderTopOffsetPx = 0;
+  } else if (useProportional) {
+    const maxFirstLineIdx = Math.max(1, total - visible);
+    const progress = Math.min(1, Math.max(0, (firstLine - 1) / maxFirstLineIdx));
+    sliderTopOffsetPx = progress * maxSliderTravelPx;
+  } else {
+    sliderTopOffsetPx = Math.min(maxSliderTravelPx, Math.max(0, (firstLine - 1) * lineStepPx));
+  }
+
+  return {
+    topPadPx: MINIMAP_TOP_PAD_PX,
+    usableHeightPx,
+    contentHeightPx,
+    useProportional,
+    lineStepPx,
+    sliderTopPx: MINIMAP_TOP_PAD_PX + sliderTopOffsetPx,
+    sliderHeightPx,
+  };
+}
 
 @Component({
   selector: 'dc-editor-minimap',
@@ -37,8 +336,8 @@ import { ScrollbarStripe } from './ide-features';
 
       <div
         class="mm-slider"
-        [style.top.%]="sliderTopPct()"
-        [style.height.%]="sliderHeightPct()"
+        [style.top.px]="minimapLayout().sliderTopPx"
+        [style.height.px]="minimapLayout().sliderHeightPx"
         aria-hidden="true"
       ></div>
 
@@ -46,7 +345,7 @@ import { ScrollbarStripe } from './ide-features';
         <span
           class="mm-stripe"
           [attr.data-kind]="stripe.kind"
-          [style.top.%]="stripe.positionRatio * 100"
+          [style.top.px]="stripeTopPx(stripe.positionRatio)"
           [title]="stripe.tooltip ?? stripe.kind + ' at line ' + stripe.lineNumber"
           aria-hidden="true"
         ></span>
@@ -56,10 +355,11 @@ import { ScrollbarStripe } from './ide-features';
   styles: `
     :host {
       display: block;
-      width: 82px;
-      flex: 0 0 82px;
+      width: 88px;
+      flex: 0 0 88px;
       height: 100%;
       background: var(--ed-bg);
+      border-left: 1px solid var(--dc-border-subtle);
       user-select: none;
     }
 
@@ -85,19 +385,18 @@ import { ScrollbarStripe } from './ide-features';
 
     .mm-slider {
       position: absolute;
-      left: 2px;
-      right: 2px;
-      border-radius: 4px;
+      left: 0;
+      right: 0;
+      border-radius: 2px;
       background: var(--ed-minimap-slider);
-      border: 1px solid var(--dc-border-subtle);
+      border: 1px solid transparent;
       pointer-events: none;
-      min-height: 16px;
       transition: background-color 140ms ease;
     }
 
     .mm-container:hover .mm-slider {
-      background: var(--dc-bg-hover);
-      opacity: 0.55;
+      background: var(--ed-minimap-slider);
+      filter: brightness(1.3);
     }
 
     .mm-stripe {
@@ -137,6 +436,7 @@ export class EditorMinimapComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly lines = input<readonly string[]>([]);
+  readonly language = input<LanguageId>('plainText');
   readonly totalLines = input<number>(1);
   readonly firstLine = input<number>(1);
   readonly visibleRows = input<number>(40);
@@ -147,21 +447,34 @@ export class EditorMinimapComponent {
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>('canvasEl');
   private dragging = false;
 
-  readonly canvasWidth = signal<number>(76);
+  readonly canvasWidth = signal<number>(84);
   readonly canvasHeight = signal<number>(400);
   private readonly themeRevision = signal<number>(0);
 
+  readonly minimapLayout = computed<MinimapLayout>(() =>
+    computeMinimapLayout(
+      this.totalLines(),
+      this.firstLine(),
+      this.visibleRows(),
+      this.canvasHeight(),
+    ),
+  );
+
   readonly sliderTopPct = computed(() => {
-    const total = Math.max(1, this.totalLines());
-    const heightPct = this.sliderHeightPct();
-    const rawTop = ((this.firstLine() - 1) / total) * 100;
-    return Math.min(Math.max(0, 100 - heightPct), Math.max(0, rawTop));
+    const height = Math.max(1, this.canvasHeight());
+    return (this.minimapLayout().sliderTopPx / height) * 100;
   });
 
   readonly sliderHeightPct = computed(() => {
-    const total = Math.max(1, this.totalLines());
-    return Math.min(100, Math.max(4, (this.visibleRows() / total) * 100));
+    const height = Math.max(1, this.canvasHeight());
+    return (this.minimapLayout().sliderHeightPx / height) * 100;
   });
+
+  stripeTopPx(positionRatio: number): number {
+    const layout = this.minimapLayout();
+    const clamped = Math.min(1, Math.max(0, positionRatio));
+    return layout.topPadPx + clamped * Math.max(0, layout.contentHeightPx - 3);
+  }
 
   constructor() {
     effect((onCleanup) => {
@@ -171,7 +484,7 @@ export class EditorMinimapComponent {
       }
       const syncSize = (): void => {
         const rect = container.getBoundingClientRect();
-        const nextW = Math.max(56, Math.round(rect.width || 76));
+        const nextW = Math.max(60, Math.round(rect.width || 84));
         const nextH = Math.max(160, Math.round(rect.height || 400));
         if (nextW !== this.canvasWidth()) {
           this.canvasWidth.set(nextW);
@@ -198,6 +511,7 @@ export class EditorMinimapComponent {
           'data-theme',
           'data-ed-scheme',
           'data-ed-scheme-mode',
+          'data-dc-color-scheme',
           'style',
           'class',
         ],
@@ -208,6 +522,7 @@ export class EditorMinimapComponent {
     effect(() => {
       void this.themeRevision();
       const sampleLines = this.lines();
+      const lang = this.language();
       const width = this.canvasWidth();
       const height = this.canvasHeight();
       const canvas = this.canvasRef()?.nativeElement;
@@ -215,16 +530,22 @@ export class EditorMinimapComponent {
       if (!canvas || isJsdom) {
         return;
       }
-      if (canvas.width !== width) {
-        canvas.width = width;
+
+      const dpr =
+        typeof window !== 'undefined' ? Math.max(1, Math.min(2, window.devicePixelRatio || 1)) : 1;
+      const backingW = Math.round(width * dpr);
+      const backingH = Math.round(height * dpr);
+      if (canvas.width !== backingW) {
+        canvas.width = backingW;
       }
-      if (canvas.height !== height) {
-        canvas.height = height;
+      if (canvas.height !== backingH) {
+        canvas.height = backingH;
       }
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         return;
       }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
       const count = sampleLines.length;
@@ -233,55 +554,61 @@ export class EditorMinimapComponent {
       }
 
       const style = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
-      const textColor =
-        style?.getPropertyValue('--ed-gutter-fg').trim() || style?.color || 'GrayText';
-      const accentColor = style?.getPropertyValue('--dc-accent').trim() || 'Highlight';
-      const commentColor = style?.getPropertyValue('--syn-comment').trim() || textColor;
+      const palette = resolveMinimapPalette(style);
 
-      // Scale proportionally over the ENTIRE file so 5,000+ lines map across the full canvas height.
-      const usableHeight = Math.max(16, height - 4);
-      const maxSlots = Math.max(1, Math.floor(usableHeight / 2));
-      const renderSlots = Math.min(count, maxSlots);
-      const naturalStep = Math.min(3, usableHeight / Math.max(1, count));
-      const useProportional = count > Math.floor(usableHeight / 3);
+      const layout = this.minimapLayout();
+      const maxSlots = Math.max(1, Math.floor(layout.contentHeightPx / 1.5));
+      const renderSlots = layout.useProportional ? Math.min(count, maxSlots) : count;
+      const slotStep = layout.contentHeightPx / Math.max(1, renderSlots);
+      const padLeft = 4;
+      const padRight = 8;
+      const drawWidth = Math.max(16, width - padLeft - padRight);
+      const charScale = Math.min(0.58, drawWidth / 125);
 
+      const trackMultilineComments = this.totalLines() <= count;
+      let inBlockComment = false;
       for (let slot = 0; slot < renderSlots; slot += 1) {
-        const lineIdx = useProportional
+        const lineIdx = layout.useProportional
           ? Math.min(count - 1, Math.floor((slot / renderSlots) * count))
           : slot;
         const line = sampleLines[lineIdx] ?? '';
-        const trimmed = line.trim();
-        if (!trimmed) {
+        const { segments, nextInBlockComment } = computeMinimapLineSegments(
+          line,
+          lang,
+          trackMultilineComments ? inBlockComment : false,
+        );
+        inBlockComment = trackMultilineComments ? nextInBlockComment : false;
+        if (segments.length === 0) {
           continue;
         }
-        const indent = line.length - line.trimStart().length;
-        const y = useProportional
-          ? 2 + (slot / Math.max(1, renderSlots)) * usableHeight
-          : 2 + slot * naturalStep;
-        const x = Math.min(width - 8, 4 + indent * 0.75);
-        const len = Math.min(width - x - 4, trimmed.length * 0.68);
-        const barH = useProportional
-          ? Math.max(1.2, Math.min(2.2, usableHeight / renderSlots))
-          : 1.6;
-        if (
-          trimmed.startsWith('// MARK:') ||
-          trimmed.startsWith('#region') ||
-          trimmed.startsWith('// ---')
-        ) {
-          ctx.fillStyle = accentColor;
-          ctx.fillRect(x, y, Math.max(14, len), Math.max(2, barH));
-        } else if (
-          trimmed.startsWith('//') ||
-          trimmed.startsWith('#') ||
-          trimmed.startsWith('/*')
-        ) {
-          ctx.fillStyle = commentColor;
-          ctx.fillRect(x, y, Math.max(4, len), Math.max(1.1, barH * 0.9));
-        } else {
-          ctx.fillStyle = textColor;
-          ctx.fillRect(x, y, Math.max(4, len), barH);
+        const y = layout.topPadPx + slot * slotStep;
+        const barH = layout.useProportional
+          ? Math.max(0.95, Math.min(1.25, slotStep * 0.62))
+          : 1.25;
+
+        for (const seg of segments) {
+          const x = padLeft + seg.startCol * charScale;
+          if (x >= width - padRight) {
+            break;
+          }
+          const maxW = width - padRight - x;
+          const rawW = (seg.endCol - seg.startCol) * charScale;
+          const segW = Math.min(maxW, Math.max(1, rawW));
+          ctx.fillStyle = palette[seg.kind];
+          if (seg.kind === 'plain' || seg.kind === 'operator') {
+            ctx.globalAlpha = 0.36;
+          } else if (seg.kind === 'comment') {
+            ctx.globalAlpha = 0.4;
+          } else if (seg.kind === 'accent') {
+            ctx.globalAlpha = 0.72;
+          } else {
+            ctx.globalAlpha = 0.6;
+          }
+          const h = seg.kind === 'accent' ? Math.max(1.6, barH) : barH;
+          ctx.fillRect(x, y, segW, h);
         }
       }
+      ctx.globalAlpha = 1;
     });
   }
 
@@ -311,38 +638,46 @@ export class EditorMinimapComponent {
       try {
         target.releasePointerCapture(event.pointerId);
       } catch {
-        // Ignore if capture already released.
+        // Pointer may not have been captured.
       }
     }
   }
 
   onKeydown(event: KeyboardEvent): void {
-    const step = Math.max(1, Math.floor(this.visibleRows() / 2));
-    if (event.key === 'ArrowDown' || event.key === 'PageDown') {
+    const total = Math.max(1, this.totalLines());
+    const current = this.firstLine();
+    if (event.key === 'PageDown' || event.key === 'ArrowDown') {
       event.preventDefault();
-      this.scrollToLine.emit(Math.min(this.totalLines(), this.firstLine() + step));
-    } else if (event.key === 'ArrowUp' || event.key === 'PageUp') {
+      const step = event.key === 'PageDown' ? this.visibleRows() : 5;
+      this.scrollToLine.emit(Math.min(total, current + step));
+    } else if (event.key === 'PageUp' || event.key === 'ArrowUp') {
       event.preventDefault();
-      this.scrollToLine.emit(Math.max(1, this.firstLine() - step));
+      const step = event.key === 'PageUp' ? this.visibleRows() : 5;
+      this.scrollToLine.emit(Math.max(1, current - step));
     } else if (event.key === 'Home') {
       event.preventDefault();
       this.scrollToLine.emit(1);
     } else if (event.key === 'End') {
       event.preventDefault();
-      this.scrollToLine.emit(this.totalLines());
+      this.scrollToLine.emit(Math.max(1, total - this.visibleRows() + 1));
     }
   }
 
   private emitLineForPointer(event: PointerEvent): void {
-    const el = event.currentTarget as HTMLElement;
-    const rect = el.getBoundingClientRect();
-    if (rect.height <= 0) {
+    const el = this.containerRef()?.nativeElement;
+    if (!el) {
       return;
     }
-    const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    const rect = el.getBoundingClientRect();
+    const layout = this.minimapLayout();
+    const localY = event.clientY - rect.top - layout.topPadPx;
+    const ratio = Math.min(1, Math.max(0, localY / Math.max(1, layout.contentHeightPx)));
+    const total = Math.max(1, this.totalLines());
+    const visible = Math.max(1, this.visibleRows());
+    const maxFirstLine = Math.max(1, total - visible + 1);
     const targetLine = Math.max(
       1,
-      Math.min(this.totalLines(), Math.round(ratio * (this.totalLines() - 1)) + 1),
+      Math.min(maxFirstLine, Math.round(ratio * total - visible / 2) + 1),
     );
     this.scrollToLine.emit(targetLine);
   }

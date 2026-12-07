@@ -231,12 +231,63 @@ describe('Prompt 052: Git-Browser Complete Workflows & File-Compare UX', () => {
         lane: 1,
         colorIndex: 1,
         activeLanes: [0, 1],
-        edges: [{ fromLane: 1, toLane: 0, colorIndex: 1 }],
+        edges: [
+          { fromLane: 0, toLane: 0, colorIndex: 0 },
+          { fromLane: 1, toLane: 0, colorIndex: 1 },
+        ],
       },
     ];
     cmp.commitRows.set(synthRows);
     fixture.detectChanges();
     expect(cmp.commitRows().length).toBe(2);
+
+    // 6. Commit table row height matches Metro graph SVG height with seamless top/bottom bleed,
+    // compact dynamic graph column width, and concentric circle marker for checked-out HEAD.
+    cmp.status.set({
+      ...cmp.status(),
+      branch: 'main',
+      headHash: 'aaaa111',
+      detached: false,
+    });
+    fixture.detectChanges();
+
+    const tableModel = cmp.commitTableModel();
+    const bodyModel = tableModel.getBodyModel();
+    expect(bodyModel.getRowHeight(0)).toBe(26);
+    expect(cmp.commitTableOptions.horizontalBorderVisible).toBe(false);
+    expect(cmp.graphColumnWidthPx()).toBe(50);
+
+    const graphColRenderer = tableModel.getColumnDef(0)?.rendererMap?.body;
+    expect(graphColRenderer).toBeTruthy();
+
+    // Row 0 is checked-out HEAD -> concentric double circle (outer ring + inner dot).
+    const headCellHost = document.createElement('div');
+    graphColRenderer?.render(headCellHost, 0, 0, 'body', bodyModel, '', {} as never);
+    expect(headCellHost.querySelector('circle.dc-gb-head-ring')).toBeTruthy();
+    expect(headCellHost.querySelector('circle.dc-gb-head-dot')).toBeTruthy();
+
+    // Row 1 is a regular side-branch commit -> single dot + unbroken pass-through rail + bleed.
+    const cellHost = document.createElement('div');
+    graphColRenderer?.render(cellHost, 1, 0, 'body', bodyModel, '', {} as never);
+    const svg = cellHost.querySelector('svg.dc-gb-graph-svg');
+    expect(svg?.getAttribute('height')).toBe('26');
+    expect(cellHost.querySelector('circle.dc-gb-head-ring')).toBeFalsy();
+    const lines = Array.from(svg?.querySelectorAll('line') ?? []);
+    // Lane 0 passes straight through row 1 in one continuous rail (-0.5 -> 26.5) with zero gap.
+    expect(
+      lines.some((el) => el.getAttribute('y1') === '-0.5' && el.getAttribute('y2') === '26.5'),
+    ).toBe(true);
+    const bezier = svg?.querySelector('path')?.getAttribute('d') ?? '';
+    expect(bezier).toContain('L 11 26.5');
+
+    // Checked-out branch in the branch tree also carries the concentric circle marker.
+    cmp.branches.set([
+      { name: 'main', kind: 'local', isHead: true, targetHash: 'aaaa111' },
+      { name: 'feat/demo', kind: 'local', isHead: false, targetHash: 'cccc333' },
+    ]);
+    fixture.detectChanges();
+    const hostEl = fixture.nativeElement as HTMLElement;
+    expect(hostEl.querySelector('.dc-gb-tree-row.head .dc-gb-head-circle')).toBeTruthy();
   });
 
   it('virtualizes 5,000+ rows, highlights syntax tokens, preserves manual merge edits, syncs checkboxes, and supports Undo/Redo in FileCompareComponent', async () => {

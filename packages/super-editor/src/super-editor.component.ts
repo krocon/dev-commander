@@ -51,6 +51,11 @@ import {
 } from './editor-color-picker.component';
 import { buildEditorContextMenu, buildTabContextMenu } from './editor-context-menus.helper';
 import {
+  buildJsDocInsertionAtLine,
+  computeJsDocEnterAction,
+  isJsDocLanguage,
+} from './jsdoc.helper';
+import {
   compareEditorPos,
   expandPostfixClient,
   findMatchingBracketInLines,
@@ -66,6 +71,7 @@ import {
   EditorCodeLens,
   EditorCompletionItem,
   EditorCoverageLine,
+  EditorGitFileStatus,
   EditorGitHunk,
   EditorHoverCard,
   EditorInlayHint,
@@ -106,6 +112,7 @@ import {
   buildRenderedLines,
   tabScopeColorToken,
 } from './editor-render.helper';
+import { EditorImageMetrics, EditorImageViewerComponent } from './editor-image-viewer.component';
 import { EditorSvgPreviewComponent, SvgPreviewMode } from './editor-svg-preview.component';
 import { computePositionPixelOffset, wrappedOffsetToColumn } from './editor-wrap-layout';
 import {
@@ -115,8 +122,16 @@ import {
   StickyLine,
   computeFoldRangesClient,
   computeStickyLinesClient,
+  computeTabDisambiguators,
 } from './ide-features';
-import { PreviewImageLoader } from './preview-images';
+import {
+  ImageAssetLoader,
+  PreviewImageLoader,
+  formatImageByteSize,
+  imageFormatLabel,
+  isRasterImagePath,
+  isUnsupportedBinaryPath,
+} from './preview-images';
 import { DcSafeHtmlDirective } from './safe-html.directive';
 import { renderMarkdownGfm } from './structured-modes';
 
@@ -149,6 +164,7 @@ const IS_MAC =
     EditorHunkPeekComponent,
     EditorPeekZoneComponent,
     EditorClipboardPopupComponent,
+    EditorImageViewerComponent,
     EditorSvgPreviewComponent,
     DcSafeHtmlDirective,
     EditorFileTypePickerComponent,
@@ -181,9 +197,11 @@ const IS_MAC =
       <div class="se-tabbar">
         <div class="se-tabs" role="region" aria-label="Open editor buffers">
           @for (tab of orderedBuffers(); track tab.id) {
+            @let gitStatus = tabGitStatus(tab);
             <div
               class="se-tab"
               draggable="true"
+              [attr.data-git-status]="gitStatus !== 'clean' ? gitStatus : null"
               [class.active]="tab.id === activeBufferId()"
               [class.pinned]="isTabPinned(tab.id)"
               [class.preview]="previewBufferId() === tab.id"
@@ -197,7 +215,7 @@ const IS_MAC =
                 type="button"
                 class="se-tab-select"
                 [attr.aria-current]="tab.id === activeBufferId() ? 'page' : null"
-                [title]="tab.path ?? tab.title"
+                [title]="tabTooltip(tab, gitStatus)"
                 (click)="onTabSelect(tab.id)"
                 (dblclick)="promotePreviewTab(tab.id)"
               >
@@ -206,6 +224,12 @@ const IS_MAC =
                 }
                 <dc-file-icon [path]="tab.path ?? tab.title" [size]="14" />
                 <span class="se-tab-title">{{ tab.title }}</span>
+                @if (gitStatus !== 'clean') {
+                  <span class="se-sr-only"> ({{ tabGitStatusLabel(gitStatus) }})</span>
+                }
+                @if (tabDisambiguators().get(tab.id); as disambig) {
+                  <span class="se-tab-path">{{ disambig }}</span>
+                }
                 @if (tab.dirty) {
                   <span
                     class="se-dirty-dot"
@@ -271,7 +295,7 @@ const IS_MAC =
               }
             </div>
           }
-          @if (codeActionsOpen() || activeCodeActions().length > 0) {
+          @if (!isImageActiveBuffer() && (codeActionsOpen() || activeCodeActions().length > 0)) {
             <button
               type="button"
               class="se-lightbulb-btn"
@@ -283,39 +307,41 @@ const IS_MAC =
             </button>
           }
           <ng-content select="[dcEditorBreadcrumbs]" />
-          <button
-            type="button"
-            class="se-action-btn"
-            [class.active]="findOpen()"
-            aria-label="Toggle Find and Replace"
-            title="Find / Replace (Cmd+F)"
-            (click)="openFind(false)"
-          >
-            <dc-icon name="search" [size]="16" />
-            <span>Find</span>
-          </button>
-          <button
-            type="button"
-            class="se-icon-btn"
-            [class.active]="wordWrap()"
-            [attr.aria-pressed]="wordWrap()"
-            aria-label="Toggle word wrap"
-            title="Toggle Soft Word Wrap (Alt+Z)"
-            (click)="wordWrap.set(!wordWrap())"
-          >
-            <dc-icon name="word-wrap" [size]="16" />
-          </button>
-          <button
-            type="button"
-            class="se-icon-btn"
-            [class.active]="minimapEnabled()"
-            [attr.aria-pressed]="minimapEnabled()"
-            aria-label="Toggle code minimap"
-            title="Toggle Minimap"
-            (click)="minimapEnabled.set(!minimapEnabled())"
-          >
-            <dc-icon name="minimap" [size]="16" />
-          </button>
+          @if (!isImageActiveBuffer()) {
+            <button
+              type="button"
+              class="se-action-btn"
+              [class.active]="findOpen()"
+              aria-label="Toggle Find and Replace"
+              title="Find / Replace (Cmd+F)"
+              (click)="openFind(false)"
+            >
+              <dc-icon name="search" [size]="16" />
+              <span>Find</span>
+            </button>
+            <button
+              type="button"
+              class="se-icon-btn"
+              [class.active]="wordWrap()"
+              [attr.aria-pressed]="wordWrap()"
+              aria-label="Toggle word wrap"
+              title="Toggle Soft Word Wrap (Alt+Z)"
+              (click)="wordWrap.set(!wordWrap())"
+            >
+              <dc-icon name="word-wrap" [size]="16" />
+            </button>
+            <button
+              type="button"
+              class="se-icon-btn"
+              [class.active]="minimapEnabled()"
+              [attr.aria-pressed]="minimapEnabled()"
+              aria-label="Toggle code minimap"
+              title="Toggle Minimap"
+              (click)="minimapEnabled.set(!minimapEnabled())"
+            >
+              <dc-icon name="minimap" [size]="16" />
+            </button>
+          }
           <button
             type="button"
             class="se-action-btn"
@@ -333,9 +359,9 @@ const IS_MAC =
 
       <!-- Guardrail, Read-Only & Collaboration Banners (Prompts 035 & 044) -->
       <dc-editor-banners
-        [largeFileMode]="largeFileMode()"
+        [largeFileMode]="isImageActiveBuffer() ? false : largeFileMode()"
         [lineCount]="primaryFrame()?.totalLines ?? 0"
-        [readOnlyHint]="readOnlyHint()"
+        [readOnlyHint]="isImageActiveBuffer() ? null : readOnlyHint()"
         [followingUser]="followingUser()"
         [followPaused]="followPaused()"
         (reenableFeatures)="reenableLargeFileFeatures()"
@@ -344,7 +370,7 @@ const IS_MAC =
       />
 
       <!-- Inline Find & Replace Bar -->
-      @if (findOpen()) {
+      @if (findOpen() && !isImageActiveBuffer()) {
         <dc-editor-find-bar
           [query]="searchQuery()"
           [replaceText]="replaceText()"
@@ -363,7 +389,7 @@ const IS_MAC =
       }
 
       <!-- Sticky Scroll Scope Header Bar (Prompt 022) -->
-      @if (stickyScrollEnabled() && activeStickyLines().length > 0) {
+      @if (!isImageActiveBuffer() && stickyScrollEnabled() && activeStickyLines().length > 0) {
         <dc-editor-sticky-bar
           [lines]="activeStickyLines()"
           (lineSelected)="goToPosition($event, 1)"
@@ -733,6 +759,7 @@ const IS_MAC =
             @if (minimapVisible()) {
               <dc-editor-minimap
                 [lines]="minimapSampleLines()"
+                [language]="primaryFrame()?.language ?? 'plainText'"
                 [totalLines]="primaryFrame()?.totalLines ?? 1"
                 [firstLine]="primaryFirstLine()"
                 [visibleRows]="effectiveVisibleRows()"
@@ -743,7 +770,17 @@ const IS_MAC =
           </div>
         </ng-template>
 
-        @if (isSvgActiveBuffer() && svgViewMode() === 'preview') {
+        @if (isImageActiveBuffer() && !splitEnabled()) {
+          <div class="se-pane se-pane-primary">
+            <dc-editor-image-viewer
+              [filePath]="activeBuffer()?.path ?? null"
+              [fileName]="activeBuffer()?.title ?? 'image'"
+              [assetLoader]="imageAssetLoader"
+              [previewLoader]="previewImageLoader"
+              (metricsChange)="onActiveImageMetricsChange($event)"
+            />
+          </div>
+        } @else if (isSvgActiveBuffer() && svgViewMode() === 'preview') {
           <div class="se-pane se-pane-primary">
             <dc-editor-svg-preview
               [source]="activeBufferFullText()"
@@ -806,7 +843,17 @@ const IS_MAC =
             (ratioChange)="splitRatio.set($event)"
           >
             <div dcSplitFirst class="se-pane se-pane-primary">
-              <ng-container [ngTemplateOutlet]="primaryPaneTpl" />
+              @if (isImageActiveBuffer()) {
+                <dc-editor-image-viewer
+                  [filePath]="activeBuffer()?.path ?? null"
+                  [fileName]="activeBuffer()?.title ?? 'image'"
+                  [assetLoader]="imageAssetLoader"
+                  [previewLoader]="previewImageLoader"
+                  (metricsChange)="onActiveImageMetricsChange($event)"
+                />
+              } @else {
+                <ng-container [ngTemplateOutlet]="primaryPaneTpl" />
+              }
             </div>
 
             <div
@@ -815,12 +862,19 @@ const IS_MAC =
               [class.se-pane-dimmed]="dimInactivePane() && activePane() === 'primary'"
             >
               <div class="se-split-header">
-                <span class="se-split-title">
+                <span
+                  class="se-split-title"
+                  [attr.data-git-status]="
+                    secondaryBufferGitStatus() !== 'clean' ? secondaryBufferGitStatus() : null
+                  "
+                >
                   {{ secondaryBufferTitle() }}
-                  <span class="se-split-caret-meta">
-                    Ln {{ secondaryFrame()?.caret?.line ?? 1 }}, Col
-                    {{ secondaryFrame()?.caret?.column ?? 1 }}
-                  </span>
+                  @if (!isImageSecondaryBuffer()) {
+                    <span class="se-split-caret-meta">
+                      Ln {{ secondaryFrame()?.caret?.line ?? 1 }}, Col
+                      {{ secondaryFrame()?.caret?.column ?? 1 }}
+                    </span>
+                  }
                 </span>
                 <div class="se-split-header-actions">
                   @if (secondaryBufferIsMoved()) {
@@ -845,152 +899,161 @@ const IS_MAC =
                 </div>
               </div>
               <div class="se-pane-body">
-                <div class="se-viewport-column">
-                  <div
-                    #secondaryViewport
-                    id="se-secondary-viewport"
-                    class="se-viewport"
-                    [class.se-pane-focused]="
-                      splitEnabled() && activePane() === 'secondary' && secondaryFocused()
-                    "
-                    [style.--se-line-height-px.px]="lineHeightPx()"
-                    role="textbox"
-                    aria-multiline="true"
-                    [attr.aria-readonly]="readOnly()"
-                    aria-label="Secondary split code editor"
-                    (wheel)="onViewportWheel($event, 'secondary')"
-                    (mousedown)="onViewportMouseDown($event, 'secondary')"
-                    (click)="onViewportClick($event, 'secondary')"
-                    (pointerdown)="onViewportPointerDown($event, 'secondary')"
-                    (pointermove)="onViewportPointerMove($event, 'secondary')"
-                    (pointerup)="onViewportPointerUp($event, 'secondary')"
-                  >
-                    <textarea
-                      #secondaryImeInput
-                      class="se-ime-capture"
-                      data-dc-editor-surface="true"
-                      aria-label="Secondary split code editor input"
+                @if (isImageSecondaryBuffer()) {
+                  <dc-editor-image-viewer
+                    [filePath]="secondaryBuffer()?.path ?? null"
+                    [fileName]="secondaryBuffer()?.title ?? 'image'"
+                    [assetLoader]="imageAssetLoader"
+                    [previewLoader]="previewImageLoader"
+                  />
+                } @else {
+                  <div class="se-viewport-column">
+                    <div
+                      #secondaryViewport
+                      id="se-secondary-viewport"
+                      class="se-viewport"
+                      [class.se-pane-focused]="
+                        splitEnabled() && activePane() === 'secondary' && secondaryFocused()
+                      "
+                      [style.--se-line-height-px.px]="lineHeightPx()"
+                      role="textbox"
+                      aria-multiline="true"
                       [attr.aria-readonly]="readOnly()"
-                      [style.top.px]="secondaryImeTopPx()"
-                      [style.left.px]="secondaryImeLeftPx()"
-                      autocomplete="off"
-                      autocorrect="off"
-                      autocapitalize="off"
-                      writingsuggestions="false"
-                      spellcheck="false"
-                      (focus)="onImeFocus('secondary')"
-                      (blur)="onImeBlur('secondary')"
-                      (compositionstart)="onCompositionStart()"
-                      (compositionend)="onCompositionEnd($event, 'secondary')"
-                      (input)="onImeInput($event, 'secondary')"
-                      (paste)="onImePaste($event, 'secondary')"
-                      (copy)="onImeCopy($event, 'secondary')"
-                      (cut)="onImeCut($event, 'secondary')"
-                      (keydown)="onEditorKeydown($event, 'secondary')"
-                    ></textarea>
+                      aria-label="Secondary split code editor"
+                      (wheel)="onViewportWheel($event, 'secondary')"
+                      (mousedown)="onViewportMouseDown($event, 'secondary')"
+                      (click)="onViewportClick($event, 'secondary')"
+                      (pointerdown)="onViewportPointerDown($event, 'secondary')"
+                      (pointermove)="onViewportPointerMove($event, 'secondary')"
+                      (pointerup)="onViewportPointerUp($event, 'secondary')"
+                    >
+                      <textarea
+                        #secondaryImeInput
+                        class="se-ime-capture"
+                        data-dc-editor-surface="true"
+                        aria-label="Secondary split code editor input"
+                        [attr.aria-readonly]="readOnly()"
+                        [style.top.px]="secondaryImeTopPx()"
+                        [style.left.px]="secondaryImeLeftPx()"
+                        autocomplete="off"
+                        autocorrect="off"
+                        autocapitalize="off"
+                        writingsuggestions="false"
+                        spellcheck="false"
+                        (focus)="onImeFocus('secondary')"
+                        (blur)="onImeBlur('secondary')"
+                        (compositionstart)="onCompositionStart()"
+                        (compositionend)="onCompositionEnd($event, 'secondary')"
+                        (input)="onImeInput($event, 'secondary')"
+                        (paste)="onImePaste($event, 'secondary')"
+                        (copy)="onImeCopy($event, 'secondary')"
+                        (cut)="onImeCut($event, 'secondary')"
+                        (keydown)="onEditorKeydown($event, 'secondary')"
+                      ></textarea>
 
-                    @for (line of secondaryLines(); track line.lineNumber) {
+                      @for (line of secondaryLines(); track line.lineNumber) {
+                        <div
+                          class="se-row"
+                          [attr.data-line]="line.lineNumber"
+                          [class.active-line]="line.isActiveLine"
+                        >
+                          <div
+                            class="se-gutter"
+                            (pointerdown)="onGutterPointerDown($event, line, 'secondary')"
+                          >
+                            <span class="se-linenum">{{ line.displayLineNumber }}</span>
+                          </div>
+                          <div
+                            class="se-code-line"
+                            [class.se-code-wrapped]="wordWrap()"
+                            [attr.data-line]="line.lineNumber"
+                            (pointerdown)="onCodeLinePointerDown($event, line, 'secondary')"
+                          >
+                            @for (rect of line.selectionRects; track $index) {
+                              <span
+                                class="se-sel-rect"
+                                [style.top.px]="rect.topPx"
+                                [style.height.px]="lineHeightPx()"
+                                [style.left.px]="rect.startVisualCol * charWidthPx() + 12"
+                                [style.width.px]="rect.widthVisualCols * charWidthPx()"
+                                aria-hidden="true"
+                              ></span>
+                            }
+                            @for (wrapRow of line.wrapRows; track wrapRow.rowIndex) {
+                              <span class="se-wrap-row">
+                                @for (seg of wrapRow.segments; track seg.key) {
+                                  <span
+                                    [class]="
+                                      seg.tokenClass +
+                                      (seg.decoClass ? ' ' + seg.decoClass : '') +
+                                      (seg.bracketClass ? ' ' + seg.bracketClass : '')
+                                    "
+                                    >{{ seg.text }}</span
+                                  >
+                                }
+                                @if (wrapRow.segments.length === 0) {
+                                  <span class="se-empty-line">&nbsp;</span>
+                                }
+                              </span>
+                            }
+                            @for (coord of line.caretCoords; track $index) {
+                              <span
+                                class="se-caret"
+                                [class.block]="blockCaret()"
+                                [style.top.px]="coord.topPx + 1"
+                                [style.height.px]="lineHeightPx() - 2"
+                                [style.left.px]="coord.leftPx + 12"
+                                aria-hidden="true"
+                              ></span>
+                            }
+                          </div>
+                        </div>
+                      }
+                    </div>
+
+                    @if (!wordWrap() && secondaryMaxFirstCol() > 0) {
                       <div
-                        class="se-row"
-                        [attr.data-line]="line.lineNumber"
-                        [class.active-line]="line.isActiveLine"
+                        class="se-hscroll"
+                        role="scrollbar"
+                        aria-label="Secondary horizontal editor scrollbar"
+                        aria-controls="se-secondary-viewport"
+                        aria-orientation="horizontal"
+                        [attr.aria-valuemin]="0"
+                        [attr.aria-valuemax]="secondaryMaxFirstCol()"
+                        [attr.aria-valuenow]="secondaryFirstCol()"
+                        (pointerdown)="onHScrollPointerDown($event, 'secondary')"
+                        (pointermove)="onHScrollPointerMove($event, 'secondary')"
+                        (pointerup)="onHScrollPointerUp($event)"
                       >
                         <div
-                          class="se-gutter"
-                          (pointerdown)="onGutterPointerDown($event, line, 'secondary')"
-                        >
-                          <span class="se-linenum">{{ line.displayLineNumber }}</span>
-                        </div>
-                        <div
-                          class="se-code-line"
-                          [class.se-code-wrapped]="wordWrap()"
-                          [attr.data-line]="line.lineNumber"
-                          (pointerdown)="onCodeLinePointerDown($event, line, 'secondary')"
-                        >
-                          @for (rect of line.selectionRects; track $index) {
-                            <span
-                              class="se-sel-rect"
-                              [style.top.px]="rect.topPx"
-                              [style.height.px]="lineHeightPx()"
-                              [style.left.px]="rect.startVisualCol * charWidthPx() + 12"
-                              [style.width.px]="rect.widthVisualCols * charWidthPx()"
-                              aria-hidden="true"
-                            ></span>
-                          }
-                          @for (wrapRow of line.wrapRows; track wrapRow.rowIndex) {
-                            <span class="se-wrap-row">
-                              @for (seg of wrapRow.segments; track seg.key) {
-                                <span
-                                  [class]="
-                                    seg.tokenClass +
-                                    (seg.decoClass ? ' ' + seg.decoClass : '') +
-                                    (seg.bracketClass ? ' ' + seg.bracketClass : '')
-                                  "
-                                  >{{ seg.text }}</span
-                                >
-                              }
-                              @if (wrapRow.segments.length === 0) {
-                                <span class="se-empty-line">&nbsp;</span>
-                              }
-                            </span>
-                          }
-                          @for (coord of line.caretCoords; track $index) {
-                            <span
-                              class="se-caret"
-                              [class.block]="blockCaret()"
-                              [style.top.px]="coord.topPx + 1"
-                              [style.height.px]="lineHeightPx() - 2"
-                              [style.left.px]="coord.leftPx + 12"
-                              aria-hidden="true"
-                            ></span>
-                          }
-                        </div>
+                          class="se-hscroll-thumb"
+                          [style.left.%]="secondaryHScrollLeftPct()"
+                          [style.width.%]="secondaryHScrollWidthPct()"
+                        ></div>
                       </div>
                     }
                   </div>
 
-                  @if (!wordWrap() && secondaryMaxFirstCol() > 0) {
-                    <div
-                      class="se-hscroll"
-                      role="scrollbar"
-                      aria-label="Secondary horizontal editor scrollbar"
-                      aria-controls="se-secondary-viewport"
-                      aria-orientation="horizontal"
-                      [attr.aria-valuemin]="0"
-                      [attr.aria-valuemax]="secondaryMaxFirstCol()"
-                      [attr.aria-valuenow]="secondaryFirstCol()"
-                      (pointerdown)="onHScrollPointerDown($event, 'secondary')"
-                      (pointermove)="onHScrollPointerMove($event, 'secondary')"
-                      (pointerup)="onHScrollPointerUp($event)"
-                    >
-                      <div
-                        class="se-hscroll-thumb"
-                        [style.left.%]="secondaryHScrollLeftPct()"
-                        [style.width.%]="secondaryHScrollWidthPct()"
-                      ></div>
-                    </div>
-                  }
-                </div>
-
-                <div
-                  class="se-vscroll"
-                  role="scrollbar"
-                  aria-label="Secondary vertical editor scrollbar"
-                  aria-controls="se-secondary-viewport"
-                  aria-orientation="vertical"
-                  [attr.aria-valuemin]="1"
-                  [attr.aria-valuemax]="secondaryFrame()?.totalLines ?? 1"
-                  [attr.aria-valuenow]="secondaryFirstLine()"
-                  (pointerdown)="onVScrollPointerDown($event, 'secondary')"
-                  (pointermove)="onVScrollPointerMove($event, 'secondary')"
-                  (pointerup)="onVScrollPointerUp($event)"
-                >
                   <div
-                    class="se-vscroll-thumb"
-                    [style.top.%]="secondaryVScrollTopPct()"
-                    [style.height.%]="secondaryVScrollHeightPct()"
-                  ></div>
-                </div>
+                    class="se-vscroll"
+                    role="scrollbar"
+                    aria-label="Secondary vertical editor scrollbar"
+                    aria-controls="se-secondary-viewport"
+                    aria-orientation="vertical"
+                    [attr.aria-valuemin]="1"
+                    [attr.aria-valuemax]="secondaryFrame()?.totalLines ?? 1"
+                    [attr.aria-valuenow]="secondaryFirstLine()"
+                    (pointerdown)="onVScrollPointerDown($event, 'secondary')"
+                    (pointermove)="onVScrollPointerMove($event, 'secondary')"
+                    (pointerup)="onVScrollPointerUp($event)"
+                  >
+                    <div
+                      class="se-vscroll-thumb"
+                      [style.top.%]="secondaryVScrollTopPct()"
+                      [style.height.%]="secondaryVScrollHeightPct()"
+                    ></div>
+                  </div>
+                }
               </div>
             </div>
           </dc-split-pane>
@@ -1094,86 +1157,105 @@ const IS_MAC =
       }
       @if (showStatusBar()) {
         <footer class="se-status" aria-label="Editor status bar">
-          <div class="se-status-left">
-            <span class="se-status-item">{{ caretLabel() }}</span>
-            @if (selectionLabel(); as selInfo) {
-              <span class="se-status-item se-status-accent">{{ selInfo }}</span>
-            }
-          </div>
-          <div class="se-status-right">
-            <button
-              type="button"
-              class="se-status-btn se-lock-btn"
-              [class.active]="readOnly()"
-              [attr.aria-pressed]="readOnly()"
-              [attr.aria-label]="readOnly() ? 'Disable read-only mode' : 'Enable read-only mode'"
-              [title]="readOnly() ? 'Read-Only (click to unlock)' : 'Writable (click to lock)'"
-              (click)="toggleReadOnly()"
-            >
-              <dc-icon
-                [name]="readOnly() ? 'lock' : 'unlock'"
-                [size]="11"
-                [tone]="readOnly() ? 'warning' : 'muted'"
-              />
-              <span>{{ readOnly() ? 'Read-Only' : 'RW' }}</span>
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              aria-label="Cycle line number mode"
-              title="Cycle Absolute / Relative / Hybrid line numbers"
-              (click)="cycleLineNumberMode()"
-            >
-              Ln: {{ lineNumberMode() }}
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              [class.active]="activeBufferHasFileTypeOverride()"
-              aria-label="Override file type"
-              title="Click to Override File Type"
-              (click)="openActiveFileTypePicker()"
-            >
-              {{ languageLabel() }}
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              [class.active]="encodingPickerOpen()"
-              aria-label="Change file encoding"
-              title="Reopen or Save with Encoding"
-              (click)="toggleEncodingPicker()"
-            >
-              {{ encodingLabel() }}
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              aria-label="Toggle line ending"
-              title="Click to cycle LF / CRLF / CR"
-              (click)="cycleLineEnding()"
-            >
-              {{ lineEndingLabel() }}
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              aria-label="Toggle indentation style"
-              title="Click to toggle spaces and tabs"
-              (click)="toggleIndentStyle()"
-            >
-              {{ indentLabel() }}
-            </button>
-            <button
-              type="button"
-              class="se-status-btn"
-              aria-label="Reset editor font size"
-              title="Cmd/Ctrl+Wheel to zoom; click to reset"
-              (click)="fontSize.set(13)"
-            >
-              {{ fontSize() }}px
-            </button>
-          </div>
+          @if (isImageActiveBuffer()) {
+            <div class="se-status-left">
+              @if (activeImageDimensionsLabel(); as dims) {
+                <span class="se-status-item">{{ dims }}</span>
+              }
+              @if (activeImageByteSizeLabel(); as bytes) {
+                <span class="se-status-item">{{ bytes }}</span>
+              }
+            </div>
+            <div class="se-status-right">
+              @if (activeImageMetrics(); as img) {
+                <span class="se-status-item">{{
+                  img.fitMode ? 'Fit (' + img.zoomPct + '%)' : img.zoomPct + '%'
+                }}</span>
+              }
+              <span class="se-status-item">{{ activeImageFormatLabel() }} Image</span>
+            </div>
+          } @else {
+            <div class="se-status-left">
+              <span class="se-status-item">{{ caretLabel() }}</span>
+              @if (selectionLabel(); as selInfo) {
+                <span class="se-status-item se-status-accent">{{ selInfo }}</span>
+              }
+            </div>
+            <div class="se-status-right">
+              <button
+                type="button"
+                class="se-status-btn se-lock-btn"
+                [class.active]="readOnly()"
+                [attr.aria-pressed]="readOnly()"
+                [attr.aria-label]="readOnly() ? 'Disable read-only mode' : 'Enable read-only mode'"
+                [title]="readOnly() ? 'Read-Only (click to unlock)' : 'Writable (click to lock)'"
+                (click)="toggleReadOnly()"
+              >
+                <dc-icon
+                  [name]="readOnly() ? 'lock' : 'unlock'"
+                  [size]="11"
+                  [tone]="readOnly() ? 'warning' : 'muted'"
+                />
+                <span>{{ readOnly() ? 'Read-Only' : 'RW' }}</span>
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                aria-label="Cycle line number mode"
+                title="Cycle Absolute / Relative / Hybrid line numbers"
+                (click)="cycleLineNumberMode()"
+              >
+                Ln: {{ lineNumberMode() }}
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                [class.active]="activeBufferHasFileTypeOverride()"
+                aria-label="Override file type"
+                title="Click to Override File Type"
+                (click)="openActiveFileTypePicker()"
+              >
+                {{ languageLabel() }}
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                [class.active]="encodingPickerOpen()"
+                aria-label="Change file encoding"
+                title="Reopen or Save with Encoding"
+                (click)="toggleEncodingPicker()"
+              >
+                {{ encodingLabel() }}
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                aria-label="Toggle line ending"
+                title="Click to cycle LF / CRLF / CR"
+                (click)="cycleLineEnding()"
+              >
+                {{ lineEndingLabel() }}
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                aria-label="Toggle indentation style"
+                title="Click to toggle spaces and tabs"
+                (click)="toggleIndentStyle()"
+              >
+                {{ indentLabel() }}
+              </button>
+              <button
+                type="button"
+                class="se-status-btn"
+                aria-label="Reset editor font size"
+                title="Cmd/Ctrl+Wheel to zoom; click to reset"
+                (click)="fontSize.set(13)"
+              >
+                {{ fontSize() }}px
+              </button>
+            </div>
+          }
         </footer>
       }
 
@@ -1336,7 +1418,7 @@ const IS_MAC =
 
     .se-tab.active {
       background: var(--ed-bg);
-      color: var(--dc-text);
+      color: var(--ed-text);
       font-weight: 600;
       z-index: 2;
       border: 1px solid var(--dc-border-subtle);
@@ -1351,6 +1433,49 @@ const IS_MAC =
 
     .se-tab.preview .se-tab-title {
       font-style: italic;
+    }
+
+    .se-tab[data-git-status='modified'] .se-tab-title,
+    .se-split-title[data-git-status='modified'] {
+      color: var(--dc-vcs-modified);
+    }
+
+    .se-tab[data-git-status='added'] .se-tab-title,
+    .se-split-title[data-git-status='added'] {
+      color: var(--dc-vcs-added);
+    }
+
+    .se-tab[data-git-status='untracked'] .se-tab-title,
+    .se-split-title[data-git-status='untracked'] {
+      color: var(--dc-vcs-untracked);
+    }
+
+    .se-tab[data-git-status='conflict'] .se-tab-title,
+    .se-split-title[data-git-status='conflict'] {
+      color: var(--dc-vcs-conflict);
+    }
+
+    .se-tab[data-git-status='deleted'] .se-tab-title,
+    .se-split-title[data-git-status='deleted'] {
+      color: var(--dc-vcs-deleted);
+    }
+
+    .se-tab[data-git-status='ignored'] .se-tab-title,
+    .se-split-title[data-git-status='ignored'] {
+      color: var(--dc-vcs-ignored);
+    }
+
+    .se-tab[data-git-status='renamed'] .se-tab-title,
+    .se-split-title[data-git-status='renamed'] {
+      color: var(--dc-vcs-renamed);
+    }
+
+    .se-tab-path {
+      color: var(--dc-text-muted);
+      font-size: 11px;
+      font-weight: 400;
+      opacity: 0.85;
+      white-space: nowrap;
     }
 
     .se-tab-select {
@@ -2152,6 +2277,13 @@ const IS_MAC =
       font-style: var(--syn-comment-style, italic);
       text-decoration: var(--syn-comment-deco, none);
     }
+    .syn-todo {
+      color: var(--ed-token-todo, var(--dc-accent));
+      background: var(--ed-token-todo-bg, transparent);
+      font-weight: var(--ed-token-todo-weight, 500);
+      font-style: var(--ed-token-todo-style, italic);
+      text-decoration: var(--ed-token-todo-deco, none);
+    }
     .syn-operator {
       color: var(--syn-operator);
       background: var(--syn-operator-bg, transparent);
@@ -2407,6 +2539,7 @@ export class SuperEditorComponent {
   readonly fontSize = model<number>(13);
 
   // External IDE data overlays (Git, Debugger, Test Coverage, Diagnostics, Collaboration)
+  readonly gitFileStatuses = input<ReadonlyMap<string, EditorGitFileStatus>>(new Map());
   readonly gitHunks = input<readonly EditorGitHunk[]>([]);
   readonly blameAnnotations = input<readonly EditorBlameAnnotation[]>([]);
   readonly breakpoints = input<readonly EditorBreakpoint[]>([]);
@@ -2455,6 +2588,7 @@ export class SuperEditorComponent {
 
   readonly activeBufferChange = output<BufferSummary | null>();
   readonly activeFrameChange = output<ViewportFrame | null>();
+  readonly activeImageMetricsChange = output<EditorImageMetrics | null>();
   readonly bufferSaved = output<BufferSummary>();
   readonly runScript = output<string>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
@@ -2547,7 +2681,7 @@ export class SuperEditorComponent {
     { id: 'split', label: 'Split' },
     { id: 'preview', label: 'Preview' },
   ];
-  readonly markdownViewMode = signal<MarkdownPreviewMode>('split');
+  readonly markdownViewMode = model<MarkdownPreviewMode>('split');
   readonly markdownModes: readonly {
     readonly id: MarkdownPreviewMode;
     readonly icon: DcIconName;
@@ -2725,6 +2859,39 @@ export class SuperEditorComponent {
     () => this.buffers().find((b) => b.id === this.activeBufferId()) ?? null,
   );
 
+  readonly activeImageMetrics = signal<EditorImageMetrics | null>(null);
+  readonly isImageActiveBuffer = computed(() => {
+    const buf = this.activeBuffer();
+    return Boolean(buf && isRasterImagePath(buf.path ?? buf.title));
+  });
+
+  readonly secondaryBuffer = computed(() => {
+    const id = this.secondaryBufferId() ?? this.activeBufferId();
+    return this.buffers().find((b) => b.id === id) ?? null;
+  });
+
+  readonly isImageSecondaryBuffer = computed(() => {
+    const buf = this.secondaryBuffer();
+    return Boolean(buf && isRasterImagePath(buf.path ?? buf.title));
+  });
+
+  readonly activeImageFormatLabel = computed(() => {
+    const buf = this.activeBuffer();
+    return imageFormatLabel(buf?.path ?? buf?.title, this.activeImageMetrics()?.mime ?? null);
+  });
+
+  readonly activeImageDimensionsLabel = computed(() => {
+    const img = this.activeImageMetrics();
+    return img?.naturalWidth && img?.naturalHeight
+      ? `${img.naturalWidth} x ${img.naturalHeight} px`
+      : null;
+  });
+
+  readonly activeImageByteSizeLabel = computed(() => {
+    const len = this.activeImageMetrics()?.byteLen ?? null;
+    return len !== null && len > 0 ? formatImageByteSize(len) : null;
+  });
+
   readonly isSvgActiveBuffer = computed(() => {
     const buf = this.activeBuffer();
     const target = (buf?.path ?? buf?.title ?? '').toLowerCase();
@@ -2742,6 +2909,11 @@ export class SuperEditorComponent {
   /** Loads relative README images from disk when the backend supports it (desktop only). */
   readonly previewImageLoader: PreviewImageLoader | null = this.backend.readPreviewImage
     ? (path) => this.backend.readPreviewImage?.(path) ?? Promise.resolve(null)
+    : null;
+
+  /** Loads full image files with metadata for the dedicated image viewer. */
+  readonly imageAssetLoader: ImageAssetLoader | null = this.backend.readImageAsset
+    ? (path) => this.backend.readImageAsset!(path)
     : null;
 
   readonly markdownPreviewHtml = computed(() => {
@@ -2775,9 +2947,16 @@ export class SuperEditorComponent {
     return [...pool.filter((b) => pinned.has(b.id)), ...pool.filter((b) => !pinned.has(b.id))];
   });
 
+  readonly tabDisambiguators = computed(() => computeTabDisambiguators(this.orderedBuffers()));
+
   readonly secondaryBufferTitle = computed(() => {
     const id = this.secondaryBufferId() ?? this.activeBufferId();
     return this.buffers().find((b) => b.id === id)?.title ?? 'Split View';
+  });
+
+  readonly secondaryBufferGitStatus = computed<EditorGitFileStatus>(() => {
+    const buf = this.secondaryBuffer();
+    return buf ? this.tabGitStatus(buf) : 'clean';
   });
 
   readonly foldRanges = computed<readonly FoldRange[]>(() => {
@@ -3123,6 +3302,12 @@ export class SuperEditorComponent {
       this.activeFrameChange.emit(this.primaryFrame());
     });
     effect(() => {
+      if (!this.isImageActiveBuffer()) {
+        this.activeImageMetrics.set(null);
+        this.activeImageMetricsChange.emit(null);
+      }
+    });
+    effect(() => {
       // Reset follow-paused banner whenever a new participant is followed
       this.followingUser();
       this.followPaused.set(false);
@@ -3234,6 +3419,61 @@ export class SuperEditorComponent {
     return tabScopeColorToken(path);
   }
 
+  tabGitStatus(tab: BufferSummary): EditorGitFileStatus {
+    const rawPath = tab.path;
+    if (!rawPath) {
+      return 'clean';
+    }
+    const gitMap = this.gitFileStatuses();
+    if (gitMap.size === 0) {
+      return 'clean';
+    }
+    const norm = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const direct = gitMap.get(rawPath) ?? gitMap.get(norm);
+    if (direct) {
+      return direct;
+    }
+    for (const [key, status] of gitMap) {
+      if (status !== 'untracked') {
+        continue;
+      }
+      const prefix = key.endsWith('/') ? key : `${key}/`;
+      if (norm.startsWith(prefix)) {
+        return 'untracked';
+      }
+    }
+    return 'clean';
+  }
+
+  tabGitStatusLabel(status: EditorGitFileStatus): string {
+    switch (status) {
+      case 'modified':
+        return 'Modified in Git';
+      case 'added':
+        return 'Added in Git';
+      case 'untracked':
+        return 'Unversioned in Git';
+      case 'conflict':
+        return 'Git merge conflict';
+      case 'deleted':
+        return 'Deleted in Git';
+      case 'ignored':
+        return 'Ignored by Git';
+      case 'renamed':
+        return 'Renamed in Git';
+      default:
+        return '';
+    }
+  }
+
+  tabTooltip(tab: BufferSummary, status: EditorGitFileStatus): string {
+    const base = tab.path ?? tab.title;
+    if (status === 'clean') {
+      return base;
+    }
+    return `${base} (${this.tabGitStatusLabel(status)})`;
+  }
+
   isTabPinned(bufferId: string): boolean {
     return this.pinnedTabIds().includes(bufferId);
   }
@@ -3273,15 +3513,26 @@ export class SuperEditorComponent {
     return summary;
   }
 
+  onActiveImageMetricsChange(metrics: EditorImageMetrics): void {
+    if (!this.isImageActiveBuffer()) {
+      return;
+    }
+    this.activeImageMetrics.set(metrics);
+    this.activeImageMetricsChange.emit(metrics);
+  }
+
   async reopenClosedTab(): Promise<void> {
     const rec = this.closedTabStack.pop();
     if (!rec) return;
-    const summary = await this.backend.createBuffer({
-      title: rec.title,
-      path: rec.path,
-      text: rec.text,
-      language: rec.language,
-    });
+    const summary =
+      rec.path && isRasterImagePath(rec.path)
+        ? await this.backend.openBuffer(rec.path)
+        : await this.backend.createBuffer({
+            title: rec.title,
+            path: rec.path,
+            text: rec.text,
+            language: rec.language,
+          });
     await this.refreshBufferList();
     await this.selectBuffer(summary.id);
   }
@@ -3347,6 +3598,29 @@ export class SuperEditorComponent {
     if (!this.splitEnabled()) {
       await this.toggleSplitView();
     }
+  }
+
+  async openFileInRightSplit(path: string, initialText?: string): Promise<BufferSummary> {
+    const norm = path.replace(/\\/g, '/');
+    const existing = this.buffers().find(
+      (b) => (b.path ?? '').replace(/\\/g, '/') === norm || b.id === path,
+    );
+    let targetId: string;
+    if (existing) {
+      targetId = existing.id;
+    } else {
+      const summary = await this.backend.openBuffer(path, initialText);
+      await this.refreshBufferList();
+      targetId = summary.id;
+    }
+    if (!this.activeBufferId()) {
+      await this.selectBuffer(targetId);
+    }
+    this.splitDirection.set('horizontal');
+    this.splitEnabled.set(true);
+    this.secondaryBufferId.set(targetId);
+    await this.refreshSecondaryFrame();
+    return this.buffers().find((b) => b.id === targetId) ?? this.buffers()[0];
   }
 
   async saveAllBuffers(): Promise<number> {
@@ -3416,7 +3690,16 @@ export class SuperEditorComponent {
     this.activeCodeActions.set([]);
     await this.refreshBufferList();
     const targetBuf = this.buffers().find((b) => b.id === bufferId);
-    if (targetBuf?.truncated || targetBuf?.readOnly) {
+    const targetIsImage = Boolean(
+      targetBuf && isRasterImagePath(targetBuf.path ?? targetBuf.title),
+    );
+    if (targetIsImage) {
+      this.readOnly.set(true);
+      this.readOnlyHint.set(null);
+      this.findOpen.set(false);
+      this.replaceOpen.set(false);
+      this.searchMatches.set([]);
+    } else if (targetBuf?.truncated || targetBuf?.readOnly) {
       this.readOnly.set(true);
       this.readOnlyHint.set(
         targetBuf.largeFileWarning ?? 'Buffer is opened in read-only mode to prevent data loss.',
@@ -3618,6 +3901,11 @@ export class SuperEditorComponent {
 
   toggleReadOnly(): void {
     const active = this.activeBuffer();
+    if (active && isRasterImagePath(active.path ?? active.title)) {
+      this.readOnly.set(true);
+      this.readOnlyHint.set(null);
+      return;
+    }
     if (active?.truncated) {
       this.readOnly.set(true);
       this.readOnlyHint.set(
@@ -3776,6 +4064,10 @@ export class SuperEditorComponent {
   }
 
   async saveBufferById(bufferId: string, targetPath?: string): Promise<BufferSummary | null> {
+    const target = this.buffers().find((b) => b.id === bufferId);
+    if (target && isRasterImagePath(target.path ?? target.title)) {
+      return null;
+    }
     const saved = await this.backend.saveBuffer(bufferId, targetPath);
     await this.refreshBufferList();
     if (this.activeBufferId() === bufferId) {
@@ -4253,6 +4545,9 @@ export class SuperEditorComponent {
   }
 
   async openFind(withReplace: boolean): Promise<void> {
+    if (this.isImageActiveBuffer()) {
+      return;
+    }
     const keepCurrentQuery = this.findOpen() && Boolean(this.findBar()?.hasFocus());
     this.findOpen.set(true);
     if (withReplace) this.replaceOpen.set(true);
@@ -4348,7 +4643,7 @@ export class SuperEditorComponent {
     const text = await this.ensureIntelligenceText();
     const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
-    const prefixMatch = /([A-Za-z0-9_$.]*)$/.exec(before);
+    const prefixMatch = /([@A-Za-z0-9_$.]*)$/.exec(before);
     const prefix = prefixMatch?.[1] ?? '';
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
     const items = await this.intelligence.provideCompletions(
@@ -4443,16 +4738,26 @@ export class SuperEditorComponent {
 
     if (action.replacement) {
       if (!this.guardWritable()) return;
-      const nextFrame = await this.backend.replaceRange(
+      let nextFrame = await this.backend.replaceRange(
         id,
         action.replacement.start,
         action.replacement.end,
         action.replacement.text,
       );
+      if (action.id === 'source.create-jsdoc') {
+        const firstLineIndent = /^[\t ]*/.exec(action.replacement.text)?.[0] ?? '';
+        nextFrame = await this.backend.setCaret(id, {
+          line: action.replacement.start.line + 1,
+          column: firstLineIndent.length + 4,
+        });
+      }
       this.primaryFrame.set(nextFrame);
       this.promotePreviewTab(id);
       await this.refreshBufferList();
       await this.syncActiveBufferText();
+      if (action.id === 'source.create-jsdoc') {
+        this.focusImeInput();
+      }
       return;
     }
 
@@ -5528,7 +5833,12 @@ export class SuperEditorComponent {
     this.emitTabAction(wasIgnored ? 'removeFromIgnoreFile' : 'addToIgnoreFile', tab, ignoreFile);
   }
 
-  private emitTabAction(action: EditorTabActionKind, tab: BufferSummary, payload?: string): void {
+  private emitTabAction(
+    action: EditorTabActionKind,
+    tab: BufferSummary,
+    payload?: string,
+    selectionRange?: { readonly startLine: number; readonly endLine: number } | null,
+  ): void {
     const caret = this.primaryFrame()?.caret;
     this.tabActionRequested.emit({
       action,
@@ -5537,8 +5847,34 @@ export class SuperEditorComponent {
       path: tab.path,
       line: caret?.line,
       column: caret?.column,
+      selectionStartLine: selectionRange?.startLine,
+      selectionEndLine: selectionRange?.endLine,
       payload,
     });
+  }
+
+  getActiveSelectionLineRange(): { readonly startLine: number; readonly endLine: number } | null {
+    const frame = this.primaryFrame();
+    if (!frame) {
+      return null;
+    }
+    const nonEmpty = frame.carets.find(
+      (c) => c.anchor.line !== c.head.line || c.anchor.column !== c.head.column,
+    );
+    if (!nonEmpty) {
+      return null;
+    }
+    const startIsAnchor =
+      nonEmpty.anchor.line < nonEmpty.head.line ||
+      (nonEmpty.anchor.line === nonEmpty.head.line &&
+        nonEmpty.anchor.column <= nonEmpty.head.column);
+    const start = startIsAnchor ? nonEmpty.anchor : nonEmpty.head;
+    const end = startIsAnchor ? nonEmpty.head : nonEmpty.anchor;
+    const endLine = end.line > start.line && end.column === 1 ? end.line - 1 : end.line;
+    return {
+      startLine: Math.max(1, start.line),
+      endLine: Math.max(Math.max(1, start.line), endLine),
+    };
   }
 
   private guardWritable(): boolean {
@@ -5562,16 +5898,113 @@ export class SuperEditorComponent {
     }
   }
 
+  async createJsDocAtCaret(pane: EditorViewId = 'primary'): Promise<boolean> {
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
+    if (!id || !frame || !this.guardWritable()) {
+      return false;
+    }
+    const text = await this.backend.getBufferText(id);
+    const insertion = buildJsDocInsertionAtLine(text, frame.language, frame.caret.line);
+    if (!insertion) {
+      return false;
+    }
+    const viewId = this.viewIdForPane(pane);
+    await this.enqueueEdit(async () => {
+      await this.backend.replaceRange(id, insertion.start, insertion.end, insertion.text, viewId);
+      const positioned = await this.backend.setCaret(id, insertion.nextCaret, viewId);
+      this.applyMutatedFrame(pane, id, positioned);
+      await this.syncActiveBufferText();
+    });
+    this.focusImeInput(pane);
+    return true;
+  }
+
+  private async handleEnterKey(pane: EditorViewId): Promise<void> {
+    const id = this.bufferIdForPane(pane);
+    const frame = this.frameForPane(pane);
+    if (!id || !frame || !this.guardWritable()) return;
+    const viewId = this.viewIdForPane(pane);
+    const singleCollapsed =
+      frame.carets.length === 1 &&
+      frame.carets[0] !== undefined &&
+      frame.carets[0].anchor.line === frame.carets[0].head.line &&
+      frame.carets[0].anchor.column === frame.carets[0].head.column;
+
+    if (singleCollapsed && !this.largeFileMode() && isJsDocLanguage(frame.language)) {
+      const fullText = await this.backend.getBufferText(id);
+      const jsDocEdit = computeJsDocEnterAction(
+        fullText,
+        frame.caret.line,
+        frame.caret.column,
+        frame.language,
+      );
+      if (jsDocEdit) {
+        await this.backend.replaceRange(id, jsDocEdit.start, jsDocEdit.end, jsDocEdit.text, viewId);
+        const positioned = await this.backend.setCaret(id, jsDocEdit.nextCaret, viewId);
+        this.applyMutatedFrame(pane, id, positioned);
+        return;
+      }
+    }
+
+    const f = await this.backend.insertNewline(id, viewId);
+    this.applyMutatedFrame(pane, id, f);
+  }
+
   onEditorContextMenu(event: MouseEvent): void {
     event.preventDefault();
+    const frame = this.primaryFrame();
+    const activeTab = this.activeBuffer();
+    const selectionRange = this.getActiveSelectionLineRange();
     const items = buildEditorContextMenu({
       openPeekDefinition: () => void this.openPeekDefinition(),
       openInlineRename: () => this.openInlineRename(),
       toggleCodeActions: () => void this.toggleCodeActions(),
+      createJsDocComment:
+        frame && isJsDocLanguage(frame.language)
+          ? () => void this.createJsDocAtCaret('primary')
+          : undefined,
       cutSelection: () => void this.cutSelection(),
       copySelection: () => void this.copySelection(),
       pasteFromClipboard: () => void this.pasteFromClipboard(),
       openClipboardHistory: () => this.clipboardHistoryOpen.set(true),
+      hasSelection: selectionRange !== null,
+      showInlineBlame: this.showInlineBlame(),
+      onLocalHistoryShow: activeTab
+        ? () => this.emitTabAction('localHistoryShow', activeTab)
+        : undefined,
+      onLocalHistoryShowSelection:
+        activeTab && selectionRange
+          ? () =>
+              this.emitTabAction('localHistoryShowSelection', activeTab, undefined, selectionRange)
+          : undefined,
+      onLocalHistoryShowProject: activeTab
+        ? () => this.emitTabAction('localHistoryShowProject', activeTab)
+        : undefined,
+      onLocalHistoryRecentChanges: activeTab
+        ? () => this.emitTabAction('localHistoryRecentChanges', activeTab)
+        : undefined,
+      onLocalHistoryPutLabel: activeTab
+        ? () => this.emitTabAction('localHistoryPutLabel', activeTab)
+        : undefined,
+      onGitShowHistory: activeTab
+        ? () => this.emitTabAction('gitShowHistory', activeTab)
+        : undefined,
+      onGitShowHistorySelection:
+        activeTab && selectionRange
+          ? () =>
+              this.emitTabAction('gitShowHistorySelection', activeTab, undefined, selectionRange)
+          : undefined,
+      onGitCompareWithHead: activeTab
+        ? () => this.emitTabAction('gitCompareWithHead', activeTab)
+        : undefined,
+      onGitCommitFile: activeTab ? () => this.emitTabAction('gitCommitFile', activeTab) : undefined,
+      onGitAnnotateBlame: activeTab
+        ? () => {
+            this.showInlineBlame.set(!this.showInlineBlame());
+            this.emitTabAction('gitAnnotateBlame', activeTab);
+          }
+        : undefined,
       compareWithClipboard: () => {
         void Promise.all([this.clipboard.readText(), this.getActiveBufferText()]).then(
           ([{ text }, left]) => {
@@ -5644,10 +6077,7 @@ export class SuperEditorComponent {
         return;
       }
       void this.enqueueEdit(async () => {
-        const id = this.bufferIdForPane(pane);
-        if (!id || !this.guardWritable()) return;
-        const f = await this.backend.insertNewline(id, this.viewIdForPane(pane));
-        this.applyMutatedFrame(pane, id, f);
+        await this.handleEnterKey(pane);
       });
       return;
     }
@@ -6047,8 +6477,7 @@ export class SuperEditorComponent {
       if (!this.guardWritable()) return;
       this.lastHandledEnterAt = performance.now();
       void this.enqueueEdit(async () => {
-        const f = await this.backend.insertNewline(id, viewId);
-        this.applyMutatedFrame(pane, id, f);
+        await this.handleEnterKey(pane);
       });
       return;
     }
@@ -6330,9 +6759,15 @@ export class SuperEditorComponent {
     if (filePaths.length > 0) {
       for (const filePath of filePaths) {
         const trimmed = filePath.trim();
-        if (!trimmed || this.openedInitialPaths.has(trimmed)) continue;
+        if (!trimmed || this.openedInitialPaths.has(trimmed) || isUnsupportedBinaryPath(trimmed)) {
+          continue;
+        }
         this.openedInitialPaths.add(trimmed);
-        await this.backend.openBuffer(trimmed);
+        try {
+          await this.backend.openBuffer(trimmed);
+        } catch {
+          // Skip unreadable or binary files during initial bootstrap.
+        }
       }
       this.defaultWelcomeOnly = false;
     } else if (existing.length === 0 && seeds.length > 0) {
@@ -6370,9 +6805,15 @@ export class SuperEditorComponent {
 
     for (const filePath of filePaths) {
       const trimmed = filePath.trim();
-      if (!trimmed || this.openedInitialPaths.has(trimmed)) continue;
+      if (!trimmed || this.openedInitialPaths.has(trimmed) || isUnsupportedBinaryPath(trimmed)) {
+        continue;
+      }
       this.openedInitialPaths.add(trimmed);
-      lastOpened = await this.backend.openBuffer(trimmed);
+      try {
+        lastOpened = await this.backend.openBuffer(trimmed);
+      } catch {
+        // Skip unreadable or binary files passed via deferred paths.
+      }
     }
     if (lastOpened && welcomeId) {
       await this.backend.closeBuffer(welcomeId);
@@ -6418,7 +6859,7 @@ export class SuperEditorComponent {
           : await this.backend.insertText(id, text, viewId);
       this.applyMutatedFrame(pane, id, frame);
       if (pane === 'primary') {
-        if (text === '.' || text === ':') {
+        if (text === '.' || text === ':' || (text === '@' && isJsDocLanguage(frame.language))) {
           void this.triggerCompletions();
         } else if (text === '(' || text === ',') {
           const full = await this.ensureIntelligenceText();
@@ -6461,7 +6902,7 @@ export class SuperEditorComponent {
 
   private async refreshDeferredMetadata(): Promise<void> {
     const id = this.activeBufferId();
-    if (!id || this.destroyed) return;
+    if (!id || this.destroyed || this.isImageActiveBuffer()) return;
     if (this.backend.getMinimapSlice && this.minimapVisible()) {
       try {
         const slice = await this.backend.getMinimapSlice(id, 600);

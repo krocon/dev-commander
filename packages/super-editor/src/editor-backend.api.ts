@@ -10,6 +10,12 @@ import {
   transformTextCase,
 } from './editor-hit-test';
 import { computeFoldRangesClient, FoldRange, StickyLine, StructureSymbol } from './ide-features';
+import {
+  ImageAssetData,
+  binaryFileCategoryLabel,
+  isRasterImagePath,
+  isUnsupportedBinaryPath,
+} from './preview-images';
 
 export type EditorViewId = 'primary' | 'secondary';
 
@@ -260,6 +266,12 @@ export interface EditorBackendApi {
    * file access (browser fallback) simply omit it.
    */
   readPreviewImage?(path: string): Promise<string | null>;
+  /**
+   * Loads a local image file with MIME & byte-size metadata for the dedicated editor image
+   * viewer. Rejects with a descriptive error when the file cannot be loaded or is not a valid
+   * image.
+   */
+  readImageAsset?(path: string): Promise<ImageAssetData>;
   getViewportFrame(
     bufferId: string,
     firstLine: number,
@@ -864,7 +876,7 @@ function advanceMarkupState(line: string, state: MarkupScanState): MarkupScanSta
   });
 }
 
-function highlightLineInMemory(
+export function highlightLineInMemory(
   language: LanguageId,
   line: string,
   firstCol: number,
@@ -1076,7 +1088,34 @@ function buildSearchRegex(query: string, options: SearchOptions): RegExp {
  */
 export class InMemoryEditorBackend implements EditorBackendApi {
   private readonly buffers = new Map<string, MemoryBuffer>();
+  private readonly imageAssets = new Map<string, ImageAssetData>();
   private nextId = 1;
+
+  /** Registers an in-memory image asset for browser dev mode and deterministic unit tests. */
+  registerImageAsset(path: string, asset: ImageAssetData): void {
+    this.imageAssets.set(path.replace(/\\/g, '/'), asset);
+  }
+
+  async readImageAsset(path: string): Promise<ImageAssetData> {
+    const normalized = path.replace(/\\/g, '/');
+    const registered = this.imageAssets.get(normalized);
+    if (registered) {
+      return registered;
+    }
+    for (const buf of this.buffers.values()) {
+      if ((buf.path ?? '').replace(/\\/g, '/') === normalized && /^data:image\//i.test(buf.text)) {
+        const mimeMatch = /^data:(image\/[a-z0-9.+-]+);/i.exec(buf.text);
+        return {
+          dataUrl: buf.text,
+          mime: mimeMatch?.[1] ?? 'image/png',
+          byteLen: buf.text.length,
+        };
+      }
+    }
+    throw new Error(
+      'Image preview is unavailable in browser-only mode without a registered asset.',
+    );
+  }
 
   async listBuffers(): Promise<BufferSummary[]> {
     return Array.from(this.buffers.values()).map((buf) => this.toSummary(buf));
@@ -1120,14 +1159,25 @@ export class InMemoryEditorBackend implements EditorBackendApi {
   }
 
   async openBuffer(path: string, initialText = ''): Promise<BufferSummary> {
+    const normalized = path.replace(/\\/g, '/');
+    const title = normalized.slice(normalized.lastIndexOf('/') + 1) || path;
+    if (isUnsupportedBinaryPath(path)) {
+      throw new Error(
+        `Binary file '${title}' (${binaryFileCategoryLabel(path)}) cannot be displayed in the editor`,
+      );
+    }
     for (const existing of this.buffers.values()) {
       if (existing.path === path) {
         return this.toSummary(existing);
       }
     }
-    const normalized = path.replace(/\\/g, '/');
-    const title = normalized.slice(normalized.lastIndexOf('/') + 1) || path;
-    return this.createBuffer({ title, path, text: initialText });
+    const isImage = isRasterImagePath(path);
+    return this.createBuffer({
+      title,
+      path,
+      text: isImage && !/^data:image\//i.test(initialText) ? '' : initialText,
+      readOnly: isImage,
+    });
   }
 
   async closeBuffer(bufferId: string): Promise<void> {

@@ -289,6 +289,13 @@ export class IdeBackendApi {
     await invokeCommand<void>('reveal_in_os_file_manager', { path });
   }
 
+  async openInAssociatedApp(path: string): Promise<void> {
+    if (!this.isDesktop) {
+      return;
+    }
+    await invokeCommand<void>('open_in_associated_app', { path });
+  }
+
   async openExternalUrl(url: string): Promise<void> {
     const trimmed = url.trim();
     if (!/^https?:\/\//i.test(trimmed)) {

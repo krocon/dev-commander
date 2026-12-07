@@ -1,5 +1,10 @@
 import { InjectionToken } from '@angular/core';
 import { EditorPosition, EncodingKind, LanguageId } from './editor-backend.api';
+import { buildJsDocCodeAction, buildJsDocTagCompletions } from './jsdoc.helper';
+
+/** Git working-tree file status used for WebStorm-style file/tab text coloring. */
+export type EditorGitFileStatus =
+  'clean' | 'modified' | 'added' | 'untracked' | 'ignored' | 'conflict' | 'deleted' | 'renamed';
 
 export interface EditorInlineDiagnostic {
   readonly lineNumber: number;
@@ -38,9 +43,14 @@ export type EditorTabActionKind =
   | 'openInGitLog'
   | 'openInDefaultBrowser'
   | 'localHistoryShow'
+  | 'localHistoryShowSelection'
+  | 'localHistoryShowProject'
+  | 'localHistoryRecentChanges'
   | 'localHistoryPutLabel'
   | 'gitCommitFile'
   | 'gitShowHistory'
+  | 'gitShowHistorySelection'
+  | 'gitCompareWithHead'
   | 'gitAnnotateBlame'
   | 'renameFile'
   | 'showNpmScripts'
@@ -59,6 +69,8 @@ export interface EditorTabActionEvent {
   readonly path: string | null;
   readonly line?: number;
   readonly column?: number;
+  readonly selectionStartLine?: number;
+  readonly selectionEndLine?: number;
   readonly payload?: string;
 }
 
@@ -474,9 +486,14 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
   async provideCompletions(
     text: string,
     language: LanguageId,
-    _pos: EditorPosition,
+    pos: EditorPosition,
     prefix: string,
   ): Promise<readonly EditorCompletionItem[]> {
+    const jsDocTags = buildJsDocTagCompletions(text, language, pos);
+    if (jsDocTags.length > 0) {
+      return jsDocTags;
+    }
+
     const items: EditorCompletionItem[] = [];
     const seen = new Set<string>();
 
@@ -499,7 +516,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     // Real postfix completions when line before caret ends with `<expr>.<trigger>`
     if (prefix.includes('.')) {
       const lines = text.split('\n');
-      const lineBefore = (lines[_pos.line - 1] ?? '').slice(0, Math.max(0, _pos.column - 1));
+      const lineBefore = (lines[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
       const postfixItems = buildPostfixCompletionItems(lineBefore, language);
       items.push(...postfixItems);
     }
@@ -607,6 +624,10 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     const lines = text.split('\n');
     const line = lines[pos.line - 1] ?? '';
     const actions: EditorCodeActionItem[] = [];
+    const jsDocAction = buildJsDocCodeAction(text, language, pos);
+    if (jsDocAction) {
+      actions.push(jsDocAction);
+    }
     if (line.includes('var ')) {
       actions.push({
         id: 'quickfix.var-to-const',

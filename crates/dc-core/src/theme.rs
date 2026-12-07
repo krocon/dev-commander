@@ -427,6 +427,20 @@ pub fn builtin_themes() -> Vec<ThemeDescriptor> {
             "Neutral graphite studio with electric cyan accents",
         ),
         theme(
+            "2026-dark-mid",
+            "2026 Dark Mid",
+            ThemeMode::Dark,
+            "#499bf3",
+            "#0a0b0c",
+            "#0b0c0d",
+            "#0f1011",
+            "#bfbfbf",
+            "#8c8c8c",
+            "#0a0b0c",
+            "#c9d1d9",
+            "Deep charcoal 2026 Dark Mid palette with crisp coral, lavender, and ice-blue syntax",
+        ),
+        theme(
             "high-contrast-dark",
             "High Contrast Dark",
             ThemeMode::Dark,
@@ -453,9 +467,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn provides_twenty_four_unique_themes() {
+    fn provides_twenty_five_unique_themes() {
         let themes = builtin_themes();
-        assert_eq!(themes.len(), 24);
+        assert_eq!(themes.len(), 25);
         let ids: HashSet<&str> = themes.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids.len(), themes.len());
     }
@@ -469,13 +483,14 @@ mod tests {
         );
         assert_eq!(
             themes.iter().filter(|t| t.mode == ThemeMode::Dark).count(),
-            14
+            15
         );
         assert!(find_theme("islands-light").is_some());
         assert!(find_theme("darcula").is_some());
         assert!(find_theme("moonlight").is_some());
         assert!(find_theme("cozy-latte-dark").is_some());
         assert!(find_theme("graphite-pop").is_some());
+        assert!(find_theme("2026-dark-mid").is_some());
     }
 
     #[test]

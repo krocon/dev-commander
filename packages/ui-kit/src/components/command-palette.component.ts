@@ -193,7 +193,7 @@ export class CommandHistoryService {
     if (id.startsWith('theme:')) {
       const themeId = id.slice('theme:'.length);
       if (this.themeService.themes().some((t) => t.id === themeId)) {
-        return () => this.themeService.setIdeTheme(themeId);
+        return () => this.themeService.setIdeTheme(themeId, { linkEditor: true });
       }
     }
     return null;
@@ -597,7 +597,7 @@ export class CommandPaletteComponent {
             detail: `${theme.mode} - ${theme.description}`,
             kind: 'theme',
             score: score + recencyBoost,
-            run: () => this.themeService.setIdeTheme(theme.id),
+            run: () => this.themeService.setIdeTheme(theme.id, { linkEditor: true }),
           });
         }
       }

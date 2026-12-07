@@ -20,6 +20,7 @@ import {
   EditorTextEdit,
   EditorWorkspaceEditPayload,
   LanguageId,
+  buildJsDocTagCompletions,
   buildPostfixCompletionItems,
 } from '@dev-commander/super-editor';
 
@@ -111,6 +112,11 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     prefix: string,
     filePath?: string,
   ): Promise<readonly EditorCompletionItem[]> {
+    const jsDocTags = buildJsDocTagCompletions(text, language, pos);
+    if (jsDocTags.length > 0) {
+      return jsDocTags;
+    }
+
     const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
     const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
 

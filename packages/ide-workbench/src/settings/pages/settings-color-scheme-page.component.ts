@@ -100,6 +100,14 @@ const PREVIEW_STRIPE_POSITIONS: Readonly<Record<string, number>> = {
         >
           Export Scheme
         </button>
+        <label class="dc-checkbox-label">
+          <input
+            type="checkbox"
+            [checked]="draft().appearance.linkEditorToIdeTheme"
+            (change)="onToggleLinkIdeTheme($event)"
+          />
+          <span>Sync IDE UI theme</span>
+        </label>
         <button type="button" class="dc-link-btn" (click)="navigateAppearance.emit()">
           Change IDE Theme...
         </button>
@@ -769,6 +777,19 @@ export class SettingsColorSchemePageComponent {
 
   onSelectColorScheme(event: Event): void {
     this.store.selectColorScheme((event.target as HTMLSelectElement).value);
+  }
+
+  onToggleLinkIdeTheme(event: Event): void {
+    const linked = (event.target as HTMLInputElement).checked;
+    this.store.patchAppearance({
+      linkEditorToIdeTheme: linked,
+      ...(linked
+        ? {
+            syncWithOs: false,
+            ideThemeId: this.draft().appearance.editorSchemeId,
+          }
+        : {}),
+    });
   }
 
   openSchemeAction(mode: 'duplicate' | 'rename'): void {

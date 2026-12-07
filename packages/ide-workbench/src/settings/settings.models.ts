@@ -153,11 +153,85 @@ export interface LanguagesAndToolsSettings {
   readonly aiInlineCompletionEnabled: boolean;
 }
 
+export type VcsFileStatusColorKey =
+  'modified' | 'added' | 'untracked' | 'conflict' | 'deleted' | 'ignored' | 'renamed';
+
+export type FileStatusColorOverrides = Readonly<Partial<Record<VcsFileStatusColorKey, string>>>;
+
+export interface VcsFileStatusColorDescriptor {
+  readonly key: VcsFileStatusColorKey;
+  readonly label: string;
+  readonly description: string;
+  readonly sampleFile: string;
+  readonly cssVar: string;
+  readonly defaultLight: string;
+  readonly defaultDark: string;
+}
+
+export const VCS_FILE_STATUS_COLORS: readonly VcsFileStatusColorDescriptor[] = [
+  {
+    key: 'modified',
+    label: 'Modified',
+    description: 'Tracked files with uncommitted changes',
+    sampleFile: 'garten.json',
+    cssVar: '--dc-vcs-modified',
+    defaultLight: '#0033b3',
+    defaultDark: '#6897f5',
+  },
+  {
+    key: 'added',
+    label: 'Added / Staged',
+    description: 'Newly added files staged for commit',
+    sampleFile: 'new-feature.ts',
+    cssVar: '--dc-vcs-added',
+    defaultLight: '#067d17',
+    defaultDark: '#62b86f',
+  },
+  {
+    key: 'untracked',
+    label: 'Unversioned (Untracked)',
+    description: 'New files not yet added to Git',
+    sampleFile: 'scratch.json',
+    cssVar: '--dc-vcs-untracked',
+    defaultLight: '#b5200d',
+    defaultDark: '#e06c65',
+  },
+  {
+    key: 'conflict',
+    label: 'Conflicted',
+    description: 'Files with unresolved merge conflicts',
+    sampleFile: 'merge-target.ts',
+    cssVar: '--dc-vcs-conflict',
+    defaultLight: '#c81e1e',
+    defaultDark: '#ff6b68',
+  },
+  {
+    key: 'ignored',
+    label: 'Ignored',
+    description: 'Files ignored via .gitignore',
+    sampleFile: 'dist/bundle.js',
+    cssVar: '--dc-vcs-ignored',
+    defaultLight: '#7c6f4f',
+    defaultDark: '#a19679',
+  },
+  {
+    key: 'renamed',
+    label: 'Renamed / Moved',
+    description: 'Tracked files renamed or moved',
+    sampleFile: 'renamed.ts',
+    cssVar: '--dc-vcs-renamed',
+    defaultLight: '#0050a0',
+    defaultDark: '#56b6c2',
+  },
+];
+
 export interface VersionControlSettings {
   readonly autoFetchMinutes: number;
   readonly defaultDiffMode: 'sideBySide' | 'unified';
   readonly signCommits: boolean;
   readonly showInlineBlame: boolean;
+  readonly enableFileStatusColors: boolean;
+  readonly fileStatusColors: FileStatusColorOverrides;
 }
 
 export interface DirectoriesSettings {
@@ -355,7 +429,24 @@ export const SETTINGS_TREE: readonly SettingsTreeNode[] = [
     id: 'version-control',
     label: 'Version Control',
     breadcrumb: ['Version Control', 'Git'],
-    keywords: ['git', 'vcs', 'fetch', 'diff', 'merge', 'blame', 'gpg', 'commit'],
+    keywords: [
+      'git',
+      'vcs',
+      'fetch',
+      'diff',
+      'merge',
+      'blame',
+      'gpg',
+      'commit',
+      'file status colors',
+      'file colors',
+      'modified',
+      'added',
+      'unversioned',
+      'untracked',
+      'ignored',
+      'conflict',
+    ],
   },
   {
     id: 'directories',
@@ -1145,6 +1236,8 @@ export const DEFAULT_VERSION_CONTROL_SETTINGS: VersionControlSettings = {
   defaultDiffMode: 'sideBySide',
   signCommits: false,
   showInlineBlame: true,
+  enableFileStatusColors: true,
+  fileStatusColors: {},
 };
 
 export const DEFAULT_DIRECTORIES_SETTINGS: DirectoriesSettings = {
@@ -1176,7 +1269,10 @@ export function createDefaultIdeSettings(): IdeSettingsDocument {
       tokenOverrides: {},
     },
     languagesAndTools: { ...DEFAULT_LANGUAGES_AND_TOOLS_SETTINGS },
-    versionControl: { ...DEFAULT_VERSION_CONTROL_SETTINGS },
+    versionControl: {
+      ...DEFAULT_VERSION_CONTROL_SETTINGS,
+      fileStatusColors: {},
+    },
     directories: { ...DEFAULT_DIRECTORIES_SETTINGS },
     buildDeployment: { ...DEFAULT_BUILD_DEPLOYMENT_SETTINGS },
   };
@@ -1217,7 +1313,10 @@ export function cloneIdeSettings(doc: IdeSettingsDocument): IdeSettingsDocument 
       tokenOverrides,
     },
     languagesAndTools: { ...doc.languagesAndTools },
-    versionControl: { ...doc.versionControl },
+    versionControl: {
+      ...doc.versionControl,
+      fileStatusColors: { ...doc.versionControl.fileStatusColors },
+    },
     directories: { ...doc.directories },
     buildDeployment: { ...doc.buildDeployment },
   };

@@ -57,6 +57,7 @@ import type { GitBrowserHandle } from './workbench.handles';
                   [repoPath]="wb.activeProjectRoot()"
                   [signCommits]="wb.settingsStore.committed().versionControl.signCommits"
                   (branchChanged)="wb.gitBranchLabel.set($event)"
+                  (statusChanged)="wb.onGitBrowserStatusChanged($event)"
                   (openFileRequested)="
                     wb.onTerminalFileLink({ target: $event, cwd: wb.activeProjectRoot() })
                   "

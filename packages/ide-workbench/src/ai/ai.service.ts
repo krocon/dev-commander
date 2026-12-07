@@ -9,9 +9,11 @@ import {
   AiStreamChunk,
   ApiProviderConfig,
   ChatMessage,
+  ClaudeLoginMode,
   CliAgentLaunchRequest,
   CliAgentMode,
   CliAgentProfile,
+  CliAuthStatus,
   ContextBundle,
   ContextItem,
   ContextItemKind,
@@ -24,11 +26,27 @@ import {
 } from './ai.models';
 
 export const MODELS_BY_PROVIDER_KIND: Readonly<Record<AiProviderKind, readonly string[]>> = {
+  claudeCodeCli: ['sonnet', 'opus', 'haiku', 'claude-sonnet-4-5', 'claude-opus-4-1'],
   anthropic: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-3-5'],
   openAi: ['gpt-5-codex', 'gpt-4.1', 'o4-mini'],
   gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
   localOpenAi: ['qwen2.5-coder:14b', 'deepseek-coder-v2:16b', 'llama3.3:latest'],
 };
+
+export function getProviderConsoleUrl(kind: AiProviderKind): string | null {
+  switch (kind) {
+    case 'claudeCodeCli':
+      return 'https://claude.ai';
+    case 'anthropic':
+      return 'https://console.anthropic.com/settings/keys';
+    case 'openAi':
+      return 'https://platform.openai.com/api-keys';
+    case 'gemini':
+      return 'https://aistudio.google.com/apikey';
+    case 'localOpenAi':
+      return null;
+  }
+}
 
 const DEFAULT_IDE_MCP_TOOLS: readonly McpIdeToolDescriptor[] = [
   {
@@ -66,6 +84,8 @@ const DEFAULT_IDE_MCP_TOOLS: readonly McpIdeToolDescriptor[] = [
 
 export function getProviderKindLabel(kind: AiProviderKind): string {
   switch (kind) {
+    case 'claudeCodeCli':
+      return 'Claude Code (CLI / Login)';
     case 'anthropic':
       return 'Anthropic Claude';
     case 'openAi':
@@ -142,7 +162,27 @@ function utf8ByteLength(text: string): number {
  * Browser fallback backend so `pnpm start` and Vitest run without Tauri or live API keys.
  */
 export class BrowserAiBackendFake implements AiBackendApi {
-  private readonly providers: readonly ApiProviderConfig[] = [
+  private readonly storedKeys = new Map<string, string>();
+  private claudeAuth: CliAuthStatus = {
+    agent: 'claudeCode',
+    installed: true,
+    loggedIn: true,
+    authMethod: 'claude.ai',
+    accountLabel: 'browser-preview@claude.ai',
+    subscription: 'pro',
+    detail: null,
+  };
+
+  private readonly baseProviders: readonly ApiProviderConfig[] = [
+    {
+      id: 'claude-code-cli',
+      kind: 'claudeCodeCli',
+      label: 'Claude Code (CLI / Login)',
+      model: 'sonnet',
+      baseUrl: 'https://claude.ai',
+      apiKeyEnvVar: null,
+      enabled: true,
+    },
     {
       id: 'anthropic-claude',
       kind: 'anthropic',
@@ -180,6 +220,39 @@ export class BrowserAiBackendFake implements AiBackendApi {
       enabled: true,
     },
   ];
+
+  private get providers(): readonly ApiProviderConfig[] {
+    return this.baseProviders.map((cfg) => {
+      if (cfg.kind === 'claudeCodeCli') {
+        const ready = cfg.enabled && this.claudeAuth.installed && this.claudeAuth.loggedIn;
+        return {
+          ...cfg,
+          hasCredentials: ready,
+          ready,
+          credentialSource: ready
+            ? `claude-login:${this.claudeAuth.subscription ?? 'claude.ai'}`
+            : 'claude-login-required',
+        };
+      }
+      if (cfg.kind === 'localOpenAi') {
+        return {
+          ...cfg,
+          hasCredentials: true,
+          ready: cfg.enabled,
+          credentialSource: 'local-no-key',
+        };
+      }
+      if (cfg.apiKeyEnvVar && this.storedKeys.has(cfg.apiKeyEnvVar)) {
+        return {
+          ...cfg,
+          hasCredentials: true,
+          ready: cfg.enabled,
+          credentialSource: `keyring:${cfg.apiKeyEnvVar}`,
+        };
+      }
+      return cfg;
+    });
+  }
 
   private readonly cliAgents: readonly CliAgentProfile[] = [
     {
@@ -229,6 +302,64 @@ export class BrowserAiBackendFake implements AiBackendApi {
 
   async listProviders(): Promise<readonly ApiProviderConfig[]> {
     return [...this.providers];
+  }
+
+  async setProviderApiKey(
+    providerId: string,
+    apiKey: string,
+  ): Promise<readonly ApiProviderConfig[]> {
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      throw new Error('API key must not be empty');
+    }
+    const target = this.baseProviders.find((p) => p.id === providerId);
+    if (!target || !target.apiKeyEnvVar) {
+      throw new Error(`Provider '${providerId}' does not accept an API key`);
+    }
+    this.storedKeys.set(target.apiKeyEnvVar, trimmed);
+    return [...this.providers];
+  }
+
+  async deleteProviderApiKey(providerId: string): Promise<readonly ApiProviderConfig[]> {
+    const target = this.baseProviders.find((p) => p.id === providerId);
+    if (target?.apiKeyEnvVar) {
+      this.storedKeys.delete(target.apiKeyEnvVar);
+    }
+    return [...this.providers];
+  }
+
+  async getClaudeAuthStatus(): Promise<CliAuthStatus> {
+    return { ...this.claudeAuth };
+  }
+
+  async loginClaudeAuth(mode: ClaudeLoginMode = 'claudeAi'): Promise<CliAuthStatus> {
+    this.claudeAuth = {
+      agent: 'claudeCode',
+      installed: true,
+      loggedIn: true,
+      authMethod: mode === 'console' ? 'console' : 'claude.ai',
+      accountLabel: 'browser-preview@claude.ai',
+      subscription: mode === 'console' ? 'console' : 'pro',
+      detail: null,
+    };
+    return { ...this.claudeAuth };
+  }
+
+  async cancelClaudeAuthLogin(): Promise<boolean> {
+    return true;
+  }
+
+  async logoutClaudeAuth(): Promise<CliAuthStatus> {
+    this.claudeAuth = {
+      agent: 'claudeCode',
+      installed: true,
+      loggedIn: false,
+      authMethod: null,
+      accountLabel: null,
+      subscription: null,
+      detail: null,
+    };
+    return { ...this.claudeAuth };
   }
 
   async detectCliAgents(): Promise<readonly CliAgentProfile[]> {
@@ -437,6 +568,7 @@ export class AiAssistantService {
 
   private activeAbortController: AbortController | null = null;
   private idCounter = 1;
+  private credentialEpoch = 0;
 
   private get backend(): AiBackendApi {
     return this.injectedBackend ?? this.fallbackBackend;
@@ -468,6 +600,9 @@ export class AiAssistantService {
     Readonly<Record<string, readonly McpToolInfo[]>>
   >({});
   private readonly exposedIdeToolsSignal = signal<readonly McpIdeToolDescriptor[]>([]);
+  private readonly claudeAuthStatusSignal = signal<CliAuthStatus | null>(null);
+  private readonly claudeAuthBusySignal = signal<boolean>(false);
+  private readonly keychainBusySignal = signal<boolean>(false);
   private readonly errorMessageSignal = signal<string | null>(null);
   private readonly statusMessageSignal = signal<string | null>(null);
 
@@ -485,8 +620,36 @@ export class AiAssistantService {
   readonly mcpStatuses = this.mcpStatusesSignal.asReadonly();
   readonly mcpToolsByServer = this.mcpToolsByServerSignal.asReadonly();
   readonly exposedIdeTools = this.exposedIdeToolsSignal.asReadonly();
+  readonly claudeAuthStatus = this.claudeAuthStatusSignal.asReadonly();
+  readonly claudeAuthBusy = this.claudeAuthBusySignal.asReadonly();
+  readonly keychainBusy = this.keychainBusySignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
+
+  readonly claudeCodeProvider = computed<ApiProviderConfig | null>(
+    () => this.providersSignal().find((p) => p.kind === 'claudeCodeCli') ?? null,
+  );
+
+  readonly claudeCodeInstalled = computed<boolean>(() => {
+    const auth = this.claudeAuthStatusSignal();
+    if (auth) {
+      return auth.installed;
+    }
+    return this.cliAgentsSignal().some((a) => a.kind === 'claudeCode' && a.available);
+  });
+
+  readonly claudeCodeLoggedIn = computed<boolean>(() => {
+    const auth = this.claudeAuthStatusSignal();
+    if (auth) {
+      return auth.installed && auth.loggedIn;
+    }
+    const provider = this.claudeCodeProvider();
+    return Boolean(provider && provider.ready === true && provider.hasCredentials === true);
+  });
+
+  readonly activeProviderHasStoredKey = computed<boolean>(() =>
+    (this.activeProvider()?.credentialSource ?? '').startsWith('keyring:'),
+  );
 
   readonly activeProvider = computed<ApiProviderConfig | null>(() => {
     const id = this.activeProviderIdSignal();
@@ -545,27 +708,41 @@ export class AiAssistantService {
   async initialize(workspaceRoot = '/workspace/dev-commander'): Promise<void> {
     this.workspaceRootSignal.set(workspaceRoot);
     this.errorMessageSignal.set(null);
+    const epoch = ++this.credentialEpoch;
     try {
-      const [providers, cliAgents, rulesBundle, mcpServers] = await Promise.all([
+      const [providers, cliAgents, rulesBundle, mcpServers, claudeAuth] = await Promise.all([
         this.backend.listProviders(),
         this.backend.detectCliAgents(),
         this.backend.collectProjectRules(workspaceRoot).catch(() => ({ items: [], totalBytes: 0 })),
         this.backend.loadMcpServers(),
+        this.backend.getClaudeAuthStatus
+          ? this.backend.getClaudeAuthStatus().catch(() => null)
+          : Promise.resolve(null),
       ]);
 
-      this.providersSignal.set(providers);
-      if (providers.length > 0) {
-        const preferredId = this.resolveProviderIdForSetting(
-          this.preferredProviderSettingSignal(),
-          providers,
-        );
-        const current =
-          (preferredId ? providers.find((p) => p.id === preferredId) : undefined) ??
-          providers.find((p) => p.id === this.activeProviderIdSignal()) ??
-          providers.find((p) => p.enabled && p.ready !== false) ??
-          providers[0];
-        this.activeProviderIdSignal.set(current.id);
-        this.activeModelSignal.set(current.model);
+      if (epoch === this.credentialEpoch) {
+        this.claudeAuthStatusSignal.set(claudeAuth);
+        this.providersSignal.set(providers);
+        if (providers.length > 0) {
+          const preferredId = this.resolveProviderIdForSetting(
+            this.preferredProviderSettingSignal(),
+            providers,
+          );
+          const existingCurrent = providers.find((p) => p.id === this.activeProviderIdSignal());
+          const claudeCliReady = providers.find(
+            (p) => p.kind === 'claudeCodeCli' && p.enabled && p.ready === true,
+          );
+          const current =
+            (preferredId ? providers.find((p) => p.id === preferredId) : undefined) ??
+            (existingCurrent && existingCurrent.ready === false && claudeCliReady
+              ? claudeCliReady
+              : existingCurrent) ??
+            claudeCliReady ??
+            providers.find((p) => p.enabled && p.ready !== false) ??
+            providers[0];
+          this.activeProviderIdSignal.set(current.id);
+          this.activeModelSignal.set(current.model);
+        }
       }
 
       this.cliAgentsSignal.set(cliAgents);
@@ -583,6 +760,165 @@ export class AiAssistantService {
     if (local) {
       this.selectProvider(local.id);
       this.statusMessageSignal.set(`Switched to ${local.label} (${local.baseUrl}).`);
+    }
+  }
+
+  selectClaudeCodeCli(): void {
+    const cliProvider = this.providersSignal().find((p) => p.kind === 'claudeCodeCli');
+    if (cliProvider) {
+      this.selectProvider(cliProvider.id);
+      this.statusMessageSignal.set(`Switched to ${cliProvider.label}.`);
+    }
+  }
+
+  async refreshClaudeAuthStatus(): Promise<CliAuthStatus | null> {
+    if (!this.backend.getClaudeAuthStatus) {
+      return null;
+    }
+    this.credentialEpoch += 1;
+    try {
+      const status = await this.backend.getClaudeAuthStatus();
+      this.claudeAuthStatusSignal.set(status);
+      const updated = await this.backend.listProviders();
+      if (updated.length > 0) {
+        this.providersSignal.set(updated);
+      }
+      return status;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    }
+  }
+
+  async signInWithClaudeBrowser(mode: ClaudeLoginMode = 'claudeAi'): Promise<CliAuthStatus | null> {
+    if (!this.backend.loginClaudeAuth || this.claudeAuthBusySignal()) {
+      return null;
+    }
+    this.credentialEpoch += 1;
+    this.errorMessageSignal.set(null);
+    this.claudeAuthBusySignal.set(true);
+    this.statusMessageSignal.set(
+      'Browser opened for Claude sign-in. Complete authentication in your browser...',
+    );
+    try {
+      const status = await this.backend.loginClaudeAuth(mode);
+      this.claudeAuthStatusSignal.set(status);
+      const updated = await this.backend.listProviders();
+      if (updated.length > 0) {
+        this.providersSignal.set(updated);
+      }
+      if (status.loggedIn) {
+        const cliProvider = this.providersSignal().find((p) => p.kind === 'claudeCodeCli');
+        if (cliProvider) {
+          this.selectProvider(cliProvider.id);
+        }
+        const acct = status.accountLabel ?? status.subscription ?? 'Claude Code';
+        this.statusMessageSignal.set(`Connected to Claude Code (${acct}).`);
+      } else {
+        this.statusMessageSignal.set(
+          status.detail ?? 'Claude login finished, but no active session was detected.',
+        );
+      }
+      return status;
+    } catch (err) {
+      this.statusMessageSignal.set(null);
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    } finally {
+      this.claudeAuthBusySignal.set(false);
+    }
+  }
+
+  async cancelClaudeBrowserLogin(): Promise<void> {
+    if (!this.backend.cancelClaudeAuthLogin) {
+      return;
+    }
+    try {
+      await this.backend.cancelClaudeAuthLogin();
+      this.statusMessageSignal.set('Claude browser login cancelled.');
+    } finally {
+      this.claudeAuthBusySignal.set(false);
+    }
+  }
+
+  async signOutClaude(): Promise<void> {
+    if (!this.backend.logoutClaudeAuth || this.claudeAuthBusySignal()) {
+      return;
+    }
+    this.credentialEpoch += 1;
+    this.errorMessageSignal.set(null);
+    this.claudeAuthBusySignal.set(true);
+    try {
+      const status = await this.backend.logoutClaudeAuth();
+      this.claudeAuthStatusSignal.set(status);
+      const updated = await this.backend.listProviders();
+      if (updated.length > 0) {
+        this.providersSignal.set(updated);
+      }
+      this.statusMessageSignal.set('Signed out of Claude Code.');
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    } finally {
+      this.claudeAuthBusySignal.set(false);
+    }
+  }
+
+  async saveProviderApiKey(providerId: string, apiKey: string): Promise<boolean> {
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      this.errorMessageSignal.set('Please enter a non-empty API key.');
+      return false;
+    }
+    if (!this.backend.setProviderApiKey) {
+      this.errorMessageSignal.set('OS Keychain storage requires Dev Commander desktop runtime.');
+      return false;
+    }
+    this.credentialEpoch += 1;
+    this.errorMessageSignal.set(null);
+    this.keychainBusySignal.set(true);
+    try {
+      const updated = await this.backend.setProviderApiKey(providerId, trimmed);
+      if (updated.length > 0) {
+        this.providersSignal.set(updated);
+      }
+      const target = this.providersSignal().find((p) => p.id === providerId);
+      if (target) {
+        this.selectProvider(target.id);
+      }
+      this.statusMessageSignal.set(
+        `Saved API key for ${target?.label ?? providerId} securely in OS Keychain.`,
+      );
+      return true;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return false;
+    } finally {
+      this.keychainBusySignal.set(false);
+    }
+  }
+
+  async removeProviderApiKey(providerId: string): Promise<boolean> {
+    if (!this.backend.deleteProviderApiKey) {
+      return false;
+    }
+    this.credentialEpoch += 1;
+    this.errorMessageSignal.set(null);
+    this.keychainBusySignal.set(true);
+    try {
+      const updated = await this.backend.deleteProviderApiKey(providerId);
+      if (updated.length > 0) {
+        this.providersSignal.set(updated);
+      }
+      const target = this.providersSignal().find((p) => p.id === providerId);
+      this.statusMessageSignal.set(
+        `Removed stored OS Keychain key for ${target?.label ?? providerId}.`,
+      );
+      return true;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return false;
+    } finally {
+      this.keychainBusySignal.set(false);
     }
   }
 
@@ -611,11 +947,15 @@ export class AiAssistantService {
       'claude-code' | 'gemini-cli' | 'codex',
       readonly ApiProviderConfig['kind'][]
     > = {
-      'claude-code': ['anthropic'],
+      'claude-code': ['claudeCodeCli', 'anthropic'],
       'gemini-cli': ['gemini'],
       codex: ['openAi'],
     };
     const desiredKinds = kindMatch[setting];
+    const readyMatch = providers.find((p) => desiredKinds.includes(p.kind) && p.ready === true);
+    if (readyMatch) {
+      return readyMatch.id;
+    }
     const match = providers.find((p) => desiredKinds.includes(p.kind));
     return match?.id ?? null;
   }

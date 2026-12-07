@@ -820,11 +820,22 @@ pub async fn git_file_history(
     repo_path: String,
     file_path: String,
     limit: Option<usize>,
+    branch: Option<String>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
 ) -> DcResult<Vec<CommitGraphRow>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).file_history(&file_path, limit))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        GitRepo::new(path).file_history_with_options(
+            &file_path,
+            branch.as_deref(),
+            start_line,
+            end_line,
+            limit,
+        )
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -851,31 +862,53 @@ pub async fn git_file_diff_pair(
     repo_path: String,
     file_path: String,
     commit_hash: Option<String>,
+    base_commit_hash: Option<String>,
+    compare_with_local: Option<bool>,
 ) -> DcResult<GitFileDiffPairDto> {
     let root = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
         let repo = GitRepo::new(&root);
         if let Some(hash) = commit_hash {
-            let short: String = hash.chars().take(7).collect();
-            let left_content = repo
-                .file_content_at_revision(&format!("{hash}^"), &file_path)
-                .unwrap_or_default();
-            let right_content = repo
-                .file_content_at_revision(&hash, &file_path)
-                .unwrap_or_default();
+            let short: String = hash.chars().take(8).collect();
+            if compare_with_local.unwrap_or(false) {
+                let (left_content, right_content) =
+                    repo.compare_file_revisions(&file_path, &hash, None)?;
+                return Ok(GitFileDiffPairDto {
+                    path: file_path.clone(),
+                    left_label: format!("{short} {file_path}"),
+                    right_label: format!("{file_path} (Current)"),
+                    left_content,
+                    right_content,
+                });
+            }
+            if let Some(base) = base_commit_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+            {
+                let base_short: String = base.chars().take(8).collect();
+                let (left_content, right_content) =
+                    repo.compare_file_revisions(&file_path, base, Some(&hash))?;
+                return Ok(GitFileDiffPairDto {
+                    path: file_path.clone(),
+                    left_label: format!("{base_short} {file_path}"),
+                    right_label: format!("{short} {file_path}"),
+                    left_content,
+                    right_content,
+                });
+            }
+            let (left_content, right_content) =
+                repo.compare_file_revisions(&file_path, &format!("{hash}^"), Some(&hash))?;
             Ok(GitFileDiffPairDto {
                 path: file_path.clone(),
-                left_label: format!("{file_path} ({short}^)"),
-                right_label: format!("{file_path} ({short})"),
+                left_label: format!("{short}^ {file_path}"),
+                right_label: format!("{short} {file_path}"),
                 left_content,
                 right_content,
             })
         } else {
-            let left_content = repo
-                .file_content_at_revision("HEAD", &file_path)
-                .unwrap_or_default();
-            let abs = root.join(&file_path);
-            let right_content = std::fs::read_to_string(&abs).unwrap_or_default();
+            let (left_content, right_content) =
+                repo.compare_file_revisions(&file_path, "HEAD", None)?;
             Ok(GitFileDiffPairDto {
                 path: file_path.clone(),
                 left_label: format!("{file_path} (HEAD)"),

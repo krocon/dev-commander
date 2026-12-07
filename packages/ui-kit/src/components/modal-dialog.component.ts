@@ -19,6 +19,8 @@ let modalIdSeq = 0;
     <dialog
       #dialogEl
       class="dc-modal"
+      [style.max-width]="maxWidth() || null"
+      [style.height]="height() || null"
       [attr.aria-labelledby]="titleId"
       [attr.closedby]="lightDismiss() ? 'any' : 'closerequest'"
       (cancel)="onCancel($event)"
@@ -26,7 +28,11 @@ let modalIdSeq = 0;
       (pointerdown)="onPointerDown($event)"
       (pointerup)="onPointerUp($event)"
     >
-      <div class="dc-modal-surface" [style.width]="width()">
+      <div
+        class="dc-modal-surface"
+        [style.width]="width()"
+        [style.height]="height() ? '100%' : null"
+      >
         <header class="dc-modal-header">
           <h2 [id]="titleId" class="dc-modal-title">{{ title() }}</h2>
           <button
@@ -159,6 +165,8 @@ export class ModalDialogComponent {
   readonly open = input<boolean>(false);
   readonly title = input.required<string>();
   readonly width = input<string>('540px');
+  readonly maxWidth = input<string | null>(null);
+  readonly height = input<string | null>(null);
   readonly lightDismiss = input<boolean>(true);
   readonly bodyScrollable = input<boolean>(true);
   readonly closed = output<void>();

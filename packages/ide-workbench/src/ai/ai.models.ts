@@ -1,8 +1,20 @@
 import { InjectionToken } from '@angular/core';
 
-export type AiProviderKind = 'anthropic' | 'openAi' | 'gemini' | 'localOpenAi';
+export type AiProviderKind = 'claudeCodeCli' | 'anthropic' | 'openAi' | 'gemini' | 'localOpenAi';
+
+export type ClaudeLoginMode = 'claudeAi' | 'console';
 
 export type CliAgentKind = 'claudeCode' | 'geminiCli' | 'codexCli';
+
+export interface CliAuthStatus {
+  readonly agent: CliAgentKind;
+  readonly installed: boolean;
+  readonly loggedIn: boolean;
+  readonly authMethod?: string | null;
+  readonly accountLabel?: string | null;
+  readonly subscription?: string | null;
+  readonly detail?: string | null;
+}
 
 export type CliAgentMode = 'interactive' | 'headlessJson';
 
@@ -213,6 +225,12 @@ export type AiMarkdownSegment =
 export interface AiBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
   saveProviders?(providers: readonly ApiProviderConfig[]): Promise<readonly ApiProviderConfig[]>;
+  setProviderApiKey?(providerId: string, apiKey: string): Promise<readonly ApiProviderConfig[]>;
+  deleteProviderApiKey?(providerId: string): Promise<readonly ApiProviderConfig[]>;
+  getClaudeAuthStatus?(): Promise<CliAuthStatus>;
+  loginClaudeAuth?(mode?: ClaudeLoginMode): Promise<CliAuthStatus>;
+  cancelClaudeAuthLogin?(): Promise<boolean>;
+  logoutClaudeAuth?(): Promise<CliAuthStatus>;
   detectCliAgents(): Promise<readonly CliAgentProfile[]>;
   collectProjectRules(workspaceRoot: string): Promise<ContextBundle>;
   streamChat(

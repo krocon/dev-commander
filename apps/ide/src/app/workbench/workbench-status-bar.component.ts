@@ -109,43 +109,56 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           <span>{{ wb.lspService.statusBarSummary().label }}</span>
         </button>
         @if (!wb.showWelcomeScreen()) {
-          <span class="status-meta">{{ wb.statusCaretLabel() }}</span>
-          <button
-            type="button"
-            class="status-pill"
-            aria-label="Toggle line ending"
-            dcTooltip="Click to cycle LF / CRLF / CR"
-            (click)="wb.cycleEditorLineEnding()"
-          >
-            {{ wb.statusLineEndingLabel() }}
-          </button>
-          <button
-            type="button"
-            class="status-pill status-priority-med"
-            aria-label="Change file encoding"
-            dcTooltip="Reopen or Save with Encoding"
-            (click)="wb.toggleEditorEncoding()"
-          >
-            {{ wb.statusEncodingLabel() }}
-          </button>
-          <button
-            type="button"
-            class="status-pill status-priority-med"
-            aria-label="Toggle indentation style"
-            dcTooltip="Click to toggle spaces and tabs"
-            (click)="wb.toggleEditorIndentStyle()"
-          >
-            {{ wb.statusIndentLabel() }}
-          </button>
-          <button
-            type="button"
-            class="status-pill"
-            aria-label="Override file type"
-            dcTooltip="Click to override file type"
-            (click)="wb.openEditorFileTypePicker()"
-          >
-            {{ wb.activeFileDisplayLanguage() }}
-          </button>
+          @if (wb.activeBufferIsImage()) {
+            @if (wb.statusImageDimensionsLabel(); as dims) {
+              <span class="status-meta">{{ dims }}</span>
+            }
+            @if (wb.statusImageSizeLabel(); as size) {
+              <span class="status-meta status-priority-med">{{ size }}</span>
+            }
+            @if (wb.statusImageZoomLabel(); as zoom) {
+              <span class="status-meta status-priority-med">{{ zoom }}</span>
+            }
+            <span class="status-meta">{{ wb.activeFileDisplayLanguage() }}</span>
+          } @else {
+            <span class="status-meta">{{ wb.statusCaretLabel() }}</span>
+            <button
+              type="button"
+              class="status-pill"
+              aria-label="Toggle line ending"
+              dcTooltip="Click to cycle LF / CRLF / CR"
+              (click)="wb.cycleEditorLineEnding()"
+            >
+              {{ wb.statusLineEndingLabel() }}
+            </button>
+            <button
+              type="button"
+              class="status-pill status-priority-med"
+              aria-label="Change file encoding"
+              dcTooltip="Reopen or Save with Encoding"
+              (click)="wb.toggleEditorEncoding()"
+            >
+              {{ wb.statusEncodingLabel() }}
+            </button>
+            <button
+              type="button"
+              class="status-pill status-priority-med"
+              aria-label="Toggle indentation style"
+              dcTooltip="Click to toggle spaces and tabs"
+              (click)="wb.toggleEditorIndentStyle()"
+            >
+              {{ wb.statusIndentLabel() }}
+            </button>
+            <button
+              type="button"
+              class="status-pill"
+              aria-label="Override file type"
+              dcTooltip="Click to override file type"
+              (click)="wb.openEditorFileTypePicker()"
+            >
+              {{ wb.activeFileDisplayLanguage() }}
+            </button>
+          }
         }
       </div>
     </footer>

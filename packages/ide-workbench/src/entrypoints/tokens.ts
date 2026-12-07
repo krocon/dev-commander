@@ -27,6 +27,7 @@ export * from '../productivity/productivity.service';
 export * from '../services-panel/services-panel.models';
 export * from '../services-panel/services-panel.service';
 export * from '../tab-actions/tab-actions.models';
+export * from '../local-history/local-history.models';
 export * from '../security/security.models';
 export * from '../security/security-center.service';
 export * from '../analysis/analysis.models';

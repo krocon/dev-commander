@@ -14,6 +14,7 @@ import type { FileComparePair } from '@dev-commander/file-compare/backend';
 import {
   GIT_BACKEND_API,
   GitConflictThreeWayPayload,
+  GitStatusSummary,
   WorkingTreeFile,
 } from '@dev-commander/git-browser/backend';
 import type { QuickNavMode, QuickNavTarget } from '@dev-commander/ide-workbench/search';
@@ -59,7 +60,11 @@ import {
   K8sYamlDiffRequest,
   LaunchConfiguration,
   ListeningPortItem,
+  LocalHistoryDialogMode,
+  LocalHistoryLabelCreatedEvent,
   LocalHistoryLabelEvent,
+  LocalHistoryRevertEvent,
+  LocalHistorySelectionRange,
   LspDiagnostic,
   LspService,
   LspWorkspaceEdit,
@@ -97,6 +102,7 @@ import {
   TestNode,
   TestRunnerService,
   TimelineDiffRequest,
+  WORKSPACE_BACKEND_API,
   WebStudioHttpRequestEvent,
   WebStudioLocationEvent,
   WebStudioService,
@@ -106,6 +112,7 @@ import {
   WorkspaceSearchHit,
   fileUriToPath,
   pathToFileUri,
+  rankDefaultRootFiles,
   sameFsPath,
 } from '@dev-commander/ide-workbench/tokens';
 import type {
@@ -121,6 +128,7 @@ import {
   EditorBreakpoint,
   EditorCoverageLine,
   EditorGitHunk,
+  EditorImageMetrics,
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
   EditorTabActionEvent,
@@ -128,8 +136,15 @@ import {
   LanguageId,
   StructureSymbol,
   ViewportFrame,
+  binaryFileCategoryLabel,
   detectLanguageFromPath,
+  extractBinaryErrorMessage,
   extractOutlineClient,
+  formatImageByteSize,
+  imageFormatLabel,
+  isRasterImagePath,
+  isUnsupportedBinaryError,
+  isUnsupportedBinaryPath,
 } from '@dev-commander/super-editor';
 import type { SuperEditorComponent } from '@dev-commander/super-editor';
 import {
@@ -142,6 +157,7 @@ import {
   IconThemeService,
   KeyboardDispatcherService,
   LayoutService,
+  MarkdownViewMode,
   PaletteExtraItem,
   ThemeService,
   ToastService,
@@ -258,6 +274,7 @@ const BOTTOM_PRIMARY_TOOLS: readonly BottomToolDescriptor[] = [
   { id: 'find', label: 'Find', icon: 'search' },
   { id: 'compare', label: 'Compare', icon: 'git-diff' },
   { id: 'problems', label: 'Problems', icon: 'warning' },
+  { id: 'todo', label: 'TODO', icon: 'check-square' },
   { id: 'debug', label: 'Debug', icon: 'debug' },
   { id: 'services', label: 'Services', icon: 'server' },
 ];
@@ -442,6 +459,34 @@ export const EXTERNAL_FILE_CHANGE_SOURCE = new InjectionToken<ExternalFileChange
   { providedIn: 'root', factory: () => null },
 );
 
+export function isPathInsideProjectRoot(
+  rootPath: string | null | undefined,
+  candidatePath: string | null | undefined,
+): boolean {
+  if (!rootPath || !candidatePath) {
+    return false;
+  }
+  const normRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normCandidate = candidatePath.replace(/\\/g, '/');
+  if (!normRoot || !normCandidate) {
+    return false;
+  }
+  const isWinDrive = /^[a-zA-Z]:/.test(normRoot) || /^[a-zA-Z]:/.test(normCandidate);
+  const rootCmp = isWinDrive ? normRoot.toLowerCase() : normRoot;
+  const candCmp = isWinDrive ? normCandidate.toLowerCase() : normCandidate;
+  return candCmp === rootCmp || candCmp.startsWith(`${rootCmp}/`);
+}
+
+function sameProjectRoot(a: string, b: string): boolean {
+  const normA = a.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const normB = b.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normA || !normB) {
+    return false;
+  }
+  const isWinDrive = /^[a-zA-Z]:/.test(normA) || /^[a-zA-Z]:/.test(normB);
+  return isWinDrive ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
 export function toRelativeRepoPath(
   rawPath: string | null | undefined,
   repoRoot: string | null | undefined,
@@ -496,6 +541,7 @@ export class IdeWorkbenchController {
   readonly collabService = inject(CollabService);
   readonly commandHistory = inject(CommandHistoryService);
   private readonly gitBackend = inject(GIT_BACKEND_API);
+  private readonly workspaceBackend = inject(WORKSPACE_BACKEND_API, { optional: true });
   private readonly contextMenu = inject(ContextMenuService);
   private readonly toastService = inject(ToastService);
   private readonly backend = inject(IdeBackendApi);
@@ -505,7 +551,10 @@ export class IdeWorkbenchController {
 
   /** True once the previous session is restored; only then is the session recorded again. */
   private readonly sessionRestoreDone = signal(false);
+  /** Suppresses reactive session writes while transitioning between projects. */
+  private readonly switchingProjectSession = signal(false);
   private sessionRestore: Promise<void> = Promise.resolve();
+  private vcsOverlayGeneration = 0;
   private resolveEditorMounted: (editor: SuperEditorComponent) => void = () => undefined;
   private readonly editorMounted = new Promise<SuperEditorComponent>((resolve) => {
     this.resolveEditorMounted = resolve;
@@ -559,6 +608,11 @@ export class IdeWorkbenchController {
   readonly gistTargetContent = signal<string>('');
   readonly historyLabelDialogOpen = signal<boolean>(false);
   readonly historyLabelTargetPath = signal<string>('');
+  readonly localHistoryDialogOpen = signal<boolean>(false);
+  readonly localHistoryMode = signal<LocalHistoryDialogMode>('file');
+  readonly localHistoryTargetPath = signal<string>('');
+  readonly localHistorySelectionRange = signal<LocalHistorySelectionRange | null>(null);
+  readonly localHistoryCurrentContent = signal<string | null>(null);
   readonly defaultExternalTerminalDir = signal<string>('');
 
   // Browser fallback modal for opening a folder path when running without Tauri desktop dialog
@@ -577,9 +631,16 @@ export class IdeWorkbenchController {
   private readonly dismissedConflictContent = new Map<string, string>();
   private readonly externalFileSource = inject(EXTERNAL_FILE_CHANGE_SOURCE, { optional: true });
   private externalSyncInFlight = false;
+  private gitStatusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private gitStatusRefreshInFlight = false;
 
   readonly activeEditorBuffer = signal<BufferSummary | null>(null);
   readonly activeEditorFrame = signal<ViewportFrame | null>(null);
+  readonly activeImageMetrics = signal<EditorImageMetrics | null>(null);
+  readonly activeBufferIsImage = computed(() => {
+    const buf = this.activeEditorBuffer();
+    return Boolean(buf && isRasterImagePath(buf.path ?? buf.title));
+  });
   readonly activeBufferText = signal<string>(
     this.backend.isDesktop ? '' : INITIAL_FILES[0].lines.map((l) => l.text).join('\n'),
   );
@@ -655,6 +716,10 @@ export class IdeWorkbenchController {
   });
 
   readonly activeFileDisplayLanguage = computed(() => {
+    const buf = this.activeEditorBuffer();
+    if (buf && isRasterImagePath(buf.path ?? buf.title)) {
+      return `${imageFormatLabel(buf.path ?? buf.title, this.activeImageMetrics()?.mime ?? null)} Image`;
+    }
     const frameLang = this.activeEditorFrame()?.language;
     if (frameLang) {
       return LANGUAGE_DISPLAY_LABELS[frameLang] ?? frameLang;
@@ -663,6 +728,26 @@ export class IdeWorkbenchController {
       return '';
     }
     return this.activeFile()?.language ?? '';
+  });
+
+  readonly statusImageDimensionsLabel = computed(() => {
+    const img = this.activeImageMetrics();
+    return img?.naturalWidth && img?.naturalHeight
+      ? `${img.naturalWidth} x ${img.naturalHeight} px`
+      : '';
+  });
+
+  readonly statusImageSizeLabel = computed(() => {
+    const len = this.activeImageMetrics()?.byteLen ?? null;
+    return len !== null && len > 0 ? formatImageByteSize(len) : '';
+  });
+
+  readonly statusImageZoomLabel = computed(() => {
+    const img = this.activeImageMetrics();
+    if (!img) {
+      return '';
+    }
+    return img.fitMode ? `Fit (${img.zoomPct}%)` : `${img.zoomPct}%`;
   });
 
   readonly statusCaretLabel = computed(() => {
@@ -885,9 +970,12 @@ export class IdeWorkbenchController {
     () => !this.backend.isDesktop || !this.isMacPlatform(),
   );
 
-  readonly openEditorBufferCount = computed<number>(
-    () => this.editorRef()?.buffers().length ?? this.initialEditorBuffers.length,
-  );
+  readonly openEditorBufferCount = computed<number>(() => {
+    const editor = this.editorRef();
+    return editor && typeof editor.buffers === 'function'
+      ? editor.buffers().length
+      : this.initialEditorBuffers.length;
+  });
 
   readonly showWelcomeScreen = computed<boolean>(
     () => this.activeEditorWorkspacePanel() === null && this.openEditorBufferCount() === 0,
@@ -1032,6 +1120,14 @@ export class IdeWorkbenchController {
   );
 
   readonly unsavedCloseModalOpen = signal<boolean>(false);
+  private readonly pendingUnsavedAction = signal<
+    | { readonly kind: 'closeWindow' }
+    | { readonly kind: 'switchProject'; readonly path: string }
+    | null
+  >(null);
+  readonly pendingUnsavedActionKind = computed<'closeWindow' | 'switchProject'>(
+    () => this.pendingUnsavedAction()?.kind ?? 'closeWindow',
+  );
   readonly unsavedCancelBtn = signal<ElementRef<HTMLButtonElement> | null>(null);
   readonly dirtyBuffers = computed(() =>
     (this.editorRef()?.buffers() ?? []).filter((b) => b.dirty),
@@ -1075,25 +1171,51 @@ export class IdeWorkbenchController {
     // Record open editor tabs and the expanded project tree for the next start.
     effect(() => {
       const editor = this.editorRef();
-      if (!editor || !this.sessionRestoreDone()) {
+      if (!editor || !this.sessionRestoreDone() || this.switchingProjectSession()) {
         return;
       }
       const buffers = editor.buffers();
       const activeId = editor.activeBufferId();
+      const openProjects = this.explorerService.openProjects();
       const openFiles = buffers.map((b) => b.path).filter((p): p is string => !!p);
       const activeFile = buffers.find((b) => b.id === activeId)?.path ?? null;
-      untracked(() => this.layoutService.updateSession({ openFiles, activeFile }));
+      untracked(() => {
+        this.layoutService.updateSession({ openFiles, activeFile });
+        for (const proj of openProjects) {
+          const projFiles = openFiles.filter((p) => isPathInsideProjectRoot(proj.rootPath, p));
+          const projActive =
+            activeFile && projFiles.includes(activeFile)
+              ? activeFile
+              : (projFiles[projFiles.length - 1] ?? null);
+          this.layoutService.updateProjectSession(proj.rootPath, {
+            openFiles: projFiles,
+            activeFile: projActive,
+          });
+        }
+      });
     });
     effect(() => {
+      const openProjects = this.explorerService.openProjects();
       if (
         !this.sessionRestoreDone() ||
+        this.switchingProjectSession() ||
         this.explorerService.expandedRestorePending() ||
-        this.explorerService.openProjects().length === 0
+        openProjects.length === 0
       ) {
         return;
       }
       const expandedPaths = [...this.explorerService.expandedPaths()];
-      untracked(() => this.layoutService.updateSession({ expandedPaths }));
+      untracked(() => {
+        this.layoutService.updateSession({ expandedPaths });
+        for (const proj of openProjects) {
+          const projExpanded = expandedPaths.filter((p) =>
+            isPathInsideProjectRoot(proj.rootPath, p),
+          );
+          this.layoutService.updateProjectSession(proj.rootPath, {
+            expandedPaths: projExpanded,
+          });
+        }
+      });
     });
 
     // "Scroll to source": keep the Project tree selection on the active editor tab.
@@ -1268,6 +1390,29 @@ export class IdeWorkbenchController {
       }
     });
 
+    effect(() => {
+      const editor = this.editorRef();
+      const openPaths = (editor?.buffers() ?? [])
+        .map((b) => b.path)
+        .filter((p): p is string => Boolean(p));
+      this.productivityService.syncOpenFilePaths(openPaths);
+    });
+
+    effect(() => {
+      const bufferPath = this.activeEditorBuffer()?.path ?? '';
+      const text = this.activeBufferText();
+      if (!bufferPath) {
+        return;
+      }
+      const normRoot = this.activeProjectRoot().replace(/\\/g, '/').replace(/\/+$/, '');
+      const normPath = bufferPath.replace(/\\/g, '/');
+      const relPath =
+        normRoot && normPath.startsWith(`${normRoot}/`)
+          ? normPath.slice(normRoot.length + 1)
+          : normPath;
+      this.productivityService.syncActiveFileTodos(normPath, relPath, text);
+    });
+
     const unregisterMacroListener = this.actionCatalog.addExecutionListener((actionId, label) => {
       if (this.productivityService.recordingMacro() && !actionId.startsWith('macro.')) {
         this.productivityService.recordMacroStep(actionId, label);
@@ -1415,6 +1560,12 @@ export class IdeWorkbenchController {
 
   async init(): Promise<void> {
     this.registerCoreActionHandlers();
+    this.registerCleanup(() => {
+      if (this.gitStatusRefreshTimer !== null) {
+        clearTimeout(this.gitStatusRefreshTimer);
+        this.gitStatusRefreshTimer = null;
+      }
+    });
     const unlistenMenu = await listenDesktopEvent<string>('dc://menu-action', (actionId) => {
       void this.actionCatalog.execute(actionId);
     });
@@ -1423,6 +1574,7 @@ export class IdeWorkbenchController {
     }
     const unlistenCloseReq = await listenDesktopEvent<unknown>('dc://close-requested', () => {
       if (this.hasDirtyBuffers()) {
+        this.pendingUnsavedAction.set({ kind: 'closeWindow' });
         this.unsavedCloseModalOpen.set(true);
       } else {
         void this.backend.confirmCloseWindow();
@@ -1437,6 +1589,7 @@ export class IdeWorkbenchController {
       const paths = events.map((ev) => ev.path).filter((p) => p.length > 0);
       if (paths.length > 0) {
         void this.syncOpenFilesWithDisk(paths);
+        this.scheduleGitStatusRefresh(250);
       }
     });
     if (!this.registerCleanup(() => unlistenFsWatch())) {
@@ -1503,8 +1656,9 @@ export class IdeWorkbenchController {
 
   /**
    * Reopens the editor tabs and project tree directories of the previous
-   * session. Desktop only: the browser preview starts from its demo buffers.
-   * Files that no longer exist are skipped.
+   * session for the currently open project(s). Desktop only: the browser
+   * preview starts from its demo buffers. Files outside the open projects or
+   * files that no longer exist are skipped.
    */
   private async restoreSession(): Promise<void> {
     if (!this.backend.isDesktop) {
@@ -1519,7 +1673,8 @@ export class IdeWorkbenchController {
       }
       const editor = await this.editorMounted;
       await editor.ready;
-      const session = this.layoutService.session();
+      const openProjects = this.explorerService.openProjects();
+      const session = this.collectSessionForProjects(openProjects);
       void this.explorerService.restoreExpandedDirectories(session.expandedPaths);
       const restored: string[] = [];
       for (const path of session.openFiles) {
@@ -1536,12 +1691,174 @@ export class IdeWorkbenchController {
           : restored[restored.length - 1];
       if (active) {
         await this.openFileInEditor(active, 1, 1);
+      } else if (openProjects.length > 0 && editor.buffers().length === 0) {
+        const primary = this.explorerService.activeProject() ?? openProjects[0];
+        if (primary) {
+          await this.openDefaultProjectRootFile(primary);
+        }
       }
     } catch {
       // A failed restore must never block the workbench from starting.
     } finally {
       this.sessionRestoreDone.set(true);
     }
+  }
+
+  /**
+   * Opens a sensible default file from `project.rootPath` (preferring `README.md`, then common
+   * project manifests / entry files, then other readable root text files) when a project is open
+   * with zero open editor tabs, so the user sees real project content instead of the Welcome card.
+   */
+  private async openDefaultProjectRootFile(project: {
+    readonly id: string;
+    readonly rootPath: string;
+  }): Promise<string | null> {
+    const editor = this.editorRef();
+    if (!editor) {
+      return null;
+    }
+    await editor.ready;
+    if (editor.buffers().length > 0) {
+      return null;
+    }
+    let entries = this.explorerService.getDirectoryChildren(project.rootPath);
+    if (entries.length === 0) {
+      await this.explorerService.reloadDirectory(project.id, project.rootPath);
+      entries = this.explorerService.getDirectoryChildren(project.rootPath);
+    }
+    const candidates = rankDefaultRootFiles(entries).slice(0, 5);
+    for (const candidate of candidates) {
+      try {
+        await editor.openFileAt(candidate.path, 1, 1);
+        await this.openFileInEditor(candidate.path, 1, 1);
+        return candidate.path;
+      } catch {
+        // Unreadable or binary file: silently try the next root candidate.
+      }
+    }
+    return null;
+  }
+
+  private collectSessionForProjects(projects: readonly { readonly rootPath: string }[]): {
+    readonly openFiles: readonly string[];
+    readonly activeFile: string | null;
+    readonly expandedPaths: readonly string[];
+  } {
+    if (projects.length === 0) {
+      return { openFiles: [], activeFile: null, expandedPaths: [] };
+    }
+    const legacy = this.layoutService.session();
+    const openFiles: string[] = [];
+    const seenFiles = new Set<string>();
+    const expandedPaths: string[] = [];
+    const seenDirs = new Set<string>();
+    const activeCandidates: string[] = [];
+
+    for (const proj of projects) {
+      const saved = this.layoutService.projectSession(proj.rootPath);
+      const projFiles = (saved ? saved.openFiles : legacy.openFiles).filter((p) =>
+        isPathInsideProjectRoot(proj.rootPath, p),
+      );
+      for (const file of projFiles) {
+        if (!seenFiles.has(file)) {
+          seenFiles.add(file);
+          openFiles.push(file);
+        }
+      }
+      const projActive = saved ? saved.activeFile : legacy.activeFile;
+      if (projActive && isPathInsideProjectRoot(proj.rootPath, projActive)) {
+        activeCandidates.push(projActive);
+      }
+      const projDirs = (saved ? saved.expandedPaths : legacy.expandedPaths).filter((d) =>
+        isPathInsideProjectRoot(proj.rootPath, d),
+      );
+      for (const dir of projDirs) {
+        if (!seenDirs.has(dir)) {
+          seenDirs.add(dir);
+          expandedPaths.push(dir);
+        }
+      }
+    }
+
+    const activeRoot = this.activeProject()?.rootPath;
+    const activeProjSaved = activeRoot ? this.layoutService.projectSession(activeRoot) : null;
+    const activeFile =
+      activeProjSaved?.activeFile && seenFiles.has(activeProjSaved.activeFile)
+        ? activeProjSaved.activeFile
+        : legacy.activeFile && seenFiles.has(legacy.activeFile)
+          ? legacy.activeFile
+          : (activeCandidates.find((c) => seenFiles.has(c)) ?? null);
+
+    return { openFiles, activeFile, expandedPaths };
+  }
+
+  private persistProjectSessionsFor(projects: readonly { readonly rootPath: string }[]): void {
+    if (projects.length === 0) {
+      return;
+    }
+    const editor = this.editorRef();
+    const buffers = editor?.buffers() ?? [];
+    const activeId = editor?.activeBufferId() ?? null;
+    const openFiles = buffers.map((b) => b.path).filter((p): p is string => !!p);
+    const activeFile = buffers.find((b) => b.id === activeId)?.path ?? null;
+    const expandedPaths = [...this.explorerService.expandedPaths()];
+
+    for (const proj of projects) {
+      const projFiles = openFiles.filter((p) => isPathInsideProjectRoot(proj.rootPath, p));
+      const projActive =
+        activeFile && projFiles.includes(activeFile)
+          ? activeFile
+          : (projFiles[projFiles.length - 1] ?? null);
+      const projExpanded = expandedPaths.filter((d) => isPathInsideProjectRoot(proj.rootPath, d));
+      this.layoutService.updateProjectSession(proj.rootPath, {
+        openFiles: projFiles,
+        activeFile: projActive,
+        expandedPaths: projExpanded,
+      });
+    }
+  }
+
+  private async closeBuffersBelongingToRoots(
+    closedRoots: readonly string[],
+    remainingProjects: readonly { readonly rootPath: string }[],
+  ): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor || closedRoots.length === 0) {
+      return;
+    }
+    const targets = editor.buffers().filter((buf) => {
+      if (!buf.path) {
+        return false;
+      }
+      const inClosed = closedRoots.some((root) => isPathInsideProjectRoot(root, buf.path));
+      if (!inClosed) {
+        return false;
+      }
+      return !remainingProjects.some((proj) => isPathInsideProjectRoot(proj.rootPath, buf.path));
+    });
+    for (const target of targets) {
+      await editor.closeTab(target.id, { force: true, skipHistory: true });
+    }
+    if (editor.buffers().length === 0) {
+      this.activeEditorBuffer.set(null);
+      this.activeEditorFrame.set(null);
+      this.activeBufferText.set('');
+      this.activeEditorGitHunks.set([]);
+      this.activeEditorBlameAnnotations.set([]);
+      this.vcsOverlayGeneration++;
+    }
+  }
+
+  private syncCurrentSessionSnapshot(): void {
+    const editor = this.editorRef();
+    const buffers = editor?.buffers() ?? [];
+    const activeId = editor?.activeBufferId() ?? null;
+    const openFiles = buffers.map((b) => b.path).filter((p): p is string => !!p);
+    const activeFile = buffers.find((b) => b.id === activeId)?.path ?? null;
+    const openProjects = this.explorerService.openProjects();
+    const expandedPaths = openProjects.length > 0 ? [...this.explorerService.expandedPaths()] : [];
+    this.layoutService.updateSession({ openFiles, activeFile, expandedPaths });
+    this.persistProjectSessionsFor(openProjects);
   }
 
   private async hydrateIdeCliLaunch(): Promise<void> {
@@ -1598,6 +1915,77 @@ export class IdeWorkbenchController {
     }
   }
 
+  private applyGitStatusSummary(root: string, status: GitStatusSummary): void {
+    const branch = status.branch ?? (status.detached ? 'detached' : 'no-git');
+    this.gitBranchLabel.set(branch);
+    const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    const statusMap = new Map<string, GitFileStatus>();
+    for (const file of status.files) {
+      const mapped = this.mapGitFileStatus(file.status);
+      const normRel = file.path.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (normRel) {
+        statusMap.set(normRel, mapped);
+        if (normRoot) {
+          statusMap.set(`${normRoot}/${normRel}`, mapped);
+        }
+      }
+    }
+    this.explorerService.setGitStatuses(statusMap);
+    const changedPaths = new Set<string>();
+    for (const [pathKey, gitStatus] of statusMap.entries()) {
+      if (gitStatus !== 'clean' && gitStatus !== 'ignored') {
+        changedPaths.add(pathKey);
+      }
+    }
+    this.productivityService.syncChangedFilePaths(changedPaths);
+  }
+
+  onGitBrowserStatusChanged(status: GitStatusSummary): void {
+    const root = this.activeProjectRoot();
+    if (!root) {
+      return;
+    }
+    this.applyGitStatusSummary(root, status);
+  }
+
+  private scheduleGitStatusRefresh(delayMs = 250): void {
+    if (this.destroyRef.destroyed || !this.activeProjectRoot()) {
+      return;
+    }
+    if (this.gitStatusRefreshTimer !== null) {
+      clearTimeout(this.gitStatusRefreshTimer);
+      this.gitStatusRefreshTimer = null;
+    }
+    if (delayMs <= 0) {
+      void this.refreshGitStatusesOnly(this.activeProjectRoot());
+      return;
+    }
+    this.gitStatusRefreshTimer = setTimeout(() => {
+      this.gitStatusRefreshTimer = null;
+      if (!this.destroyRef.destroyed) {
+        void this.refreshGitStatusesOnly(this.activeProjectRoot());
+      }
+    }, delayMs);
+  }
+
+  private async refreshGitStatusesOnly(root: string): Promise<void> {
+    if (!root || this.gitStatusRefreshInFlight) {
+      return;
+    }
+    this.gitStatusRefreshInFlight = true;
+    try {
+      const status = await this.gitBackend.getStatus(root);
+      if (this.activeProjectRoot() !== root) {
+        return;
+      }
+      this.applyGitStatusSummary(root, status);
+    } catch {
+      // Keep existing status map on transient git command failures (e.g. index.lock contention).
+    } finally {
+      this.gitStatusRefreshInFlight = false;
+    }
+  }
+
   private async refreshProjectContext(root: string): Promise<void> {
     if (!root) {
       return;
@@ -1607,19 +1995,7 @@ export class IdeWorkbenchController {
       if (this.activeProjectRoot() !== root) {
         return;
       }
-      const branch = status.branch ?? (status.detached ? 'detached' : 'no-git');
-      this.gitBranchLabel.set(branch);
-      const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
-      const statusMap = new Map<string, GitFileStatus>();
-      for (const file of status.files) {
-        const mapped = this.mapGitFileStatus(file.status);
-        const normRel = file.path.replace(/\\/g, '/').replace(/^\/+/, '');
-        if (normRel) {
-          statusMap.set(normRel, mapped);
-          statusMap.set(`${normRoot}/${normRel}`, mapped);
-        }
-      }
-      this.explorerService.setGitStatuses(statusMap);
+      this.applyGitStatusSummary(root, status);
       try {
         const remotes = await this.gitBackend.listRemotes(root);
         if (this.activeProjectRoot() === root) {
@@ -1686,6 +2062,7 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('file.reloadAllFromDisk', () => {
       void this.explorerService.reloadAll();
       void this.syncOpenFilesWithDisk();
+      this.scheduleGitStatusRefresh(0);
       this.toastService.show('Reloaded workspace from disk', { severity: 'info' });
     });
     this.actionCatalog.registerHandler('file.closeProject', () => {
@@ -1706,9 +2083,7 @@ export class IdeWorkbenchController {
         this.toastService.show('No other open projects to close', { severity: 'info' });
         return;
       }
-      void this.explorerService.closeOtherProjects(proj.id).then(() => {
-        this.toastService.show(`Closed all projects except ${proj.name}`, { severity: 'info' });
-      });
+      void this.closeOtherProjects(proj.id, proj.name);
     });
     this.actionCatalog.registerHandler('file.closeAllProjects', () => {
       void this.closeAllProjects();
@@ -1725,12 +2100,19 @@ export class IdeWorkbenchController {
       this.editorRef()?.toggleEncodingPicker();
     });
     this.actionCatalog.registerHandler('file.localHistory', () => {
-      const path = this.activeFileDisplayPath();
-      if (path) {
-        this.productivityService.setActiveFilePath(path);
-      }
-      this.powerToolsInitialTab.set('timeline');
-      this.ensureLeftTool('power-tools');
+      this.openLocalHistoryDialog({ mode: 'file', path: this.activeFileDisplayPath() });
+    });
+    this.actionCatalog.registerHandler('file.localHistorySelection', () => {
+      this.openLocalHistoryDialog({ mode: 'selection', path: this.activeFileDisplayPath() });
+    });
+    this.actionCatalog.registerHandler('file.localHistoryProject', () => {
+      this.openLocalHistoryDialog({ mode: 'project', path: this.activeProjectRoot() });
+    });
+    this.actionCatalog.registerHandler('file.recentChanges', () => {
+      this.openLocalHistoryDialog({ mode: 'recentChanges', path: this.activeProjectRoot() });
+    });
+    this.actionCatalog.registerHandler('file.localHistoryPutLabel', () => {
+      this.openHistoryLabelModal(this.activeFileDisplayPath());
     });
     this.actionCatalog.registerHandler('file.repairIde', () => {
       this.openSecuritySection('processes-logs');
@@ -1923,6 +2305,10 @@ export class IdeWorkbenchController {
       this.servicesInitialTab.set('tasks');
       this.selectBottomTool('services');
     });
+    this.actionCatalog.registerHandler('view.toggleTodo', () => {
+      this.selectBottomTool('todo');
+      void this.productivityService.refreshTodosFromBackend();
+    });
 
     // --- Navigate ---
     this.actionCatalog.registerHandler('navigate.goToFile', () => this.openQuickNav('file'));
@@ -1966,6 +2352,20 @@ export class IdeWorkbenchController {
     });
     this.actionCatalog.registerHandler('code.generate', () => {
       this.generatorOpen.set(true);
+    });
+    this.actionCatalog.registerHandler('code.createJsDoc', () => {
+      void this.editorRef()
+        ?.createJsDocAtCaret()
+        .then((inserted) => {
+          if (inserted) {
+            this.toastService.show('Created JSDoc comment', { severity: 'success' });
+          } else {
+            this.toastService.show(
+              'Place the caret on a JavaScript or TypeScript declaration to create a JSDoc comment',
+              { severity: 'info' },
+            );
+          }
+        });
     });
     this.actionCatalog.registerHandler('code.generateWithAi', () => {
       void this.openInlineAiPrompt();
@@ -2174,22 +2574,19 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('git.stash', () => this.openGitSection('stash'));
     this.actionCatalog.registerHandler('git.rollback', () => this.openGitSection('commit'));
     this.actionCatalog.registerHandler('git.fileHistory', () => {
-      const activePath = this.activeFileDisplayPath().trim();
-      const root = this.activeProjectRoot().trim().replace(/\\/g, '/').replace(/\/+$/, '');
-      const normalized = activePath.replace(/\\/g, '/');
-      const relPath =
-        root && normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : activePath;
-      this.openGitSection('log', false, (git) => {
-        if (relPath) {
-          git.filterByFilePath(relPath);
-        }
-      });
+      this.openGitFileHistoryTab(this.activeFileDisplayPath());
+    });
+    this.actionCatalog.registerHandler('git.fileHistorySelection', () => {
+      this.openGitFileHistoryTab(
+        this.activeFileDisplayPath(),
+        this.editorRef()?.getActiveSelectionLineRange() ?? undefined,
+      );
     });
     this.actionCatalog.registerHandler('git.blame', () => {
       this.openGitSection('commit', true);
     });
     this.actionCatalog.registerHandler('git.compareWithRevision', () => {
-      this.ensureBottomTool('compare');
+      void this.compareFileWithHead(this.activeFileDisplayPath());
     });
     this.actionCatalog.registerHandler('git.manageRemotes', () =>
       this.openGitSection('log', false, (git) => {
@@ -2444,13 +2841,21 @@ export class IdeWorkbenchController {
         await this.handleDroppedPaths([desktopPath]);
         continue;
       }
+      if (isUnsupportedBinaryPath(file.name)) {
+        this.notifyUnsupportedBinaryFile(file.name);
+        continue;
+      }
       try {
         const text = await file.text();
         await this.editorRef()?.openFileAt(file.name, 1, 1, text);
         this.activeBufferText.set(text);
         this.lastRunMessage.set(`Opened dropped file: ${file.name}`);
-      } catch {
-        this.toastService.show(`Could not read dropped file ${file.name}`, { severity: 'error' });
+      } catch (err: unknown) {
+        if (isUnsupportedBinaryError(err)) {
+          this.notifyUnsupportedBinaryFile(file.name, extractBinaryErrorMessage(err));
+        } else {
+          this.toastService.show(`Could not read dropped file ${file.name}`, { severity: 'error' });
+        }
       }
     }
   }
@@ -2461,12 +2866,27 @@ export class IdeWorkbenchController {
       if (!trimmed) {
         continue;
       }
+      if (isUnsupportedBinaryPath(trimmed)) {
+        this.notifyUnsupportedBinaryFile(trimmed);
+        continue;
+      }
+      if (isRasterImagePath(trimmed)) {
+        await this.openFileInEditor(trimmed, 1, 1);
+        this.lastRunMessage.set(`Opened dropped file: ${basenameOf(trimmed)}`);
+        continue;
+      }
       try {
         // Attempt reading as text file first; if it fails (e.g. directory), open as project folder.
         await this.backend.readTextFile(trimmed);
         await this.openFileInEditor(trimmed, 1, 1);
         this.lastRunMessage.set(`Opened dropped file: ${basenameOf(trimmed)}`);
-      } catch {
+      } catch (err: unknown) {
+        const msg = extractBinaryErrorMessage(err);
+        if (/exceeds 16 MB/i.test(msg)) {
+          // Large file (not a directory): let the streaming editor check binary/text directly.
+          await this.openFileInEditor(trimmed, 1, 1);
+          continue;
+        }
         await this.loadProjectAtPath(trimmed, false);
       }
     }
@@ -2519,23 +2939,121 @@ export class IdeWorkbenchController {
   }
 
   async loadProjectAtPath(path: string, attach: boolean): Promise<void> {
-    const project = attach
-      ? await this.explorerService.attachProject(path)
-      : await this.explorerService.openProject(path);
-    if (project) {
+    if (attach) {
+      const project = await this.explorerService.attachProject(path);
+      if (project) {
+        if ((this.editorRef()?.buffers().length ?? 0) === 0) {
+          await this.openDefaultProjectRootFile(project);
+        }
+        this.lastRunMessage.set(`Workspace: ${project.name} (${project.rootPath})`);
+        this.toastService.show(`Attached project ${project.name}`, {
+          detail: project.rootPath,
+          severity: 'success',
+        });
+        if (!this.layoutService.leftDock().open) {
+          this.layoutService.toggleSideDock('left', 'project');
+        }
+      } else if (this.explorerService.errorMessage()) {
+        this.toastService.show('Could not open folder', {
+          detail: this.explorerService.errorMessage() ?? undefined,
+          severity: 'error',
+        });
+      }
+      return;
+    }
+
+    const prevProjects = this.explorerService.openProjects();
+    if (prevProjects.length === 1 && sameProjectRoot(prevProjects[0].rootPath, path)) {
+      const current = prevProjects[0];
+      if ((this.editorRef()?.buffers().length ?? 0) === 0) {
+        await this.openDefaultProjectRootFile(current);
+      }
+      this.lastRunMessage.set(`Workspace: ${current.name} (${current.rootPath})`);
+      if (!this.layoutService.leftDock().open) {
+        this.layoutService.toggleSideDock('left', 'project');
+      }
+      return;
+    }
+
+    if (this.hasDirtyBuffers()) {
+      this.pendingUnsavedAction.set({ kind: 'switchProject', path });
+      this.unsavedCloseModalOpen.set(true);
+      return;
+    }
+
+    await this.performProjectSwitch(path);
+  }
+
+  private async performProjectSwitch(path: string): Promise<void> {
+    const prevProjects = this.explorerService.openProjects();
+    this.persistProjectSessionsFor(prevProjects);
+
+    this.switchingProjectSession.set(true);
+    try {
+      const project = await this.explorerService.openProject(path);
+      if (!project) {
+        if (this.explorerService.errorMessage()) {
+          this.toastService.show('Could not open folder', {
+            detail: this.explorerService.errorMessage() ?? undefined,
+            severity: 'error',
+          });
+        }
+        return;
+      }
+
+      const editor = this.editorRef();
+      if (editor) {
+        await editor.ready;
+        await editor.closeAllBuffers(true, { force: true, clearHistory: true });
+      }
+      this.activeEditorBuffer.set(null);
+      this.activeEditorFrame.set(null);
+      this.activeBufferText.set('');
+      this.activeEditorWorkspacePanel.set(null);
+      this.activeEditorGitHunks.set([]);
+      this.activeEditorBlameAnnotations.set([]);
+      this.vcsOverlayGeneration++;
+
+      const savedSession = this.collectSessionForProjects([project]);
+      if (savedSession.expandedPaths.length > 0) {
+        await this.explorerService.restoreExpandedDirectories(savedSession.expandedPaths);
+      }
+      let restoredCount = 0;
+      if (editor && savedSession.openFiles.length > 0) {
+        const restored: string[] = [];
+        for (const filePath of savedSession.openFiles) {
+          try {
+            await editor.openFileAt(filePath);
+            restored.push(filePath);
+          } catch {
+            // Deleted or moved since the project was last open.
+          }
+        }
+        restoredCount = restored.length;
+        const activeTarget =
+          savedSession.activeFile && restored.includes(savedSession.activeFile)
+            ? savedSession.activeFile
+            : restored[restored.length - 1];
+        if (activeTarget) {
+          await this.openFileInEditor(activeTarget, 1, 1);
+        }
+      }
+      if (editor && restoredCount === 0) {
+        await this.openDefaultProjectRootFile(project);
+      }
+
+      this.syncCurrentSessionSnapshot();
+
       this.lastRunMessage.set(`Workspace: ${project.name} (${project.rootPath})`);
-      this.toastService.show(`${attach ? 'Attached' : 'Opened'} project ${project.name}`, {
+      this.toastService.show(`Opened project ${project.name}`, {
         detail: project.rootPath,
         severity: 'success',
       });
       if (!this.layoutService.leftDock().open) {
         this.layoutService.toggleSideDock('left', 'project');
       }
-    } else if (this.explorerService.errorMessage()) {
-      this.toastService.show('Could not open folder', {
-        detail: this.explorerService.errorMessage() ?? undefined,
-        severity: 'error',
-      });
+    } finally {
+      this.switchingProjectSession.set(false);
     }
   }
 
@@ -2611,12 +3129,46 @@ export class IdeWorkbenchController {
     this.contextMenu.openAt(x, y, items, 'Workspace Projects');
   }
 
+  private notifyUnsupportedBinaryFile(path: string, backendReason?: string): void {
+    const name = basenameOf(path) || path;
+    const category = binaryFileCategoryLabel(path);
+    const reason =
+      backendReason && backendReason.trim().length > 0
+        ? backendReason.trim()
+        : `${category} - use right-click -> Open In -> Open in Associated Application`;
+    this.lastRunMessage.set(
+      `Skipped binary file ${name} (${category}) - not displayable in editor`,
+    );
+    this.toastService.show(`Binary file '${name}' cannot be displayed in the editor`, {
+      detail: reason,
+      severity: 'info',
+    });
+  }
+
   private async openFileInEditor(path: string, line = 1, column = 1): Promise<void> {
-    this.activeEditorWorkspacePanel.set(null);
+    if (isUnsupportedBinaryPath(path)) {
+      this.notifyUnsupportedBinaryFile(path);
+      return;
+    }
     const editor = this.editorRef();
     if (editor) {
-      await editor.openFileAt(path, line, column);
-      const text = await editor.getActiveBufferText();
+      try {
+        await editor.openFileAt(path, line, column);
+      } catch (err: unknown) {
+        if (isUnsupportedBinaryError(err)) {
+          this.notifyUnsupportedBinaryFile(path, extractBinaryErrorMessage(err));
+          return;
+        }
+        const detail = extractBinaryErrorMessage(err);
+        this.toastService.show(`Failed to open ${basenameOf(path) || path}`, {
+          detail: detail || undefined,
+          severity: 'error',
+        });
+        return;
+      }
+      this.activeEditorWorkspacePanel.set(null);
+      const isImage = isRasterImagePath(path);
+      const text = isImage ? '' : await editor.getActiveBufferText();
       this.activeBufferText.set(text);
       const activeBuf =
         this.activeEditorBuffer() ??
@@ -2631,6 +3183,8 @@ export class IdeWorkbenchController {
         false,
         { line, column, fullText: text },
       );
+    } else {
+      this.activeEditorWorkspacePanel.set(null);
     }
     const match = this.files().find((f) => f.path === path || f.name === basenameOf(path));
     if (match) {
@@ -2663,15 +3217,47 @@ export class IdeWorkbenchController {
   }
 
   async closeActiveProject(projectId: string, projectName: string): Promise<void> {
-    await this.explorerService.closeProject(projectId);
-    if (this.explorerService.openProjects().length === 0) {
-      await this.editorRef()?.closeAllBuffers(true);
-      this.activeEditorBuffer.set(null);
-      this.activeEditorFrame.set(null);
-      this.activeBufferText.set('');
-      this.resetWorkspaceState();
+    const closingProject = this.explorerService.openProjects().find((p) => p.id === projectId);
+    if (closingProject) {
+      this.persistProjectSessionsFor([closingProject]);
+    }
+    this.switchingProjectSession.set(true);
+    try {
+      await this.explorerService.closeProject(projectId);
+      const remainingProjects = this.explorerService.openProjects();
+      if (remainingProjects.length === 0) {
+        await this.editorRef()?.closeAllBuffers(true, { force: true, clearHistory: true });
+        this.activeEditorBuffer.set(null);
+        this.activeEditorFrame.set(null);
+        this.activeBufferText.set('');
+        this.resetWorkspaceState();
+      } else if (closingProject) {
+        await this.closeBuffersBelongingToRoots([closingProject.rootPath], remainingProjects);
+      }
+      this.syncCurrentSessionSnapshot();
+    } finally {
+      this.switchingProjectSession.set(false);
     }
     this.toastService.show(`Closed project ${projectName}`, { severity: 'info' });
+  }
+
+  async closeOtherProjects(keepProjectId: string, keepProjectName: string): Promise<void> {
+    const closingProjects = this.explorerService
+      .openProjects()
+      .filter((p) => p.id !== keepProjectId);
+    this.persistProjectSessionsFor(closingProjects);
+    this.switchingProjectSession.set(true);
+    try {
+      await this.explorerService.closeOtherProjects(keepProjectId);
+      await this.closeBuffersBelongingToRoots(
+        closingProjects.map((p) => p.rootPath),
+        this.explorerService.openProjects(),
+      );
+      this.syncCurrentSessionSnapshot();
+    } finally {
+      this.switchingProjectSession.set(false);
+    }
+    this.toastService.show(`Closed all projects except ${keepProjectName}`, { severity: 'info' });
   }
 
   resetWorkspaceState(): void {
@@ -2679,6 +3265,7 @@ export class IdeWorkbenchController {
     this.syncingTrustFromBackend = false;
     this.lastBackendTrustState = null;
     this.trustSyncGeneration++;
+    this.vcsOverlayGeneration++;
     this.gitBranchLabel.set('');
     this.activeGitRemoteUrl.set(null);
     this.activeRunConfig.set('');
@@ -2712,12 +3299,19 @@ export class IdeWorkbenchController {
   }
 
   async closeAllProjects(): Promise<void> {
-    await this.explorerService.closeAllProjects();
-    await this.editorRef()?.closeAllBuffers(true);
-    this.activeEditorBuffer.set(null);
-    this.activeEditorFrame.set(null);
-    this.activeBufferText.set('');
-    this.resetWorkspaceState();
+    this.persistProjectSessionsFor(this.explorerService.openProjects());
+    this.switchingProjectSession.set(true);
+    try {
+      await this.explorerService.closeAllProjects();
+      await this.editorRef()?.closeAllBuffers(true, { force: true, clearHistory: true });
+      this.activeEditorBuffer.set(null);
+      this.activeEditorFrame.set(null);
+      this.activeBufferText.set('');
+      this.resetWorkspaceState();
+      this.syncCurrentSessionSnapshot();
+    } finally {
+      this.switchingProjectSession.set(false);
+    }
     this.lastRunMessage.set('Closed all projects and open files');
     this.toastService.show('Closed all projects', { severity: 'info' });
   }
@@ -2744,8 +3338,12 @@ export class IdeWorkbenchController {
           this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
             fullText: text,
           });
+          if (!this.backend.isDesktop && this.workspaceBackend?.recordHistorySnapshot) {
+            void this.workspaceBackend.recordHistorySnapshot(savedPath, text, 'save');
+          }
           return this.lspService.didSaveDocument(savedPath, text);
         });
+      void this.productivityService.refreshTodosFromBackend();
       void this.refreshActiveEditorVcsOverlays(
         savedPath,
         this.settingsStore.committed().versionControl.showInlineBlame,
@@ -2756,11 +3354,13 @@ export class IdeWorkbenchController {
 
   onWorkbenchWindowFocus(): void {
     void this.syncOpenFilesWithDisk();
+    this.scheduleGitStatusRefresh(0);
   }
 
   onDocumentVisibilityChange(): void {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
       void this.syncOpenFilesWithDisk();
+      this.scheduleGitStatusRefresh(0);
     }
   }
 
@@ -2974,6 +3574,17 @@ export class IdeWorkbenchController {
       rightContent: ev.right.responseBody,
     });
   }
+
+  readonly todoPreviewReader = async (filePath: string): Promise<string | null> => {
+    if (!this.backend.isDesktop || !filePath.trim()) {
+      return null;
+    }
+    try {
+      return await this.backend.readTextFile(filePath);
+    } catch {
+      return null;
+    }
+  };
 
   onPowerToolsNavigate(target: ProductivityNavigationTarget): void {
     void this.openFileInEditor(target.filePath, target.line, target.column ?? 1);
@@ -3464,8 +4075,12 @@ export class IdeWorkbenchController {
   }
 
   onExplorerFileOpened(node: ProjectTreeNode): void {
-    void this.openFileInEditor(node.path, 1, 1);
+    if (isUnsupportedBinaryPath(node.path)) {
+      this.notifyUnsupportedBinaryFile(node.path);
+      return;
+    }
     this.lastRunMessage.set(`Opened ${node.relativePath || node.name}`);
+    void this.openFileInEditor(node.path, 1, 1);
   }
 
   onExplorerAction(event: ProjectExplorerActionEvent): void {
@@ -3476,6 +4091,42 @@ export class IdeWorkbenchController {
           detail: event.node.path,
           severity: 'info',
         });
+        break;
+      case 'openInAssociatedApp':
+        void this.openPathInAssociatedApp(event.node.path, event.node.name);
+        break;
+      case 'openPathPopup':
+        this.openCopyPathModal(event.node.path);
+        break;
+      case 'openInTerminal': {
+        const targetDir = event.node.isDir
+          ? event.node.path
+          : this.parentDirectoryOf(event.node.path) || this.activeProjectRoot();
+        this.openTerminalInDirectory(targetDir);
+        this.lastRunMessage.set(`Built-in Terminal opened at ${targetDir}`);
+        break;
+      }
+      case 'openInExternalTerminal': {
+        const targetDir = event.node.isDir
+          ? event.node.path
+          : this.parentDirectoryOf(event.node.path) || this.activeProjectRoot();
+        void this.openInExternalTerminal(targetDir);
+        break;
+      }
+      case 'openInRightSplit':
+        if (!event.node.isDir) {
+          void this.openFileInRightSplit(event.node.path, event.node.name);
+        }
+        break;
+      case 'openInNewWindow':
+        if (!event.node.isDir) {
+          void this.openPathInNewWindow(event.node.path, event.node.name);
+        }
+        break;
+      case 'openInBrowser':
+        if (!event.node.isDir) {
+          void this.openFileInBrowser(event.node.path, event.node.name);
+        }
         break;
       case 'copyPath':
         if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -3497,12 +4148,31 @@ export class IdeWorkbenchController {
         break;
       }
       case 'gitHistory':
-        this.openGitSection('log', false, (git) => {
-          const rel = this.toRelativeRepoPath(event.node.path);
-          if (rel) {
-            git.filterByFilePath(rel);
-          }
+        this.openGitFileHistoryTab(event.node.path);
+        break;
+      case 'gitCompareWithHead':
+        void this.compareFileWithHead(event.node.path);
+        break;
+      case 'localHistoryShow':
+        this.openLocalHistoryDialog({
+          mode: event.node.isDir ? 'project' : 'file',
+          path: event.node.path,
         });
+        break;
+      case 'localHistoryProject':
+        this.openLocalHistoryDialog({
+          mode: 'project',
+          path: this.activeProjectRoot(),
+        });
+        break;
+      case 'localHistoryRecentChanges':
+        this.openLocalHistoryDialog({
+          mode: 'recentChanges',
+          path: this.activeProjectRoot(),
+        });
+        break;
+      case 'localHistoryPutLabel':
+        this.openHistoryLabelModal(event.node.path);
         break;
       case 'compareWith':
         void this.compareNodeWithActiveFile(event.node);
@@ -3530,16 +4200,138 @@ export class IdeWorkbenchController {
         void this.closeActiveProject(event.projectId, event.node.name);
         break;
       case 'closeOtherProjects':
-        void this.explorerService.closeOtherProjects(event.projectId).then(() => {
-          this.toastService.show(`Closed all projects except ${event.node.name}`, {
-            severity: 'info',
-          });
-        });
+        void this.closeOtherProjects(event.projectId, event.node.name);
         break;
       case 'closeAllProjects':
         void this.closeAllProjects();
         break;
     }
+  }
+
+  async openPathInAssociatedApp(path: string, displayName: string): Promise<void> {
+    if (!this.backend.isDesktop) {
+      this.toastService.show(
+        `Open in Associated Application requires desktop app (${displayName})`,
+        { detail: path, severity: 'info' },
+      );
+      return;
+    }
+    try {
+      await this.backend.openInAssociatedApp(path);
+      this.lastRunMessage.set(`Opened ${displayName} in associated application`);
+      this.toastService.show(`Opened ${displayName} in associated application`, {
+        detail: path,
+        severity: 'info',
+      });
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      this.toastService.show(`Failed to open ${displayName}`, {
+        detail,
+        severity: 'error',
+      });
+    }
+  }
+
+  async openFileInRightSplit(filePath: string, displayName: string): Promise<void> {
+    if (isUnsupportedBinaryPath(filePath)) {
+      this.notifyUnsupportedBinaryFile(filePath);
+      return;
+    }
+    const editor = this.editorRef();
+    if (!editor) {
+      return;
+    }
+    try {
+      await editor.openFileInRightSplit(filePath);
+      this.activeEditorWorkspacePanel.set(null);
+      this.lastRunMessage.set(`Opened ${displayName} in right split`);
+    } catch (err: unknown) {
+      if (isUnsupportedBinaryError(err)) {
+        this.notifyUnsupportedBinaryFile(filePath, extractBinaryErrorMessage(err));
+        return;
+      }
+      this.toastService.show(`Failed to open ${displayName} in right split`, {
+        detail: extractBinaryErrorMessage(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async openPathInNewWindow(filePath: string, title: string): Promise<void> {
+    if (isUnsupportedBinaryPath(filePath)) {
+      this.notifyUnsupportedBinaryFile(filePath);
+      return;
+    }
+    if (this.backend.isDesktop) {
+      try {
+        await this.backend.openFileInNewWindow(filePath, title);
+        this.toastService.show(`Opened ${title} in new window`, {
+          detail: filePath,
+          severity: 'success',
+        });
+      } catch (err: unknown) {
+        this.toastService.show('Failed to open new window', {
+          detail: err instanceof Error ? err.message : String(err),
+          severity: 'error',
+        });
+      }
+    } else {
+      await this.openFileInRightSplit(filePath, title);
+      this.toastService.show(`Opened ${title} in side-by-side split pane`, {
+        detail: filePath,
+        severity: 'info',
+      });
+    }
+  }
+
+  buildRemoteFileWebUrl(filePath: string): string | null {
+    const remote = this.activeGitRemoteUrl()?.trim();
+    if (!remote || !/^https?:\/\//i.test(remote)) {
+      return null;
+    }
+    const rel = this.toRelativeRepoPath(filePath);
+    if (!rel) {
+      return null;
+    }
+    const rawBranch = this.gitBranchLabel().trim();
+    const branch = rawBranch && rawBranch !== 'no-git' && rawBranch !== 'HEAD' ? rawBranch : 'main';
+    const cleanRemote = remote.replace(/\/+$/, '');
+    const encodedRel = rel
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    if (cleanRemote.toLowerCase().includes('gitlab')) {
+      return `${cleanRemote}/-/blob/${encodeURIComponent(branch)}/${encodedRel}`;
+    }
+    if (cleanRemote.toLowerCase().includes('bitbucket')) {
+      return `${cleanRemote}/src/${encodeURIComponent(branch)}/${encodedRel}`;
+    }
+    return `${cleanRemote}/blob/${encodeURIComponent(branch)}/${encodedRel}`;
+  }
+
+  async openFileInBrowser(filePath: string, displayName: string): Promise<void> {
+    const trimmed = filePath.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      await this.openExternalUrl(trimmed);
+      return;
+    }
+    if (/\.html?$/i.test(trimmed)) {
+      await this.runHtmlFileInStaticServer(trimmed, displayName || basenameOf(trimmed));
+      return;
+    }
+    const remoteUrl = this.buildRemoteFileWebUrl(trimmed);
+    if (remoteUrl) {
+      await this.openExternalUrl(remoteUrl);
+      this.toastService.show(`Opened ${displayName} in browser`, {
+        detail: remoteUrl,
+        severity: 'info',
+      });
+      return;
+    }
+    await this.runHtmlFileInStaticServer(trimmed, displayName || basenameOf(trimmed));
   }
 
   showNpmScriptsInLeftSplit(manifestPath?: string): void {
@@ -3630,8 +4422,15 @@ export class IdeWorkbenchController {
     });
   }
 
+  onActiveImageMetricsChange(metrics: EditorImageMetrics | null): void {
+    this.activeImageMetrics.set(metrics);
+  }
+
   onActiveEditorBufferChange(buffer: BufferSummary | null): void {
     this.activeEditorBuffer.set(buffer);
+    if (!buffer || !isRasterImagePath(buffer.path ?? buffer.title)) {
+      this.activeImageMetrics.set(null);
+    }
     if (buffer) {
       const path = buffer.path ?? buffer.title;
       const caretLine = this.activeEditorFrame()?.caret?.line ?? 1;
@@ -3643,6 +4442,15 @@ export class IdeWorkbenchController {
         column: caretCol,
         label: buffer.title,
       });
+      if (isRasterImagePath(path)) {
+        this.activeBufferText.set('');
+        this.recordEditorRecentLocation(buffer, null, false, {
+          line: 1,
+          column: 1,
+          fullText: '',
+        });
+        return;
+      }
       void this.editorRef()
         ?.getActiveBufferText()
         .then((text) => {
@@ -4192,6 +5000,150 @@ export class IdeWorkbenchController {
     this.historyLabelDialogOpen.set(true);
   }
 
+  openLocalHistoryDialog(options: {
+    readonly mode: LocalHistoryDialogMode;
+    readonly path?: string;
+    readonly selectionRange?: LocalHistorySelectionRange | null;
+  }): void {
+    const root = this.activeProjectRoot();
+    const targetPath =
+      options.mode === 'project' || options.mode === 'recentChanges'
+        ? options.path || root
+        : options.path || this.activeFileDisplayPath() || root;
+    const editor = this.editorRef();
+    const range =
+      options.mode === 'selection'
+        ? (options.selectionRange ??
+          (editor && typeof editor.getActiveSelectionLineRange === 'function'
+            ? editor.getActiveSelectionLineRange()
+            : null))
+        : null;
+    this.localHistoryMode.set(options.mode);
+    this.localHistoryTargetPath.set(targetPath);
+    this.localHistorySelectionRange.set(range);
+    const activePath = this.activeFileDisplayPath();
+    if (
+      (options.mode === 'file' || options.mode === 'selection') &&
+      targetPath &&
+      sameFsPath(targetPath, activePath)
+    ) {
+      this.localHistoryCurrentContent.set(this.activeBufferText());
+      if (editor && typeof editor.getActiveBufferText === 'function') {
+        void editor
+          .getActiveBufferText()
+          .then((live) => {
+            if (
+              this.localHistoryDialogOpen() &&
+              sameFsPath(this.localHistoryTargetPath(), targetPath)
+            ) {
+              this.localHistoryCurrentContent.set(live);
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else {
+      this.localHistoryCurrentContent.set(null);
+    }
+    if (targetPath && (options.mode === 'file' || options.mode === 'selection')) {
+      this.productivityService.setActiveFilePath(targetPath);
+    }
+    this.localHistoryDialogOpen.set(true);
+    this.lastRunMessage.set(
+      options.mode === 'project'
+        ? `Local History: ${basenameOf(targetPath || 'Project')}`
+        : options.mode === 'recentChanges'
+          ? 'Local History: Recent Changes'
+          : `Local History: ${basenameOf(targetPath || 'File')}`,
+    );
+  }
+
+  openGitFileHistoryTab(
+    rawPath: string,
+    options?: { readonly startLine?: number; readonly endLine?: number },
+  ): void {
+    const rel = this.toRelativeRepoPath(rawPath) ?? rawPath.trim();
+    this.openGitSection('log', false, (git) => {
+      if (rel) {
+        git.openFileHistory(rel, options);
+      }
+    });
+    const suffix =
+      options?.startLine && options?.endLine
+        ? ` (lines ${options.startLine}-${options.endLine})`
+        : '';
+    this.lastRunMessage.set(`Git History: ${basenameOf(rel || rawPath)}${suffix}`);
+  }
+
+  async compareFileWithHead(rawPath: string): Promise<void> {
+    const repo = this.activeProjectRoot();
+    const rel = this.toRelativeRepoPath(rawPath) ?? rawPath.trim();
+    if (!repo || !rel) {
+      this.ensureBottomTool('compare');
+      return;
+    }
+    try {
+      const pair = await this.gitBackend.getWorkingTreeFileDiff(repo, rel);
+      const absPath = resolvePath(repo, rel);
+      this.openCustomDiff({
+        leftLabel: pair.leftLabel || `HEAD: ${basenameOf(rel)}`,
+        rightLabel: pair.rightLabel || `Local: ${basenameOf(rel)}`,
+        leftContent: pair.leftContent,
+        rightContent: pair.rightContent,
+        rightPath: absPath,
+        mode: 'sideBySide',
+      });
+      this.lastRunMessage.set(`Compare with HEAD: ${basenameOf(rel)}`);
+    } catch (err: unknown) {
+      this.toastService.show('Compare with HEAD failed', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  async onLocalHistoryReverted(ev: LocalHistoryRevertEvent): Promise<void> {
+    const normPath = ev.filePath.replace(/\\/g, '/');
+    this.recentSelfSaves.set(normPath, Date.now());
+    try {
+      if (this.backend.isDesktop) {
+        await this.backend.writeTextFile(ev.filePath, ev.content);
+      }
+      const editor = this.editorRef();
+      if (editor) {
+        const openBuffers = await editor.getOpenBuffersSnapshot();
+        for (const buf of openBuffers) {
+          if (buf.path && sameFsPath(buf.path, ev.filePath)) {
+            await editor.reloadBufferContent(buf.id, ev.content);
+            if (this.activeEditorBuffer()?.id === buf.id) {
+              this.activeBufferText.set(ev.content);
+            }
+          }
+        }
+      }
+      if (sameFsPath(this.localHistoryTargetPath(), ev.filePath)) {
+        this.localHistoryCurrentContent.set(ev.content);
+      }
+      this.lastRunMessage.set(`Reverted ${basenameOf(ev.filePath)} (${ev.label})`);
+      this.toastService.show(`Reverted ${basenameOf(ev.filePath)}`, {
+        detail: ev.label,
+        severity: 'success',
+      });
+      void this.refreshProjectContext(this.activeProjectRoot());
+    } catch (err: unknown) {
+      this.toastService.show('Failed to apply Local History revert', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
+  onLocalHistoryDialogLabelCreated(ev: LocalHistoryLabelCreatedEvent): void {
+    this.toastService.show(`Saved Local History label "${ev.label}"`, {
+      detail: ev.filePath,
+      severity: 'success',
+    });
+  }
+
   onCopyPathCopied(ev: CopyPathCopiedEvent): void {
     this.toastService.show(`Copied ${ev.option.label}`, {
       detail: ev.option.value,
@@ -4333,7 +5285,13 @@ export class IdeWorkbenchController {
   }
 
   private formatRelativeBlameTime(timestamp: string): string {
-    const parsed = Date.parse(timestamp);
+    const trimmed = timestamp.trim();
+    const numeric = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+    const parsed = Number.isFinite(numeric)
+      ? numeric < 1_000_000_000_000
+        ? numeric * 1000
+        : numeric
+      : Date.parse(trimmed);
     if (!Number.isFinite(parsed)) {
       return timestamp;
     }
@@ -4361,15 +5319,19 @@ export class IdeWorkbenchController {
     filePath: string | null,
     showInlineBlame: boolean,
   ): Promise<void> {
+    const gen = ++this.vcsOverlayGeneration;
     const relPath = this.toRelativeRepoPath(filePath);
     const root = this.activeProjectRoot();
-    if (!relPath || !root) {
+    if (!relPath || !root || isRasterImagePath(filePath)) {
       this.activeEditorGitHunks.set([]);
       this.activeEditorBlameAnnotations.set([]);
       return;
     }
     try {
       const rawHunks = await this.gitBackend.gutterDiffHunks(root, relPath);
+      if (gen !== this.vcsOverlayGeneration) {
+        return;
+      }
       const mappedHunks: EditorGitHunk[] = rawHunks.map((h) => ({
         startLine: Math.max(1, h.startLine),
         endLine: Math.max(Math.max(1, h.startLine), h.startLine + Math.max(h.lineCount, 1) - 1),
@@ -4378,6 +5340,9 @@ export class IdeWorkbenchController {
       }));
       this.activeEditorGitHunks.set(mappedHunks);
     } catch {
+      if (gen !== this.vcsOverlayGeneration) {
+        return;
+      }
       this.activeEditorGitHunks.set([]);
     }
 
@@ -4387,6 +5352,9 @@ export class IdeWorkbenchController {
     }
     try {
       const blameLines = await this.gitBackend.blameFile(root, relPath);
+      if (gen !== this.vcsOverlayGeneration) {
+        return;
+      }
       const mappedBlame: EditorBlameAnnotation[] = blameLines.map((b) => ({
         lineNumber: b.lineNumber,
         author: b.author,
@@ -4396,6 +5364,9 @@ export class IdeWorkbenchController {
       }));
       this.activeEditorBlameAnnotations.set(mappedBlame);
     } catch {
+      if (gen !== this.vcsOverlayGeneration) {
+        return;
+      }
       this.activeEditorBlameAnnotations.set([]);
     }
   }
@@ -4403,6 +5374,11 @@ export class IdeWorkbenchController {
   /** Toolbar minimap toggle: remembered with the session so it survives a restart. */
   onEditorMinimapChange(enabled: boolean): void {
     this.layoutService.updateSession({ minimapEnabled: enabled });
+  }
+
+  /** Toolbar Markdown preview toggle: remembered with the session so it survives a restart. */
+  onEditorMarkdownViewModeChange(mode: MarkdownViewMode): void {
+    this.layoutService.updateSession({ markdownViewMode: mode });
   }
 
   /** Toolbar word-wrap toggle: written back to Settings > Editor > General. */
@@ -4551,6 +5527,27 @@ export class IdeWorkbenchController {
       detail: ev.path,
       severity: 'success',
     });
+    if (!this.backend.isDesktop && ev.path) {
+      void this.editorRef()
+        ?.getOpenBuffersSnapshot()
+        .then(async (buffers) => {
+          const editor = this.editorRef();
+          if (!editor) {
+            return;
+          }
+          for (const buf of buffers) {
+            if (buf.path && sameFsPath(buf.path, ev.path)) {
+              await editor.reloadBufferContent(buf.id, ev.content);
+              if (this.activeEditorBuffer()?.id === buf.id) {
+                this.activeBufferText.set(ev.content);
+              }
+            }
+          }
+        });
+      if (this.workspaceBackend?.recordHistorySnapshot) {
+        void this.workspaceBackend.recordHistorySnapshot(ev.path, ev.content, 'save');
+      }
+    }
     void this.syncOpenFilesWithDisk([ev.path]);
     void this.refreshProjectContext(this.activeProjectRoot());
   }
@@ -4639,6 +5636,9 @@ export class IdeWorkbenchController {
         return;
       }
       this.productivityService.addLocalHistorySnapshot(ev.filePath, ev.label, content, content);
+      if (this.workspaceBackend?.putHistoryLabel) {
+        void this.workspaceBackend.putHistoryLabel(ev.filePath, content, ev.label);
+      }
       this.toastService.show(`Saved Local History label "${ev.label}"`, {
         detail: ev.filePath,
         severity: 'success',
@@ -4681,12 +5681,23 @@ export class IdeWorkbenchController {
         this.openHistoryLabelModal(filePath);
         break;
       case 'localHistoryShow':
-        if (filePath) {
-          this.productivityService.setActiveFilePath(filePath);
-        }
-        this.powerToolsInitialTab.set('timeline');
-        this.ensureLeftTool('power-tools');
-        this.lastRunMessage.set(`Local History: ${ev.title}`);
+        this.openLocalHistoryDialog({ mode: 'file', path: filePath });
+        break;
+      case 'localHistoryShowSelection':
+        this.openLocalHistoryDialog({
+          mode: 'selection',
+          path: filePath,
+          selectionRange:
+            ev.selectionStartLine && ev.selectionEndLine
+              ? { startLine: ev.selectionStartLine, endLine: ev.selectionEndLine }
+              : null,
+        });
+        break;
+      case 'localHistoryShowProject':
+        this.openLocalHistoryDialog({ mode: 'project', path: this.activeProjectRoot() });
+        break;
+      case 'localHistoryRecentChanges':
+        this.openLocalHistoryDialog({ mode: 'recentChanges', path: this.activeProjectRoot() });
         break;
       case 'configureEditorTabs':
         this.openSettings('editor-tabs');
@@ -4760,9 +5771,22 @@ export class IdeWorkbenchController {
         this.ensureLeftTool('structure');
         break;
       case 'openInGitLog':
-      case 'gitShowHistory':
         this.openGitSection('log');
         this.lastRunMessage.set(`Git log for ${ev.title}`);
+        break;
+      case 'gitShowHistory':
+        this.openGitFileHistoryTab(filePath);
+        break;
+      case 'gitShowHistorySelection':
+        this.openGitFileHistoryTab(
+          filePath,
+          ev.selectionStartLine && ev.selectionEndLine
+            ? { startLine: ev.selectionStartLine, endLine: ev.selectionEndLine }
+            : undefined,
+        );
+        break;
+      case 'gitCompareWithHead':
+        void this.compareFileWithHead(filePath);
         break;
       case 'gitCommitFile':
         this.openGitSection('commit');
@@ -4772,21 +5796,11 @@ export class IdeWorkbenchController {
         this.openGitSection('commit', true);
         this.lastRunMessage.set(`Git blame for ${ev.title}`);
         break;
-      case 'openInDefaultBrowser': {
-        const targetUrl = /^https?:\/\//i.test(filePath)
-          ? filePath
-          : filePath
-            ? pathToFileUri(filePath)
-            : '';
-        if (targetUrl) {
-          void this.openExternalUrl(targetUrl);
-          this.toastService.show(`Opened ${ev.title} in default browser`, {
-            detail: targetUrl,
-            severity: 'info',
-          });
+      case 'openInDefaultBrowser':
+        if (filePath) {
+          void this.openFileInBrowser(filePath, ev.title);
         }
         break;
-      }
       case 'showNpmScripts':
         this.ensureLeftTool('npm');
         break;
@@ -5562,7 +6576,7 @@ export class IdeWorkbenchController {
 
   onIdeThemeChange(event: Event): void {
     const target = event.target as HTMLSelectElement;
-    this.themeService.setIdeTheme(target.value);
+    this.themeService.setIdeTheme(target.value, { linkEditor: true });
   }
 
   onEditorSchemeChange(event: Event): void {
@@ -5651,15 +6665,22 @@ export class IdeWorkbenchController {
   }
 
   cancelCloseWindow(): void {
+    this.pendingUnsavedAction.set(null);
     this.unsavedCloseModalOpen.set(false);
   }
 
   async saveAllAndCloseWindow(): Promise<void> {
+    const pending = this.pendingUnsavedAction() ?? { kind: 'closeWindow' as const };
     try {
       await this.editorRef()?.saveAllBuffers();
+      this.pendingUnsavedAction.set(null);
       this.unsavedCloseModalOpen.set(false);
       await this.backend.setUnsavedChangesState(false);
-      await this.backend.confirmCloseWindow();
+      if (pending.kind === 'switchProject') {
+        await this.performProjectSwitch(pending.path);
+      } else {
+        await this.backend.confirmCloseWindow();
+      }
     } catch (err) {
       this.toastService.show('Failed to save all modified files', {
         detail: err instanceof Error ? err.message : String(err),
@@ -5669,9 +6690,15 @@ export class IdeWorkbenchController {
   }
 
   async discardChangesAndCloseWindow(): Promise<void> {
+    const pending = this.pendingUnsavedAction() ?? { kind: 'closeWindow' as const };
+    this.pendingUnsavedAction.set(null);
     this.unsavedCloseModalOpen.set(false);
     await this.backend.setUnsavedChangesState(false);
-    await this.backend.confirmCloseWindow();
+    if (pending.kind === 'switchProject') {
+      await this.performProjectSwitch(pending.path);
+    } else {
+      await this.backend.confirmCloseWindow();
+    }
   }
 }
 

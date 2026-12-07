@@ -1,5 +1,10 @@
 import { TestBed } from '@angular/core/testing';
-import { EDITOR_BACKEND_API, InMemoryEditorBackend, SuperEditorComponent } from './index';
+import {
+  EDITOR_BACKEND_API,
+  InMemoryEditorBackend,
+  SuperEditorComponent,
+  computeTabDisambiguators,
+} from './index';
 
 describe('Super-Editor Package (@dev-commander/super-editor)', () => {
   describe('InMemoryEditorBackend', () => {
@@ -221,6 +226,64 @@ describe('Super-Editor Package (@dev-commander/super-editor)', () => {
       await comp.openFind(false);
       fixture.detectChanges();
       expect(comp.searchQuery()).toBe('viewport');
+    });
+
+    it('disambiguates tabs that share the same filename with their shortest unique parent path', async () => {
+      const map = computeTabDisambiguators([
+        { id: '1', title: 'package.json', path: '/Users/dev/mein-haus/package.json' },
+        { id: '2', title: 'package.json', path: '/Users/dev/color-commander/package.json' },
+        { id: '3', title: 'README.md', path: '/Users/dev/mein-haus/README.md' },
+        { id: '4', title: 'index.ts', path: '/repo/apps/ide/src/index.ts' },
+        { id: '5', title: 'index.ts', path: '/repo/packages/ui-kit/src/index.ts' },
+      ]);
+      expect(map.get('1')).toBe('mein-haus');
+      expect(map.get('2')).toBe('color-commander');
+      expect(map.has('3')).toBe(false);
+      expect(map.get('4')).toBe('ide/src');
+      expect(map.get('5')).toBe('ui-kit/src');
+
+      const backend = new InMemoryEditorBackend();
+      TestBed.configureTestingModule({
+        imports: [SuperEditorComponent],
+        providers: [{ provide: EDITOR_BACKEND_API, useValue: backend }],
+      });
+
+      const fixture = TestBed.createComponent(SuperEditorComponent);
+      const comp = fixture.componentInstance;
+      fixture.componentRef.setInput('initialBuffers', [
+        {
+          title: 'package.json',
+          path: '/Users/dev/mein-haus/package.json',
+          text: '{"name":"mein-haus"}',
+        },
+        {
+          title: 'package.json',
+          path: '/Users/dev/color-commander/package.json',
+          text: '{"name":"color-commander"}',
+        },
+        {
+          title: 'README.md',
+          path: '/Users/dev/mein-haus/README.md',
+          text: '# Mein Haus',
+        },
+      ]);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise((r) => setTimeout(r, 20));
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const disambigTexts = Array.from(host.querySelectorAll('.se-tab-path')).map((el) =>
+        el.textContent?.trim(),
+      );
+      expect(disambigTexts).toEqual(['mein-haus', 'color-commander']);
+
+      // Closing one of the colliding tabs removes the disambiguator from the remaining tab.
+      const secondId = comp.buffers()[1]?.id;
+      expect(secondId).toBeTruthy();
+      await comp.closeTab(secondId!, { force: true });
+      fixture.detectChanges();
+      expect(host.querySelectorAll('.se-tab-path').length).toBe(0);
     });
   });
 });

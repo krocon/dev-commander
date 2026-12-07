@@ -1,4 +1,12 @@
-import { DOCUMENT, Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import {
+  DOCUMENT,
+  DestroyRef,
+  Injectable,
+  InjectionToken,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import {
   KeymapProfileId,
   KeyboardDispatcherService,
@@ -16,9 +24,12 @@ import {
   DirectoriesSettings,
   EditorAppearanceSettings,
   EditorGeneralSettings,
+  FileStatusColorOverrides,
   IdeSettingsDocument,
   KeymapSettings,
   LanguagesAndToolsSettings,
+  VCS_FILE_STATUS_COLORS,
+  VcsFileStatusColorKey,
   VersionControlSettings,
   areSettingsEqual,
   cloneIdeSettings,
@@ -66,6 +77,22 @@ function sanitizeTokenStyle(raw: Partial<ColorTokenStyleOverride>): ColorTokenSt
     strikethrough: Boolean(raw.strikethrough),
     errorStripe: sanitizeHexColor(raw.errorStripe),
   };
+}
+
+function sanitizeFileStatusColors(
+  raw: FileStatusColorOverrides | undefined,
+): FileStatusColorOverrides {
+  if (!raw || typeof raw !== 'object') {
+    return {};
+  }
+  const clean: Partial<Record<VcsFileStatusColorKey, string>> = {};
+  for (const desc of VCS_FILE_STATUS_COLORS) {
+    const val = sanitizeHexColor(raw[desc.key]);
+    if (val) {
+      clean[desc.key] = val;
+    }
+  }
+  return clean;
 }
 
 function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSettingsDocument {
@@ -262,6 +289,9 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
         120,
       ),
     ),
+    enableFileStatusColors:
+      partial.versionControl?.enableFileStatusColors ?? base.versionControl.enableFileStatusColors,
+    fileStatusColors: sanitizeFileStatusColors(partial.versionControl?.fileStatusColors),
   };
 
   const directories: DirectoriesSettings = {
@@ -294,6 +324,7 @@ function mergeWithDefaults(partial: Partial<IdeSettingsDocument> | null): IdeSet
 @Injectable({ providedIn: 'root' })
 export class SettingsStoreService {
   private readonly document = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly themeService = inject(ThemeService);
   private readonly keyboardDispatcher = inject(KeyboardDispatcherService);
   private readonly persistence = inject(SETTINGS_PERSISTENCE, { optional: true });
@@ -304,6 +335,8 @@ export class SettingsStoreService {
   );
   private readonly editingState = signal<boolean>(false);
   private readonly lastErrorState = signal<string | null>(null);
+  private userCommitted = false;
+  readonly hydrationComplete: Promise<void>;
 
   readonly committed = this.committedState.asReadonly();
   readonly draft = this.draftState.asReadonly();
@@ -312,8 +345,22 @@ export class SettingsStoreService {
   readonly isDirty = computed(() => !areSettingsEqual(this.committedState(), this.draftState()));
 
   constructor() {
-    this.applyDomAndThemeState(this.committedState(), false);
-    void this.hydrateFromPersistence();
+    this.applyDomAndThemeState(this.committedState(), false, false);
+    this.hydrationComplete = this.hydrateFromPersistence();
+
+    // Synchronously keep ide_settings.json & committed state aligned whenever ThemeService
+    // is mutated directly from the toolbar dropdown, command palette, or shortcuts outside Settings.
+    const unsubscribe = this.themeService.onUserMutation(() => {
+      if (this.editingState()) {
+        return;
+      }
+      const synced = this.syncCommittedFromRuntimeServices(this.committedState());
+      this.userCommitted = true;
+      this.committedState.set(synced);
+      this.draftState.set(cloneIdeSettings(synced));
+      this.persistDocument(synced);
+    });
+    this.destroyRef.onDestroy(unsubscribe);
   }
 
   /**
@@ -334,9 +381,10 @@ export class SettingsStoreService {
    */
   apply(): IdeSettingsDocument {
     const nextCommitted = cloneIdeSettings(this.draftState());
+    this.userCommitted = true;
     this.committedState.set(nextCommitted);
     this.draftState.set(cloneIdeSettings(nextCommitted));
-    this.applyDomAndThemeState(nextCommitted, true);
+    this.applyDomAndThemeState(nextCommitted, true, true);
     this.persistDocument(nextCommitted);
     this.lastErrorState.set(null);
     return nextCommitted;
@@ -358,7 +406,7 @@ export class SettingsStoreService {
   cancel(): void {
     const baseline = cloneIdeSettings(this.committedState());
     this.draftState.set(baseline);
-    this.applyDomAndThemeState(baseline, true);
+    this.applyDomAndThemeState(baseline, true, false);
     this.editingState.set(false);
     this.lastErrorState.set(null);
   }
@@ -366,7 +414,7 @@ export class SettingsStoreService {
   updateDraft(updater: (prev: IdeSettingsDocument) => IdeSettingsDocument): void {
     const next = updater(this.draftState());
     this.draftState.set(next);
-    this.applyDomAndThemeState(next, true);
+    this.applyDomAndThemeState(next, true, false);
   }
 
   patchAppearance(patch: Partial<AppearanceSettings>): void {
@@ -404,13 +452,22 @@ export class SettingsStoreService {
         projectAccentColor: sanitizeHexColor(merged.projectAccentColor),
       };
 
-      const nextColorScheme: ColorSchemeOverrideDocument =
-        patch.editorSchemeId !== undefined || patch.ideThemeId !== undefined
-          ? {
-              ...prev.colorSchemeOverrides,
-              baseSchemeId: resolvedEditorScheme,
-            }
-          : prev.colorSchemeOverrides;
+      const isCustomActive = Boolean(
+        prev.colorSchemeOverrides.customSchemes[prev.colorSchemeOverrides.activeSchemeName],
+      );
+      const schemeChanged =
+        patch.editorSchemeId !== undefined ||
+        patch.ideThemeId !== undefined ||
+        patch.linkEditorToIdeTheme !== undefined;
+      const nextColorScheme: ColorSchemeOverrideDocument = schemeChanged
+        ? {
+            ...prev.colorSchemeOverrides,
+            baseSchemeId: resolvedEditorScheme,
+            activeSchemeName: isCustomActive
+              ? prev.colorSchemeOverrides.activeSchemeName
+              : `${findThemeById(resolvedEditorScheme).name} (Default)`,
+          }
+        : prev.colorSchemeOverrides;
 
       return {
         ...prev,
@@ -634,13 +691,15 @@ export class SettingsStoreService {
 
   selectColorScheme(schemeIdOrCustomName: string): void {
     this.updateDraft((prev) => {
+      const linked = prev.appearance.linkEditorToIdeTheme;
       const custom = prev.colorSchemeOverrides.customSchemes[schemeIdOrCustomName];
       if (custom) {
         return {
           ...prev,
           appearance: {
             ...prev.appearance,
-            linkEditorToIdeTheme: false,
+            syncWithOs: linked ? false : prev.appearance.syncWithOs,
+            ideThemeId: linked ? custom.baseSchemeId : prev.appearance.ideThemeId,
             editorSchemeId: custom.baseSchemeId,
           },
           colorSchemeOverrides: {
@@ -656,7 +715,8 @@ export class SettingsStoreService {
         ...prev,
         appearance: {
           ...prev.appearance,
-          linkEditorToIdeTheme: false,
+          syncWithOs: linked ? false : prev.appearance.syncWithOs,
+          ideThemeId: linked ? builtin.id : prev.appearance.ideThemeId,
           editorSchemeId: builtin.id,
         },
         colorSchemeOverrides: {
@@ -709,8 +769,37 @@ export class SettingsStoreService {
         autoFetchMinutes: Math.round(
           clamp(patch.autoFetchMinutes ?? prev.versionControl.autoFetchMinutes, 0, 120),
         ),
+        fileStatusColors:
+          patch.fileStatusColors !== undefined
+            ? sanitizeFileStatusColors(patch.fileStatusColors)
+            : { ...prev.versionControl.fileStatusColors },
       },
     }));
+  }
+
+  setVcsFileStatusColor(key: VcsFileStatusColorKey, hex: string | null): void {
+    this.updateDraft((prev) => {
+      const nextColors: Partial<Record<VcsFileStatusColorKey, string>> = {
+        ...prev.versionControl.fileStatusColors,
+      };
+      const clean = sanitizeHexColor(hex);
+      if (clean) {
+        nextColors[key] = clean;
+      } else {
+        delete nextColors[key];
+      }
+      return {
+        ...prev,
+        versionControl: {
+          ...prev.versionControl,
+          fileStatusColors: nextColors,
+        },
+      };
+    });
+  }
+
+  resetVcsFileStatusColors(): void {
+    this.patchVersionControl({ fileStatusColors: {} });
   }
 
   patchDirectories(patch: Partial<DirectoriesSettings>): void {
@@ -797,28 +886,32 @@ export class SettingsStoreService {
           }
         }
       }
-      this.updateDraft((prev) => ({
-        ...prev,
-        appearance: {
-          ...prev.appearance,
-          linkEditorToIdeTheme: false,
-          editorSchemeId: baseSchemeId,
-        },
-        colorSchemeOverrides: {
-          ...prev.colorSchemeOverrides,
-          activeSchemeName: name,
-          baseSchemeId,
-          customSchemes: {
-            ...prev.colorSchemeOverrides.customSchemes,
-            [name]: {
-              name,
-              baseSchemeId,
-              tokenOverrides: overrides,
-            },
+      this.updateDraft((prev) => {
+        const linked = prev.appearance.linkEditorToIdeTheme;
+        return {
+          ...prev,
+          appearance: {
+            ...prev.appearance,
+            syncWithOs: linked ? false : prev.appearance.syncWithOs,
+            ideThemeId: linked ? baseSchemeId : prev.appearance.ideThemeId,
+            editorSchemeId: baseSchemeId,
           },
-          tokenOverrides: overrides,
-        },
-      }));
+          colorSchemeOverrides: {
+            ...prev.colorSchemeOverrides,
+            activeSchemeName: name,
+            baseSchemeId,
+            customSchemes: {
+              ...prev.colorSchemeOverrides.customSchemes,
+              [name]: {
+                name,
+                baseSchemeId,
+                tokenOverrides: overrides,
+              },
+            },
+            tokenOverrides: overrides,
+          },
+        };
+      });
       this.lastErrorState.set(null);
       return { ok: true };
     } catch (err) {
@@ -832,12 +925,30 @@ export class SettingsStoreService {
   private syncCommittedFromRuntimeServices(base: IdeSettingsDocument): IdeSettingsDocument {
     const themePrefs = this.themeService.preferences();
     const keymapCfg = this.keyboardDispatcher.config();
+    const effectiveIdeTheme = findThemeById(themePrefs.ideThemeId).id;
+    const effectiveEditorScheme = themePrefs.linkEditorToIdeTheme
+      ? effectiveIdeTheme
+      : findThemeById(themePrefs.editorSchemeId).id;
+    const isCustomScheme = Boolean(
+      base.colorSchemeOverrides.customSchemes[base.colorSchemeOverrides.activeSchemeName],
+    );
     return {
       ...cloneIdeSettings(base),
       appearance: {
         ...base.appearance,
         ...themePrefs,
+        ideThemeId: effectiveIdeTheme,
+        editorSchemeId: effectiveEditorScheme,
         showToolWindowNames: themePrefs.toolWindowStripeStyle === 'iconsAndLabels',
+      },
+      colorSchemeOverrides: {
+        ...base.colorSchemeOverrides,
+        baseSchemeId: isCustomScheme
+          ? base.colorSchemeOverrides.baseSchemeId
+          : effectiveEditorScheme,
+        activeSchemeName: isCustomScheme
+          ? base.colorSchemeOverrides.activeSchemeName
+          : `${findThemeById(effectiveEditorScheme).name} (Default)`,
       },
       keymap: {
         ...base.keymap,
@@ -847,26 +958,33 @@ export class SettingsStoreService {
     };
   }
 
-  private applyDomAndThemeState(doc: IdeSettingsDocument, syncRuntimeServices: boolean): void {
+  private applyDomAndThemeState(
+    doc: IdeSettingsDocument,
+    syncRuntimeServices: boolean,
+    persistTheme: boolean,
+  ): void {
     if (syncRuntimeServices) {
-      this.themeService.applySnapshot({
-        ideThemeId: doc.appearance.ideThemeId,
-        editorSchemeId: doc.appearance.editorSchemeId,
-        linkEditorToIdeTheme: doc.appearance.linkEditorToIdeTheme,
-        syncWithOs: doc.appearance.syncWithOs,
-        compactMode: doc.appearance.compactMode,
-        uiZoom: doc.appearance.uiZoom,
-        customUiFont: doc.appearance.customUiFont,
-        customUiFontSize: doc.appearance.customUiFontSize,
-        differentToolWindowBackground: doc.appearance.differentToolWindowBackground,
-        useProjectColorsInMainToolbar: doc.appearance.useProjectColorsInMainToolbar,
-        projectAccentColor: doc.appearance.projectAccentColor,
-        useContrastScrollbars: doc.appearance.useContrastScrollbars,
-        colorVisionDeficiency: doc.appearance.colorVisionDeficiency,
-        iconThemeId: doc.appearance.iconThemeId,
-        showIconsInMenus: doc.appearance.displayIconsInMenus,
-        toolWindowStripeStyle: doc.appearance.toolWindowStripeStyle,
-      });
+      this.themeService.applySnapshot(
+        {
+          ideThemeId: doc.appearance.ideThemeId,
+          editorSchemeId: doc.appearance.editorSchemeId,
+          linkEditorToIdeTheme: doc.appearance.linkEditorToIdeTheme,
+          syncWithOs: doc.appearance.syncWithOs,
+          compactMode: doc.appearance.compactMode,
+          uiZoom: doc.appearance.uiZoom,
+          customUiFont: doc.appearance.customUiFont,
+          customUiFontSize: doc.appearance.customUiFontSize,
+          differentToolWindowBackground: doc.appearance.differentToolWindowBackground,
+          useProjectColorsInMainToolbar: doc.appearance.useProjectColorsInMainToolbar,
+          projectAccentColor: doc.appearance.projectAccentColor,
+          useContrastScrollbars: doc.appearance.useContrastScrollbars,
+          colorVisionDeficiency: doc.appearance.colorVisionDeficiency,
+          iconThemeId: doc.appearance.iconThemeId,
+          showIconsInMenus: doc.appearance.displayIconsInMenus,
+          toolWindowStripeStyle: doc.appearance.toolWindowStripeStyle,
+        },
+        { persist: persistTheme },
+      );
       this.syncKeymapToDispatcher(doc.keymap);
     }
 
@@ -884,6 +1002,17 @@ export class SettingsStoreService {
     root.setAttribute('data-dc-full-path-header', String(doc.appearance.fullPathInWindowHeader));
     root.setAttribute('data-dc-menu-icons', String(doc.appearance.displayIconsInMenus));
     root.setAttribute('data-dc-screen-reader', String(doc.appearance.supportScreenReaders));
+    root.setAttribute('data-dc-vcs-file-colors', String(doc.versionControl.enableFileStatusColors));
+    for (const desc of VCS_FILE_STATUS_COLORS) {
+      const customColor = doc.versionControl.enableFileStatusColors
+        ? sanitizeHexColor(doc.versionControl.fileStatusColors[desc.key])
+        : null;
+      if (customColor) {
+        root.style.setProperty(desc.cssVar, customColor);
+      } else {
+        root.style.removeProperty(desc.cssVar);
+      }
+    }
     root.style.setProperty('--ed-tag-tree-opacity', String(doc.editorAppearance.tagTreeOpacity));
     root.style.setProperty('--ed-caret-blink-ms', `${doc.editorAppearance.caretBlinkMs}ms`);
 
@@ -941,18 +1070,37 @@ export class SettingsStoreService {
   }
 
   private async hydrateFromPersistence(): Promise<void> {
+    await this.themeService.hydrationComplete;
     if (!this.persistence) {
+      if (!this.userCommitted && !this.editingState()) {
+        const synced = this.syncCommittedFromRuntimeServices(this.committedState());
+        this.committedState.set(synced);
+        this.draftState.set(cloneIdeSettings(synced));
+      }
       return;
     }
     try {
       const remote = await this.persistence.load();
+      if (this.userCommitted || this.editingState()) {
+        return;
+      }
       if (remote) {
         const merged = mergeWithDefaults(remote);
         this.committedState.set(merged);
-        if (!this.editingState()) {
-          this.draftState.set(cloneIdeSettings(merged));
-          this.applyDomAndThemeState(merged, true);
+        this.draftState.set(cloneIdeSettings(merged));
+        this.applyDomAndThemeState(merged, true, false);
+        try {
+          this.document.defaultView?.localStorage?.setItem(
+            SETTINGS_STORAGE_KEY,
+            JSON.stringify(merged),
+          );
+        } catch {
+          // Ignore storage errors.
         }
+      } else {
+        const synced = this.syncCommittedFromRuntimeServices(this.committedState());
+        this.committedState.set(synced);
+        this.draftState.set(cloneIdeSettings(synced));
       }
     } catch {
       // Fallback gracefully to local storage defaults.

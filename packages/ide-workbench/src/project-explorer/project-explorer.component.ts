@@ -790,29 +790,38 @@ interface PendingMoveState {
       text-overflow: ellipsis;
     }
 
-    .dc-git-modified .dc-tree-name {
-      color: var(--dc-accent);
+    .dc-git-modified .dc-tree-name,
+    .dc-git-modified .dc-git-pill {
+      color: var(--dc-vcs-modified);
     }
 
-    .dc-git-added .dc-tree-name {
-      color: var(--dc-success);
+    .dc-git-added .dc-tree-name,
+    .dc-git-added .dc-git-pill {
+      color: var(--dc-vcs-added);
     }
 
-    .dc-git-untracked .dc-tree-name {
-      color: var(--dc-warning);
+    .dc-git-untracked .dc-tree-name,
+    .dc-git-untracked .dc-git-pill {
+      color: var(--dc-vcs-untracked);
     }
 
     .dc-git-conflict .dc-tree-name,
-    .dc-git-deleted .dc-tree-name {
-      color: var(--dc-danger);
+    .dc-git-conflict .dc-git-pill {
+      color: var(--dc-vcs-conflict);
+    }
+
+    .dc-git-deleted .dc-tree-name,
+    .dc-git-deleted .dc-git-pill {
+      color: var(--dc-vcs-deleted);
     }
 
     .dc-git-ignored .dc-tree-name {
-      color: var(--dc-text-muted);
+      color: var(--dc-vcs-ignored);
     }
 
-    .dc-git-renamed .dc-tree-name {
-      color: var(--syn-property);
+    .dc-git-renamed .dc-tree-name,
+    .dc-git-renamed .dc-git-pill {
+      color: var(--dc-vcs-renamed);
     }
 
     .dc-mark-pill {
@@ -1568,33 +1577,202 @@ export class ProjectExplorerComponent implements OnInit {
           }),
       },
       {
-        id: 'explorer.openInFinder',
-        label: 'Open in File Manager',
-        icon: 'folder-open',
+        id: 'explorer.openInRightSplit',
+        label: 'Open in Right Split',
+        icon: 'split-horizontal',
         separatorBefore: true,
+        disabled: row.node.isDir,
         action: () =>
           this.actionRequested.emit({
-            kind: 'openInFinder',
+            kind: 'openInRightSplit',
             projectId: row.projectId,
             node: row.node,
           }),
       },
       {
-        id: 'explorer.gitHistory',
-        label: 'Git: Show History',
-        icon: 'git-branch',
-        action: () =>
-          this.actionRequested.emit({
-            kind: 'gitHistory',
-            projectId: row.projectId,
-            node: row.node,
-          }),
+        id: 'explorer.openIn',
+        label: 'Open In',
+        icon: 'external-link',
+        children: [
+          {
+            id: 'explorer.openInFinder',
+            label: this.osFileManagerLabel(),
+            icon: 'folder-open',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInFinder',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.associatedApp',
+            label: 'Open in Associated Application',
+            icon: 'external-link',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInAssociatedApp',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.pathPopup',
+            label: 'Path Popup...',
+            shortcut: 'Cmd+Alt+F12',
+            icon: 'copy',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openPathPopup',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.terminal',
+            label: 'Terminal',
+            icon: 'terminal',
+            separatorBefore: true,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInTerminal',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.externalTerminal',
+            label: 'External Terminal',
+            icon: 'terminal',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInExternalTerminal',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.newWindow',
+            label: 'New Window',
+            icon: 'external-link',
+            separatorBefore: true,
+            disabled: row.node.isDir,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInNewWindow',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.gitLog',
+            label: 'Git Log',
+            icon: 'git-branch',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'gitHistory',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.openIn.browser',
+            label: 'View in Browser',
+            icon: 'globe',
+            disabled: row.node.isDir,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'openInBrowser',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+        ],
       },
       {
         id: 'explorer.localHistory',
-        label: 'Local History...',
-        disabled: row.node.isDir,
-        action: () => void this.explorer.openLocalHistory(row.node.path),
+        label: 'Local History',
+        icon: 'history',
+        separatorBefore: true,
+        children: [
+          {
+            id: 'explorer.localHistory.show',
+            label: 'Show History...',
+            icon: 'history',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'localHistoryShow',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.localHistory.showProject',
+            label: 'Show Project History...',
+            icon: 'folder-open',
+            separatorBefore: true,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'localHistoryProject',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.localHistory.recentChanges',
+            label: 'Recent Changes',
+            shortcut: 'Alt+Shift+C',
+            icon: 'history',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'localHistoryRecentChanges',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.localHistory.putLabel',
+            label: 'Put Label...',
+            icon: 'tag',
+            disabled: row.node.isDir,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'localHistoryPutLabel',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+        ],
+      },
+      {
+        id: 'explorer.git',
+        label: 'Git',
+        icon: 'git-branch',
+        children: [
+          {
+            id: 'explorer.gitHistory',
+            label: 'Show History',
+            icon: 'history',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'gitHistory',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
+            id: 'explorer.gitCompareHead',
+            label: 'Compare with HEAD',
+            icon: 'git-diff',
+            disabled: row.node.isDir,
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'gitCompareWithHead',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+        ],
       },
       {
         id: 'explorer.reload',
@@ -1938,6 +2116,20 @@ export class ProjectExplorerComponent implements OnInit {
     }
     this.pendingMove.set(null);
     await this.explorer.moveEntryToDirectory(req.sourcePath, req.targetDirPath);
+  }
+
+  private osFileManagerLabel(): string {
+    if (typeof navigator === 'undefined') {
+      return 'File Manager';
+    }
+    const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+    if (ua.includes('mac')) {
+      return 'Finder';
+    }
+    if (ua.includes('win')) {
+      return 'Explorer';
+    }
+    return 'File Manager';
   }
 
   private parentDirectory(path: string): string {
