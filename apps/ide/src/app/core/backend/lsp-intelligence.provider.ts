@@ -1,4 +1,5 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
+import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/analysis-service';
 import {
   LspCompletionContext,
@@ -21,6 +22,8 @@ import {
   EditorCompletionRequestOptions,
   EditorCompletionTextEdit,
   EditorHoverCard,
+  EditorInlineCompletion,
+  EditorInlineCompletionRequest,
   EditorInlayHint,
   EditorIntelligenceProvider,
   EditorPeekLocation,
@@ -180,6 +183,7 @@ export function hashTextContentFnv1a(text: string): string {
 @Injectable({ providedIn: 'root' })
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
+  private readonly aiService = inject(AiAssistantService, { optional: true });
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private readonly liveTemplates = inject(LiveTemplateRegistryService);
   private readonly fallback = new DefaultEditorIntelligenceProvider();
@@ -772,8 +776,54 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     return this.fallback.provideCodeLenses(text, language);
   }
 
-  provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null {
-    return this.fallback.provideGhostCompletion(text, language, pos);
+  provideGhostCompletion(): string | null {
+    // Honest desktop & browser behavior: never emit hardcoded demo strings.
+    // Live ghost text is supplied asynchronously by `provideInlineCompletionsAsync`.
+    return null;
+  }
+
+  async provideInlineCompletionsAsync(
+    request: EditorInlineCompletionRequest,
+    abortSignal: AbortSignal,
+  ): Promise<readonly EditorInlineCompletion[]> {
+    if (abortSignal.aborted || !this.aiService) {
+      return [];
+    }
+    if (this.aiService.inlineCompletionMode() === 'disabled') {
+      return [];
+    }
+    const response = await this.aiService.requestInlineCompletion(
+      {
+        requestId: request.requestId,
+        bufferId: request.bufferId,
+        filePath: request.filePath,
+        language: request.language,
+        prefix: request.prefix,
+        suffix: request.suffix,
+        multiline: request.multiline,
+        maxCandidates: request.maxCandidates,
+        workspaceRoot: this.lsp.workspaceRoot() || null,
+        openTabs: request.openTabs,
+      },
+      abortSignal,
+    );
+    if (abortSignal.aborted || response.cancelled || response.excludedByIgnore) {
+      return [];
+    }
+    return response.candidates.map((cand) => ({
+      text: cand.text,
+      displayText: cand.displayText,
+      providerLabel: cand.providerLabel,
+      model: cand.model,
+      fromCache: cand.fromCache,
+    }));
+  }
+
+  async cancelInlineCompletion(requestId: string): Promise<void> {
+    if (!this.aiService || !requestId) {
+      return;
+    }
+    await this.aiService.cancelInlineCompletion(requestId);
   }
 
   async provideRenameEdit(

@@ -1,6 +1,7 @@
 export * from './completion-ranking.helper';
 export * from './emmet-completion.helper';
 export * from './hippie-completion.helper';
+export * from './inline-completion.helper';
 export * from './live-templates.registry';
 export * from './path-completion.helper';
 export * from './smart-completion.helper';

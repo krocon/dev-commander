@@ -174,12 +174,15 @@ import {
   ImageInfo,
   InlineCodeProposal,
   InlineCodeRequest,
+  InlineCompletionRequest,
+  InlineCompletionResponse,
   InlineDebugValue,
   InlineUpdatePreview,
   InstalledExtension,
   LaunchConfiguration,
   LiveAgentRunResult,
   LiveTestingPlan,
+  LocalFimModelInfo,
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
@@ -1442,6 +1445,65 @@ export class TauriAiBackend implements AiBackendApi {
       previousProposal: request.previousProposal ?? null,
       workspaceRoot: request.workspaceRoot ?? null,
     });
+  }
+
+  async requestInlineCompletion(
+    request: InlineCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<InlineCompletionResponse> {
+    if (signal?.aborted) {
+      return {
+        requestId: request.requestId,
+        candidates: [],
+        cancelled: true,
+        fromCache: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+
+    const onAbort = (): void => {
+      void this.cancelInlineCompletion(request.requestId);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      return await invokeCommand<InlineCompletionResponse>('ai_inline_completion', {
+        request: {
+          requestId: request.requestId,
+          bufferId: request.bufferId ?? request.filePath,
+          filePath: request.filePath,
+          language: request.language,
+          prefix: request.prefix,
+          suffix: request.suffix,
+          mode: request.mode ?? 'localFim',
+          multiline: request.multiline ?? true,
+          maxCandidates: request.maxCandidates ?? 1,
+          model: request.model ?? null,
+          providerId: request.providerId ?? null,
+          baseUrl: request.baseUrl ?? null,
+          workspaceRoot: request.workspaceRoot ?? null,
+          openTabs: request.openTabs ?? [],
+        },
+      });
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async cancelInlineCompletion(requestId: string): Promise<void> {
+    await invokeCommand<void>('ai_cancel_inline_completion', { requestId });
+  }
+
+  async detectLocalFimModels(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]> {
+    try {
+      return await invokeCommand<LocalFimModelInfo[]>('ai_detect_local_fim_models', {
+        baseUrl: baseUrl ?? null,
+      });
+    } catch {
+      return [];
+    }
   }
 
   async loadMcpServers(): Promise<readonly McpServerConfig[]> {

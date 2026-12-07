@@ -241,6 +241,10 @@ impl AiHttpTransport {
         Ok(Self { client, config })
     }
 
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// Streams a chat completion from the configured provider, invoking `on_chunk` as tokens arrive.
     pub async fn stream_chat<F>(
         &self,

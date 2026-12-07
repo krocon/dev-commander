@@ -7,14 +7,16 @@ use dc_ai::{
     AiChatRequest, AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind,
     AiStreamChunk, AiStreamResult, ApiProviderConfig, AsyncToolApprover, CachedSecretStore,
     CancellationHandle, ChatMessage, ChatRole, ClaudeLoginMode, CliAuthStatus, CodebaseQaAnswer,
-    ContextBundle, InlineCodeResult, LiveAgentSessionResult, McpClientManager, McpResourceContent,
-    McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo, OsKeyringStore,
-    ProviderCredentialStatus, SecretStore, TerminalAiSuggestion, answer_codebase_question_live,
-    check_claude_auth_status, generate_doc_comment_live, generate_inline_code_live,
-    load_api_providers, load_mcp_servers, provider_credential_statuses_with_store,
-    resolve_provider_api_key_with_store, run_ai_code_review_live, run_claude_auth_login,
-    run_claude_auth_logout, run_live_agent_session, save_api_providers, stream_claude_cli_chat,
-    stream_claude_cli_chat_with_options, suggest_terminal_command_live,
+    ContextBundle, InlineCodeResult, InlineCompletionCoordinator, InlineCompletionMode,
+    InlineCompletionRequest, InlineCompletionResponse, LiveAgentSessionResult, LocalFimModelInfo,
+    McpClientManager, McpResourceContent, McpResourceInfo, McpServerStatus, McpToolCallResult,
+    McpToolInfo, OsKeyringStore, ProviderCredentialStatus, SecretStore, TerminalAiSuggestion,
+    answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
+    generate_doc_comment_live, generate_inline_code_live, load_api_providers, load_mcp_servers,
+    provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
+    run_ai_code_review_live, run_claude_auth_login, run_claude_auth_logout, run_live_agent_session,
+    save_api_providers, stream_claude_cli_chat, stream_claude_cli_chat_with_options,
+    suggest_terminal_command_live,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
@@ -36,6 +38,7 @@ pub struct AiRuntimeRegistry {
     pub transport: AiHttpTransport,
     pub mcp_manager: Arc<McpClientManager>,
     pub secret_store: Arc<CachedSecretStore<OsKeyringStore>>,
+    pub inline_completion: Arc<InlineCompletionCoordinator>,
     active_streams: AsyncMutex<HashMap<String, CancellationHandle>>,
     active_agents: AsyncMutex<HashMap<String, ActiveAgentControl>>,
     active_claude_login: AsyncMutex<Option<CancellationHandle>>,
@@ -49,6 +52,7 @@ impl Default for AiRuntimeRegistry {
             transport: AiHttpTransport::default(),
             mcp_manager: Arc::new(McpClientManager::new()),
             secret_store: Arc::new(CachedSecretStore::new(OsKeyringStore)),
+            inline_completion: Arc::new(InlineCompletionCoordinator::default()),
             active_streams: AsyncMutex::new(HashMap::new()),
             active_agents: AsyncMutex::new(HashMap::new()),
             active_claude_login: AsyncMutex::new(None),
@@ -998,4 +1002,59 @@ pub async fn mcp_read_resource(
         .mcp_manager
         .read_resource(&server_id, &uri)
         .await
+}
+
+// ---------------------------------------------------------------------------
+// Inline Ghost-Text / Fill-in-the-Middle (FIM) Completion Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn ai_inline_completion(
+    request: InlineCompletionRequest,
+    config_dir: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<InlineCompletionResponse> {
+    let cloud_creds: Option<(ApiProviderConfig, Option<String>)> = if request.mode
+        == InlineCompletionMode::CloudFim
+    {
+        let dir = resolve_config_dir(config_dir);
+        let secret_store = Arc::clone(&state.ai_registry.secret_store);
+        let provider_id = request.provider_id.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            resolve_provider_and_key(&dir, provider_id.as_deref(), secret_store.as_ref())
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?;
+        resolved.ok()
+    } else {
+        None
+    };
+
+    let cloud_ref = cloud_creds.as_ref().map(|(cfg, key)| (cfg, key.as_deref()));
+
+    state
+        .ai_registry
+        .inline_completion
+        .complete(&request, cloud_ref, &state.ai_registry.transport)
+        .await
+}
+
+#[tauri::command]
+pub async fn ai_cancel_inline_completion(
+    request_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let _ = state
+        .ai_registry
+        .inline_completion
+        .cancel_request(&request_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_detect_local_fim_models(
+    base_url: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LocalFimModelInfo>> {
+    detect_local_fim_models(base_url.as_deref(), &state.ai_registry.transport).await
 }

@@ -341,6 +341,34 @@ export const BUILTIN_LIVE_TEMPLATES: readonly EditorLiveTemplate[] = [
   },
 ];
 
+export interface EditorInlineCompletionTabContext {
+  readonly path: string;
+  readonly language: string;
+  readonly header: string;
+}
+
+export interface EditorInlineCompletionRequest {
+  readonly requestId: string;
+  readonly bufferId: string;
+  readonly filePath: string;
+  readonly language: LanguageId;
+  readonly text: string;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly position: EditorPosition;
+  readonly multiline: boolean;
+  readonly maxCandidates: number;
+  readonly openTabs?: readonly EditorInlineCompletionTabContext[];
+}
+
+export interface EditorInlineCompletion {
+  readonly text: string;
+  readonly displayText?: string;
+  readonly providerLabel?: string;
+  readonly model?: string;
+  readonly fromCache?: boolean;
+}
+
 export interface EditorIntelligenceProvider {
   provideCompletions(
     text: string,
@@ -398,6 +426,11 @@ export interface EditorIntelligenceProvider {
     filePath?: string,
   ): readonly EditorCodeLens[];
   provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null;
+  provideInlineCompletionsAsync?(
+    request: EditorInlineCompletionRequest,
+    abortSignal: AbortSignal,
+  ): Promise<readonly EditorInlineCompletion[]>;
+  cancelInlineCompletion?(requestId: string): void | Promise<void>;
   provideRenameEdit?(
     text: string,
     filePath: string,
@@ -913,23 +946,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     return lenses;
   }
 
-  provideGhostCompletion(text: string, language: LanguageId, pos: EditorPosition): string | null {
-    const lines = text.split('\n');
-    const line = lines[pos.line - 1] ?? '';
-    const before = line.slice(0, pos.column - 1);
-    const trimmed = before.trim();
-    if (!trimmed || pos.column <= line.length) {
-      return null;
-    }
-    if (trimmed === 'export function' || trimmed === 'function') {
-      return ' handleAction(): void {\n  \n}';
-    }
-    if (trimmed === 'if (' && (language === 'typeScript' || language === 'javaScript')) {
-      return 'condition) {\n  \n}';
-    }
-    if (trimmed === 'pub fn' && language === 'rust') {
-      return ' run() -> DcResult<()> {\n    Ok(())\n}';
-    }
+  provideGhostCompletion(): string | null {
     return null;
   }
 }

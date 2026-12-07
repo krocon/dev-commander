@@ -3,11 +3,24 @@
 pub mod agent;
 pub mod claude_cli;
 pub mod credentials;
+pub mod inline_completion;
 pub mod live_workflows;
 pub mod mcp;
 pub mod models;
 pub mod providers;
 pub mod transport;
+
+pub use inline_completion::{
+    DEFAULT_LOCAL_FIM_BASE_URL, DEFAULT_LOCAL_FIM_MODEL, FimTokenTemplate,
+    INLINE_COMPLETION_CACHE_CAPACITY, InlineCompletionCacheKey, InlineCompletionCandidate,
+    InlineCompletionCoordinator, InlineCompletionLruCache, InlineCompletionMode,
+    InlineCompletionOpenTabContext, InlineCompletionRequest, InlineCompletionResponse,
+    LocalFimModelInfo, MAX_MULTI_LINE_LINES, MAX_PREFIX_CHARS, MAX_PREFIX_LINES,
+    MAX_SINGLE_LINE_LINES, MAX_SUFFIX_CHARS, MAX_SUFFIX_LINES, build_cloud_fim_chat_request,
+    build_ollama_fim_payload, build_openai_fim_payload, detect_local_fim_models,
+    is_inline_path_excluded, is_sensitive_inline_path, post_process_completion,
+    truncate_prefix_window, truncate_suffix_window, validate_local_fim_url,
+};
 
 pub use agent::{
     AIIGNORE_FILE_NAME, AgentApprovalPolicy, AgentCheckpoint, AgentCheckpointFile, AgentEvent,

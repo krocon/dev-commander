@@ -18,6 +18,10 @@ import {
   ContextItem,
   ContextItemKind,
   InlineCodeProposal,
+  InlineCompletionMode,
+  InlineCompletionRequest,
+  InlineCompletionResponse,
+  LocalFimModelInfo,
   McpIdeToolDescriptor,
   McpServerConfig,
   McpServerStatus,
@@ -476,6 +480,40 @@ export class BrowserAiBackendFake implements AiBackendApi {
     };
   }
 
+  async requestInlineCompletion(
+    request: InlineCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<InlineCompletionResponse> {
+    if (signal?.aborted || request.mode === 'disabled') {
+      return {
+        requestId: request.requestId,
+        candidates: [],
+        cancelled: Boolean(signal?.aborted),
+        fromCache: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+    return {
+      requestId: request.requestId,
+      candidates: [],
+      cancelled: false,
+      fromCache: false,
+      excludedByIgnore: false,
+      redactedSecrets: 0,
+      latencyMs: 0,
+    };
+  }
+
+  async cancelInlineCompletion(): Promise<void> {
+    // No-op in browser fake.
+  }
+
+  async detectLocalFimModels(): Promise<readonly LocalFimModelInfo[]> {
+    return [];
+  }
+
   async loadMcpServers(): Promise<readonly McpServerConfig[]> {
     return [...this.mcpServers];
   }
@@ -605,6 +643,10 @@ export class AiAssistantService {
   private readonly keychainBusySignal = signal<boolean>(false);
   private readonly errorMessageSignal = signal<string | null>(null);
   private readonly statusMessageSignal = signal<string | null>(null);
+  private readonly inlineCompletionModeSignal = signal<InlineCompletionMode>('localFim');
+  private readonly localFimModelSignal = signal<string>('qwen2.5-coder:1.5b');
+  private readonly localFimBaseUrlSignal = signal<string>('http://127.0.0.1:11434');
+  private readonly localFimModelsSignal = signal<readonly LocalFimModelInfo[]>([]);
 
   readonly providers = this.providersSignal.asReadonly();
   readonly activeProviderId = this.activeProviderIdSignal.asReadonly();
@@ -625,6 +667,10 @@ export class AiAssistantService {
   readonly keychainBusy = this.keychainBusySignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
+  readonly inlineCompletionMode = this.inlineCompletionModeSignal.asReadonly();
+  readonly localFimModel = this.localFimModelSignal.asReadonly();
+  readonly localFimBaseUrl = this.localFimBaseUrlSignal.asReadonly();
+  readonly localFimModels = this.localFimModelsSignal.asReadonly();
 
   readonly claudeCodeProvider = computed<ApiProviderConfig | null>(
     () => this.providersSignal().find((p) => p.kind === 'claudeCodeCli') ?? null,
@@ -1178,6 +1224,100 @@ export class AiAssistantService {
       previousProposal,
       workspaceRoot: this.workspaceRootSignal() || null,
     });
+  }
+
+  setInlineCompletionMode(mode: InlineCompletionMode): void {
+    this.inlineCompletionModeSignal.set(mode);
+  }
+
+  setLocalFimModel(model: string): void {
+    const trimmed = model.trim();
+    if (trimmed) {
+      this.localFimModelSignal.set(trimmed);
+    }
+  }
+
+  setLocalFimBaseUrl(baseUrl: string): void {
+    const trimmed = baseUrl.trim();
+    if (trimmed) {
+      this.localFimBaseUrlSignal.set(trimmed);
+    }
+  }
+
+  async detectLocalFimModels(baseUrl?: string | null): Promise<readonly LocalFimModelInfo[]> {
+    if (!this.backend.detectLocalFimModels) {
+      return [];
+    }
+    try {
+      const models = await this.backend.detectLocalFimModels(
+        baseUrl ?? this.localFimBaseUrlSignal(),
+      );
+      this.localFimModelsSignal.set(models);
+      const preferred =
+        models.find((m) => m.recommended) ?? models.find((m) => m.supportsNativeFim);
+      if (preferred) {
+        this.localFimModelSignal.set(preferred.name);
+      }
+      return models;
+    } catch {
+      return [];
+    }
+  }
+
+  async requestInlineCompletion(
+    request: InlineCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<InlineCompletionResponse> {
+    const effectiveMode = request.mode ?? this.inlineCompletionModeSignal();
+    if (effectiveMode === 'disabled' || signal?.aborted || !this.backend.requestInlineCompletion) {
+      return {
+        requestId: request.requestId,
+        candidates: [],
+        cancelled: Boolean(signal?.aborted),
+        fromCache: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+
+    const enriched: InlineCompletionRequest = {
+      ...request,
+      mode: effectiveMode,
+      model:
+        request.model ??
+        (effectiveMode === 'localFim' ? this.localFimModelSignal() : this.activeModelSignal()),
+      providerId:
+        request.providerId ?? (effectiveMode === 'cloudFim' ? this.activeProviderIdSignal() : null),
+      baseUrl:
+        request.baseUrl ?? (effectiveMode === 'localFim' ? this.localFimBaseUrlSignal() : null),
+      workspaceRoot: request.workspaceRoot ?? (this.workspaceRootSignal() || null),
+    };
+
+    try {
+      return await this.backend.requestInlineCompletion(enriched, signal);
+    } catch {
+      return {
+        requestId: request.requestId,
+        candidates: [],
+        cancelled: Boolean(signal?.aborted),
+        fromCache: false,
+        excludedByIgnore: false,
+        redactedSecrets: 0,
+        latencyMs: 0,
+      };
+    }
+  }
+
+  async cancelInlineCompletion(requestId: string): Promise<void> {
+    if (!requestId || !this.backend.cancelInlineCompletion) {
+      return;
+    }
+    try {
+      await this.backend.cancelInlineCompletion(requestId);
+    } catch {
+      // Ignore best-effort cancellation errors.
+    }
   }
 
   buildCliLaunchRequest(
