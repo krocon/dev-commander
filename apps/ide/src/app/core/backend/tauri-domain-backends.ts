@@ -218,6 +218,7 @@ import {
   NetworkInfo,
   ProjectMetadata,
   ProjectTreeNode,
+  PythonEnvDiscoveryResult,
   QueryResult,
   RegistryConfig,
   RegistryRepository,
@@ -1117,6 +1118,18 @@ export class TauriLspBackend implements LspBackendApi {
 
   async requestLinkedEditingRange(uri: string, position: LspPosition): Promise<unknown> {
     return invokeCommand<unknown>('lsp_linked_editing_range', { uri, position });
+  }
+
+  async detectPythonEnvironment(
+    workspaceRoot?: string,
+    explicitPythonPath?: string | null,
+  ): Promise<PythonEnvDiscoveryResult> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot;
+    return invokeCommand<PythonEnvDiscoveryResult>('lsp_detect_python_env', {
+      workspaceRoot: root,
+      explicitPythonPath: explicitPythonPath ?? null,
+      configDir: null,
+    });
   }
 }
 

@@ -31,6 +31,7 @@ import {
   LspWorkspaceEdit,
   ProblemsScope,
   ProblemsSeverityFilter,
+  PythonEnvDiscoveryResult,
   RustRunnableTarget,
 } from './lsp.models';
 
@@ -481,6 +482,30 @@ export class BrowserLspBackendFake implements LspBackendApi {
     return targets;
   }
 
+  async detectPythonEnvironment(
+    workspaceRoot?: string,
+    explicitPythonPath?: string | null,
+  ): Promise<PythonEnvDiscoveryResult> {
+    const selectedPath = explicitPythonPath?.trim() || '/usr/bin/python3';
+    const isExplicit = Boolean(explicitPythonPath?.trim());
+    const env = {
+      pythonPath: selectedPath,
+      envName: isExplicit ? 'explicit' : 'system',
+      source: isExplicit ? ('explicitSetting' as const) : ('systemPath' as const),
+      version: '3.12.0',
+      isVirtualEnv: false,
+      workspaceLocal: false,
+      trusted: true,
+      sitePackages: null,
+    };
+    return {
+      selected: workspaceRoot === '' ? null : env,
+      candidates: [env],
+      workspaceTrusted: true,
+      restrictedSkippedLocalVenvs: [],
+    };
+  }
+
   removeDiagnostic(target: LspDiagnostic): void {
     const key = diagnosticKey(target);
     this.diagnostics = this.diagnostics.filter((d) => diagnosticKey(d) !== key);
@@ -512,6 +537,7 @@ export class LspService {
   private readonly selectedDiagnosticKeySignal = signal<string | null>(null);
   private readonly quickFixesSignal = signal<readonly LspCodeAction[]>([]);
   private readonly loadingSignal = signal<boolean>(false);
+  private readonly pythonEnvironmentSignal = signal<PythonEnvDiscoveryResult | null>(null);
   private readonly statusMessageSignal = signal<string | null>(null);
   private readonly errorMessageSignal = signal<string | null>(null);
   private readonly logsSignal = signal<Readonly<Partial<Record<LspServerKind, readonly string[]>>>>(
@@ -531,6 +557,7 @@ export class LspService {
   readonly selectedDiagnosticKey = this.selectedDiagnosticKeySignal.asReadonly();
   readonly quickFixes = this.quickFixesSignal.asReadonly();
   readonly loading = this.loadingSignal.asReadonly();
+  readonly pythonEnvironment = this.pythonEnvironmentSignal.asReadonly();
   readonly statusMessage = this.statusMessageSignal.asReadonly();
   readonly errorMessage = this.errorMessageSignal.asReadonly();
   readonly serverLogs = this.logsSignal.asReadonly();
@@ -1169,6 +1196,18 @@ export class LspService {
     }
   }
 
+  async detectPythonEnvironment(
+    workspaceRoot?: string,
+    explicitPythonPath?: string | null,
+  ): Promise<PythonEnvDiscoveryResult> {
+    const root = workspaceRoot?.trim() || this.workspaceRootSignal();
+    const res = this.backend.detectPythonEnvironment
+      ? await this.backend.detectPythonEnvironment(root, explicitPythonPath)
+      : await this.fallbackBackend.detectPythonEnvironment(root, explicitPythonPath);
+    this.pythonEnvironmentSignal.set(res);
+    return res;
+  }
+
   async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
     if (kind === 'typeScript' && this.tsServerMode() === 'disabled') {
       this.statusMessageSignal.set('TypeScript language server is disabled in Settings.');
@@ -1215,5 +1254,9 @@ function shortLspLabel(kind: LspServerKind): string {
       return 'Svelte';
     case 'sql':
       return 'SQL';
+    case 'python':
+      return 'Python';
+    case 'pythonRuff':
+      return 'Ruff';
   }
 }

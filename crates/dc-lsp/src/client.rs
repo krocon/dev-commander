@@ -161,6 +161,7 @@ pub fn server_kind_for_language_id(language_id: &str) -> Option<LspServerKind> {
         "json" | "jsonc" => Some(LspServerKind::Json),
         "svelte" => Some(LspServerKind::Svelte),
         "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
+        "python" | "py" | "pyi" | "pyw" => Some(LspServerKind::Python),
         _ => None,
     }
 }
@@ -179,6 +180,7 @@ pub fn server_kind_for_path(path: &Path) -> Option<LspServerKind> {
         "json" | "jsonc" => Some(LspServerKind::Json),
         "svelte" => Some(LspServerKind::Svelte),
         "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
+        "py" | "pyi" | "pyw" => Some(LspServerKind::Python),
         _ => None,
     }
 }
@@ -197,6 +199,7 @@ pub struct LspClient {
     capabilities_summary: Arc<RwLock<LspServerCapabilitiesSummary>>,
     active_completion_requests: Arc<AsyncMutex<HashMap<String, u64>>>,
     logs: Arc<RwLock<VecDeque<String>>>,
+    python_path: Arc<RwLock<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
     events: broadcast::Sender<LspEvent>,
     request_timeout: Duration,
@@ -241,6 +244,7 @@ impl LspClient {
         let capabilities_summary = Arc::new(RwLock::new(LspServerCapabilitiesSummary::default()));
         let active_completion_requests = Arc::new(AsyncMutex::new(HashMap::new()));
         let logs = Arc::new(RwLock::new(VecDeque::with_capacity(MAX_RECENT_LOGS)));
+        let python_path = Arc::new(RwLock::new(None::<String>));
         let shutting_down = Arc::new(AtomicBool::new(false));
 
         // Writer pump: serializes framed messages sequentially without holding locks across .await.
@@ -261,6 +265,7 @@ impl LspClient {
         let reader_diags = Arc::clone(&diagnostics);
         let reader_status = Arc::clone(&status);
         let reader_logs = Arc::clone(&logs);
+        let reader_python_path = Arc::clone(&python_path);
         let reader_events = events.clone();
         let reader_write_tx = write_tx.clone();
 
@@ -276,6 +281,7 @@ impl LspClient {
                             &reader_diags,
                             &reader_status,
                             &reader_logs,
+                            &reader_python_path,
                             &reader_events,
                             &reader_write_tx,
                         )
@@ -317,6 +323,7 @@ impl LspClient {
             capabilities_summary,
             active_completion_requests,
             logs,
+            python_path,
             shutting_down,
             events,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -403,6 +410,16 @@ impl LspClient {
             *guard = Some(child);
         }
         Ok(client)
+    }
+
+    /// Configures the resolved Python interpreter path returned in `workspace/configuration`
+    /// responses for `basedpyright`, `pyright`, and `pylsp`.
+    pub fn set_python_path(&self, path: Option<String>) {
+        let mut guard = match self.python_path.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = path;
     }
 
     /// Returns recent stderr / window/logMessage lines captured from this server.
@@ -1336,6 +1353,16 @@ impl LspClient {
 
 /// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`].
 pub fn build_workspace_configuration_response(kind: LspServerKind, params: &Value) -> Value {
+    build_workspace_configuration_response_with_python(kind, params, None)
+}
+
+/// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`],
+/// optionally injecting a discovered `python_path` for Python language servers.
+pub fn build_workspace_configuration_response_with_python(
+    kind: LspServerKind,
+    params: &Value,
+    python_path: Option<&str>,
+) -> Value {
     let Some(items) = params.get("items").and_then(Value::as_array) else {
         return Value::Array(Vec::new());
     };
@@ -1343,7 +1370,7 @@ pub fn build_workspace_configuration_response(kind: LspServerKind, params: &Valu
         .iter()
         .map(|item| {
             let section = item.get("section").and_then(Value::as_str).unwrap_or("");
-            workspace_configuration_value(kind, section)
+            workspace_configuration_value(kind, section, python_path)
         })
         .collect();
     Value::Array(values)
@@ -1378,7 +1405,36 @@ fn rust_analyzer_completion_config() -> Value {
     })
 }
 
-fn workspace_configuration_value(kind: LspServerKind, section: &str) -> Value {
+fn python_analysis_config() -> Value {
+    json!({
+        "autoImportCompletions": true,
+        "typeCheckingMode": "standard",
+        "useLibraryCodeForTypes": true,
+        "inlayHints": {
+            "variableTypes": true,
+            "functionReturnTypes": true,
+            "callArgumentNames": true,
+            "pytestParameters": true
+        }
+    })
+}
+
+fn python_language_config(python_path: Option<&str>) -> Value {
+    let mut obj = serde_json::Map::new();
+    if let Some(path) = python_path
+        && !path.trim().is_empty()
+    {
+        obj.insert("pythonPath".to_owned(), Value::String(path.to_owned()));
+    }
+    obj.insert("analysis".to_owned(), python_analysis_config());
+    Value::Object(obj)
+}
+
+fn workspace_configuration_value(
+    kind: LspServerKind,
+    section: &str,
+    python_path: Option<&str>,
+) -> Value {
     match kind {
         LspServerKind::TypeScript => match section {
             "" => json!({
@@ -1412,6 +1468,32 @@ fn workspace_configuration_value(kind: LspServerKind, section: &str) -> Value {
             "rust-analyzer.completion.callable" => json!({ "snippets": "fill_arguments" }),
             _ => Value::Null,
         },
+        LspServerKind::Python => match section {
+            "" => json!({
+                "python": python_language_config(python_path),
+                "basedpyright": {
+                    "analysis": python_analysis_config()
+                },
+                "pyright": {
+                    "analysis": python_analysis_config()
+                }
+            }),
+            "python" => python_language_config(python_path),
+            "python.analysis" | "basedpyright.analysis" | "pyright.analysis" => {
+                python_analysis_config()
+            }
+            "basedpyright" | "pyright" => json!({
+                "analysis": python_analysis_config()
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::PythonRuff => match section {
+            "" | "ruff" => json!({
+                "organizeImports": true,
+                "fixAll": true
+            }),
+            _ => Value::Null,
+        },
         _ => Value::Null,
     }
 }
@@ -1435,6 +1517,7 @@ async fn dispatch_incoming_message(
     diagnostics: &Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
     status: &Arc<RwLock<LspServerStatus>>,
     logs: &Arc<RwLock<VecDeque<String>>>,
+    python_path: &Arc<RwLock<Option<String>>>,
     events: &broadcast::Sender<LspEvent>,
     write_tx: &mpsc::UnboundedSender<Vec<u8>>,
 ) {
@@ -1469,7 +1552,17 @@ async fn dispatch_incoming_message(
         let params = msg.get("params").unwrap_or(&Value::Null);
         let response_result = match req_method {
             // LSP 3.17 requires the returned array to match `params.items.len()` 1:1.
-            "workspace/configuration" => build_workspace_configuration_response(kind, params),
+            "workspace/configuration" => {
+                let resolved_py = match python_path.read() {
+                    Ok(g) => g.clone(),
+                    Err(poisoned) => poisoned.into_inner().clone(),
+                };
+                build_workspace_configuration_response_with_python(
+                    kind,
+                    params,
+                    resolved_py.as_deref(),
+                )
+            }
             "workspace/applyEdit" => {
                 let label = params
                     .get("label")
@@ -1715,7 +1808,11 @@ impl LspOrchestrator {
                 })?;
 
         if !workspace_trusted
-            && detected.source == crate::discovery::ServerDiscoverySource::WorkspaceNodeModules
+            && matches!(
+                detected.source,
+                crate::discovery::ServerDiscoverySource::WorkspaceNodeModules
+                    | crate::discovery::ServerDiscoverySource::WorkspaceVenv
+            )
         {
             return Err(DcError::with_path(
                 DcErrorCode::PermissionDenied,
@@ -1741,6 +1838,14 @@ impl LspOrchestrator {
         }
 
         let client = Arc::new(LspClient::spawn(&detected, workspace_root, restart_count)?);
+        if kind == LspServerKind::Python {
+            let py_env = crate::python_env::detect_python_environment(
+                workspace_root,
+                None,
+                workspace_trusted,
+            );
+            client.set_python_path(py_env.selected.map(|env| env.python_path));
+        }
         client.initialize(workspace_root).await?;
         let status = client.status();
         self.register_client(kind, client);

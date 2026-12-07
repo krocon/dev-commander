@@ -44,6 +44,8 @@ enum ScanMode {
     BlockComment,
     HtmlComment,
     TemplateString,
+    PythonTripleDouble,
+    PythonTripleSingle,
 }
 
 struct BracketScanResult {
@@ -138,8 +140,15 @@ fn scan_brackets(doc: &Document, start_idx: usize, end_idx: usize) -> BracketSca
     let lang = doc.path().map(LanguageId::from_path);
     let allow_hash_comment = matches!(
         lang,
-        Some(LanguageId::Yaml | LanguageId::Toml | LanguageId::Dockerfile | LanguageId::Http)
+        Some(
+            LanguageId::Python
+                | LanguageId::Yaml
+                | LanguageId::Toml
+                | LanguageId::Dockerfile
+                | LanguageId::Http
+        )
     );
+    let is_python = lang == Some(LanguageId::Python);
     let allow_sql_dash_comment = lang == Some(LanguageId::Sql);
 
     let mut spans = Vec::new();
@@ -198,6 +207,37 @@ fn scan_brackets(doc: &Document, start_idx: usize, end_idx: usize) -> BracketSca
                     i += 1;
                     continue;
                 }
+                ScanMode::PythonTripleDouble => {
+                    if chars[i] == '\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if i + 2 < len && chars[i] == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
+                    {
+                        mode = ScanMode::Normal;
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                ScanMode::PythonTripleSingle => {
+                    if chars[i] == '\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if i + 2 < len
+                        && chars[i] == '\''
+                        && chars[i + 1] == '\''
+                        && chars[i + 2] == '\''
+                    {
+                        mode = ScanMode::Normal;
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
                 ScanMode::Normal => {}
             }
 
@@ -235,6 +275,21 @@ fn scan_brackets(doc: &Document, start_idx: usize, end_idx: usize) -> BracketSca
             if ch == '`' {
                 mode = ScanMode::TemplateString;
                 i += 1;
+                continue;
+            }
+
+            // Python triple-quoted string literals (`"""` / `'''`)
+            if is_python
+                && i + 2 < len
+                && ((ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"')
+                    || (ch == '\'' && chars[i + 1] == '\'' && chars[i + 2] == '\''))
+            {
+                mode = if ch == '"' {
+                    ScanMode::PythonTripleDouble
+                } else {
+                    ScanMode::PythonTripleSingle
+                };
+                i += 3;
                 continue;
             }
 

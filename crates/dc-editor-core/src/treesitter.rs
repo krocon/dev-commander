@@ -22,6 +22,7 @@ pub fn ts_language_for(lang: LanguageId) -> Option<Language> {
         LanguageId::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         LanguageId::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
         LanguageId::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
+        LanguageId::Python => Some(tree_sitter_python::LANGUAGE.into()),
         LanguageId::Json => Some(tree_sitter_json::LANGUAGE.into()),
         LanguageId::Html | LanguageId::Svelte => Some(tree_sitter_html::LANGUAGE.into()),
         LanguageId::Css => Some(tree_sitter_css::LANGUAGE.into()),
@@ -330,6 +331,7 @@ pub fn build_ast_children_from_ts(
             project_js_ts_children(root, text, lines, false)
         }
         LanguageId::Rust => project_rust_children(root, text, lines, false),
+        LanguageId::Python => project_python_children(root, text, lines, false),
         LanguageId::Json => project_json_root(root, text, lines),
         LanguageId::Html | LanguageId::Svelte => project_html_children(root, text, lines),
         LanguageId::Css => project_css_children(root, text, lines),
@@ -875,6 +877,248 @@ fn clean_rust_type_name(raw: &str) -> String {
         .unwrap_or(trimmed)
         .trim()
         .to_owned()
+}
+
+fn project_python_children(
+    parent: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_class: bool,
+) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut import_group: Option<AstNode> = None;
+    let mut cursor = parent.walk();
+
+    for child in parent.children(&mut cursor) {
+        if matches!(child.kind(), "import_statement" | "import_from_statement") {
+            let (sl, sc) = point_to_line_col(child.start_position(), lines);
+            let (el, ec) = point_to_line_col(child.end_position(), lines);
+            match import_group.as_mut() {
+                Some(grp) if sl <= grp.end_line + 1 => {
+                    grp.end_line = el.max(grp.end_line);
+                    grp.end_col = ec;
+                    grp.end_byte = child.end_byte();
+                }
+                _ => {
+                    if let Some(prev) = import_group.take() {
+                        out.push(prev);
+                    }
+                    import_group = Some(AstNode {
+                        id: 0,
+                        kind: AstNodeKind::ImportGroup,
+                        name: Some("imports".to_owned()),
+                        signature: None,
+                        start_line: sl,
+                        end_line: el,
+                        start_col: sc,
+                        end_col: ec,
+                        start_byte: child.start_byte(),
+                        end_byte: child.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            continue;
+        } else if let Some(prev) = import_group.take() {
+            out.push(prev);
+        }
+
+        if let Some(projected) = project_python_node(child, source, lines, inside_class) {
+            out.push(projected);
+        }
+    }
+
+    if let Some(prev) = import_group.take() {
+        out.push(prev);
+    }
+    out
+}
+
+fn project_python_node(
+    node: Node<'_>,
+    source: &str,
+    lines: &[String],
+    inside_class: bool,
+) -> Option<AstNode> {
+    match node.kind() {
+        "decorated_definition" => {
+            let mut decorators = Vec::new();
+            let mut dc = node.walk();
+            for ch in node.children(&mut dc) {
+                if ch.kind() == "decorator" {
+                    let dec_text = node_text(ch, source).trim();
+                    if !dec_text.is_empty() {
+                        decorators.push(dec_text.to_owned());
+                    }
+                }
+            }
+            let def = node.child_by_field_name("definition")?;
+            let mut projected = project_python_node(def, source, lines, inside_class)?;
+            let (sl, sc) = point_to_line_col(node.start_position(), lines);
+            let (el, ec) = point_to_line_col(node.end_position(), lines);
+            projected.start_line = sl;
+            projected.start_col = sc;
+            projected.end_line = el.max(projected.end_line);
+            projected.end_col = ec;
+            projected.start_byte = node.start_byte();
+            projected.end_byte = node.end_byte();
+            if !decorators.is_empty() {
+                let dec_prefix = decorators.join(" ");
+                projected.signature = Some(match projected.signature {
+                    Some(existing) => format!("{dec_prefix} {existing}"),
+                    None => dec_prefix,
+                });
+            }
+            Some(projected)
+        }
+        "class_definition" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let superclasses = node
+                .child_by_field_name("superclasses")
+                .map(|s| node_text(s, source).to_owned());
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_python_children(body, source, lines, true))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Class,
+                Some(name),
+                superclasses,
+                children,
+                lines,
+            ))
+        }
+        "function_definition" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let params = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let ret = node
+                .child_by_field_name("return_type")
+                .map(|r| node_text(r, source).to_owned());
+            let sig = match (params, ret) {
+                (Some(p), Some(r)) => Some(format!("{p} -> {r}")),
+                (Some(p), None) => Some(p),
+                _ => None,
+            };
+            let kind = if inside_class {
+                AstNodeKind::Method
+            } else {
+                AstNodeKind::Function
+            };
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| collect_python_nested_blocks(body, source, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(node, kind, Some(name), sig, children, lines))
+        }
+        "type_alias_statement" => {
+            let mut cursor = node.walk();
+            let name = node
+                .named_children(&mut cursor)
+                .next()
+                .map(|n| node_text(n, source).trim().to_owned())
+                .filter(|s| !s.is_empty())?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Interface,
+                Some(name),
+                None,
+                Vec::new(),
+                lines,
+            ))
+        }
+        "expression_statement" if !inside_class => {
+            let mut cursor = node.walk();
+            for ch in node.named_children(&mut cursor) {
+                if ch.kind() == "assignment"
+                    && let Some(left) = ch.child_by_field_name("left")
+                    && left.kind() == "identifier"
+                {
+                    let name = node_text(left, source).to_owned();
+                    let is_const = name.len() >= 2
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                    let kind = if is_const {
+                        AstNodeKind::Constant
+                    } else {
+                        AstNodeKind::Variable
+                    };
+                    return Some(make_ast_node(
+                        node,
+                        kind,
+                        Some(name),
+                        None,
+                        Vec::new(),
+                        lines,
+                    ));
+                }
+            }
+            None
+        }
+        "if_statement" | "for_statement" | "while_statement" | "try_statement"
+        | "with_statement" | "match_statement" => {
+            let (sl, _) = point_to_line_col(node.start_position(), lines);
+            let (el, _) = point_to_line_col(node.end_position(), lines);
+            if el > sl {
+                let nested = collect_python_nested_blocks(node, source, lines);
+                Some(make_ast_node(
+                    node,
+                    AstNodeKind::Block,
+                    None,
+                    None,
+                    nested,
+                    lines,
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn collect_python_nested_blocks(parent: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        match child.kind() {
+            "function_definition" | "class_definition" | "decorated_definition" => {
+                if let Some(proj) = project_python_node(child, source, lines, false) {
+                    out.push(proj);
+                }
+            }
+            "if_statement" | "for_statement" | "while_statement" | "try_statement"
+            | "with_statement" | "match_statement" => {
+                let (sl, _) = point_to_line_col(child.start_position(), lines);
+                let (el, _) = point_to_line_col(child.end_position(), lines);
+                let nested = collect_python_nested_blocks(child, source, lines);
+                if el > sl {
+                    out.push(make_ast_node(
+                        child,
+                        AstNodeKind::Block,
+                        None,
+                        None,
+                        nested,
+                        lines,
+                    ));
+                } else {
+                    out.extend(nested);
+                }
+            }
+            _ if child.child_count() > 0 => {
+                out.extend(collect_python_nested_blocks(child, source, lines));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn project_json_root(root: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
@@ -1497,9 +1741,25 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
     }
 
     // Strings / chars / regexes
+    if kind == "string" && lang == LanguageId::Python {
+        // Let Python f-strings with `{expr}` interpolations descend so expressions highlight.
+        let mut cursor = node.walk();
+        let has_interpolation = node
+            .named_children(&mut cursor)
+            .any(|c| c.kind() == "interpolation");
+        if has_interpolation {
+            return None;
+        }
+        return Some(TokenKind::String);
+    }
+
     if matches!(
         kind,
         "string"
+            | "string_start"
+            | "string_content"
+            | "string_end"
+            | "escape_sequence"
             | "string_literal"
             | "raw_string_literal"
             | "char_literal"
@@ -1529,6 +1789,8 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
     if matches!(
         kind,
         "number"
+            | "integer"
+            | "float"
             | "integer_literal"
             | "float_literal"
             | "integer_value"
@@ -1541,7 +1803,7 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
 
     if matches!(
         kind,
-        "true" | "false" | "null" | "undefined" | "boolean_literal"
+        "true" | "false" | "null" | "none" | "undefined" | "boolean_literal"
     ) {
         return Some(TokenKind::Keyword);
     }
@@ -1561,34 +1823,58 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
     }
 
     // Function & method identifiers (checked BEFORE properties so member calls
-    // like `document.getElementById(...)` and `vec.push(...)` get Function tokens).
+    // like `document.getElementById(...)`, `vec.push(...)`, and `items.append(...)` get Function tokens).
     if matches!(
         kind,
         "identifier" | "field_identifier" | "property_identifier"
     ) && let Some(parent) = node.parent()
     {
         let pk = parent.kind();
+        if lang == LanguageId::Python {
+            if pk == "class_definition" && parent.child_by_field_name("name") == Some(node) {
+                return Some(TokenKind::Type);
+            }
+            if pk == "type"
+                || parent
+                    .parent()
+                    .is_some_and(|gp| gp.kind() == "type" || gp.kind() == "generic_type")
+            {
+                return Some(TokenKind::Type);
+            }
+            if pk == "decorator" {
+                return Some(TokenKind::Keyword);
+            }
+        }
         let is_decl_name = parent.child_by_field_name("name") == Some(node)
             && matches!(
                 pk,
                 "function_declaration"
                     | "generator_function_declaration"
+                    | "function_definition"
                     | "function_item"
                     | "function_signature_item"
                     | "method_definition"
                     | "method_signature"
             );
         let is_call_fn = (parent.child_by_field_name("function") == Some(node)
-            && matches!(pk, "call_expression" | "macro_invocation"))
+            && matches!(pk, "call_expression" | "call" | "macro_invocation"))
             || (parent.child_by_field_name("constructor") == Some(node) && pk == "new_expression");
-        let is_member_call = matches!(pk, "member_expression" | "field_expression")
+        let is_member_call = matches!(pk, "member_expression" | "field_expression" | "attribute")
             && (parent.child_by_field_name("property") == Some(node)
-                || parent.child_by_field_name("field") == Some(node))
+                || parent.child_by_field_name("field") == Some(node)
+                || parent.child_by_field_name("attribute") == Some(node))
             && parent.parent().is_some_and(|gp| {
-                gp.kind() == "call_expression" && gp.child_by_field_name("function") == Some(parent)
+                matches!(gp.kind(), "call_expression" | "call")
+                    && gp.child_by_field_name("function") == Some(parent)
             });
         if is_decl_name || is_call_fn || is_member_call {
             return Some(TokenKind::Function);
+        }
+        if lang == LanguageId::Python
+            && pk == "attribute"
+            && parent.child_by_field_name("attribute") == Some(node)
+        {
+            return Some(TokenKind::Property);
         }
     }
 
@@ -1825,5 +2111,81 @@ mod tests {
                 && s.end_col == map_start + 3
                 && s.token_kind == TokenKind::Function
         }));
+    }
+
+    #[test]
+    fn highlights_and_projects_python_ast_with_decorators_fstrings_and_types() {
+        let src = r#"import os
+from dataclasses import dataclass
+
+@dataclass
+class UserService:
+    """Service docstring."""
+
+    async def greet(self, names: list[str]) -> str:
+        msg = f"Hello {names[0]}"
+        self.items.append(msg)
+        return msg
+"#;
+        let tree = parse_with_tree_sitter(src, LanguageId::Python, None).expect("python tree");
+        let lines: Vec<String> = src.lines().map(ToOwned::to_owned).collect();
+
+        // Check Tree-sitter AST projection (imports, class, method with signature)
+        let children = build_ast_children_from_ts(&tree, src, &lines, LanguageId::Python);
+        assert!(children.iter().any(|n| n.kind == AstNodeKind::ImportGroup));
+        let cls = children
+            .iter()
+            .find(|n| n.kind == AstNodeKind::Class && n.name.as_deref() == Some("UserService"))
+            .expect("UserService class node");
+        assert!(
+            cls.signature
+                .as_deref()
+                .is_some_and(|s| s.contains("@dataclass"))
+        );
+        let method = cls
+            .children
+            .iter()
+            .find(|n| n.kind == AstNodeKind::Method && n.name.as_deref() == Some("greet"))
+            .expect("greet method node");
+        assert!(
+            method
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.contains("-> str"))
+        );
+
+        // Check viewport highlighting: class name as Type, function name as Function, member call as Function
+        let class_line = &lines[4];
+        let class_spans = ts_highlight_line(&tree, class_line, 4, LanguageId::Python);
+        let svc_col = class_line.find("UserService").expect("UserService col");
+        assert!(
+            class_spans
+                .iter()
+                .any(|s| { s.start_col == svc_col && s.token_kind == TokenKind::Type })
+        );
+
+        let fn_line = &lines[7];
+        let fn_spans = ts_highlight_line(&tree, fn_line, 7, LanguageId::Python);
+        let greet_col = fn_line.find("greet").expect("greet col");
+        assert!(
+            fn_spans
+                .iter()
+                .any(|s| { s.start_col == greet_col && s.token_kind == TokenKind::Function })
+        );
+
+        let call_line = &lines[9];
+        let call_spans = ts_highlight_line(&tree, call_line, 9, LanguageId::Python);
+        let append_col = call_line.find("append").expect("append col");
+        let items_col = call_line.find("items").expect("items col");
+        assert!(
+            call_spans
+                .iter()
+                .any(|s| { s.start_col == append_col && s.token_kind == TokenKind::Function })
+        );
+        assert!(
+            call_spans
+                .iter()
+                .any(|s| { s.start_col == items_col && s.token_kind == TokenKind::Property })
+        );
     }
 }

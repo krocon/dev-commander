@@ -87,6 +87,7 @@ export const EDITOR_LANGUAGE_OPTIONS: readonly EditorLanguageOption[] = [
   { id: 'javaScript', label: 'JavaScript', sampleFile: 'file.js' },
   { id: 'json', label: 'JSON / JSONC', sampleFile: 'file.json' },
   { id: 'rust', label: 'Rust', sampleFile: 'file.rs' },
+  { id: 'python', label: 'Python', sampleFile: 'main.py' },
   { id: 'sql', label: 'SQL', sampleFile: 'file.sql' },
   { id: 'html', label: 'HTML', sampleFile: 'file.html' },
   { id: 'css', label: 'CSS / SCSS', sampleFile: 'file.css' },
@@ -428,113 +429,200 @@ export function buildPostfixCompletionItems(
   const replaceStartCol = dotIdx - target.length + 1;
 
   const templates =
-    language === 'rust'
+    language === 'python'
       ? [
           {
-            label: '.dbg',
-            detail: `dbg!(${target})`,
-            doc: 'Wrap expression in dbg!()',
-            insertText: `dbg!(${target})$0`,
-          },
-          {
-            label: '.println',
-            detail: `println!("{:?}", ${target});`,
-            doc: 'Print debug representation',
-            insertText: `println!("{:?}", ${target});$0`,
-          },
-          {
-            label: '.some',
-            detail: `Some(${target})`,
-            doc: 'Wrap expression in Option::Some',
-            insertText: `Some(${target})$0`,
-          },
-          {
-            label: '.ok',
-            detail: `Ok(${target})`,
-            doc: 'Wrap expression in Result::Ok',
-            insertText: `Ok(${target})`,
-          },
-          {
-            label: '.let',
-            detail: `let value = ${target};`,
-            doc: 'Bind expression to immutable variable',
-            insertText: `let \${1:value} = ${target};$0`,
-          },
-          {
-            label: '.letm',
-            detail: `let mut value = ${target};`,
-            doc: 'Bind expression to mutable variable',
-            insertText: `let mut \${1:value} = ${target};$0`,
+            label: '.print',
+            detail: `print(${target})`,
+            doc: 'Wrap expression in print(...)',
+            insertText: `print(${target})$0`,
           },
           {
             label: '.if',
-            detail: `if ${target} { ... }`,
+            detail: `if ${target}:`,
             doc: 'Wrap expression in if block',
-            insertText: `if ${target} {\n    $0\n}`,
+            insertText: `if ${target}:\n    $0`,
           },
           {
-            label: '.match',
-            detail: `match ${target} { ... }`,
-            doc: 'Expand match block',
-            insertText: `match ${target} {\n    \${1:pattern} => $0,\n    _ => todo!(),\n}`,
-          },
-        ]
-      : [
-          {
-            label: '.log',
-            detail: `console.log(${target})`,
-            doc: 'Log expression to console',
-            insertText: `console.log(${target})`,
-          },
-          {
-            label: '.if',
-            detail: `if (${target}) { ... }`,
-            doc: 'Wrap expression in if block',
-            insertText: `if (${target}) {\n  $0\n}`,
+            label: '.not',
+            detail: target.startsWith('not ') ? target.slice(4) : `not ${target}`,
+            doc: 'Negate boolean expression with not',
+            insertText: `${target.startsWith('not ') ? target.slice(4) : `not ${target}`}$0`,
           },
           {
             label: '.for',
-            detail: `for (const item of ${target})`,
-            doc: 'Iterate over collection',
-            insertText: `for (const \${1:item} of ${target}) {\n  $0\n}`,
+            detail: `for item in ${target}:`,
+            doc: 'Iterate over expression with for..in',
+            insertText: `for \${1:item} in ${target}:\n    $0`,
           },
           {
             label: '.fori',
-            detail: `for (let i = 0; i < ${target}.length; i++)`,
-            doc: 'Iterate with indexed for loop',
-            insertText: `for (let \${1:i} = 0; $1 < ${target}.length; $1++) {\n  $0\n}`,
+            detail: `for i, item in enumerate(${target}):`,
+            doc: 'Iterate with enumerate(...) index loop',
+            insertText: `for \${1:i}, \${2:item} in enumerate(${target}):\n    $0`,
+          },
+          {
+            label: '.len',
+            detail: `len(${target})`,
+            doc: 'Wrap expression in len(...)',
+            insertText: `len(${target})$0`,
+          },
+          {
+            label: '.none',
+            detail: `if ${target} is None:`,
+            doc: 'Check if expression is None',
+            insertText: `if ${target} is None:\n    $0`,
+          },
+          {
+            label: '.notnull',
+            detail: `if ${target} is not None:`,
+            doc: 'Check if expression is not None',
+            insertText: `if ${target} is not None:\n    $0`,
+          },
+          {
+            label: '.return',
+            detail: `return ${target}`,
+            doc: 'Return expression from function',
+            insertText: `return ${target}$0`,
+          },
+          {
+            label: '.var',
+            detail: `value = ${target}`,
+            doc: 'Assign expression to local variable',
+            insertText: `\${1:value} = ${target}$0`,
           },
           {
             label: '.await',
             detail: `await ${target}`,
-            doc: 'Await promise expression',
+            doc: 'Await coroutine expression',
             insertText: `await ${target}$0`,
           },
           {
-            label: '.return',
-            detail: `return ${target};`,
-            doc: 'Return expression',
-            insertText: `return ${target};$0`,
-          },
-          {
-            label: '.const',
-            detail: `const value = ${target};`,
-            doc: 'Extract const variable',
-            insertText: `const \${1:value} = ${target};$0`,
-          },
-          {
-            label: '.let',
-            detail: `let value = ${target};`,
-            doc: 'Extract let variable',
-            insertText: `let \${1:value} = ${target};$0`,
-          },
-          {
             label: '.try',
-            detail: `try { ${target} } catch (err) { ... }`,
-            doc: 'Wrap expression in try / catch',
-            insertText: `try {\n  ${target}\n} catch (\${1:err}) {\n  $0\n}`,
+            detail: `try: ${target} except Exception as err:`,
+            doc: 'Wrap expression in try / except',
+            insertText: `try:\n    ${target}\nexcept \${1:Exception} as \${2:err}:\n    $0`,
           },
-        ];
+          {
+            label: '.with',
+            detail: `with ${target} as ctx:`,
+            doc: 'Wrap context manager in with statement',
+            insertText: `with ${target} as \${1:ctx}:\n    $0`,
+          },
+          {
+            label: '.list',
+            detail: `list(${target})`,
+            doc: 'Convert iterable to list(...)',
+            insertText: `list(${target})$0`,
+          },
+        ]
+      : language === 'rust'
+        ? [
+            {
+              label: '.dbg',
+              detail: `dbg!(${target})`,
+              doc: 'Wrap expression in dbg!()',
+              insertText: `dbg!(${target})$0`,
+            },
+            {
+              label: '.println',
+              detail: `println!("{:?}", ${target});`,
+              doc: 'Print debug representation',
+              insertText: `println!("{:?}", ${target});$0`,
+            },
+            {
+              label: '.some',
+              detail: `Some(${target})`,
+              doc: 'Wrap expression in Option::Some',
+              insertText: `Some(${target})$0`,
+            },
+            {
+              label: '.ok',
+              detail: `Ok(${target})`,
+              doc: 'Wrap expression in Result::Ok',
+              insertText: `Ok(${target})`,
+            },
+            {
+              label: '.let',
+              detail: `let value = ${target};`,
+              doc: 'Bind expression to immutable variable',
+              insertText: `let \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.letm',
+              detail: `let mut value = ${target};`,
+              doc: 'Bind expression to mutable variable',
+              insertText: `let mut \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.if',
+              detail: `if ${target} { ... }`,
+              doc: 'Wrap expression in if block',
+              insertText: `if ${target} {\n    $0\n}`,
+            },
+            {
+              label: '.match',
+              detail: `match ${target} { ... }`,
+              doc: 'Expand match block',
+              insertText: `match ${target} {\n    \${1:pattern} => $0,\n    _ => todo!(),\n}`,
+            },
+          ]
+        : [
+            {
+              label: '.log',
+              detail: `console.log(${target})`,
+              doc: 'Log expression to console',
+              insertText: `console.log(${target})`,
+            },
+            {
+              label: '.if',
+              detail: `if (${target}) { ... }`,
+              doc: 'Wrap expression in if block',
+              insertText: `if (${target}) {\n  $0\n}`,
+            },
+            {
+              label: '.for',
+              detail: `for (const item of ${target})`,
+              doc: 'Iterate over collection',
+              insertText: `for (const \${1:item} of ${target}) {\n  $0\n}`,
+            },
+            {
+              label: '.fori',
+              detail: `for (let i = 0; i < ${target}.length; i++)`,
+              doc: 'Iterate with indexed for loop',
+              insertText: `for (let \${1:i} = 0; $1 < ${target}.length; $1++) {\n  $0\n}`,
+            },
+            {
+              label: '.await',
+              detail: `await ${target}`,
+              doc: 'Await promise expression',
+              insertText: `await ${target}$0`,
+            },
+            {
+              label: '.return',
+              detail: `return ${target};`,
+              doc: 'Return expression',
+              insertText: `return ${target};$0`,
+            },
+            {
+              label: '.const',
+              detail: `const value = ${target};`,
+              doc: 'Extract const variable',
+              insertText: `const \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.let',
+              detail: `let value = ${target};`,
+              doc: 'Extract let variable',
+              insertText: `let \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.try',
+              detail: `try { ${target} } catch (err) { ... }`,
+              doc: 'Wrap expression in try / catch',
+              insertText: `try {\n  ${target}\n} catch (\${1:err}) {\n  $0\n}`,
+            },
+          ];
 
   return templates
     .filter((tpl) => tpl.label.startsWith(suffix))
@@ -624,6 +712,35 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       items.push(...postfixItems);
     }
 
+    // Python keywords & builtins fallback when offline or before LSP warms up
+    if (language === 'python' && !prefix.includes('.')) {
+      for (const kw of PYTHON_COMPLETION_KEYWORDS) {
+        if (!seen.has(kw)) {
+          seen.add(kw);
+          items.push({
+            label: kw,
+            kind: 'keyword',
+            detail: 'Python keyword',
+            documentation: `Python keyword \`${kw}\`.`,
+            insertText: kw,
+          });
+        }
+      }
+      for (const builtin of PYTHON_COMPLETION_BUILTINS) {
+        if (!seen.has(builtin.label)) {
+          seen.add(builtin.label);
+          items.push({
+            label: builtin.label,
+            kind: builtin.kind,
+            detail: builtin.detail,
+            documentation: builtin.doc,
+            insertText: builtin.insertText,
+            isSnippet: builtin.insertText.includes('$'),
+          });
+        }
+      }
+    }
+
     // Document identifiers
     const regex = /[A-Za-z_$][A-Za-z0-9_$]*/g;
     let m = regex.exec(text);
@@ -670,7 +787,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     }
     const declLine = lines.find((l) =>
       new RegExp(
-        `\\b(?:function|class|interface|const|let|fn|struct|enum|trait)\\s+${symbol}\\b`,
+        `\\b(?:function|class|interface|const|let|fn|def|struct|enum|trait)\\s+${symbol}\\b`,
       ).test(l),
     );
     return {
@@ -699,7 +816,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     const fnName = callMatch[1] ?? '';
     const argText = callMatch[2] ?? '';
     const activeParameter = argText.split(',').length - 1;
-    const declRegex = new RegExp(`(?:function|fn)?\\s*${fnName}\\s*\\(([^)]*)\\)`);
+    const declRegex = new RegExp(`(?:function|fn|def)?\\s*${fnName}\\s*\\(([^)]*)\\)`);
     const declMatch = declRegex.exec(text);
     const rawParams = declMatch?.[1]?.trim() ?? 'arg0: unknown, arg1?: unknown';
     const params = rawParams
@@ -846,7 +963,12 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
   }
 
   provideCodeLenses(text: string, language: LanguageId): readonly EditorCodeLens[] {
-    if (language !== 'typeScript' && language !== 'javaScript' && language !== 'rust') {
+    if (
+      language !== 'typeScript' &&
+      language !== 'javaScript' &&
+      language !== 'rust' &&
+      language !== 'python'
+    ) {
       return [];
     }
     const lines = text.split('\n');
@@ -854,7 +976,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     for (let i = 0; i < Math.min(lines.length, 400); i += 1) {
       const trimmed = (lines[i] ?? '').trim();
       const symMatch =
-        /^(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:class|interface|function|fn|struct|trait)\s+([A-Za-z_]\w*)/.exec(
+        /^(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:class|interface|function|fn|def|struct|trait)\s+([A-Za-z_]\w*)/.exec(
           trimmed,
         );
       if (symMatch?.[1]) {
@@ -870,7 +992,8 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       if (
         trimmed.startsWith('#[test]') ||
         trimmed.startsWith('#[tokio::test]') ||
-        /^(?:it|test)\(/.test(trimmed)
+        /^(?:it|test)\(/.test(trimmed) ||
+        (language === 'python' && /^(?:async\s+)?def\s+test_[A-Za-z0-9_]*\s*\(/.test(trimmed))
       ) {
         lenses.push({
           lineNumber: i + 1,
@@ -900,9 +1023,173 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     if (trimmed === 'pub fn' && language === 'rust') {
       return ' run() -> DcResult<()> {\n    Ok(())\n}';
     }
+    if (trimmed === 'def' && language === 'python') {
+      return ' main() -> None:\n    pass';
+    }
     return null;
   }
 }
+
+const PYTHON_COMPLETION_KEYWORDS: readonly string[] = [
+  'False',
+  'None',
+  'True',
+  'and',
+  'as',
+  'assert',
+  'async',
+  'await',
+  'break',
+  'case',
+  'class',
+  'continue',
+  'def',
+  'del',
+  'elif',
+  'else',
+  'except',
+  'finally',
+  'for',
+  'from',
+  'global',
+  'if',
+  'import',
+  'in',
+  'is',
+  'lambda',
+  'match',
+  'nonlocal',
+  'not',
+  'or',
+  'pass',
+  'raise',
+  'return',
+  'try',
+  'while',
+  'with',
+  'yield',
+];
+
+const PYTHON_COMPLETION_BUILTINS: readonly {
+  readonly label: string;
+  readonly kind: string;
+  readonly detail: string;
+  readonly doc: string;
+  readonly insertText: string;
+}[] = [
+  {
+    label: 'print',
+    kind: 'function',
+    detail: '(*values: object, sep=" ", end="\\n") -> None',
+    doc: 'Print objects to the text stream.',
+    insertText: 'print($1)$0',
+  },
+  {
+    label: 'len',
+    kind: 'function',
+    detail: '(obj: Sized) -> int',
+    doc: 'Return the number of items in a container.',
+    insertText: 'len($1)$0',
+  },
+  {
+    label: 'range',
+    kind: 'function',
+    detail: '(start: int, stop?: int, step?: int) -> range',
+    doc: 'Return an immutable sequence of numbers.',
+    insertText: 'range($1)$0',
+  },
+  {
+    label: 'enumerate',
+    kind: 'function',
+    detail: '(iterable: Iterable[T], start: int = 0) -> enumerate[T]',
+    doc: 'Yield pairs containing a count and a value from iterable.',
+    insertText: 'enumerate($1)$0',
+  },
+  {
+    label: 'isinstance',
+    kind: 'function',
+    detail: '(obj: object, class_or_tuple) -> bool',
+    doc: 'Return whether an object is an instance of a class or subclass.',
+    insertText: 'isinstance(${1:obj}, ${2:type})$0',
+  },
+  {
+    label: 'zip',
+    kind: 'function',
+    detail: '(*iterables, strict: bool = False)',
+    doc: 'Iterate over several iterables in parallel.',
+    insertText: 'zip($1)$0',
+  },
+  {
+    label: 'sorted',
+    kind: 'function',
+    detail: '(iterable: Iterable[T], *, key=None, reverse=False) -> list[T]',
+    doc: 'Return a new sorted list from the items in iterable.',
+    insertText: 'sorted($1)$0',
+  },
+  {
+    label: 'list',
+    kind: 'class',
+    detail: 'class list[T]',
+    doc: 'Built-in mutable sequence.',
+    insertText: 'list',
+  },
+  {
+    label: 'dict',
+    kind: 'class',
+    detail: 'class dict[K, V]',
+    doc: 'Built-in mapping type.',
+    insertText: 'dict',
+  },
+  {
+    label: 'set',
+    kind: 'class',
+    detail: 'class set[T]',
+    doc: 'Built-in unordered collection of unique elements.',
+    insertText: 'set',
+  },
+  {
+    label: 'tuple',
+    kind: 'class',
+    detail: 'class tuple[T, ...]',
+    doc: 'Built-in immutable sequence.',
+    insertText: 'tuple',
+  },
+  {
+    label: 'str',
+    kind: 'class',
+    detail: 'class str',
+    doc: 'Built-in Unicode string type.',
+    insertText: 'str',
+  },
+  {
+    label: 'int',
+    kind: 'class',
+    detail: 'class int',
+    doc: 'Built-in integer type.',
+    insertText: 'int',
+  },
+  {
+    label: 'float',
+    kind: 'class',
+    detail: 'class float',
+    doc: 'Built-in floating-point number type.',
+    insertText: 'float',
+  },
+  {
+    label: 'bool',
+    kind: 'class',
+    detail: 'class bool',
+    doc: 'Built-in boolean type.',
+    insertText: 'bool',
+  },
+  {
+    label: 'Exception',
+    kind: 'class',
+    detail: 'class Exception(BaseException)',
+    doc: 'Common base class for all non-exit exceptions.',
+    insertText: 'Exception',
+  },
+];
 
 export const EDITOR_INTELLIGENCE_PROVIDER = new InjectionToken<EditorIntelligenceProvider>(
   'DC_EDITOR_INTELLIGENCE_PROVIDER',

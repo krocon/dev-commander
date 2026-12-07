@@ -57,11 +57,59 @@ const EXTENDED_BUILTIN_TEMPLATES: readonly EditorLiveTemplate[] = [
     languages: ['rust'],
     body: 'impl ${1:TypeName} {\n    $0\n}',
   },
+  {
+    trigger: 'def',
+    description: 'Python function definition with type annotations',
+    languages: ['python'],
+    body: 'def ${1:func_name}(${2:arg}: ${3:Any}) -> ${4:None}:\n    ${0:pass}',
+  },
+  {
+    trigger: 'adef',
+    description: 'Python async function definition',
+    languages: ['python'],
+    body: 'async def ${1:func_name}(${2:arg}: ${3:Any}) -> ${4:None}:\n    ${0:pass}',
+  },
+  {
+    trigger: 'cls',
+    description: 'Python class definition with __init__',
+    languages: ['python'],
+    body: 'class ${1:ClassName}:\n    def __init__(self, ${2:value}: ${3:Any}) -> None:\n        self.${2:value} = ${2:value}\n        $0',
+  },
+  {
+    trigger: 'dcls',
+    description: 'Python @dataclass class definition',
+    languages: ['python'],
+    body: '@dataclass\nclass ${1:Model}:\n    ${2:name}: ${3:str}\n    $0',
+  },
+  {
+    trigger: 'main',
+    description: 'Python __main__ entry point guard',
+    languages: ['python'],
+    body: 'if __name__ == "__main__":\n    ${0:main()}',
+  },
+  {
+    trigger: 'pytest',
+    description: 'Pytest test function',
+    languages: ['python'],
+    body: 'def test_${1:feature}() -> None:\n    ${2:result} = ${3:None}\n    assert ${2:result} is not None$0',
+  },
+  {
+    trigger: 'try',
+    description: 'Python try / except block',
+    languages: ['python'],
+    body: 'try:\n    ${1:pass}\nexcept ${2:Exception} as ${3:err}:\n    ${0:raise}',
+  },
+  {
+    trigger: 'compre',
+    description: 'Python list comprehension',
+    languages: ['python'],
+    body: '[${1:item} for ${1:item} in ${2:items} if ${3:True}]$0',
+  },
 ];
 
 function mapScopeToLanguages(scope?: string): readonly LanguageId[] {
   if (!scope || !scope.trim()) {
-    return ['typeScript', 'javaScript', 'rust', 'html', 'css', 'sql'];
+    return ['typeScript', 'javaScript', 'rust', 'python', 'html', 'css', 'sql'];
   }
   const parts = scope
     .toLowerCase()
@@ -72,6 +120,7 @@ function mapScopeToLanguages(scope?: string): readonly LanguageId[] {
     if (p.includes('typescript') || p === 'ts' || p === 'tsx') out.add('typeScript');
     if (p.includes('javascript') || p === 'js' || p === 'jsx') out.add('javaScript');
     if (p === 'rust' || p === 'rs') out.add('rust');
+    if (p === 'python' || p === 'py' || p === 'pyi') out.add('python');
     if (p === 'html' || p === 'htm') out.add('html');
     if (p === 'css' || p === 'scss' || p === 'less') out.add('css');
     if (p === 'sql') out.add('sql');

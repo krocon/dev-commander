@@ -62,7 +62,7 @@ pub fn compute_fold_ranges(text: &str, lang: LanguageId) -> Vec<FoldRange> {
     // 5. Indentation-based fallback for lines not already starting a fold
     if matches!(
         lang,
-        LanguageId::PlainText | LanguageId::Yaml | LanguageId::Toml
+        LanguageId::PlainText | LanguageId::Yaml | LanguageId::Toml | LanguageId::Python
     ) {
         collect_indent_folds(&lines, &mut ranges);
     }
@@ -325,7 +325,11 @@ fn is_region_end(lower: &str) -> bool {
 fn collect_import_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRange>) {
     if !matches!(
         lang,
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Css
+        LanguageId::JavaScript
+            | LanguageId::TypeScript
+            | LanguageId::Rust
+            | LanguageId::Python
+            | LanguageId::Css
     ) {
         return;
     }
@@ -340,6 +344,7 @@ fn collect_import_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRang
                 trimmed.starts_with("import ") || trimmed.starts_with("import{")
             }
             LanguageId::Rust => trimmed.starts_with("use ") || trimmed.starts_with("pub use "),
+            LanguageId::Python => trimmed.starts_with("import ") || trimmed.starts_with("from "),
             LanguageId::Css => trimmed.starts_with("@import "),
             _ => false,
         };
@@ -409,9 +414,42 @@ fn collect_comment_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRan
         }
     }
 
-    // 2. Consecutive single-line comments (`//` or `--`)
+    // 1b. Python multi-line triple-quoted docstrings (`"""` / `'''`)
+    if lang == LanguageId::Python {
+        let mut triple_start: Option<(usize, &'static str)> = None;
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if let Some((start, delim)) = triple_start {
+                if trimmed.contains(delim) {
+                    if idx + 1 > start {
+                        out.push(FoldRange {
+                            start_line: start,
+                            end_line: idx + 1,
+                            kind: FoldKind::Comment,
+                            label: format!("{delim} ... {delim}"),
+                            collapsed: false,
+                        });
+                    }
+                    triple_start = None;
+                }
+            } else {
+                for delim in ["\"\"\"", "'''"] {
+                    if let Some(pos) = trimmed.find(delim) {
+                        let rest = &trimmed[pos + 3..];
+                        if !rest.contains(delim) {
+                            triple_start = Some((idx + 1, delim));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Consecutive single-line comments (`//`, `--`, or `#`)
     let line_prefix = match lang {
         LanguageId::Sql => Some("--"),
+        LanguageId::Python => Some("#"),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Json => {
             Some("//")
         }
@@ -694,5 +732,77 @@ export class Demo {
         assert!(state.is_line_hidden(6));
         assert!(state.is_line_hidden(7));
         assert!(!state.is_line_hidden(5));
+    }
+
+    #[test]
+    fn folds_python_classes_functions_control_blocks_imports_and_docstrings() {
+        let src = r#"import os
+from pathlib import Path
+
+# First comment line
+# Second comment line
+
+class Pipeline:
+    """Line 1
+    Line 2
+    """
+
+    def run(self, items):
+        if items:
+            for item in items:
+                print(item)
+        while False:
+            break
+        try:
+            with open("a.txt") as f:
+                data = f.read()
+        except OSError:
+            data = ""
+        match data:
+            case "":
+                return 0
+            case _:
+                return 1
+"#;
+        let ranges = compute_fold_ranges(src, LanguageId::Python);
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.kind == FoldKind::Imports && r.start_line == 1 && r.end_line == 2),
+            "expected import fold: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.kind == FoldKind::Comment && r.start_line == 4 && r.end_line == 5),
+            "expected # comment fold: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.kind == FoldKind::Class && r.start_line == 7),
+            "expected class fold: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.kind == FoldKind::Comment && r.start_line == 8 && r.end_line == 10),
+            "expected triple-quote docstring fold: {ranges:?}"
+        );
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.kind == FoldKind::Function && r.start_line == 12),
+            "expected def fold: {ranges:?}"
+        );
+        // Compound statements: if (13), for (14), while (16), try (18), with (19), match (23)
+        for line in [13, 14, 16, 18, 19, 23] {
+            assert!(
+                ranges
+                    .iter()
+                    .any(|r| r.start_line == line && r.end_line > line),
+                "expected fold starting at Python compound block line {line}: {ranges:?}"
+            );
+        }
     }
 }

@@ -258,10 +258,16 @@ impl EditorSession {
     }
 
     pub fn from_document(document: Document) -> Self {
-        let language = document
-            .path()
-            .map(LanguageId::from_path)
-            .unwrap_or(LanguageId::PlainText);
+        let first_line = (document.line_count() > 0).then(|| document.line_text(0));
+        let language = LanguageId::from_path_and_content(document.path(), first_line.as_deref());
+        let indent_style = if language == LanguageId::Python {
+            IndentStyle {
+                use_tabs: false,
+                size: 4,
+            }
+        } else {
+            IndentStyle::default()
+        };
         let mut ts_state = IncrementalTsState::new(language);
         let _ = ts_state.ensure_parsed(&document);
         Self {
@@ -273,7 +279,7 @@ impl EditorSession {
             virtual_space: false,
             scroll: ScrollOffset::default(),
             secondary_scroll: ScrollOffset::default(),
-            indent_style: IndentStyle::default(),
+            indent_style,
             highlighter: Highlighter::new(language),
             ts_state,
             decorations: DecorationStore::new(),
@@ -824,6 +830,12 @@ impl EditorSession {
     pub fn set_language(&mut self, language: LanguageId) {
         self.highlighter.set_language(language);
         self.ts_state.set_language(language);
+        if language == LanguageId::Python && self.indent_style == IndentStyle::default() {
+            self.indent_style = IndentStyle {
+                use_tabs: false,
+                size: 4,
+            };
+        }
         let _ = self.ts_state.ensure_parsed(&self.document);
     }
 

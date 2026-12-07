@@ -8,9 +8,9 @@ use dc_lsp::{
     LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation, LspPosition,
     LspPrepareRenameResult, LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState,
     LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult,
-    LspWorkspaceEdit, TextDocumentContentChange, apply_lsp_semantic_delta,
-    decode_lsp_semantic_tokens, detect_language_servers_for_trust, file_uri_to_path,
-    server_kind_for_language_id, server_kind_for_path,
+    LspWorkspaceEdit, PythonEnvDiscoveryResult, TextDocumentContentChange,
+    apply_lsp_semantic_delta, decode_lsp_semantic_tokens, detect_language_servers_for_trust,
+    detect_python_environment, file_uri_to_path, server_kind_for_language_id, server_kind_for_path,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,6 +62,8 @@ pub async fn lsp_list_statuses(
         let core_kinds = [
             LspServerKind::TypeScript,
             LspServerKind::RustAnalyzer,
+            LspServerKind::Python,
+            LspServerKind::PythonRuff,
             LspServerKind::Angular,
             LspServerKind::Vue,
             LspServerKind::Html,
@@ -88,7 +90,7 @@ pub async fn lsp_list_statuses(
                 });
             } else if matches!(
                 kind,
-                LspServerKind::TypeScript | LspServerKind::RustAnalyzer
+                LspServerKind::TypeScript | LspServerKind::RustAnalyzer | LspServerKind::Python
             ) {
                 merged.push(LspServerStatus {
                     kind,
@@ -525,6 +527,30 @@ pub async fn lsp_linked_editing_range(
         return Ok(None);
     };
     client.request_linked_editing_range(&uri, position).await
+}
+
+#[tauri::command]
+pub async fn lsp_detect_python_env(
+    workspace_root: String,
+    explicit_python_path: Option<String>,
+    config_dir: Option<String>,
+) -> DcResult<PythonEnvDiscoveryResult> {
+    tokio::task::spawn_blocking(move || {
+        let root_path = Path::new(&workspace_root);
+        let trusted = ensure_workspace_trusted(root_path, config_dir.as_deref()).is_ok();
+        let explicit = explicit_python_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        Ok(detect_python_environment(
+            root_path,
+            explicit.as_deref(),
+            trusted,
+        ))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 /// Applies an LSP [`LspWorkspaceEdit`] atomically across confined workspace files after verifying

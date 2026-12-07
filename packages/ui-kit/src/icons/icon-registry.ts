@@ -822,6 +822,18 @@ export const ICON_REGISTRY = {
       l(2.5, 6.5, 13.5, 6.5),
     ],
   },
+  python: {
+    primitives: [
+      p(
+        'M8 2.2c-2.6 0-2.8 1.1-2.8 2.3v1.3h3.2v.7H4.2c-1.3 0-2.2 1-2.2 2.7s.9 2.7 2.2 2.7h1.1v-1.4c0-1.3 1-2.3 2.4-2.3h2.8c1 0 1.8-.8 1.8-1.8V4.5c0-1.2-.8-2.3-4.3-2.3z',
+      ),
+      p(
+        'M8 13.8c2.6 0 2.8-1.1 2.8-2.3v-1.3H7.6v-.7h4.2c1.3 0 2.2-1 2.2-2.7s-.9-2.7-2.2-2.7h-1.1v1.4c0 1.3-1 2.3-2.4 2.3H5.5c-1 0-1.8.8-1.8 1.8v1.9c0 1.2.8 2.3 4.3 2.3z',
+      ),
+      c(6.6, 4.1, 0.65, 'currentColor'),
+      c(9.4, 11.9, 0.65, 'currentColor'),
+    ],
+  },
 } as const satisfies Record<string, DcIconDefinition>;
 
 export type DcIconName = keyof typeof ICON_REGISTRY;
@@ -932,6 +944,10 @@ export function resolveFileIcon(
       return { icon: 'file-code', tone: 'warning', variant: 'js' };
     case 'rs':
       return { icon: 'file-code', tone: 'danger', variant: 'rs' };
+    case 'py':
+    case 'pyi':
+    case 'pyw':
+      return { icon: 'python', tone: 'accent', variant: 'py' };
     case 'sql':
       return { icon: 'database', tone: 'property', variant: 'sql' };
     case 'json':

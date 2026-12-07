@@ -39,12 +39,14 @@ pub fn comment_style_for(language: LanguageId) -> CommentStyle {
                 block: Some(("<!--", "-->")),
             }
         }
-        LanguageId::Dockerfile | LanguageId::Toml | LanguageId::Yaml | LanguageId::Http => {
-            CommentStyle {
-                line: Some("#"),
-                block: None,
-            }
-        }
+        LanguageId::Python
+        | LanguageId::Dockerfile
+        | LanguageId::Toml
+        | LanguageId::Yaml
+        | LanguageId::Http => CommentStyle {
+            line: Some("#"),
+            block: None,
+        },
         LanguageId::PlainText => CommentStyle {
             line: Some("#"),
             block: None,

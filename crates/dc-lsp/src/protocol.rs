@@ -597,6 +597,8 @@ pub enum LspServerKind {
     Tailwind,
     Svelte,
     Sql,
+    Python,
+    PythonRuff,
 }
 
 impl LspServerKind {
@@ -612,6 +614,8 @@ impl LspServerKind {
             Self::Tailwind => "Tailwind CSS Language Server",
             Self::Svelte => "Svelte Language Server",
             Self::Sql => "SQL Language Server",
+            Self::Python => "Python (basedpyright / pyright)",
+            Self::PythonRuff => "Ruff (Python Linter)",
         }
     }
 
@@ -627,6 +631,8 @@ impl LspServerKind {
             Self::Tailwind => "Tailwind",
             Self::Svelte => "Svelte",
             Self::Sql => "SQL",
+            Self::Python => "Python",
+            Self::PythonRuff => "Ruff",
         }
     }
 
@@ -640,6 +646,8 @@ impl LspServerKind {
             Self::Tailwind => "npm i -g @tailwindcss/language-server",
             Self::Svelte => "npm i -g svelte-language-server",
             Self::Sql => "go install github.com/sqls-server/sqls@latest",
+            Self::Python => "pipx install basedpyright  # or: npm i -g pyright",
+            Self::PythonRuff => "pipx install ruff  # or: brew install ruff",
         }
     }
 }

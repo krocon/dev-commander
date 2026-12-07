@@ -8,11 +8,13 @@
 pub mod client;
 pub mod discovery;
 pub mod protocol;
+pub mod python_env;
 pub mod semantic_tokens;
 
 pub use client::{
-    LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response, file_uri_to_path,
-    path_to_file_uri, server_kind_for_language_id, server_kind_for_path,
+    LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response,
+    build_workspace_configuration_response_with_python, file_uri_to_path, path_to_file_uri,
+    server_kind_for_language_id, server_kind_for_path,
 };
 pub use discovery::{
     DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
@@ -37,6 +39,11 @@ pub use protocol::{
     parse_progress_params, parse_publish_diagnostics, parse_server_capabilities_summary,
     parse_signature_help, parse_text_edits, parse_type_hierarchy_item, parse_workspace_edit,
     parse_workspace_symbols, read_rpc_message, read_rpc_message_sync,
+};
+pub use python_env::{
+    PythonDiscoveryEnv, PythonEnvDiscoveryResult, PythonEnvSource, PythonEnvironment,
+    detect_python_environment, detect_python_environment_with_env, find_python_in_venv,
+    read_pyvenv_cfg_version, venv_bin_dir, workspace_venv_bin_dirs,
 };
 pub use semantic_tokens::{
     DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,
@@ -1252,5 +1259,137 @@ mod tests {
         );
         assert_eq!(rust_arr[1]["snippets"], json!("fill_arguments"));
         assert!(rust_arr[2].is_null());
+
+        let py_reply = build_workspace_configuration_response_with_python(
+            LspServerKind::Python,
+            &json!({
+                "items": [
+                    { "section": "python" },
+                    { "section": "basedpyright" },
+                    { "section": "pyright.analysis" },
+                    { "section": "unknown" }
+                ]
+            }),
+            Some("/repo/.venv/bin/python3"),
+        );
+        let py_arr = py_reply.as_array().expect("python array");
+        assert_eq!(py_arr.len(), 4);
+        assert_eq!(py_arr[0]["pythonPath"], json!("/repo/.venv/bin/python3"));
+        assert_eq!(py_arr[0]["analysis"]["autoImportCompletions"], json!(true));
+        assert_eq!(py_arr[0]["analysis"]["typeCheckingMode"], json!("standard"));
+        assert_eq!(py_arr[0]["analysis"]["useLibraryCodeForTypes"], json!(true));
+        assert_eq!(
+            py_arr[0]["analysis"]["inlayHints"]["variableTypes"],
+            json!(true)
+        );
+        assert_eq!(py_arr[1]["analysis"]["autoImportCompletions"], json!(true));
+        assert_eq!(py_arr[2]["typeCheckingMode"], json!("standard"));
+        assert!(py_arr[3].is_null());
+    }
+
+    #[tokio::test]
+    async fn python_mock_lsp_receives_workspace_configuration_with_python_path() {
+        assert_eq!(
+            server_kind_for_language_id("python"),
+            Some(LspServerKind::Python)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("src/main.py")),
+            Some(LspServerKind::Python)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("stubs/api.pyi")),
+            Some(LspServerKind::Python)
+        );
+
+        let (c_read, s_write) = tokio::io::duplex(64 * 1024);
+        let (s_read, c_write) = tokio::io::duplex(64 * 1024);
+        let (cfg_tx, cfg_rx) = tokio::sync::oneshot::channel::<Value>();
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(s_read);
+            let mut writer = s_write;
+            let mut cfg_tx = Some(cfg_tx);
+            while let Ok(Some(msg)) = read_rpc_message(&mut reader).await {
+                let id = msg.get("id").cloned();
+                if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                    match method {
+                        "initialize" => {
+                            write_framed(
+                                &mut writer,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "capabilities": { "completionProvider": { "triggerCharacters": ["."] } } }
+                                }),
+                            )
+                            .await;
+                        }
+                        "initialized" => {
+                            write_framed(
+                                &mut writer,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": 99,
+                                    "method": "workspace/configuration",
+                                    "params": {
+                                        "items": [
+                                            { "section": "python" },
+                                            { "section": "basedpyright.analysis" }
+                                        ]
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                        "shutdown" => {
+                            write_framed(
+                                &mut writer,
+                                &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                            )
+                            .await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                } else if id == Some(json!(99))
+                    && let Some(tx) = cfg_tx.take()
+                {
+                    let _ = tx.send(msg.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+        });
+
+        let client = LspClient::from_io(
+            LspServerKind::Python,
+            "basedpyright",
+            c_read,
+            c_write,
+            Some("/workspace/pyapp".to_owned()),
+            Some("/usr/local/bin/basedpyright-langserver".to_owned()),
+            0,
+        );
+        client.set_python_path(Some("/workspace/pyapp/.venv/bin/python3".to_owned()));
+        client
+            .initialize(Path::new("/workspace/pyapp"))
+            .await
+            .expect("init");
+
+        let received_cfg = tokio::time::timeout(std::time::Duration::from_secs(3), cfg_rx)
+            .await
+            .expect("config response within timeout")
+            .expect("oneshot recv");
+        assert_eq!(
+            received_cfg[0]["pythonPath"],
+            json!("/workspace/pyapp/.venv/bin/python3")
+        );
+        assert_eq!(
+            received_cfg[0]["analysis"]["autoImportCompletions"],
+            json!(true)
+        );
+        assert_eq!(received_cfg[1]["typeCheckingMode"], json!("standard"));
+
+        client.shutdown().await.expect("shutdown");
+        let _ = server_task.await;
     }
 }
