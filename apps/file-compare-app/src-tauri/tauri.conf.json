@@ -1,7 +1,7 @@
 {
   "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "File-Compare",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "io.github.krocon.devcommander.filecompare",
   "build": {
     "frontendDist": "../dist/file-compare-app/browser",

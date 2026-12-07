@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/super-editor-app",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Standalone Super-Editor desktop & web app (Angular 22 zoneless, Tauri 2, dc-editor-core)",
   "license": "MIT",
   "private": true,

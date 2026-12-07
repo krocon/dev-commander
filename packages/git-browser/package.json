@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/git-browser",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Standalone Angular 22 Git-Browser (3-column Log, Metro Commit Graph via GuiExpert Table, Staging, Worktrees, Blame)",
   "license": "MIT",
   "private": true,

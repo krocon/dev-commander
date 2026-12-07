@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/ui-kit",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Shared WebStorm-Islands UI tokens, 24 curated themes, docking/split-panes, and Angular 22 workbench primitives for Dev Commander",
   "license": "MIT",
   "private": true,

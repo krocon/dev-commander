@@ -216,7 +216,7 @@ export const VCS_FILE_STATUS_COLORS: readonly VcsFileStatusColorDescriptor[] = [
     description: 'Files ignored via .gitignore',
     sampleFile: 'dist/bundle.js',
     cssVar: '--dc-vcs-ignored',
-    defaultLight: '#7c6f4f',
+    defaultLight: '#5f5439',
     defaultDark: '#a19679',
   },
   {

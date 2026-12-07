@@ -1,6 +1,6 @@
 {
   "name": "@dev-commander/super-editor",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Standalone Angular 22 Super-Editor package backed by dc-editor-core",
   "license": "MIT",
   "private": true,

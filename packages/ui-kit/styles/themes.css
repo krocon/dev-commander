@@ -27,12 +27,15 @@
   --dc-bg-surface: #ffffff;
   --dc-bg-surface-alt: #f3f5f9;
   --dc-bg-elevated: var(--dc-bg-surface);
+  --dc-bg-panel: var(--dc-bg-surface);
   --dc-bg-toolwindow: var(--dc-bg-canvas);
   --dc-bg-tabwell: #eef0f4;
   --dc-bg-control: #e8eaef;
   --dc-bg-control-hover: #dfe2e9;
   --dc-bg-hover: #e7eaf0;
   --dc-bg-selected: #e8f0fe;
+  --dc-bg-active: var(--dc-bg-selected);
+  --dc-accent-subtle: var(--dc-bg-selected);
   --dc-bg-header: var(--dc-bg-canvas);
   --dc-border: #dce0e8;
   --dc-border-subtle: #eaedf2;
@@ -51,7 +54,7 @@
   --dc-vcs-untracked: #b5200d;
   --dc-vcs-conflict: #c81e1e;
   --dc-vcs-deleted: #6e7781;
-  --dc-vcs-ignored: #7c6f4f;
+  --dc-vcs-ignored: #5f5439;
   --dc-vcs-renamed: #0050a0;
   --dc-shadow: 0 1px 5px rgba(15, 23, 42, 0.045), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
   --dc-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);

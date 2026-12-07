@@ -11,6 +11,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: write
+
 jobs:
   preflight:
     name: Preflight checks
@@ -26,6 +29,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm boundaries:check && pnpm ipc:check && pnpm icons:check && pnpm version:check && pnpm notices:check
+      - name: Verify git tag matches workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "Tag version: ${TAG_VERSION}, package.json version: ${PKG_VERSION}"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Git tag v${TAG_VERSION} does not match package.json version ${PKG_VERSION}"
+            exit 1
+          fi
 
   bundle:
     name: Build Installer (${{ matrix.target }})
@@ -38,18 +52,22 @@ jobs:
           - os: macos-latest
             target: universal-apple-darwin
             bundles: app,dmg
+            cli_platform: macos-arm64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
+            cli_platform: windows-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb,rpm
+            cli_platform: linux-x64
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Linux bundle dependencies
         if: runner.os == 'Linux'
+        shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
@@ -73,12 +91,17 @@ jobs:
       - run: pnpm build:all
 
       - name: Build dc CLI binary (release)
+        shell: bash
         run: cargo build --release --bin dc
 
       - name: Run Tauri release bundle (or dry-run)
+        shell: bash
         env:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         run: |
+          set -euo pipefail
           if [ "$DRY_RUN" = "true" ]; then
             echo "Dry-run enabled: verifying Rust release build & benchmarks for ${{ matrix.target }}"
             cargo test --release -- --ignored measure_ --nocapture
@@ -88,4 +111,81 @@ jobs:
             pnpm --filter @dev-commander/file-compare-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
             pnpm --filter @dev-commander/git-browser-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
             pnpm --filter @dev-commander/shell-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          fi
+
+      - name: Stage release artifacts
+        if: inputs.dry_run != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
+
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            powershell -NoProfile -Command "Compress-Archive -Path 'target/release/dc.exe' -DestinationPath 'release-artifacts/dc-${{ matrix.cli_platform }}.zip' -Force"
+          else
+            tar -czf "release-artifacts/dc-${{ matrix.cli_platform }}.tar.gz" -C target/release dc
+          fi
+
+          if [ -d "$BUNDLE_ROOT" ]; then
+            find "$BUNDLE_ROOT" -type f \( \
+              -name '*.dmg' -o \
+              -name '*.msi' -o \
+              -name '*.exe' -o \
+              -name '*.AppImage' -o \
+              -name '*.deb' -o \
+              -name '*.rpm' \
+            \) -print0 | while IFS= read -r -d '' file; do
+              cp -f "$file" "release-artifacts/$(basename "$file")"
+            done
+          fi
+
+          ls -lh release-artifacts/
+
+      - name: Upload staged artifacts
+        if: inputs.dry_run != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts-${{ matrix.cli_platform }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-artifacts-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist-release/* --clobber
+            gh release edit "$TAG_NAME" --title "Dev Commander ${TAG_NAME}" --notes-file CHANGELOG.md --draft=false
+          else
+            gh release create "$TAG_NAME" dist-release/* \
+              --title "Dev Commander ${TAG_NAME}" \
+              --notes-file CHANGELOG.md \
+              --latest
           fi

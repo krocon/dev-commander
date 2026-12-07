@@ -1,7 +1,7 @@
 {
   "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Shell Console",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "io.github.krocon.devcommander.shell",
   "build": {
     "frontendDist": "../dist/shell-app/browser",
