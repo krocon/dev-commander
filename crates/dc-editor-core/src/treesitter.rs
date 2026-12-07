@@ -2514,6 +2514,9 @@ class UserService:
                 .iter()
                 .any(|s| { s.start_col == items_col && s.token_kind == TokenKind::Property })
         );
+    }
+
+    #[test]
     fn java_treesitter_highlights_java21_syntax_folds_outline_and_default_indent() {
         use crate::ast::extract_structure_outline;
         use crate::document::Document;

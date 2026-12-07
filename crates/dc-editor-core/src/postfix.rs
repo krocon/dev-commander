@@ -1562,6 +1562,9 @@ export class DemoComponent {
         assert_eq!(ast_exp.replace_start_col, 13);
         assert_eq!(ast_exp.replacement, "print(client.fetch(1, 2).items)");
         assert_eq!(ast_exp.snippet_body, "print(client.fetch(1, 2).items)$0");
+    }
+
+    #[test]
     fn expands_all_java_postfix_templates_with_snippets_and_ast() {
         let triggers = [
             ("user.sout", "System.out.println(user);", "$0"),

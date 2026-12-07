@@ -1092,7 +1092,6 @@ export function highlightLineInMemory(
         push(start, i, 'type');
         continue;
       }
-      }
       if (ch === '"' || ch === "'" || ch === '`') {
         const quote = ch;
         const start = i;

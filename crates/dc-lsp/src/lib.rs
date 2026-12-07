@@ -14,7 +14,8 @@ pub mod semantic_tokens;
 
 pub use client::{
     LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response,
-    build_workspace_configuration_response_full, build_workspace_configuration_response_with_python,
+    build_workspace_configuration_response_full,
+    build_workspace_configuration_response_with_python,
     build_workspace_configuration_response_with_trust, file_uri_to_path, path_to_file_uri,
     server_kind_for_language_id, server_kind_for_path,
 };
@@ -1269,7 +1270,6 @@ mod tests {
         assert_eq!(rust_arr[1]["snippets"], json!("fill_arguments"));
         assert!(rust_arr[2].is_null());
 
-
         let py_reply = build_workspace_configuration_response_with_python(
             LspServerKind::Python,
             &json!({
@@ -1295,8 +1295,6 @@ mod tests {
         assert_eq!(py_arr[1]["analysis"]["autoImportCompletions"], json!(true));
         assert_eq!(py_arr[2]["typeCheckingMode"], json!("standard"));
         assert!(py_arr[3].is_null());
-
-
 
         let java_trusted = build_workspace_configuration_response_with_trust(
             LspServerKind::Java,

@@ -105,6 +105,47 @@ function isRustBlockHeader(trimmed: string): boolean {
   );
 }
 
+function isPythonBlockHeader(trimmed: string): boolean {
+  const stripped = trimmed.replace(/^async\s+/, '');
+  return (
+    /^(?:def|class|if|elif|for|while|except|with|match|case)(?:\b|\()/.test(stripped) ||
+    stripped === 'else' ||
+    stripped === 'try' ||
+    stripped === 'finally' ||
+    stripped === 'except'
+  );
+}
+
+function isJavaBlockHeader(trimmed: string): boolean {
+  if (trimmed.endsWith('}') || trimmed.endsWith(';')) return false;
+  const stripped = trimmed.replace(
+    /^(?:(?:public|private|protected|static|final|abstract|sealed|non-sealed|synchronized|default)\s+)+/,
+    '',
+  );
+  if (
+    /^(?:if|else\s+if|for|while|switch|catch|synchronized|class|interface|enum|record|@interface)(?:\b|[({<])/.test(
+      stripped,
+    ) ||
+    stripped === 'else' ||
+    stripped === 'try' ||
+    stripped === 'finally'
+  ) {
+    return true;
+  }
+  const parenIdx = stripped.indexOf('(');
+  if (parenIdx > 0) {
+    const beforeParen = stripped.slice(0, parenIdx).trim();
+    if (
+      !beforeParen.includes('=') &&
+      !beforeParen.includes('.') &&
+      beforeParen.split(/\s+/).length >= 2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Client/browser fallback mirroring Rust `dc_editor_core::complete_current_statement`.
  */
@@ -155,12 +196,36 @@ export function completeCurrentStatementClient(
     };
   }
 
+  if (language === 'python') {
+    if (codeTrimEnd.endsWith(':') && !closingSuffix) {
+      const endPos: EditorPosition = { line: line1, column: lineStr.length + 1 };
+      return {
+        edits: [{ start: endPos, end: endPos, newText: `\n${innerIndent}` }],
+        nextCaret: { line: line1 + 1, column: innerIndent.length + 1 },
+        description: 'Open Python block body',
+        changed: true,
+      };
+    }
+    if (isPythonBlockHeader(codeTrimmed)) {
+      const colon = codeTrimmed.endsWith(':') ? '' : ':';
+      const suffix = `${closingSuffix}${colon}\n${innerIndent}`;
+      return {
+        edits: [{ start: insertAt, end: insertAt, newText: suffix }],
+        nextCaret: { line: line1 + 1, column: innerIndent.length + 1 },
+        description: 'Complete Python block statement',
+        changed: true,
+      };
+    }
+  }
+
   const isBlockHeader =
     language === 'rust'
       ? isRustBlockHeader(codeTrimmed)
-      : language === 'typeScript' || language === 'javaScript'
-        ? isTsJsBlockHeader(codeTrimmed) || (codeTrimmed.endsWith('=>') && !closingSuffix)
-        : false;
+      : language === 'java'
+        ? isJavaBlockHeader(codeTrimmed)
+        : language === 'typeScript' || language === 'javaScript'
+          ? isTsJsBlockHeader(codeTrimmed) || (codeTrimmed.endsWith('=>') && !closingSuffix)
+          : false;
 
   if (isBlockHeader && !codeTrimmed.endsWith(';')) {
     let suffix = closingSuffix;
@@ -196,6 +261,7 @@ export function completeCurrentStatementClient(
   const needsSemi =
     language === 'typeScript' ||
     language === 'javaScript' ||
+    language === 'java' ||
     language === 'rust' ||
     language === 'css';
   const suffix =

@@ -107,6 +107,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Eclipse JDT Language Server (jdtls)",
         args: &[],
         check_node_modules: false,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Html,

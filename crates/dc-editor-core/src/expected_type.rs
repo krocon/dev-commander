@@ -107,10 +107,13 @@ pub fn classify_type_name(raw: &str) -> ExpectedTypeCategory {
         return ExpectedTypeCategory::Unknown;
     }
     let raw_trimmed = raw.trim();
-    if raw_trimmed.starts_with("Promise<") {
+    if raw_trimmed.starts_with("Promise<") || raw_trimmed.starts_with("CompletableFuture<") {
         return ExpectedTypeCategory::Promise;
     }
-    if raw_trimmed.starts_with("Option<") {
+    if raw_trimmed.starts_with("Option<")
+        || raw_trimmed.starts_with("Optional<")
+        || raw_trimmed.starts_with("Optional[")
+    {
         return ExpectedTypeCategory::Option;
     }
     if raw_trimmed.starts_with("Result<") {
@@ -151,6 +154,11 @@ pub fn classify_type_name(raw: &str) -> ExpectedTypeCategory {
         || raw_trimmed.starts_with("Array<")
         || raw_trimmed.starts_with("ReadonlyArray<")
         || raw_trimmed.starts_with("Vec<")
+        || raw_trimmed.starts_with("List<")
+        || raw_trimmed.starts_with("ArrayList<")
+        || raw_trimmed.starts_with("list[")
+        || raw_trimmed.starts_with("List[")
+        || raw_trimmed.starts_with("Sequence[")
         || raw_trimmed.starts_with("&[")
     {
         return ExpectedTypeCategory::Array;
@@ -222,7 +230,8 @@ fn analyze_with_tree_sitter(
             analyze_ts_js_ast(text, start_node, byte_offset, line_before)
         }
         LanguageId::Rust => analyze_rust_ast(text, start_node, byte_offset, line_before),
-        // Ready for future language arms (Python in 005, Java in 006).
+        LanguageId::Python => analyze_python_ast(text, start_node, byte_offset, line_before),
+        LanguageId::Java => analyze_java_ast(text, start_node, byte_offset, line_before),
         _ => None,
     }
 }
@@ -508,6 +517,20 @@ fn analyze_line_fallback(
             let raw_ty = lhs[colon_idx + 1..].trim();
             if let Some(clean_ty) = extract_clean_type_annotation(raw_ty) {
                 return hint_from_type(clean_ty, ExpectedTypeContextKind::Declaration, 0.9);
+            }
+        }
+        if language == LanguageId::Java {
+            let tokens: Vec<&str> = lhs
+                .split_whitespace()
+                .filter(|t| !matches!(*t, "final" | "private" | "public" | "protected" | "static"))
+                .collect();
+            if tokens.len() >= 2 {
+                let raw_ty = tokens[tokens.len() - 2];
+                if raw_ty != "var"
+                    && let Some(clean_ty) = extract_clean_type_annotation(raw_ty)
+                {
+                    return hint_from_type(clean_ty, ExpectedTypeContextKind::Declaration, 0.9);
+                }
             }
         }
     }
@@ -1083,6 +1106,46 @@ fn scan_enclosing_return_type_lines(
                     }
                 }
             }
+            LanguageId::Python => {
+                if line.contains("def ")
+                    && let Some(arrow_idx) = line.rfind("->")
+                {
+                    let rest = line[arrow_idx + 2..].trim().trim_end_matches(':').trim();
+                    if !rest.is_empty() && rest != "None" {
+                        return Some(rest.to_owned());
+                    }
+                }
+            }
+            LanguageId::Java => {
+                if let Some(paren_idx) = line.find('(')
+                    && line.ends_with('{')
+                {
+                    let tokens: Vec<&str> = line[..paren_idx]
+                        .split_whitespace()
+                        .filter(|t| {
+                            !matches!(
+                                *t,
+                                "public"
+                                    | "private"
+                                    | "protected"
+                                    | "static"
+                                    | "final"
+                                    | "abstract"
+                                    | "synchronized"
+                                    | "default"
+                            )
+                        })
+                        .collect();
+                    if tokens.len() >= 2 {
+                        let raw_ty = tokens[tokens.len() - 2];
+                        if raw_ty != "void"
+                            && !matches!(raw_ty, "if" | "for" | "while" | "switch" | "catch")
+                        {
+                            return Some(raw_ty.to_owned());
+                        }
+                    }
+                }
+            }
             LanguageId::TypeScript | LanguageId::JavaScript => {
                 if (line.contains("function ") || line.contains("=>") || line.contains("):"))
                     && let Some(close_paren) = line.rfind(')')
@@ -1111,6 +1174,190 @@ fn scan_enclosing_return_type_lines(
 
 fn is_ident_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_' || ch == '$'
+}
+
+fn analyze_python_ast(
+    text: &str,
+    start_node: Node<'_>,
+    byte_offset: usize,
+    line_before: &str,
+) -> Option<ExpectedTypeHint> {
+    let mut cur = Some(start_node);
+    while let Some(node) = cur {
+        let kind = node.kind();
+        if kind == "return_statement"
+            && let Some(ret) = find_enclosing_python_return_type(text, node)
+        {
+            return Some(hint_from_type(ret, ExpectedTypeContextKind::Return, 0.95));
+        }
+        if kind == "assignment"
+            && let Some(ty) = node.child_by_field_name("type")
+            && byte_offset > ty.end_byte()
+            && let Some(cleaned) = extract_clean_type_annotation(node_text(text, ty))
+        {
+            return Some(hint_from_type(
+                cleaned,
+                ExpectedTypeContextKind::Declaration,
+                0.95,
+            ));
+        }
+        if kind == "argument_list"
+            && byte_offset > node.start_byte()
+            && byte_offset <= node.end_byte()
+        {
+            let arg_index = count_commas_before(text, node.start_byte(), byte_offset);
+            return Some(ExpectedTypeHint {
+                type_name: None,
+                category: ExpectedTypeCategory::Unknown,
+                context_kind: ExpectedTypeContextKind::CallArgument,
+                is_boolean_context: false,
+                is_numeric_context: false,
+                confidence: 0.85,
+                arg_index: Some(arg_index),
+                property_name: None,
+            });
+        }
+        if matches!(kind, "if_statement" | "elif_clause" | "while_statement")
+            && let Some(cond) = node.child_by_field_name("condition")
+            && byte_offset >= cond.start_byte()
+            && byte_offset <= cond.end_byte()
+        {
+            return Some(boolean_condition_hint("bool", 0.9));
+        }
+        if matches!(kind, "ERROR" | "block" | "module" | "expression_statement") {
+            let trimmed = line_before.trim_start();
+            if (trimmed == "return" || trimmed.starts_with("return "))
+                && let Some(ret) = find_enclosing_python_return_type(text, node)
+            {
+                return Some(hint_from_type(ret, ExpectedTypeContextKind::Return, 0.9));
+            }
+            if let Some(eq_idx) = trimmed.rfind('=')
+                && let Some(colon_idx) = trimmed[..eq_idx].rfind(':')
+            {
+                let raw_ty = trimmed[colon_idx + 1..eq_idx].trim();
+                if let Some(cleaned) = extract_clean_type_annotation(raw_ty) {
+                    return Some(hint_from_type(
+                        cleaned,
+                        ExpectedTypeContextKind::Declaration,
+                        0.85,
+                    ));
+                }
+            }
+        }
+        cur = node.parent();
+    }
+    None
+}
+
+fn find_enclosing_python_return_type(text: &str, from: Node<'_>) -> Option<String> {
+    let mut cur = Some(from);
+    while let Some(node) = cur {
+        if node.kind() == "function_definition"
+            && let Some(ret) = node.child_by_field_name("return_type")
+            && let Some(cleaned) = extract_clean_type_annotation(node_text(text, ret))
+        {
+            return Some(cleaned);
+        }
+        cur = node.parent();
+    }
+    None
+}
+
+fn analyze_java_ast(
+    text: &str,
+    start_node: Node<'_>,
+    byte_offset: usize,
+    line_before: &str,
+) -> Option<ExpectedTypeHint> {
+    let mut cur = Some(start_node);
+    while let Some(node) = cur {
+        let kind = node.kind();
+        if kind == "return_statement"
+            && let Some(ret) = find_enclosing_java_return_type(text, node)
+        {
+            return Some(hint_from_type(ret, ExpectedTypeContextKind::Return, 0.95));
+        }
+        if matches!(kind, "local_variable_declaration" | "field_declaration")
+            && let Some(ty) = node.child_by_field_name("type")
+            && byte_offset > ty.end_byte()
+            && let Some(cleaned) = extract_clean_type_annotation(node_text(text, ty))
+            && cleaned != "var"
+        {
+            return Some(hint_from_type(
+                cleaned,
+                ExpectedTypeContextKind::Declaration,
+                0.95,
+            ));
+        }
+        if kind == "argument_list"
+            && byte_offset > node.start_byte()
+            && byte_offset <= node.end_byte()
+        {
+            let arg_index = count_commas_before(text, node.start_byte(), byte_offset);
+            return Some(ExpectedTypeHint {
+                type_name: None,
+                category: ExpectedTypeCategory::Unknown,
+                context_kind: ExpectedTypeContextKind::CallArgument,
+                is_boolean_context: false,
+                is_numeric_context: false,
+                confidence: 0.85,
+                arg_index: Some(arg_index),
+                property_name: None,
+            });
+        }
+        if matches!(kind, "if_statement" | "while_statement" | "do_statement")
+            && let Some(cond) = node.child_by_field_name("condition")
+            && byte_offset >= cond.start_byte()
+            && byte_offset <= cond.end_byte()
+        {
+            return Some(boolean_condition_hint("boolean", 0.9));
+        }
+        if matches!(kind, "ERROR" | "block" | "program" | "expression_statement") {
+            let trimmed = line_before.trim_start();
+            if (trimmed == "return" || trimmed.starts_with("return "))
+                && let Some(ret) = find_enclosing_java_return_type(text, node)
+            {
+                return Some(hint_from_type(ret, ExpectedTypeContextKind::Return, 0.9));
+            }
+            if let Some(eq_idx) = trimmed.rfind('=') {
+                let lhs_tokens: Vec<&str> = trimmed[..eq_idx]
+                    .split_whitespace()
+                    .filter(|t| {
+                        !matches!(*t, "final" | "private" | "public" | "protected" | "static")
+                    })
+                    .collect();
+                if lhs_tokens.len() >= 2 {
+                    let raw_ty = lhs_tokens[lhs_tokens.len() - 2];
+                    if raw_ty != "var"
+                        && let Some(cleaned) = extract_clean_type_annotation(raw_ty)
+                    {
+                        return Some(hint_from_type(
+                            cleaned,
+                            ExpectedTypeContextKind::Declaration,
+                            0.85,
+                        ));
+                    }
+                }
+            }
+        }
+        cur = node.parent();
+    }
+    None
+}
+
+fn find_enclosing_java_return_type(text: &str, from: Node<'_>) -> Option<String> {
+    let mut cur = Some(from);
+    while let Some(node) = cur {
+        if node.kind() == "method_declaration"
+            && let Some(ty) = node.child_by_field_name("type")
+            && let Some(cleaned) = extract_clean_type_annotation(node_text(text, ty))
+            && cleaned != "void"
+        {
+            return Some(cleaned);
+        }
+        cur = node.parent();
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1219,5 +1466,30 @@ mod tests {
             "fn(&self) -> bool",
             Some("method")
         ));
+    }
+
+    #[test]
+    fn infers_python_pep484_and_java_static_expected_types() {
+        let py_src = "def load_user(uid: int) -> UserProfile:\n    return ";
+        let py_ret = analyze_expected_type(py_src, LanguageId::Python, EditorPosition::new(2, 12));
+        assert_eq!(py_ret.type_name.as_deref(), Some("UserProfile"));
+        assert_eq!(py_ret.context_kind, ExpectedTypeContextKind::Return);
+
+        let py_ann = "active_order: Order = ";
+        let py_decl = analyze_expected_type(py_ann, LanguageId::Python, EditorPosition::new(1, 23));
+        assert_eq!(py_decl.type_name.as_deref(), Some("Order"));
+
+        let java_src =
+            "class Service {\n    public Order findOrder(long id) {\n        return \n    }\n}";
+        let java_ret =
+            analyze_expected_type(java_src, LanguageId::Java, EditorPosition::new(3, 16));
+        assert_eq!(java_ret.type_name.as_deref(), Some("Order"));
+        assert_eq!(java_ret.context_kind, ExpectedTypeContextKind::Return);
+
+        let java_decl_src =
+            "class Service {\n    void run() {\n        UserAccount account = \n    }\n}";
+        let java_decl =
+            analyze_expected_type(java_decl_src, LanguageId::Java, EditorPosition::new(3, 31));
+        assert_eq!(java_decl.type_name.as_deref(), Some("UserAccount"));
     }
 }

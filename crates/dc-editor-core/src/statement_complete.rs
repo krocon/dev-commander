@@ -150,6 +150,28 @@ pub fn complete_current_statement(
             &inner_indent,
             inner_indent_cols,
         ),
+        LanguageId::Python => complete_python_statement(
+            line_1based,
+            line_char_len,
+            code_trimmed,
+            code_end_col,
+            &closing_suffix,
+            &base_indent,
+            base_indent_cols,
+            &inner_indent,
+            inner_indent_cols,
+        ),
+        LanguageId::Java => complete_java_statement(
+            line_1based,
+            line_char_len,
+            code_trimmed,
+            code_end_col,
+            &closing_suffix,
+            &base_indent,
+            base_indent_cols,
+            &inner_indent,
+            inner_indent_cols,
+        ),
         LanguageId::Css => complete_css_statement(
             line_1based,
             line_char_len,
@@ -710,6 +732,234 @@ fn leading_whitespace(line: &str) -> String {
         .collect()
 }
 
+fn is_python_block_header(trimmed: &str) -> bool {
+    let stripped = trimmed
+        .strip_prefix("async ")
+        .unwrap_or(trimmed)
+        .trim_start();
+    if stripped == "else" || stripped == "try" || stripped == "finally" || stripped == "except" {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "def ", "class ", "if ", "if(", "elif ", "elif(", "for ", "while ", "while(", "except ",
+        "with ", "match ", "case ",
+    ];
+    PREFIXES.iter().any(|p| stripped.starts_with(p))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_python_statement(
+    line_1based: usize,
+    line_char_len: usize,
+    code_trimmed: &str,
+    code_end_col: usize,
+    closing_suffix: &str,
+    base_indent: &str,
+    base_indent_cols: usize,
+    inner_indent: &str,
+    inner_indent_cols: usize,
+) -> StatementCompletionEdit {
+    let insert_at = EditorPosition::new(line_1based, code_end_col);
+
+    // Block headers (`def`, `class`, `if`, `elif`, `else`, `for`, `while`, `try`, `except`, `with`, `match`, `case`)
+    if code_trimmed.ends_with(':') && closing_suffix.is_empty() {
+        let end_pos = EditorPosition::new(line_1based, line_char_len + 1);
+        return StatementCompletionEdit {
+            edits: vec![BatchTextEdit {
+                start: end_pos,
+                end: end_pos,
+                new_text: format!("\n{inner_indent}"),
+                utf16_columns: false,
+            }],
+            next_caret: EditorPosition::new(line_1based + 1, inner_indent_cols + 1),
+            description: "Open Python block body".to_owned(),
+            changed: true,
+        };
+    }
+
+    if is_python_block_header(code_trimmed) {
+        let mut suffix = closing_suffix.to_owned();
+        if !code_trimmed.ends_with(':') {
+            suffix.push(':');
+        }
+        suffix.push_str(&format!("\n{inner_indent}"));
+        return StatementCompletionEdit {
+            edits: vec![BatchTextEdit {
+                start: insert_at,
+                end: insert_at,
+                new_text: suffix,
+                utf16_columns: false,
+            }],
+            next_caret: EditorPosition::new(line_1based + 1, inner_indent_cols + 1),
+            description: "Complete Python block statement".to_owned(),
+            changed: true,
+        };
+    }
+
+    if !closing_suffix.is_empty() {
+        let next_col = code_end_col + closing_suffix.chars().count();
+        return StatementCompletionEdit {
+            edits: vec![BatchTextEdit {
+                start: insert_at,
+                end: insert_at,
+                new_text: closing_suffix.to_owned(),
+                utf16_columns: false,
+            }],
+            next_caret: EditorPosition::new(line_1based, next_col),
+            description: "Close Python delimiters".to_owned(),
+            changed: true,
+        };
+    }
+
+    let end_pos = EditorPosition::new(line_1based, line_char_len + 1);
+    StatementCompletionEdit {
+        edits: vec![BatchTextEdit {
+            start: end_pos,
+            end: end_pos,
+            new_text: format!("\n{base_indent}"),
+            utf16_columns: false,
+        }],
+        next_caret: EditorPosition::new(line_1based + 1, base_indent_cols + 1),
+        description: "Start next Python statement".to_owned(),
+        changed: true,
+    }
+}
+
+fn is_java_block_header(trimmed: &str) -> bool {
+    if trimmed.ends_with('}') || trimmed.ends_with(';') {
+        return false;
+    }
+    let mut rest = trimmed;
+    loop {
+        let mut matched = false;
+        for kw in [
+            "public ",
+            "private ",
+            "protected ",
+            "static ",
+            "final ",
+            "abstract ",
+            "sealed ",
+            "non-sealed ",
+            "synchronized ",
+            "default ",
+        ] {
+            if let Some(after) = rest.strip_prefix(kw) {
+                rest = after.trim_start();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    if matches!(rest, "else" | "try" | "finally") {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "if ",
+        "if(",
+        "else if ",
+        "else if(",
+        "for ",
+        "for(",
+        "while ",
+        "while(",
+        "switch ",
+        "switch(",
+        "catch ",
+        "catch(",
+        "synchronized ",
+        "synchronized(",
+        "class ",
+        "interface ",
+        "enum ",
+        "record ",
+        "@interface ",
+    ];
+    if PREFIXES.iter().any(|p| rest.starts_with(p)) {
+        return true;
+    }
+    // Method / constructor declaration heuristic: `<ReturnType> <name>(` with no `=` before `(`
+    if let Some(paren_idx) = rest.find('(') {
+        let before_paren = rest[..paren_idx].trim();
+        if !before_paren.contains('=')
+            && !before_paren.contains('.')
+            && before_paren.split_whitespace().count() >= 2
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn complete_java_statement(
+    line_1based: usize,
+    line_char_len: usize,
+    code_trimmed: &str,
+    code_end_col: usize,
+    closing_suffix: &str,
+    base_indent: &str,
+    base_indent_cols: usize,
+    inner_indent: &str,
+    inner_indent_cols: usize,
+) -> StatementCompletionEdit {
+    let insert_at = EditorPosition::new(line_1based, code_end_col);
+
+    if is_java_block_header(code_trimmed) {
+        let suffix = format!("{closing_suffix} {{\n{inner_indent}\n{base_indent}}}");
+        return StatementCompletionEdit {
+            edits: vec![BatchTextEdit {
+                start: insert_at,
+                end: insert_at,
+                new_text: suffix,
+                utf16_columns: false,
+            }],
+            next_caret: EditorPosition::new(line_1based + 1, inner_indent_cols + 1),
+            description: "Complete Java block statement".to_owned(),
+            changed: true,
+        };
+    }
+
+    if closing_suffix.is_empty()
+        && (code_trimmed.ends_with(';')
+            || code_trimmed.ends_with('}')
+            || code_trimmed.ends_with(','))
+    {
+        let end_pos = EditorPosition::new(line_1based, line_char_len + 1);
+        return StatementCompletionEdit {
+            edits: vec![BatchTextEdit {
+                start: end_pos,
+                end: end_pos,
+                new_text: format!("\n{base_indent}"),
+                utf16_columns: false,
+            }],
+            next_caret: EditorPosition::new(line_1based + 1, base_indent_cols + 1),
+            description: "Start next Java statement".to_owned(),
+            changed: true,
+        };
+    }
+
+    let mut suffix = closing_suffix.to_owned();
+    if !code_trimmed.ends_with(';') && !code_trimmed.ends_with(':') {
+        suffix.push(';');
+    }
+    let next_col = code_end_col + suffix.chars().count();
+    StatementCompletionEdit {
+        edits: vec![BatchTextEdit {
+            start: insert_at,
+            end: insert_at,
+            new_text: suffix,
+            utf16_columns: false,
+        }],
+        next_caret: EditorPosition::new(line_1based, next_col),
+        description: "Complete Java statement".to_owned(),
+        changed: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,5 +1069,76 @@ mod tests {
         );
         assert_eq!(out, "  const total = compute(1, 2);\n  ");
         assert_eq!(caret, EditorPosition::new(2, 3));
+    }
+
+    #[test]
+    fn completes_python_blocks_and_calls_with_pep8_indentation() {
+        let py_indent = IndentStyle {
+            use_tabs: false,
+            size: 4,
+        };
+        let (def_out, def_caret) = apply_completion(
+            "def fetch(url: str",
+            LanguageId::Python,
+            EditorPosition::new(1, 19),
+            py_indent,
+        );
+        assert_eq!(def_out, "def fetch(url: str):\n    ");
+        assert_eq!(def_caret, EditorPosition::new(2, 5));
+
+        let (if_out, if_caret) = apply_completion(
+            "    if user.is_active",
+            LanguageId::Python,
+            EditorPosition::new(1, 22),
+            py_indent,
+        );
+        assert_eq!(if_out, "    if user.is_active:\n        ");
+        assert_eq!(if_caret, EditorPosition::new(2, 9));
+
+        let (call_out, call_caret) = apply_completion(
+            "    print(\"hello",
+            LanguageId::Python,
+            EditorPosition::new(1, 17),
+            py_indent,
+        );
+        assert_eq!(call_out, "    print(\"hello\")");
+        assert_eq!(call_caret, EditorPosition::new(1, 19));
+    }
+
+    #[test]
+    fn completes_java_blocks_methods_and_semicolons() {
+        let java_indent = IndentStyle {
+            use_tabs: false,
+            size: 4,
+        };
+        let (if_out, if_caret) = apply_completion(
+            "        if (ready",
+            LanguageId::Java,
+            EditorPosition::new(1, 18),
+            java_indent,
+        );
+        assert_eq!(if_out, "        if (ready) {\n            \n        }");
+        assert_eq!(if_caret, EditorPosition::new(2, 13));
+
+        let (method_out, method_caret) = apply_completion(
+            "    public void run(int count",
+            LanguageId::Java,
+            EditorPosition::new(1, 30),
+            java_indent,
+        );
+        assert_eq!(
+            method_out,
+            "    public void run(int count) {\n        \n    }"
+        );
+        assert_eq!(method_caret, EditorPosition::new(2, 9));
+
+        let (call_out, call_caret) = apply_completion(
+            "        System.out.println(\"ok",
+            LanguageId::Java,
+            EditorPosition::new(1, 31),
+            java_indent,
+        );
+        assert_eq!(call_out, "        System.out.println(\"ok\");");
+        assert_eq!(call_caret, EditorPosition::new(1, 34));
     }
 }

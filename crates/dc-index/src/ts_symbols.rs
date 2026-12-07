@@ -942,7 +942,6 @@ def _internal_helper() -> None:
         assert!(!internal.exported);
     }
 
-
     use crate::parser::{detect_language, extract_imports};
 
     #[test]
