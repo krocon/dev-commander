@@ -1,4 +1,4 @@
-//! Tree-sitter AST-based symbol extraction for TypeScript/TSX, JavaScript/JSX, Rust, SQL, and CSS (`crates/dc-index`).
+//! Tree-sitter AST-based symbol extraction for TypeScript/TSX, JavaScript/JSX, Rust, Python, SQL, and CSS (`crates/dc-index`).
 
 use crate::models::IndexedSymbol;
 use tree_sitter::{Language, Node, Parser};
@@ -28,6 +28,9 @@ pub fn extract_symbols_treesitter(
         "rust" => {
             walk_rust(rel_path, text, root, None, &mut symbols);
         }
+        "python" => {
+            walk_python(rel_path, text, root, None, &mut symbols);
+        }
         "sql" => {
             walk_sql(rel_path, text, root, &mut symbols);
         }
@@ -50,6 +53,7 @@ fn resolve_language(rel_path: &str, language: &str) -> Option<Language> {
         }
         "javascript" => Some(tree_sitter_javascript::LANGUAGE.into()),
         "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
+        "python" => Some(tree_sitter_python::LANGUAGE.into()),
         "sql" => Some(tree_sitter_sequel::LANGUAGE.into()),
         "css" | "scss" => Some(tree_sitter_css::LANGUAGE.into()),
         _ => None,
@@ -429,6 +433,220 @@ fn walk_rust(
     }
 }
 
+fn walk_python(
+    rel_path: &str,
+    source: &str,
+    node: Node<'_>,
+    container: Option<&str>,
+    out: &mut Vec<IndexedSymbol>,
+) {
+    match node.kind() {
+        "decorated_definition" => {
+            if let Some(def) = node.child_by_field_name("definition") {
+                walk_python_definition(rel_path, source, def, Some(node), container, out);
+            }
+            return;
+        }
+        "class_definition" | "function_definition" => {
+            walk_python_definition(rel_path, source, node, None, container, out);
+            return;
+        }
+        "type_alias_statement" => {
+            let mut cursor = node.walk();
+            if let Some(name_node) = node.named_children(&mut cursor).next() {
+                let name = node_text(name_node, source).trim();
+                let exported = !name.starts_with('_');
+                push_symbol(
+                    out, rel_path, name, "type", container, node, source, exported,
+                );
+            }
+            return;
+        }
+        "expression_statement" if container.is_none() => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "assignment"
+                    && let Some(left) = child.child_by_field_name("left")
+                {
+                    collect_python_assignment_targets(rel_path, source, left, node, out);
+                }
+            }
+            return;
+        }
+        "import_statement" if container.is_none() => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "dotted_name" => {
+                        let name = node_text(child, source);
+                        push_symbol(out, rel_path, name, "import", None, node, source, false);
+                    }
+                    "aliased_import" => {
+                        let target = child
+                            .child_by_field_name("alias")
+                            .or_else(|| child.child_by_field_name("name"));
+                        if let Some(n) = target {
+                            push_symbol(
+                                out,
+                                rel_path,
+                                node_text(n, source),
+                                "import",
+                                None,
+                                node,
+                                source,
+                                false,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        "import_from_statement" if container.is_none() => {
+            let module_name = node
+                .child_by_field_name("module_name")
+                .map(|n| node_text(n, source));
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if node.child_by_field_name("module_name") == Some(child) {
+                    continue;
+                }
+                match child.kind() {
+                    "dotted_name" | "identifier" => {
+                        push_symbol(
+                            out,
+                            rel_path,
+                            node_text(child, source),
+                            "import",
+                            module_name,
+                            node,
+                            source,
+                            false,
+                        );
+                    }
+                    "aliased_import" => {
+                        let target = child
+                            .child_by_field_name("alias")
+                            .or_else(|| child.child_by_field_name("name"));
+                        if let Some(n) = target {
+                            push_symbol(
+                                out,
+                                rel_path,
+                                node_text(n, source),
+                                "import",
+                                module_name,
+                                node,
+                                source,
+                                false,
+                            );
+                        }
+                    }
+                    "wildcard_import" => {
+                        push_symbol(
+                            out,
+                            rel_path,
+                            "*",
+                            "import",
+                            module_name,
+                            node,
+                            source,
+                            false,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        walk_python(rel_path, source, child, container, out);
+    }
+}
+
+fn walk_python_definition(
+    rel_path: &str,
+    source: &str,
+    def_node: Node<'_>,
+    decorated_outer: Option<Node<'_>>,
+    container: Option<&str>,
+    out: &mut Vec<IndexedSymbol>,
+) {
+    let span_node = decorated_outer.unwrap_or(def_node);
+    match def_node.kind() {
+        "class_definition" => {
+            let name = def_node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source))
+                .unwrap_or("");
+            if !name.is_empty() {
+                let exported = !name.starts_with('_');
+                push_symbol(
+                    out, rel_path, name, "class", container, span_node, source, exported,
+                );
+            }
+            let next_container = if name.is_empty() {
+                container
+            } else {
+                Some(name)
+            };
+            if let Some(body) = def_node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for child in body.named_children(&mut cursor) {
+                    walk_python(rel_path, source, child, next_container, out);
+                }
+            }
+        }
+        "function_definition" => {
+            if let Some(name_node) = def_node.child_by_field_name("name") {
+                let name = node_text(name_node, source);
+                let kind = if container.is_some() {
+                    "method"
+                } else {
+                    "function"
+                };
+                let exported = !name.starts_with('_');
+                push_symbol(
+                    out, rel_path, name, kind, container, def_node, source, exported,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_python_assignment_targets(
+    rel_path: &str,
+    source: &str,
+    target: Node<'_>,
+    stmt_node: Node<'_>,
+    out: &mut Vec<IndexedSymbol>,
+) {
+    match target.kind() {
+        "identifier" => {
+            let name = node_text(target, source);
+            let is_const = name.len() >= 2
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            let kind = if is_const { "const" } else { "variable" };
+            let exported = !name.starts_with('_');
+            push_symbol(out, rel_path, name, kind, None, stmt_node, source, exported);
+        }
+        "pattern_list" | "tuple_pattern" | "list_pattern" => {
+            let mut cursor = target.walk();
+            for child in target.named_children(&mut cursor) {
+                collect_python_assignment_targets(rel_path, source, child, stmt_node, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn walk_sql(rel_path: &str, source: &str, node: Node<'_>, out: &mut Vec<IndexedSymbol>) {
     let kind_str = match node.kind() {
         "create_table" => Some("table"),
@@ -488,5 +706,93 @@ fn walk_css(rel_path: &str, source: &str, node: Node<'_>, out: &mut Vec<IndexedS
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         walk_css(rel_path, source, child, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexes_python_classes_functions_decorators_assignments_and_imports() {
+        let src = r#"import os
+import numpy as np
+from pathlib import Path
+from typing import List as PyList
+
+MAX_RETRIES = 3
+default_timeout = 30
+type UserId = int
+
+@dataclass
+class UserRepo:
+    @staticmethod
+    def create(name: str) -> "UserRepo":
+        return UserRepo()
+
+    async def fetch_user(self, uid: UserId) -> dict:
+        return {}
+
+@app.get("/health")
+async def health_check() -> bool:
+    return True
+
+def _internal_helper() -> None:
+    pass
+"#;
+        let symbols =
+            extract_symbols_treesitter("app/users.py", "python", src).expect("python symbols");
+        let has = |name: &str, kind: &str, container: Option<&str>| {
+            symbols
+                .iter()
+                .any(|s| s.name == name && s.kind == kind && s.container.as_deref() == container)
+        };
+
+        assert!(has("os", "import", None), "missing import os: {symbols:?}");
+        assert!(
+            has("np", "import", None),
+            "missing aliased import np: {symbols:?}"
+        );
+        assert!(
+            has("Path", "import", Some("pathlib")),
+            "missing from import Path: {symbols:?}"
+        );
+        assert!(
+            has("PyList", "import", Some("typing")),
+            "missing aliased from import: {symbols:?}"
+        );
+        assert!(
+            has("MAX_RETRIES", "const", None),
+            "missing MAX_RETRIES const: {symbols:?}"
+        );
+        assert!(
+            has("default_timeout", "variable", None),
+            "missing default_timeout var: {symbols:?}"
+        );
+        assert!(
+            has("UserId", "type", None),
+            "missing type alias UserId: {symbols:?}"
+        );
+        assert!(
+            has("UserRepo", "class", None),
+            "missing class UserRepo: {symbols:?}"
+        );
+        assert!(
+            has("create", "method", Some("UserRepo")),
+            "missing decorated method create: {symbols:?}"
+        );
+        assert!(
+            has("fetch_user", "method", Some("UserRepo")),
+            "missing async method fetch_user: {symbols:?}"
+        );
+        assert!(
+            has("health_check", "function", None),
+            "missing decorated async fn health_check: {symbols:?}"
+        );
+        let internal = symbols
+            .iter()
+            .find(|s| s.name == "_internal_helper" && s.kind == "function")
+            .expect("_internal_helper");
+        assert!(!internal.exported);
     }
 }

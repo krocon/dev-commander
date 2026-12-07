@@ -462,7 +462,7 @@ export function findMatchingBracketInLines(
 }
 
 /**
- * WebStorm-style Postfix Completion engine for JS/TS and Rust (`expr.log`, `expr.if`, `expr.for`, `expr.dbg`, etc.).
+ * WebStorm-style Postfix Completion engine for JS/TS, Rust, and Python (`expr.log`, `expr.print`, `expr.if`, `expr.for`, `expr.dbg`, etc.).
  */
 export function expandPostfixClient(linePrefix: string, lang: LanguageId): PostfixResult | null {
   const match = /^(\s*)(.+?)\.([a-zA-Z]+)$/.exec(linePrefix);
@@ -653,6 +653,112 @@ export function expandPostfixClient(linePrefix: string, lang: LanguageId): Postf
           replacement: `(${expr})`,
           caretOffset: 0,
           description: 'Wrap in parentheses',
+        };
+      default:
+        return null;
+    }
+  }
+
+  if (lang === 'python') {
+    switch (trigger) {
+      case 'print':
+        return {
+          replaceStartCol,
+          replacement: `print(${expr})`,
+          caretOffset: 0,
+          description: 'Wrap expression in print(...)',
+        };
+      case 'if':
+        return {
+          replaceStartCol,
+          replacement: `if ${expr}:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Wrap expression in if block',
+        };
+      case 'not':
+        return {
+          replaceStartCol,
+          replacement: expr.startsWith('not ') ? expr.slice(4) : `not ${expr}`,
+          caretOffset: 0,
+          description: 'Negate boolean expression with not',
+        };
+      case 'for':
+        return {
+          replaceStartCol,
+          replacement: `for item in ${expr}:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Iterate with for..in',
+        };
+      case 'fori':
+        return {
+          replaceStartCol,
+          replacement: `for i, item in enumerate(${expr}):\n${indent}    `,
+          caretOffset: 0,
+          description: 'Iterate with enumerate(...)',
+        };
+      case 'len':
+        return {
+          replaceStartCol,
+          replacement: `len(${expr})`,
+          caretOffset: 0,
+          description: 'Wrap expression in len(...)',
+        };
+      case 'none':
+      case 'isnone':
+        return {
+          replaceStartCol,
+          replacement: `if ${expr} is None:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Check if expression is None',
+        };
+      case 'notnull':
+        return {
+          replaceStartCol,
+          replacement: `if ${expr} is not None:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Check if expression is not None',
+        };
+      case 'return':
+        return {
+          replaceStartCol,
+          replacement: `return ${expr}`,
+          caretOffset: 0,
+          description: 'Return expression from function',
+        };
+      case 'var':
+        return {
+          replaceStartCol,
+          replacement: `value = ${expr}`,
+          caretOffset: 0,
+          description: 'Assign expression to local variable',
+        };
+      case 'await':
+        return {
+          replaceStartCol,
+          replacement: `await ${expr}`,
+          caretOffset: 0,
+          description: 'Await coroutine expression',
+        };
+      case 'try':
+        return {
+          replaceStartCol,
+          replacement: `try:\n${indent}    ${expr}\n${indent}except Exception as err:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Wrap expression in try / except',
+        };
+      case 'with':
+        return {
+          replaceStartCol,
+          replacement: `with ${expr} as ctx:\n${indent}    `,
+          caretOffset: 0,
+          description: 'Wrap context manager in with statement',
+        };
+      case 'list':
+        return {
+          replaceStartCol,
+          replacement: `list(${expr})`,
+          caretOffset: 0,
+          description: 'Convert iterable to list(...)',
         };
       default:
         return null;

@@ -66,6 +66,7 @@ pub fn expand_postfix(line_prefix: &str, lang: LanguageId) -> Option<PostfixExpa
             expand_js_ts_postfix(expr, trigger, &indent)?
         }
         LanguageId::Rust => expand_rust_postfix(expr, trigger, &indent)?,
+        LanguageId::Python => expand_python_postfix(expr, trigger, &indent)?,
         _ => return None,
     };
 
@@ -120,6 +121,7 @@ pub fn expand_postfix_with_ast(
             expand_js_ts_postfix(expr, trigger, &indent)?
         }
         LanguageId::Rust => expand_rust_postfix(expr, trigger, &indent)?,
+        LanguageId::Python => expand_python_postfix(expr, trigger, &indent)?,
         _ => return None,
     };
 
@@ -226,6 +228,19 @@ fn is_postfix_expr_node_kind(kind: &str) -> bool {
             | "integer_literal"
             | "float_literal"
             | "boolean_literal"
+            // Python AST expression kinds
+            | "attribute"
+            | "call"
+            | "subscript"
+            | "list"
+            | "dictionary"
+            | "tuple"
+            | "set"
+            | "integer"
+            | "float"
+            | "none"
+            | "not_operator"
+            | "await"
     )
 }
 
@@ -234,10 +249,12 @@ fn is_postfix_boundary_node_kind(kind: &str) -> bool {
         kind,
         "program"
             | "source_file"
+            | "module"
             | "expression_statement"
             | "lexical_declaration"
             | "variable_declarator"
             | "assignment_expression"
+            | "assignment"
             | "binary_expression"
             | "return_statement"
             | "let_declaration"
@@ -422,6 +439,121 @@ fn expand_rust_postfix(
             let snippet = format!("{expr}.await$0");
             let caret = out.chars().count();
             Some((out, snippet, caret, "Await future expression"))
+        }
+        _ => None,
+    }
+}
+
+fn expand_python_postfix(
+    expr: &str,
+    trigger: &str,
+    indent: &str,
+) -> Option<(String, String, usize, &'static str)> {
+    match trigger {
+        "print" => {
+            let out = format!("print({expr})");
+            let snippet = format!("print({expr})$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Wrap expression in print(...)"))
+        }
+        "if" => {
+            let out = format!("if {expr}:\n{indent}    ");
+            let snippet = format!("if {expr}:\n    $0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Wrap expression in if block"))
+        }
+        "not" => {
+            let out = if let Some(rest) = expr.strip_prefix("not ") {
+                rest.to_owned()
+            } else {
+                format!("not {expr}")
+            };
+            let snippet = format!("{out}$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Negate boolean expression with not"))
+        }
+        "for" => {
+            let out = format!("for item in {expr}:\n{indent}    ");
+            let snippet = format!("for ${{1:item}} in {expr}:\n    $0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Iterate over expression with for..in"))
+        }
+        "fori" => {
+            let out = format!("for i, item in enumerate({expr}):\n{indent}    ");
+            let snippet = format!("for ${{1:i}}, ${{2:item}} in enumerate({expr}):\n    $0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Iterate with enumerate(...) index loop",
+            ))
+        }
+        "len" => {
+            let out = format!("len({expr})");
+            let snippet = format!("len({expr})$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Wrap expression in len(...)"))
+        }
+        "none" | "isnone" => {
+            let out = format!("if {expr} is None:\n{indent}    ");
+            let snippet = format!("if {expr} is None:\n    $0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Check if expression is None"))
+        }
+        "notnull" => {
+            let out = format!("if {expr} is not None:\n{indent}    ");
+            let snippet = format!("if {expr} is not None:\n    $0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Check if expression is not None"))
+        }
+        "return" => {
+            let out = format!("return {expr}");
+            let snippet = format!("return {expr}$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Return expression from function"))
+        }
+        "var" => {
+            let out = format!("value = {expr}");
+            let snippet = format!("${{1:value}} = {expr}$0");
+            Some((out, snippet, 0, "Assign expression to local variable"))
+        }
+        "await" => {
+            let out = format!("await {expr}");
+            let snippet = format!("await {expr}$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Await coroutine expression"))
+        }
+        "try" => {
+            let out =
+                format!("try:\n{indent}    {expr}\n{indent}except Exception as err:\n{indent}    ");
+            let snippet =
+                format!("try:\n    {expr}\nexcept ${{1:Exception}} as ${{2:err}}:\n    $0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Wrap expression in try / except"))
+        }
+        "with" => {
+            let out = format!("with {expr} as ctx:\n{indent}    ");
+            let snippet = format!("with {expr} as ${{1:ctx}}:\n    $0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Wrap context manager in with statement",
+            ))
+        }
+        "list" => {
+            let out = format!("list({expr})");
+            let snippet = format!("list({expr})$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Convert iterable to list(...)"))
+        }
+        "dict" => {
+            let out = format!("dict({expr})");
+            let snippet = format!("dict({expr})$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Convert mapping to dict(...)"))
         }
         _ => None,
     }
@@ -928,6 +1060,7 @@ fn parse_language_comment_directive(comment: &str) -> Option<LanguageId> {
         "js" | "javascript" => Some(LanguageId::JavaScript),
         "ts" | "typescript" => Some(LanguageId::TypeScript),
         "rs" | "rust" => Some(LanguageId::Rust),
+        "py" | "python" => Some(LanguageId::Python),
         "md" | "markdown" => Some(LanguageId::Markdown),
         "yaml" | "yml" => Some(LanguageId::Yaml),
         "toml" => Some(LanguageId::Toml),
@@ -1115,5 +1248,87 @@ export class DemoComponent {
         assert_eq!(rust_exp.replace_start_col, 4);
         assert_eq!(rust_exp.replacement, "dbg!(vec::<i32>().len())");
         assert_eq!(rust_exp.snippet_body, "dbg!(vec::<i32>().len())$0");
+    }
+
+    #[test]
+    fn expands_all_14_python_postfix_templates_and_ast_chains() {
+        let cases = [
+            (
+                "    user.name.print",
+                4,
+                "print(user.name)",
+                "print(user.name)$0",
+            ),
+            (
+                "    is_ready.if",
+                4,
+                "if is_ready:\n        ",
+                "if is_ready:\n    $0",
+            ),
+            ("    flag.not", 4, "not flag", "not flag$0"),
+            (
+                "    items.for",
+                4,
+                "for item in items:\n        ",
+                "for ${1:item} in items:\n    $0",
+            ),
+            (
+                "    items.fori",
+                4,
+                "for i, item in enumerate(items):\n        ",
+                "for ${1:i}, ${2:item} in enumerate(items):\n    $0",
+            ),
+            ("    items.len", 4, "len(items)", "len(items)$0"),
+            (
+                "    user.none",
+                4,
+                "if user is None:\n        ",
+                "if user is None:\n    $0",
+            ),
+            (
+                "    user.notnull",
+                4,
+                "if user is not None:\n        ",
+                "if user is not None:\n    $0",
+            ),
+            ("    result.return", 4, "return result", "return result$0"),
+            (
+                "    compute().var",
+                4,
+                "value = compute()",
+                "${1:value} = compute()$0",
+            ),
+            ("    fetch().await", 4, "await fetch()", "await fetch()$0"),
+            (
+                "    parse().try",
+                4,
+                "try:\n        parse()\n    except Exception as err:\n        ",
+                "try:\n    parse()\nexcept ${1:Exception} as ${2:err}:\n    $0",
+            ),
+            (
+                "    open(p).with",
+                4,
+                "with open(p) as ctx:\n        ",
+                "with open(p) as ${1:ctx}:\n    $0",
+            ),
+            ("    gen.list", 4, "list(gen)", "list(gen)$0"),
+        ];
+
+        for (line, expected_col, expected_out, expected_snippet) in cases {
+            let exp = expand_postfix(line, LanguageId::Python)
+                .unwrap_or_else(|| panic!("expected Python postfix expansion for {line}"));
+            assert_eq!(exp.replace_start_col, expected_col, "col for {line}");
+            assert_eq!(exp.replacement, expected_out, "out for {line}");
+            assert_eq!(exp.snippet_body, expected_snippet, "snippet for {line}");
+        }
+
+        // AST-backed extraction on chained Python call
+        let chained = "    result = client.fetch(1, 2).items.print";
+        let ast_exp =
+            expand_postfix_with_ast(chained, 1, chained.chars().count() + 1, LanguageId::Python)
+                .expect("Python AST postfix");
+        assert_eq!(ast_exp.replace_start_col, 13);
+        assert_eq!(ast_exp.replacement, "print(client.fetch(1, 2).items)");
+        assert_eq!(ast_exp.snippet_body, "print(client.fetch(1, 2).items)$0");
     }
 }

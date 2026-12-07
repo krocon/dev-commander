@@ -741,6 +741,78 @@ function extractMarkupOutline(lines: readonly string[], htmlVoids: boolean): Str
   return roots;
 }
 
+interface MutablePythonSymbol {
+  kind: SymbolKind;
+  name: string;
+  signature?: string;
+  startLine: number;
+  endLine: number;
+  children: MutablePythonSymbol[];
+}
+
+function extractPythonOutline(lines: readonly string[]): StructureSymbol[] {
+  const roots: MutablePythonSymbol[] = [];
+  const stack: { readonly indent: number; readonly node: MutablePythonSymbol }[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i] ?? '';
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const indent = raw.length - raw.trimStart().length;
+    while (stack.length > 0 && (stack[stack.length - 1]?.indent ?? 0) >= indent) {
+      const popped = stack.pop();
+      if (popped) {
+        popped.node.endLine = Math.max(popped.node.startLine, i);
+      }
+    }
+
+    const classMatch = /^class\s+([A-Za-z_]\w*)/.exec(trimmed);
+    const fnMatch = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*(\([^)]*\))/.exec(trimmed);
+    if (classMatch?.[1]) {
+      const node: MutablePythonSymbol = {
+        kind: 'class',
+        name: classMatch[1],
+        startLine: i + 1,
+        endLine: lines.length,
+        children: [],
+      };
+      const parent = stack[stack.length - 1]?.node;
+      if (parent) {
+        parent.children.push(node);
+      } else {
+        roots.push(node);
+      }
+      stack.push({ indent, node });
+    } else if (fnMatch?.[1]) {
+      const parent = stack[stack.length - 1]?.node;
+      const node: MutablePythonSymbol = {
+        kind: parent?.kind === 'class' ? 'method' : 'function',
+        name: fnMatch[1],
+        signature: fnMatch[2],
+        startLine: i + 1,
+        endLine: lines.length,
+        children: [],
+      };
+      if (parent) {
+        parent.children.push(node);
+      } else {
+        roots.push(node);
+      }
+      stack.push({ indent, node });
+    }
+  }
+
+  while (stack.length > 0) {
+    const popped = stack.pop();
+    if (popped) {
+      popped.node.endLine = lines.length;
+    }
+  }
+  return roots;
+}
+
 /**
  * Pure-TypeScript browser-mode Structure/Outline extractor mirroring `dc-editor-core::ast`.
  */
@@ -755,6 +827,8 @@ export function extractOutlineClient(text: string, lang: LanguageId): StructureS
       return extractJsTsOutline(lines);
     case 'rust':
       return extractRustOutline(lines);
+    case 'python':
+      return extractPythonOutline(lines);
     case 'markdown':
       return extractMarkdownOutline(lines);
     case 'css':

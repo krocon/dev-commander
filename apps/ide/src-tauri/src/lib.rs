@@ -215,6 +215,7 @@ pub fn run() {
             lsp_commands::lsp_type_hierarchy,
             lsp_commands::lsp_linked_editing_range,
             lsp_commands::lsp_apply_workspace_edit,
+            lsp_commands::lsp_detect_python_env,
             commands::lsp_extract_rust_runnables,
             commands::sql_test_connection,
             commands::sql_introspect_schema,

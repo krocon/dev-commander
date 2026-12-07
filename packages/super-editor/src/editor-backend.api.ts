@@ -50,6 +50,7 @@ export type LanguageId =
   | 'javaScript'
   | 'typeScript'
   | 'rust'
+  | 'python'
   | 'sql'
   | 'json'
   | 'xml'
@@ -499,69 +500,110 @@ function encodingToWebLabel(encoding: EncodingKind): string {
   }
 }
 
-export function detectLanguageFromPath(path: string | null | undefined): LanguageId {
-  if (!path) {
-    return 'plainText';
+export function detectLanguageFromShebang(firstLine: string | null | undefined): LanguageId | null {
+  if (!firstLine) {
+    return null;
   }
-  const normalized = path.replace(/\\/g, '/');
-  const fileName = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase();
-  if (fileName === 'dockerfile' || fileName.startsWith('dockerfile.')) {
-    return 'dockerfile';
+  const trimmed = firstLine.replace(/^\uFEFF/, '').trim();
+  if (!trimmed.startsWith('#!')) {
+    return null;
   }
-  const dotIdx = fileName.lastIndexOf('.');
-  if (dotIdx < 0) {
-    return 'plainText';
+  const tokens = trimmed.slice(2).trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) {
+    return null;
   }
-  const ext = fileName.slice(dotIdx + 1);
-  switch (ext) {
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-    case 'jsx':
-      return 'javaScript';
-    case 'ts':
-    case 'mts':
-    case 'cts':
-    case 'tsx':
-      return 'typeScript';
-    case 'rs':
-      return 'rust';
-    case 'sql':
-      return 'sql';
-    case 'json':
-    case 'jsonc':
-      return 'json';
-    case 'xml':
-    case 'svg':
-      return 'xml';
-    case 'html':
-    case 'htm':
-      return 'html';
-    case 'css':
-    case 'scss':
-    case 'less':
-      return 'css';
-    case 'md':
-    case 'markdown':
-      return 'markdown';
-    case 'toml':
-      return 'toml';
-    case 'yml':
-    case 'yaml':
-      return 'yaml';
-    case 'http':
-    case 'rest':
-      return 'http';
-    case 'sh':
-    case 'bash':
-    case 'zsh':
-    case 'ps1':
-      return 'shell';
-    case 'svelte':
-      return 'svelte';
-    default:
-      return 'plainText';
+  const firstBin = (tokens[0] ?? '').split(/[/\\]/).pop() ?? '';
+  let effective = firstBin;
+  if (firstBin === 'env') {
+    const arg = tokens.slice(1).find((t) => !t.startsWith('-'));
+    effective = (arg ?? '').split(/[/\\]/).pop() ?? '';
   }
+  const lower = effective.toLowerCase();
+  if (
+    lower === 'python' ||
+    lower === 'python3' ||
+    lower === 'python2' ||
+    lower.startsWith('python3.') ||
+    lower === 'pypy' ||
+    lower === 'pypy3'
+  ) {
+    return 'python';
+  }
+  if (lower === 'node' || lower === 'nodejs' || lower === 'deno' || lower === 'bun') {
+    return 'javaScript';
+  }
+  return null;
+}
+
+export function detectLanguageFromPath(
+  path: string | null | undefined,
+  firstLine?: string | null,
+): LanguageId {
+  if (path) {
+    const normalized = path.replace(/\\/g, '/');
+    const fileName = normalized.slice(normalized.lastIndexOf('/') + 1).toLowerCase();
+    if (fileName === 'dockerfile' || fileName.startsWith('dockerfile.')) {
+      return 'dockerfile';
+    }
+    const dotIdx = fileName.lastIndexOf('.');
+    if (dotIdx >= 0) {
+      const ext = fileName.slice(dotIdx + 1);
+      switch (ext) {
+        case 'js':
+        case 'mjs':
+        case 'cjs':
+        case 'jsx':
+          return 'javaScript';
+        case 'ts':
+        case 'mts':
+        case 'cts':
+        case 'tsx':
+          return 'typeScript';
+        case 'rs':
+          return 'rust';
+        case 'py':
+        case 'pyi':
+        case 'pyw':
+          return 'python';
+        case 'sql':
+          return 'sql';
+        case 'json':
+        case 'jsonc':
+          return 'json';
+        case 'xml':
+        case 'svg':
+          return 'xml';
+        case 'html':
+        case 'htm':
+          return 'html';
+        case 'css':
+        case 'scss':
+        case 'less':
+          return 'css';
+        case 'md':
+        case 'markdown':
+          return 'markdown';
+        case 'toml':
+          return 'toml';
+        case 'yml':
+        case 'yaml':
+          return 'yaml';
+        case 'http':
+        case 'rest':
+          return 'http';
+        case 'sh':
+        case 'bash':
+        case 'zsh':
+        case 'ps1':
+          return 'shell';
+        case 'svelte':
+          return 'svelte';
+        default:
+          break;
+      }
+    }
+  }
+  return detectLanguageFromShebang(firstLine) ?? 'plainText';
 }
 
 export function detectLineEndingFromText(text: string): LineEnding {
@@ -628,6 +670,46 @@ function offsetToPos(text: string, offset: number): EditorPosition {
   }
   return { line, column: col };
 }
+
+const PYTHON_KEYWORDS = new Set([
+  'False',
+  'None',
+  'True',
+  'and',
+  'as',
+  'assert',
+  'async',
+  'await',
+  'break',
+  'case',
+  'class',
+  'continue',
+  'def',
+  'del',
+  'elif',
+  'else',
+  'except',
+  'finally',
+  'for',
+  'from',
+  'global',
+  'if',
+  'import',
+  'in',
+  'is',
+  'lambda',
+  'match',
+  'nonlocal',
+  'not',
+  'or',
+  'pass',
+  'raise',
+  'return',
+  'try',
+  'while',
+  'with',
+  'yield',
+]);
 
 const CODE_KEYWORDS = new Set([
   'as',
@@ -953,13 +1035,32 @@ export function highlightLineInMemory(
       }
       if (
         ch === '#' &&
-        (language === 'yaml' ||
+        (language === 'python' ||
+          language === 'yaml' ||
           language === 'toml' ||
           language === 'dockerfile' ||
           language === 'shell')
       ) {
         push(i, len, 'comment');
         break;
+      }
+      if (language === 'python' && ch === '@') {
+        const start = i;
+        i += 1;
+        while (i < len && /[a-zA-Z0-9_.]/.test(line[i] ?? '')) {
+          i += 1;
+        }
+        push(start, i, 'keyword');
+        continue;
+      }
+      if (language === 'python' && (line.startsWith('"""', i) || line.startsWith("'''", i))) {
+        const delim = line.slice(i, i + 3);
+        const start = i;
+        i += 3;
+        const closeIdx = line.indexOf(delim, i);
+        i = closeIdx >= 0 ? closeIdx + 3 : len;
+        push(start, i, 'string');
+        continue;
       }
       if (ch === '"' || ch === "'" || ch === '`') {
         const quote = ch;
@@ -1001,7 +1102,9 @@ export function highlightLineInMemory(
         let kind: TokenKind = 'plain';
         if (language === 'sql' && SQL_KEYWORDS.has(word.toUpperCase())) {
           kind = 'keyword';
-        } else if (CODE_KEYWORDS.has(word)) {
+        } else if (language === 'python' && PYTHON_KEYWORDS.has(word)) {
+          kind = 'keyword';
+        } else if (language !== 'python' && CODE_KEYWORDS.has(word)) {
           kind = 'keyword';
         } else if (BUILTIN_TYPES.has(word) || /^[A-Z][a-zA-Z0-9_]*$/.test(word)) {
           kind = 'type';
@@ -1140,7 +1243,9 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     const rawText = options.text ?? '';
     const lineEnding = detectLineEndingFromText(rawText);
     const normalized = normalizeNewlines(rawText);
-    const language = options.language ?? detectLanguageFromPath(options.path ?? options.title);
+    const firstLine = normalized.split('\n', 1)[0] ?? '';
+    const language =
+      options.language ?? detectLanguageFromPath(options.path ?? options.title, firstLine);
 
     const rawBytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(rawText) : null;
     const buf: MemoryBuffer = {
@@ -1153,7 +1258,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       lineEnding,
       encoding: 'utf8',
       language,
-      indentStyle: { useTabs: false, size: 2 },
+      indentStyle: { useTabs: false, size: language === 'python' ? 4 : 2 },
       carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       secondaryCarets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       cursorHistory: [],
@@ -1323,8 +1428,16 @@ export class InMemoryEditorBackend implements EditorBackendApi {
     const lines = splitLines(buf.text);
     const lineIdx = Math.max(0, (primary?.head.line ?? 1) - 1);
     const currentLine = lines[lineIdx] ?? '';
+    const col0 = Math.max(0, (primary?.head.column ?? 1) - 1);
     const indentMatch = /^[\t ]*/.exec(currentLine);
-    const indent = indentMatch ? indentMatch[0].slice(0, (primary?.head.column ?? 1) - 1) : '';
+    let indent = indentMatch ? indentMatch[0].slice(0, col0) : '';
+    if (buf.language === 'python') {
+      const beforeCaret = currentLine.slice(0, col0).replace(/#.*$/, '').trimEnd();
+      if (beforeCaret.endsWith(':')) {
+        const unit = buf.indentStyle.useTabs ? '\t' : ' '.repeat(Math.max(1, buf.indentStyle.size));
+        indent += unit;
+      }
+    }
     return this.insertText(bufferId, `\n${indent}`, viewId);
   }
 

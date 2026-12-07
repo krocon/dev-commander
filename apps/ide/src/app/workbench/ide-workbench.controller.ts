@@ -397,6 +397,7 @@ const LANGUAGE_DISPLAY_LABELS: Readonly<Record<LanguageId, string>> = {
   javaScript: 'JavaScript',
   typeScript: 'TypeScript',
   rust: 'Rust',
+  python: 'Python',
   sql: 'SQL',
   json: 'JSON',
   xml: 'XML',
@@ -4701,6 +4702,7 @@ export class IdeWorkbenchController {
     if (lower.endsWith('.jsx')) return 'javascriptreact';
     if (lower.endsWith('.vue')) return 'vue';
     if (lower.endsWith('.svelte')) return 'svelte';
+    if (lower.endsWith('.py') || lower.endsWith('.pyi') || lower.endsWith('.pyw')) return 'python';
     switch (language) {
       case 'typeScript':
         return 'typescript';
@@ -4708,6 +4710,8 @@ export class IdeWorkbenchController {
         return 'javascript';
       case 'rust':
         return 'rust';
+      case 'python':
+        return 'python';
       case 'json':
         return 'json';
       case 'html':

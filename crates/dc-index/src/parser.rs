@@ -70,7 +70,7 @@ pub fn detect_language(rel_path: &str) -> &'static str {
         "xml" | "svg" => "xml",
         "md" | "markdown" => "markdown",
         "sh" | "bash" | "zsh" => "shell",
-        "py" => "python",
+        "py" | "pyi" | "pyw" => "python",
         "go" => "go",
         _ => "text",
     }
@@ -210,6 +210,7 @@ pub fn extract_imports(rel_path: &str, language: &str, text: &str) -> Vec<Import
     match language {
         "typescript" | "javascript" => extract_ts_js_imports(rel_path, text),
         "rust" => extract_rust_imports(rel_path, text),
+        "python" => extract_python_imports(rel_path, text),
         "css" | "scss" => extract_css_imports(rel_path, text),
         _ => Vec::new(),
     }
@@ -769,6 +770,71 @@ fn extract_rust_imports(rel_path: &str, text: &str) -> Vec<ImportEdgeRecord> {
                 source_path: rel_path.to_string(),
                 specifier: spec.to_string(),
                 kind: "rustUse".to_string(),
+                line: line_no,
+                imported_names,
+            });
+        }
+    }
+    out
+}
+
+fn extract_python_imports(rel_path: &str, text: &str) -> Vec<ImportEdgeRecord> {
+    let mut out = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        let trimmed = raw_line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = trimmed.strip_prefix("import ") {
+            for part in rest.split(',') {
+                let item = part.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                let mut pieces = item.split_whitespace();
+                let Some(module) = pieces.next() else {
+                    continue;
+                };
+                let alias = match (pieces.next(), pieces.next()) {
+                    (Some("as"), Some(a)) => a.to_string(),
+                    _ => module.split('.').next_back().unwrap_or(module).to_string(),
+                };
+                out.push(ImportEdgeRecord {
+                    source_path: rel_path.to_string(),
+                    specifier: module.to_string(),
+                    kind: "pythonImport".to_string(),
+                    line: line_no,
+                    imported_names: vec![alias],
+                });
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("from ")
+            && let Some((module_part, names_part)) = rest.split_once(" import ")
+        {
+            let module = module_part.trim();
+            if module.is_empty() {
+                continue;
+            }
+            let cleaned_names = names_part
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')');
+            let imported_names: Vec<String> = cleaned_names
+                .split(',')
+                .filter_map(|part| {
+                    let item = part.trim();
+                    if item.is_empty() {
+                        return None;
+                    }
+                    let mut pieces = item.split_whitespace();
+                    let name = pieces.next()?;
+                    match (pieces.next(), pieces.next()) {
+                        (Some("as"), Some(alias)) => Some(alias.to_string()),
+                        _ => Some(name.to_string()),
+                    }
+                })
+                .collect();
+            out.push(ImportEdgeRecord {
+                source_path: rel_path.to_string(),
+                specifier: module.to_string(),
+                kind: "pythonFromImport".to_string(),
                 line: line_no,
                 imported_names,
             });

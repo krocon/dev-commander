@@ -159,7 +159,30 @@ export type LspServerKind =
   | 'json'
   | 'tailwind'
   | 'svelte'
-  | 'sql';
+  | 'sql'
+  | 'python'
+  | 'pythonRuff';
+
+export type PythonEnvSource =
+  'explicitSetting' | 'workspaceVenv' | 'poetry' | 'pdm' | 'uv' | 'conda' | 'pyenv' | 'systemPath';
+
+export interface PythonEnvironment {
+  readonly pythonPath: string;
+  readonly envName: string;
+  readonly source: PythonEnvSource;
+  readonly version?: string | null;
+  readonly isVirtualEnv: boolean;
+  readonly workspaceLocal: boolean;
+  readonly trusted: boolean;
+  readonly sitePackages?: string | null;
+}
+
+export interface PythonEnvDiscoveryResult {
+  readonly selected?: PythonEnvironment | null;
+  readonly candidates: readonly PythonEnvironment[];
+  readonly workspaceTrusted: boolean;
+  readonly restrictedSkippedLocalVenvs: readonly string[];
+}
 
 export interface LspParameterInfo {
   readonly label: string;
@@ -499,6 +522,10 @@ export interface LspBackendApi {
   requestCodeLens?(uri: string): Promise<readonly LspCodeLens[]>;
   applyWorkspaceEdit?(edit: LspWorkspaceEdit): Promise<readonly string[]>;
   extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]>;
+  detectPythonEnvironment?(
+    workspaceRoot?: string,
+    explicitPythonPath?: string | null,
+  ): Promise<PythonEnvDiscoveryResult>;
 }
 
 export const LSP_BACKEND_API = new InjectionToken<LspBackendApi>('DC_LSP_BACKEND_API');

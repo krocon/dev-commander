@@ -18,6 +18,7 @@ pub enum LanguageId {
     JavaScript,
     TypeScript,
     Rust,
+    Python,
     Sql,
     Json,
     Xml,
@@ -54,6 +55,7 @@ impl LanguageId {
             "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
             "ts" | "mts" | "cts" | "tsx" => Self::TypeScript,
             "rs" => Self::Rust,
+            "py" | "pyi" | "pyw" => Self::Python,
             "sql" | "ddl" | "dml" => Self::Sql,
             "json" | "jsonc" => Self::Json,
             "xml" | "svg" | "xhtml" | "plist" => Self::Xml,
@@ -67,6 +69,59 @@ impl LanguageId {
             "svelte" => Self::Svelte,
             _ => Self::PlainText,
         }
+    }
+
+    /// Detects a language from a POSIX shebang line (e.g. `#!/usr/bin/env python3`).
+    #[must_use]
+    pub fn from_shebang(first_line: &str) -> Option<Self> {
+        let trimmed = first_line.trim_start_matches('\u{feff}').trim();
+        let rest = trimmed.strip_prefix("#!")?.trim();
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let first = *tokens.first()?;
+        let bin_name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+        let effective = if bin_name == "env" {
+            tokens
+                .iter()
+                .skip(1)
+                .find(|tok| !tok.starts_with('-'))
+                .copied()?
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+        } else {
+            bin_name
+        };
+        let lower = effective.to_ascii_lowercase();
+        if lower == "python"
+            || lower == "python3"
+            || lower == "python2"
+            || lower.starts_with("python3.")
+            || lower == "pypy"
+            || lower == "pypy3"
+        {
+            return Some(Self::Python);
+        }
+        if lower == "node" || lower == "nodejs" || lower == "deno" || lower == "bun" {
+            return Some(Self::JavaScript);
+        }
+        None
+    }
+
+    /// Detects language from file path first, falling back to shebang inspection on `first_line`.
+    #[must_use]
+    pub fn from_path_and_content(path: Option<&Path>, first_line: Option<&str>) -> Self {
+        if let Some(p) = path {
+            let from_path = Self::from_path(p);
+            if from_path != Self::PlainText {
+                return from_path;
+            }
+        }
+        if let Some(line) = first_line
+            && let Some(from_shebang) = Self::from_shebang(line)
+        {
+            return from_shebang;
+        }
+        Self::PlainText
     }
 }
 
@@ -135,6 +190,8 @@ pub enum LexState {
     CodeFence,
     SvelteScript,
     SvelteStyle,
+    PythonTripleDouble,
+    PythonTripleSingle,
 }
 
 /// Checkpoint-cached syntax highlighter.
@@ -289,6 +346,7 @@ pub fn tokenize_line(
         LanguageId::Http => (tokenize_http(line), LexState::Normal),
         LanguageId::Css => tokenize_css(line, state),
         LanguageId::Sql => tokenize_sql(line, state),
+        LanguageId::Python => tokenize_python(line, state),
         LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust => {
             tokenize_code(language, line, state)
         }
@@ -662,6 +720,278 @@ fn is_code_builtin_type(language: LanguageId, word: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+fn is_python_string_prefix(chars: &[char], idx: usize) -> Option<usize> {
+    let len = chars.len();
+    let is_prefix_char = |c: char| matches!(c, 'f' | 'F' | 'r' | 'R' | 'b' | 'B' | 'u' | 'U');
+    if idx + 1 < len && is_prefix_char(chars[idx]) && matches!(chars[idx + 1], '"' | '\'') {
+        return Some(1);
+    }
+    if idx + 2 < len
+        && is_prefix_char(chars[idx])
+        && is_prefix_char(chars[idx + 1])
+        && matches!(chars[idx + 2], '"' | '\'')
+    {
+        return Some(2);
+    }
+    None
+}
+
+fn is_python_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "False"
+            | "None"
+            | "True"
+            | "and"
+            | "as"
+            | "assert"
+            | "async"
+            | "await"
+            | "break"
+            | "case"
+            | "class"
+            | "continue"
+            | "def"
+            | "del"
+            | "elif"
+            | "else"
+            | "except"
+            | "finally"
+            | "for"
+            | "from"
+            | "global"
+            | "if"
+            | "import"
+            | "in"
+            | "is"
+            | "lambda"
+            | "match"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
+            | "return"
+            | "try"
+            | "while"
+            | "with"
+            | "yield"
+    )
+}
+
+fn is_python_builtin_type(word: &str) -> bool {
+    matches!(
+        word,
+        "int"
+            | "float"
+            | "str"
+            | "bool"
+            | "bytes"
+            | "bytearray"
+            | "list"
+            | "dict"
+            | "set"
+            | "frozenset"
+            | "tuple"
+            | "object"
+            | "type"
+            | "Any"
+            | "Optional"
+            | "Union"
+            | "Sequence"
+            | "Mapping"
+            | "Iterable"
+            | "Iterator"
+            | "Callable"
+            | "Literal"
+            | "Final"
+            | "ClassVar"
+            | "Protocol"
+            | "Self"
+            | "Never"
+            | "TypeVar"
+            | "Generic"
+            | "Exception"
+            | "BaseException"
+            | "ValueError"
+            | "TypeError"
+            | "KeyError"
+            | "RuntimeError"
+    )
+}
+
+fn tokenize_python(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexState) {
+    let chars: Vec<char> = line.chars().collect();
+    let len = chars.len();
+    let mut spans = Vec::new();
+    let mut i = 0;
+
+    while i < len {
+        if matches!(
+            state,
+            LexState::PythonTripleDouble | LexState::PythonTripleSingle
+        ) {
+            let quote = if state == LexState::PythonTripleDouble {
+                '"'
+            } else {
+                '\''
+            };
+            let start = i;
+            while i < len {
+                if chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < len
+                    && chars[i] == quote
+                    && chars[i + 1] == quote
+                    && chars[i + 2] == quote
+                {
+                    i += 3;
+                    state = LexState::Normal;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::String);
+            continue;
+        }
+
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+
+        // Line comment `#`
+        if ch == '#' {
+            push_span(&mut spans, i, len, TokenKind::Comment);
+            break;
+        }
+
+        // Decorator `@name` / `@pkg.decorator`
+        if ch == '@' {
+            let start = i;
+            i += 1;
+            while i < len
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+            {
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Keyword);
+            continue;
+        }
+
+        // Prefixed or plain strings (including triple-quoted `"""` / `'''`, f-strings, r-strings)
+        let prefix_len = is_python_string_prefix(&chars, i).unwrap_or(0);
+        if prefix_len > 0 || ch == '"' || ch == '\'' {
+            let start = i;
+            let is_raw = chars[start..start + prefix_len]
+                .iter()
+                .any(|c| *c == 'r' || *c == 'R');
+            i += prefix_len;
+            let quote = chars[i];
+            let is_triple = i + 2 < len && chars[i + 1] == quote && chars[i + 2] == quote;
+            if is_triple {
+                i += 3;
+                state = if quote == '"' {
+                    LexState::PythonTripleDouble
+                } else {
+                    LexState::PythonTripleSingle
+                };
+                while i < len {
+                    if !is_raw && chars[i] == '\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if i + 2 < len
+                        && chars[i] == quote
+                        && chars[i + 1] == quote
+                        && chars[i + 2] == quote
+                    {
+                        i += 3;
+                        state = LexState::Normal;
+                        break;
+                    }
+                    i += 1;
+                }
+                push_span(&mut spans, start, i, TokenKind::String);
+                continue;
+            }
+            i += 1;
+            while i < len {
+                if !is_raw && chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::String);
+            continue;
+        }
+
+        // Numbers
+        if ch.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < len
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+            {
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Number);
+            continue;
+        }
+
+        // Identifiers / keywords / types / functions / properties
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            i += 1;
+            while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let mut look = i;
+            while look < len && chars[look] == ' ' {
+                look += 1;
+            }
+            let followed_by_paren = look < len && chars[look] == '(';
+
+            let kind = if is_python_keyword(&word) {
+                TokenKind::Keyword
+            } else if is_python_builtin_type(&word)
+                || word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            {
+                TokenKind::Type
+            } else if followed_by_paren {
+                TokenKind::Function
+            } else if prev_is_dot {
+                TokenKind::Property
+            } else {
+                TokenKind::Plain
+            };
+            push_span(&mut spans, start, i, kind);
+            continue;
+        }
+
+        // Operators
+        if matches!(
+            ch,
+            '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' | '&' | '|' | '^' | '~' | ':'
+        ) {
+            push_span(&mut spans, i, i + 1, TokenKind::Operator);
+        }
+        i += 1;
+    }
+
+    (spans, state)
 }
 
 fn tokenize_sql(line: &str, mut state: LexState) -> (Vec<HighlightSpan>, LexState) {
@@ -2122,5 +2452,64 @@ mod tests {
             spans.iter().any(|s| s.token_kind == TokenKind::String
                 && &line[s.start_col..s.end_col] == "\"main\"")
         );
+    }
+
+    #[test]
+    fn detects_python_extensions_and_shebangs_and_highlights_triple_quotes() {
+        assert_eq!(
+            LanguageId::from_path(Path::new("app.py")),
+            LanguageId::Python
+        );
+        assert_eq!(
+            LanguageId::from_path(Path::new("types.pyi")),
+            LanguageId::Python
+        );
+        assert_eq!(
+            LanguageId::from_path(Path::new("tray.pyw")),
+            LanguageId::Python
+        );
+        assert_eq!(
+            LanguageId::from_shebang("#!/usr/bin/env python3"),
+            Some(LanguageId::Python)
+        );
+        assert_eq!(
+            LanguageId::from_shebang("#!/usr/bin/python -u"),
+            Some(LanguageId::Python)
+        );
+        assert_eq!(
+            LanguageId::from_path_and_content(
+                Some(Path::new("scripts/deploy")),
+                Some("#!/usr/bin/env python3")
+            ),
+            LanguageId::Python
+        );
+
+        // Multi-line triple-quoted docstring state transitions
+        let (s1, st1) = tokenize_line(
+            LanguageId::Python,
+            "    \"\"\"Start docstring",
+            LexState::Normal,
+        );
+        assert_eq!(st1, LexState::PythonTripleDouble);
+        assert!(s1.iter().any(|s| s.token_kind == TokenKind::String));
+
+        let (s2, st2) = tokenize_line(LanguageId::Python, "    middle line", st1);
+        assert_eq!(st2, LexState::PythonTripleDouble);
+        assert!(s2.iter().any(|s| s.token_kind == TokenKind::String));
+
+        let (s3, st3) = tokenize_line(LanguageId::Python, "    end\"\"\"  # done", st2);
+        assert_eq!(st3, LexState::Normal);
+        assert!(s3.iter().any(|s| s.token_kind == TokenKind::String));
+        assert!(s3.iter().any(|s| s.token_kind == TokenKind::Comment));
+
+        // Single triple quotes + decorator + f-string
+        let (dec_spans, _) = tokenize_line(LanguageId::Python, "@dataclass", LexState::Normal);
+        assert!(dec_spans.iter().any(|s| s.token_kind == TokenKind::Keyword));
+
+        let (sq1, sq_st1) = tokenize_line(LanguageId::Python, "msg = f'''hello", LexState::Normal);
+        assert_eq!(sq_st1, LexState::PythonTripleSingle);
+        assert!(sq1.iter().any(|s| s.token_kind == TokenKind::String));
+        let (_, sq_st2) = tokenize_line(LanguageId::Python, "world'''", sq_st1);
+        assert_eq!(sq_st2, LexState::Normal);
     }
 }

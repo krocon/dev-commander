@@ -9,7 +9,7 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | Tauri (`tauri`, `@tauri-apps/*`) | MIT / Apache-2.0 | Native cross-platform desktop runtime & IPC |
 | GuiExpert Table (`@guiexpert/table`, `@guiexpert/angular-table`) | MIT | Virtualized high-volume tables & tree-tables |
 | `ropey` | MIT | High-performance UTF-8 text rope |
-| Tree-sitter (`tree-sitter`, `tree-sitter-typescript`, `tree-sitter-javascript`, `tree-sitter-rust`, `tree-sitter-json`, `tree-sitter-html`, `tree-sitter-css`, `tree-sitter-sequel`, `tree-sitter-md`) | MIT | Incremental AST parsing, syntax highlighting, outline, folding, smart selection, and AST refactoring in `crates/dc-editor-core` |
+| Tree-sitter (`tree-sitter`, `tree-sitter-typescript`, `tree-sitter-javascript`, `tree-sitter-rust`, `tree-sitter-python`, `tree-sitter-json`, `tree-sitter-html`, `tree-sitter-css`, `tree-sitter-sequel`, `tree-sitter-md`) | MIT | Incremental AST parsing, syntax highlighting, outline, folding, smart selection, and AST refactoring in `crates/dc-editor-core` and `crates/dc-index` |
 | `encoding_rs` & `chardetng` | MIT / Apache-2.0 / MPL-2.0 | Legacy encoding decode/encode & charset detection |
 | `portable-pty` | MIT | Cross-platform pseudo-terminal (PTY) engine |
 | xterm.js (`@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-web-links`, `@xterm/addon-search`) | MIT | Full VT100/xterm terminal emulator, dynamic viewport fitting, link detection, and scrollback search |

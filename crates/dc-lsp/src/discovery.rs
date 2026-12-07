@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "camelCase")]
 pub enum ServerDiscoverySource {
     WorkspaceNodeModules,
+    WorkspaceVenv,
     SystemPath,
     Rustup,
 }
@@ -55,6 +56,7 @@ struct ServerCandidate {
     display_name: &'static str,
     args: &'static [&'static str],
     check_node_modules: bool,
+    check_venv: bool,
 }
 
 const SERVER_CANDIDATES: &[ServerCandidate] = &[
@@ -64,6 +66,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "vtsls (TypeScript / JS)",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::TypeScript,
@@ -71,6 +74,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "typescript-language-server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Angular,
@@ -78,6 +82,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Angular Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Vue,
@@ -85,6 +90,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Vue Language Server (Volar)",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::RustAnalyzer,
@@ -92,6 +98,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "rust-analyzer",
         args: &[],
         check_node_modules: false,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Html,
@@ -99,6 +106,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "HTML Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Css,
@@ -106,6 +114,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "CSS Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Json,
@@ -113,6 +122,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "JSON Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Tailwind,
@@ -120,6 +130,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Tailwind CSS Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Svelte,
@@ -127,6 +138,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Svelte Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Svelte,
@@ -134,6 +146,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "Svelte Language Server",
         args: &["--stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Sql,
@@ -141,6 +154,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "sqls (SQL Language Server)",
         args: &[],
         check_node_modules: false,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Sql,
@@ -148,6 +162,7 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "sql-language-server",
         args: &["up", "--method", "stdio"],
         check_node_modules: true,
+        check_venv: false,
     },
     ServerCandidate {
         kind: LspServerKind::Sql,
@@ -155,6 +170,39 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         display_name: "postgres-language-server",
         args: &["lsp-proxy"],
         check_node_modules: true,
+        check_venv: false,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Python,
+        binary: "basedpyright-langserver",
+        display_name: "basedpyright (Python)",
+        args: &["--stdio"],
+        check_node_modules: true,
+        check_venv: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Python,
+        binary: "pyright-langserver",
+        display_name: "pyright (Python)",
+        args: &["--stdio"],
+        check_node_modules: true,
+        check_venv: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Python,
+        binary: "pylsp",
+        display_name: "pylsp (Python)",
+        args: &[],
+        check_node_modules: false,
+        check_venv: true,
+    },
+    ServerCandidate {
+        kind: LspServerKind::PythonRuff,
+        binary: "ruff",
+        display_name: "Ruff (Python Linter)",
+        args: &["server"],
+        check_node_modules: false,
+        check_venv: true,
     },
 ];
 
@@ -281,6 +329,27 @@ pub fn detect_language_servers_with_env_and_trust(
                     args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
                     source: ServerDiscoverySource::WorkspaceNodeModules,
                 });
+            }
+        }
+    }
+
+    // Pass 1b: Workspace-local Python virtualenv bin dirs ONLY when workspace is explicitly trusted.
+    if workspace_trusted {
+        for venv_bin in crate::python_env::workspace_venv_bin_dirs(workspace_root) {
+            for candidate in SERVER_CANDIDATES {
+                if !candidate.check_venv || resolved_kinds.contains(&candidate.kind) {
+                    continue;
+                }
+                if let Some(cmd) = resolve_executable_in_dir(&venv_bin, candidate.binary) {
+                    resolved_kinds.insert(candidate.kind);
+                    detected.push(DetectedServer {
+                        kind: candidate.kind,
+                        name: candidate.display_name.to_owned(),
+                        command: cmd,
+                        args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
+                        source: ServerDiscoverySource::WorkspaceVenv,
+                    });
+                }
             }
         }
     }
@@ -960,5 +1029,56 @@ fn real_test_after_raw_string() {}"##;
         );
         assert!(trusted.iter().any(|s| s.kind == LspServerKind::Html));
         assert!(trusted.iter().any(|s| s.kind == LspServerKind::Sql));
+    }
+
+    #[test]
+    fn detects_python_and_ruff_servers_with_priority_and_trust_gate() {
+        let tmp = TempDir::new().expect("tempdir");
+        let workspace = tmp.path().join("py-project");
+        let venv_bin = crate::python_env::venv_bin_dir(&workspace.join(".venv"));
+        let global_bin = tmp.path().join("global-bin");
+
+        let local_based = create_fake_executable(&venv_bin, "basedpyright-langserver");
+        let global_pyright = create_fake_executable(&global_bin, "pyright-langserver");
+        let global_ruff = create_fake_executable(&global_bin, "ruff");
+        let path_env = std::env::join_paths([global_bin.as_path()]).expect("join paths");
+
+        // Untrusted workspace MUST skip `.venv/bin/basedpyright-langserver` and use global `pyright-langserver`
+        let untrusted = detect_language_servers_with_env_and_trust(
+            &workspace,
+            Some(path_env.as_os_str()),
+            None,
+            false,
+        );
+        let untrusted_py = untrusted
+            .iter()
+            .find(|s| s.kind == LspServerKind::Python)
+            .expect("global pyright");
+        assert_eq!(untrusted_py.command, global_pyright);
+        assert_eq!(untrusted_py.source, ServerDiscoverySource::SystemPath);
+        assert!(untrusted.iter().any(|s| s.kind == LspServerKind::PythonRuff
+            && s.command == global_ruff
+            && s.args == vec!["server"]));
+
+        // Trusted workspace prefers `.venv/bin/basedpyright-langserver`
+        let trusted = detect_language_servers_with_env_and_trust(
+            &workspace,
+            Some(path_env.as_os_str()),
+            None,
+            true,
+        );
+        let trusted_py = trusted
+            .iter()
+            .find(|s| s.kind == LspServerKind::Python)
+            .expect("local basedpyright");
+        assert_eq!(trusted_py.command, local_based);
+        assert_eq!(trusted_py.source, ServerDiscoverySource::WorkspaceVenv);
+        assert_eq!(trusted_py.args, vec!["--stdio"]);
+        assert!(
+            LspServerKind::Python
+                .install_hint()
+                .contains("basedpyright")
+        );
+        assert!(LspServerKind::PythonRuff.install_hint().contains("ruff"));
     }
 }

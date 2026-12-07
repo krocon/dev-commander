@@ -44,11 +44,14 @@ impl EditorSession {
         self.collapse_carets_after_insert(&deltas);
     }
 
-    /// Inserts a newline at each caret, preserving the current line's leading indentation.
+    /// Inserts a newline at each caret, preserving the current line's leading indentation
+    /// (and adding one PEP 8 indent level after `:` in Python).
     pub fn insert_newline(&mut self) {
         if self.read_only {
             return;
         }
+        let is_python = self.highlighter.language() == crate::highlight::LanguageId::Python;
+        let indent_unit = self.indent_style.unit_str();
         let mut edits = Vec::with_capacity(self.carets.len());
         for caret in &self.carets {
             let (start, end) = caret.char_range(&self.document);
@@ -59,7 +62,13 @@ impl EditorSession {
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
             let col0 = caret.ordered().0.column.saturating_sub(1);
-            let indent: String = leading.chars().take(col0).collect();
+            let mut indent: String = leading.chars().take(col0).collect();
+            if is_python {
+                let prefix_before_caret: String = line.chars().take(col0).collect();
+                if python_line_opens_block(&prefix_before_caret) {
+                    indent.push_str(&indent_unit);
+                }
+            }
             edits.push((start, end, format!("\n{indent}")));
         }
         let deltas = self.apply_document_edits(edits, CoalesceKind::None);
@@ -535,6 +544,39 @@ pub fn expand_word_selection(session: &mut EditorSession) {
     session.expand_word_selection();
 }
 
+/// Returns `true` when `line_prefix` (text before caret on a Python line) ends with a block-opening
+/// colon `:` outside string literals and `#` line comments.
+pub(crate) fn python_line_opens_block(line_prefix: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut code_end = line_prefix.len();
+    for (idx, ch) in line_prefix.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '#' => {
+                code_end = idx;
+                break;
+            }
+            _ => {}
+        }
+    }
+    line_prefix[..code_end].trim_end().ends_with(':')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,5 +687,29 @@ mod tests {
             session.document().slice_chars(s4, e4),
             "let value = app.config.theme;\n"
         );
+    }
+
+    #[test]
+    fn python_enter_after_colon_indents_four_spaces_pep8() {
+        let mut session = EditorSession::from_text("#!/usr/bin/env python3\ndef greet(name):");
+        assert_eq!(session.language(), crate::highlight::LanguageId::Python);
+        assert_eq!(session.indent_style().size, 4);
+
+        session.set_caret(EditorPosition::new(2, 17));
+        session.insert_newline();
+        assert_eq!(
+            session.text(),
+            "#!/usr/bin/env python3\ndef greet(name):\n    "
+        );
+        assert_eq!(session.primary_caret().head, EditorPosition::new(3, 5));
+
+        // Nested block with trailing comment after colon
+        session.insert_text("if name:  # check");
+        session.insert_newline();
+        assert_eq!(
+            session.text(),
+            "#!/usr/bin/env python3\ndef greet(name):\n    if name:  # check\n        "
+        );
+        assert_eq!(session.primary_caret().head, EditorPosition::new(4, 9));
     }
 }
