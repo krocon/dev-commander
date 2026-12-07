@@ -49,6 +49,7 @@ export type LanguageId =
   | 'plainText'
   | 'javaScript'
   | 'typeScript'
+  | 'java'
   | 'rust'
   | 'python'
   | 'sql'
@@ -565,6 +566,8 @@ export function detectLanguageFromPath(
         case 'pyi':
         case 'pyw':
           return 'python';
+        case 'java':
+          return 'java';
         case 'sql':
           return 'sql';
         case 'json':
@@ -712,7 +715,9 @@ const PYTHON_KEYWORDS = new Set([
 ]);
 
 const CODE_KEYWORDS = new Set([
+  'abstract',
   'as',
+  'assert',
   'async',
   'await',
   'break',
@@ -722,43 +727,56 @@ const CODE_KEYWORDS = new Set([
   'const',
   'continue',
   'default',
+  'do',
   'else',
   'enum',
   'export',
   'extends',
   'false',
+  'final',
+  'finally',
   'fn',
   'for',
   'from',
   'function',
   'if',
   'impl',
+  'implements',
   'import',
   'in',
+  'instanceof',
   'interface',
   'let',
   'loop',
   'match',
   'mod',
   'mut',
+  'native',
   'new',
   'null',
   'of',
   'override',
+  'package',
+  'permits',
   'private',
   'protected',
   'pub',
   'public',
   'readonly',
+  'record',
   'return',
+  'sealed',
   'self',
   'static',
   'struct',
   'super',
   'switch',
+  'synchronized',
   'this',
   'throw',
+  'throws',
   'trait',
+  'transient',
   'true',
   'try',
   'type',
@@ -766,8 +784,11 @@ const CODE_KEYWORDS = new Set([
   'use',
   'var',
   'void',
+  'volatile',
+  'when',
   'where',
   'while',
+  'yield',
 ]);
 
 const SQL_KEYWORDS = new Set([
@@ -1062,6 +1083,16 @@ export function highlightLineInMemory(
         push(start, i, 'string');
         continue;
       }
+      if (language === 'java' && ch === '@' && /[a-zA-Z_$]/.test(line[i + 1] ?? '')) {
+        const start = i;
+        i += 1;
+        while (i < len && /[a-zA-Z0-9_$.]/.test(line[i] ?? '')) {
+          i += 1;
+        }
+        push(start, i, 'type');
+        continue;
+      }
+      }
       if (ch === '"' || ch === "'" || ch === '`') {
         const quote = ch;
         const start = i;
@@ -1258,7 +1289,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       lineEnding,
       encoding: 'utf8',
       language,
-      indentStyle: { useTabs: false, size: language === 'python' ? 4 : 2 },
+      indentStyle: { useTabs: false, size: language === 'python' || language === 'java' ? 4 : 2 },
       carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       secondaryCarets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       cursorHistory: [],

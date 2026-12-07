@@ -60,6 +60,7 @@ pub fn detect_language(rel_path: &str) -> &'static str {
         "ts" | "tsx" | "mts" | "cts" => "typescript",
         "js" | "jsx" | "mjs" | "cjs" => "javascript",
         "rs" => "rust",
+        "java" => "java",
         "sql" => "sql",
         "css" => "css",
         "scss" | "sass" | "less" => "scss",
@@ -209,6 +210,7 @@ pub fn extract_symbols(rel_path: &str, language: &str, text: &str) -> Vec<Indexe
 pub fn extract_imports(rel_path: &str, language: &str, text: &str) -> Vec<ImportEdgeRecord> {
     match language {
         "typescript" | "javascript" => extract_ts_js_imports(rel_path, text),
+        "java" => extract_java_imports(rel_path, text),
         "rust" => extract_rust_imports(rel_path, text),
         "python" => extract_python_imports(rel_path, text),
         "css" | "scss" => extract_css_imports(rel_path, text),
@@ -722,6 +724,51 @@ fn parse_ts_import_clause(clause: &str) -> Vec<String> {
         }
     }
     names
+}
+
+fn extract_java_imports(rel_path: &str, text: &str) -> Vec<ImportEdgeRecord> {
+    static JAVA_IMPORT_RE: OnceLock<Result<Regex, regex::Error>> = OnceLock::new();
+    let Ok(import_re) = JAVA_IMPORT_RE.get_or_init(|| {
+        Regex::new(r"^import\s+(?P<static>static\s+)?(?P<path>[A-Za-z0-9_$.*]+)\s*;")
+    }) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let mut in_block_comment = false;
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        let code = strip_c_style_comments_line(raw_line, &mut in_block_comment, false);
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(cap) = import_re.captures(trimmed)
+            && let Some(path_match) = cap.name("path")
+        {
+            let spec = path_match.as_str().trim();
+            let imported_names = spec
+                .rsplit('.')
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![s.to_owned()])
+                .unwrap_or_default();
+            let kind = if cap.name("static").is_some() {
+                "import-static"
+            } else {
+                "import"
+            };
+            out.push(ImportEdgeRecord {
+                source_path: rel_path.to_string(),
+                specifier: spec.to_string(),
+                kind: kind.to_string(),
+                line: line_no,
+                imported_names,
+            });
+        }
+    }
+    out
 }
 
 fn extract_rust_imports(rel_path: &str, text: &str) -> Vec<ImportEdgeRecord> {

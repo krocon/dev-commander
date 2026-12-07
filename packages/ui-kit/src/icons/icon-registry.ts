@@ -311,6 +311,15 @@ export const ICON_REGISTRY = {
       pl('9.5 7.5 11 9 9.5 10.5'),
     ],
   },
+  java: {
+    primitives: [
+      p('M3.5 7.5h7.5v3a3 3 0 0 1-3 3h-1.5a3 3 0 0 1-3-3v-3z'),
+      p('M11 8.5h1.5a1.5 1.5 0 0 1 0 3H11'),
+      l(4, 14.2, 10.5, 14.2),
+      p('M6 5.5c0-.9.8-1.3.8-2.2'),
+      p('M8.5 5.5c0-.9.8-1.3.8-2.2'),
+    ],
+  },
   'file-json': {
     primitives: [
       p('M4 2h5.5L13 5.5V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z'),
@@ -908,6 +917,15 @@ export function resolveFileIcon(
   if (baseName === 'cargo.toml' || baseName === 'cargo.lock') {
     return { icon: 'package', tone: 'danger', variant: 'rust' };
   }
+  if (
+    baseName === 'pom.xml' ||
+    baseName === 'build.gradle' ||
+    baseName === 'build.gradle.kts' ||
+    baseName === 'settings.gradle' ||
+    baseName === 'settings.gradle.kts'
+  ) {
+    return { icon: 'package', tone: 'danger', variant: 'java' };
+  }
   if (baseName.startsWith('.git')) {
     return { icon: 'git-branch', tone: 'warning', variant: 'git' };
   }
@@ -948,6 +966,8 @@ export function resolveFileIcon(
     case 'pyi':
     case 'pyw':
       return { icon: 'python', tone: 'accent', variant: 'py' };
+    case 'java':
+      return { icon: 'java', tone: 'danger', variant: 'java' };
     case 'sql':
       return { icon: 'database', tone: 'property', variant: 'sql' };
     case 'json':

@@ -21,6 +21,7 @@ pub fn ts_language_for(lang: LanguageId) -> Option<Language> {
     match lang {
         LanguageId::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         LanguageId::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
+        LanguageId::Java => Some(tree_sitter_java::LANGUAGE.into()),
         LanguageId::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
         LanguageId::Python => Some(tree_sitter_python::LANGUAGE.into()),
         LanguageId::Json => Some(tree_sitter_json::LANGUAGE.into()),
@@ -330,6 +331,7 @@ pub fn build_ast_children_from_ts(
         LanguageId::TypeScript | LanguageId::JavaScript => {
             project_js_ts_children(root, text, lines, false)
         }
+        LanguageId::Java => project_java_children(root, text, lines),
         LanguageId::Rust => project_rust_children(root, text, lines, false),
         LanguageId::Python => project_python_children(root, text, lines, false),
         LanguageId::Json => project_json_root(root, text, lines),
@@ -664,6 +666,274 @@ fn project_js_ts_interface_members(body: Node<'_>, source: &str, lines: &[String
                 Vec::new(),
                 lines,
             ));
+        }
+    }
+    out
+}
+
+fn project_java_children(parent: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut import_group: Option<AstNode> = None;
+    let mut cursor = parent.walk();
+
+    for child in parent.children(&mut cursor) {
+        if child.kind() == "import_declaration" {
+            let (sl, sc) = point_to_line_col(child.start_position(), lines);
+            let (el, ec) = point_to_line_col(child.end_position(), lines);
+            match import_group.as_mut() {
+                Some(grp) if sl <= grp.end_line + 1 => {
+                    grp.end_line = el.max(grp.end_line);
+                    grp.end_col = ec;
+                    grp.end_byte = child.end_byte();
+                }
+                _ => {
+                    if let Some(prev) = import_group.take() {
+                        out.push(prev);
+                    }
+                    import_group = Some(AstNode {
+                        id: 0,
+                        kind: AstNodeKind::ImportGroup,
+                        name: Some("imports".to_owned()),
+                        signature: None,
+                        start_line: sl,
+                        end_line: el,
+                        start_col: sc,
+                        end_col: ec,
+                        start_byte: child.start_byte(),
+                        end_byte: child.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            continue;
+        } else if let Some(prev) = import_group.take() {
+            out.push(prev);
+        }
+
+        if let Some(projected) = project_java_node(child, source, lines) {
+            out.push(projected);
+        }
+    }
+
+    if let Some(prev) = import_group.take() {
+        out.push(prev);
+    }
+
+    out
+}
+
+fn project_java_node(node: Node<'_>, source: &str, lines: &[String]) -> Option<AstNode> {
+    match node.kind() {
+        "package_declaration" => {
+            let mut pkg_name = None;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if matches!(child.kind(), "scoped_identifier" | "identifier") {
+                    pkg_name = Some(node_text(child, source).to_owned());
+                    break;
+                }
+            }
+            let name = pkg_name?;
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Module,
+                Some(name),
+                Some("package".to_owned()),
+                Vec::new(),
+                lines,
+            ))
+        }
+        "class_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_java_children(body, source, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Class,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "interface_declaration" | "annotation_type_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_java_children(body, source, lines))
+                .unwrap_or_default();
+            let sig = if node.kind() == "annotation_type_declaration" {
+                Some("@interface".to_owned())
+            } else {
+                None
+            };
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Interface,
+                Some(name),
+                sig,
+                children,
+                lines,
+            ))
+        }
+        "enum_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_java_enum_body(body, source, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Enum,
+                Some(name),
+                None,
+                children,
+                lines,
+            ))
+        }
+        "record_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let sig = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| project_java_children(body, source, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Class,
+                Some(name),
+                sig,
+                children,
+                lines,
+            ))
+        }
+        "method_declaration" | "constructor_declaration" | "compact_constructor_declaration" => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_owned())?;
+            let sig = node
+                .child_by_field_name("parameters")
+                .map(|p| node_text(p, source).to_owned());
+            let children = node
+                .child_by_field_name("body")
+                .map(|body| collect_java_nested_blocks(body, lines))
+                .unwrap_or_default();
+            Some(make_ast_node(
+                node,
+                AstNodeKind::Method,
+                Some(name),
+                sig,
+                children,
+                lines,
+            ))
+        }
+        "field_declaration" | "constant_declaration" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable_declarator"
+                    && let Some(name_node) = child.child_by_field_name("name")
+                {
+                    let name = node_text(name_node, source).to_owned();
+                    let raw = node_text(node, source);
+                    let kind = if node.kind() == "constant_declaration"
+                        || (raw.contains("static") && raw.contains("final"))
+                    {
+                        AstNodeKind::Constant
+                    } else {
+                        AstNodeKind::Property
+                    };
+                    return Some(make_ast_node(
+                        node,
+                        kind,
+                        Some(name),
+                        None,
+                        Vec::new(),
+                        lines,
+                    ));
+                }
+            }
+            None
+        }
+        "static_initializer" | "block" => {
+            let (sl, _) = point_to_line_col(node.start_position(), lines);
+            let (el, _) = point_to_line_col(node.end_position(), lines);
+            if el > sl {
+                let nested = collect_java_nested_blocks(node, lines);
+                Some(make_ast_node(
+                    node,
+                    AstNodeKind::Block,
+                    None,
+                    None,
+                    nested,
+                    lines,
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn project_java_enum_body(body: Node<'_>, source: &str, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = body.walk();
+    for child in body.named_children(&mut cursor) {
+        if child.kind() == "enum_body_declarations" {
+            out.extend(project_java_children(child, source, lines));
+        } else if let Some(projected) = project_java_node(child, source, lines) {
+            out.push(projected);
+        }
+    }
+    out
+}
+
+fn collect_java_nested_blocks(parent: Node<'_>, lines: &[String]) -> Vec<AstNode> {
+    let mut out = Vec::new();
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        if matches!(
+            child.kind(),
+            "if_statement"
+                | "for_statement"
+                | "enhanced_for_statement"
+                | "while_statement"
+                | "do_statement"
+                | "switch_expression"
+                | "try_statement"
+                | "try_with_resources_statement"
+                | "synchronized_statement"
+                | "block"
+        ) {
+            let (sl, _) = point_to_line_col(child.start_position(), lines);
+            let (el, _) = point_to_line_col(child.end_position(), lines);
+            let nested = collect_java_nested_blocks(child, lines);
+            if el > sl {
+                out.push(make_ast_node(
+                    child,
+                    AstNodeKind::Block,
+                    None,
+                    None,
+                    nested,
+                    lines,
+                ));
+            } else {
+                out.extend(nested);
+            }
+        } else if child.child_count() > 0 {
+            out.extend(collect_java_nested_blocks(child, lines));
         }
     }
     out
@@ -1763,7 +2033,9 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
             | "string_literal"
             | "raw_string_literal"
             | "char_literal"
+            | "character_literal"
             | "string_fragment"
+            | "multiline_string_fragment"
             | "regex"
             | "regex_pattern"
             | "quoted_attribute_value"
@@ -1793,6 +2065,12 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
             | "float"
             | "integer_literal"
             | "float_literal"
+            | "decimal_integer_literal"
+            | "hex_integer_literal"
+            | "octal_integer_literal"
+            | "binary_integer_literal"
+            | "decimal_floating_point_literal"
+            | "hex_floating_point_literal"
             | "integer_value"
             | "float_value"
             | "color_value"
@@ -1803,9 +2081,20 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
 
     if matches!(
         kind,
-        "true" | "false" | "null" | "none" | "undefined" | "boolean_literal"
+        "true" | "false" | "null" | "null_literal" | "none" | "undefined" | "boolean_literal"
     ) {
         return Some(TokenKind::Keyword);
+    }
+
+    // Java annotations (`@Override`, `@Test`, etc.)
+    if lang == LanguageId::Java
+        && matches!(kind, "identifier" | "scoped_identifier")
+        && node.parent().is_some_and(|p| {
+            matches!(p.kind(), "marker_annotation" | "annotation")
+                && p.child_by_field_name("name") == Some(node)
+        })
+    {
+        return Some(TokenKind::Type);
     }
 
     // Types
@@ -1814,11 +2103,26 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
         "type_identifier"
             | "predefined_type"
             | "primitive_type"
+            | "integral_type"
+            | "floating_point_type"
+            | "boolean_type"
+            | "void_type"
             | "metavariable"
             | "tag_name"
             | "class_name"
             | "id_name"
     ) {
+        if lang == LanguageId::Java && kind == "type_identifier" && node.byte_range().len() == 3 {
+            // Contextual `var` local variable type inference parses as `type_identifier` in some Java grammars.
+            if node.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    "local_variable_declaration" | "enhanced_for_statement" | "inferred_parameters"
+                )
+            }) {
+                // Keep `type_identifier` as Type except exact `var` handled in keyword check below when unnamed.
+            }
+        }
         return Some(TokenKind::Type);
     }
 
@@ -1855,9 +2159,13 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
                     | "function_signature_item"
                     | "method_definition"
                     | "method_signature"
+                    | "method_declaration"
+                    | "constructor_declaration"
+                    | "compact_constructor_declaration"
             );
         let is_call_fn = (parent.child_by_field_name("function") == Some(node)
             && matches!(pk, "call_expression" | "call" | "macro_invocation"))
+            || (parent.child_by_field_name("name") == Some(node) && pk == "method_invocation")
             || (parent.child_by_field_name("constructor") == Some(node) && pk == "new_expression");
         let is_member_call = matches!(pk, "member_expression" | "field_expression" | "attribute")
             && (parent.child_by_field_name("property") == Some(node)
@@ -1875,6 +2183,22 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
             && parent.child_by_field_name("attribute") == Some(node)
         {
             return Some(TokenKind::Property);
+        }
+        if lang == LanguageId::Java {
+            if pk == "field_access" && parent.child_by_field_name("field") == Some(node) {
+                return Some(TokenKind::Property);
+            }
+            if matches!(
+                pk,
+                "class_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "record_declaration"
+                    | "annotation_type_declaration"
+            ) && parent.child_by_field_name("name") == Some(node)
+            {
+                return Some(TokenKind::Type);
+            }
         }
     }
 
@@ -1898,7 +2222,8 @@ fn classify_ts_highlight_node(node: Node<'_>, lang: LanguageId) -> Option<TokenK
 
     // Unnamed leaf tokens: keywords vs operators
     if !node.is_named() && node.child_count() == 0 {
-        if kind.starts_with('@')
+        if kind == "non-sealed"
+            || kind.starts_with('@')
             || (kind.len() >= 2 && kind.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
         {
             return Some(TokenKind::Keyword);
@@ -1987,6 +2312,8 @@ pub fn ts_compute_bracket_color_spans(
                         | "string_literal"
                         | "raw_string_literal"
                         | "char_literal"
+                        | "character_literal"
+                        | "multiline_string_fragment"
                         | "regex"
                         | "regex_pattern"
                         | "quoted_attribute_value"
@@ -2187,5 +2514,183 @@ class UserService:
                 .iter()
                 .any(|s| { s.start_col == items_col && s.token_kind == TokenKind::Property })
         );
+    fn java_treesitter_highlights_java21_syntax_folds_outline_and_default_indent() {
+        use crate::ast::extract_structure_outline;
+        use crate::document::Document;
+        use crate::folding::{FoldKind, compute_fold_ranges};
+        use crate::highlight::{LexState, tokenize_line};
+        use crate::session::EditorSession;
+        use std::path::Path;
+
+        assert_eq!(LanguageId::from_extension("java"), LanguageId::Java);
+        assert_eq!(
+            LanguageId::from_path(Path::new("src/main/java/com/acme/OrderService.java")),
+            LanguageId::Java
+        );
+
+        let src = r#"package com.acme;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Order service Javadoc.
+ * @since 21
+ */
+public sealed interface Shape permits Circle, Rect {
+    double area();
+}
+
+public record Circle(double radius) implements Shape {
+    @Override
+    public double area() {
+        var json = """
+            {"kind": "circle"}
+            """;
+        var label = switch ((int) radius) {
+            case 0 -> "zero";
+            default -> json;
+        };
+        return Math.PI * radius * radius + label.length();
+    }
+}
+
+public enum Status {
+    OPEN,
+    CLOSED;
+
+    public boolean isDone() {
+        return this == CLOSED;
+    }
+}
+
+public class OrderService {
+    private final List<String> items;
+
+    public OrderService(List<String> items) {
+        this.items = items;
+    }
+}
+"#;
+
+        // 1. Tree-sitter parse + Java 21 highlighting
+        let tree = parse_with_tree_sitter(src, LanguageId::Java, None).expect("java tree");
+        let lines: Vec<&str> = src.lines().collect();
+
+        let sealed_idx = lines
+            .iter()
+            .position(|l| l.contains("public sealed interface Shape permits"))
+            .expect("sealed line");
+        let sealed_spans =
+            ts_highlight_line(&tree, lines[sealed_idx], sealed_idx, LanguageId::Java);
+        let sealed_col = lines[sealed_idx].find("sealed").expect("sealed");
+        let permits_col = lines[sealed_idx].find("permits").expect("permits");
+        assert!(
+            sealed_spans
+                .iter()
+                .any(|s| { s.start_col == sealed_col && s.token_kind == TokenKind::Keyword })
+        );
+        assert!(
+            sealed_spans
+                .iter()
+                .any(|s| { s.start_col == permits_col && s.token_kind == TokenKind::Keyword })
+        );
+
+        let record_idx = lines
+            .iter()
+            .position(|l| l.contains("public record Circle"))
+            .expect("record line");
+        let record_spans =
+            ts_highlight_line(&tree, lines[record_idx], record_idx, LanguageId::Java);
+        let record_col = lines[record_idx].find("record").expect("record");
+        assert!(
+            record_spans
+                .iter()
+                .any(|s| { s.start_col == record_col && s.token_kind == TokenKind::Keyword })
+        );
+
+        let ann_idx = lines
+            .iter()
+            .position(|l| l.contains("@Override"))
+            .expect("annotation line");
+        let ann_spans = ts_highlight_line(&tree, lines[ann_idx], ann_idx, LanguageId::Java);
+        assert!(
+            ann_spans
+                .iter()
+                .any(|s| s.token_kind == TokenKind::Type || s.token_kind == TokenKind::Keyword)
+        );
+
+        let text_block_idx = lines
+            .iter()
+            .position(|l| l.contains(r#"{"kind": "circle"}"#))
+            .expect("text block line");
+        let tb_spans = ts_highlight_line(
+            &tree,
+            lines[text_block_idx],
+            text_block_idx,
+            LanguageId::Java,
+        );
+        assert!(tb_spans.iter().any(|s| s.token_kind == TokenKind::String));
+
+        // 2. Lexical fallback highlighter handles text blocks and annotations
+        let (_, tb_state1) = tokenize_line(LanguageId::Java, "var s = \"\"\"", LexState::Normal);
+        assert_eq!(tb_state1, LexState::TextBlock);
+        let (tb_mid, tb_state2) = tokenize_line(LanguageId::Java, "  hello", tb_state1);
+        assert_eq!(tb_state2, LexState::TextBlock);
+        assert!(tb_mid.iter().any(|s| s.token_kind == TokenKind::String));
+        let (_, tb_state3) = tokenize_line(LanguageId::Java, "  \"\"\";", tb_state2);
+        assert_eq!(tb_state3, LexState::Normal);
+
+        // 3. Outline includes package, interface, record, enum, class, methods, constructor, fields
+        let outline = extract_structure_outline(src, LanguageId::Java);
+        let top_names: Vec<&str> = outline.iter().map(|s| s.name.as_str()).collect();
+        assert!(top_names.contains(&"com.acme"));
+        assert!(top_names.contains(&"Shape"));
+        assert!(top_names.contains(&"Circle"));
+        assert!(top_names.contains(&"Status"));
+        assert!(top_names.contains(&"OrderService"));
+
+        // 4. Folding includes imports, Javadoc comment, interface, record, enum, class, methods, switch
+        let folds = compute_fold_ranges(src, LanguageId::Java);
+        assert!(folds.iter().any(|f| f.kind == FoldKind::Imports));
+        assert!(folds.iter().any(|f| f.kind == FoldKind::Comment));
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Class && f.label == "Circle")
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Class && f.label == "Shape")
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Class && f.label == "Status")
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Class && f.label == "OrderService")
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Function && f.label == "area")
+        );
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.kind == FoldKind::Function && f.label == "OrderService")
+        );
+        assert!(folds.iter().any(|f| f.kind == FoldKind::Block));
+
+        // 5. Default 4-space indentation for Java files
+        let doc = Document::from_text(src).with_path("src/OrderService.java");
+        let session = EditorSession::from_document(doc);
+        assert_eq!(session.language(), LanguageId::Java);
+        assert!(!session.indent_style().use_tabs);
+        assert_eq!(session.indent_style().size, 4);
     }
 }

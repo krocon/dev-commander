@@ -156,6 +156,7 @@ pub fn server_kind_for_language_id(language_id: &str) -> Option<LspServerKind> {
         "angular" | "angular-html" => Some(LspServerKind::Angular),
         "vue" => Some(LspServerKind::Vue),
         "rust" | "rs" => Some(LspServerKind::RustAnalyzer),
+        "java" => Some(LspServerKind::Java),
         "html" | "htm" => Some(LspServerKind::Html),
         "css" | "scss" | "less" => Some(LspServerKind::Css),
         "json" | "jsonc" => Some(LspServerKind::Json),
@@ -175,6 +176,7 @@ pub fn server_kind_for_path(path: &Path) -> Option<LspServerKind> {
         }
         "vue" => Some(LspServerKind::Vue),
         "rs" => Some(LspServerKind::RustAnalyzer),
+        "java" => Some(LspServerKind::Java),
         "html" | "htm" => Some(LspServerKind::Html),
         "css" | "scss" | "less" => Some(LspServerKind::Css),
         "json" | "jsonc" => Some(LspServerKind::Json),
@@ -190,6 +192,7 @@ type PendingMap = Arc<AsyncMutex<HashMap<u64, oneshot::Sender<DcResult<Value>>>>
 /// Asynchronous JSON-RPC 2.0 Language Server Protocol client over stdio or in-memory streams.
 pub struct LspClient {
     kind: LspServerKind,
+    workspace_trusted: bool,
     next_id: AtomicU64,
     write_tx: mpsc::UnboundedSender<Vec<u8>>,
     pending: PendingMap,
@@ -216,10 +219,39 @@ impl LspClient {
         kind: LspServerKind,
         name: impl Into<String>,
         reader: R,
+        writer: W,
+        workspace_root: Option<String>,
+        binary_path: Option<String>,
+        restart_count: u32,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::from_io_with_trust(
+            kind,
+            name,
+            reader,
+            writer,
+            workspace_root,
+            binary_path,
+            restart_count,
+            true,
+        )
+    }
+
+    /// Creates an [`LspClient`] with explicit Workspace Trust enforcement for `workspace/configuration`
+    /// and `initialize` options (notably Eclipse `jdtls` Maven/Gradle import gating).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_io_with_trust<R, W>(
+        kind: LspServerKind,
+        name: impl Into<String>,
+        reader: R,
         mut writer: W,
         workspace_root: Option<String>,
         binary_path: Option<String>,
         restart_count: u32,
+        workspace_trusted: bool,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -276,6 +308,7 @@ impl LspClient {
                     Ok(Some(msg)) => {
                         dispatch_incoming_message(
                             kind,
+                            workspace_trusted,
                             msg,
                             &reader_pending,
                             &reader_diags,
@@ -314,6 +347,7 @@ impl LspClient {
 
         Self {
             kind,
+            workspace_trusted,
             next_id: AtomicU64::new(1),
             write_tx,
             pending,
@@ -338,6 +372,23 @@ impl LspClient {
         workspace_root: &Path,
         restart_count: u32,
     ) -> DcResult<Self> {
+        Self::spawn_with_trust(server, workspace_root, restart_count, true)
+    }
+
+    /// Spawns a discovered language server child process with explicit Workspace Trust status.
+    pub fn spawn_with_trust(
+        server: &DetectedServer,
+        workspace_root: &Path,
+        restart_count: u32,
+        workspace_trusted: bool,
+    ) -> DcResult<Self> {
+        if server.kind == LspServerKind::Java
+            && let Some(idx) = server.args.iter().position(|a| a == "-data")
+            && let Some(data_dir) = server.args.get(idx + 1)
+        {
+            let _ = std::fs::create_dir_all(data_dir);
+        }
+
         let mut cmd = Command::new(&server.command);
         cmd.args(&server.args)
             .current_dir(workspace_root)
@@ -345,6 +396,17 @@ impl LspClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+
+        if server.kind == LspServerKind::Java
+            && std::env::var_os("JAVA_HOME").is_none_or(|v| v.is_empty())
+        {
+            let env = crate::java_env::detect_java_environment(workspace_root, workspace_trusted);
+            if let Some(jdk) = env.jdk
+                && jdk.supported
+            {
+                cmd.env("JAVA_HOME", &jdk.java_home);
+            }
+        }
 
         let mut child = cmd
             .spawn()
@@ -369,7 +431,7 @@ impl LspClient {
         })?;
         let stderr = child.stderr.take();
 
-        let client = Self::from_io(
+        let client = Self::from_io_with_trust(
             server.kind,
             server.name.clone(),
             stdout,
@@ -377,6 +439,7 @@ impl LspClient {
             Some(workspace_root.to_string_lossy().into_owned()),
             Some(server.command.to_string_lossy().into_owned()),
             restart_count,
+            workspace_trusted,
         );
 
         if let Some(err_stream) = stderr {
@@ -569,7 +632,7 @@ impl LspClient {
             .and_then(|n| n.to_str())
             .unwrap_or("workspace");
 
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": {
                 "name": "Dev Commander",
@@ -668,6 +731,22 @@ impl LspClient {
                 }
             }
         });
+
+        if self.kind == LspServerKind::Java
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert(
+                "initializationOptions".to_owned(),
+                json!({
+                    "settings": {
+                        "java": crate::java_env::java_lsp_settings_json(self.workspace_trusted)
+                    },
+                    "extendedClientCapabilities": {
+                        "classFileContentsSupport": true
+                    }
+                }),
+            );
+        }
 
         let result = self.send_request("initialize", params).await?;
         if let Some(caps) = result.get("capabilities") {
@@ -1298,6 +1377,23 @@ impl LspClient {
         )
     }
 
+    /// Sends Eclipse `jdtls` custom `java/classFileContents` request for a read-only `jdt://` URI.
+    ///
+    /// Never writes decompiled class contents to disk; returns `Ok(None)` if the server returns null.
+    pub async fn request_java_classfile_contents(&self, uri: &str) -> DcResult<Option<String>> {
+        let trimmed = uri.trim();
+        if !trimmed.starts_with("jdt://") {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("java/classFileContents requires a jdt:// URI, got '{trimmed}'"),
+            ));
+        }
+        let result = self
+            .send_request("java/classFileContents", json!({ "uri": trimmed }))
+            .await?;
+        Ok(result.as_str().map(ToOwned::to_owned))
+    }
+
     /// Performs an orderly LSP `shutdown` request followed by a flushed `exit` notification,
     /// giving the child process a short grace window before forcing termination.
     pub async fn shutdown(&self) -> DcResult<()> {
@@ -1353,7 +1449,7 @@ impl LspClient {
 
 /// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`].
 pub fn build_workspace_configuration_response(kind: LspServerKind, params: &Value) -> Value {
-    build_workspace_configuration_response_with_python(kind, params, None)
+    build_workspace_configuration_response_full(kind, params, None, true)
 }
 
 /// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`],
@@ -1363,6 +1459,25 @@ pub fn build_workspace_configuration_response_with_python(
     params: &Value,
     python_path: Option<&str>,
 ) -> Value {
+    build_workspace_configuration_response_full(kind, params, python_path, true)
+}
+
+/// Builds a 1:1 `workspace/configuration` JSON array with explicit Workspace Trust enforcement.
+pub fn build_workspace_configuration_response_with_trust(
+    kind: LspServerKind,
+    params: &Value,
+    workspace_trusted: bool,
+) -> Value {
+    build_workspace_configuration_response_full(kind, params, None, workspace_trusted)
+}
+
+/// Builds a 1:1 `workspace/configuration` JSON array with both Python path and Workspace Trust.
+pub fn build_workspace_configuration_response_full(
+    kind: LspServerKind,
+    params: &Value,
+    python_path: Option<&str>,
+    workspace_trusted: bool,
+) -> Value {
     let Some(items) = params.get("items").and_then(Value::as_array) else {
         return Value::Array(Vec::new());
     };
@@ -1370,7 +1485,7 @@ pub fn build_workspace_configuration_response_with_python(
         .iter()
         .map(|item| {
             let section = item.get("section").and_then(Value::as_str).unwrap_or("");
-            workspace_configuration_value(kind, section, python_path)
+            workspace_configuration_value(kind, section, python_path, workspace_trusted)
         })
         .collect();
     Value::Array(values)
@@ -1434,6 +1549,7 @@ fn workspace_configuration_value(
     kind: LspServerKind,
     section: &str,
     python_path: Option<&str>,
+    workspace_trusted: bool,
 ) -> Value {
     match kind {
         LspServerKind::TypeScript => match section {
@@ -1494,6 +1610,25 @@ fn workspace_configuration_value(
             }),
             _ => Value::Null,
         },
+        LspServerKind::Java => {
+            let java_cfg = crate::java_env::java_lsp_settings_json(workspace_trusted);
+            match section {
+                "" => json!({ "java": java_cfg }),
+                "java" => java_cfg,
+                "java.autobuild" => java_cfg["autobuild"].clone(),
+                "java.completion" => java_cfg["completion"].clone(),
+                "java.import" => java_cfg["import"].clone(),
+                "java.import.maven" => java_cfg["import"]["maven"].clone(),
+                "java.import.gradle" => java_cfg["import"]["gradle"].clone(),
+                "java.signatureHelp" => java_cfg["signatureHelp"].clone(),
+                "java.inlayHints" => java_cfg["inlayHints"].clone(),
+                "java.inlayHints.parameterNames" => {
+                    java_cfg["inlayHints"]["parameterNames"].clone()
+                }
+                "java.sources" => java_cfg["sources"].clone(),
+                _ => Value::Null,
+            }
+        }
         _ => Value::Null,
     }
 }
@@ -1512,6 +1647,7 @@ fn push_bounded_log(logs: &Arc<RwLock<VecDeque<String>>>, line: String) {
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_incoming_message(
     kind: LspServerKind,
+    workspace_trusted: bool,
     msg: Value,
     pending: &PendingMap,
     diagnostics: &Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
@@ -1557,10 +1693,11 @@ async fn dispatch_incoming_message(
                     Ok(g) => g.clone(),
                     Err(poisoned) => poisoned.into_inner().clone(),
                 };
-                build_workspace_configuration_response_with_python(
+                build_workspace_configuration_response_full(
                     kind,
                     params,
                     resolved_py.as_deref(),
+                    workspace_trusted,
                 )
             }
             "workspace/applyEdit" => {
@@ -1837,7 +1974,12 @@ impl LspOrchestrator {
             cfgs.insert(kind, (workspace_root.to_path_buf(), workspace_trusted));
         }
 
-        let client = Arc::new(LspClient::spawn(&detected, workspace_root, restart_count)?);
+        let client = Arc::new(LspClient::spawn_with_trust(
+            &detected,
+            workspace_root,
+            restart_count,
+            workspace_trusted,
+        )?);
         if kind == LspServerKind::Python {
             let py_env = crate::python_env::detect_python_environment(
                 workspace_root,

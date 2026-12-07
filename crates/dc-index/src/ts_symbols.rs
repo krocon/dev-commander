@@ -1,4 +1,4 @@
-//! Tree-sitter AST-based symbol extraction for TypeScript/TSX, JavaScript/JSX, Rust, Python, SQL, and CSS (`crates/dc-index`).
+//! Tree-sitter AST-based symbol extraction for TypeScript/TSX, JavaScript/JSX, Rust, Python, Java, SQL, and CSS (`crates/dc-index`).
 
 use crate::models::IndexedSymbol;
 use tree_sitter::{Language, Node, Parser};
@@ -24,6 +24,9 @@ pub fn extract_symbols_treesitter(
     match language {
         "typescript" | "javascript" => {
             walk_ts_js(rel_path, text, root, None, false, &mut symbols);
+        }
+        "java" => {
+            walk_java(rel_path, text, root, None, &mut symbols);
         }
         "rust" => {
             walk_rust(rel_path, text, root, None, &mut symbols);
@@ -52,6 +55,7 @@ fn resolve_language(rel_path: &str, language: &str) -> Option<Language> {
             }
         }
         "javascript" => Some(tree_sitter_javascript::LANGUAGE.into()),
+        "java" => Some(tree_sitter_java::LANGUAGE.into()),
         "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
         "python" => Some(tree_sitter_python::LANGUAGE.into()),
         "sql" => Some(tree_sitter_sequel::LANGUAGE.into()),
@@ -326,6 +330,147 @@ fn collect_ts_binding_names(
                 );
             }
         }
+    }
+}
+
+fn is_java_public(node: Node<'_>, source: &str) -> bool {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "modifiers" {
+            return node_text(child, source)
+                .split_whitespace()
+                .any(|tok| tok == "public");
+        }
+    }
+    false
+}
+
+fn walk_java(
+    rel_path: &str,
+    source: &str,
+    node: Node<'_>,
+    container: Option<&str>,
+    out: &mut Vec<IndexedSymbol>,
+) {
+    match node.kind() {
+        "package_declaration" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if matches!(child.kind(), "scoped_identifier" | "identifier") {
+                    push_symbol(
+                        out,
+                        rel_path,
+                        node_text(child, source),
+                        "package",
+                        container,
+                        node,
+                        source,
+                        true,
+                    );
+                    break;
+                }
+            }
+            return;
+        }
+        "class_declaration"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "record_declaration"
+        | "annotation_type_declaration" => {
+            let kind = match node.kind() {
+                "class_declaration" => "class",
+                "interface_declaration" => "interface",
+                "enum_declaration" => "enum",
+                "record_declaration" => "record",
+                _ => "annotation",
+            };
+            let exported = is_java_public(node, source);
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source))
+                .unwrap_or("");
+            if !name.is_empty() {
+                push_symbol(out, rel_path, name, kind, container, node, source, exported);
+            }
+            let next_container = if name.is_empty() {
+                container
+            } else {
+                Some(name)
+            };
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for child in body.named_children(&mut cursor) {
+                    walk_java(rel_path, source, child, next_container, out);
+                }
+            }
+            return;
+        }
+        "enum_body_declarations" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_java(rel_path, source, child, container, out);
+            }
+            return;
+        }
+        "method_declaration" => {
+            let exported = is_java_public(node, source);
+            if let Some(name_node) = node.child_by_field_name("name") {
+                push_symbol(
+                    out,
+                    rel_path,
+                    node_text(name_node, source),
+                    "method",
+                    container,
+                    node,
+                    source,
+                    exported,
+                );
+            }
+            return;
+        }
+        "constructor_declaration" | "compact_constructor_declaration" => {
+            let exported = is_java_public(node, source);
+            if let Some(name_node) = node.child_by_field_name("name") {
+                push_symbol(
+                    out,
+                    rel_path,
+                    node_text(name_node, source),
+                    "constructor",
+                    container,
+                    node,
+                    source,
+                    exported,
+                );
+            }
+            return;
+        }
+        "field_declaration" | "constant_declaration" => {
+            let exported = is_java_public(node, source);
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable_declarator"
+                    && let Some(name_node) = child.child_by_field_name("name")
+                {
+                    push_symbol(
+                        out,
+                        rel_path,
+                        node_text(name_node, source),
+                        "field",
+                        container,
+                        node,
+                        source,
+                        exported,
+                    );
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        walk_java(rel_path, source, child, container, out);
     }
 }
 
@@ -711,6 +856,7 @@ fn walk_css(rel_path: &str, source: &str, node: Node<'_>, out: &mut Vec<IndexedS
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -794,5 +940,79 @@ def _internal_helper() -> None:
             .find(|s| s.name == "_internal_helper" && s.kind == "function")
             .expect("_internal_helper");
         assert!(!internal.exported);
+    }
+
+
+    use crate::parser::{detect_language, extract_imports};
+
+    #[test]
+    fn indexes_java_packages_types_records_annotations_methods_constructors_fields_and_imports() {
+        assert_eq!(detect_language("src/main/java/com/acme/App.java"), "java");
+
+        let src = r#"package com.acme.app;
+
+import java.util.List;
+import static java.util.Objects.requireNonNull;
+
+public @interface Audited {
+    String owner() default "core";
+}
+
+public interface Repository<T> {
+    T findById(long id);
+}
+
+public enum Role {
+    ADMIN,
+    USER;
+    public boolean isAdmin() { return this == ADMIN; }
+}
+
+public record UserDto(long id, String name) {
+    public UserDto {
+        requireNonNull(name);
+    }
+}
+
+public class UserService {
+    private final List<UserDto> cache;
+
+    public UserService(List<UserDto> cache) {
+        this.cache = cache;
+    }
+
+    public UserDto lookup(long id) {
+        return cache.get((int) id);
+    }
+}
+"#;
+
+        let symbols = extract_symbols_treesitter("src/UserService.java", "java", src)
+            .expect("java treesitter symbols");
+        let has = |name: &str, kind: &str, container: Option<&str>| {
+            symbols
+                .iter()
+                .any(|s| s.name == name && s.kind == kind && s.container.as_deref() == container)
+        };
+
+        assert!(has("com.acme.app", "package", None));
+        assert!(has("Audited", "annotation", None));
+        assert!(has("Repository", "interface", None));
+        assert!(has("findById", "method", Some("Repository")));
+        assert!(has("Role", "enum", None));
+        assert!(has("isAdmin", "method", Some("Role")));
+        assert!(has("UserDto", "record", None));
+        assert!(has("UserDto", "constructor", Some("UserDto")));
+        assert!(has("UserService", "class", None));
+        assert!(has("cache", "field", Some("UserService")));
+        assert!(has("UserService", "constructor", Some("UserService")));
+        assert!(has("lookup", "method", Some("UserService")));
+
+        let imports = extract_imports("src/UserService.java", "java", src);
+        assert_eq!(imports.len(), 2);
+        assert_eq!(imports[0].specifier, "java.util.List");
+        assert_eq!(imports[0].kind, "import");
+        assert_eq!(imports[1].specifier, "java.util.Objects.requireNonNull");
+        assert_eq!(imports[1].kind, "import-static");
     }
 }

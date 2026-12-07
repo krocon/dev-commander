@@ -583,7 +583,7 @@ pub struct LspProgressStatus {
     pub done: bool,
 }
 
-/// Language servers managed by `dc-lsp` (JS/TS, Angular, Vue, Rust, Web, SQL).
+/// Language servers managed by `dc-lsp` (JS/TS, Angular, Vue, Rust, Java, Web, SQL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LspServerKind {
@@ -591,6 +591,7 @@ pub enum LspServerKind {
     Angular,
     Vue,
     RustAnalyzer,
+    Java,
     Html,
     Css,
     Json,
@@ -608,6 +609,7 @@ impl LspServerKind {
             Self::Angular => "Angular Language Server",
             Self::Vue => "Vue Language Server (Volar)",
             Self::RustAnalyzer => "rust-analyzer",
+            Self::Java => "Eclipse JDT Language Server (jdtls)",
             Self::Html => "HTML Language Server",
             Self::Css => "CSS Language Server",
             Self::Json => "JSON Language Server",
@@ -625,6 +627,7 @@ impl LspServerKind {
             Self::Angular => "Angular",
             Self::Vue => "Vue",
             Self::RustAnalyzer => "Rust",
+            Self::Java => "Java",
             Self::Html => "HTML",
             Self::Css => "CSS",
             Self::Json => "JSON",
@@ -642,6 +645,7 @@ impl LspServerKind {
             Self::Angular => "npm i -g @angular/language-server",
             Self::Vue => "npm i -g @vue/language-server",
             Self::RustAnalyzer => "rustup component add rust-analyzer",
+            Self::Java => crate::java_env::JDTLS_INSTALL_HINT,
             Self::Html | Self::Css | Self::Json => "npm i -g vscode-langservers-extracted",
             Self::Tailwind => "npm i -g @tailwindcss/language-server",
             Self::Svelte => "npm i -g svelte-language-server",

@@ -19,12 +19,14 @@ pub struct CommentStyle {
 /// Returns the comment syntax for `language`.
 pub fn comment_style_for(language: LanguageId) -> CommentStyle {
     match language {
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Json => {
-            CommentStyle {
-                line: Some("//"),
-                block: Some(("/*", "*/")),
-            }
-        }
+        LanguageId::JavaScript
+        | LanguageId::TypeScript
+        | LanguageId::Java
+        | LanguageId::Rust
+        | LanguageId::Json => CommentStyle {
+            line: Some("//"),
+            block: Some(("/*", "*/")),
+        },
         LanguageId::Sql => CommentStyle {
             line: Some("--"),
             block: Some(("/*", "*/")),

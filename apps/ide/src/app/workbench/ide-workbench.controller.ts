@@ -396,6 +396,7 @@ const LANGUAGE_DISPLAY_LABELS: Readonly<Record<LanguageId, string>> = {
   plainText: 'Plain Text',
   javaScript: 'JavaScript',
   typeScript: 'TypeScript',
+  java: 'Java',
   rust: 'Rust',
   python: 'Python',
   sql: 'SQL',
@@ -4708,6 +4709,8 @@ export class IdeWorkbenchController {
         return 'typescript';
       case 'javaScript':
         return 'javascript';
+      case 'java':
+        return 'java';
       case 'rust':
         return 'rust';
       case 'python':

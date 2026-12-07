@@ -65,6 +65,7 @@ pub fn expand_postfix(line_prefix: &str, lang: LanguageId) -> Option<PostfixExpa
         LanguageId::JavaScript | LanguageId::TypeScript => {
             expand_js_ts_postfix(expr, trigger, &indent)?
         }
+        LanguageId::Java => expand_java_postfix(expr, trigger, &indent)?,
         LanguageId::Rust => expand_rust_postfix(expr, trigger, &indent)?,
         LanguageId::Python => expand_python_postfix(expr, trigger, &indent)?,
         _ => return None,
@@ -120,6 +121,7 @@ pub fn expand_postfix_with_ast(
         LanguageId::JavaScript | LanguageId::TypeScript => {
             expand_js_ts_postfix(expr, trigger, &indent)?
         }
+        LanguageId::Java => expand_java_postfix(expr, trigger, &indent)?,
         LanguageId::Rust => expand_rust_postfix(expr, trigger, &indent)?,
         LanguageId::Python => expand_python_postfix(expr, trigger, &indent)?,
         _ => return None,
@@ -142,29 +144,42 @@ fn extract_postfix_expr_with_treesitter(
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&ts_lang).ok()?;
 
-    // Parse the line slice up to the dot (appending a semicolon for Rust/JS statement completeness)
-    // so Tree-sitter produces clean expression nodes even for incomplete lines.
-    let probe = format!("{before_dot};");
+    // Parse the line slice up to the dot so Tree-sitter produces clean expression nodes
+    // even for incomplete lines. Java requires a class/method wrapper around statements.
+    let (probe, offset_bias) = if lang == LanguageId::Java {
+        let prefix = "class _ { void _() { ";
+        (format!("{prefix}{before_dot}; }}"), prefix.len())
+    } else {
+        (format!("{before_dot};"), 0)
+    };
     let tree = parser.parse(&probe, None)?;
     let root = tree.root_node();
-    let target_byte = before_dot.trim_end().len().checked_sub(1)?;
+    let trimmed_len = before_dot.trim_end().len();
+    let target_byte = offset_bias + trimmed_len.checked_sub(1)?;
     let mut node = root.descendant_for_byte_range(target_byte, target_byte)?;
 
-    let mut best_start = node.start_byte();
-    let end_byte = before_dot.trim_end().len();
+    let mut best_start = node.start_byte().saturating_sub(offset_bias);
+    let end_byte = trimmed_len;
+    let probe_end_byte = offset_bias + end_byte;
 
     loop {
-        if node.end_byte() == end_byte && is_postfix_expr_node_kind(node.kind()) {
-            best_start = node.start_byte();
+        if node.end_byte() == probe_end_byte
+            && node.start_byte() >= offset_bias
+            && is_postfix_expr_node_kind(node.kind())
+        {
+            best_start = node.start_byte() - offset_bias;
         }
         let Some(parent) = node.parent() else {
             break;
         };
-        if parent.end_byte() > end_byte {
+        if parent.start_byte() < offset_bias {
+            break;
+        }
+        if parent.end_byte() > probe_end_byte {
             // Do not climb into a statement/assignment that extends past the expression
             // (except when the extra byte is only our synthetic trailing `;`).
             let trailing_only_semi =
-                parent.end_byte() == end_byte + 1 && is_postfix_expr_node_kind(parent.kind());
+                parent.end_byte() == probe_end_byte + 1 && is_postfix_expr_node_kind(parent.kind());
             if !trailing_only_semi {
                 break;
             }
@@ -241,6 +256,18 @@ fn is_postfix_expr_node_kind(kind: &str) -> bool {
             | "none"
             | "not_operator"
             | "await"
+            // Java AST expression kinds
+            | "method_invocation"
+            | "field_access"
+            | "array_access"
+            | "object_creation_expression"
+            | "cast_expression"
+            | "character_literal"
+            | "decimal_integer_literal"
+            | "decimal_floating_point_literal"
+            | "null_literal"
+            | "class_literal"
+            | "lambda_expression"
     )
 }
 
@@ -252,6 +279,7 @@ fn is_postfix_boundary_node_kind(kind: &str) -> bool {
             | "module"
             | "expression_statement"
             | "lexical_declaration"
+            | "local_variable_declaration"
             | "variable_declarator"
             | "assignment_expression"
             | "assignment"
@@ -260,6 +288,9 @@ fn is_postfix_boundary_node_kind(kind: &str) -> bool {
             | "let_declaration"
             | "block"
             | "statement_block"
+            | "method_declaration"
+            | "constructor_declaration"
+            | "class_body"
             | "ERROR"
     )
 }
@@ -356,6 +387,207 @@ fn expand_js_ts_postfix(
             let snippet = format!("({expr})$0");
             let caret = out.chars().count();
             Some((out, snippet, caret, "Parenthesize expression"))
+        }
+        _ => None,
+    }
+}
+
+fn expand_java_postfix(
+    expr: &str,
+    trigger: &str,
+    indent: &str,
+) -> Option<(String, String, usize, &'static str)> {
+    match trigger {
+        "sout" => {
+            let out = format!("System.out.println({expr});");
+            let snippet = format!("System.out.println({expr});$0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Print expression with System.out.println",
+            ))
+        }
+        "soutv" => {
+            let escaped = expr.replace('\\', "\\\\").replace('"', "\\\"");
+            let out = format!("System.out.println(\"{escaped} = \" + {expr});");
+            let snippet = format!("System.out.println(\"{escaped} = \" + {expr});$0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Print expression name and value with System.out.println",
+            ))
+        }
+        "souf" => {
+            let out = format!("System.out.printf(\"%s%n\", {expr});");
+            let snippet = format!("System.out.printf(\"${{1:%s}}%n\", {expr});$0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Format expression with System.out.printf",
+            ))
+        }
+        "serr" => {
+            let out = format!("System.err.println({expr});");
+            let snippet = format!("System.err.println({expr});$0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Print expression to stderr with System.err.println",
+            ))
+        }
+        "var" => {
+            let out = format!("var value = {expr};");
+            let snippet = format!("var ${{1:value}} = {expr};$0");
+            Some((out, snippet, 4, "Introduce local var variable"))
+        }
+        "field" => {
+            let out = format!("this.field = {expr};");
+            let snippet = format!("this.${{1:field}} = {expr};$0");
+            Some((out, snippet, 5, "Assign expression to instance field"))
+        }
+        "if" => {
+            let prefix = format!("if ({expr}) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("if ({expr}) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in if (...) block"))
+        }
+        "else" => {
+            let negated = negate_expr(expr);
+            let prefix = format!("if ({negated}) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("if ({negated}) {{\n    $0\n}}");
+            Some((
+                out,
+                snippet,
+                caret,
+                "Wrap negated expression in if (!...) block",
+            ))
+        }
+        "not" => {
+            let out = negate_expr(expr);
+            let snippet = format!("{out}$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Negate boolean expression"))
+        }
+        "null" => {
+            let prefix = format!("if ({expr} == null) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("if ({expr} == null) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Check if expression is null"))
+        }
+        "nn" => {
+            let prefix = format!("if ({expr} != null) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("if ({expr} != null) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Check if expression is non-null"))
+        }
+        "for" => {
+            let prefix = format!("for (var item : {expr}) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("for (${{1:var}} ${{2:item}} : {expr}) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Iterate with enhanced for-each loop"))
+        }
+        "fori" => {
+            let prefix = format!("for (int i = 0; i < {expr}.size(); i++) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet =
+                format!("for (int ${{1:i}} = 0; $1 < {expr}.size(); $1++) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Iterate with indexed for loop"))
+        }
+        "forr" => {
+            let prefix = format!("for (int i = {expr}.size() - 1; i >= 0; i--) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet =
+                format!("for (int ${{1:i}} = {expr}.size() - 1; $1 >= 0; $1--) {{\n    $0\n}}");
+            Some((
+                out,
+                snippet,
+                caret,
+                "Iterate in reverse with indexed for loop",
+            ))
+        }
+        "return" => {
+            let out = format!("return {expr};");
+            let snippet = format!("return {expr};$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Return expression from method"))
+        }
+        "try" => {
+            let prefix = format!(
+                "try {{\n{indent}    {expr}\n{indent}}} catch (Exception e) {{\n{indent}    "
+            );
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet =
+                format!("try {{\n    {expr}\n}} catch (${{1:Exception}} ${{2:e}}) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in try / catch"))
+        }
+        "opt" => {
+            let out = format!("Optional.ofNullable({expr})");
+            let snippet = format!("Optional.ofNullable({expr})$0");
+            let caret = out.chars().count();
+            Some((
+                out,
+                snippet,
+                caret,
+                "Wrap expression in Optional.ofNullable(...)",
+            ))
+        }
+        "cast" => {
+            let out = format!("((Type) {expr})");
+            let snippet = format!("((${{1:Type}}) {expr})$0");
+            Some((out, snippet, 2, "Cast expression to a target type"))
+        }
+        "inst" => {
+            let prefix = format!("if ({expr} instanceof Type value) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("if ({expr} instanceof ${{1:Type}} ${{2:value}}) {{\n    $0\n}}");
+            Some((
+                out,
+                snippet,
+                caret,
+                "Pattern-match expression with instanceof",
+            ))
+        }
+        "synchronized" => {
+            let prefix = format!("synchronized ({expr}) {{\n{indent}    ");
+            let caret = prefix.chars().count();
+            let out = format!("{prefix}\n{indent}}}");
+            let snippet = format!("synchronized ({expr}) {{\n    $0\n}}");
+            Some((out, snippet, caret, "Wrap expression in synchronized block"))
+        }
+        "switch" => {
+            let prefix = format!("switch ({expr}) {{\n{indent}    case ");
+            let caret = prefix.chars().count();
+            let out = format!(
+                "{prefix}value -> {{}}\n{indent}    default -> throw new IllegalStateException(\"Unexpected value: \" + {expr});\n{indent}}}"
+            );
+            let snippet = format!(
+                "switch ({expr}) {{\n    case ${{1:value}} -> $0;\n    default -> throw new IllegalStateException(\"Unexpected value: \" + {expr});\n}}"
+            );
+            Some((out, snippet, caret, "Expand Java 21 switch expression"))
+        }
+        "lambda" => {
+            let out = format!("() -> {expr}");
+            let snippet = format!("(${{1:item}}) -> {expr}$0");
+            let caret = out.chars().count();
+            Some((out, snippet, caret, "Wrap expression in lambda"))
         }
         _ => None,
     }
@@ -1330,5 +1562,75 @@ export class DemoComponent {
         assert_eq!(ast_exp.replace_start_col, 13);
         assert_eq!(ast_exp.replacement, "print(client.fetch(1, 2).items)");
         assert_eq!(ast_exp.snippet_body, "print(client.fetch(1, 2).items)$0");
+    fn expands_all_java_postfix_templates_with_snippets_and_ast() {
+        let triggers = [
+            ("user.sout", "System.out.println(user);", "$0"),
+            (
+                "user.soutv",
+                "System.out.println(\"user = \" + user);",
+                "$0",
+            ),
+            ("user.souf", "System.out.printf(\"%s%n\", user);", "${1:%s}"),
+            ("err.serr", "System.err.println(err);", "$0"),
+            ("compute().var", "var value = compute();", "${1:value}"),
+            ("name.field", "this.field = name;", "${1:field}"),
+            ("isValid.if", "if (isValid) {", "$0"),
+            ("isValid.else", "if (!isValid) {", "$0"),
+            ("isValid.not", "!isValid", "$0"),
+            ("user.null", "if (user == null) {", "$0"),
+            ("user.nn", "if (user != null) {", "$0"),
+            ("users.for", "for (var item : users) {", "${1:var}"),
+            (
+                "users.fori",
+                "for (int i = 0; i < users.size(); i++) {",
+                "${1:i}",
+            ),
+            (
+                "users.forr",
+                "for (int i = users.size() - 1; i >= 0; i--) {",
+                "${1:i}",
+            ),
+            ("result.return", "return result;", "$0"),
+            ("load().try", "try {", "${1:Exception}"),
+            ("maybe.opt", "Optional.ofNullable(maybe)", "$0"),
+            ("obj.cast", "((Type) obj)", "${1:Type}"),
+            ("obj.inst", "if (obj instanceof Type value) {", "${1:Type}"),
+            ("lock.synchronized", "synchronized (lock) {", "$0"),
+            ("state.switch", "switch (state) {", "${1:value}"),
+            (
+                "item.toString().lambda",
+                "() -> item.toString()",
+                "${1:item}",
+            ),
+        ];
+
+        for (input, expected_prefix, expected_snippet_marker) in triggers {
+            let line = format!("        {input}");
+            let exp = expand_postfix(&line, LanguageId::Java)
+                .unwrap_or_else(|| panic!("expected Java postfix expansion for {input}"));
+            assert!(
+                exp.replacement.starts_with(expected_prefix),
+                "for {input}: got '{}', expected prefix '{expected_prefix}'",
+                exp.replacement
+            );
+            assert!(
+                exp.snippet_body.contains(expected_snippet_marker),
+                "for {input}: snippet '{}' missing '{expected_snippet_marker}'",
+                exp.snippet_body
+            );
+        }
+
+        // Verify Tree-sitter AST postfix on chained Java call expression
+        let java_chain = "        users.stream().toList().for";
+        let ast_exp = expand_postfix_with_ast(
+            java_chain,
+            1,
+            java_chain.chars().count() + 1,
+            LanguageId::Java,
+        )
+        .expect("Java AST postfix");
+        assert_eq!(ast_exp.replace_start_col, 8);
+        assert!(ast_exp.snippet_body.contains("users.stream().toList()"));
+        assert!(ast_exp.snippet_body.contains("${1:var} ${2:item}"));
     }
 }

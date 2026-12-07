@@ -104,6 +104,19 @@ impl Default for IndentStyle {
 }
 
 impl IndentStyle {
+    pub const fn default_for_language(language: LanguageId) -> Self {
+        match language {
+            LanguageId::Java | LanguageId::Python => Self {
+                use_tabs: false,
+                size: 4,
+            },
+            _ => Self {
+                use_tabs: false,
+                size: 2,
+            },
+        }
+    }
+
     pub fn unit_str(self) -> String {
         if self.use_tabs {
             "\t".to_owned()
@@ -260,14 +273,7 @@ impl EditorSession {
     pub fn from_document(document: Document) -> Self {
         let first_line = (document.line_count() > 0).then(|| document.line_text(0));
         let language = LanguageId::from_path_and_content(document.path(), first_line.as_deref());
-        let indent_style = if language == LanguageId::Python {
-            IndentStyle {
-                use_tabs: false,
-                size: 4,
-            }
-        } else {
-            IndentStyle::default()
-        };
+        let indent_style = IndentStyle::default_for_language(language);
         let mut ts_state = IncrementalTsState::new(language);
         let _ = ts_state.ensure_parsed(&document);
         Self {
@@ -828,6 +834,9 @@ impl EditorSession {
     }
 
     pub fn set_language(&mut self, language: LanguageId) {
+        if language == LanguageId::Java && self.indent_style == IndentStyle::default() {
+            self.indent_style = IndentStyle::default_for_language(language);
+        }
         self.highlighter.set_language(language);
         self.ts_state.set_language(language);
         if language == LanguageId::Python && self.indent_style == IndentStyle::default() {

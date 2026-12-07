@@ -7,13 +7,15 @@
 
 pub mod client;
 pub mod discovery;
+pub mod java_env;
 pub mod protocol;
 pub mod python_env;
 pub mod semantic_tokens;
 
 pub use client::{
     LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response,
-    build_workspace_configuration_response_with_python, file_uri_to_path, path_to_file_uri,
+    build_workspace_configuration_response_full, build_workspace_configuration_response_with_python,
+    build_workspace_configuration_response_with_trust, file_uri_to_path, path_to_file_uri,
     server_kind_for_language_id, server_kind_for_path,
 };
 pub use discovery::{
@@ -21,6 +23,13 @@ pub use discovery::{
     detect_cargo_workspace_root, detect_language_servers, detect_language_servers_for_trust,
     detect_language_servers_with_env, detect_language_servers_with_env_and_trust,
     extract_rust_runnable_targets,
+};
+pub use java_env::{
+    JDTLS_INSTALL_HINT, JavaBuildTool, JavaEnvProbeConfig, JavaEnvironmentInfo, JdkInstallation,
+    JdtlsInstallation, JdtlsLaunchMode, MIN_JDTLS_JAVA_MAJOR, build_jdtls_launch_command,
+    clean_java_workspace_cache, compute_jdtls_data_dir, default_os_cache_dir,
+    detect_java_build_tool, detect_java_environment, detect_java_environment_with_probe,
+    java_lsp_settings_json, parse_java_major_version,
 };
 pub use protocol::{
     CompletionItemKind, DiagnosticSeverity, FileChangeType, LspCallHierarchyCall,
@@ -1260,6 +1269,7 @@ mod tests {
         assert_eq!(rust_arr[1]["snippets"], json!("fill_arguments"));
         assert!(rust_arr[2].is_null());
 
+
         let py_reply = build_workspace_configuration_response_with_python(
             LspServerKind::Python,
             &json!({
@@ -1285,6 +1295,45 @@ mod tests {
         assert_eq!(py_arr[1]["analysis"]["autoImportCompletions"], json!(true));
         assert_eq!(py_arr[2]["typeCheckingMode"], json!("standard"));
         assert!(py_arr[3].is_null());
+
+
+
+        let java_trusted = build_workspace_configuration_response_with_trust(
+            LspServerKind::Java,
+            &json!({
+                "items": [
+                    { "section": "java" },
+                    { "section": "java.completion" },
+                    { "section": "java.import.maven" },
+                    { "section": "java.import.gradle" },
+                    { "section": "java.inlayHints.parameterNames" }
+                ]
+            }),
+            true,
+        );
+        let jt = java_trusted.as_array().expect("java trusted array");
+        assert_eq!(jt.len(), 5);
+        assert_eq!(jt[0]["autobuild"]["enabled"], json!(true));
+        assert_eq!(jt[1]["guessMethodArguments"], json!(true));
+        assert_eq!(jt[2]["enabled"], json!(true));
+        assert_eq!(jt[3]["enabled"], json!(true));
+        assert_eq!(jt[4]["enabled"], json!("all"));
+
+        let java_untrusted = build_workspace_configuration_response_with_trust(
+            LspServerKind::Java,
+            &json!({
+                "items": [
+                    { "section": "java.autobuild" },
+                    { "section": "java.import.maven" },
+                    { "section": "java.import.gradle" }
+                ]
+            }),
+            false,
+        );
+        let ju = java_untrusted.as_array().expect("java untrusted array");
+        assert_eq!(ju[0]["enabled"], json!(false));
+        assert_eq!(ju[1]["enabled"], json!(false));
+        assert_eq!(ju[2]["enabled"], json!(false));
     }
 
     #[tokio::test]
@@ -1391,5 +1440,207 @@ mod tests {
 
         client.shutdown().await.expect("shutdown");
         let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn mock_jdtls_server_handles_java_config_auto_import_and_classfile_contents() {
+        assert_eq!(
+            server_kind_for_language_id("java"),
+            Some(LspServerKind::Java)
+        );
+        assert_eq!(
+            server_kind_for_path(Path::new("src/main/java/App.java")),
+            Some(LspServerKind::Java)
+        );
+        assert!(LspServerKind::Java.install_hint().contains("jdtls"));
+
+        let (client_read, server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel::<Value>();
+        let (cfg_tx, cfg_rx) = tokio::sync::oneshot::channel::<Value>();
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_read);
+            let mut writer = server_write;
+            let mut init_tx = Some(init_tx);
+            let mut cfg_tx = Some(cfg_tx);
+
+            while let Ok(Some(msg)) = read_rpc_message(&mut reader).await {
+                if msg.get("method").is_none() && msg.get("id") == Some(&json!(77)) {
+                    if let Some(tx) = cfg_tx.take() {
+                        let _ = tx.send(msg.get("result").cloned().unwrap_or(Value::Null));
+                    }
+                    continue;
+                }
+                let id = msg.get("id").cloned();
+                let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                match method {
+                    "initialize" => {
+                        if let Some(tx) = init_tx.take() {
+                            let _ = tx.send(msg.get("params").cloned().unwrap_or(Value::Null));
+                        }
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "capabilities": {
+                                        "textDocumentSync": 2,
+                                        "completionProvider": { "triggerCharacters": [".", "@", "#"] }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "initialized" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 77,
+                                "method": "workspace/configuration",
+                                "params": {
+                                    "items": [
+                                        { "section": "java.import.maven" },
+                                        { "section": "java.import.gradle" },
+                                        { "section": "java.signatureHelp" }
+                                    ]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/completion" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "isIncomplete": false,
+                                    "items": [
+                                        {
+                                            "label": "List",
+                                            "kind": 8,
+                                            "detail": "java.util.List",
+                                            "insertText": "List<${1:E}>",
+                                            "insertTextFormat": 2,
+                                            "additionalTextEdits": [
+                                                {
+                                                    "range": {
+                                                        "start": { "line": 1, "character": 0 },
+                                                        "end": { "line": 1, "character": 0 }
+                                                    },
+                                                    "newText": "import java.util.List;\n"
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "java/classFileContents" => {
+                        let uri = msg["params"]["uri"].as_str().unwrap_or("");
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": format!("// Decompiled from {uri}\npackage java.lang;\npublic final class String {{}}\n")
+                            }),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": null }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+        });
+
+        // Start in untrusted mode to verify Restricted Mode trust gate over the wire!
+        let client = LspClient::from_io_with_trust(
+            LspServerKind::Java,
+            "mock-jdtls",
+            client_read,
+            client_write,
+            Some("/tmp/java-ws".to_owned()),
+            Some("/opt/homebrew/bin/jdtls".to_owned()),
+            0,
+            false,
+        );
+        client
+            .initialize(Path::new("/tmp/java-ws"))
+            .await
+            .expect("initialize jdtls");
+
+        let init_params = init_rx.await.expect("init params");
+        assert_eq!(
+            init_params["initializationOptions"]["settings"]["java"]["import"]["maven"]["enabled"],
+            json!(false)
+        );
+        assert_eq!(
+            init_params["initializationOptions"]["settings"]["java"]["import"]["gradle"]["enabled"],
+            json!(false)
+        );
+        assert_eq!(
+            init_params["initializationOptions"]["extendedClientCapabilities"]["classFileContentsSupport"],
+            json!(true)
+        );
+
+        let cfg_reply = cfg_rx.await.expect("cfg reply");
+        assert_eq!(cfg_reply[0]["enabled"], json!(false));
+        assert_eq!(cfg_reply[1]["enabled"], json!(false));
+        assert_eq!(cfg_reply[2]["enabled"], json!(true));
+
+        let completions = client
+            .request_completion_with_context(
+                "file:///tmp/java-ws/src/App.java",
+                LspPosition {
+                    line: 4,
+                    character: 12,
+                },
+                None,
+            )
+            .await
+            .expect("java completions");
+        assert_eq!(completions.items.len(), 1);
+        assert_eq!(completions.items[0].label, "List");
+        assert_eq!(
+            completions.items[0].additional_text_edits[0].new_text,
+            "import java.util.List;\n"
+        );
+
+        // Read-only jdt:// classfile contents
+        let jdt_uri = "jdt://contents/java.base/java.lang/String.class";
+        let decompiled = client
+            .request_java_classfile_contents(jdt_uri)
+            .await
+            .expect("jdt classfile contents")
+            .expect("some decompiled content");
+        assert!(decompiled.contains("public final class String"));
+
+        // Non-jdt:// URIs must be rejected
+        assert!(
+            client
+                .request_java_classfile_contents("file:///etc/passwd")
+                .await
+                .is_err()
+        );
+
+        client.shutdown().await.expect("shutdown jdtls");
+        server_task.await.expect("server exited cleanly");
     }
 }
