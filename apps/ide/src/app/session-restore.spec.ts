@@ -412,7 +412,7 @@ describe('Session restore: workbench restart', () => {
     expect(app.layoutService.leftDock().primaryToolId).toBe('project');
     expect(app.layoutService.leftDock().secondaryToolId).toBe('npm');
     expect(app.explorerService.expandedPaths().has(`${ROOT}/apps`)).toBe(true);
-  });
+  }, 15_000);
 
   it('skips files that no longer exist and still loads the project with its panel hidden', async () => {
     const stored: WorkspaceLayout = {

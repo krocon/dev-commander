@@ -102,24 +102,47 @@ jobs:
           NO_STRIP: 'true'
         run: |
           set -euo pipefail
+          BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
+          mkdir -p release-artifacts
+
+          stage_app_bundles() {
+            if [ -d "$BUNDLE_ROOT" ]; then
+              find "$BUNDLE_ROOT" -maxdepth 2 -type f \
+                ! -name 'linuxdeploy*' \
+                \( \
+                  -name '*.dmg' -o \
+                  -name '*.msi' -o \
+                  -name '*-setup.exe' -o \
+                  -name '*.AppImage' -o \
+                  -name '*.deb' -o \
+                  -name '*.rpm' \
+                \) -print0 | while IFS= read -r -d '' file; do
+                  cp -f "$file" "release-artifacts/$(basename "$file")"
+                done
+            fi
+          }
+
           if [ "$DRY_RUN" = "true" ]; then
             echo "Dry-run enabled: verifying Rust release build & benchmarks for ${{ matrix.target }}"
             cargo test --release -- --ignored measure_ --nocapture
           else
-            pnpm --filter @dev-commander/ide tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-            pnpm --filter @dev-commander/super-editor-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-            pnpm --filter @dev-commander/file-compare-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-            pnpm --filter @dev-commander/git-browser-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-            pnpm --filter @dev-commander/shell-app tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+            for pkg in \
+              @dev-commander/ide \
+              @dev-commander/super-editor-app \
+              @dev-commander/file-compare-app \
+              @dev-commander/git-browser-app \
+              @dev-commander/shell-app; do
+              pnpm --filter "$pkg" tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+              stage_app_bundles
+            done
           fi
 
-      - name: Stage release artifacts
+      - name: Stage CLI binary and verify release artifacts
         if: inputs.dry_run != true
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          BUNDLE_ROOT="target/${{ matrix.target }}/release/bundle"
 
           if [ "${{ runner.os }}" = "Windows" ]; then
             powershell -NoProfile -Command "Compress-Archive -Path 'target/release/dc.exe' -DestinationPath 'release-artifacts/dc-${{ matrix.cli_platform }}.zip' -Force"
@@ -127,20 +150,31 @@ jobs:
             tar -czf "release-artifacts/dc-${{ matrix.cli_platform }}.tar.gz" -C target/release dc
           fi
 
-          if [ -d "$BUNDLE_ROOT" ]; then
-            find "$BUNDLE_ROOT" -type f \( \
-              -name '*.dmg' -o \
-              -name '*.msi' -o \
-              -name '*.exe' -o \
-              -name '*.AppImage' -o \
-              -name '*.deb' -o \
-              -name '*.rpm' \
-            \) -print0 | while IFS= read -r -d '' file; do
-              cp -f "$file" "release-artifacts/$(basename "$file")"
-            done
-          fi
-
           ls -lh release-artifacts/
+
+          count_ext() {
+            find release-artifacts -maxdepth 1 -type f -name "$1" | wc -l | tr -d ' '
+          }
+
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            dmg_count="$(count_ext '*.dmg')"
+            echo "macOS DMG count: ${dmg_count}"
+            test "$dmg_count" -eq 5
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            msi_count="$(count_ext '*.msi')"
+            exe_count="$(count_ext '*-setup.exe')"
+            echo "Windows MSI count: ${msi_count}, NSIS setup.exe count: ${exe_count}"
+            test "$msi_count" -eq 5
+            test "$exe_count" -eq 5
+          else
+            appimage_count="$(count_ext '*.AppImage')"
+            deb_count="$(count_ext '*.deb')"
+            rpm_count="$(count_ext '*.rpm')"
+            echo "Linux AppImage: ${appimage_count}, DEB: ${deb_count}, RPM: ${rpm_count}"
+            test "$appimage_count" -eq 5
+            test "$deb_count" -eq 5
+            test "$rpm_count" -eq 5
+          fi
 
       - name: Upload staged artifacts
         if: inputs.dry_run != true
