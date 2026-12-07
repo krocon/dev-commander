@@ -6,9 +6,11 @@ import {
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
+  LspCompletionCaseSensitivity,
   LspCompletionContext,
   LspCompletionItem,
   LspCompletionList,
+  LspCompletionRankCandidate,
   LspDiagnostic,
   LspEvent,
   LspHover,
@@ -16,6 +18,7 @@ import {
   LspLocation,
   LspPosition,
   LspRange,
+  LspScoredCompletion,
   LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerState,
@@ -828,6 +831,40 @@ export class LspService {
       return caps;
     } catch {
       return null;
+    }
+  }
+
+  async rankCompletions(
+    language: string,
+    prefix: string,
+    candidates: readonly LspCompletionRankCandidate[],
+    caseSensitivity: LspCompletionCaseSensitivity = 'firstLetter',
+    filterNonMatching = true,
+  ): Promise<readonly LspScoredCompletion[] | null> {
+    if (!this.backend.rankCompletions) {
+      return null;
+    }
+    try {
+      return await this.backend.rankCompletions(
+        language,
+        prefix,
+        candidates,
+        caseSensitivity,
+        filterNonMatching,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async recordCompletionSelection(language: string, symbol: string): Promise<void> {
+    if (!language || !symbol || !this.backend.recordCompletionSelection) {
+      return;
+    }
+    try {
+      await this.backend.recordCompletionSelection(language, symbol);
+    } catch {
+      // Non-critical telemetry/frecency update
     }
   }
 

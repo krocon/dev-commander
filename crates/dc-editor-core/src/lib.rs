@@ -71,14 +71,14 @@ pub use search::{
     SearchMatch, SearchOptions, replace_all, replace_match, search_document, search_in_selection,
 };
 pub use semantic::{
-    CompletionCandidate, CompletionFrecencyScorer, FrecencyEntry, MergedHighlightSpan,
-    MoveSymbolFileUpdate, MoveSymbolPlan, ScoredCompletion, SemanticTokenLegend,
-    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, SemanticTokensEdit,
-    SyntaxConversionResult, SyntaxConvertKind, apply_semantic_tokens_delta, convert_syntax,
-    decode_semantic_tokens_data, merge_semantic_over_syntax, plan_move_symbol,
+    CompletionCandidate, CompletionCaseSensitivity, CompletionFrecencyScorer, FrecencyEntry,
+    MergedHighlightSpan, MoveSymbolFileUpdate, MoveSymbolPlan, ScoredCompletion,
+    SemanticTokenLegend, SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType,
+    SemanticTokensEdit, SyntaxConversionResult, SyntaxConvertKind, apply_semantic_tokens_delta,
+    convert_syntax, decode_semantic_tokens_data, merge_semantic_over_syntax, plan_move_symbol,
 };
 pub use session::{
-    Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
+    BatchTextEdit, Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
     grapheme_display_width, next_grapheme_col, prev_grapheme_col, slice_visible_columns,
 };
 pub use ssr::{SsrMatch, structural_replace, structural_search};

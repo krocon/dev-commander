@@ -83,6 +83,7 @@ pub struct BackendState {
     pub editors: Arc<Mutex<HashMap<String, EditorSession>>>,
     pub editor_order: Arc<Mutex<Vec<String>>>,
     pub editor_titles: Arc<Mutex<HashMap<String, String>>>,
+    pub frecency: Arc<Mutex<dc_editor_core::CompletionFrecencyScorer>>,
     pub pty: Arc<PtyManager>,
     pub lsp: Arc<dc_lsp::LspOrchestrator>,
     pub debug_registry: DebugSessionRegistry,
@@ -110,6 +111,9 @@ impl Default for BackendState {
             editors: Arc::new(Mutex::new(HashMap::new())),
             editor_order: Arc::new(Mutex::new(Vec::new())),
             editor_titles: Arc::new(Mutex::new(HashMap::new())),
+            frecency: Arc::new(Mutex::new(
+                dc_editor_core::CompletionFrecencyScorer::load_from_dir(&resolve_config_dir(None)),
+            )),
             pty: Arc::new(PtyManager::new()),
             lsp: Arc::new(dc_lsp::LspOrchestrator::new()),
             debug_registry: DebugSessionRegistry::default(),

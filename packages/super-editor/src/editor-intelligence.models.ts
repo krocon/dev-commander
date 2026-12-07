@@ -121,6 +121,39 @@ export interface EditorTextEdit {
   readonly start: EditorPosition;
   readonly end: EditorPosition;
   readonly newText: string;
+  /** When true, start/end columns are 1-based UTF-16 code units (LSP coordinates). */
+  readonly utf16Columns?: boolean;
+}
+
+export interface EditorCompletionLabelDetails {
+  readonly detail?: string;
+  readonly description?: string;
+}
+
+export type EditorCompletionTextEdit =
+  | {
+      readonly kind: 'textEdit';
+      readonly range: { readonly start: EditorPosition; readonly end: EditorPosition };
+      readonly newText: string;
+      readonly utf16Columns?: boolean;
+    }
+  | {
+      readonly kind: 'insertReplace';
+      readonly newText: string;
+      readonly insert: { readonly start: EditorPosition; readonly end: EditorPosition };
+      readonly replace: { readonly start: EditorPosition; readonly end: EditorPosition };
+      readonly utf16Columns?: boolean;
+    };
+
+export interface EditorCompletionRequestOptions {
+  readonly triggerKind?: 1 | 2 | 3;
+  readonly triggerCharacter?: string;
+  readonly secondInvocation?: boolean;
+}
+
+export interface EditorCompletionListResult {
+  readonly isIncomplete: boolean;
+  readonly items: readonly EditorCompletionItem[];
 }
 
 export interface EditorWorkspaceEditPayload {
@@ -130,13 +163,29 @@ export interface EditorWorkspaceEditPayload {
 export interface EditorCompletionItem {
   readonly label: string;
   readonly kind: string;
+  readonly labelDetails?: EditorCompletionLabelDetails;
   readonly detail?: string;
   readonly documentation?: string;
+  readonly sortText?: string;
+  readonly filterText?: string;
+  readonly preselect?: boolean;
+  readonly deprecated?: boolean;
   readonly insertText: string;
   readonly isSnippet?: boolean;
+  readonly textEdit?: EditorCompletionTextEdit;
+  readonly additionalTextEdits?: readonly EditorTextEdit[];
+  readonly commitCharacters?: readonly string[];
   readonly autoImport?: string;
   /** Optional 1-based column on the active line from which replacement should start (used by postfix expansion). */
   readonly replaceStartCol?: number;
+  /** True when the server supports `completionItem/resolve` and full docs/auto-imports are pending. */
+  readonly needsResolve?: boolean;
+  /** Character indices in `label` matching the active prefix for `<mark>` highlighting. */
+  readonly matchIndices?: readonly number[];
+  /** Whether the candidate matches the expected target type at the caret (used in Smart Completion). */
+  readonly matchesExpectedType?: boolean;
+  /** Opaque LSP payload preserved for `completionItem/resolve`. */
+  readonly rawLspItem?: unknown;
 }
 
 export interface EditorSignatureInfo {
@@ -289,7 +338,22 @@ export interface EditorIntelligenceProvider {
     pos: EditorPosition,
     prefix: string,
     filePath?: string,
+    options?: EditorCompletionRequestOptions,
   ): Promise<readonly EditorCompletionItem[]>;
+  provideCompletionList?(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    prefix: string,
+    filePath?: string,
+    options?: EditorCompletionRequestOptions,
+  ): Promise<EditorCompletionListResult>;
+  resolveCompletionItem?(
+    item: EditorCompletionItem,
+    filePath?: string,
+  ): Promise<EditorCompletionItem>;
+  recordCompletionSelection?(language: LanguageId, symbol: string): void;
+  getCompletionTriggerCharacters?(filePath?: string): Promise<readonly string[]>;
   provideHover(
     text: string,
     language: LanguageId,

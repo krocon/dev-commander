@@ -271,6 +271,26 @@ export type ProblemsSeverityFilter = 'all' | 'error' | 'warning' | 'info';
 
 export type InspectionHealth = 'clean' | 'info' | 'warnings' | 'errors';
 
+export type LspCompletionCaseSensitivity = 'firstLetter' | 'all' | 'none';
+
+export interface LspCompletionRankCandidate {
+  readonly label: string;
+  readonly filterText?: string | null;
+  readonly sortText?: string | null;
+  readonly kind?: string | null;
+  readonly scopeDistance?: number | null;
+  readonly matchesExpectedType?: boolean;
+  readonly preselect?: boolean;
+  readonly deprecated?: boolean;
+}
+
+export interface LspScoredCompletion {
+  readonly candidate: LspCompletionRankCandidate;
+  readonly score: number;
+  readonly matchIndices: readonly number[];
+  readonly matched: boolean;
+}
+
 export interface LspBackendApi {
   readonly isDesktopLive?: boolean;
   setWorkspaceRoot?(root: string): void;
@@ -292,6 +312,14 @@ export interface LspBackendApi {
   ): Promise<LspCompletionList | readonly LspCompletionItem[]>;
   resolveCompletionItem?(uri: string, item: LspCompletionItem): Promise<LspCompletionItem>;
   getServerCapabilities?(uri: string): Promise<LspServerCapabilitiesSummary | null>;
+  rankCompletions?(
+    language: string,
+    prefix: string,
+    candidates: readonly LspCompletionRankCandidate[],
+    caseSensitivity?: LspCompletionCaseSensitivity,
+    filterNonMatching?: boolean,
+  ): Promise<readonly LspScoredCompletion[]>;
+  recordCompletionSelection?(language: string, symbol: string): Promise<void>;
   requestHover(uri: string, position: LspPosition): Promise<LspHover | null>;
   requestSignatureHelp?(uri: string, position: LspPosition): Promise<LspSignatureHelp | null>;
   requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;

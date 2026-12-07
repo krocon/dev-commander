@@ -26,6 +26,12 @@ import {
   SplitPaneComponent,
 } from '@dev-commander/ui-kit';
 import {
+  ClientCompletionFrecencyScorer,
+  CompletionCaseSensitivity,
+  findSmartImportInsertLine,
+} from './completion-ranking.helper';
+import {
+  BatchTextEdit,
   BracketColorSpan,
   BufferSummary,
   CreateBufferOptions,
@@ -70,6 +76,7 @@ import {
   EditorCodeActionItem,
   EditorCodeLens,
   EditorCompletionItem,
+  EditorCompletionRequestOptions,
   EditorCoverageLine,
   EditorGitFileStatus,
   EditorGitHunk,
@@ -1068,13 +1075,15 @@ const IS_MAC =
           <dc-editor-completion-popup
             [items]="completionItems()"
             [activeIndex]="completionIndex()"
+            [showDocs]="completionDocsVisible()"
             [anchorLeft]="imeLeftPx()"
             [anchorTop]="imeTopPx()"
             [lineHeightPx]="lineHeightPx()"
             [containerWidth]="viewportWidthPx()"
             [containerHeight]="viewportHeightPx()"
-            (activeIndexChange)="completionIndex.set($event)"
-            (accepted)="acceptCompletion($event)"
+            (activeIndexChange)="onCompletionIndexChange($event)"
+            (accepted)="acceptCompletion($event, 'insert')"
+            (toggleDocs)="toggleCompletionDocs()"
           />
         }
 
@@ -2584,6 +2593,13 @@ export class SuperEditorComponent {
   readonly tagTreeHighlighting = input<boolean>(true);
   readonly tagTreeLevels = input<number>(4);
   readonly tagTreeOpacity = input<number>(0.25);
+  readonly autoPopupEnabled = input<boolean>(true);
+  readonly autoPopupDelayMs = input<number>(60);
+  readonly completionCaseSensitivity = input<CompletionCaseSensitivity>('firstLetter');
+  readonly sortByFrecency = input<boolean>(true);
+  readonly showDocumentationPopup = input<boolean>(true);
+  readonly insertSelectedOnCommitChars = input<boolean>(false);
+  readonly tabAcceptMode = input<'replace' | 'insert'>('replace');
   readonly lineNumberMode = model<LineNumberMode>('absolute');
 
   readonly activeBufferChange = output<BufferSummary | null>();
@@ -2738,6 +2754,16 @@ export class SuperEditorComponent {
   readonly completionOpen = signal<boolean>(false);
   readonly completionItems = signal<readonly EditorCompletionItem[]>([]);
   readonly completionIndex = signal<number>(0);
+  readonly completionDocsVisible = signal<boolean>(true);
+  private completionRawItems: readonly EditorCompletionItem[] = [];
+  private completionIsIncomplete = false;
+  private completionAnchorLine = -1;
+  private completionAnchorCol = 1;
+  private completionAnchorPrefixLen = 0;
+  private completionQuerySeq = 0;
+  private autoPopupTimer: ReturnType<typeof setTimeout> | null = null;
+  private completionResolveTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly clientFrecency = new ClientCompletionFrecencyScorer();
   readonly signatureHelp = signal<EditorSignatureHelp | null>(null);
   readonly hoverCard = signal<EditorHoverCard | null>(null);
   readonly codeActionsOpen = signal<boolean>(false);
@@ -3392,6 +3418,21 @@ export class SuperEditorComponent {
         void this.refreshSecondaryFrame();
       }
     });
+    effect(() => {
+      this.completionDocsVisible.set(this.showDocumentationPopup());
+    });
+    effect(() => {
+      const open = this.completionOpen();
+      const idx = this.completionIndex();
+      if (!open) {
+        if (this.completionResolveTimer !== null) {
+          clearTimeout(this.completionResolveTimer);
+          this.completionResolveTimer = null;
+        }
+        return;
+      }
+      this.scheduleCompletionItemResolve(idx);
+    });
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.dragMode = 'none';
@@ -3407,6 +3448,14 @@ export class SuperEditorComponent {
       if (this.hoverTimer !== null) {
         clearTimeout(this.hoverTimer);
         this.hoverTimer = null;
+      }
+      if (this.autoPopupTimer !== null) {
+        clearTimeout(this.autoPopupTimer);
+        this.autoPopupTimer = null;
+      }
+      if (this.completionResolveTimer !== null) {
+        clearTimeout(this.completionResolveTimer);
+        this.completionResolveTimer = null;
       }
       if (this.pendingPointerMoveFrame !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this.pendingPointerMoveFrame);
@@ -4635,60 +4684,312 @@ export class SuperEditorComponent {
     await this.runSearch();
   }
 
-  // --- IntelliSense, Hover, Peek, Rename, Code Actions (Prompts 023 & 051) ---
+  // --- IntelliSense, Hover, Peek, Rename, Code Actions (Prompts 023, 051, Completion 002) ---
 
-  async triggerCompletions(): Promise<void> {
+  closeCompletionPopup(): void {
+    this.cancelAutoPopupTimer();
+    if (this.completionResolveTimer !== null) {
+      clearTimeout(this.completionResolveTimer);
+      this.completionResolveTimer = null;
+    }
+    this.completionOpen.set(false);
+    this.completionRawItems = [];
+    this.completionIsIncomplete = false;
+    this.completionAnchorLine = -1;
+  }
+
+  toggleCompletionDocs(): void {
+    this.completionDocsVisible.update((v) => !v);
+  }
+
+  onCompletionIndexChange(index: number): void {
+    const len = this.completionItems().length;
+    if (len === 0) return;
+    this.completionIndex.set(Math.max(0, Math.min(len - 1, index)));
+  }
+
+  private cancelAutoPopupTimer(): void {
+    if (this.autoPopupTimer !== null) {
+      clearTimeout(this.autoPopupTimer);
+      this.autoPopupTimer = null;
+    }
+  }
+
+  private isInsideCommentOrString(frame: ViewportFrame, caret: EditorPosition): boolean {
+    const rowIdx = frame.lines.findIndex((l) => l.lineNumber === caret.line);
+    if (rowIdx < 0) return false;
+    const spans = frame.spans[rowIdx] ?? [];
+    const col0 = Math.max(0, caret.column - 2);
+    for (const span of spans) {
+      if (col0 >= span.startCol && col0 < span.endCol) {
+        return span.tokenKind === 'comment' || span.tokenKind === 'string';
+      }
+    }
+    return false;
+  }
+
+  private scheduleCompletionItemResolve(index: number): void {
+    if (this.completionResolveTimer !== null) {
+      clearTimeout(this.completionResolveTimer);
+      this.completionResolveTimer = null;
+    }
+    const items = this.completionItems();
+    const target = items[index];
+    if (!target || !target.needsResolve || !this.intelligence.resolveCompletionItem) {
+      return;
+    }
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+    const seq = this.completionQuerySeq;
+    this.completionResolveTimer = setTimeout(() => {
+      this.completionResolveTimer = null;
+      void this.intelligence.resolveCompletionItem?.(target, filePath).then((resolved) => {
+        if (this.destroyed || !this.completionOpen() || seq !== this.completionQuerySeq) {
+          return;
+        }
+        this.completionRawItems = this.completionRawItems.map((it) =>
+          it.label === target.label && it.kind === target.kind ? resolved : it,
+        );
+        this.completionItems.update((list) =>
+          list.map((it) =>
+            it.label === target.label && it.kind === target.kind
+              ? { ...resolved, matchIndices: it.matchIndices }
+              : it,
+          ),
+        );
+      });
+    }, 80);
+  }
+
+  private filterCompletionItemsLocally(
+    language: LanguageId,
+    wordPrefix: string,
+    rawItems: readonly EditorCompletionItem[],
+  ): readonly EditorCompletionItem[] {
+    const hasPostfix = rawItems.some((item) => item.replaceStartCol !== undefined);
+    const ranked = this.clientFrecency.rankItems(language, wordPrefix, rawItems, {
+      caseSensitivity: this.completionCaseSensitivity(),
+      sortByFrecency: this.sortByFrecency(),
+      filterNonMatching: wordPrefix.length > 0 && !hasPostfix,
+      limit: 120,
+    });
+    return ranked;
+  }
+
+  private refreshOpenCompletionAfterEdit(frame: ViewportFrame, deletedChar: boolean): void {
+    if (!this.completionOpen()) {
+      return;
+    }
+    if (frame.caret.line !== this.completionAnchorLine) {
+      this.closeCompletionPopup();
+      return;
+    }
+    const curRow = frame.lines.find((l) => l.lineNumber === frame.caret.line);
+    const lineText = curRow?.text ?? '';
+    const relCol = Math.max(0, frame.caret.column - 1 - frame.firstCol);
+    const before = lineText.slice(0, relCol);
+    const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
+    const wordPrefix = wordMatch?.[1] ?? '';
+
+    if (frame.caret.column < this.completionAnchorCol) {
+      if (deletedChar && wordPrefix.length > 0) {
+        void this.triggerCompletions({ triggerKind: 3 });
+      } else {
+        this.closeCompletionPopup();
+      }
+      return;
+    }
+
+    if (deletedChar && wordPrefix.length === 0 && !before.endsWith('.') && !before.endsWith(':')) {
+      this.closeCompletionPopup();
+      return;
+    }
+
+    const filtered = this.filterCompletionItemsLocally(
+      frame.language,
+      wordPrefix,
+      this.completionRawItems,
+    );
+    if (filtered.length === 0) {
+      if (this.completionIsIncomplete) {
+        void this.triggerCompletions({ triggerKind: 3 });
+      } else {
+        this.closeCompletionPopup();
+      }
+      return;
+    }
+    this.completionItems.set(filtered);
+    this.completionIndex.set(0);
+
+    if (
+      this.completionIsIncomplete ||
+      (deletedChar && wordPrefix.length < this.completionAnchorPrefixLen)
+    ) {
+      void this.triggerCompletions({ triggerKind: 3 });
+    }
+  }
+
+  async triggerCompletions(options?: EditorCompletionRequestOptions): Promise<void> {
+    this.cancelAutoPopupTimer();
     const frame = this.primaryFrame();
     if (!frame) return;
-    const text = await this.ensureIntelligenceText();
+    const reqSeq = ++this.completionQuerySeq;
+    const text = await this.ensureIntelligenceText(true);
     const curLine = text.split('\n')[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
     const prefixMatch = /([@A-Za-z0-9_$.]*)$/.exec(before);
     const prefix = prefixMatch?.[1] ?? '';
+    const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
+    const wordPrefix = wordMatch?.[1] ?? '';
     const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
-    const items = await this.intelligence.provideCompletions(
-      text,
-      frame.language,
-      frame.caret,
-      prefix,
-      filePath,
-    );
-    this.completionItems.set(items);
+
+    let rawItems: readonly EditorCompletionItem[];
+    let isIncomplete = false;
+
+    if (this.intelligence.provideCompletionList) {
+      const result = await this.intelligence.provideCompletionList(
+        text,
+        frame.language,
+        frame.caret,
+        prefix,
+        filePath,
+        options,
+      );
+      rawItems = result.items;
+      isIncomplete = result.isIncomplete;
+    } else {
+      rawItems = await this.intelligence.provideCompletions(
+        text,
+        frame.language,
+        frame.caret,
+        prefix,
+        filePath,
+        options,
+      );
+    }
+
+    if (this.destroyed || reqSeq !== this.completionQuerySeq) {
+      return;
+    }
+
+    this.completionRawItems = rawItems;
+    this.completionIsIncomplete = isIncomplete;
+    this.completionAnchorLine = frame.caret.line;
+    this.completionAnchorCol = Math.max(1, frame.caret.column - wordPrefix.length);
+    this.completionAnchorPrefixLen = wordPrefix.length;
+
+    const ranked = this.filterCompletionItemsLocally(frame.language, wordPrefix, rawItems);
+    this.completionItems.set(ranked);
     this.completionIndex.set(0);
-    this.completionOpen.set(items.length > 0);
+    this.completionOpen.set(ranked.length > 0);
   }
 
-  async acceptCompletion(item: EditorCompletionItem): Promise<void> {
+  async acceptCompletion(
+    item: EditorCompletionItem,
+    mode: 'insert' | 'replace' = 'insert',
+  ): Promise<void> {
     const id = this.activeBufferId();
     const frame = this.primaryFrame();
     if (!id || !frame || !this.guardWritable()) return;
-    this.completionOpen.set(false);
-    const fullText = await this.ensureIntelligenceText();
-    const curLine = fullText.split('\n')[frame.caret.line - 1] ?? '';
+    this.closeCompletionPopup();
+
+    const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
+    let resolved = item;
+    if (item.needsResolve && this.intelligence.resolveCompletionItem) {
+      try {
+        resolved = await Promise.race([
+          this.intelligence.resolveCompletionItem(item, filePath),
+          new Promise<EditorCompletionItem>((resolve) => setTimeout(() => resolve(item), 250)),
+        ]);
+      } catch {
+        resolved = item;
+      }
+    }
+
+    const fullText = await this.ensureIntelligenceText(true);
+    const lines = fullText.split('\n');
+    const curLine = lines[frame.caret.line - 1] ?? '';
     const before = curLine.slice(0, frame.caret.column - 1);
-    let startCol: number;
-    if (item.replaceStartCol !== undefined) {
-      startCol = Math.max(1, item.replaceStartCol);
+    const after = curLine.slice(frame.caret.column - 1);
+    const leftWordLen = /([A-Za-z0-9_$]*)$/.exec(before)?.[1]?.length ?? 0;
+    const rightWordLen = /^([A-Za-z0-9_$]*)/.exec(after)?.[1]?.length ?? 0;
+
+    let primaryStart: EditorPosition;
+    let primaryEnd: EditorPosition;
+    let primaryText = resolved.insertText;
+    let primaryUtf16 = false;
+
+    if (resolved.textEdit) {
+      primaryUtf16 = Boolean(resolved.textEdit.utf16Columns);
+      primaryText = resolved.isSnippet ? resolved.insertText : resolved.textEdit.newText;
+      if (resolved.textEdit.kind === 'insertReplace') {
+        const chosenRange =
+          mode === 'replace' ? resolved.textEdit.replace : resolved.textEdit.insert;
+        primaryStart = chosenRange.start;
+        primaryEnd = chosenRange.end;
+      } else {
+        primaryStart = resolved.textEdit.range.start;
+        primaryEnd = resolved.textEdit.range.end;
+        if (
+          mode === 'replace' &&
+          rightWordLen > 0 &&
+          primaryEnd.line === frame.caret.line &&
+          primaryEnd.column <= frame.caret.column
+        ) {
+          primaryEnd = {
+            line: frame.caret.line,
+            column: frame.caret.column + rightWordLen,
+          };
+          primaryUtf16 = false;
+        }
+      }
+    } else if (resolved.replaceStartCol !== undefined) {
+      primaryStart = { line: frame.caret.line, column: Math.max(1, resolved.replaceStartCol) };
+      primaryEnd = frame.caret;
     } else {
-      const wordMatch = /([A-Za-z0-9_$]*)$/.exec(before);
-      const replaceLen = wordMatch?.[1]?.length ?? 0;
-      startCol = Math.max(1, frame.caret.column - replaceLen);
+      const startCol = Math.max(1, frame.caret.column - leftWordLen);
+      const endCol = mode === 'replace' ? frame.caret.column + rightWordLen : frame.caret.column;
+      primaryStart = { line: frame.caret.line, column: startCol };
+      primaryEnd = { line: frame.caret.line, column: endCol };
     }
-    let nextFrame = await this.backend.replaceRange(
-      id,
-      { line: frame.caret.line, column: startCol },
-      frame.caret,
-      item.insertText,
-    );
-    if (item.autoImport && !fullText.includes(item.autoImport.trim())) {
-      const importLine = item.autoImport.endsWith('\n') ? item.autoImport : `${item.autoImport}\n`;
-      nextFrame = await this.backend.replaceRange(
-        id,
-        { line: 1, column: 1 },
-        { line: 1, column: 1 },
-        importLine,
-      );
+
+    const batchEdits: BatchTextEdit[] = [];
+
+    if (resolved.additionalTextEdits && resolved.additionalTextEdits.length > 0) {
+      for (const extra of resolved.additionalTextEdits) {
+        batchEdits.push({
+          start: extra.start,
+          end: extra.end,
+          newText: extra.newText,
+          utf16Columns: extra.utf16Columns,
+        });
+      }
+    } else if (resolved.autoImport && !fullText.includes(resolved.autoImport.trim())) {
+      const importLine = resolved.autoImport.endsWith('\n')
+        ? resolved.autoImport
+        : `${resolved.autoImport}\n`;
+      const insertLine = findSmartImportInsertLine(lines, frame.language);
+      batchEdits.push({
+        start: { line: insertLine, column: 1 },
+        end: { line: insertLine, column: 1 },
+        newText: importLine,
+      });
     }
+
+    const primaryIndex = batchEdits.length;
+    batchEdits.push({
+      start: primaryStart,
+      end: primaryEnd,
+      newText: primaryText,
+      utf16Columns: primaryUtf16,
+    });
+
+    const nextFrame = this.backend.applyBatchEdits
+      ? await this.backend.applyBatchEdits(id, batchEdits, primaryIndex)
+      : await this.backend.replaceRange(id, primaryStart, primaryEnd, primaryText);
+
+    this.clientFrecency.recordSelection(frame.language, resolved.label);
+    this.intelligence.recordCompletionSelection?.(frame.language, resolved.label);
+
     this.primaryFrame.set(nextFrame);
     this.promotePreviewTab(id);
     await this.refreshBufferList();
@@ -4955,7 +5256,7 @@ export class SuperEditorComponent {
   }
 
   private async extractSelectionToConstant(bufferId: string, frame: ViewportFrame): Promise<void> {
-    const fullText = await this.ensureIntelligenceText();
+    const fullText = await this.ensureIntelligenceText(true);
     const lines = fullText.split('\n');
     const primaryCaret = frame.carets[0];
     const hasRange =
@@ -6190,34 +6491,77 @@ export class SuperEditorComponent {
 
     // Completion popup keyboard navigation (primary pane)
     if (pane === 'primary' && this.completionOpen() && this.completionItems().length > 0) {
+      const len = this.completionItems().length;
       if (key === 'ArrowDown') {
         event.preventDefault();
-        this.completionIndex.update((i) => (i + 1) % this.completionItems().length);
+        this.completionIndex.update((i) => (i + 1) % len);
         return;
       }
       if (key === 'ArrowUp') {
         event.preventDefault();
-        const len = this.completionItems().length;
         this.completionIndex.update((i) => (i - 1 + len) % len);
         return;
       }
-      if (key === 'Enter' || key === 'Tab') {
+      if (key === 'PageDown') {
         event.preventDefault();
-        const chosen = this.completionItems()[this.completionIndex()];
-        if (chosen) void this.acceptCompletion(chosen);
+        this.completionIndex.update((i) => Math.min(len - 1, i + 8));
         return;
       }
-      if (key === 'Escape') {
+      if (key === 'PageUp') {
         event.preventDefault();
-        this.completionOpen.set(false);
+        this.completionIndex.update((i) => Math.max(0, i - 8));
         return;
+      }
+      if (key === 'Home') {
+        event.preventDefault();
+        this.completionIndex.set(0);
+        return;
+      }
+      if (key === 'End') {
+        event.preventDefault();
+        this.completionIndex.set(len - 1);
+        return;
+      }
+      if ((event.ctrlKey && lower === 'q') || key === 'F1') {
+        event.preventDefault();
+        this.toggleCompletionDocs();
+        return;
+      }
+      if (key === 'Enter') {
+        event.preventDefault();
+        this.lastHandledEnterAt = performance.now();
+        const chosen = this.completionItems()[this.completionIndex()];
+        if (chosen) void this.acceptCompletion(chosen, 'insert');
+        return;
+      }
+      if (key === 'Tab') {
+        event.preventDefault();
+        this.lastHandledTabAt = performance.now();
+        const chosen = this.completionItems()[this.completionIndex()];
+        if (chosen) void this.acceptCompletion(chosen, this.tabAcceptMode());
+        return;
+      }
+      if (
+        key === 'Escape' &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey
+      ) {
+        event.preventDefault();
+        this.closeCompletionPopup();
+        return;
+      }
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        this.closeCompletionPopup();
       }
     }
 
     // IntelliSense, Quick Fix, Peek, Rename
-    if (event.ctrlKey && key === ' ') {
+    if (event.ctrlKey && !event.shiftKey && key === ' ') {
       event.preventDefault();
-      void this.triggerCompletions();
+      const secondInvocation = this.completionOpen();
+      void this.triggerCompletions({ triggerKind: 1, secondInvocation });
       return;
     }
     if ((mod && key === '.') || (event.altKey && key === 'Enter')) {
@@ -6487,6 +6831,12 @@ export class SuperEditorComponent {
       void this.enqueueEdit(async () => {
         const f = await this.backend.deleteBackward(id, viewId);
         this.applyMutatedFrame(pane, id, f);
+        if (pane === 'primary') {
+          this.cancelAutoPopupTimer();
+          if (this.completionOpen()) {
+            this.refreshOpenCompletionAfterEdit(f, true);
+          }
+        }
       });
       return;
     }
@@ -6853,15 +7203,61 @@ export class SuperEditorComponent {
       const id = this.bufferIdForPane(pane);
       if (!id || !this.guardWritable()) return;
       const viewId = this.viewIdForPane(pane);
+
+      // Optional commitCharacters auto-accept (WebStorm setting, off by default)
+      if (
+        pane === 'primary' &&
+        text.length === 1 &&
+        this.completionOpen() &&
+        this.insertSelectedOnCommitChars()
+      ) {
+        const active = this.completionItems()[this.completionIndex()];
+        if (active?.commitCharacters?.includes(text)) {
+          await this.acceptCompletion(active, 'insert');
+          const afterCommit = await this.backend.insertWithAutoClose(id, text, viewId);
+          this.applyMutatedFrame(pane, id, afterCommit);
+          return;
+        }
+      }
+
       const frame =
         text.length === 1
           ? await this.backend.insertWithAutoClose(id, text, viewId)
           : await this.backend.insertText(id, text, viewId);
       this.applyMutatedFrame(pane, id, frame);
+
       if (pane === 'primary') {
-        if (text === '.' || text === ':' || (text === '@' && isJsDocLanguage(frame.language))) {
-          void this.triggerCompletions();
+        const isTriggerChar =
+          text === '.' ||
+          text === ':' ||
+          text === '<' ||
+          (text === '@' && isJsDocLanguage(frame.language));
+        const isIdentifierChar = text.length === 1 && /^[\p{L}\p{N}_$]$/u.test(text);
+
+        if (isTriggerChar) {
+          this.cancelAutoPopupTimer();
+          void this.triggerCompletions({ triggerKind: 2, triggerCharacter: text });
+        } else if (isIdentifierChar) {
+          if (this.completionOpen()) {
+            this.refreshOpenCompletionAfterEdit(frame, false);
+          } else if (
+            this.autoPopupEnabled() &&
+            !this.largeFileMode() &&
+            !this.isInsideCommentOrString(frame, frame.caret)
+          ) {
+            this.cancelAutoPopupTimer();
+            const delay = Math.max(0, Math.min(500, this.autoPopupDelayMs()));
+            this.autoPopupTimer = setTimeout(() => {
+              this.autoPopupTimer = null;
+              if (!this.destroyed && !this.completionOpen()) {
+                void this.triggerCompletions({ triggerKind: 1 });
+              }
+            }, delay);
+          }
         } else if (text === '(' || text === ',') {
+          if (this.completionOpen()) {
+            this.closeCompletionPopup();
+          }
           const full = await this.ensureIntelligenceText();
           const filePath = this.activeBuffer()?.path ?? this.activeBuffer()?.title ?? undefined;
           const sig = await this.intelligence.provideSignatureHelp(
@@ -6871,16 +7267,23 @@ export class SuperEditorComponent {
             filePath,
           );
           this.signatureHelp.set(sig);
+        } else {
+          this.cancelAutoPopupTimer();
+          if (this.completionOpen()) {
+            this.closeCompletionPopup();
+          }
         }
       }
     });
   }
 
-  private async ensureIntelligenceText(): Promise<string> {
+  private async ensureIntelligenceText(forceFresh = false): Promise<string> {
     const id = this.activeBufferId();
     if (!id || this.largeFileMode()) return '';
-    const cached = this.activeBufferFullText();
-    if (cached) return cached;
+    if (!forceFresh) {
+      const cached = this.activeBufferFullText();
+      if (cached) return cached;
+    }
     const text = await this.backend.getBufferText(id);
     if (!this.destroyed && this.activeBufferId() === id) {
       this.activeBufferFullText.set(text);

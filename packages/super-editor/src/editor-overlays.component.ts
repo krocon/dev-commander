@@ -10,6 +10,7 @@ import {
   viewChildren,
 } from '@angular/core';
 import { DcIconComponent, DcSymbolIconComponent } from '@dev-commander/ui-kit';
+import { LabelHighlightSegment, splitLabelForHighlight } from './completion-ranking.helper';
 import { ClipboardHistoryEntry } from './editor-clipboard.service';
 import {
   EditorCodeActionItem,
@@ -20,44 +21,91 @@ import {
   EditorSignatureHelp,
 } from './editor-intelligence.models';
 import { clampOverlayPosition } from './editor-wrap-layout';
+import { DcSafeHtmlDirective } from './safe-html.directive';
+import { renderMarkdownGfm } from './structured-modes';
 
 @Component({
   selector: 'dc-editor-completion-popup',
-  imports: [DcSymbolIconComponent, DcIconComponent],
+  imports: [DcSymbolIconComponent, DcIconComponent, DcSafeHtmlDirective],
   template: `
     <div
       class="ov-completion"
       role="listbox"
       aria-label="Code completion suggestions"
+      [attr.aria-activedescendant]="activeOptionId()"
       [style.left.px]="position().leftPx"
       [style.top.px]="position().topPx"
     >
-      <div class="ov-comp-list">
-        @for (item of items(); track item.label + item.kind; let idx = $index) {
+      <div class="ov-comp-main">
+        <div class="ov-comp-list">
+          @for (
+            item of items();
+            track item.label +
+              ':' +
+              item.kind +
+              ':' +
+              (item.labelDetails?.description ?? '') +
+              ':' +
+              $index;
+            let idx = $index
+          ) {
+            <button
+              #compRow
+              type="button"
+              role="option"
+              class="ov-comp-row"
+              [id]="'dc-comp-opt-' + idx"
+              [class.active]="idx === activeIndex()"
+              [class.deprecated]="item.deprecated"
+              [attr.aria-selected]="idx === activeIndex()"
+              (mouseenter)="activeIndexChange.emit(idx)"
+              (click)="accepted.emit(item)"
+            >
+              <dc-symbol-icon [kind]="item.kind" [size]="14" />
+              <span class="ov-comp-label-wrap">
+                <span class="ov-comp-label">
+                  @for (seg of labelSegments(item); track $index) {
+                    @if (seg.matched) {
+                      <mark class="ov-comp-match">{{ seg.text }}</mark>
+                    } @else {
+                      <span>{{ seg.text }}</span>
+                    }
+                  }
+                </span>
+                @if (item.labelDetails?.detail; as sigDetail) {
+                  <span class="ov-comp-sig">{{ sigDetail }}</span>
+                }
+              </span>
+              @if (secondaryLabel(item); as desc) {
+                <span class="ov-comp-detail">{{ desc }}</span>
+              }
+            </button>
+          }
+        </div>
+        <footer class="ov-comp-footer">
+          <span class="ov-comp-hint">Enter: Insert · Tab: Replace</span>
           <button
             type="button"
-            role="option"
-            class="ov-comp-row"
-            [class.active]="idx === activeIndex()"
-            [attr.aria-selected]="idx === activeIndex()"
-            (mouseenter)="activeIndexChange.emit(idx)"
-            (click)="accepted.emit(item)"
+            class="ov-comp-docs-toggle"
+            [attr.aria-pressed]="showDocs()"
+            aria-label="Toggle documentation panel (Ctrl+Q)"
+            (click)="toggleDocs.emit()"
           >
-            <dc-symbol-icon [kind]="item.kind" [size]="14" />
-            <span class="ov-comp-label">{{ item.label }}</span>
-            @if (item.detail) {
-              <span class="ov-comp-detail">{{ item.detail }}</span>
-            }
+            <dc-icon name="info" [size]="11" />
+            <span>Docs</span>
           </button>
-        }
+        </footer>
       </div>
-      @if (activeItem()?.documentation; as docs) {
+      @if (showDocs() && activeDocsHtml(); as docsHtml) {
         <aside class="ov-comp-docs" aria-label="Suggestion documentation">
           <div class="ov-comp-docs-head">
             <dc-icon name="info" [size]="12" tone="accent" />
-            <span>{{ activeItem()?.label }}</span>
+            <span class="ov-comp-docs-title">{{ activeItem()?.label }}</span>
           </div>
-          <pre class="ov-comp-docs-body">{{ docs }}</pre>
+          @if (activeItem()?.detail; as activeDetail) {
+            <div class="ov-comp-docs-sig">{{ activeDetail }}</div>
+          }
+          <div class="ov-comp-docs-body" [dcSafeHtml]="docsHtml"></div>
         </aside>
       }
     </div>
@@ -67,7 +115,7 @@ import { clampOverlayPosition } from './editor-wrap-layout';
       position: absolute;
       z-index: 50;
       display: flex;
-      max-width: 560px;
+      max-width: 620px;
       background: var(--dc-bg-surface);
       color: var(--dc-text);
       border: 1px solid var(--dc-border);
@@ -76,9 +124,15 @@ import { clampOverlayPosition } from './editor-wrap-layout';
       overflow: hidden;
     }
 
+    .ov-comp-main {
+      display: flex;
+      flex-direction: column;
+      width: 320px;
+      min-width: 0;
+    }
+
     .ov-comp-list {
-      width: 280px;
-      max-height: 220px;
+      max-height: 224px;
       overflow-y: auto;
       padding: 4px;
       display: flex;
@@ -106,13 +160,35 @@ import { clampOverlayPosition } from './editor-wrap-layout';
       background: var(--dc-bg-selected);
     }
 
+    .ov-comp-row.deprecated .ov-comp-label {
+      text-decoration: line-through;
+      opacity: 0.72;
+    }
+
+    .ov-comp-label-wrap {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
     .ov-comp-label {
       font-family: var(--dc-font-mono);
       font-weight: 600;
+      white-space: nowrap;
     }
 
-    .ov-comp-detail {
-      margin-left: auto;
+    .ov-comp-match {
+      background: var(--ed-match-bg);
+      color: var(--ed-match-fg);
+      font-weight: 700;
+      border-radius: 2px;
+      padding: 0;
+    }
+
+    .ov-comp-sig {
+      font-family: var(--dc-font-mono);
       font-size: 11px;
       color: var(--dc-text-muted);
       overflow: hidden;
@@ -120,11 +196,55 @@ import { clampOverlayPosition } from './editor-wrap-layout';
       white-space: nowrap;
     }
 
+    .ov-comp-detail {
+      margin-left: auto;
+      padding-left: 8px;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex-shrink: 1;
+      max-width: 130px;
+    }
+
+    .ov-comp-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 3px 8px;
+      border-top: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+    }
+
+    .ov-comp-docs-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      border: 1px solid var(--dc-border-subtle);
+      background: transparent;
+      color: var(--dc-text-muted);
+      border-radius: var(--dc-radius-sm);
+      padding: 1px 5px;
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .ov-comp-docs-toggle:hover,
+    .ov-comp-docs-toggle[aria-pressed='true'] {
+      color: var(--dc-text);
+      border-color: var(--dc-accent);
+    }
+
     .ov-comp-docs {
-      width: 240px;
+      width: 268px;
+      max-height: 252px;
+      overflow-y: auto;
       border-left: 1px solid var(--dc-border-subtle);
       background: var(--dc-bg-surface-alt);
-      padding: 8px;
+      padding: 8px 10px;
       font-size: 11px;
     }
 
@@ -133,21 +253,61 @@ import { clampOverlayPosition } from './editor-wrap-layout';
       align-items: center;
       gap: 5px;
       font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .ov-comp-docs-title {
+      font-family: var(--dc-font-mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ov-comp-docs-sig {
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text);
+      background: var(--dc-bg-surface);
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      padding: 3px 6px;
       margin-bottom: 6px;
+      word-break: break-word;
     }
 
     .ov-comp-docs-body {
       margin: 0;
-      white-space: pre-wrap;
-      font-family: var(--dc-font-mono);
       font-size: 11px;
+      line-height: 1.45;
       color: var(--dc-text-muted);
+      word-break: break-word;
+    }
+
+    .ov-comp-docs-body :is(p, ul, ol, pre) {
+      margin: 0 0 6px;
+    }
+
+    .ov-comp-docs-body code {
+      font-family: var(--dc-font-mono);
+      font-size: 10.5px;
+      background: var(--dc-bg-surface);
+      padding: 0 3px;
+      border-radius: 3px;
+    }
+
+    .ov-comp-docs-body pre {
+      background: var(--dc-bg-surface);
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      padding: 5px 6px;
+      overflow-x: auto;
     }
   `,
 })
 export class EditorCompletionPopupComponent {
   readonly items = input.required<readonly EditorCompletionItem[]>();
   readonly activeIndex = input<number>(0);
+  readonly showDocs = input<boolean>(true);
   readonly anchorLeft = input<number>(72);
   readonly anchorTop = input<number>(28);
   readonly lineHeightPx = input<number>(20);
@@ -155,20 +315,66 @@ export class EditorCompletionPopupComponent {
   readonly containerHeight = input<number>(500);
   readonly activeIndexChange = output<number>();
   readonly accepted = output<EditorCompletionItem>();
+  readonly toggleDocs = output<void>();
+
+  private readonly rowRefs = viewChildren<ElementRef<HTMLButtonElement>>('compRow');
 
   readonly activeItem = computed(() => this.items()[this.activeIndex()] ?? this.items()[0] ?? null);
+  readonly activeOptionId = computed(() =>
+    this.items().length > 0 ? `dc-comp-opt-${Math.max(0, this.activeIndex())}` : null,
+  );
+  readonly activeDocsHtml = computed(() => {
+    const item = this.activeItem();
+    const docs = item?.documentation?.trim();
+    if (!docs) {
+      return '';
+    }
+    return renderMarkdownGfm(docs).html;
+  });
+
   readonly position = computed(() => {
-    const hasDocs = Boolean(this.activeItem()?.documentation);
+    const hasDocs = this.showDocs() && Boolean(this.activeDocsHtml());
     return clampOverlayPosition(
       this.anchorLeft(),
       this.anchorTop(),
       this.lineHeightPx(),
-      hasDocs ? 520 : 288,
-      230,
+      hasDocs ? 592 : 324,
+      256,
       this.containerWidth(),
       this.containerHeight(),
     );
   });
+
+  constructor() {
+    effect(() => {
+      const idx = this.activeIndex();
+      const rows = this.rowRefs();
+      const target = rows[idx]?.nativeElement;
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  }
+
+  labelSegments(item: EditorCompletionItem): readonly LabelHighlightSegment[] {
+    return splitLabelForHighlight(item.label, item.matchIndices);
+  }
+
+  secondaryLabel(item: EditorCompletionItem): string | null {
+    if (item.labelDetails?.description) {
+      return item.labelDetails.description;
+    }
+    if (item.autoImport) {
+      const fromMatch = /from\s+['"]([^'"]+)['"]/.exec(item.autoImport);
+      if (fromMatch?.[1]) {
+        return fromMatch[1];
+      }
+    }
+    if (!item.labelDetails?.detail && item.detail) {
+      return item.detail;
+    }
+    return null;
+  }
 }
 
 @Component({

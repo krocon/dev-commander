@@ -7,10 +7,11 @@
 use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
 use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
-    BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition, EditorSession,
-    EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection, MoveGranularity,
-    SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words,
-    compute_sticky_lines, extract_structure_outline, parse_syntax_tree, search_document,
+    BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
+    DecorationKind, Document, EditorPosition, EditorSession, EncodingKind, FoldRange, IndentStyle,
+    LanguageId, LineEnding, MoveDirection, MoveGranularity, ScoredCompletion, SearchMatch,
+    SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words, compute_sticky_lines,
+    extract_structure_outline, parse_syntax_tree, search_document,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -116,6 +117,11 @@ pub enum EditorEditRequest {
         start: EditorPosition,
         end: EditorPosition,
         text: String,
+    },
+    ApplyBatchEdits {
+        edits: Vec<BatchTextEdit>,
+        #[serde(default)]
+        primary_index: Option<usize>,
     },
     MoveSelectedText {
         target: EditorPosition,
@@ -603,6 +609,12 @@ pub async fn editor_apply_edit(
             }
             EditorEditRequest::ReplaceRange { start, end, text } => {
                 view.replace_pos_range(start, end, &text);
+            }
+            EditorEditRequest::ApplyBatchEdits {
+                edits,
+                primary_index,
+            } => {
+                view.apply_batch_edits(&edits, primary_index);
             }
             EditorEditRequest::MoveSelectedText { target, copy_only } => {
                 view.move_selected_text(target, copy_only);
@@ -1158,6 +1170,52 @@ pub async fn editor_get_buffer_sticky_lines(
             top_line,
             max_sticky.unwrap_or(5),
         ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_rank_completions(
+    language: String,
+    prefix: String,
+    candidates: Vec<CompletionCandidate>,
+    case_sensitivity: Option<CompletionCaseSensitivity>,
+    filter_non_matching: Option<bool>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<ScoredCompletion>> {
+    let frecency = Arc::clone(&state.frecency);
+    tokio::task::spawn_blocking(move || {
+        let guard = frecency.lock().map_err(|_| lock_err())?;
+        Ok(guard.rank_candidates_with_options(
+            &language,
+            &prefix,
+            &candidates,
+            case_sensitivity.unwrap_or_default(),
+            filter_non_matching.unwrap_or(true),
+        ))
+    })
+    .await
+    .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn editor_record_completion_selection(
+    language: String,
+    symbol: String,
+    config_dir: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let frecency = Arc::clone(&state.frecency);
+    tokio::task::spawn_blocking(move || {
+        let snapshot = {
+            let mut guard = frecency.lock().map_err(|_| lock_err())?;
+            guard.record_selection(&language, &symbol);
+            guard.clone()
+        };
+        let dir = resolve_config_dir(config_dir);
+        let _ = snapshot.save_to_dir(&dir);
+        Ok(())
     })
     .await
     .map_err(join_err)?

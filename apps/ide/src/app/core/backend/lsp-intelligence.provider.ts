@@ -1,7 +1,9 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
+import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/analysis-service';
 import {
   LspCompletionContext,
   LspCompletionItem,
+  LspCompletionTextEdit,
   LspServerCapabilitiesSummary,
   LspService,
   LspTextEdit,
@@ -10,10 +12,14 @@ import {
   sameFsPath,
 } from '@dev-commander/ide-workbench/lsp-service';
 import {
+  ClientCompletionFrecencyScorer,
   DefaultEditorIntelligenceProvider,
   EditorCodeActionItem,
   EditorCodeLens,
   EditorCompletionItem,
+  EditorCompletionListResult,
+  EditorCompletionRequestOptions,
+  EditorCompletionTextEdit,
   EditorHoverCard,
   EditorInlayHint,
   EditorIntelligenceProvider,
@@ -52,6 +58,82 @@ function fromLspTextEdit(edit: LspTextEdit): EditorTextEdit {
     start: { line: edit.range.start.line + 1, column: edit.range.start.character + 1 },
     end: { line: edit.range.end.line + 1, column: edit.range.end.character + 1 },
     newText: edit.newText,
+    utf16Columns: true,
+  };
+}
+
+function fromLspCompletionTextEdit(
+  edit: LspCompletionTextEdit | null | undefined,
+): EditorCompletionTextEdit | undefined {
+  if (!edit) {
+    return undefined;
+  }
+  if (edit.kind === 'insertReplace') {
+    return {
+      kind: 'insertReplace',
+      newText: edit.newText,
+      insert: {
+        start: { line: edit.insert.start.line + 1, column: edit.insert.start.character + 1 },
+        end: { line: edit.insert.end.line + 1, column: edit.insert.end.character + 1 },
+      },
+      replace: {
+        start: { line: edit.replace.start.line + 1, column: edit.replace.start.character + 1 },
+        end: { line: edit.replace.end.line + 1, column: edit.replace.end.character + 1 },
+      },
+      utf16Columns: true,
+    };
+  }
+  return {
+    kind: 'textEdit',
+    newText: edit.newText,
+    range: {
+      start: { line: edit.range.start.line + 1, column: edit.range.start.character + 1 },
+      end: { line: edit.range.end.line + 1, column: edit.range.end.character + 1 },
+    },
+    utf16Columns: true,
+  };
+}
+
+function stripSnippetPlaceholdersForBasicInsert(raw: string): string {
+  return raw.replace(/\$\{\d+:([^}]*)\}/g, '$1').replace(/\$\d+/g, '');
+}
+
+function mapLspItemToEditorItem(
+  item: LspCompletionItem,
+  supportsResolve: boolean,
+): EditorCompletionItem {
+  const mappedTextEdit = fromLspCompletionTextEdit(item.textEdit);
+  const rawInsert = mappedTextEdit?.newText ?? item.insertText ?? item.label;
+  const additionalTextEdits =
+    item.additionalTextEdits.length > 0 ? item.additionalTextEdits.map(fromLspTextEdit) : undefined;
+  const needsResolve =
+    supportsResolve && (item.data !== undefined || (!item.documentation && !additionalTextEdits));
+
+  return {
+    label: item.label,
+    kind: item.kind,
+    labelDetails: item.labelDetails
+      ? {
+          detail: item.labelDetails.detail ?? undefined,
+          description: item.labelDetails.description ?? undefined,
+        }
+      : undefined,
+    detail: item.detail ?? item.labelDetails?.detail ?? undefined,
+    documentation: item.documentation ?? undefined,
+    sortText: item.sortText ?? undefined,
+    filterText: item.filterText ?? undefined,
+    preselect: item.preselect ?? false,
+    deprecated: item.deprecated ?? false,
+    insertText:
+      item.insertTextFormat === 2 ? stripSnippetPlaceholdersForBasicInsert(rawInsert) : rawInsert,
+    isSnippet: item.insertTextFormat === 2,
+    textEdit: mappedTextEdit,
+    additionalTextEdits,
+    commitCharacters:
+      item.commitCharacters && item.commitCharacters.length > 0 ? item.commitCharacters : undefined,
+    autoImport: item.additionalTextEdits[0]?.newText,
+    needsResolve,
+    rawLspItem: item,
   };
 }
 
@@ -90,7 +172,9 @@ export function hashTextContentFnv1a(text: string): string {
 @Injectable({ providedIn: 'root' })
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
+  private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private readonly fallback = new DefaultEditorIntelligenceProvider();
+  private readonly localFrecency = new ClientCompletionFrecencyScorer();
   private readonly inlayCache = new Map<string, readonly EditorInlayHint[]>();
   private readonly inlayFetchKey = new Map<string, string>();
   private readonly lensCache = new Map<string, readonly EditorCodeLens[]>();
@@ -129,14 +213,199 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     return this.lsp.getServerCapabilities(filePath);
   }
 
-  async resolveCompletionItem(
-    filePath: string,
-    item: LspCompletionItem,
-  ): Promise<LspCompletionItem> {
-    if (!this.lsp.isDesktopLive() || !filePath) {
-      return item;
+  async getCompletionTriggerCharacters(filePath?: string): Promise<readonly string[]> {
+    if (!filePath || !this.lsp.isDesktopLive()) {
+      return ['.', ':', '@', '/', '<'];
     }
-    return this.lsp.resolveCompletionItem(filePath, item);
+    const caps = await this.lsp.getServerCapabilities(filePath);
+    return caps && caps.completionTriggerCharacters.length > 0
+      ? caps.completionTriggerCharacters
+      : ['.', ':', '@', '/', '<'];
+  }
+
+  async resolveCompletionItem(
+    item: EditorCompletionItem,
+    filePath?: string,
+  ): Promise<EditorCompletionItem> {
+    if (!this.lsp.isDesktopLive() || !filePath || !item.rawLspItem) {
+      return { ...item, needsResolve: false };
+    }
+    try {
+      const resolvedLsp = await this.lsp.resolveCompletionItem(
+        filePath,
+        item.rawLspItem as LspCompletionItem,
+      );
+      const mapped = mapLspItemToEditorItem(resolvedLsp, false);
+      return {
+        ...item,
+        ...mapped,
+        matchIndices: item.matchIndices,
+        needsResolve: false,
+      };
+    } catch {
+      return { ...item, needsResolve: false };
+    }
+  }
+
+  recordCompletionSelection(language: LanguageId, symbol: string): void {
+    this.localFrecency.recordSelection(language, symbol);
+    void this.lsp.recordCompletionSelection(language, symbol);
+  }
+
+  async provideCompletionList(
+    text: string,
+    language: LanguageId,
+    pos: EditorPosition,
+    prefix: string,
+    filePath?: string,
+    options?: EditorCompletionRequestOptions,
+  ): Promise<EditorCompletionListResult> {
+    const reqSeq = ++this.completionRequestSeq;
+
+    const jsDocTags = buildJsDocTagCompletions(text, language, pos);
+    if (jsDocTags.length > 0) {
+      return { isIncomplete: false, items: jsDocTags };
+    }
+
+    const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
+    const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
+    const wordPrefix = (/([A-Za-z0-9_$]*)$/.exec(prefix)?.[1] ?? '').trim();
+
+    let isIncomplete = false;
+    let combined: EditorCompletionItem[] = [...postfix];
+
+    if (this.isLanguageLspEnabled(language) && filePath) {
+      try {
+        // Flush any pending debounced didChange BEFORE querying completions so the server
+        // always observes the exact latest buffer content at the caret (eliminating the 250 ms race).
+        await this.lsp.flushDocumentSync(filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+
+        const caps = await this.lsp.getServerCapabilities(filePath);
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+
+        const effectiveContext: LspCompletionContext = options?.triggerKind
+          ? {
+              triggerKind: options.triggerKind,
+              triggerCharacter: options.triggerCharacter ?? null,
+            }
+          : inferCompletionContext(lineBefore, caps?.completionTriggerCharacters);
+        const completionList = await this.lsp.requestCompletion(
+          filePath,
+          toLspPos(pos),
+          effectiveContext,
+        );
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+
+        isIncomplete = completionList.isIncomplete;
+        const supportsResolve = Boolean(caps?.completionResolveProvider);
+        if (completionList.items.length > 0) {
+          const mapped = completionList.items.map((item) =>
+            mapLspItemToEditorItem(item, supportsResolve),
+          );
+          combined = [...postfix, ...mapped];
+        }
+      } catch {
+        if (reqSeq !== this.completionRequestSeq) {
+          return { isIncomplete: false, items: [] };
+        }
+        // Fall through to local intelligence when server is warming up or unavailable.
+      }
+    }
+
+    if (combined.length === postfix.length) {
+      const localItems = await this.fallback.provideCompletions(text, language, pos, prefix);
+      combined = [...postfix, ...localItems];
+    }
+
+    // WebStorm Level 2 completion (second Ctrl+Space): merge unimported workspace index symbols.
+    if (options?.secondInvocation && this.codeAnalysisBackend) {
+      const wsRoot = this.lsp.workspaceRoot();
+      if (wsRoot) {
+        try {
+          const hits = await this.codeAnalysisBackend.searchSymbols(wsRoot, wordPrefix, 40);
+          if (reqSeq !== this.completionRequestSeq) {
+            return { isIncomplete: false, items: [] };
+          }
+          const existingLabels = new Set(combined.map((i) => i.label));
+          for (const hit of hits) {
+            if (existingLabels.has(hit.name)) continue;
+            existingLabels.add(hit.name);
+            combined.push({
+              label: hit.name,
+              kind: hit.kind.toLowerCase(),
+              labelDetails: {
+                detail: hit.signature ?? undefined,
+                description: hit.relPath,
+              },
+              detail: hit.signature ?? `Workspace symbol (${hit.relPath})`,
+              documentation: `Indexed symbol from \`${hit.relPath}:${hit.line}\``,
+              insertText: hit.name,
+            });
+          }
+        } catch {
+          // Ignore workspace index unavailability on second invocation
+        }
+      }
+    }
+
+    // Rank through Rust CompletionFrecencyScorer when available on desktop, else local scorer.
+    if (combined.length > 0 && this.lsp.isDesktopLive()) {
+      const candidates = combined.map((c) => ({
+        label: c.label,
+        filterText: c.filterText ?? null,
+        sortText: c.sortText ?? null,
+        kind: c.kind,
+        scopeDistance: null,
+        matchesExpectedType: Boolean(c.matchesExpectedType),
+        preselect: Boolean(c.preselect),
+        deprecated: Boolean(c.deprecated),
+      }));
+      const ranked = await this.lsp.rankCompletions(
+        language,
+        wordPrefix,
+        candidates,
+        'none',
+        false,
+      );
+      if (reqSeq !== this.completionRequestSeq) {
+        return { isIncomplete: false, items: [] };
+      }
+      if (ranked && ranked.length > 0) {
+        const byLabel = new Map<string, EditorCompletionItem[]>();
+        for (const item of combined) {
+          const list = byLabel.get(item.label) ?? [];
+          list.push(item);
+          byLabel.set(item.label, list);
+        }
+        const ordered: EditorCompletionItem[] = [];
+        for (const scored of ranked) {
+          const bucket = byLabel.get(scored.candidate.label);
+          const next = bucket?.shift();
+          if (next) {
+            ordered.push({ ...next, matchIndices: scored.matchIndices });
+          }
+        }
+        if (ordered.length > 0) {
+          return { isIncomplete, items: ordered };
+        }
+      }
+    }
+
+    return {
+      isIncomplete,
+      items: this.localFrecency.rankItems(language, wordPrefix, combined, {
+        caseSensitivity: 'none',
+        filterNonMatching: false,
+        limit: 200,
+      }),
+    };
   }
 
   async provideCompletions(
@@ -145,66 +414,10 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     pos: EditorPosition,
     prefix: string,
     filePath?: string,
-    context?: LspCompletionContext,
+    options?: EditorCompletionRequestOptions,
   ): Promise<readonly EditorCompletionItem[]> {
-    const reqSeq = ++this.completionRequestSeq;
-
-    const jsDocTags = buildJsDocTagCompletions(text, language, pos);
-    if (jsDocTags.length > 0) {
-      return jsDocTags;
-    }
-
-    const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
-    const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
-
-    if (this.isLanguageLspEnabled(language) && filePath) {
-      try {
-        // Flush any pending debounced didChange BEFORE querying completions so the server
-        // always observes the exact latest buffer content at the caret (eliminating the 250 ms race).
-        await this.lsp.flushDocumentSync(filePath);
-        if (reqSeq !== this.completionRequestSeq) {
-          return [];
-        }
-
-        const caps = await this.lsp.getServerCapabilities(filePath);
-        if (reqSeq !== this.completionRequestSeq) {
-          return [];
-        }
-
-        const effectiveContext =
-          context ?? inferCompletionContext(lineBefore, caps?.completionTriggerCharacters);
-        const completionList = await this.lsp.requestCompletion(
-          filePath,
-          toLspPos(pos),
-          effectiveContext,
-        );
-        if (reqSeq !== this.completionRequestSeq) {
-          return [];
-        }
-
-        if (completionList.items.length > 0) {
-          const mapped: EditorCompletionItem[] = completionList.items.slice(0, 40).map((item) => ({
-            label: item.label,
-            kind: item.kind,
-            detail: item.detail ?? item.labelDetails?.detail ?? undefined,
-            documentation: item.documentation ?? undefined,
-            insertText: (item.insertText ?? item.label)
-              .replace(/\$\{\d+:([^}]*)\}/g, '$1')
-              .replace(/\$\d+/g, ''),
-            isSnippet: item.insertTextFormat === 2,
-            autoImport: item.additionalTextEdits[0]?.newText,
-          }));
-          return [...postfix, ...mapped];
-        }
-      } catch {
-        if (reqSeq !== this.completionRequestSeq) {
-          return [];
-        }
-        // Fall through to local intelligence when server is warming up or unavailable.
-      }
-    }
-
-    return this.fallback.provideCompletions(text, language, pos, prefix);
+    const result = await this.provideCompletionList(text, language, pos, prefix, filePath, options);
+    return result.items;
   }
 
   async provideHover(

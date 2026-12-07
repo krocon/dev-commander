@@ -437,6 +437,17 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
             signatureHelpRetriggerCharacters: [','],
             incrementalSync: true,
           };
+        case 'editor_rank_completions':
+          return [
+            {
+              candidate: { label: 'map' },
+              score: 120,
+              matchIndices: [0, 1, 2],
+              matched: true,
+            },
+          ];
+        case 'editor_record_completion_selection':
+          return null;
         case 'sql_export_result_dialect':
           return 'INSERT INTO t VALUES (1);';
         case 'docker_stream_logs':
@@ -491,6 +502,8 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       additionalTextEdits: [],
     });
     await lsp.getServerCapabilities('file:///repo/a.ts');
+    await lsp.rankCompletions('typeScript', 'map', [{ label: 'map' }], 'firstLetter', true);
+    await lsp.recordCompletionSelection('typeScript', 'map');
 
     const db = new TauriDatabaseBackend();
     await db.splitStatements('SELECT 1; SELECT 2;', 'postgres');
@@ -612,6 +625,26 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       'lsp_server_capabilities',
       {
         uri: 'file:///repo/a.ts',
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'editor_rank_completions',
+      {
+        language: 'typeScript',
+        prefix: 'map',
+        candidates: [{ label: 'map' }],
+        caseSensitivity: 'firstLetter',
+        filterNonMatching: true,
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'editor_record_completion_selection',
+      {
+        language: 'typeScript',
+        symbol: 'map',
+        configDir: null,
       },
       undefined,
     );

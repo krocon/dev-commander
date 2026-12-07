@@ -1,3 +1,4 @@
+export * from './completion-ranking.helper';
 export * from './editor-backend.api';
 export * from './editor-context-menus.helper';
 export * from './editor-hit-test';

@@ -74,6 +74,18 @@ impl Caret {
     }
 }
 
+/// Single replacement edit inside an atomic multi-edit transaction (e.g. completion + auto-import).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTextEdit {
+    pub start: EditorPosition,
+    pub end: EditorPosition,
+    pub new_text: String,
+    /// When `true`, `start.column` and `end.column` are 1-based UTF-16 code-unit columns (LSP coordinates).
+    #[serde(default)]
+    pub utf16_columns: bool,
+}
+
 /// Indentation settings for a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -542,6 +554,70 @@ impl EditorSession {
         let deltas = self.apply_document_edits(vec![(a, b, text.to_owned())], CoalesceKind::None);
         if let Some(&(from, _, inserted)) = deltas.first() {
             let pos = self.document.char_to_pos(from + inserted);
+            self.carets = vec![Caret::at(pos)];
+            self.block_selection = None;
+        }
+    }
+
+    /// Converts a 1-based `(line, utf16_column)` LSP position into a 1-based Unicode scalar [`EditorPosition`].
+    #[must_use]
+    pub fn utf16_pos_to_scalar_pos(&self, pos: EditorPosition) -> EditorPosition {
+        let line_idx = pos
+            .line
+            .saturating_sub(1)
+            .min(self.line_count().saturating_sub(1));
+        let target_utf16 = pos.column.saturating_sub(1);
+        let line_text = self.document.line_text(line_idx);
+        let mut utf16_seen = 0_usize;
+        let mut scalar_col = 0_usize;
+        for ch in line_text.chars() {
+            if utf16_seen >= target_utf16 {
+                break;
+            }
+            utf16_seen = utf16_seen.saturating_add(ch.len_utf16());
+            scalar_col += 1;
+        }
+        EditorPosition::new(line_idx + 1, scalar_col + 1)
+    }
+
+    /// Applies multiple text edits (e.g. primary completion replacement + LSP `additionalTextEdits`
+    /// auto-imports) in a **single atomic undo transaction**.
+    ///
+    /// When `primary_index` is given, places the primary caret at the exact mapped end offset of
+    /// that edit (even if additional edits inserted lines above it).
+    pub fn apply_batch_edits(&mut self, edits: &[BatchTextEdit], primary_index: Option<usize>) {
+        if self.read_only || edits.is_empty() {
+            return;
+        }
+
+        let mut char_edits: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+        let mut primary_old_end: Option<usize> = None;
+
+        for (idx, edit) in edits.iter().enumerate() {
+            let start_pos = if edit.utf16_columns {
+                self.utf16_pos_to_scalar_pos(edit.start)
+            } else {
+                edit.start
+            };
+            let end_pos = if edit.utf16_columns {
+                self.utf16_pos_to_scalar_pos(edit.end)
+            } else {
+                edit.end
+            };
+            let s = self.document.pos_to_char(start_pos);
+            let e = self.document.pos_to_char(end_pos);
+            let (a, b) = if s <= e { (s, e) } else { (e, s) };
+            if primary_index == Some(idx) {
+                primary_old_end = Some(b);
+            }
+            char_edits.push((a, b, edit.new_text.clone()));
+        }
+
+        let deltas = self.apply_document_edits(char_edits, CoalesceKind::None);
+        if let Some(old_end) = primary_old_end {
+            let map = EditMap::new(&deltas);
+            let mapped = map.map(old_end, Bias::Right);
+            let pos = self.document.char_to_pos(mapped);
             self.carets = vec![Caret::at(pos)];
             self.block_selection = None;
         }
@@ -1641,5 +1717,43 @@ mod tests {
         std::fs::write(&ts_path, "export const x = 42;\n").expect("write ts");
         let ts_session = EditorSession::open_file(&ts_path, None).expect("open ts");
         assert_eq!(ts_session.text(), "export const x = 42;\n");
+    }
+
+    #[test]
+    fn apply_batch_edits_handles_utf16_emojis_auto_import_and_single_undo() {
+        let original = "#!/usr/bin/env node\nimport { a } from './a';\n\nconst 🚀ü = comp;\n";
+        let mut session = EditorSession::from_text(original);
+
+        // Line 4: "const " (6) + "🚀" (2 UTF-16 units) + "ü" (1) + " = " (3) = 12 UTF-16 -> col 13 (1-based)
+        // "comp" spans UTF-16 cols 13..17 (1-based)
+        session.apply_batch_edits(
+            &[
+                BatchTextEdit {
+                    start: EditorPosition::new(3, 1),
+                    end: EditorPosition::new(3, 1),
+                    new_text: "import { computeTotal } from './math';\n".to_owned(),
+                    utf16_columns: true,
+                },
+                BatchTextEdit {
+                    start: EditorPosition::new(4, 13),
+                    end: EditorPosition::new(4, 17),
+                    new_text: "computeTotal".to_owned(),
+                    utf16_columns: true,
+                },
+            ],
+            Some(1),
+        );
+
+        assert_eq!(
+            session.text(),
+            "#!/usr/bin/env node\nimport { a } from './a';\nimport { computeTotal } from './math';\n\nconst 🚀ü = computeTotal;\n"
+        );
+        // Caret should be right after "computeTotal" on shifted line 5!
+        // Scalar col: "const " (6) + "🚀" (1) + "ü" (1) + " = " (3) + "computeTotal" (12) = 23 -> 1-based col 24
+        assert_eq!(session.primary_caret().head, EditorPosition::new(5, 24));
+
+        // A single undo reverts BOTH the completion and the auto-import!
+        assert!(session.undo());
+        assert_eq!(session.text(), original);
     }
 }

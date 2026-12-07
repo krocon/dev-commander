@@ -84,6 +84,10 @@
   --ed-inlay-bg: rgba(100, 116, 139, 0.14);
   --ed-inlay-fg: var(--dc-text-muted);
   --ed-ghost-fg: rgba(100, 116, 139, 0.65);
+  --ed-match-fg: var(--dc-accent);
+  --ed-match-bg: color-mix(in srgb, var(--dc-accent) 16%, transparent);
+  --ed-snippet-tabstop: color-mix(in srgb, var(--dc-accent) 18%, transparent);
+  --ed-snippet-tabstop-active: color-mix(in srgb, var(--dc-accent) 32%, transparent);
   --ed-minimap-slider: rgba(100, 116, 139, 0.16);
   --dc-icon-stroke-width: 1.45;
   --ed-diff-added: rgba(32, 138, 60, 0.14);

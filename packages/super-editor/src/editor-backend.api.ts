@@ -89,6 +89,14 @@ export interface EditorPosition {
   column: number;
 }
 
+export interface BatchTextEdit {
+  readonly start: EditorPosition;
+  readonly end: EditorPosition;
+  readonly newText: string;
+  /** When true, columns are 1-based UTF-16 code units (LSP coordinates). */
+  readonly utf16Columns?: boolean;
+}
+
 export interface Caret {
   anchor: EditorPosition;
   head: EditorPosition;
@@ -343,6 +351,12 @@ export interface EditorBackendApi {
     start: EditorPosition,
     end: EditorPosition,
     text: string,
+    viewId?: EditorViewId,
+  ): Promise<ViewportFrame>;
+  applyBatchEdits?(
+    bufferId: string,
+    edits: readonly BatchTextEdit[],
+    primaryIndex?: number,
     viewId?: EditorViewId,
   ): Promise<ViewportFrame>;
   replaceSingleMatch(
@@ -2067,6 +2081,82 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       buf.text = buf.text.slice(0, lo) + normalized + buf.text.slice(hi);
       const endPos = offsetToPos(buf.text, lo + normalized.length);
       buf.carets = [{ anchor: endPos, head: endPos }];
+      this.clampOtherViewCarets(buf);
+      return this.frameFromLastViewport(buf);
+    });
+  }
+
+  async applyBatchEdits(
+    bufferId: string,
+    edits: readonly BatchTextEdit[],
+    primaryIndex?: number,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    const buf = this.requireBuffer(bufferId);
+    if (buf.readOnly || edits.length === 0) {
+      return this.withView(buf, viewId, () => this.frameFromLastViewport(buf));
+    }
+    return this.withView(buf, viewId, () => {
+      const lines = buf.text.split('\n');
+      const toScalarPos = (pos: EditorPosition, utf16: boolean): EditorPosition => {
+        if (!utf16) {
+          return this.clampPosition(buf.text, pos);
+        }
+        const lineIdx = Math.max(0, Math.min(lines.length - 1, pos.line - 1));
+        const lineText = lines[lineIdx] ?? '';
+        const target = Math.max(0, pos.column - 1);
+        let utf16Seen = 0;
+        let scalarCol = 0;
+        for (const ch of lineText) {
+          if (utf16Seen >= target) break;
+          utf16Seen += ch.length;
+          scalarCol += 1;
+        }
+        return this.clampPosition(buf.text, { line: lineIdx + 1, column: scalarCol + 1 });
+      };
+
+      const resolved = edits.map((edit, idx) => {
+        const sPos = toScalarPos(edit.start, Boolean(edit.utf16Columns));
+        const ePos = toScalarPos(edit.end, Boolean(edit.utf16Columns));
+        const sOff = posToOffset(buf.text, sPos);
+        const eOff = posToOffset(buf.text, ePos);
+        return {
+          idx,
+          lo: Math.min(sOff, eOff),
+          hi: Math.max(sOff, eOff),
+          text: normalizeNewlines(edit.newText),
+        };
+      });
+
+      this.pushSnapshot(buf);
+
+      // Sort reverse by offset to apply cleanly without shifting earlier indices
+      const desc = [...resolved].sort((a, b) => b.lo - a.lo || b.hi - a.hi);
+      let nextText = buf.text;
+      for (const item of desc) {
+        nextText = nextText.slice(0, item.lo) + item.text + nextText.slice(item.hi);
+      }
+      buf.text = nextText;
+
+      if (primaryIndex !== undefined) {
+        const primary = resolved.find((r) => r.idx === primaryIndex);
+        if (primary) {
+          let shift = 0;
+          for (const item of resolved) {
+            if (item.idx === primaryIndex) continue;
+            if (item.hi <= primary.lo) {
+              shift += item.text.length - (item.hi - item.lo);
+            }
+          }
+          const caretOffset = Math.max(
+            0,
+            Math.min(buf.text.length, primary.lo + shift + primary.text.length),
+          );
+          const endPos = offsetToPos(buf.text, caretOffset);
+          buf.carets = [{ anchor: endPos, head: endPos }];
+        }
+      }
+
       this.clampOtherViewCarets(buf);
       return this.frameFromLastViewport(buf);
     });

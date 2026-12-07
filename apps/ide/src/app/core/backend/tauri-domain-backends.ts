@@ -183,9 +183,11 @@ import {
   LspBackendApi,
   LspCodeAction,
   LspCodeLens,
+  LspCompletionCaseSensitivity,
   LspCompletionContext,
   LspCompletionItem,
   LspCompletionList,
+  LspCompletionRankCandidate,
   LspDecodedSemanticToken,
   LspDiagnostic,
   LspEvent,
@@ -195,6 +197,7 @@ import {
   LspPosition,
   LspPrepareRenameResult,
   LspRange,
+  LspScoredCompletion,
   LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerStatus,
@@ -949,6 +952,30 @@ export class TauriLspBackend implements LspBackendApi {
 
   async getServerCapabilities(uri: string): Promise<LspServerCapabilitiesSummary | null> {
     return invokeCommand<LspServerCapabilitiesSummary | null>('lsp_server_capabilities', { uri });
+  }
+
+  async rankCompletions(
+    language: string,
+    prefix: string,
+    candidates: readonly LspCompletionRankCandidate[],
+    caseSensitivity: LspCompletionCaseSensitivity = 'firstLetter',
+    filterNonMatching = true,
+  ): Promise<readonly LspScoredCompletion[]> {
+    return invokeCommand<LspScoredCompletion[]>('editor_rank_completions', {
+      language,
+      prefix,
+      candidates,
+      caseSensitivity,
+      filterNonMatching,
+    });
+  }
+
+  async recordCompletionSelection(language: string, symbol: string): Promise<void> {
+    await invokeCommand<void>('editor_record_completion_selection', {
+      language,
+      symbol,
+      configDir: null,
+    });
   }
 
   async requestHover(uri: string, position: LspPosition): Promise<LspHover | null> {

@@ -119,6 +119,8 @@ pub fn run() {
             editor_commands::editor_get_minimap_slice,
             editor_commands::editor_get_viewport_brackets,
             editor_commands::editor_complete_words,
+            editor_commands::editor_rank_completions,
+            editor_commands::editor_record_completion_selection,
             editor_commands::editor_get_buffer_outline,
             editor_commands::editor_get_buffer_folds,
             editor_commands::editor_get_buffer_sticky_lines,

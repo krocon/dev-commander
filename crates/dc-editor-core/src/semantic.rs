@@ -462,11 +462,26 @@ pub fn merge_semantic_over_syntax(
 // 2. Smart Completion Frecency & Context Ranking
 // ---------------------------------------------------------------------------
 
+/// Case-sensitivity mode for completion prefix filtering & scoring.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompletionCaseSensitivity {
+    /// First character of the prefix must match case (WebStorm default).
+    #[default]
+    FirstLetter,
+    /// Every character of the prefix must match case exactly.
+    All,
+    /// Fully case-insensitive matching.
+    None,
+}
+
 /// Input completion candidate scored by [`CompletionFrecencyScorer`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionCandidate {
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,6 +492,12 @@ pub struct CompletionCandidate {
     /// Whether the candidate type matches the expected target type at the call site.
     #[serde(default)]
     pub matches_expected_type: bool,
+    /// Whether the language server marked this item as preselected.
+    #[serde(default)]
+    pub preselect: bool,
+    /// Whether this symbol is deprecated.
+    #[serde(default)]
+    pub deprecated: bool,
 }
 
 impl CompletionCandidate {
@@ -485,20 +506,31 @@ impl CompletionCandidate {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            filter_text: None,
             sort_text: None,
             kind: None,
             scope_distance: None,
             matches_expected_type: false,
+            preselect: false,
+            deprecated: false,
         }
     }
 }
 
-/// Ranked completion candidate accompanied by its computed score.
+/// Ranked completion candidate accompanied by its computed score and matched character indices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScoredCompletion {
     pub candidate: CompletionCandidate,
     pub score: f64,
+    #[serde(default)]
+    pub match_indices: Vec<usize>,
+    #[serde(default = "default_true")]
+    pub matched: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// Per-symbol usage statistics persisted locally per workspace language.
@@ -553,6 +585,35 @@ impl CompletionFrecencyScorer {
             .and_then(|map| map.get(symbol))
     }
 
+    /// Clears all learned frecency statistics.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.clock = 0;
+    }
+
+    /// Loads persisted frecency statistics from `<config_dir>/frecency.json`, returning an empty
+    /// scorer if the file does not exist or cannot be parsed.
+    #[must_use]
+    pub fn load_from_dir(config_dir: &std::path::Path) -> Self {
+        let path = config_dir.join("frecency.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Self::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    /// Persists frecency statistics atomically to `<config_dir>/frecency.json`.
+    pub fn save_to_dir(&self, config_dir: &std::path::Path) -> dc_core::DcResult<()> {
+        let path = config_dir.join("frecency.json");
+        let bytes = serde_json::to_vec_pretty(self).map_err(|err| {
+            dc_core::DcError::new(
+                dc_core::DcErrorCode::Internal,
+                format!("failed to serialize completion frecency: {err}"),
+            )
+        })?;
+        dc_core::atomic_write_bytes(&path, &bytes)
+    }
+
     /// Computes the frecency boost for `symbol` in `language`.
     #[must_use]
     pub fn frecency_bonus(&self, language: &str, symbol: &str) -> f64 {
@@ -565,38 +626,37 @@ impl CompletionFrecencyScorer {
         freq + recency
     }
 
-    /// Scores a single [`CompletionCandidate`] for `prefix` in `language`.
+    /// Evaluates lexical match, match indices, and composite score for `candidate`.
     #[must_use]
-    pub fn score_candidate(
+    pub fn evaluate_candidate(
         &self,
         language: &str,
         prefix: &str,
         candidate: &CompletionCandidate,
-    ) -> f64 {
+        case_sensitivity: CompletionCaseSensitivity,
+    ) -> (f64, Vec<usize>, bool) {
         let mut score = 0.0_f64;
         let label = candidate.label.as_str();
+        let target = candidate.filter_text.as_deref().unwrap_or(label);
 
-        // 1. Lexical match quality (Exact > Case-sensitive prefix > CI prefix > CamelCase > Subsequence)
-        if !prefix.is_empty() {
-            let lower_label = label.to_ascii_lowercase();
-            let lower_prefix = prefix.to_ascii_lowercase();
+        let (matched, lexical_score, raw_indices) = if prefix.is_empty() {
+            (true, 0.0, Vec::new())
+        } else if let Some((lex_score, indices)) =
+            match_completion_query(target, prefix, case_sensitivity)
+        {
+            (true, lex_score, indices)
+        } else {
+            (false, -25.0, Vec::new())
+        };
+        score += lexical_score;
 
-            if label == prefix {
-                score += 120.0;
-            } else if label.starts_with(prefix) {
-                score += 95.0;
-            } else if lower_label.starts_with(&lower_prefix) {
-                score += 75.0;
-            } else if matches_camel_or_snake_acronym(label, prefix) {
-                score += 60.0;
-            } else if lower_label.contains(&lower_prefix) {
-                score += 35.0;
-            } else if is_subsequence(&lower_label, &lower_prefix) {
-                score += 20.0;
-            } else {
-                score -= 25.0;
-            }
-        }
+        let match_indices = if matched && target != label && !prefix.is_empty() {
+            match_completion_query(label, prefix, case_sensitivity)
+                .map(|(_, idx)| idx)
+                .unwrap_or_default()
+        } else {
+            raw_indices
+        };
 
         // 2. Scope proximity bonus
         if let Some(dist) = candidate.scope_distance {
@@ -613,36 +673,79 @@ impl CompletionFrecencyScorer {
             score += 25.0;
         }
 
-        // 4. LSP `sort_text` hint (earlier ASCII ordering receives a bounded positive weight)
+        // 4. Server preselect / deprecated adjustments
+        if candidate.preselect {
+            score += 22.0;
+        }
+        if candidate.deprecated {
+            score -= 18.0;
+        }
+
+        // 5. LSP `sort_text` hint (first 4 ASCII bytes big-endian so `"0001"` strictly beats `"0002"`)
         if let Some(sort_text) = &candidate.sort_text
-            && let Some(&first_byte) = sort_text.as_bytes().first()
+            && !sort_text.is_empty()
         {
-            let normalized = 127_u8.saturating_sub(first_byte.min(127)) as f64 / 127.0;
+            let bytes = sort_text.as_bytes();
+            let mut val = 0_u32;
+            for i in 0..4 {
+                let b = bytes.get(i).copied().unwrap_or(0).min(127);
+                val = (val << 7) | u32::from(b);
+            }
+            const MAX_VAL: f64 = ((1_u32 << 28) - 1) as f64;
+            let normalized = (MAX_VAL - f64::from(val)) / MAX_VAL;
             score += normalized * 15.0;
         }
 
-        // 5. Local per-language frecency bonus
+        // 6. Local per-language frecency bonus
         score += self.frecency_bonus(language, label);
 
-        // 6. Mild preference for shorter identifiers on tie
-        let length_penalty = (label.len().min(64) as f64) * 0.05;
-        score - length_penalty
+        // 7. Mild preference for shorter identifiers when no explicit server sortText is provided
+        let length_penalty = if candidate.sort_text.is_some() {
+            0.0
+        } else {
+            (label.len().min(64) as f64) * 0.05
+        };
+        (score - length_penalty, match_indices, matched)
     }
 
-    /// Scores and sorts `candidates` from highest to lowest relevance.
+    /// Scores a single [`CompletionCandidate`] for `prefix` in `language`.
     #[must_use]
-    pub fn rank_candidates(
+    pub fn score_candidate(
+        &self,
+        language: &str,
+        prefix: &str,
+        candidate: &CompletionCandidate,
+    ) -> f64 {
+        self.evaluate_candidate(language, prefix, candidate, CompletionCaseSensitivity::None)
+            .0
+    }
+
+    /// Scores and sorts `candidates` from highest to lowest relevance using the given
+    /// [`CompletionCaseSensitivity`]. When `filter_non_matching` is `true` and `prefix` is
+    /// non-empty, candidates that do not match are excluded.
+    #[must_use]
+    pub fn rank_candidates_with_options(
         &self,
         language: &str,
         prefix: &str,
         candidates: &[CompletionCandidate],
+        case_sensitivity: CompletionCaseSensitivity,
+        filter_non_matching: bool,
     ) -> Vec<ScoredCompletion> {
         let mut scored: Vec<ScoredCompletion> = candidates
             .iter()
-            .cloned()
-            .map(|candidate| {
-                let score = self.score_candidate(language, prefix, &candidate);
-                ScoredCompletion { candidate, score }
+            .filter_map(|candidate| {
+                let (score, match_indices, matched) =
+                    self.evaluate_candidate(language, prefix, candidate, case_sensitivity);
+                if filter_non_matching && !prefix.is_empty() && !matched {
+                    return None;
+                }
+                Some(ScoredCompletion {
+                    candidate: candidate.clone(),
+                    score,
+                    match_indices,
+                    matched,
+                })
             })
             .collect();
 
@@ -667,52 +770,150 @@ impl CompletionFrecencyScorer {
 
         scored
     }
+
+    /// Scores and sorts `candidates` from highest to lowest relevance.
+    #[must_use]
+    pub fn rank_candidates(
+        &self,
+        language: &str,
+        prefix: &str,
+        candidates: &[CompletionCandidate],
+    ) -> Vec<ScoredCompletion> {
+        self.rank_candidates_with_options(
+            language,
+            prefix,
+            candidates,
+            CompletionCaseSensitivity::None,
+            false,
+        )
+    }
 }
 
-fn matches_camel_or_snake_acronym(label: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return false;
-    }
-    let query_chars: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
-    let label_chars: Vec<char> = label.chars().collect();
-    let mut initials = Vec::new();
-
-    for (idx, &ch) in label_chars.iter().enumerate() {
-        let is_boundary =
-            idx == 0 || ch.is_ascii_uppercase() || matches!(label_chars[idx - 1], '_' | '-' | '.');
-        if is_boundary && ch.is_ascii_alphanumeric() {
-            initials.push(ch.to_ascii_lowercase());
-        }
-    }
-
-    if query_chars.len() > initials.len() {
-        return false;
-    }
-
-    let mut q_idx = 0_usize;
-    for init in initials {
-        if q_idx < query_chars.len() && init == query_chars[q_idx] {
-            q_idx += 1;
-        }
-    }
-    q_idx == query_chars.len()
-}
-
-fn is_subsequence(haystack: &str, needle: &str) -> bool {
-    let mut needle_chars = needle.chars();
-    let Some(mut target) = needle_chars.next() else {
-        return true;
-    };
-    for ch in haystack.chars() {
-        if ch == target {
-            if let Some(next) = needle_chars.next() {
-                target = next;
+fn char_matches(
+    target_ch: char,
+    query_ch: char,
+    is_first_query_char: bool,
+    case_sensitivity: CompletionCaseSensitivity,
+) -> bool {
+    match case_sensitivity {
+        CompletionCaseSensitivity::All => target_ch == query_ch,
+        CompletionCaseSensitivity::FirstLetter => {
+            if is_first_query_char && query_ch.is_alphabetic() {
+                target_ch == query_ch
             } else {
-                return true;
+                target_ch.eq_ignore_ascii_case(&query_ch)
+            }
+        }
+        CompletionCaseSensitivity::None => target_ch.eq_ignore_ascii_case(&query_ch),
+    }
+}
+
+/// Computes `(lexical_score, match_char_indices)` for matching `query` against `target`.
+fn match_completion_query(
+    target: &str,
+    query: &str,
+    case_sensitivity: CompletionCaseSensitivity,
+) -> Option<(f64, Vec<usize>)> {
+    let target_chars: Vec<char> = target.chars().collect();
+    let query_chars: Vec<char> = query.chars().collect();
+    if query_chars.is_empty() {
+        return Some((0.0, Vec::new()));
+    }
+    if query_chars.len() > target_chars.len() {
+        return None;
+    }
+
+    // 1. Exact match
+    if target == query {
+        return Some((120.0, (0..target_chars.len()).collect()));
+    }
+
+    // 2. Exact case-sensitive prefix
+    if target_chars
+        .iter()
+        .zip(query_chars.iter())
+        .all(|(t, q)| t == q)
+    {
+        return Some((95.0, (0..query_chars.len()).collect()));
+    }
+
+    // 3. Case-policy-compliant prefix
+    if target_chars
+        .iter()
+        .zip(query_chars.iter().enumerate())
+        .all(|(&t, (i, &q))| char_matches(t, q, i == 0, case_sensitivity))
+    {
+        return Some((75.0, (0..query_chars.len()).collect()));
+    }
+
+    // 4. CamelCase / snake_case boundary initials match
+    if let Some(indices) =
+        match_camel_or_snake_indices(&target_chars, &query_chars, case_sensitivity)
+    {
+        return Some((60.0, indices));
+    }
+
+    // 5. Contiguous middle / substring match
+    let max_start = target_chars.len() - query_chars.len();
+    for start in 1..=max_start {
+        let ok = query_chars
+            .iter()
+            .enumerate()
+            .all(|(i, &q)| char_matches(target_chars[start + i], q, i == 0, case_sensitivity));
+        if ok {
+            return Some((35.0, (start..start + query_chars.len()).collect()));
+        }
+    }
+
+    // 6. Ordered subsequence match
+    let mut indices = Vec::with_capacity(query_chars.len());
+    let mut q_idx = 0_usize;
+    for (t_idx, &t_ch) in target_chars.iter().enumerate() {
+        if char_matches(t_ch, query_chars[q_idx], q_idx == 0, case_sensitivity) {
+            indices.push(t_idx);
+            q_idx += 1;
+            if q_idx == query_chars.len() {
+                return Some((20.0, indices));
             }
         }
     }
-    false
+
+    None
+}
+
+fn match_camel_or_snake_indices(
+    target_chars: &[char],
+    query_chars: &[char],
+    case_sensitivity: CompletionCaseSensitivity,
+) -> Option<Vec<usize>> {
+    let mut boundaries: Vec<(usize, char)> = Vec::new();
+    for (idx, &ch) in target_chars.iter().enumerate() {
+        let is_boundary =
+            idx == 0 || ch.is_ascii_uppercase() || matches!(target_chars[idx - 1], '_' | '-' | '.');
+        if is_boundary && ch.is_ascii_alphanumeric() {
+            boundaries.push((idx, ch));
+        }
+    }
+
+    if query_chars.len() > boundaries.len() {
+        return None;
+    }
+
+    let mut matched_indices = Vec::with_capacity(query_chars.len());
+    let mut q_idx = 0_usize;
+    for (pos, b_ch) in boundaries {
+        if q_idx < query_chars.len()
+            && char_matches(b_ch, query_chars[q_idx], q_idx == 0, case_sensitivity)
+        {
+            matched_indices.push(pos);
+            q_idx += 1;
+        }
+    }
+    if q_idx == query_chars.len() {
+        Some(matched_indices)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1975,17 +2176,23 @@ mod tests {
         let candidates = vec![
             CompletionCandidate {
                 label: "calculateSum".to_owned(),
+                filter_text: None,
                 sort_text: Some("0001".to_owned()),
                 kind: Some("function".to_owned()),
                 scope_distance: Some(2),
                 matches_expected_type: false,
+                preselect: false,
+                deprecated: false,
             },
             CompletionCandidate {
                 label: "computeSemanticScore".to_owned(),
+                filter_text: None,
                 sort_text: Some("0005".to_owned()),
                 kind: Some("function".to_owned()),
                 scope_distance: Some(0),
                 matches_expected_type: true,
+                preselect: false,
+                deprecated: false,
             },
             CompletionCandidate::new("createSession"),
         ];
@@ -1993,6 +2200,63 @@ mod tests {
         let ranked = scorer.rank_candidates("typescript", "cSS", &candidates);
         assert_eq!(ranked[0].candidate.label, "computeSemanticScore");
         assert!(ranked[0].score > ranked[1].score);
+        assert_eq!(ranked[0].match_indices, vec![0, 7, 15]);
+    }
+
+    #[test]
+    fn completion_scorer_enforces_case_sensitivity_match_indices_and_disk_persistence() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let mut scorer = CompletionFrecencyScorer::new();
+        scorer.record_selection("typescript", "UserService");
+        scorer.record_selection("typescript", "UserService");
+        scorer.save_to_dir(dir.path()).expect("save frecency");
+
+        let reloaded = CompletionFrecencyScorer::load_from_dir(dir.path());
+        assert_eq!(
+            reloaded.entry("typescript", "UserService").map(|e| e.count),
+            Some(2)
+        );
+
+        let candidates = vec![
+            CompletionCandidate::new("userService"),
+            CompletionCandidate::new("UserService"),
+            CompletionCandidate::new("get_user_service"),
+        ];
+
+        // FirstLetter: 'Us' matches 'UserService' (capital U), rejects 'userService'
+        let first_letter = reloaded.rank_candidates_with_options(
+            "typescript",
+            "Us",
+            &candidates,
+            CompletionCaseSensitivity::FirstLetter,
+            true,
+        );
+        assert_eq!(first_letter.len(), 1);
+        assert_eq!(first_letter[0].candidate.label, "UserService");
+        assert_eq!(first_letter[0].match_indices, vec![0, 1]);
+
+        // All: 'uS' requires exact case on every char
+        let all_case = reloaded.rank_candidates_with_options(
+            "typescript",
+            "uS",
+            &candidates,
+            CompletionCaseSensitivity::All,
+            true,
+        );
+        assert_eq!(all_case.len(), 1);
+        assert_eq!(all_case[0].candidate.label, "userService");
+        assert_eq!(all_case[0].match_indices, vec![0, 4]);
+
+        // None: matches all three including snake_case middle/acronym
+        let none_case = reloaded.rank_candidates_with_options(
+            "typescript",
+            "us",
+            &candidates,
+            CompletionCaseSensitivity::None,
+            true,
+        );
+        assert_eq!(none_case.len(), 3);
+        assert_eq!(none_case[0].candidate.label, "UserService");
     }
 
     #[test]

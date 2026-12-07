@@ -7,11 +7,11 @@
 use crate::StandaloneBridgeState;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::{
-    BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition, EditorSession,
-    EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection, MoveGranularity,
-    SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame, complete_words,
-    compute_fold_ranges, compute_sticky_lines, extract_structure_outline, parse_syntax_tree,
-    search_document,
+    BatchTextEdit, BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition,
+    EditorSession, EncodingKind, FoldRange, IndentStyle, LanguageId, LineEnding, MoveDirection,
+    MoveGranularity, SearchMatch, SearchOptions, StickyLine, SymbolNode, ViewportFrame,
+    complete_words, compute_fold_ranges, compute_sticky_lines, extract_structure_outline,
+    parse_syntax_tree, search_document,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -117,6 +117,11 @@ pub enum EditorEditRequest {
         start: EditorPosition,
         end: EditorPosition,
         text: String,
+    },
+    ApplyBatchEdits {
+        edits: Vec<BatchTextEdit>,
+        #[serde(default)]
+        primary_index: Option<usize>,
     },
     MoveSelectedText {
         target: EditorPosition,
@@ -560,6 +565,12 @@ pub async fn editor_apply_edit(
             }
             EditorEditRequest::ReplaceRange { start, end, text } => {
                 view.replace_pos_range(start, end, &text);
+            }
+            EditorEditRequest::ApplyBatchEdits {
+                edits,
+                primary_index,
+            } => {
+                view.apply_batch_edits(&edits, primary_index);
             }
             EditorEditRequest::MoveSelectedText { target, copy_only } => {
                 view.move_selected_text(target, copy_only);

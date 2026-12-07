@@ -1,4 +1,5 @@
 import {
+  BatchTextEdit,
   BracketColorSpan,
   BufferSummary,
   CreateBufferOptions,
@@ -353,6 +354,28 @@ export class TauriEditorBackend implements EditorBackendApi {
     return invokeCommand<ViewportFrame>('editor_apply_edit', {
       bufferId,
       edit: { kind: 'replaceRange', start, end, text },
+      window: this.getWindow(bufferId, viewId),
+    });
+  }
+
+  async applyBatchEdits(
+    bufferId: string,
+    edits: readonly BatchTextEdit[],
+    primaryIndex?: number,
+    viewId: EditorViewId = 'primary',
+  ): Promise<ViewportFrame> {
+    return invokeCommand<ViewportFrame>('editor_apply_edit', {
+      bufferId,
+      edit: {
+        kind: 'applyBatchEdits',
+        edits: edits.map((e) => ({
+          start: e.start,
+          end: e.end,
+          newText: e.newText,
+          utf16Columns: Boolean(e.utf16Columns),
+        })),
+        primaryIndex: primaryIndex ?? null,
+      },
       window: this.getWindow(bufferId, viewId),
     });
   }
