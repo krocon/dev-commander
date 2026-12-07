@@ -198,8 +198,65 @@ const CONTROL_FLOW_KEYWORDS = new Set([
   'super',
 ]);
 
+const JAVADOC_TAGS: readonly JsDocTagSpec[] = [
+  {
+    tag: '@param',
+    detail: 'Javadoc parameter description',
+    insertText: '@param ',
+    documentation: 'Document a method or constructor parameter: `@param name description`.',
+  },
+  {
+    tag: '@return',
+    detail: 'Javadoc return value description',
+    insertText: '@return ',
+    documentation: 'Document the return value of a method.',
+  },
+  {
+    tag: '@throws',
+    detail: 'Javadoc thrown exception',
+    insertText: '@throws ',
+    documentation: 'Document a checked or unchecked exception thrown by this method.',
+  },
+  {
+    tag: '@see',
+    detail: 'Javadoc cross-reference',
+    insertText: '@see ',
+    documentation: 'Add a "See Also" reference to another class, method, or URL.',
+  },
+  {
+    tag: '@deprecated',
+    detail: 'Mark Java element as deprecated',
+    insertText: '@deprecated ',
+    documentation: 'Explain why this API is deprecated and what replaces it.',
+  },
+  {
+    tag: '@since',
+    detail: 'Version when introduced',
+    insertText: '@since ',
+    documentation: 'Specify the product or API version when this element was added.',
+  },
+  {
+    tag: '@author',
+    detail: 'Author metadata',
+    insertText: '@author ',
+    documentation: 'Identify the author of a class or interface.',
+  },
+  {
+    tag: '@link',
+    detail: 'Inline Javadoc symbol link',
+    insertText: '{@link }',
+    documentation: 'Insert an inline reference to a Java class or member.',
+  },
+  {
+    tag: '@code',
+    detail: 'Inline Javadoc code literal',
+    insertText: '{@code }',
+    documentation: 'Format text as inline code without HTML escaping.',
+  },
+];
+
 export function isJsDocLanguage(language: LanguageId): boolean {
-  return language === 'javaScript' || language === 'typeScript';
+  return language === 'javaScript' || language === 'typeScript' || language === 'java';
 }
 
 function splitTopLevel(raw: string, delimiter = ','): string[] {
@@ -860,7 +917,7 @@ export function buildJsDocCodeAction(
   }
   return {
     id: 'source.create-jsdoc',
-    title: 'Add JSDoc comment',
+    title: language === 'java' ? 'Add Javadoc comment' : 'Add JSDoc comment',
     category: 'source',
     replacement: {
       start: insertion.start,
@@ -871,7 +928,7 @@ export function buildJsDocCodeAction(
 }
 
 /**
- * Returns JSDoc `@tag` completion items when caret is inside a `/** ... *\/` block in JS/TS.
+ * Returns JSDoc / Javadoc `@tag` completion items when caret is inside a `/** ... *\/` block.
  */
 export function buildJsDocTagCompletions(
   text: string,
@@ -898,12 +955,15 @@ export function buildJsDocTagCompletions(
   }
   const typed = tagMatch[1].toLowerCase();
   const replaceStartCol = col0 - tagMatch[1].length + 1;
-  return JSDOC_TAGS.filter((spec) => spec.tag.startsWith(typed)).map((spec) => ({
-    label: spec.tag,
-    kind: 'keyword',
-    detail: spec.detail,
-    documentation: spec.documentation,
-    insertText: spec.insertText,
-    replaceStartCol,
-  }));
+  const tagSpecs = language === 'java' ? JAVADOC_TAGS : JSDOC_TAGS;
+  return tagSpecs
+    .filter((spec) => spec.tag.startsWith(typed))
+    .map((spec) => ({
+      label: spec.tag,
+      kind: 'keyword',
+      detail: spec.detail,
+      documentation: spec.documentation,
+      insertText: spec.insertText,
+      replaceStartCol,
+    }));
 }

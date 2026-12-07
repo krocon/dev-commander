@@ -86,6 +86,7 @@ export const EDITOR_LANGUAGE_OPTIONS: readonly EditorLanguageOption[] = [
   { id: 'typeScript', label: 'TypeScript', sampleFile: 'file.ts' },
   { id: 'javaScript', label: 'JavaScript', sampleFile: 'file.js' },
   { id: 'json', label: 'JSON / JSONC', sampleFile: 'file.json' },
+  { id: 'java', label: 'Java', sampleFile: 'Main.java' },
   { id: 'rust', label: 'Rust', sampleFile: 'file.rs' },
   { id: 'sql', label: 'SQL', sampleFile: 'file.sql' },
   { id: 'html', label: 'HTML', sampleFile: 'file.html' },
@@ -331,6 +332,48 @@ export const BUILTIN_LIVE_TEMPLATES: readonly EditorLiveTemplate[] = [
     languages: ['sql'],
     body: 'SELECT $1\nFROM $2\nWHERE $0;',
   },
+  {
+    trigger: 'psvm',
+    description: 'Java public static void main entrypoint',
+    languages: ['java'],
+    body: 'public static void main(String[] args) {\n    $0\n}',
+  },
+  {
+    trigger: 'sout',
+    description: 'Java System.out.println statement',
+    languages: ['java'],
+    body: 'System.out.println($1);$0',
+  },
+  {
+    trigger: 'soutv',
+    description: 'Java print variable name and value',
+    languages: ['java'],
+    body: 'System.out.println("${1:value} = " + ${1:value});$0',
+  },
+  {
+    trigger: 'fori',
+    description: 'Java indexed for loop',
+    languages: ['java'],
+    body: 'for (int ${1:i} = 0; $1 < ${2:items.size()}; $1++) {\n    $0\n}',
+  },
+  {
+    trigger: 'iter',
+    description: 'Java enhanced for-each loop',
+    languages: ['java'],
+    body: 'for (${1:var} ${2:item} : ${3:items}) {\n    $0\n}',
+  },
+  {
+    trigger: 'rec',
+    description: 'Java 21 public record declaration',
+    languages: ['java'],
+    body: 'public record ${1:Name}(${2:String value}) {\n    $0\n}',
+  },
+  {
+    trigger: 'junit',
+    description: 'JUnit 5 @Test method',
+    languages: ['java'],
+    body: '@Test\nvoid ${1:shouldWork}() {\n    $0\n}',
+  },
 ];
 
 export interface EditorIntelligenceProvider {
@@ -427,114 +470,252 @@ export function buildPostfixCompletionItems(
   }
   const replaceStartCol = dotIdx - target.length + 1;
 
+  const escapedTarget = target.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const negatedTarget = target.startsWith('!') ? target.slice(1) : `!${target}`;
+
   const templates =
-    language === 'rust'
+    language === 'java'
       ? [
           {
-            label: '.dbg',
-            detail: `dbg!(${target})`,
-            doc: 'Wrap expression in dbg!()',
-            insertText: `dbg!(${target})$0`,
+            label: '.sout',
+            detail: `System.out.println(${target});`,
+            doc: 'Print expression with System.out.println',
+            insertText: `System.out.println(${target});$0`,
           },
           {
-            label: '.println',
-            detail: `println!("{:?}", ${target});`,
-            doc: 'Print debug representation',
-            insertText: `println!("{:?}", ${target});$0`,
+            label: '.soutv',
+            detail: `System.out.println("${escapedTarget} = " + ${target});`,
+            doc: 'Print expression name and value',
+            insertText: `System.out.println("${escapedTarget} = " + ${target});$0`,
           },
           {
-            label: '.some',
-            detail: `Some(${target})`,
-            doc: 'Wrap expression in Option::Some',
-            insertText: `Some(${target})$0`,
+            label: '.souf',
+            detail: `System.out.printf("%s%n", ${target});`,
+            doc: 'Format expression with System.out.printf',
+            insertText: `System.out.printf("\${1:%s}%n", ${target});$0`,
           },
           {
-            label: '.ok',
-            detail: `Ok(${target})`,
-            doc: 'Wrap expression in Result::Ok',
-            insertText: `Ok(${target})`,
+            label: '.serr',
+            detail: `System.err.println(${target});`,
+            doc: 'Print expression to stderr',
+            insertText: `System.err.println(${target});$0`,
           },
           {
-            label: '.let',
-            detail: `let value = ${target};`,
-            doc: 'Bind expression to immutable variable',
-            insertText: `let \${1:value} = ${target};$0`,
+            label: '.var',
+            detail: `var value = ${target};`,
+            doc: 'Introduce local var variable',
+            insertText: `var \${1:value} = ${target};$0`,
           },
           {
-            label: '.letm',
-            detail: `let mut value = ${target};`,
-            doc: 'Bind expression to mutable variable',
-            insertText: `let mut \${1:value} = ${target};$0`,
-          },
-          {
-            label: '.if',
-            detail: `if ${target} { ... }`,
-            doc: 'Wrap expression in if block',
-            insertText: `if ${target} {\n    $0\n}`,
-          },
-          {
-            label: '.match',
-            detail: `match ${target} { ... }`,
-            doc: 'Expand match block',
-            insertText: `match ${target} {\n    \${1:pattern} => $0,\n    _ => todo!(),\n}`,
-          },
-        ]
-      : [
-          {
-            label: '.log',
-            detail: `console.log(${target})`,
-            doc: 'Log expression to console',
-            insertText: `console.log(${target})`,
+            label: '.field',
+            detail: `this.field = ${target};`,
+            doc: 'Assign expression to instance field',
+            insertText: `this.\${1:field} = ${target};$0`,
           },
           {
             label: '.if',
             detail: `if (${target}) { ... }`,
             doc: 'Wrap expression in if block',
-            insertText: `if (${target}) {\n  $0\n}`,
+            insertText: `if (${target}) {\n    $0\n}`,
+          },
+          {
+            label: '.else',
+            detail: `if (${negatedTarget}) { ... }`,
+            doc: 'Wrap negated expression in if (!...) block',
+            insertText: `if (${negatedTarget}) {\n    $0\n}`,
+          },
+          {
+            label: '.not',
+            detail: negatedTarget,
+            doc: 'Negate boolean expression',
+            insertText: `${negatedTarget}$0`,
+          },
+          {
+            label: '.null',
+            detail: `if (${target} == null) { ... }`,
+            doc: 'Check if expression is null',
+            insertText: `if (${target} == null) {\n    $0\n}`,
+          },
+          {
+            label: '.nn',
+            detail: `if (${target} != null) { ... }`,
+            doc: 'Check if expression is non-null',
+            insertText: `if (${target} != null) {\n    $0\n}`,
           },
           {
             label: '.for',
-            detail: `for (const item of ${target})`,
-            doc: 'Iterate over collection',
-            insertText: `for (const \${1:item} of ${target}) {\n  $0\n}`,
+            detail: `for (var item : ${target}) { ... }`,
+            doc: 'Iterate with enhanced for-each loop',
+            insertText: `for (\${1:var} \${2:item} : ${target}) {\n    $0\n}`,
           },
           {
             label: '.fori',
-            detail: `for (let i = 0; i < ${target}.length; i++)`,
+            detail: `for (int i = 0; i < ${target}.size(); i++)`,
             doc: 'Iterate with indexed for loop',
-            insertText: `for (let \${1:i} = 0; $1 < ${target}.length; $1++) {\n  $0\n}`,
+            insertText: `for (int \${1:i} = 0; $1 < ${target}.size(); $1++) {\n    $0\n}`,
           },
           {
-            label: '.await',
-            detail: `await ${target}`,
-            doc: 'Await promise expression',
-            insertText: `await ${target}$0`,
+            label: '.forr',
+            detail: `for (int i = ${target}.size() - 1; i >= 0; i--)`,
+            doc: 'Iterate in reverse with indexed for loop',
+            insertText: `for (int \${1:i} = ${target}.size() - 1; $1 >= 0; $1--) {\n    $0\n}`,
           },
           {
             label: '.return',
             detail: `return ${target};`,
-            doc: 'Return expression',
+            doc: 'Return expression from method',
             insertText: `return ${target};$0`,
           },
           {
-            label: '.const',
-            detail: `const value = ${target};`,
-            doc: 'Extract const variable',
-            insertText: `const \${1:value} = ${target};$0`,
-          },
-          {
-            label: '.let',
-            detail: `let value = ${target};`,
-            doc: 'Extract let variable',
-            insertText: `let \${1:value} = ${target};$0`,
-          },
-          {
             label: '.try',
-            detail: `try { ${target} } catch (err) { ... }`,
+            detail: `try { ${target} } catch (Exception e) { ... }`,
             doc: 'Wrap expression in try / catch',
-            insertText: `try {\n  ${target}\n} catch (\${1:err}) {\n  $0\n}`,
+            insertText: `try {\n    ${target}\n} catch (\${1:Exception} \${2:e}) {\n    $0\n}`,
           },
-        ];
+          {
+            label: '.opt',
+            detail: `Optional.ofNullable(${target})`,
+            doc: 'Wrap expression in Optional.ofNullable(...)',
+            insertText: `Optional.ofNullable(${target})$0`,
+          },
+          {
+            label: '.cast',
+            detail: `((Type) ${target})`,
+            doc: 'Cast expression to target type',
+            insertText: `((\${1:Type}) ${target})$0`,
+          },
+          {
+            label: '.inst',
+            detail: `if (${target} instanceof Type value) { ... }`,
+            doc: 'Pattern-match expression with instanceof',
+            insertText: `if (${target} instanceof \${1:Type} \${2:value}) {\n    $0\n}`,
+          },
+          {
+            label: '.synchronized',
+            detail: `synchronized (${target}) { ... }`,
+            doc: 'Wrap expression in synchronized block',
+            insertText: `synchronized (${target}) {\n    $0\n}`,
+          },
+          {
+            label: '.switch',
+            detail: `switch (${target}) { case ... -> ... }`,
+            doc: 'Expand Java 21 switch expression',
+            insertText: `switch (${target}) {\n    case \${1:value} -> $0;\n    default -> throw new IllegalStateException("Unexpected value: " + ${target});\n}`,
+          },
+          {
+            label: '.lambda',
+            detail: `(item) -> ${target}`,
+            doc: 'Wrap expression in lambda',
+            insertText: `(\${1:item}) -> ${target}$0`,
+          },
+        ]
+      : language === 'rust'
+        ? [
+            {
+              label: '.dbg',
+              detail: `dbg!(${target})`,
+              doc: 'Wrap expression in dbg!()',
+              insertText: `dbg!(${target})$0`,
+            },
+            {
+              label: '.println',
+              detail: `println!("{:?}", ${target});`,
+              doc: 'Print debug representation',
+              insertText: `println!("{:?}", ${target});$0`,
+            },
+            {
+              label: '.some',
+              detail: `Some(${target})`,
+              doc: 'Wrap expression in Option::Some',
+              insertText: `Some(${target})$0`,
+            },
+            {
+              label: '.ok',
+              detail: `Ok(${target})`,
+              doc: 'Wrap expression in Result::Ok',
+              insertText: `Ok(${target})`,
+            },
+            {
+              label: '.let',
+              detail: `let value = ${target};`,
+              doc: 'Bind expression to immutable variable',
+              insertText: `let \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.letm',
+              detail: `let mut value = ${target};`,
+              doc: 'Bind expression to mutable variable',
+              insertText: `let mut \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.if',
+              detail: `if ${target} { ... }`,
+              doc: 'Wrap expression in if block',
+              insertText: `if ${target} {\n    $0\n}`,
+            },
+            {
+              label: '.match',
+              detail: `match ${target} { ... }`,
+              doc: 'Expand match block',
+              insertText: `match ${target} {\n    \${1:pattern} => $0,\n    _ => todo!(),\n}`,
+            },
+          ]
+        : [
+            {
+              label: '.log',
+              detail: `console.log(${target})`,
+              doc: 'Log expression to console',
+              insertText: `console.log(${target})`,
+            },
+            {
+              label: '.if',
+              detail: `if (${target}) { ... }`,
+              doc: 'Wrap expression in if block',
+              insertText: `if (${target}) {\n  $0\n}`,
+            },
+            {
+              label: '.for',
+              detail: `for (const item of ${target})`,
+              doc: 'Iterate over collection',
+              insertText: `for (const \${1:item} of ${target}) {\n  $0\n}`,
+            },
+            {
+              label: '.fori',
+              detail: `for (let i = 0; i < ${target}.length; i++)`,
+              doc: 'Iterate with indexed for loop',
+              insertText: `for (let \${1:i} = 0; $1 < ${target}.length; $1++) {\n  $0\n}`,
+            },
+            {
+              label: '.await',
+              detail: `await ${target}`,
+              doc: 'Await promise expression',
+              insertText: `await ${target}$0`,
+            },
+            {
+              label: '.return',
+              detail: `return ${target};`,
+              doc: 'Return expression',
+              insertText: `return ${target};$0`,
+            },
+            {
+              label: '.const',
+              detail: `const value = ${target};`,
+              doc: 'Extract const variable',
+              insertText: `const \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.let',
+              detail: `let value = ${target};`,
+              doc: 'Extract let variable',
+              insertText: `let \${1:value} = ${target};$0`,
+            },
+            {
+              label: '.try',
+              detail: `try { ${target} } catch (err) { ... }`,
+              doc: 'Wrap expression in try / catch',
+              insertText: `try {\n  ${target}\n} catch (\${1:err}) {\n  $0\n}`,
+            },
+          ];
 
   return templates
     .filter((tpl) => tpl.label.startsWith(suffix))
@@ -577,6 +758,160 @@ export function camelFuzzyMatch(query: string, candidate: string): number {
   }
   return qi === qLow.length ? score : 0;
 }
+
+const JAVA_FALLBACK_KEYWORDS: readonly string[] = [
+  'abstract',
+  'boolean',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'continue',
+  'default',
+  'double',
+  'else',
+  'enum',
+  'extends',
+  'false',
+  'final',
+  'finally',
+  'for',
+  'if',
+  'implements',
+  'import',
+  'instanceof',
+  'int',
+  'interface',
+  'long',
+  'new',
+  'null',
+  'package',
+  'permits',
+  'private',
+  'protected',
+  'public',
+  'record',
+  'return',
+  'sealed',
+  'static',
+  'super',
+  'switch',
+  'synchronized',
+  'this',
+  'throw',
+  'throws',
+  'true',
+  'try',
+  'var',
+  'void',
+  'while',
+  'yield',
+];
+
+const JAVA_FALLBACK_STDLIB: readonly {
+  readonly label: string;
+  readonly kind: string;
+  readonly detail: string;
+  readonly documentation: string;
+}[] = [
+  {
+    label: 'String',
+    kind: 'class',
+    detail: 'java.lang.String',
+    documentation: 'Immutable UTF-16 character sequence in `java.lang`.',
+  },
+  {
+    label: 'Object',
+    kind: 'class',
+    detail: 'java.lang.Object',
+    documentation: 'Root of the Java class hierarchy.',
+  },
+  {
+    label: 'System',
+    kind: 'class',
+    detail: 'java.lang.System',
+    documentation:
+      'Standard input, output (`System.out`), error (`System.err`), and environment utilities.',
+  },
+  {
+    label: 'List',
+    kind: 'interface',
+    detail: 'java.util.List<E>',
+    documentation: 'Ordered collection interface in `java.util`.',
+  },
+  {
+    label: 'ArrayList',
+    kind: 'class',
+    detail: 'java.util.ArrayList<E>',
+    documentation: 'Resizable-array implementation of `java.util.List`.',
+  },
+  {
+    label: 'Map',
+    kind: 'interface',
+    detail: 'java.util.Map<K, V>',
+    documentation: 'Key-value mapping interface in `java.util`.',
+  },
+  {
+    label: 'HashMap',
+    kind: 'class',
+    detail: 'java.util.HashMap<K, V>',
+    documentation: 'Hash table implementation of `java.util.Map`.',
+  },
+  {
+    label: 'Set',
+    kind: 'interface',
+    detail: 'java.util.Set<E>',
+    documentation: 'Collection containing no duplicate elements in `java.util`.',
+  },
+  {
+    label: 'Optional',
+    kind: 'class',
+    detail: 'java.util.Optional<T>',
+    documentation: 'Container object which may or may not contain a non-null value.',
+  },
+  {
+    label: 'Stream',
+    kind: 'interface',
+    detail: 'java.util.stream.Stream<T>',
+    documentation: 'Sequence of elements supporting sequential and parallel aggregate operations.',
+  },
+  {
+    label: 'Objects',
+    kind: 'class',
+    detail: 'java.util.Objects',
+    documentation: 'Null-safe utility methods (`Objects.requireNonNull`, `Objects.equals`).',
+  },
+  {
+    label: 'Collectors',
+    kind: 'class',
+    detail: 'java.util.stream.Collectors',
+    documentation: 'Implementations of `Collector` for stream reductions.',
+  },
+  {
+    label: 'CompletableFuture',
+    kind: 'class',
+    detail: 'java.util.concurrent.CompletableFuture<T>',
+    documentation: 'Asynchronous `Future` supporting composable completion stages.',
+  },
+  {
+    label: 'Path',
+    kind: 'interface',
+    detail: 'java.nio.file.Path',
+    documentation: 'Cross-platform filesystem path abstraction (`Path.of(...)`).',
+  },
+  {
+    label: 'Files',
+    kind: 'class',
+    detail: 'java.nio.file.Files',
+    documentation: 'Static filesystem I/O utilities in `java.nio.file`.',
+  },
+  {
+    label: 'Override',
+    kind: 'interface',
+    detail: '@java.lang.Override',
+    documentation: 'Indicates a method declaration overrides a supertype method.',
+  },
+];
 
 export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProvider {
   async provideCompletions(
@@ -643,6 +978,34 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
       m = regex.exec(text);
     }
 
+    // Java keyword and core JDK stdlib completion fallback when jdtls is unavailable
+    if (language === 'java' && !prefix.includes('.')) {
+      for (const kw of JAVA_FALLBACK_KEYWORDS) {
+        if (!seen.has(kw)) {
+          seen.add(kw);
+          items.push({
+            label: kw,
+            kind: 'keyword',
+            detail: 'Java keyword',
+            documentation: `Java language keyword \`${kw}\`.`,
+            insertText: kw,
+          });
+        }
+      }
+      for (const std of JAVA_FALLBACK_STDLIB) {
+        if (!seen.has(std.label)) {
+          seen.add(std.label);
+          items.push({
+            label: std.label,
+            kind: std.kind,
+            detail: std.detail,
+            documentation: std.documentation,
+            insertText: std.label,
+          });
+        }
+      }
+    }
+
     const q = prefix.includes('.') ? prefix.slice(prefix.lastIndexOf('.')) : prefix;
     return items
       .map((item) => ({ item, score: camelFuzzyMatch(q, item.label) }))
@@ -670,7 +1033,7 @@ export class DefaultEditorIntelligenceProvider implements EditorIntelligenceProv
     }
     const declLine = lines.find((l) =>
       new RegExp(
-        `\\b(?:function|class|interface|const|let|fn|struct|enum|trait)\\s+${symbol}\\b`,
+        `\\b(?:function|class|interface|record|const|let|fn|struct|enum|trait)\\s+${symbol}\\b`,
       ).test(l),
     );
     return {

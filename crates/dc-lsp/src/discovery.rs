@@ -13,6 +13,7 @@ pub enum ServerDiscoverySource {
     WorkspaceNodeModules,
     SystemPath,
     Rustup,
+    JavaEnv,
 }
 
 /// A discovered language server binary and its stdio launch arguments.
@@ -90,6 +91,13 @@ const SERVER_CANDIDATES: &[ServerCandidate] = &[
         kind: LspServerKind::RustAnalyzer,
         binary: "rust-analyzer",
         display_name: "rust-analyzer",
+        args: &[],
+        check_node_modules: false,
+    },
+    ServerCandidate {
+        kind: LspServerKind::Java,
+        binary: "jdtls",
+        display_name: "Eclipse JDT Language Server (jdtls)",
         args: &[],
         check_node_modules: false,
     },
@@ -237,12 +245,27 @@ pub fn detect_language_servers_for_trust(
 ) -> Vec<DetectedServer> {
     let path_env = std::env::var_os("PATH");
     let cargo_home = default_cargo_home();
-    detect_language_servers_with_env_and_trust(
+    let mut detected = detect_language_servers_with_env_and_trust(
         workspace_root,
         path_env.as_deref(),
         cargo_home.as_deref(),
         workspace_trusted,
-    )
+    );
+    if !detected.iter().any(|s| s.kind == LspServerKind::Java) {
+        let java_env = crate::java_env::detect_java_environment(workspace_root, workspace_trusted);
+        if java_env.jdk_version_valid
+            && let Some((cmd, args)) = crate::java_env::build_jdtls_launch_command(&java_env)
+        {
+            detected.push(DetectedServer {
+                kind: LspServerKind::Java,
+                name: LspServerKind::Java.display_name().to_owned(),
+                command: cmd,
+                args,
+                source: ServerDiscoverySource::JavaEnv,
+            });
+        }
+    }
+    detected
 }
 
 /// Deterministic variant of [`detect_language_servers`] accepting explicit `PATH` and `CARGO_HOME`
@@ -293,11 +316,18 @@ pub fn detect_language_servers_with_env_and_trust(
             }
             if let Some(cmd) = find_in_path_env(paths, candidate.binary) {
                 resolved_kinds.insert(candidate.kind);
+                let mut args: Vec<String> =
+                    candidate.args.iter().map(|s| (*s).to_owned()).collect();
+                if candidate.kind == LspServerKind::Java {
+                    let data_dir = crate::java_env::compute_jdtls_data_dir(workspace_root, None);
+                    args.push("-data".to_owned());
+                    args.push(data_dir.to_string_lossy().into_owned());
+                }
                 detected.push(DetectedServer {
                     kind: candidate.kind,
                     name: candidate.display_name.to_owned(),
                     command: cmd,
-                    args: candidate.args.iter().map(|s| (*s).to_owned()).collect(),
+                    args,
                     source: ServerDiscoverySource::SystemPath,
                 });
             }

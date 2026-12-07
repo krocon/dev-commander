@@ -325,7 +325,11 @@ fn is_region_end(lower: &str) -> bool {
 fn collect_import_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRange>) {
     if !matches!(
         lang,
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Css
+        LanguageId::JavaScript
+            | LanguageId::TypeScript
+            | LanguageId::Java
+            | LanguageId::Rust
+            | LanguageId::Css
     ) {
         return;
     }
@@ -339,6 +343,7 @@ fn collect_import_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRang
             LanguageId::JavaScript | LanguageId::TypeScript => {
                 trimmed.starts_with("import ") || trimmed.starts_with("import{")
             }
+            LanguageId::Java => trimmed.starts_with("import "),
             LanguageId::Rust => trimmed.starts_with("use ") || trimmed.starts_with("pub use "),
             LanguageId::Css => trimmed.starts_with("@import "),
             _ => false,
@@ -412,9 +417,11 @@ fn collect_comment_folds(lines: &[&str], lang: LanguageId, out: &mut Vec<FoldRan
     // 2. Consecutive single-line comments (`//` or `--`)
     let line_prefix = match lang {
         LanguageId::Sql => Some("--"),
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Json => {
-            Some("//")
-        }
+        LanguageId::JavaScript
+        | LanguageId::TypeScript
+        | LanguageId::Java
+        | LanguageId::Rust
+        | LanguageId::Json => Some("//"),
         _ => None,
     };
 

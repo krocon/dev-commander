@@ -752,6 +752,7 @@ export function extractOutlineClient(text: string, lang: LanguageId): StructureS
   switch (lang) {
     case 'javaScript':
     case 'typeScript':
+    case 'java':
       return extractJsTsOutline(lines);
     case 'rust':
       return extractRustOutline(lines);

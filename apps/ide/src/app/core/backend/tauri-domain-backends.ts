@@ -181,6 +181,7 @@ import {
   LiveAgentRunResult,
   LiveTestingPlan,
   LspBackendApi,
+  JavaEnvironmentInfo,
   LspCodeAction,
   LspCodeLens,
   LspCompletionCaseSensitivity,
@@ -1117,6 +1118,25 @@ export class TauriLspBackend implements LspBackendApi {
 
   async requestLinkedEditingRange(uri: string, position: LspPosition): Promise<unknown> {
     return invokeCommand<unknown>('lsp_linked_editing_range', { uri, position });
+  }
+
+  async detectJavaEnvironment(workspaceRoot?: string): Promise<JavaEnvironmentInfo> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot;
+    return invokeCommand<JavaEnvironmentInfo>('lsp_detect_java_env', {
+      workspaceRoot: root,
+      configDir: null,
+    });
+  }
+
+  async cleanJavaWorkspaceCache(workspaceRoot?: string): Promise<boolean> {
+    const root = workspaceRoot?.trim() || this.workspaceRoot;
+    return invokeCommand<boolean>('lsp_clean_java_workspace_cache', {
+      workspaceRoot: root,
+    });
+  }
+
+  async requestJavaClassfileContents(uri: string): Promise<string | null> {
+    return invokeCommand<string | null>('lsp_java_classfile_contents', { uri });
   }
 }
 

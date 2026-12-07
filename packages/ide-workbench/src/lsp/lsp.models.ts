@@ -154,12 +154,49 @@ export type LspServerKind =
   | 'angular'
   | 'vue'
   | 'rustAnalyzer'
+  | 'java'
   | 'html'
   | 'css'
   | 'json'
   | 'tailwind'
   | 'svelte'
   | 'sql';
+
+export type JavaBuildTool = 'maven' | 'gradle' | 'mavenAndGradle' | 'unmanaged';
+
+export interface JdkInstallation {
+  readonly javaHome: string;
+  readonly javaBinary: string;
+  readonly majorVersion?: number | null;
+  readonly versionString?: string | null;
+  readonly source: string;
+  readonly supported: boolean;
+}
+
+export type JdtlsLaunchMode = 'wrapperScript' | 'equinoxLauncherJar';
+
+export interface JdtlsInstallation {
+  readonly mode: JdtlsLaunchMode;
+  readonly command: string;
+  readonly launcherJar?: string | null;
+  readonly configDir?: string | null;
+  readonly source: string;
+}
+
+export interface JavaEnvironmentInfo {
+  readonly workspaceRoot: string;
+  readonly workspaceTrusted: boolean;
+  readonly jdk?: JdkInstallation | null;
+  readonly jdkVersionValid: boolean;
+  readonly jdtls?: JdtlsInstallation | null;
+  readonly buildTool: JavaBuildTool;
+  readonly mavenImportEnabled: boolean;
+  readonly gradleImportEnabled: boolean;
+  readonly dataDir: string;
+  readonly ready: boolean;
+  readonly installHint: string;
+  readonly warnings: readonly string[];
+}
 
 export interface LspParameterInfo {
   readonly label: string;
@@ -395,6 +432,9 @@ export interface LspBackendApi {
   requestCodeLens?(uri: string): Promise<readonly LspCodeLens[]>;
   applyWorkspaceEdit?(edit: LspWorkspaceEdit): Promise<readonly string[]>;
   extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]>;
+  detectJavaEnvironment?(workspaceRoot?: string): Promise<JavaEnvironmentInfo>;
+  cleanJavaWorkspaceCache?(workspaceRoot?: string): Promise<boolean>;
+  requestJavaClassfileContents?(uri: string): Promise<string | null>;
 }
 
 export const LSP_BACKEND_API = new InjectionToken<LspBackendApi>('DC_LSP_BACKEND_API');

@@ -49,6 +49,7 @@ export type LanguageId =
   | 'plainText'
   | 'javaScript'
   | 'typeScript'
+  | 'java'
   | 'rust'
   | 'sql'
   | 'json'
@@ -524,6 +525,8 @@ export function detectLanguageFromPath(path: string | null | undefined): Languag
     case 'cts':
     case 'tsx':
       return 'typeScript';
+    case 'java':
+      return 'java';
     case 'rs':
       return 'rust';
     case 'sql':
@@ -630,7 +633,9 @@ function offsetToPos(text: string, offset: number): EditorPosition {
 }
 
 const CODE_KEYWORDS = new Set([
+  'abstract',
   'as',
+  'assert',
   'async',
   'await',
   'break',
@@ -640,43 +645,56 @@ const CODE_KEYWORDS = new Set([
   'const',
   'continue',
   'default',
+  'do',
   'else',
   'enum',
   'export',
   'extends',
   'false',
+  'final',
+  'finally',
   'fn',
   'for',
   'from',
   'function',
   'if',
   'impl',
+  'implements',
   'import',
   'in',
+  'instanceof',
   'interface',
   'let',
   'loop',
   'match',
   'mod',
   'mut',
+  'native',
   'new',
   'null',
   'of',
   'override',
+  'package',
+  'permits',
   'private',
   'protected',
   'pub',
   'public',
   'readonly',
+  'record',
   'return',
+  'sealed',
   'self',
   'static',
   'struct',
   'super',
   'switch',
+  'synchronized',
   'this',
   'throw',
+  'throws',
   'trait',
+  'transient',
   'true',
   'try',
   'type',
@@ -684,8 +702,11 @@ const CODE_KEYWORDS = new Set([
   'use',
   'var',
   'void',
+  'volatile',
+  'when',
   'where',
   'while',
+  'yield',
 ]);
 
 const SQL_KEYWORDS = new Set([
@@ -961,6 +982,15 @@ export function highlightLineInMemory(
         push(i, len, 'comment');
         break;
       }
+      if (language === 'java' && ch === '@' && /[a-zA-Z_$]/.test(line[i + 1] ?? '')) {
+        const start = i;
+        i += 1;
+        while (i < len && /[a-zA-Z0-9_$.]/.test(line[i] ?? '')) {
+          i += 1;
+        }
+        push(start, i, 'type');
+        continue;
+      }
       if (ch === '"' || ch === "'" || ch === '`') {
         const quote = ch;
         const start = i;
@@ -1153,7 +1183,7 @@ export class InMemoryEditorBackend implements EditorBackendApi {
       lineEnding,
       encoding: 'utf8',
       language,
-      indentStyle: { useTabs: false, size: 2 },
+      indentStyle: { useTabs: false, size: language === 'java' ? 4 : 2 },
       carets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       secondaryCarets: [{ anchor: { line: 1, column: 1 }, head: { line: 1, column: 1 } }],
       cursorHistory: [],

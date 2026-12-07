@@ -477,6 +477,169 @@ export function expandPostfixClient(linePrefix: string, lang: LanguageId): Postf
   }
   const replaceStartCol = indent.length + 1;
 
+  if (lang === 'java') {
+    const escapedExpr = expr.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const negated = expr.startsWith('!') ? expr.slice(1) : `!${expr}`;
+    switch (trigger) {
+      case 'sout':
+        return {
+          replaceStartCol,
+          replacement: `System.out.println(${expr});`,
+          caretOffset: 0,
+          description: 'Print expression with System.out.println',
+        };
+      case 'soutv':
+        return {
+          replaceStartCol,
+          replacement: `System.out.println("${escapedExpr} = " + ${expr});`,
+          caretOffset: 0,
+          description: 'Print expression name and value',
+        };
+      case 'souf':
+        return {
+          replaceStartCol,
+          replacement: `System.out.printf("%s%n", ${expr});`,
+          caretOffset: 0,
+          description: 'Format expression with System.out.printf',
+        };
+      case 'serr':
+        return {
+          replaceStartCol,
+          replacement: `System.err.println(${expr});`,
+          caretOffset: 0,
+          description: 'Print expression to stderr',
+        };
+      case 'var':
+        return {
+          replaceStartCol,
+          replacement: `var value = ${expr};`,
+          caretOffset: 0,
+          description: 'Introduce local var variable',
+        };
+      case 'field':
+        return {
+          replaceStartCol,
+          replacement: `this.field = ${expr};`,
+          caretOffset: 0,
+          description: 'Assign expression to instance field',
+        };
+      case 'if':
+        return {
+          replaceStartCol,
+          replacement: `if (${expr}) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Wrap expression in if block',
+        };
+      case 'else':
+        return {
+          replaceStartCol,
+          replacement: `if (${negated}) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Wrap negated expression in if (!...) block',
+        };
+      case 'not':
+        return {
+          replaceStartCol,
+          replacement: negated,
+          caretOffset: 0,
+          description: 'Negate boolean expression',
+        };
+      case 'null':
+        return {
+          replaceStartCol,
+          replacement: `if (${expr} == null) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Check if expression is null',
+        };
+      case 'nn':
+        return {
+          replaceStartCol,
+          replacement: `if (${expr} != null) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Check if expression is non-null',
+        };
+      case 'for':
+        return {
+          replaceStartCol,
+          replacement: `for (var item : ${expr}) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Iterate with enhanced for-each loop',
+        };
+      case 'fori':
+        return {
+          replaceStartCol,
+          replacement: `for (int i = 0; i < ${expr}.size(); i++) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Iterate with indexed for loop',
+        };
+      case 'forr':
+        return {
+          replaceStartCol,
+          replacement: `for (int i = ${expr}.size() - 1; i >= 0; i--) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Iterate in reverse with indexed for loop',
+        };
+      case 'return':
+        return {
+          replaceStartCol,
+          replacement: `return ${expr};`,
+          caretOffset: 0,
+          description: 'Return expression',
+        };
+      case 'try':
+        return {
+          replaceStartCol,
+          replacement: `try {\n${indent}    ${expr}\n${indent}} catch (Exception e) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Wrap expression in try / catch',
+        };
+      case 'opt':
+        return {
+          replaceStartCol,
+          replacement: `Optional.ofNullable(${expr})`,
+          caretOffset: 0,
+          description: 'Wrap in Optional.ofNullable(...)',
+        };
+      case 'cast':
+        return {
+          replaceStartCol,
+          replacement: `((Type) ${expr})`,
+          caretOffset: 0,
+          description: 'Cast expression to target type',
+        };
+      case 'inst':
+        return {
+          replaceStartCol,
+          replacement: `if (${expr} instanceof Type value) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Pattern-match with instanceof',
+        };
+      case 'synchronized':
+        return {
+          replaceStartCol,
+          replacement: `synchronized (${expr}) {\n${indent}    \n${indent}}`,
+          caretOffset: 0,
+          description: 'Wrap expression in synchronized block',
+        };
+      case 'switch':
+        return {
+          replaceStartCol,
+          replacement: `switch (${expr}) {\n${indent}    case value -> {}\n${indent}    default -> throw new IllegalStateException("Unexpected value: " + ${expr});\n${indent}}`,
+          caretOffset: 0,
+          description: 'Expand Java 21 switch expression',
+        };
+      case 'lambda':
+        return {
+          replaceStartCol,
+          replacement: `() -> ${expr}`,
+          caretOffset: 0,
+          description: 'Wrap expression in lambda',
+        };
+      default:
+        return null;
+    }
+  }
+
   if (lang === 'rust') {
     switch (trigger) {
       case 'dbg':

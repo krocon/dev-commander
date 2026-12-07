@@ -3,14 +3,15 @@
 use crate::commands::{BackendState, ensure_workspace_trusted};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path};
 use dc_lsp::{
-    LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext, LspCompletionItem,
-    LspCompletionList, LspDecodedSemanticToken, LspDiagnostic, LspDocumentSymbol, LspEvent,
-    LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation, LspPosition,
-    LspPrepareRenameResult, LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState,
-    LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult,
-    LspWorkspaceEdit, TextDocumentContentChange, apply_lsp_semantic_delta,
-    decode_lsp_semantic_tokens, detect_language_servers_for_trust, file_uri_to_path,
-    server_kind_for_language_id, server_kind_for_path,
+    JavaEnvironmentInfo, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext,
+    LspCompletionItem, LspCompletionList, LspDecodedSemanticToken, LspDiagnostic,
+    LspDocumentSymbol, LspEvent, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation,
+    LspPosition, LspPrepareRenameResult, LspRange, LspServerCapabilitiesSummary, LspServerKind,
+    LspServerState, LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit,
+    LspTypeHierarchyResult, LspWorkspaceEdit, TextDocumentContentChange, apply_lsp_semantic_delta,
+    clean_java_workspace_cache, decode_lsp_semantic_tokens, detect_java_environment,
+    detect_language_servers_for_trust, file_uri_to_path, server_kind_for_language_id,
+    server_kind_for_path,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +19,9 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 fn resolve_server_kind_for_uri(uri: &str, language_id: Option<&str>) -> Option<LspServerKind> {
+    if uri.trim().starts_with("jdt://") {
+        return Some(LspServerKind::Java);
+    }
     if let Some(lang) = language_id
         && let Some(kind) = server_kind_for_language_id(lang)
     {
@@ -62,6 +66,7 @@ pub async fn lsp_list_statuses(
         let core_kinds = [
             LspServerKind::TypeScript,
             LspServerKind::RustAnalyzer,
+            LspServerKind::Java,
             LspServerKind::Angular,
             LspServerKind::Vue,
             LspServerKind::Html,
@@ -202,6 +207,10 @@ pub async fn lsp_did_open(
     } else if let Some(root) = workspace_root.as_deref().filter(|s| !s.trim().is_empty()) {
         let root_path = Path::new(root);
         let trusted = ensure_workspace_trusted(root_path, config_dir.as_deref()).is_ok();
+        // Workspace Trust gate: never auto-start Eclipse jdtls (Maven/Gradle import) in Restricted Mode.
+        if kind == LspServerKind::Java && !trusted {
+            return Ok(());
+        }
         match state
             .lsp
             .start_server_with_trust(root_path, kind, trusted)
@@ -525,6 +534,46 @@ pub async fn lsp_linked_editing_range(
         return Ok(None);
     };
     client.request_linked_editing_range(&uri, position).await
+}
+
+#[tauri::command]
+pub async fn lsp_detect_java_env(
+    workspace_root: String,
+    config_dir: Option<String>,
+) -> DcResult<JavaEnvironmentInfo> {
+    tokio::task::spawn_blocking(move || {
+        let root_path = PathBuf::from(&workspace_root);
+        let trusted = ensure_workspace_trusted(&root_path, config_dir.as_deref()).is_ok();
+        Ok(detect_java_environment(&root_path, trusted))
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn lsp_clean_java_workspace_cache(workspace_root: String) -> DcResult<bool> {
+    tokio::task::spawn_blocking(move || {
+        clean_java_workspace_cache(Path::new(&workspace_root), None)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn lsp_java_classfile_contents(
+    uri: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Option<String>> {
+    if !uri.trim().starts_with("jdt://") {
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!("lsp_java_classfile_contents requires a jdt:// URI, got '{uri}'"),
+        ));
+    }
+    let Ok(client) = state.lsp.ensure_client_alive(LspServerKind::Java).await else {
+        return Ok(None);
+    };
+    client.request_java_classfile_contents(&uri).await
 }
 
 /// Applies an LSP [`LspWorkspaceEdit`] atomically across confined workspace files after verifying

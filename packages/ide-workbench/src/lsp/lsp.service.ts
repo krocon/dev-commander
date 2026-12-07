@@ -2,6 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   DiagnosticSeverity,
   InspectionHealth,
+  JavaEnvironmentInfo,
   LSP_BACKEND_API,
   LspBackendApi,
   LspCodeAction,
@@ -481,6 +482,50 @@ export class BrowserLspBackendFake implements LspBackendApi {
     return targets;
   }
 
+  async detectJavaEnvironment(
+    workspaceRoot = '/workspace/dev-commander',
+  ): Promise<JavaEnvironmentInfo> {
+    return {
+      workspaceRoot,
+      workspaceTrusted: true,
+      jdk: {
+        javaHome: '/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home',
+        javaBinary: '/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin/java',
+        majorVersion: 21,
+        versionString: '21.0.4',
+        source: 'browser-fake',
+        supported: true,
+      },
+      jdkVersionValid: true,
+      jdtls: {
+        mode: 'wrapperScript',
+        command: '/opt/homebrew/bin/jdtls',
+        launcherJar: null,
+        configDir: null,
+        source: 'browser-fake',
+      },
+      buildTool: 'maven',
+      mavenImportEnabled: true,
+      gradleImportEnabled: false,
+      dataDir: '/tmp/dev-commander/jdtls/browser-fake',
+      ready: true,
+      installHint:
+        'brew install jdtls  # or download Eclipse JDT Language Server (requires JDK 17+)',
+      warnings: [],
+    };
+  }
+
+  async cleanJavaWorkspaceCache(): Promise<boolean> {
+    return true;
+  }
+
+  async requestJavaClassfileContents(uri: string): Promise<string | null> {
+    if (!uri.startsWith('jdt://')) {
+      return null;
+    }
+    return `// Read-only decompiled JDK source (${uri})\npackage java.lang;\npublic final class String {}\n`;
+  }
+
   removeDiagnostic(target: LspDiagnostic): void {
     const key = diagnosticKey(target);
     this.diagnostics = this.diagnostics.filter((d) => diagnosticKey(d) !== key);
@@ -517,6 +562,7 @@ export class LspService {
   private readonly logsSignal = signal<Readonly<Partial<Record<LspServerKind, readonly string[]>>>>(
     {},
   );
+  private readonly javaEnvironmentSignal = signal<JavaEnvironmentInfo | null>(null);
   private readonly docVersions = new Map<string, number>();
   private readonly capabilitiesCache = new Map<string, LspServerCapabilitiesSummary | null>();
   private documentSyncFlusher: ((filePath: string) => Promise<void>) | null = null;
@@ -537,6 +583,7 @@ export class LspService {
   readonly workspaceRoot = this.workspaceRootSignal.asReadonly();
   readonly workspaceRevision = this.workspaceRevisionSignal.asReadonly();
   readonly lastAppliedWorkspaceEditFiles = this.lastAppliedWorkspaceEditFilesSignal.asReadonly();
+  readonly javaEnvironment = this.javaEnvironmentSignal.asReadonly();
 
   readonly isDesktopLive = computed(() => Boolean(this.backend.isDesktopLive));
 
@@ -1191,6 +1238,51 @@ export class LspService {
       this.loadingSignal.set(false);
     }
   }
+
+  async detectJavaEnvironment(workspaceRoot?: string): Promise<JavaEnvironmentInfo | null> {
+    const root = workspaceRoot?.trim() || this.workspaceRootSignal() || '.';
+    if (!this.backend.detectJavaEnvironment) {
+      return null;
+    }
+    try {
+      const info = await this.backend.detectJavaEnvironment(root);
+      this.javaEnvironmentSignal.set(info);
+      return info;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async cleanJavaWorkspaceCache(workspaceRoot?: string): Promise<boolean> {
+    const root = workspaceRoot?.trim() || this.workspaceRootSignal() || '.';
+    if (!this.backend.cleanJavaWorkspaceCache) {
+      return false;
+    }
+    try {
+      const removed = await this.backend.cleanJavaWorkspaceCache(root);
+      this.statusMessageSignal.set(
+        removed
+          ? 'Cleared Eclipse jdtls workspace cache.'
+          : 'Java workspace cache was already clean.',
+      );
+      return removed;
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+
+  async requestJavaClassfileContents(uri: string): Promise<string | null> {
+    if (!uri.trim().startsWith('jdt://') || !this.backend.requestJavaClassfileContents) {
+      return null;
+    }
+    try {
+      return await this.backend.requestJavaClassfileContents(uri.trim());
+    } catch {
+      return null;
+    }
+  }
 }
 
 function shortLspLabel(kind: LspServerKind): string {
@@ -1203,6 +1295,8 @@ function shortLspLabel(kind: LspServerKind): string {
       return 'Vue';
     case 'rustAnalyzer':
       return 'Rust';
+    case 'java':
+      return 'Java';
     case 'html':
       return 'HTML';
     case 'css':

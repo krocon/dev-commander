@@ -57,11 +57,29 @@ const EXTENDED_BUILTIN_TEMPLATES: readonly EditorLiveTemplate[] = [
     languages: ['rust'],
     body: 'impl ${1:TypeName} {\n    $0\n}',
   },
+  {
+    trigger: 'record',
+    description: 'Java 21 record declaration',
+    languages: ['java'],
+    body: 'public record ${1:Name}(${2:String id}) {\n    $0\n}',
+  },
+  {
+    trigger: 'jtest',
+    description: 'JUnit 5 @Test method',
+    languages: ['java'],
+    body: '@Test\nvoid ${1:testName}() {\n    $0\n}',
+  },
+  {
+    trigger: 'logger',
+    description: 'SLF4J static final Logger field',
+    languages: ['java'],
+    body: 'private static final Logger log = LoggerFactory.getLogger(${1:ClassName}.class);$0',
+  },
 ];
 
 function mapScopeToLanguages(scope?: string): readonly LanguageId[] {
   if (!scope || !scope.trim()) {
-    return ['typeScript', 'javaScript', 'rust', 'html', 'css', 'sql'];
+    return ['typeScript', 'javaScript', 'java', 'rust', 'html', 'css', 'sql'];
   }
   const parts = scope
     .toLowerCase()
@@ -71,6 +89,7 @@ function mapScopeToLanguages(scope?: string): readonly LanguageId[] {
   for (const p of parts) {
     if (p.includes('typescript') || p === 'ts' || p === 'tsx') out.add('typeScript');
     if (p.includes('javascript') || p === 'js' || p === 'jsx') out.add('javaScript');
+    if (p === 'java') out.add('java');
     if (p === 'rust' || p === 'rs') out.add('rust');
     if (p === 'html' || p === 'htm') out.add('html');
     if (p === 'css' || p === 'scss' || p === 'less') out.add('css');

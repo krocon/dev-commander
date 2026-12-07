@@ -17,6 +17,7 @@ pub enum LanguageId {
     PlainText,
     JavaScript,
     TypeScript,
+    Java,
     Rust,
     Sql,
     Json,
@@ -53,6 +54,7 @@ impl LanguageId {
         match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
             "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
             "ts" | "mts" | "cts" | "tsx" => Self::TypeScript,
+            "java" => Self::Java,
             "rs" => Self::Rust,
             "sql" | "ddl" | "dml" => Self::Sql,
             "json" | "jsonc" => Self::Json,
@@ -132,6 +134,7 @@ pub enum LexState {
     BlockComment,
     HtmlComment,
     TemplateString,
+    TextBlock,
     CodeFence,
     SvelteScript,
     SvelteStyle,
@@ -289,7 +292,7 @@ pub fn tokenize_line(
         LanguageId::Http => (tokenize_http(line), LexState::Normal),
         LanguageId::Css => tokenize_css(line, state),
         LanguageId::Sql => tokenize_sql(line, state),
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust => {
+        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Java | LanguageId::Rust => {
             tokenize_code(language, line, state)
         }
     }
@@ -369,6 +372,24 @@ fn tokenize_code(
             continue;
         }
 
+        if state == LexState::TextBlock {
+            let start = i;
+            while i < len {
+                if chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < len && chars[i] == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+                    i += 3;
+                    state = LexState::Normal;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::String);
+            continue;
+        }
+
         let ch = chars[i];
 
         if ch.is_whitespace() {
@@ -417,6 +438,44 @@ fn tokenize_code(
                 i += 1;
             }
             push_span(&mut spans, start, i, TokenKind::String);
+            continue;
+        }
+
+        // Java 15+ multiline text block `"""..."""`
+        if language == LanguageId::Java
+            && ch == '"'
+            && i + 2 < len
+            && chars[i + 1] == '"'
+            && chars[i + 2] == '"'
+        {
+            let start = i;
+            i += 3;
+            state = LexState::TextBlock;
+            while i < len {
+                if chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < len && chars[i] == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+                    i += 3;
+                    state = LexState::Normal;
+                    break;
+                }
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::String);
+            continue;
+        }
+
+        // Java annotations `@Override`, `@SuppressWarnings`, etc.
+        if language == LanguageId::Java && ch == '@' && i + 1 < len && is_ident_start(chars[i + 1])
+        {
+            let start = i;
+            i += 1;
+            while i < len && (is_ident_continue(chars[i]) || chars[i] == '.') {
+                i += 1;
+            }
+            push_span(&mut spans, start, i, TokenKind::Type);
             continue;
         }
 
@@ -612,12 +671,100 @@ fn is_code_keyword(language: LanguageId, word: &str) -> bool {
                 | "while"
                 | "yield"
         ),
+        LanguageId::Java => matches!(
+            word,
+            "abstract"
+                | "assert"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "do"
+                | "else"
+                | "enum"
+                | "extends"
+                | "false"
+                | "final"
+                | "finally"
+                | "for"
+                | "goto"
+                | "if"
+                | "implements"
+                | "import"
+                | "instanceof"
+                | "interface"
+                | "native"
+                | "new"
+                | "null"
+                | "package"
+                | "permits"
+                | "private"
+                | "protected"
+                | "public"
+                | "record"
+                | "return"
+                | "sealed"
+                | "static"
+                | "strictfp"
+                | "super"
+                | "switch"
+                | "synchronized"
+                | "this"
+                | "throw"
+                | "throws"
+                | "transient"
+                | "true"
+                | "try"
+                | "var"
+                | "void"
+                | "volatile"
+                | "when"
+                | "while"
+                | "yield"
+        ),
         _ => false,
     }
 }
 
 fn is_code_builtin_type(language: LanguageId, word: &str) -> bool {
     match language {
+        LanguageId::Java => matches!(
+            word,
+            "boolean"
+                | "byte"
+                | "short"
+                | "int"
+                | "long"
+                | "char"
+                | "float"
+                | "double"
+                | "String"
+                | "Object"
+                | "Integer"
+                | "Long"
+                | "Double"
+                | "Boolean"
+                | "Character"
+                | "Byte"
+                | "Short"
+                | "Float"
+                | "Void"
+                | "List"
+                | "Map"
+                | "Set"
+                | "Optional"
+                | "Stream"
+                | "Collection"
+                | "Iterable"
+                | "Comparable"
+                | "Runnable"
+                | "Throwable"
+                | "Exception"
+                | "RuntimeException"
+        ),
         LanguageId::Rust => matches!(
             word,
             "bool"

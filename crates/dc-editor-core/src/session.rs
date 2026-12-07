@@ -104,6 +104,19 @@ impl Default for IndentStyle {
 }
 
 impl IndentStyle {
+    pub const fn default_for_language(language: LanguageId) -> Self {
+        match language {
+            LanguageId::Java => Self {
+                use_tabs: false,
+                size: 4,
+            },
+            _ => Self {
+                use_tabs: false,
+                size: 2,
+            },
+        }
+    }
+
     pub fn unit_str(self) -> String {
         if self.use_tabs {
             "\t".to_owned()
@@ -273,7 +286,7 @@ impl EditorSession {
             virtual_space: false,
             scroll: ScrollOffset::default(),
             secondary_scroll: ScrollOffset::default(),
-            indent_style: IndentStyle::default(),
+            indent_style: IndentStyle::default_for_language(language),
             highlighter: Highlighter::new(language),
             ts_state,
             decorations: DecorationStore::new(),
@@ -822,6 +835,9 @@ impl EditorSession {
     }
 
     pub fn set_language(&mut self, language: LanguageId) {
+        if language == LanguageId::Java && self.indent_style == IndentStyle::default() {
+            self.indent_style = IndentStyle::default_for_language(language);
+        }
         self.highlighter.set_language(language);
         self.ts_state.set_language(language);
         let _ = self.ts_state.ensure_parsed(&self.document);

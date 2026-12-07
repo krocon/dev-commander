@@ -270,7 +270,9 @@ fn parse_syntax_tree_with_ts(
         build_ast_children_from_ts(ts, text, &lines, lang)
     } else {
         match lang {
-            LanguageId::JavaScript | LanguageId::TypeScript => parse_js_ts(&slices, text),
+            LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Java => {
+                parse_js_ts(&slices, text)
+            }
             LanguageId::Rust => parse_rust(&slices, text),
             LanguageId::Sql => parse_sql(&slices, text),
             LanguageId::Css => parse_css(&slices, text),
@@ -342,7 +344,11 @@ pub fn reparse_after_edit(
 
     let can_try_incremental = matches!(
         tree.language,
-        LanguageId::JavaScript | LanguageId::TypeScript | LanguageId::Rust | LanguageId::Css
+        LanguageId::JavaScript
+            | LanguageId::TypeScript
+            | LanguageId::Java
+            | LanguageId::Rust
+            | LanguageId::Css
     );
 
     if can_try_incremental && !tree.root.children.is_empty() && edit_start_line >= 1 {

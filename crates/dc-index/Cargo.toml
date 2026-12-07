@@ -19,6 +19,7 @@ sha2.workspace = true
 tokio.workspace = true
 tree-sitter.workspace = true
 tree-sitter-css.workspace = true
+tree-sitter-java.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-sequel.workspace = true
