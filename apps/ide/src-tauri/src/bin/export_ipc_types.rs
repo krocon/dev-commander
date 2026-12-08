@@ -180,7 +180,16 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::AgentToolCall>();
 
     // 10. Debug
+    c.register::<dc_debug::AdapterTransportKind>();
+    c.register::<dc_debug::DapCapabilities>();
     c.register::<dc_debug::DetectedDebugAdapter>();
+    c.register::<dc_debug::DebugAdapterArchiveKind>();
+    c.register::<dc_debug::DebugAdapterManifestArtifact>();
+    c.register::<dc_debug::DebugAdapterManifestEntry>();
+    c.register::<dc_debug::DebugAdapterRegistryStatus>();
+    c.register::<dc_debug::DebugAdapterInstallStage>();
+    c.register::<dc_debug::DebugAdapterInstallProgress>();
+    c.register::<dc_debug::DebugAdapterInstallResult>();
     c.register::<dc_debug::LaunchConfiguration>();
     c.register::<dc_debug::BreakpointSpec>();
     c.register::<dc_debug::DebugSessionSnapshot>();
@@ -647,12 +656,50 @@ fn build_contract_fixtures() -> Result<Value, String> {
     // 14. Debug
     let debug_adapter = dc_debug::DetectedDebugAdapter {
         kind: dc_debug::DebugAdapterKind::Node,
-        name: "js-debug".to_string(),
+        name: "vscode-js-debug".to_string(),
         command: PathBuf::from("/usr/local/bin/node"),
-        args: vec!["dapDebugServer.js".to_string()],
-        source: dc_debug::AdapterDiscoverySource::SystemPath,
+        args: vec![
+            "dapDebugServer.js".to_string(),
+            "0".to_string(),
+            "127.0.0.1".to_string(),
+        ],
+        source: dc_debug::AdapterDiscoverySource::IdeManaged,
+        transport: dc_debug::AdapterTransportKind::TcpServer,
+        env: BTreeMap::new(),
         available: true,
-        description: Some("Node.js DAP adapter".to_string()),
+        adapter_id: Some("vscode-js-debug".to_string()),
+        version: Some("1.140.1".to_string()),
+        description: Some("Node.js / TypeScript TCP DAP adapter".to_string()),
+    };
+    let debug_registry_status = dc_debug::DebugAdapterRegistryStatus {
+        id: "vscode-js-debug".to_string(),
+        display_name: "JavaScript / TypeScript Debugger (vscode-js-debug)".to_string(),
+        adapter_kinds: vec![
+            dc_debug::DebugAdapterKind::Node,
+            dc_debug::DebugAdapterKind::Browser,
+        ],
+        languages: vec!["javascript".to_string(), "typescript".to_string()],
+        version: "1.140.1".to_string(),
+        installed_version: Some("1.140.1".to_string()),
+        license: "MIT".to_string(),
+        homepage: "https://github.com/microsoft/vscode-js-debug".to_string(),
+        description: "Microsoft official DAP server".to_string(),
+        transport: dc_debug::AdapterTransportKind::TcpServer,
+        installed: true,
+        managed_by_ide: true,
+        supports_auto_install: true,
+        download_url: Some(
+            "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz"
+                .to_string(),
+        ),
+        download_sha256: Some(
+            "c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf".to_string(),
+        ),
+        requires_runtime: Some("node".to_string()),
+        runtime_available: true,
+        source: Some(dc_debug::AdapterDiscoverySource::IdeManaged),
+        resolved_command: Some("/usr/local/bin/node dapDebugServer.js 0 127.0.0.1".to_string()),
+        install_hint: "Install via Dev Commander Adapter Registry.".to_string(),
     };
     let debug_breakpoint = dc_debug::BreakpointSpec {
         id: "bp-1".to_string(),
@@ -671,6 +718,8 @@ fn build_contract_fixtures() -> Result<Value, String> {
     };
     let debug_session_snapshot = dc_debug::DebugSessionSnapshot {
         session_id: "dbg-1".to_string(),
+        parent_session_id: None,
+        child_session_ids: vec!["dbg-2".to_string()],
         name: "Node Debug Target".to_string(),
         adapter_kind: dc_debug::DebugAdapterKind::Node,
         state: dc_debug::DebugSessionState::Paused,
@@ -686,6 +735,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         breakpoints_muted: false,
         exception_filters: Vec::new(),
         inline_values: Vec::new(),
+        capabilities: dc_debug::DapCapabilities::default(),
     };
     let req_launch_config = dc_debug::LaunchConfiguration {
         name: "Node Debug Target".to_string(),
@@ -1429,6 +1479,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "debug": {
             "adapter": ser(&debug_adapter)?,
+            "registryStatus": ser(&debug_registry_status)?,
             "sessionSnapshot": ser(&debug_session_snapshot)?,
         },
         "test": {
@@ -1596,6 +1647,7 @@ fn run() -> Result<(), String> {
                CreateGistResult,\n\
                DaemonStatus,\n\
                DeadCodeIssue,\n\
+               DebugAdapterRegistryStatus,\n\
                DebugSessionSnapshot,\n\
                DependencyAuditReport,\n\
                DetectedDebugAdapter,\n\
@@ -1684,7 +1736,7 @@ fn run() -> Result<(), String> {
                database: {{ testResult: ConnectionTestResult; queryResult: QueryResult }};\n\
                ai: {{ providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult }};\n\
                aiAgent: {{ reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus }};\n\
-               debug: {{ adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot }};\n\
+               debug: {{ adapter: DetectedDebugAdapter; registryStatus: DebugAdapterRegistryStatus; sessionSnapshot: DebugSessionSnapshot }};\n\
                test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\
                httpClient: {{ document: HttpDocument }};\n\
                extensions: {{ installed: InstalledExtension }};\n\

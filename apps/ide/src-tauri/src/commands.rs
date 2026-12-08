@@ -154,6 +154,10 @@ pub struct BackendState {
 
 impl Default for BackendState {
     fn default() -> Self {
+        let pty = Arc::new(PtyManager::new());
+        let lsp = Arc::new(dc_lsp::LspOrchestrator::new());
+        crate::debug_test_http_commands::sync_java_debug_bundles_to_lsp(&lsp);
+        let debug_registry = DebugSessionRegistry::with_pty(Arc::clone(&pty));
         Self {
             editors: Arc::new(Mutex::new(HashMap::new())),
             editor_order: Arc::new(Mutex::new(Vec::new())),
@@ -161,9 +165,9 @@ impl Default for BackendState {
             frecency: Arc::new(Mutex::new(
                 dc_editor_core::CompletionFrecencyScorer::load_from_dir(&app_config_dir()),
             )),
-            pty: Arc::new(PtyManager::new()),
-            lsp: Arc::new(dc_lsp::LspOrchestrator::new()),
-            debug_registry: DebugSessionRegistry::default(),
+            pty,
+            lsp,
+            debug_registry,
             test_registry: TestRuntimeRegistry::default(),
             sql_registry: SqlRuntimeRegistry::default(),
             docker_stream_registry: DockerStreamRegistry::default(),

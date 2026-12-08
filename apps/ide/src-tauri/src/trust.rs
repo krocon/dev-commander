@@ -252,12 +252,34 @@ mod tests {
             debug_cfg,
             Vec::new(),
             Some(ws_str.clone()),
+            None,
+            None,
             Channel::new(|_| Ok(())),
             state.clone(),
         )
         .await
         .expect_err("debug_start_session must fail in Restricted Mode");
         assert_eq!(dbg_err.code, DcErrorCode::PermissionDenied);
+
+        let dbg_install_err = crate::debug_test_http_commands::debug_install_adapter(
+            "vscode-js-debug".to_string(),
+            true,
+            Some(ws_str.clone()),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("debug_install_adapter must fail in Restricted Mode");
+        assert_eq!(dbg_install_err.code, DcErrorCode::PermissionDenied);
+
+        let dbg_uninstall_err = crate::debug_test_http_commands::debug_uninstall_adapter(
+            "vscode-js-debug".to_string(),
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("debug_uninstall_adapter must fail in Restricted Mode");
+        assert_eq!(dbg_uninstall_err.code, DcErrorCode::PermissionDenied);
 
         let test_err = crate::debug_test_http_commands::test_run_suite(
             dc_test::TestRunRequest {
@@ -685,8 +707,20 @@ mod tests {
         .expect_err("collab_host_start must fail in Restricted Mode");
         assert_eq!(collab_err.code, DcErrorCode::PermissionDenied);
 
-        // 10. Even when workspace IS trusted, Mock DAP MUST remain rejected in the desktop IDE.
+        // 10. Even when workspace IS trusted, Mock DAP MUST remain rejected in the desktop IDE,
+        // and adapter install without explicit user confirmation MUST fail with Cancelled.
         dc_core::trust_folder(cfg.path(), ws.path()).expect("trust workspace");
+        let unconfirmed_err = crate::debug_test_http_commands::debug_install_adapter(
+            "vscode-js-debug".to_string(),
+            false,
+            Some(ws_str.clone()),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("debug_install_adapter(confirmed=false) must fail with Cancelled");
+        assert_eq!(unconfirmed_err.code, DcErrorCode::Cancelled);
+
         let mock_cfg: dc_debug::LaunchConfiguration = serde_json::from_value(serde_json::json!({
             "name": "Mock",
             "type": "mock",
@@ -699,6 +733,8 @@ mod tests {
             mock_cfg,
             Vec::new(),
             Some(ws_str),
+            None,
+            None,
             Channel::new(|_| Ok(())),
             state,
         )
@@ -992,6 +1028,8 @@ mod tests {
             dbg_spoof_cfg,
             Vec::new(),
             Some(trusted_str.clone()),
+            None,
+            None,
             Channel::new(|_| Ok(())),
             state.clone(),
         )
@@ -1015,6 +1053,8 @@ mod tests {
             dbg_escape_cfg,
             Vec::new(),
             Some(trusted_str.clone()),
+            None,
+            None,
             Channel::new(|_| Ok(())),
             state.clone(),
         )

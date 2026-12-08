@@ -1,36 +1,56 @@
 use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::{DcError, DcErrorCode, DcResult, load_workspace_tasks};
 use dc_debug::{
-    BreakpointSpec, DapClient, DataBreakpoint, DataBreakpointInfoResponse, DebugAdapterKind,
-    DebugEvaluateContext, DebugEvent, DebugScope, DebugSessionSnapshot, DebugSessionState,
-    DebugVariable, DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot,
-    InlineDebugValue, LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory,
-    StepInTarget, VariableExpansionContext, WatchEvaluationResult, detect_debug_adapters,
-    expand_launch_configuration, extract_inline_values,
+    AdapterLaunchSpec, BreakpointSpec, DapClient, DataBreakpoint, DataBreakpointInfoResponse,
+    DebugAdapterInstallProgress, DebugAdapterInstallResult, DebugAdapterInstaller,
+    DebugAdapterKind, DebugAdapterRegistryStatus, DebugEvaluateContext, DebugEvent, DebugScope,
+    DebugSessionManager, DebugSessionSnapshot, DebugSessionState, DebugVariable,
+    DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot, InlineDebugValue,
+    LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory,
+    RunInTerminalResponse, StepInTarget, TerminalRunner, TerminalRunnerFuture,
+    VariableExpansionContext, WatchEvaluationResult, default_extension_search_dirs,
+    detect_debug_adapters_with_adapters_dir, expand_launch_configuration, extract_inline_values,
+    list_adapter_registry, resolve_cargo_launch_executable, resolve_java_debug_plugin_jar,
 };
 use dc_http::{
     HISTORY_FILE_NAME, HttpEnvConfig, HttpHistoryStore, current_iso8601_utc, load_env_config,
 };
+use dc_shell::{PtyManager, SpawnShellRequest};
 use dc_test::{
     CoverageReport, LiveTestWatcher, LiveTestingPlan, TestCaseResult, TestRunEvent, TestRunRequest,
     TestRunSummary, discover_workspace_coverage, run_tests_streaming,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::State;
 use tauri::ipc::Channel;
-use tokio::sync::Mutex as AsyncMutex;
 
 const MAX_CONSOLE_ENTRIES: usize = 500;
 const MAX_OUTPUT_LINES: usize = 2_000;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
+}
+
+/// Returns the IDE-owned debug adapter installation directory determined strictly in Rust.
+pub(crate) fn debug_adapters_dir() -> PathBuf {
+    app_config_dir().join("debug-adapters")
+}
+
+/// Synchronizes any installed `java-debug` OSGi bundle JAR into `LspOrchestrator` for `jdtls`.
+pub(crate) fn sync_java_debug_bundles_to_lsp(lsp: &dc_lsp::LspOrchestrator) {
+    let adapters_dir = debug_adapters_dir();
+    let ext_dirs = default_extension_search_dirs();
+    let bundles: Vec<String> = resolve_java_debug_plugin_jar(Some(&adapters_dir), &ext_dirs)
+        .map(|p| vec![p.to_string_lossy().into_owned()])
+        .unwrap_or_default();
+    lsp.set_java_bundles(bundles);
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,22 +66,148 @@ pub struct DebugConsoleEntryDto {
     pub line: Option<u32>,
 }
 
-struct ManagedDebugSession {
-    client: Arc<DapClient>,
-    console: Arc<Mutex<VecDeque<DebugConsoleEntryDto>>>,
-    memory_snapshots: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+/// Bridges DAP `runInTerminal` reverse requests to the IDE's integrated `dc-shell::PtyManager`.
+pub struct DcShellTerminalRunner {
+    pty: Arc<PtyManager>,
 }
 
-#[derive(Default)]
+impl DcShellTerminalRunner {
+    pub fn new(pty: Arc<PtyManager>) -> Self {
+        Self { pty }
+    }
+}
+
+impl TerminalRunner for DcShellTerminalRunner {
+    fn spawn_in_terminal(
+        &self,
+        _session_id: String,
+        _title: Option<String>,
+        cwd: Option<String>,
+        args: Vec<String>,
+        env: BTreeMap<String, Option<String>>,
+        on_output: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> TerminalRunnerFuture<RunInTerminalResponse> {
+        let pty = Arc::clone(&self.pty);
+        Box::pin(async move {
+            let Some(command) = args.first().cloned().filter(|s| !s.trim().is_empty()) else {
+                return Err("runInTerminal requires a non-empty args array".to_owned());
+            };
+            let rest_args: Vec<String> = args.into_iter().skip(1).collect();
+
+            if let Some(ref dir) = cwd
+                && !dir.trim().is_empty()
+                && let Err(err) = require_trusted_workspace(Path::new(dir))
+            {
+                return Err(err.message);
+            }
+
+            let mut clean_env = BTreeMap::new();
+            for (k, v) in env {
+                if let Some(val) = v {
+                    clean_env.insert(k, val);
+                }
+            }
+
+            let req = SpawnShellRequest {
+                profile_id: None,
+                command: Some(command),
+                args: rest_args,
+                cwd,
+                cols: 120,
+                rows: 32,
+                env: clean_env,
+            };
+
+            let spawned = tokio::task::spawn_blocking(move || {
+                pty.spawn_session(req, move |chunk| {
+                    if !chunk.raw.is_empty() {
+                        on_output(chunk.raw);
+                    }
+                })
+            })
+            .await
+            .map_err(|err| format!("runInTerminal task join error: {err}"))?
+            .map_err(|err| err.message)?;
+
+            let process_id = spawned.pid.filter(|&pid| pid <= i32::MAX as u32);
+            Ok(RunInTerminalResponse {
+                process_id,
+                shell_process_id: None,
+                terminal_session_id: Some(spawned.session_id),
+            })
+        })
+    }
+
+    fn close_terminal(&self, terminal_session_id: String) -> TerminalRunnerFuture<()> {
+        let pty = Arc::clone(&self.pty);
+        Box::pin(async move {
+            let _ =
+                tokio::task::spawn_blocking(move || pty.close_session(&terminal_session_id)).await;
+            Ok(())
+        })
+    }
+}
+
+type SessionConsoleBuffer = Arc<Mutex<VecDeque<DebugConsoleEntryDto>>>;
+type SessionMemoryCache = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
 pub struct DebugSessionRegistry {
-    sessions: AsyncMutex<HashMap<String, ManagedDebugSession>>,
-    next_id: AtomicU64,
+    pub manager: Arc<DebugSessionManager>,
+    consoles: Arc<Mutex<HashMap<String, SessionConsoleBuffer>>>,
+    memory_snapshots: Arc<Mutex<HashMap<String, SessionMemoryCache>>>,
+}
+
+impl Default for DebugSessionRegistry {
+    fn default() -> Self {
+        Self {
+            manager: Arc::new(DebugSessionManager::new()),
+            consoles: Arc::new(Mutex::new(HashMap::new())),
+            memory_snapshots: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
 }
 
 impl DebugSessionRegistry {
-    pub fn next_session_id(&self) -> String {
-        let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        format!("dap-session-{n}")
+    pub fn with_pty(pty: Arc<PtyManager>) -> Self {
+        let runner = Arc::new(DcShellTerminalRunner::new(pty));
+        Self {
+            manager: Arc::new(DebugSessionManager::new().with_terminal_runner(runner)),
+            consoles: Arc::new(Mutex::new(HashMap::new())),
+            memory_snapshots: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn console_for(&self, session_id: &str) -> Arc<Mutex<VecDeque<DebugConsoleEntryDto>>> {
+        let mut guard = self
+            .consoles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(VecDeque::new()))),
+        )
+    }
+
+    fn memory_cache_for(&self, session_id: &str) -> Arc<Mutex<HashMap<String, Vec<u8>>>> {
+        let mut guard = self
+            .memory_snapshots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(HashMap::new()))),
+        )
+    }
+
+    fn cleanup_session_buffers(&self, session_id: &str) {
+        if let Ok(mut guard) = self.consoles.lock() {
+            guard.remove(session_id);
+        }
+        if let Ok(mut guard) = self.memory_snapshots.lock() {
+            guard.remove(session_id);
+        }
     }
 }
 
@@ -82,26 +228,102 @@ pub struct TestRunExecutionDto {
 }
 
 // ---------------------------------------------------------------------------
-// Prompt 053-A: Live DAP Debugger IPC Commands
+// Prompt 020: Debug Adapter Registry & Verified Installation Commands
 // ---------------------------------------------------------------------------
 
-async fn refresh_paused_snapshot(client: &DapClient) -> DebugSessionSnapshot {
-    let mut snap = client.snapshot();
-    if snap.state == DebugSessionState::Paused
-        && let Ok(threads) = client.threads().await
-    {
-        let active_tid = snap
-            .active_thread_id
-            .or_else(|| threads.first().map(|t| t.id));
-        if let Some(tid) = active_tid
-            && let Ok(frames) = client.stack_trace(tid, Some(0), Some(50)).await
-            && let Some(top) = frames.first()
-        {
-            let _ = client.scopes(top.id).await;
-        }
-        snap = client.snapshot();
+#[tauri::command]
+pub async fn debug_list_adapter_registry(
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<DebugAdapterRegistryStatus>> {
+    let root = workspace_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| state.active_workspace_root())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let adapters_dir = debug_adapters_dir();
+    tokio::task::spawn_blocking(move || list_adapter_registry(&root, Some(&adapters_dir)))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
+pub async fn debug_install_adapter(
+    adapter_id: String,
+    confirmed: bool,
+    workspace_root: Option<String>,
+    on_progress: Channel<DebugAdapterInstallProgress>,
+    state: State<'_, BackendState>,
+) -> DcResult<DebugAdapterInstallResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    if !confirmed {
+        return Err(DcError::new(
+            DcErrorCode::Cancelled,
+            "Debug adapter installation requires explicit user confirmation.",
+        ));
     }
-    snap
+
+    let root = workspace_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| state.active_workspace_root())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let adapters_dir = debug_adapters_dir();
+    let installer = DebugAdapterInstaller::new(adapters_dir);
+    let result = installer
+        .install_from_manifest(&adapter_id, &root, |progress| {
+            let _ = on_progress.send(progress);
+        })
+        .await?;
+
+    if adapter_id == "java-debug" {
+        sync_java_debug_bundles_to_lsp(&state.lsp);
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn debug_uninstall_adapter(
+    adapter_id: String,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let adapters_dir = debug_adapters_dir();
+    let id_clone = adapter_id.clone();
+    let removed = tokio::task::spawn_blocking(move || {
+        let installer = DebugAdapterInstaller::new(adapters_dir);
+        installer.uninstall(&id_clone)
+    })
+    .await
+    .map_err(join_err)??;
+
+    if adapter_id == "java-debug" {
+        sync_java_debug_bundles_to_lsp(&state.lsp);
+    }
+
+    Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// Live DAP Debugger IPC Commands (Stdio + TCP + Child Session Trees)
+// ---------------------------------------------------------------------------
+
+async fn wait_for_fresh_stop_event(
+    rx: &mut tokio::sync::broadcast::Receiver<DebugEvent>,
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(40), rx.recv()).await {
+            Ok(Ok(DebugEvent::Stopped { .. } | DebugEvent::Terminated { .. })) => break,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+            _ => {}
+        }
+    }
 }
 
 async fn wait_for_initial_stop_or_ready(client: &DapClient, timeout: Duration) {
@@ -110,7 +332,7 @@ async fn wait_for_initial_stop_or_ready(client: &DapClient, timeout: Duration) {
     while tokio::time::Instant::now() < deadline {
         if matches!(
             client.state(),
-            DebugSessionState::Paused | DebugSessionState::Terminated
+            DebugSessionState::Paused | DebugSessionState::Terminated | DebugSessionState::Error
         ) {
             break;
         }
@@ -122,11 +344,140 @@ async fn wait_for_initial_stop_or_ready(client: &DapClient, timeout: Duration) {
     }
 }
 
+async fn run_pre_launch_task(
+    workspace_root: &Path,
+    cwd: &Path,
+    task_label: &str,
+    root_session_id: &str,
+    on_event: &Channel<DebugEvent>,
+) -> DcResult<()> {
+    let root_owned = workspace_root.to_path_buf();
+    let tasks = tokio::task::spawn_blocking(move || load_workspace_tasks(&root_owned))
+        .await
+        .map_err(join_err)?
+        .unwrap_or_default();
+
+    let (program, args, task_cwd) = if let Some(task) = tasks
+        .into_iter()
+        .find(|t| t.label.eq_ignore_ascii_case(task_label.trim()))
+    {
+        let resolved_task_cwd = task
+            .cwd
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|c| {
+                let p = PathBuf::from(c);
+                if p.is_absolute() {
+                    p
+                } else {
+                    workspace_root.join(p)
+                }
+            })
+            .unwrap_or_else(|| cwd.to_path_buf());
+        (task.command, task.args, resolved_task_cwd)
+    } else if let Some(script) = task_label.trim().strip_prefix("npm:") {
+        (
+            "npm".to_owned(),
+            vec!["run".to_owned(), script.trim().to_owned()],
+            cwd.to_path_buf(),
+        )
+    } else if let Some(script) = task_label.trim().strip_prefix("pnpm:") {
+        (
+            "pnpm".to_owned(),
+            vec!["run".to_owned(), script.trim().to_owned()],
+            cwd.to_path_buf(),
+        )
+    } else if let Some(rest) = task_label.trim().strip_prefix("cargo:") {
+        let cargo_args: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
+        ("cargo".to_owned(), cargo_args, cwd.to_path_buf())
+    } else {
+        return Err(DcError::new(
+            DcErrorCode::NotFound,
+            format!("preLaunchTask '{task_label}' not found in workspace tasks"),
+        ));
+    };
+
+    require_trusted_workspace(&task_cwd)?;
+
+    let _ = on_event.send(DebugEvent::Output {
+        session_id: root_session_id.to_owned(),
+        category: OutputCategory::Console,
+        output: format!(
+            "[preLaunchTask] Running '{task_label}': {program} {}\n",
+            args.join(" ")
+        ),
+        source: None,
+        line: None,
+    });
+
+    let output = tokio::process::Command::new(&program)
+        .args(&args)
+        .current_dir(&task_cwd)
+        .output()
+        .await
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("Failed to start preLaunchTask '{task_label}' ({program}): {err}"),
+            )
+        })?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        let _ = on_event.send(DebugEvent::Output {
+            session_id: root_session_id.to_owned(),
+            category: OutputCategory::Stdout,
+            output: stdout.into_owned(),
+            source: None,
+            line: None,
+        });
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        let _ = on_event.send(DebugEvent::Output {
+            session_id: root_session_id.to_owned(),
+            category: OutputCategory::Stderr,
+            output: stderr.into_owned(),
+            source: None,
+            line: None,
+        });
+    }
+
+    if !output.status.success() {
+        return Err(DcError::new(
+            DcErrorCode::Internal,
+            format!(
+                "preLaunchTask '{task_label}' failed with exit status {}",
+                output.status
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+fn parse_debug_server_addr(config: &LaunchConfiguration) -> Option<SocketAddr> {
+    let val = config.extra.get("debugServer")?;
+    let port: u16 = val
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .or_else(|| val.as_str().and_then(|s| s.parse::<u16>().ok()))
+        .filter(|&p| p > 0)?;
+    let host_ip: IpAddr = config
+        .host
+        .as_deref()
+        .and_then(|h| h.parse::<IpAddr>().ok())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    Some(SocketAddr::new(host_ip, port))
+}
+
 #[tauri::command]
 pub async fn debug_start_session(
     config: LaunchConfiguration,
     breakpoints: Vec<BreakpointSpec>,
     workspace_root: Option<String>,
+    active_file: Option<String>,
+    exception_filters: Option<Vec<String>>,
     on_event: Channel<DebugEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
@@ -143,7 +494,7 @@ pub async fn debug_start_session(
         Some(DebugAdapterKind::Mock) => {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
-                "Mock DAP adapter is disabled in the desktop IDE. Select a real installed debug adapter (Node, CodeLLDB, LLDB-DAP, or GDB).",
+                "Mock DAP adapter is disabled in the desktop IDE. Select a real installed debug adapter (Node, Python, CodeLLDB, LLDB-DAP, GDB, Delve, or Java).",
             ));
         }
         Some(kind) => kind,
@@ -151,7 +502,7 @@ pub async fn debug_start_session(
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
                 format!(
-                    "Unsupported debug adapter type '{}'. Use 'node', 'chrome', 'codelldb', 'lldb-dap', or 'gdb'.",
+                    "Unsupported debug adapter type '{}'. Use 'pwa-node'/'node', 'chrome', 'debugpy'/'python', 'lldb'/'codelldb', 'lldb-dap', 'gdb', 'go', or 'java'.",
                     config.r#type
                 ),
             ));
@@ -160,11 +511,15 @@ pub async fn debug_start_session(
 
     let ctx = VariableExpansionContext {
         workspace_folder: root.clone(),
-        file: None,
+        file: active_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
         env: std::env::vars().collect(),
         fallback_process_env: true,
     };
-    let expanded = expand_launch_configuration(&config, &ctx);
+    let mut expanded = expand_launch_configuration(&config, &ctx);
     let resolved_cwd = expanded
         .cwd
         .as_deref()
@@ -181,70 +536,167 @@ pub async fn debug_start_session(
         .unwrap_or_else(|| root.clone());
     require_trusted_workspace(&resolved_cwd)?;
 
-    let session_id = state.debug_registry.next_session_id();
-    let session_name = if expanded.name.trim().is_empty() {
-        format!("{adapter_kind:?}")
-    } else {
-        expanded.name.clone()
-    };
+    let root_session_id = state.debug_registry.manager.allocate_session_id();
 
-    let client = if expanded.request == LaunchRequestKind::Attach
-        && let Some(port) = expanded.port
+    if let Some(pre_task) = expanded
+        .pre_launch_task
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        let host = expanded.host.as_deref().unwrap_or("127.0.0.1");
-        let addr = format!("{host}:{port}");
-        let cli = DapClient::connect_tcp(&session_id, &session_name, adapter_kind, &addr).await?;
-        Arc::new(cli)
+        run_pre_launch_task(&root, &resolved_cwd, pre_task, &root_session_id, &on_event).await?;
+    }
+
+    // Resolve Cargo build specification into a compiled debug binary when `program` is absent.
+    if let Some(ref cargo_spec) = expanded.cargo
+        && expanded
+            .program
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    {
+        let _ = on_event.send(DebugEvent::Output {
+            session_id: root_session_id.clone(),
+            category: OutputCategory::Console,
+            output: format!(
+                "[cargo] Building debug target: cargo {}\n",
+                cargo_spec.args.join(" ")
+            ),
+            source: None,
+            line: None,
+        });
+        let exe = resolve_cargo_launch_executable(&root, cargo_spec, Some(&resolved_cwd)).await?;
+        expanded.program = Some(exe.to_string_lossy().into_owned());
+    }
+
+    let (effective_kind, launch_spec) = if let Some(addr) = parse_debug_server_addr(&expanded) {
+        (adapter_kind, AdapterLaunchSpec::TcpAttach { addr })
+    } else if adapter_kind == DebugAdapterKind::Java {
+        // Java Debug Server runs inside Eclipse jdtls and returns a local DAP TCP port.
+        let java_port = state
+            .lsp
+            .execute_command(
+                dc_lsp::LspServerKind::Java,
+                "vscode.java.startDebugSession",
+                Vec::new(),
+            )
+            .await
+            .ok()
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0);
+        if let Some(port) = java_port {
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            (adapter_kind, AdapterLaunchSpec::TcpAttach { addr })
+        } else if expanded.request == LaunchRequestKind::Attach
+            && let Some(port) = expanded.port
+        {
+            let host_ip: IpAddr = expanded
+                .host
+                .as_deref()
+                .and_then(|h| h.parse::<IpAddr>().ok())
+                .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            (
+                adapter_kind,
+                AdapterLaunchSpec::TcpAttach {
+                    addr: SocketAddr::new(host_ip, port),
+                },
+            )
+        } else {
+            return Err(DcError::new(
+                DcErrorCode::NotFound,
+                "Java Debug Server requires Eclipse jdtls running with the 'java-debug' bundle installed from the Debug Adapter Registry.",
+            ));
+        }
     } else {
         let root_for_detect = root.clone();
-        let detected = tokio::task::spawn_blocking(move || detect_debug_adapters(&root_for_detect))
-            .await
-            .map_err(join_err)?;
+        let adapters_dir = debug_adapters_dir();
+        let detected = tokio::task::spawn_blocking(move || {
+            detect_debug_adapters_with_adapters_dir(&root_for_detect, Some(&adapters_dir))
+        })
+        .await
+        .map_err(join_err)?;
+
         let matching = detected
-            .into_iter()
-            .find(|a| a.kind == adapter_kind && a.available);
+            .iter()
+            .find(|a| a.kind == adapter_kind && a.available)
+            .or_else(|| {
+                if adapter_kind == DebugAdapterKind::CodeLldb {
+                    detected
+                        .iter()
+                        .find(|a| a.kind == DebugAdapterKind::LldbDap && a.available)
+                } else {
+                    None
+                }
+            })
+            .cloned();
+
         let Some(adapter) = matching else {
             return Err(DcError::new(
                 DcErrorCode::NotFound,
                 format!(
-                    "Debug adapter for '{}' is not installed or unavailable. Install '{}' (or VS Code's adapter extension) and verify it is on PATH.",
+                    "Debug adapter for '{}' is not installed or unavailable. Open the Debug Adapter Registry tab to install '{}'.",
                     expanded.r#type,
                     match adapter_kind {
-                        DebugAdapterKind::Node | DebugAdapterKind::Browser =>
-                            "js-debug-dap / ms-vscode.js-debug",
-                        DebugAdapterKind::CodeLldb => "codelldb",
-                        DebugAdapterKind::LldbDap => "lldb-dap",
+                        DebugAdapterKind::Node | DebugAdapterKind::Browser => "vscode-js-debug",
+                        DebugAdapterKind::Python => "debugpy",
+                        DebugAdapterKind::CodeLldb => "codelldb (or lldb-dap)",
+                        DebugAdapterKind::LldbDap => "lldb-dap (Xcode Command Line Tools / LLVM)",
                         DebugAdapterKind::Gdb => "gdb (14+ with --interpreter=dap)",
+                        DebugAdapterKind::Go => "delve (dlv dap)",
+                        DebugAdapterKind::Java => "java-debug (jdtls bundle)",
                         DebugAdapterKind::Mock => "mock",
                     }
                 ),
             ));
         };
-        let cli = DapClient::spawn_stdio(
-            &session_id,
-            &session_name,
-            adapter_kind,
-            &adapter.command,
-            &adapter.args,
-            Some(&resolved_cwd),
-            &expanded.env,
-        )?;
-        Arc::new(cli)
+
+        let spec = AdapterLaunchSpec::from_transport(
+            adapter.transport,
+            adapter.command,
+            adapter.args,
+            Some(resolved_cwd.clone()),
+            adapter.env,
+        );
+        (adapter.kind, spec)
     };
 
-    // Subscribe to events before initialize so no output/stopped events are missed.
-    let console: Arc<Mutex<VecDeque<DebugConsoleEntryDto>>> = Arc::new(Mutex::new(VecDeque::new()));
-    let console_bg = Arc::clone(&console);
-    let mut rx = client.subscribe();
+    // Subscribe BEFORE starting root session so early output, child sessions, and stops are captured.
+    let mut rx = state.debug_registry.manager.subscribe();
+    let consoles_map = Arc::clone(&state.debug_registry.consoles);
+    let mem_map = Arc::clone(&state.debug_registry.memory_snapshots);
+    let root_id_for_relay = root_session_id.clone();
     let seq_counter = Arc::new(AtomicU64::new(1));
-    tokio::spawn(async move {
+
+    let relay_handle = tokio::spawn(async move {
+        let mut owned_ids: HashSet<String> = HashSet::from([root_id_for_relay.clone()]);
         while let Ok(ev) = rx.recv().await {
+            let belongs = match &ev {
+                DebugEvent::SessionStarted { session } => {
+                    if session.session_id == root_id_for_relay
+                        || session
+                            .parent_session_id
+                            .as_deref()
+                            .is_some_and(|pid| owned_ids.contains(pid))
+                    {
+                        owned_ids.insert(session.session_id.clone());
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => owned_ids.contains(ev.session_id()),
+            };
+            if !belongs {
+                continue;
+            }
+
             if let DebugEvent::Output {
+                ref session_id,
                 category,
                 ref output,
                 ref source,
                 line,
-                ..
             } = ev
             {
                 let id_num = seq_counter.fetch_add(1, Ordering::Relaxed);
@@ -255,7 +707,17 @@ pub async fn debug_start_session(
                     OutputCategory::Telemetry => "telemetry",
                     OutputCategory::Logpoint => "logpoint",
                 };
-                if let Ok(mut guard) = console_bg.lock() {
+                let console_buf = {
+                    let mut map_guard = consoles_map
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    Arc::clone(
+                        map_guard
+                            .entry(session_id.clone())
+                            .or_insert_with(|| Arc::new(Mutex::new(VecDeque::new()))),
+                    )
+                };
+                if let Ok(mut guard) = console_buf.lock() {
                     if guard.len() >= MAX_CONSOLE_ENTRIES {
                         guard.pop_front();
                     }
@@ -269,64 +731,105 @@ pub async fn debug_start_session(
                     });
                 }
             }
-            let _ = on_event.send(ev);
+
+            let is_root_removed = matches!(
+                &ev,
+                DebugEvent::SessionRemoved { session_id, .. } if session_id == &root_id_for_relay
+            );
+            if let DebugEvent::SessionRemoved { ref session_id, .. } = ev {
+                if let Ok(mut guard) = consoles_map.lock() {
+                    guard.remove(session_id);
+                }
+                if let Ok(mut guard) = mem_map.lock() {
+                    guard.remove(session_id);
+                }
+            }
+
+            if on_event.send(ev).is_err() || is_root_removed {
+                break;
+            }
         }
     });
 
-    // Execute standard DAP 1.60 handshake.
-    let adapter_id = if expanded.r#type.trim().is_empty() {
-        "dev-commander"
-    } else {
-        expanded.r#type.as_str()
-    };
-    let caps = client.initialize(adapter_id).await?;
+    let exc_filters = exception_filters.unwrap_or_default();
+    let start_res = state
+        .debug_registry
+        .manager
+        .start_root_session_with_id(
+            root_session_id.clone(),
+            effective_kind,
+            launch_spec,
+            &expanded,
+            &breakpoints,
+            &exc_filters,
+        )
+        .await;
 
-    // Sync initial breakpoints grouped by source file.
-    let mut by_file: BTreeMap<String, Vec<BreakpointSpec>> = BTreeMap::new();
-    for bp in breakpoints {
-        if bp.enabled {
-            by_file.entry(bp.file_path.clone()).or_default().push(bp);
+    let mut snapshot = match start_res {
+        Ok(snap) => snap,
+        Err(err) => {
+            relay_handle.abort();
+            state
+                .debug_registry
+                .cleanup_session_buffers(&root_session_id);
+            return Err(err);
+        }
+    };
+
+    if let Ok(client) = state
+        .debug_registry
+        .manager
+        .get_client(&root_session_id)
+        .await
+    {
+        wait_for_initial_stop_or_ready(&client, Duration::from_millis(600)).await;
+        if let Ok(refreshed) = state
+            .debug_registry
+            .manager
+            .refresh_session_snapshot(&root_session_id)
+            .await
+        {
+            snapshot = refreshed;
         }
     }
-    for (file, list) in &by_file {
-        let _ = client.set_breakpoints(file, list).await;
-    }
-
-    match expanded.request {
-        LaunchRequestKind::Launch => client.launch(&expanded).await?,
-        LaunchRequestKind::Attach => client.attach(&expanded).await?,
-    }
-    if caps.supports_configuration_done_request {
-        let _ = client.configuration_done().await;
-    }
-
-    wait_for_initial_stop_or_ready(&client, Duration::from_millis(600)).await;
-    let snapshot = refresh_paused_snapshot(&client).await;
-
-    let mut sessions = state.debug_registry.sessions.lock().await;
-    sessions.insert(
-        session_id,
-        ManagedDebugSession {
-            client,
-            console,
-            memory_snapshots: Arc::new(Mutex::new(HashMap::new())),
-        },
-    );
 
     Ok(snapshot)
 }
 
 async fn get_debug_client(state: &BackendState, session_id: &str) -> DcResult<Arc<DapClient>> {
-    let sessions = state.debug_registry.sessions.lock().await;
-    sessions
-        .get(session_id)
-        .map(|s| Arc::clone(&s.client))
-        .ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!("Active debug session not found: '{session_id}'"),
-            )
-        })
+    state.debug_registry.manager.get_client(session_id).await
+}
+
+#[tauri::command]
+pub async fn debug_list_sessions(
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<DebugSessionSnapshot>> {
+    Ok(state.debug_registry.manager.list_sessions().await)
+}
+
+#[tauri::command]
+pub async fn debug_get_session_snapshot(
+    session_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<DebugSessionSnapshot> {
+    state
+        .debug_registry
+        .manager
+        .refresh_session_snapshot(&session_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn debug_set_exception_breakpoints(
+    session_id: String,
+    filters: Vec<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    state
+        .debug_registry
+        .manager
+        .set_exception_breakpoints(&session_id, &filters)
+        .await
 }
 
 #[tauri::command]
@@ -336,49 +839,54 @@ pub async fn debug_control_session(
     thread_id: Option<u64>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
+    match action.as_str() {
+        "terminate" => {
+            return state
+                .debug_registry
+                .manager
+                .stop_session_tree(&session_id, true)
+                .await;
+        }
+        "disconnect" | "stop" => {
+            return state
+                .debug_registry
+                .manager
+                .stop_session_tree(&session_id, false)
+                .await;
+        }
+        _ => {}
+    }
+
     let client = get_debug_client(&state, &session_id).await?;
     let tid = thread_id
         .or_else(|| client.snapshot().active_thread_id)
         .unwrap_or(1);
 
+    let mut step_rx = client.subscribe();
     match action.as_str() {
         "continue" => {
             let _ = client.continue_execution(tid).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(400)).await;
         }
         "next" | "stepOver" => {
             client.next(tid).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(1200)).await;
         }
         "stepIn" => {
             client.step_in(tid).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(1200)).await;
         }
         "stepOut" => {
             client.step_out(tid).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(1200)).await;
         }
         "pause" => {
             client.pause(tid).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(1200)).await;
         }
         "restart" => {
             client.restart(None).await?;
-            wait_for_initial_stop_or_ready(&client, Duration::from_millis(400)).await;
-        }
-        "terminate" => {
-            let _ = client.terminate(false).await;
-            let _ = client.shutdown().await;
-            let mut sessions = state.debug_registry.sessions.lock().await;
-            sessions.remove(&session_id);
-            return Ok(client.snapshot());
-        }
-        "disconnect" | "stop" => {
-            let _ = client.disconnect(true).await;
-            let _ = client.shutdown().await;
-            let mut sessions = state.debug_registry.sessions.lock().await;
-            sessions.remove(&session_id);
-            return Ok(client.snapshot());
+            wait_for_fresh_stop_event(&mut step_rx, Duration::from_millis(1200)).await;
         }
         other => {
             return Err(DcError::new(
@@ -388,7 +896,11 @@ pub async fn debug_control_session(
         }
     }
 
-    Ok(refresh_paused_snapshot(&client).await)
+    state
+        .debug_registry
+        .manager
+        .refresh_session_snapshot(&session_id)
+        .await
 }
 
 #[tauri::command]
@@ -401,8 +913,11 @@ pub async fn debug_sync_breakpoints(
     let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) else {
         return Ok(breakpoints);
     };
-    let client = get_debug_client(&state, &sid).await?;
-    client.set_breakpoints(&file_path, &breakpoints).await
+    state
+        .debug_registry
+        .manager
+        .sync_breakpoints(&sid, &file_path, &breakpoints)
+        .await
 }
 
 #[tauri::command]
@@ -502,12 +1017,8 @@ pub async fn debug_drain_console(
     session_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<DebugConsoleEntryDto>> {
-    let sessions = state.debug_registry.sessions.lock().await;
-    let Some(managed) = sessions.get(&session_id) else {
-        return Ok(Vec::new());
-    };
-    let mut guard = managed
-        .console
+    let console = state.debug_registry.console_for(&session_id);
+    let mut guard = console
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     Ok(guard.drain(..).collect())
@@ -542,19 +1053,8 @@ pub async fn debug_read_memory(
     count: Option<usize>,
     state: State<'_, BackendState>,
 ) -> DcResult<HexMemorySnapshot> {
-    let (client, mem_cache) = {
-        let sessions = state.debug_registry.sessions.lock().await;
-        let managed = sessions.get(&session_id).ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!("Active debug session not found: '{session_id}'"),
-            )
-        })?;
-        (
-            Arc::clone(&managed.client),
-            Arc::clone(&managed.memory_snapshots),
-        )
-    };
+    let client = get_debug_client(&state, &session_id).await?;
+    let mem_cache = state.debug_registry.memory_cache_for(&session_id);
 
     let prev_bytes = mem_cache
         .lock()

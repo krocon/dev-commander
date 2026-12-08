@@ -23,6 +23,7 @@ import type {
   CreateGistResult,
   DaemonStatus,
   DeadCodeIssue,
+  DebugAdapterRegistryStatus,
   DebugSessionSnapshot,
   DependencyAuditReport,
   DetectedDebugAdapter,
@@ -112,7 +113,11 @@ export interface RustIpcContractFixtures {
   database: { testResult: ConnectionTestResult; queryResult: QueryResult };
   ai: { providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult };
   aiAgent: { reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus };
-  debug: { adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot };
+  debug: {
+    adapter: DetectedDebugAdapter;
+    registryStatus: DebugAdapterRegistryStatus;
+    sessionSnapshot: DebugSessionSnapshot;
+  };
   test: { discovery: TestDiscoveryResult; summary: TestRunSummary };
   httpClient: { document: HttpDocument };
   extensions: { installed: InstalledExtension };
@@ -510,13 +515,39 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
   },
   debug: {
     adapter: {
-      args: ['dapDebugServer.js'],
+      adapterId: 'vscode-js-debug',
+      args: ['dapDebugServer.js', '0', '127.0.0.1'],
       available: true,
       command: '/usr/local/bin/node',
-      description: 'Node.js DAP adapter',
+      description: 'Node.js / TypeScript TCP DAP adapter',
       kind: 'node',
-      name: 'js-debug',
-      source: 'systemPath',
+      name: 'vscode-js-debug',
+      source: 'ideManaged',
+      transport: 'tcpServer',
+      version: '1.140.1',
+    },
+    registryStatus: {
+      adapterKinds: ['node', 'browser'],
+      description: 'Microsoft official DAP server',
+      displayName: 'JavaScript / TypeScript Debugger (vscode-js-debug)',
+      downloadSha256: 'c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf',
+      downloadUrl:
+        'https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz',
+      homepage: 'https://github.com/microsoft/vscode-js-debug',
+      id: 'vscode-js-debug',
+      installHint: 'Install via Dev Commander Adapter Registry.',
+      installed: true,
+      installedVersion: '1.140.1',
+      languages: ['javascript', 'typescript'],
+      license: 'MIT',
+      managedByIde: true,
+      requiresRuntime: 'node',
+      resolvedCommand: '/usr/local/bin/node dapDebugServer.js 0 127.0.0.1',
+      runtimeAvailable: true,
+      source: 'ideManaged',
+      supportsAutoInstall: true,
+      transport: 'tcpServer',
+      version: '1.140.1',
     },
     sessionSnapshot: {
       activeFile: '/workspace/scripts/debug-target.mjs',
@@ -536,6 +567,32 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         },
       ],
       breakpointsMuted: false,
+      capabilities: {
+        exceptionBreakpointFilters: [],
+        supportsConditionalBreakpoints: false,
+        supportsConfigurationDoneRequest: false,
+        supportsDataBreakpoints: false,
+        supportsDisassembleRequest: false,
+        supportsEvaluateForHovers: false,
+        supportsExceptionFilterOptions: false,
+        supportsExceptionOptions: false,
+        supportsFunctionBreakpoints: false,
+        supportsGotoTargetsRequest: false,
+        supportsHitConditionalBreakpoints: false,
+        supportsInstructionBreakpoints: false,
+        supportsLoadedSourcesRequest: false,
+        supportsLogPoints: false,
+        supportsReadMemoryRequest: false,
+        supportsRestartRequest: false,
+        supportsSetVariable: false,
+        supportsStepBack: false,
+        supportsStepInTargetsRequest: false,
+        supportsSteppingGranularity: false,
+        supportsTerminateRequest: false,
+        supportsValueFormattingOptions: false,
+        supportsWriteMemoryRequest: false,
+      },
+      childSessionIds: ['dbg-2'],
       exceptionFilters: [],
       inlineValues: [],
       name: 'Node Debug Target',

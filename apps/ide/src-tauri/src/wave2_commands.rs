@@ -8,8 +8,9 @@ use dc_core::{
     resolve_editorconfig, save_profile_store, scan_workspace_todos,
 };
 use dc_debug::{
-    DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs, detect_debug_adapters,
-    load_workspace_launch_configs, save_dev_commander_launch_config,
+    DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs,
+    detect_debug_adapters_with_adapters_dir, load_workspace_launch_configs,
+    save_dev_commander_launch_config,
 };
 use dc_ext::{
     ExtensionRegistryState, ImportPreviewItem, ImportedSnippet, ImportedThemeTokens,
@@ -48,9 +49,15 @@ pub async fn debug_detect_adapters(
         .filter(|w| !w.trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    tokio::task::spawn_blocking(move || Ok(detect_debug_adapters(&root)))
-        .await
-        .map_err(join_err)?
+    let adapters_dir = crate::debug_test_http_commands::debug_adapters_dir();
+    tokio::task::spawn_blocking(move || {
+        Ok(detect_debug_adapters_with_adapters_dir(
+            &root,
+            Some(&adapters_dir),
+        ))
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

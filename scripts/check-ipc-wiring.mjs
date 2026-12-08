@@ -56,6 +56,8 @@ const DANGEROUS_COMMANDS = new Set([
   // Debugger & test execution
   'debug_start_session',
   'debug_save_launch_configs',
+  'debug_install_adapter',
+  'debug_uninstall_adapter',
   'test_run_suite',
   'test_start_live_watch',
   // LSP process spawn & workspace edits
@@ -673,6 +675,8 @@ function main() {
         'allow-ai-agent-run',
         'allow-mcp-start-server',
         'allow-debug-start-session',
+        'allow-debug-install-adapter',
+        'allow-debug-uninstall-adapter',
         'allow-test-run-suite',
         'allow-docker-run-container',
         'allow-k8s-apply-yaml-live',

@@ -375,6 +375,12 @@ export const IDE_IPC_COMMANDS = [
   'devtools_cdp_snapshot',
   'http_parse_api_spec',
   'debug_list_attachable_processes',
+  'debug_list_adapter_registry',
+  'debug_install_adapter',
+  'debug_uninstall_adapter',
+  'debug_list_sessions',
+  'debug_get_session_snapshot',
+  'debug_set_exception_breakpoints',
   'debug_start_session',
   'debug_control_session',
   'debug_sync_breakpoints',
@@ -502,7 +508,14 @@ export interface ActiveSshTunnelInfo {
 }
 
 export type AdapterDiscoverySource =
-  'workspaceNodeModules' | 'systemPath' | 'vsCodeExtension' | 'builtin';
+  | 'ideManaged'
+  | 'workspaceNodeModules'
+  | 'systemPath'
+  | 'xcodeToolchain'
+  | 'vsCodeExtension'
+  | 'builtin';
+
+export type AdapterTransportKind = 'stdio' | 'tcpServer' | 'tcpAttach';
 
 export interface AgentCheckpoint {
   id: string;
@@ -1257,6 +1270,32 @@ export interface DaemonStatus {
   message: string;
 }
 
+export interface DapCapabilities {
+  supportsConfigurationDoneRequest: boolean;
+  supportsFunctionBreakpoints: boolean;
+  supportsConditionalBreakpoints: boolean;
+  supportsHitConditionalBreakpoints: boolean;
+  supportsEvaluateForHovers: boolean;
+  supportsSetVariable: boolean;
+  supportsLogPoints: boolean;
+  supportsTerminateRequest: boolean;
+  supportsRestartRequest: boolean;
+  supportsExceptionOptions: boolean;
+  supportsExceptionFilterOptions: boolean;
+  supportsStepBack: boolean;
+  supportsSteppingGranularity: boolean;
+  supportsInstructionBreakpoints: boolean;
+  supportsValueFormattingOptions: boolean;
+  supportsDisassembleRequest: boolean;
+  supportsReadMemoryRequest: boolean;
+  supportsWriteMemoryRequest: boolean;
+  supportsDataBreakpoints: boolean;
+  supportsStepInTargetsRequest: boolean;
+  supportsGotoTargetsRequest: boolean;
+  supportsLoadedSourcesRequest: boolean;
+  exceptionBreakpointFilters: ExceptionBreakpointFilter[];
+}
+
 export interface DatabaseSchema {
   connectionId: string;
   tables: TableSchema[];
@@ -1274,7 +1313,76 @@ export interface DeadCodeIssue {
 export type DeadCodeIssueKind =
   'unreachableCode' | 'unusedExport' | 'orphanFile' | 'unusedDependency';
 
-export type DebugAdapterKind = 'node' | 'browser' | 'codeLldb' | 'lldbDap' | 'gdb' | 'mock';
+export type DebugAdapterArchiveKind = 'tarGz' | 'zip' | 'vsix' | 'wheel';
+
+export interface DebugAdapterInstallProgress {
+  adapterId: string;
+  stage: DebugAdapterInstallStage;
+  bytesDownloaded: number;
+  totalBytes?: number | null;
+  message: string;
+}
+
+export interface DebugAdapterInstallResult {
+  adapterId: string;
+  version: string;
+  sha256: string;
+  installDir: string;
+  entrypoint: string;
+  status: DebugAdapterRegistryStatus;
+}
+
+export type DebugAdapterInstallStage =
+  'downloading' | 'verifying' | 'extracting' | 'completed' | 'failed';
+
+export type DebugAdapterKind =
+  'node' | 'browser' | 'python' | 'codeLldb' | 'lldbDap' | 'gdb' | 'go' | 'java' | 'mock';
+
+export interface DebugAdapterManifestArtifact {
+  url: string;
+  sha256: string;
+  archiveKind: DebugAdapterArchiveKind;
+  entrypointRelPath: string;
+}
+
+export interface DebugAdapterManifestEntry {
+  id: string;
+  displayName: string;
+  adapterKinds: DebugAdapterKind[];
+  languages: string[];
+  version: string;
+  license: string;
+  homepage: string;
+  description: string;
+  transport: AdapterTransportKind;
+  supportsAutoInstall: boolean;
+  requiresRuntime?: string | null;
+  installHint: string;
+  artifacts: Record<string, DebugAdapterManifestArtifact>;
+}
+
+export interface DebugAdapterRegistryStatus {
+  id: string;
+  displayName: string;
+  adapterKinds: DebugAdapterKind[];
+  languages: string[];
+  version: string;
+  installedVersion?: string | null;
+  license: string;
+  homepage: string;
+  description: string;
+  transport: AdapterTransportKind;
+  installed: boolean;
+  managedByIde: boolean;
+  supportsAutoInstall: boolean;
+  downloadUrl?: string | null;
+  downloadSha256?: string | null;
+  requiresRuntime?: string | null;
+  runtimeAvailable: boolean;
+  source?: AdapterDiscoverySource | null;
+  resolvedCommand?: string | null;
+  installHint: string;
+}
 
 export interface DebugScope {
   name: string;
@@ -1287,6 +1395,8 @@ export interface DebugScope {
 
 export interface DebugSessionSnapshot {
   sessionId: string;
+  parentSessionId?: string | null;
+  childSessionIds: string[];
   name: string;
   adapterKind: DebugAdapterKind;
   state: DebugSessionState;
@@ -1302,6 +1412,7 @@ export interface DebugSessionSnapshot {
   breakpointsMuted: boolean;
   exceptionFilters: ExceptionBreakpointFilter[];
   inlineValues: InlineDebugValue[];
+  capabilities: DapCapabilities;
 }
 
 export type DebugSessionState =
@@ -1331,6 +1442,7 @@ export interface DebugStackFrame {
    */
   isAsyncBoundary: boolean;
   presentationHint?: string | null;
+  instructionPointerReference?: string | null;
 }
 
 export interface DebugThread {
@@ -1355,6 +1467,7 @@ export interface DebugVariable {
    */
   changed: boolean;
   pinned: boolean;
+  memoryReference?: string | null;
 }
 
 export interface DependencyAuditReport {
@@ -1382,7 +1495,11 @@ export interface DetectedDebugAdapter {
   command: string;
   args: string[];
   source: AdapterDiscoverySource;
+  transport: AdapterTransportKind;
+  env?: Record<string, string>;
   available: boolean;
+  adapterId?: string | null;
+  version?: string | null;
   description?: string | null;
 }
 
