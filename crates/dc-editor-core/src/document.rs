@@ -791,6 +791,12 @@ impl Document {
         self.path.as_deref()
     }
 
+    /// Updates the document's associated file path (e.g. after an LSP `RenameFile` operation)
+    /// without discarding unsaved in-memory edits or undo history.
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+    }
+
     pub fn encoding(&self) -> EncodingKind {
         self.encoding
     }

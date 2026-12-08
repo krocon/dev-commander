@@ -381,6 +381,17 @@ impl EditorSession {
         Ok(())
     }
 
+    /// Re-associates this open session with a renamed path while preserving unsaved edits and undo history.
+    pub fn rename_path(&mut self, new_path: std::path::PathBuf) {
+        let detected = LanguageId::from_path(&new_path);
+        self.document.set_path(new_path);
+        if detected != LanguageId::PlainText {
+            self.highlighter.set_language(detected);
+            self.ts_state.set_language(detected);
+            let _ = self.ts_state.ensure_parsed(&self.document);
+        }
+    }
+
     pub fn document(&self) -> &Document {
         &self.document
     }
@@ -492,6 +503,56 @@ impl EditorSession {
     pub fn fold_ranges(&mut self) -> &[FoldRange] {
         self.ensure_fold_ranges_fresh();
         &self.fold_ranges
+    }
+
+    /// Installs server-provided LSP folding ranges into this session so `toggle_fold`,
+    /// `hidden_line_set`, and `viewport_frame` collapse and expand LSP-specific folds
+    /// (e.g. `#region`, custom comment/import blocks, or custom `end_line` spans).
+    ///
+    /// Passing an empty list reverts to local AST/heuristic fold computation on next refresh.
+    pub fn set_lsp_fold_ranges(&mut self, ranges: Vec<FoldRange>) {
+        let total = self.line_count();
+        let mut sanitized: Vec<FoldRange> = ranges
+            .into_iter()
+            .filter_map(|mut r| {
+                let start = r.start_line.clamp(1, total);
+                let end = r.end_line.min(total);
+                if end <= start {
+                    return None;
+                }
+                r.start_line = start;
+                r.end_line = end;
+                r.collapsed = self.collapsed_folds.contains(&start);
+                Some(r)
+            })
+            .collect();
+
+        if sanitized.is_empty() {
+            self.fold_ranges_rev = None;
+            return;
+        }
+
+        // Sort ascending by start_line, widest range first when duplicate starts appear.
+        sanitized.sort_by(|a, b| {
+            a.start_line
+                .cmp(&b.start_line)
+                .then_with(|| b.end_line.cmp(&a.end_line))
+        });
+        let mut deduped: Vec<FoldRange> = Vec::with_capacity(sanitized.len());
+        for range in sanitized {
+            if deduped
+                .last()
+                .is_some_and(|prev| prev.start_line == range.start_line)
+            {
+                continue;
+            }
+            deduped.push(range);
+        }
+
+        let valid_starts: BTreeSet<usize> = deduped.iter().map(|r| r.start_line).collect();
+        self.collapsed_folds.retain(|s| valid_starts.contains(s));
+        self.fold_ranges = deduped;
+        self.fold_ranges_rev = Some(self.document.revision());
     }
 
     pub fn toggle_fold(&mut self, start_line: usize) -> bool {
@@ -2023,5 +2084,51 @@ mod tests {
             .expect("clipped semantic span");
         assert_eq!(clipped_fn.start_col, 2);
         assert_eq!(clipped_fn.end_col, 14);
+    }
+
+    #[test]
+    fn lsp_fold_ranges_drive_toggle_hidden_lines_and_viewport_frame() {
+        use crate::folding::{FoldKind, FoldRange};
+
+        let mut session = EditorSession::from_text(
+            "// custom-section-start\nconst a = 1;\nconst b = 2;\nconst c = 3;\n// custom-section-end\nconst tail = 4;",
+        );
+        session.set_language(LanguageId::TypeScript);
+
+        // Install an LSP-specific custom region fold (not recognized by heuristic AST folding)
+        // with a custom end_line = 5.
+        session.set_lsp_fold_ranges(vec![FoldRange {
+            start_line: 1,
+            end_line: 5,
+            kind: FoldKind::Region,
+            label: "region (4 lines)".to_owned(),
+            collapsed: false,
+        }]);
+
+        assert_eq!(session.fold_ranges().len(), 1);
+        assert_eq!(session.fold_ranges()[0].start_line, 1);
+        assert_eq!(session.fold_ranges()[0].end_line, 5);
+        assert_eq!(session.fold_ranges()[0].kind, FoldKind::Region);
+
+        // Collapse via toggle_fold -> lines 2..=5 must be hidden in hidden_line_set & viewport_frame.
+        assert!(session.toggle_fold(1));
+        let hidden = session.hidden_line_set();
+        assert_eq!(hidden, [2, 3, 4, 5].into_iter().collect());
+
+        let collapsed_frame = session.viewport_frame(1, 10, 0, 80);
+        assert_eq!(collapsed_frame.folded_line_starts, vec![1]);
+        let visible_line_numbers: Vec<usize> = collapsed_frame
+            .lines
+            .iter()
+            .map(|l| l.line_number)
+            .collect();
+        assert_eq!(visible_line_numbers, vec![1, 6]);
+
+        // Unfold again -> all lines reappear.
+        assert!(!session.toggle_fold(1));
+        assert!(session.hidden_line_set().is_empty());
+        let expanded_frame = session.viewport_frame(1, 10, 0, 80);
+        assert!(expanded_frame.folded_line_starts.is_empty());
+        assert_eq!(expanded_frame.lines.len(), 6);
     }
 }

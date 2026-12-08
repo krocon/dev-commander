@@ -86,9 +86,10 @@ pub use semantic_tokens::{
     parse_semantic_tokens_response,
 };
 pub use workspace_edit::{
-    LspAppliedWorkspaceEdit, LspResourceOperation, LspResourceOperationPreview,
-    LspWorkspaceEditFilePreview, LspWorkspaceEditPreview, apply_workspace_edit_confined,
-    preview_workspace_edit,
+    LspAppliedWorkspaceEdit, LspDocumentChangeStep, LspResourceOperation, LspResourceOperationKind,
+    LspResourceOperationPreview, LspWorkspaceEditFilePreview, LspWorkspaceEditPreview,
+    ValidatedEditStep, apply_workspace_edit_confined, effective_ordered_steps,
+    preview_workspace_edit, validate_workspace_edit_steps,
 };
 
 #[cfg(test)]

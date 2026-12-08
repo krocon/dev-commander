@@ -1591,7 +1591,46 @@ impl LspClient {
                 }),
             )
             .await?;
-        Ok(parse_prepare_rename_with_ropes(&res, uri, &self.ropes, enc))
+        let mut parsed = parse_prepare_rename_with_ropes(&res, uri, &self.ropes, enc);
+        if let Some(ref mut prep) = parsed
+            && prep.default_behavior
+            && let Some(rope) = self.ropes.get_open(uri)
+        {
+            let line_idx = position.line.saturating_sub(1) as usize;
+            if line_idx < rope.len_lines() {
+                let mut line_str = rope.line(line_idx).to_string();
+                while line_str.ends_with('\n') || line_str.ends_with('\r') {
+                    line_str.pop();
+                }
+                let chars: Vec<char> = line_str.chars().collect();
+                let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                let col_idx = (position.column.saturating_sub(1) as usize).min(chars.len());
+                let anchor = if col_idx < chars.len() && is_ident(chars[col_idx]) {
+                    Some(col_idx)
+                } else if col_idx > 0 && is_ident(chars[col_idx - 1]) {
+                    Some(col_idx - 1)
+                } else {
+                    None
+                };
+                if let Some(mid) = anchor {
+                    let mut start = mid;
+                    while start > 0 && is_ident(chars[start - 1]) {
+                        start -= 1;
+                    }
+                    let mut end = mid + 1;
+                    while end < chars.len() && is_ident(chars[end]) {
+                        end += 1;
+                    }
+                    let word: String = chars[start..end].iter().collect();
+                    prep.range = LspRange {
+                        start: LspPosition::new(position.line, (start as u32) + 1),
+                        end: LspPosition::new(position.line, (end as u32) + 1),
+                    };
+                    prep.placeholder = Some(word);
+                }
+            }
+        }
+        Ok(parsed)
     }
 
     /// Requests actionable CodeLenses via `textDocument/codeLens`.
@@ -2837,8 +2876,14 @@ impl LspOrchestrator {
         let mut rx = client.subscribe();
         let bus = self.events.clone();
         tokio::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
-                let _ = bus.send(ev);
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let _ = bus.send(ev);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
             }
         });
         let mut guard = match self.clients.write() {
@@ -3105,10 +3150,17 @@ impl LspOrchestrator {
     }
 
     /// Notifies all matching servers that a document was saved.
+    ///
+    /// Only includes document `text` for servers that advertised `textDocumentSync.save.includeText`.
     pub fn sync_save_document(&self, uri: &str, language_id: Option<&str>, text: Option<&str>) {
         for client in self.clients_for_uri(uri, language_id) {
             if client.is_document_open(uri) {
-                let _ = client.did_save(uri, text);
+                let payload_text = if client.capabilities_summary().save_include_text {
+                    text
+                } else {
+                    None
+                };
+                let _ = client.did_save(uri, payload_text);
             }
         }
     }
@@ -3489,25 +3541,27 @@ impl LspOrchestrator {
         guard.values().map(|c| c.status()).collect()
     }
 
-    /// Returns merged diagnostics for a single document URI across all active servers.
+    /// Returns merged, deduplicated diagnostics for a single document URI across all active servers.
     pub fn diagnostics_for_uri(&self, uri: &str) -> Vec<LspDiagnostic> {
         let guard = match self.clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard
-            .values()
-            .flat_map(|c| c.diagnostics_for_uri(uri))
-            .collect()
+        deduplicate_diagnostics(
+            guard
+                .values()
+                .flat_map(|c| c.diagnostics_for_uri(uri))
+                .collect(),
+        )
     }
 
-    /// Returns all merged diagnostics across every active language server.
+    /// Returns all merged, deduplicated diagnostics across every active language server.
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
         let guard = match self.clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.values().flat_map(|c| c.all_diagnostics()).collect()
+        deduplicate_diagnostics(guard.values().flat_map(|c| c.all_diagnostics()).collect())
     }
 
     /// Delivers a `workspace/applyEdit` confirmation or rejection to the server owning `edit_id`.
@@ -3562,7 +3616,7 @@ impl LspOrchestrator {
             result_id: last_result_id,
             unchanged: all_unchanged && any_pull,
             used_pull_protocol: any_pull,
-            diagnostics: merged_diags,
+            diagnostics: deduplicate_diagnostics(merged_diags),
         })
     }
 
@@ -3584,7 +3638,7 @@ impl LspOrchestrator {
         Ok(LspWorkspaceDiagnosticsResult {
             used_pull_protocol: any_pull,
             documents: merged_items,
-            diagnostics: merged_diags,
+            diagnostics: deduplicate_diagnostics(merged_diags),
         })
     }
 
@@ -4114,4 +4168,27 @@ fn select_best_client_for_kind(
     }
 
     Some(Arc::clone(candidates[0].1))
+}
+
+/// Deduplicates merged multi-server diagnostics by `(uri, range, severity, code, message)` while
+/// preserving insertion order.
+fn deduplicate_diagnostics(items: Vec<LspDiagnostic>) -> Vec<LspDiagnostic> {
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for diag in items {
+        let key = (
+            normalize_uri_key(&diag.uri),
+            diag.range.start.line,
+            diag.range.start.column,
+            diag.range.end.line,
+            diag.range.end.column,
+            diag.severity,
+            diag.code.clone(),
+            diag.message.clone(),
+        );
+        if seen.insert(key) {
+            out.push(diag);
+        }
+    }
+    out
 }

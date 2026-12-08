@@ -1821,6 +1821,22 @@ async fn workspace_apply_edit_preview_resource_ops_confinement_and_async_reply()
     let preview = preview_workspace_edit(&ws, &edit, label.clone(), &orchestrator.ropes())
         .expect("preview succeeds");
     assert_eq!(preview.resource_operations.len(), 3);
+    assert_eq!(
+        preview
+            .resource_operations
+            .iter()
+            .map(|r| r.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            dc_lsp::LspResourceOperationKind::CreateFile,
+            dc_lsp::LspResourceOperationKind::RenameFile,
+            dc_lsp::LspResourceOperationKind::DeleteFile,
+        ]
+    );
+    let preview_json = serde_json::to_value(&preview).expect("serialize preview");
+    assert_eq!(preview_json["resourceOperations"][0]["kind"], "createFile");
+    assert_eq!(preview_json["resourceOperations"][1]["kind"], "renameFile");
+    assert_eq!(preview_json["resourceOperations"][2]["kind"], "deleteFile");
     assert_eq!(preview.file_edits.len(), 2);
     assert!(!to_create.exists());
     assert!(to_rename.exists());
@@ -1920,4 +1936,285 @@ fn detects_monorepo_project_roots_per_language_within_workspace() {
     let k2 = LspServerInstanceKey::new(LspServerKind::TypeScript, "/b");
     assert_ne!(k1, k2);
     let _ = PathBuf::from("/ok");
+}
+
+#[test]
+fn ordered_document_changes_rename_then_edit_and_delete_then_create() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws = tmp.path().to_path_buf();
+    let file_a = ws.join("a.ts");
+    let file_b = ws.join("b.ts");
+    let file_x = ws.join("x.ts");
+    // Line has Emoji 🚀 (2 UTF-16 code units, 1 scalar).
+    // "const 🚀 = oldFn();\n": UTF-16 cols for "oldFn" are 11..16 (scalar 10..15).
+    std::fs::write(&file_a, "const 🚀 = oldFn();\n").expect("write a.ts");
+    std::fs::write(&file_x, "stale old content\n").expect("write x.ts");
+
+    let uri_a = path_to_file_uri(&file_a);
+    let uri_b = path_to_file_uri(&file_b);
+    let uri_x = path_to_file_uri(&file_x);
+
+    let ropes = dc_lsp::DocumentRopeStore::new();
+    ropes.upsert(&uri_a, Rope::from_str("const 🚀 = oldFn();\n"));
+
+    let raw_edit = json!({
+        "documentChanges": [
+            { "kind": "rename", "oldUri": uri_a, "newUri": uri_b },
+            {
+                "textDocument": { "uri": uri_b, "version": null },
+                "edits": [{
+                    "range": {
+                        "start": { "line": 0, "character": 11 },
+                        "end": { "line": 0, "character": 16 }
+                    },
+                    "newText": "renamedFn"
+                }]
+            },
+            { "kind": "delete", "uri": uri_x },
+            { "kind": "create", "uri": uri_x },
+            {
+                "textDocument": { "uri": uri_x, "version": null },
+                "edits": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 0 }
+                    },
+                    "newText": "export const fresh = 1;\n"
+                }]
+            }
+        ]
+    });
+
+    let parsed =
+        dc_lsp::parse_workspace_edit_with_ropes(&raw_edit, &ropes, PositionEncoding::Utf16)
+            .expect("parse ordered documentChanges");
+    assert_eq!(parsed.ordered_operations.len(), 5);
+
+    // Preview simulates virtual state in exact order -> zero warnings & accurate snippets!
+    let preview = preview_workspace_edit(&ws, &parsed, Some("Ordered refactor".to_owned()), &ropes)
+        .expect("ordered preview succeeds");
+    assert!(
+        preview.warnings.is_empty(),
+        "expected 0 warnings for [Rename->Edit, Delete->Create->Edit], got {:?}",
+        preview.warnings
+    );
+    assert_eq!(preview.file_edits.len(), 2);
+    assert_eq!(preview.file_edits[0].before_snippet, "const 🚀 = oldFn();");
+    assert_eq!(
+        preview.file_edits[0].after_snippet,
+        "const 🚀 = renamedFn();"
+    );
+    assert_eq!(preview.file_edits[1].before_snippet, "");
+    assert_eq!(
+        preview.file_edits[1].after_snippet,
+        "export const fresh = 1;"
+    );
+
+    // Disk must still be untouched after preview.
+    assert!(file_a.exists());
+    assert!(!file_b.exists());
+    assert_eq!(
+        std::fs::read_to_string(&file_x).expect("x"),
+        "stale old content\n"
+    );
+
+    // Apply in exact order -> a renamed to b AND edited after Emoji; x deleted, recreated & populated!
+    let applied = apply_workspace_edit_confined(&ws, &parsed).expect("apply ordered edit");
+    assert_eq!(applied.renamed_paths.len(), 1);
+    assert_eq!(applied.deleted_paths.len(), 1);
+    assert_eq!(applied.created_paths.len(), 1);
+    assert!(!file_a.exists());
+    assert_eq!(
+        std::fs::read_to_string(&file_b).expect("read b.ts"),
+        "const 🚀 = renamedFn();\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file_x).expect("read x.ts"),
+        "export const fresh = 1;\n"
+    );
+}
+
+#[test]
+fn prepare_rename_handles_default_behavior_true_and_false() {
+    let ropes = dc_lsp::DocumentRopeStore::new();
+    let uri = "file:///demo.ts";
+    ropes.upsert(uri, Rope::from_str("const 🚀 = alpha();\n"));
+
+    let allowed = dc_lsp::parse_prepare_rename_with_ropes(
+        &json!({ "defaultBehavior": true }),
+        uri,
+        &ropes,
+        PositionEncoding::Utf16,
+    )
+    .expect("defaultBehavior: true must return Some");
+    assert!(allowed.default_behavior);
+
+    let rejected = dc_lsp::parse_prepare_rename_with_ropes(
+        &json!({ "defaultBehavior": false }),
+        uri,
+        &ropes,
+        PositionEncoding::Utf16,
+    );
+    assert!(rejected.is_none());
+}
+
+#[tokio::test]
+async fn diagnostics_deduplication_and_save_include_text_capability() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws = tmp.path().to_path_buf();
+    let file_path = ws.join("dup.ts");
+    let source = "const x = 1;\n";
+    std::fs::write(&file_path, source).expect("write dup.ts");
+    let uri = path_to_file_uri(&file_path);
+
+    let saved_with_text = Arc::new(tokio::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let saved_without_text = Arc::new(tokio::sync::Mutex::new(Vec::<Option<String>>::new()));
+
+    async fn spawn_save_diag_server(
+        include_text: bool,
+        diag_source: &'static str,
+        save_log: Arc<tokio::sync::Mutex<Vec<Option<String>>>>,
+        uri_for_diag: String,
+    ) -> (
+        tokio::io::DuplexStream,
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (c2s_tx, c2s_rx) = tokio::io::duplex(64 * 1024);
+        let (s2c_tx, s2c_rx) = tokio::io::duplex(64 * 1024);
+        let handle = tokio::spawn(async move {
+            let mut reader = BufReader::new(c2s_rx);
+            let mut writer = s2c_tx;
+            while let Ok(Some(msg)) = read_rpc_message(&mut reader).await {
+                let id = msg.get("id").cloned();
+                let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                match method {
+                    "initialize" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "capabilities": {
+                                        "textDocumentSync": {
+                                            "openClose": true,
+                                            "change": 2,
+                                            "save": { "includeText": include_text }
+                                        },
+                                        "diagnosticProvider": {
+                                            "interFileDependencies": false,
+                                            "workspaceDiagnostics": false
+                                        }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "textDocument/didSave" => {
+                        let txt = msg
+                            .pointer("/params/text")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        save_log.lock().await.push(txt);
+                    }
+                    "textDocument/diagnostic" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "kind": "full",
+                                    "items": [{
+                                        "range": {
+                                            "start": { "line": 0, "character": 6 },
+                                            "end": { "line": 0, "character": 7 }
+                                        },
+                                        "severity": 2,
+                                        "code": "no-unused",
+                                        "source": diag_source,
+                                        "message": "Unused variable x"
+                                    }]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "shutdown" => {
+                        write_framed(
+                            &mut writer,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null }),
+                        )
+                        .await;
+                    }
+                    "exit" => break,
+                    _ => {}
+                }
+            }
+            let _ = uri_for_diag;
+        });
+        (s2c_rx, c2s_tx, handle)
+    }
+
+    let (ts_rx, ts_tx, ts_task) =
+        spawn_save_diag_server(false, "ts", Arc::clone(&saved_without_text), uri.clone()).await;
+    let (es_rx, es_tx, es_task) =
+        spawn_save_diag_server(true, "eslint", Arc::clone(&saved_with_text), uri.clone()).await;
+
+    let orch = LspOrchestrator::new();
+    let ts_client = Arc::new(LspClient::from_io_with_ropes(
+        LspServerKind::TypeScript,
+        "ts",
+        ts_rx,
+        ts_tx,
+        Some(ws.to_string_lossy().into_owned()),
+        None,
+        0,
+        true,
+        orch.ropes(),
+    ));
+    let es_client = Arc::new(LspClient::from_io_with_ropes(
+        LspServerKind::Eslint,
+        "eslint",
+        es_rx,
+        es_tx,
+        Some(ws.to_string_lossy().into_owned()),
+        None,
+        0,
+        true,
+        orch.ropes(),
+    ));
+
+    orch.register_client(LspServerKind::TypeScript, Arc::clone(&ts_client));
+    orch.register_client(LspServerKind::Eslint, Arc::clone(&es_client));
+    ts_client.initialize(&ws).await.expect("ts init");
+    es_client.initialize(&ws).await.expect("eslint init");
+
+    orch.sync_open_document(&uri, "typescript", Rope::from_str(source));
+    orch.sync_save_document(&uri, Some("typescript"), Some(source));
+
+    // Both servers emit identical (uri, range, severity, code, message) -> deduplicated to 1!
+    let pulled = orch
+        .pull_document_diagnostics(&uri, Some("typescript"))
+        .await
+        .expect("pull merged");
+    assert_eq!(pulled.diagnostics.len(), 1);
+    assert_eq!(orch.diagnostics_for_uri(&uri).len(), 1);
+
+    // Flush via shutdown so both didSave notifications are guaranteed processed.
+    orch.shutdown_all().await.expect("shutdown");
+    ts_task.await.expect("ts exit");
+    es_task.await.expect("es exit");
+
+    // TS server advertised save.includeText = false -> didSave MUST omit `text`.
+    assert_eq!(saved_without_text.lock().await.as_slice(), &[None]);
+    // ESLint server advertised save.includeText = true -> didSave MUST include `text`.
+    assert_eq!(
+        saved_with_text.lock().await.as_slice(),
+        &[Some(source.to_owned())]
+    );
 }

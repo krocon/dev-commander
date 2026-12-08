@@ -1,11 +1,13 @@
 //! JSON-RPC 2.0 `Content-Length` stdio framing codec and typed LSP models.
 
-use crate::position::{DocumentRopeStore, PositionEncoding, WirePosition, WireRange};
-use crate::workspace_edit::LspResourceOperation;
+use crate::position::{
+    DocumentRopeStore, PositionEncoding, WirePosition, WireRange, normalize_uri_key,
+};
+use crate::workspace_edit::{LspDocumentChangeStep, LspResourceOperation};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
@@ -454,6 +456,9 @@ pub struct LspWorkspaceEdit {
     pub changes: BTreeMap<String, Vec<LspTextEdit>>,
     #[serde(default)]
     pub resource_operations: Vec<LspResourceOperation>,
+    /// Exact ordered execution sequence when parsed from `WorkspaceEdit.documentChanges`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordered_operations: Vec<LspDocumentChangeStep>,
 }
 
 /// Additional label details returned on LSP 3.17 completion items (`CompletionItemLabelDetails`).
@@ -896,6 +901,9 @@ pub struct LspPrepareRenameResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub placeholder: Option<String>,
+    /// Set when the server responded with `{ "defaultBehavior": true }` (LSP 3.17).
+    #[serde(default)]
+    pub default_behavior: bool,
 }
 
 /// Actionable CodeLens returned by `textDocument/codeLens`.
@@ -1968,8 +1976,8 @@ fn parse_resource_operation(entry: &Value) -> Option<LspResourceOperation> {
 }
 
 /// Parses a `WorkspaceEdit` supporting `changes`, `documentChanges` (`TextDocumentEdit`),
-/// and `CreateFile` / `RenameFile` / `DeleteFile` resource operations, converting every edit
-/// range against its document URI Rope.
+/// and `CreateFile` / `RenameFile` / `DeleteFile` resource operations, preserving the exact
+/// LSP `documentChanges` execution order and converting every edit range against its document Rope.
 pub fn parse_workspace_edit_with_ropes(
     result: &Value,
     ropes: &DocumentRopeStore,
@@ -1980,6 +1988,7 @@ pub fn parse_workspace_edit_with_ropes(
     }
     let mut changes: BTreeMap<String, Vec<LspTextEdit>> = BTreeMap::new();
     let mut resource_operations: Vec<LspResourceOperation> = Vec::new();
+    let mut ordered_operations: Vec<LspDocumentChangeStep> = Vec::new();
 
     if let Some(map) = result.get("changes").and_then(Value::as_object) {
         for (uri, raw_edits) in map {
@@ -1996,9 +2005,23 @@ pub fn parse_workspace_edit_with_ropes(
     }
 
     if let Some(doc_changes) = result.get("documentChanges").and_then(Value::as_array) {
+        // Track renamed URIs so a `TextDocumentEdit` following `RenameFile(a -> b)` decodes
+        // UTF-8/UTF-16 wire positions against `a`'s live Rope/disk content if `b` is not yet open.
+        let mut renamed_source_uri: HashMap<String, String> = HashMap::new();
         for entry in doc_changes {
             if let Some(op) = parse_resource_operation(entry) {
-                resource_operations.push(op);
+                if let LspResourceOperation::RenameFile {
+                    old_uri, new_uri, ..
+                } = &op
+                {
+                    let origin = renamed_source_uri
+                        .get(&normalize_uri_key(old_uri))
+                        .cloned()
+                        .unwrap_or_else(|| old_uri.clone());
+                    renamed_source_uri.insert(normalize_uri_key(new_uri), origin);
+                }
+                resource_operations.push(op.clone());
+                ordered_operations.push(LspDocumentChangeStep::ResourceOp { operation: op });
                 continue;
             }
             let Some(uri) = entry
@@ -2011,22 +2034,38 @@ pub fn parse_workspace_edit_with_ropes(
             let Some(arr) = entry.get("edits").and_then(Value::as_array) else {
                 continue;
             };
+            let lookup_uri = if ropes.get_open(uri).is_some() {
+                uri
+            } else {
+                renamed_source_uri
+                    .get(&normalize_uri_key(uri))
+                    .map(String::as_str)
+                    .unwrap_or(uri)
+            };
             let edits: Vec<LspTextEdit> = arr
                 .iter()
-                .filter_map(|e| parse_text_edit_for_uri(e, uri, ropes, encoding))
+                .filter_map(|e| parse_text_edit_for_uri(e, lookup_uri, ropes, encoding))
                 .collect();
             if !edits.is_empty() {
-                changes.entry(uri.to_owned()).or_default().extend(edits);
+                changes
+                    .entry(uri.to_owned())
+                    .or_default()
+                    .extend(edits.clone());
+                ordered_operations.push(LspDocumentChangeStep::TextEdits {
+                    uri: uri.to_owned(),
+                    edits,
+                });
             }
         }
     }
 
-    if changes.is_empty() && resource_operations.is_empty() {
+    if changes.is_empty() && resource_operations.is_empty() && ordered_operations.is_empty() {
         None
     } else {
         Some(LspWorkspaceEdit {
             changes,
             resource_operations,
+            ordered_operations,
         })
     }
 }
@@ -2313,7 +2352,8 @@ pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
     parse_signature_help_with_encoding(result, PositionEncoding::Utf16)
 }
 
-/// Parses a `textDocument/prepareRename` response (`Range | { range, placeholder } | null`)
+/// Parses a `textDocument/prepareRename` response
+/// (`Range | { range, placeholder } | { defaultBehavior: boolean } | null`)
 /// with Rope coordinate conversion.
 pub fn parse_prepare_rename_with_ropes(
     result: &Value,
@@ -2324,6 +2364,16 @@ pub fn parse_prepare_rename_with_ropes(
     if result.is_null() {
         return None;
     }
+    if let Some(default_behavior) = result.get("defaultBehavior").and_then(Value::as_bool) {
+        if !default_behavior {
+            return None;
+        }
+        return Some(LspPrepareRenameResult {
+            range: LspRange::default(),
+            placeholder: None,
+            default_behavior: true,
+        });
+    }
     if let Some(range) = result
         .get("range")
         .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
@@ -2332,12 +2382,17 @@ pub fn parse_prepare_rename_with_ropes(
             .get("placeholder")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        return Some(LspPrepareRenameResult { range, placeholder });
+        return Some(LspPrepareRenameResult {
+            range,
+            placeholder,
+            default_behavior: false,
+        });
     }
     let range = parse_editor_range_for_uri(result, uri, ropes, encoding)?;
     Some(LspPrepareRenameResult {
         range,
         placeholder: None,
+        default_behavior: false,
     })
 }
 
