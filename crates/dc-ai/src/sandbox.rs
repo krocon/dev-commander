@@ -335,6 +335,18 @@ fn snapshot_from_state(job_id: &str, state: &Arc<Mutex<BgJobState>>) -> Backgrou
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn kill_unix_process_group(pid: u32) {
+    if pid > 0 && pid <= i32::MAX as u32 {
+        // SAFETY: sending `SIGKILL` to the dedicated process group `-pid` created via
+        // `Command::process_group(0)` terminates both the sandbox wrapper and all grandchildren
+        // (e.g. `sh -c "sleep 30"`) so no orphaned child holds stdout/stderr pipes open.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 async fn spawn_tokio_sandbox_child(
     mut cmd: tokio::process::Command,
@@ -348,9 +360,11 @@ async fn spawn_tokio_sandbox_child(
 ) -> Result<Arc<Mutex<BgJobState>>, String> {
     use tokio::io::AsyncReadExt;
 
+    cmd.process_group(0);
     let mut child = cmd
         .spawn()
         .map_err(|err| format!("Failed to spawn background sandboxed command: {err}"))?;
+    let child_pid = child.id();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -405,6 +419,9 @@ async fn spawn_tokio_sandbox_child(
 
         let (exit_code, killed) = loop {
             if cancel_flag.load(Ordering::SeqCst) {
+                if let Some(pid) = child_pid {
+                    kill_unix_process_group(pid);
+                }
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 break (Some(-1), true);
@@ -413,12 +430,18 @@ async fn spawn_tokio_sandbox_child(
                 biased;
                 _ = cancel_notify.notified() => {
                     if cancel_flag.load(Ordering::SeqCst) {
+                        if let Some(pid) = child_pid {
+                            kill_unix_process_group(pid);
+                        }
                         let _ = child.kill().await;
                         let _ = child.wait().await;
                         break (Some(-1), true);
                     }
                 }
                 _ = &mut deadline => {
+                    if let Some(pid) = child_pid {
+                        kill_unix_process_group(pid);
+                    }
                     let _ = child.kill().await;
                     let _ = child.wait().await;
                     if let Ok(mut g) = waiter_state.lock() {
@@ -433,11 +456,18 @@ async fn spawn_tokio_sandbox_child(
             }
         };
 
+        let drain_timeout = Duration::from_secs(1);
         if let Some(h) = out_handle {
-            let _ = h.await;
+            let abort_h = h.abort_handle();
+            if tokio::time::timeout(drain_timeout, h).await.is_err() {
+                abort_h.abort();
+            }
         }
         if let Some(h) = err_handle {
-            let _ = h.await;
+            let abort_h = h.abort_handle();
+            if tokio::time::timeout(drain_timeout, h).await.is_err() {
+                abort_h.abort();
+            }
         }
         if let Ok(mut g) = waiter_state.lock() {
             g.running = false;

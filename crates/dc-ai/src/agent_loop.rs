@@ -16,11 +16,11 @@ use crate::agent_session::{
 };
 use crate::agent_tools::{
     AgentToolHost, NoopAgentToolHost, builtin_agent_tool_specs_v2, collect_scoped_rule_files,
-    execute_get_command_output, execute_glob, execute_grep, execute_list_files, execute_read_file,
-    execute_sandboxed_command_v2, execute_search_workspace, execute_stop_command,
-    format_command_approval_preview, format_unified_diff_preview, map_tool_name_to_kind,
-    normalize_rel_path, parse_line_col_args, prepare_edit_file, prepare_write_file,
-    truncate_tool_output,
+    execute_get_command_output, execute_glob_in_workspace, execute_grep_in_workspace,
+    execute_list_files_in_workspace, execute_read_file_in_workspace, execute_sandboxed_command_v2,
+    execute_search_workspace, execute_stop_command, format_command_approval_preview,
+    format_unified_diff_preview, map_tool_name_to_kind, normalize_rel_path, parse_line_col_args,
+    prepare_edit_file, prepare_write_file, truncate_tool_output,
 };
 use crate::catalog::embedded_model_catalog;
 use crate::live_workflows::{AsyncToolApprover, LiveAgentSessionResult};
@@ -334,9 +334,11 @@ where
         let pre_history_len = messages.len();
         let pre_transcript_len = transcript.len();
 
-        // Create a pre-message checkpoint when continuing an existing session that already has touched files.
+        // Always create a per-message anchor checkpoint (including on Message 1) when session
+        // persistence is enabled so rolling back to any user message cleanly rewinds both disk
+        // files (via reverse unwind across subsequent apply checkpoints) AND transcript/history.
         let mut msg_checkpoint_id = None;
-        if !req.read_only_subagent && !touched_files.is_empty() && ctx.session_store.is_some() {
+        if !req.read_only_subagent && ctx.session_store.is_some() {
             let touched_vec: Vec<String> = touched_files.iter().cloned().collect();
             if let Ok(cp) = ctx.engine.create_message_checkpoint(
                 format!("Before message: {}", session_title),
@@ -911,6 +913,23 @@ where
                     .max_cost_usd
                     .map(|max_c| (max_c - total_cost).max(0.0));
 
+                // Emit SubagentStarted immediately BEFORE launching concurrent futures so the UI
+                // reflects active child subagents in real time rather than only after completion.
+                for call_req in batch {
+                    if call_req.name == "task" {
+                        let sub_prompt = call_req
+                            .arguments
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        emit_ev(AgentEvent::SubagentStarted {
+                            call_id: call_req.id.clone(),
+                            prompt: sub_prompt,
+                        });
+                    }
+                }
+
                 let futs = batch.iter().map(|call_req| {
                     execute_read_only_tool_call(
                         call_req,
@@ -933,18 +952,6 @@ where
 
                 for (call_req, outcome) in batch.iter().zip(batch_outcomes) {
                     let tool_kind = map_tool_name_to_kind(&call_req.name);
-                    if call_req.name == "task" {
-                        let sub_prompt = call_req
-                            .arguments
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        emit_ev(AgentEvent::SubagentStarted {
-                            call_id: call_req.id.clone(),
-                            prompt: sub_prompt,
-                        });
-                    }
                     excluded_by_ignore = excluded_by_ignore.saturating_add(outcome.ignored);
                     redacted_secrets = redacted_secrets.saturating_add(outcome.redactions);
                     if let Some(rel) = outcome.touched_path {
@@ -1309,6 +1316,33 @@ where
                         .unwrap_or("");
                     match parsed {
                         Ok((rel_path, line, col)) if !new_name.is_empty() => {
+                            if ctx.engine.is_path_ignored(&rel_path) {
+                                excluded_by_ignore = excluded_by_ignore.saturating_add(1);
+                                let msg = format!(
+                                    "Refusing rename_symbol on file excluded by .dcaiignore / .aiignore: {rel_path}"
+                                );
+                                emit_ev(AgentEvent::ToolCallBlocked {
+                                    call_id: call_req.id.clone(),
+                                    tool: tool_kind,
+                                    reason: msg.clone(),
+                                });
+                                all_tool_calls.push(AgentToolCall {
+                                    id: call_req.id.clone(),
+                                    tool: tool_kind,
+                                    arguments: call_req.arguments.clone(),
+                                    approved: false,
+                                    blocked_reason: Some(msg.clone()),
+                                    output_preview: None,
+                                    approval_preview: None,
+                                });
+                                tool_result_blocks.push(ChatContentBlock::ToolResult {
+                                    tool_use_id: call_req.id.clone(),
+                                    tool_name: Some(call_req.name.clone()),
+                                    content: msg,
+                                    is_error: true,
+                                });
+                                continue;
+                            }
                             match tool_host
                                 .rename_symbol(
                                     ctx.engine.workspace_root(),
@@ -1325,6 +1359,8 @@ where
                                     for edit in edits {
                                         let norm = normalize_rel_path(&edit.file_path);
                                         if ctx.engine.is_path_ignored(&norm) {
+                                            excluded_by_ignore =
+                                                excluded_by_ignore.saturating_add(1);
                                             continue;
                                         }
                                         let patch = AiFilePatch::from_contents(
@@ -1337,6 +1373,20 @@ where
                                     }
                                     if patches_vec.is_empty() {
                                         let msg = "rename_symbol produced no editable non-ignored file changes.".to_string();
+                                        emit_ev(AgentEvent::ToolCallBlocked {
+                                            call_id: call_req.id.clone(),
+                                            tool: tool_kind,
+                                            reason: msg.clone(),
+                                        });
+                                        all_tool_calls.push(AgentToolCall {
+                                            id: call_req.id.clone(),
+                                            tool: tool_kind,
+                                            arguments: call_req.arguments.clone(),
+                                            approved: false,
+                                            blocked_reason: Some(msg.clone()),
+                                            output_preview: None,
+                                            approval_preview: None,
+                                        });
                                         tool_result_blocks.push(ChatContentBlock::ToolResult {
                                             tool_use_id: call_req.id.clone(),
                                             tool_name: Some(call_req.name.clone()),
@@ -1356,6 +1406,20 @@ where
                                 Ok(_) => {
                                     let msg =
                                         "rename_symbol returned no workspace edits.".to_string();
+                                    emit_ev(AgentEvent::ToolCallBlocked {
+                                        call_id: call_req.id.clone(),
+                                        tool: tool_kind,
+                                        reason: msg.clone(),
+                                    });
+                                    all_tool_calls.push(AgentToolCall {
+                                        id: call_req.id.clone(),
+                                        tool: tool_kind,
+                                        arguments: call_req.arguments.clone(),
+                                        approved: false,
+                                        blocked_reason: Some(msg.clone()),
+                                        output_preview: None,
+                                        approval_preview: None,
+                                    });
                                     tool_result_blocks.push(ChatContentBlock::ToolResult {
                                         tool_use_id: call_req.id.clone(),
                                         tool_name: Some(call_req.name.clone()),
@@ -1365,6 +1429,20 @@ where
                                     continue;
                                 }
                                 Err(err_msg) => {
+                                    emit_ev(AgentEvent::ToolCallBlocked {
+                                        call_id: call_req.id.clone(),
+                                        tool: tool_kind,
+                                        reason: err_msg.clone(),
+                                    });
+                                    all_tool_calls.push(AgentToolCall {
+                                        id: call_req.id.clone(),
+                                        tool: tool_kind,
+                                        arguments: call_req.arguments.clone(),
+                                        approved: false,
+                                        blocked_reason: Some(err_msg.clone()),
+                                        output_preview: None,
+                                        approval_preview: None,
+                                    });
                                     tool_result_blocks.push(ChatContentBlock::ToolResult {
                                         tool_use_id: call_req.id.clone(),
                                         tool_name: Some(call_req.name.clone()),
@@ -1376,15 +1454,44 @@ where
                             }
                         }
                         Ok(_) => {
+                            let msg = "rename_symbol requires a non-empty new_name".to_string();
+                            emit_ev(AgentEvent::ToolCallBlocked {
+                                call_id: call_req.id.clone(),
+                                tool: tool_kind,
+                                reason: msg.clone(),
+                            });
+                            all_tool_calls.push(AgentToolCall {
+                                id: call_req.id.clone(),
+                                tool: tool_kind,
+                                arguments: call_req.arguments.clone(),
+                                approved: false,
+                                blocked_reason: Some(msg.clone()),
+                                output_preview: None,
+                                approval_preview: None,
+                            });
                             tool_result_blocks.push(ChatContentBlock::ToolResult {
                                 tool_use_id: call_req.id.clone(),
                                 tool_name: Some(call_req.name.clone()),
-                                content: "rename_symbol requires a non-empty new_name".to_string(),
+                                content: msg,
                                 is_error: true,
                             });
                             continue;
                         }
                         Err(err_msg) => {
+                            emit_ev(AgentEvent::ToolCallBlocked {
+                                call_id: call_req.id.clone(),
+                                tool: tool_kind,
+                                reason: err_msg.clone(),
+                            });
+                            all_tool_calls.push(AgentToolCall {
+                                id: call_req.id.clone(),
+                                tool: tool_kind,
+                                arguments: call_req.arguments.clone(),
+                                approved: false,
+                                blocked_reason: Some(err_msg.clone()),
+                                output_preview: None,
+                                approval_preview: None,
+                            });
                             tool_result_blocks.push(ChatContentBlock::ToolResult {
                                 tool_use_id: call_req.id.clone(),
                                 tool_name: Some(call_req.name.clone()),
@@ -1959,91 +2066,141 @@ async fn execute_read_only_tool_call(
     remaining_budget_cost: Option<f64>,
 ) -> ReadToolOutcome {
     match call_req.name.as_str() {
-        "read_file" => match execute_read_file(engine, staged_patches, &call_req.arguments) {
-            Ok((out, ignored, red, touched)) => ReadToolOutcome {
-                result: Ok(out),
-                ignored,
-                redactions: red,
-                touched_path: touched,
-                subagent_usage: None,
-            },
-            Err(e) => ReadToolOutcome {
-                result: Err(e),
-                ignored: 0,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-        },
-        "grep" => match execute_grep(engine, &call_req.arguments) {
-            Ok((out, ignored, red)) => ReadToolOutcome {
-                result: Ok(out),
-                ignored,
-                redactions: red,
-                touched_path: None,
-                subagent_usage: None,
-            },
-            Err(e) => ReadToolOutcome {
-                result: Err(e),
-                ignored: 0,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-        },
-        "glob" => match execute_glob(engine, &call_req.arguments) {
-            Ok((out, ignored)) => ReadToolOutcome {
-                result: Ok(out),
-                ignored,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-            Err(e) => ReadToolOutcome {
-                result: Err(e),
-                ignored: 0,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-        },
-        "search_workspace" => match execute_search_workspace(
-            engine.workspace_root(),
-            engine.ignore_rules(),
-            index_db_path,
-            &call_req.arguments,
-        ) {
-            Ok((out, ignored, red)) => ReadToolOutcome {
-                result: Ok(out),
-                ignored,
-                redactions: red,
-                touched_path: None,
-                subagent_usage: None,
-            },
-            Err(e) => ReadToolOutcome {
-                result: Err(e),
-                ignored: 0,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-        },
-        "list_files" => match execute_list_files(engine, &call_req.arguments) {
-            Ok((out, ignored)) => ReadToolOutcome {
-                result: Ok(out),
-                ignored,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-            Err(e) => ReadToolOutcome {
-                result: Err(e),
-                ignored: 0,
-                redactions: 0,
-                touched_path: None,
-                subagent_usage: None,
-            },
-        },
+        "read_file" => {
+            let ws = engine.workspace_root().to_path_buf();
+            let rules = engine.ignore_rules().clone();
+            let staged = staged_patches.clone();
+            let args = call_req.arguments.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                execute_read_file_in_workspace(&ws, &rules, &staged, &args)
+            })
+            .await
+            .map_err(|err| format!("read_file task join error: {err}"))
+            .and_then(|inner| inner);
+            match joined {
+                Ok((out, ignored, red, touched)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: red,
+                    touched_path: touched,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
+        "grep" => {
+            let ws = engine.workspace_root().to_path_buf();
+            let rules = engine.ignore_rules().clone();
+            let args = call_req.arguments.clone();
+            let joined =
+                tokio::task::spawn_blocking(move || execute_grep_in_workspace(&ws, &rules, &args))
+                    .await
+                    .map_err(|err| format!("grep task join error: {err}"))
+                    .and_then(|inner| inner);
+            match joined {
+                Ok((out, ignored, red)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: red,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
+        "glob" => {
+            let ws = engine.workspace_root().to_path_buf();
+            let rules = engine.ignore_rules().clone();
+            let args = call_req.arguments.clone();
+            let joined =
+                tokio::task::spawn_blocking(move || execute_glob_in_workspace(&ws, &rules, &args))
+                    .await
+                    .map_err(|err| format!("glob task join error: {err}"))
+                    .and_then(|inner| inner);
+            match joined {
+                Ok((out, ignored)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
+        "search_workspace" => {
+            let ws = engine.workspace_root().to_path_buf();
+            let rules = engine.ignore_rules().clone();
+            let db = index_db_path.map(Path::to_path_buf);
+            let args = call_req.arguments.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                execute_search_workspace(&ws, &rules, db.as_deref(), &args)
+            })
+            .await
+            .map_err(|err| format!("search_workspace task join error: {err}"))
+            .and_then(|inner| inner);
+            match joined {
+                Ok((out, ignored, red)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: red,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
+        "list_files" => {
+            let ws = engine.workspace_root().to_path_buf();
+            let rules = engine.ignore_rules().clone();
+            let args = call_req.arguments.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                execute_list_files_in_workspace(&ws, &rules, &args)
+            })
+            .await
+            .map_err(|err| format!("list_files task join error: {err}"))
+            .and_then(|inner| inner);
+            match joined {
+                Ok((out, ignored)) => ReadToolOutcome {
+                    result: Ok(out),
+                    ignored,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+                Err(e) => ReadToolOutcome {
+                    result: Err(e),
+                    ignored: 0,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                },
+            }
+        }
         "get_diagnostics" => {
             let rel = call_req
                 .arguments
@@ -2052,34 +2209,70 @@ async fn execute_read_only_tool_call(
                 .and_then(Value::as_str)
                 .map(normalize_rel_path)
                 .filter(|s| !s.is_empty());
+            if let Some(ref p) = rel
+                && engine.is_path_ignored(p)
+            {
+                return ReadToolOutcome {
+                    result: Err(format!("File excluded by .dcaiignore / .aiignore: {p}")),
+                    ignored: 1,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                };
+            }
+            let mut ignored = 0usize;
+            let mut redactions = 0usize;
             let res = tool_host
                 .get_diagnostics(engine.workspace_root(), rel.as_deref())
                 .await
-                .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0));
+                .map(|s| {
+                    let (filtered, ign) = filter_ignored_path_prefixed_lines(&s, engine);
+                    ignored = ign;
+                    let (clean, red) = redact_agent_secrets(&filtered);
+                    redactions = red;
+                    truncate_tool_output(&clean)
+                });
             ReadToolOutcome {
                 result: res,
-                ignored: 0,
-                redactions: 0,
+                ignored,
+                redactions,
                 touched_path: rel,
                 subagent_usage: None,
             }
         }
         "find_references" => match parse_line_col_args(&call_req.arguments) {
             Ok((rel, line, col)) => {
+                if engine.is_path_ignored(&rel) {
+                    return ReadToolOutcome {
+                        result: Err(format!("File excluded by .dcaiignore / .aiignore: {rel}")),
+                        ignored: 1,
+                        redactions: 0,
+                        touched_path: None,
+                        subagent_usage: None,
+                    };
+                }
                 let inc_decl = call_req
                     .arguments
                     .get("include_declaration")
                     .or_else(|| call_req.arguments.get("includeDeclaration"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let mut ignored = 0usize;
+                let mut redactions = 0usize;
                 let res = tool_host
                     .find_references(engine.workspace_root(), &rel, line, col, inc_decl)
                     .await
-                    .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0));
+                    .map(|s| {
+                        let (filtered, ign) = filter_ignored_path_prefixed_lines(&s, engine);
+                        ignored = ign;
+                        let (clean, red) = redact_agent_secrets(&filtered);
+                        redactions = red;
+                        truncate_tool_output(&clean)
+                    });
                 ReadToolOutcome {
                     result: res,
-                    ignored: 0,
-                    redactions: 0,
+                    ignored,
+                    redactions,
                     touched_path: Some(rel),
                     subagent_usage: None,
                 }
@@ -2094,14 +2287,31 @@ async fn execute_read_only_tool_call(
         },
         "go_to_definition" => match parse_line_col_args(&call_req.arguments) {
             Ok((rel, line, col)) => {
+                if engine.is_path_ignored(&rel) {
+                    return ReadToolOutcome {
+                        result: Err(format!("File excluded by .dcaiignore / .aiignore: {rel}")),
+                        ignored: 1,
+                        redactions: 0,
+                        touched_path: None,
+                        subagent_usage: None,
+                    };
+                }
+                let mut ignored = 0usize;
+                let mut redactions = 0usize;
                 let res = tool_host
                     .go_to_definition(engine.workspace_root(), &rel, line, col)
                     .await
-                    .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0));
+                    .map(|s| {
+                        let (filtered, ign) = filter_ignored_path_prefixed_lines(&s, engine);
+                        ignored = ign;
+                        let (clean, red) = redact_agent_secrets(&filtered);
+                        redactions = red;
+                        truncate_tool_output(&clean)
+                    });
                 ReadToolOutcome {
                     result: res,
-                    ignored: 0,
-                    redactions: 0,
+                    ignored,
+                    redactions,
                     touched_path: Some(rel),
                     subagent_usage: None,
                 }
@@ -2115,14 +2325,22 @@ async fn execute_read_only_tool_call(
             },
         },
         "git_status" => {
+            let mut ignored = 0usize;
+            let mut redactions = 0usize;
             let res = tool_host
                 .git_status(engine.workspace_root())
                 .await
-                .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0));
+                .map(|s| {
+                    let (filtered, ign) = filter_ignored_git_status_lines(&s, engine);
+                    ignored = ign;
+                    let (clean, red) = redact_agent_secrets(&filtered);
+                    redactions = red;
+                    truncate_tool_output(&clean)
+                });
             ReadToolOutcome {
                 result: res,
-                ignored: 0,
-                redactions: 0,
+                ignored,
+                redactions,
                 touched_path: None,
                 subagent_usage: None,
             }
@@ -2135,19 +2353,38 @@ async fn execute_read_only_tool_call(
                 .and_then(Value::as_str)
                 .map(normalize_rel_path)
                 .filter(|s| !s.is_empty());
+            if let Some(ref p) = rel
+                && engine.is_path_ignored(p)
+            {
+                return ReadToolOutcome {
+                    result: Err(format!("File excluded by .dcaiignore / .aiignore: {p}")),
+                    ignored: 1,
+                    redactions: 0,
+                    touched_path: None,
+                    subagent_usage: None,
+                };
+            }
             let staged = call_req
                 .arguments
                 .get("staged")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let mut ignored = 0usize;
+            let mut redactions = 0usize;
             let res = tool_host
                 .git_diff(engine.workspace_root(), rel.as_deref(), staged)
                 .await
-                .map(|s| truncate_tool_output(&redact_agent_secrets(&s).0));
+                .map(|s| {
+                    let (filtered, ign) = filter_ignored_diff_sections(&s, engine);
+                    ignored = ign;
+                    let (clean, red) = redact_agent_secrets(&filtered);
+                    redactions = red;
+                    truncate_tool_output(&clean)
+                });
             ReadToolOutcome {
                 result: res,
-                ignored: 0,
-                redactions: 0,
+                ignored,
+                redactions,
                 touched_path: rel,
                 subagent_usage: None,
             }
@@ -2704,5 +2941,116 @@ fn finalize_usage_detailed(
         thinking_tokens: (thinking > 0).then_some(thinking),
         estimated_cost_usd: cost,
         cost_known: cost.is_some(),
+    }
+}
+
+/// Filters `<rel_path>:<line>:<col>...` lines (diagnostics, references, definitions)
+/// removing any entry whose workspace-relative path matches `.dcaiignore` / `.aiignore`.
+fn filter_ignored_path_prefixed_lines(raw: &str, engine: &AgentSessionEngine) -> (String, usize) {
+    let mut kept = Vec::new();
+    let mut ignored = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let path_candidate = trimmed
+            .split_once(':')
+            .map(|(p, _)| normalize_rel_path(p))
+            .filter(|p| !p.is_empty());
+        if let Some(ref p) = path_candidate
+            && engine.is_path_ignored(p)
+        {
+            ignored = ignored.saturating_add(1);
+            continue;
+        }
+        kept.push(line);
+    }
+    if ignored > 0 {
+        kept.push("[filtered ignored file entries per .dcaiignore]");
+    }
+    (kept.join("\n"), ignored)
+}
+
+/// Filters `git_status` lines of the form `<Status> [staged=..., unstaged=...] <path>`
+/// or porcelain `<XY> <path>` removing ignored workspace files.
+fn filter_ignored_git_status_lines(raw: &str, engine: &AgentSessionEngine) -> (String, usize) {
+    let mut kept = Vec::new();
+    let mut ignored = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let path_candidate = if let Some((_, after_bracket)) = trimmed.split_once("] ") {
+            Some(normalize_rel_path(after_bracket))
+        } else if trimmed.starts_with("Branch:") || trimmed.starts_with("Working tree") {
+            None
+        } else {
+            trimmed
+                .split_whitespace()
+                .last()
+                .map(normalize_rel_path)
+                .filter(|p| !p.is_empty())
+        };
+        if let Some(ref p) = path_candidate
+            && engine.is_path_ignored(p)
+        {
+            ignored = ignored.saturating_add(1);
+            continue;
+        }
+        kept.push(line);
+    }
+    if ignored > 0 {
+        kept.push("[filtered ignored file entries per .dcaiignore]");
+    }
+    (kept.join("\n"), ignored)
+}
+
+/// Parses a `diff --git a/<p1> b/<p2>` header line and returns `(p1, p2)` normalized.
+fn parse_git_diff_header_paths(header_line: &str) -> Option<(String, String)> {
+    let rest = header_line.strip_prefix("diff --git ")?;
+    let (a_part, b_part) = rest.split_once(" b/")?;
+    let a_path = a_part
+        .strip_prefix("a/")
+        .unwrap_or(a_part)
+        .trim_matches('"');
+    let b_path = b_part.trim_matches('"');
+    Some((normalize_rel_path(a_path), normalize_rel_path(b_path)))
+}
+
+/// Filters unified `git diff` output per `diff --git` file section so files excluded by
+/// `.dcaiignore` / `.aiignore` can never leak into the LLM context.
+fn filter_ignored_diff_sections(raw: &str, engine: &AgentSessionEngine) -> (String, usize) {
+    if !raw.contains("diff --git ") {
+        return (raw.to_string(), 0);
+    }
+    let mut kept_lines = Vec::new();
+    let mut current_ignored = false;
+    let mut ignored_files = 0usize;
+
+    for line in raw.lines() {
+        if line.starts_with("diff --git ") {
+            if let Some((a_path, b_path)) = parse_git_diff_header_paths(line) {
+                current_ignored =
+                    engine.is_path_ignored(&a_path) || engine.is_path_ignored(&b_path);
+                if current_ignored {
+                    ignored_files = ignored_files.saturating_add(1);
+                    continue;
+                }
+            } else {
+                current_ignored = false;
+            }
+        }
+        if !current_ignored {
+            kept_lines.push(line);
+        }
+    }
+
+    if ignored_files > 0 {
+        kept_lines.push("[filtered ignored file diff(s) per .dcaiignore]");
+    }
+    let out = kept_lines.join("\n");
+    if out.trim().is_empty() && ignored_files > 0 {
+        (
+            "No diff output (all modified files are excluded by .dcaiignore).".to_string(),
+            ignored_files,
+        )
+    } else {
+        (out, ignored_files)
     }
 }

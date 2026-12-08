@@ -1521,6 +1521,15 @@ impl AgentSessionEngine {
             let mut guard = self.checkpoints.lock().map_err(|_| {
                 DcError::new(DcErrorCode::Internal, "Agent checkpoint lock poisoned")
             })?;
+            // Reload persisted checkpoints from disk before inserting so separate engine instances
+            // (e.g. `ai_agent_run` vs `ai_agent_apply_changeset`) can never clobber each other.
+            if let Ok(Some(persisted)) =
+                read_json_optional::<Vec<AgentCheckpoint>>(&self.checkpoint_index_path)
+            {
+                for cp in persisted {
+                    guard.entry(cp.id.clone()).or_insert(cp);
+                }
+            }
             guard.insert(checkpoint.id.clone(), checkpoint.clone());
             let list: Vec<&AgentCheckpoint> = guard.values().collect();
             atomic_write_json(&self.checkpoint_index_path, &list)?;
@@ -1529,19 +1538,18 @@ impl AgentSessionEngine {
     }
 
     pub fn get_checkpoint(&self, checkpoint_id: &str) -> Option<AgentCheckpoint> {
-        if let Ok(guard) = self.checkpoints.lock()
-            && let Some(found) = guard.get(checkpoint_id)
-        {
-            return Some(found.clone());
-        }
-        // Fallback reload from disk in case another engine instance persisted a newer checkpoint.
         if let Ok(Some(persisted)) =
             read_json_optional::<Vec<AgentCheckpoint>>(&self.checkpoint_index_path)
             && let Ok(mut guard) = self.checkpoints.lock()
         {
             for cp in persisted {
-                guard.insert(cp.id.clone(), cp);
+                guard.entry(cp.id.clone()).or_insert(cp);
             }
+            if let Some(found) = guard.get(checkpoint_id) {
+                return Some(found.clone());
+            }
+        }
+        if let Ok(guard) = self.checkpoints.lock() {
             return guard.get(checkpoint_id).cloned();
         }
         None
@@ -1553,7 +1561,7 @@ impl AgentSessionEngine {
             && let Ok(mut guard) = self.checkpoints.lock()
         {
             for cp in persisted {
-                guard.insert(cp.id.clone(), cp);
+                guard.entry(cp.id.clone()).or_insert(cp);
             }
         }
         let mut list: Vec<AgentCheckpoint> = self

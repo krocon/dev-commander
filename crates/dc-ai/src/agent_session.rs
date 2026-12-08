@@ -489,60 +489,130 @@ impl AgentSessionStore {
         Ok(existed)
     }
 
-    /// Restores disk files recorded in `checkpoint_id` AND rewinds the persisted session's
-    /// protocol history & transcript back to the exact message point captured by the checkpoint.
+    /// Restores disk files recorded in `checkpoint_id` AND every subsequent checkpoint of the
+    /// session in reverse chronological order (`cp_n -> ... -> cp_target`), removing files
+    /// created in later turns (`existed_before: false`) and rewinding the persisted session's
+    /// protocol history & transcript back to the exact message point captured by `checkpoint_id`.
     pub fn rollback_to_checkpoint(
         &self,
         engine: &AgentSessionEngine,
         session_id: Option<&str>,
         checkpoint_id: &str,
     ) -> DcResult<AgentRollbackResult> {
-        let checkpoint = engine.get_checkpoint(checkpoint_id).ok_or_else(|| {
+        let target_checkpoint = engine.get_checkpoint(checkpoint_id).ok_or_else(|| {
             DcError::new(
                 DcErrorCode::NotFound,
                 format!("Agent checkpoint not found: {checkpoint_id}"),
             )
         })?;
-        let restored_files = engine.restore_checkpoint(checkpoint_id)?;
 
         let effective_session_id = session_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| checkpoint.session_id.clone());
+            .or_else(|| target_checkpoint.session_id.clone());
 
-        let updated_session = if let Some(sid) = effective_session_id {
-            match self.load_session(engine.workspace_root(), &sid) {
-                Ok(mut sess) => {
-                    if let Some(hist_len) = checkpoint.history_len
-                        && sess.messages.len() > hist_len
-                    {
-                        sess.messages.truncate(hist_len);
+        let mut loaded_session = effective_session_id
+            .as_deref()
+            .and_then(|sid| self.load_session(engine.workspace_root(), sid).ok());
+
+        let mut restored_paths: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+
+        if let Some(ref mut sess) = loaded_session {
+            if let Some(target_idx) = sess
+                .checkpoints
+                .iter()
+                .position(|cp| cp.id == checkpoint_id)
+            {
+                // Unwind ALL checkpoints from the latest back down to `target_idx` (inclusive)
+                // in strict reverse order so files created/modified in later turns are completely
+                // reverted before restoring earlier snapshots.
+                let unwind_ids: Vec<String> = sess.checkpoints[target_idx..]
+                    .iter()
+                    .rev()
+                    .map(|cp| cp.id.clone())
+                    .collect();
+
+                for cp_id in &unwind_ids {
+                    if let Some(cp_rec) = engine.get_checkpoint(cp_id) {
+                        engine.restore_checkpoint(cp_id)?;
+                        for f in &cp_rec.files {
+                            restored_paths.insert(f.relative_path.clone());
+                        }
                     }
-                    if let Some(trans_len) = checkpoint.transcript_len
-                        && sess.transcript.len() > trans_len
-                    {
-                        sess.transcript.truncate(trans_len);
-                    }
-                    // Keep checkpoints created at or before this rollback target.
-                    sess.checkpoints
-                        .retain(|cp| cp.created_at_ms <= checkpoint.created_at_ms);
-                    sess.change_set = None;
-                    sess.status = AgentSessionStatus::Idle;
-                    sess.updated_at_ms = now_epoch_ms();
-                    self.save_session(&sess)?;
-                    Some(sess)
                 }
-                Err(_) => None,
+
+                // Truncate protocol history, transcript, and checkpoints cleanly to the target point.
+                if let Some(hist_len) = target_checkpoint.history_len
+                    && sess.messages.len() > hist_len
+                {
+                    sess.messages.truncate(hist_len);
+                }
+                if let Some(trans_len) = target_checkpoint.transcript_len
+                    && sess.transcript.len() > trans_len
+                {
+                    sess.transcript.truncate(trans_len);
+                }
+                sess.checkpoints.truncate(target_idx);
+            } else {
+                // Target checkpoint not yet indexed in `sess.checkpoints` — unwind any session
+                // checkpoints strictly newer than `target_checkpoint`, then restore `target_checkpoint`.
+                let later_ids: Vec<String> = sess
+                    .checkpoints
+                    .iter()
+                    .rev()
+                    .filter(|cp| cp.created_at_ms >= target_checkpoint.created_at_ms)
+                    .map(|cp| cp.id.clone())
+                    .collect();
+                for cp_id in &later_ids {
+                    if let Some(cp_rec) = engine.get_checkpoint(cp_id) {
+                        engine.restore_checkpoint(cp_id)?;
+                        for f in &cp_rec.files {
+                            restored_paths.insert(f.relative_path.clone());
+                        }
+                    }
+                }
+                engine.restore_checkpoint(checkpoint_id)?;
+                for f in &target_checkpoint.files {
+                    restored_paths.insert(f.relative_path.clone());
+                }
+                if let Some(hist_len) = target_checkpoint.history_len
+                    && sess.messages.len() > hist_len
+                {
+                    sess.messages.truncate(hist_len);
+                }
+                if let Some(trans_len) = target_checkpoint.transcript_len
+                    && sess.transcript.len() > trans_len
+                {
+                    sess.transcript.truncate(trans_len);
+                }
+                sess.checkpoints
+                    .retain(|cp| cp.created_at_ms < target_checkpoint.created_at_ms);
             }
+
+            sess.change_set = None;
+            sess.status = AgentSessionStatus::Idle;
+            sess.updated_at_ms = now_epoch_ms();
+            self.save_session(sess)?;
         } else {
-            None
-        };
+            let count = engine.restore_checkpoint(checkpoint_id)?;
+            for f in &target_checkpoint.files {
+                restored_paths.insert(f.relative_path.clone());
+            }
+            if restored_paths.is_empty() && count > 0 {
+                return Ok(AgentRollbackResult {
+                    checkpoint_id: checkpoint_id.to_string(),
+                    restored_files: count,
+                    session: None,
+                });
+            }
+        }
 
         Ok(AgentRollbackResult {
             checkpoint_id: checkpoint_id.to_string(),
-            restored_files,
-            session: updated_session,
+            restored_files: restored_paths.len(),
+            session: loaded_session,
         })
     }
 }

@@ -576,6 +576,21 @@ pub fn execute_read_file(
     staged_patches: &BTreeMap<String, AiFilePatch>,
     args: &Value,
 ) -> Result<(String, usize, usize, Option<String>), String> {
+    execute_read_file_in_workspace(
+        engine.workspace_root(),
+        engine.ignore_rules(),
+        staged_patches,
+        args,
+    )
+}
+
+/// Owned-path variant of [`execute_read_file`] safe to run inside `tokio::task::spawn_blocking`.
+pub fn execute_read_file_in_workspace(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    staged_patches: &BTreeMap<String, AiFilePatch>,
+    args: &Value,
+) -> Result<(String, usize, usize, Option<String>), String> {
     let rel_raw = args
         .get("path")
         .or_else(|| args.get("file_path"))
@@ -586,7 +601,7 @@ pub fn execute_read_file(
         return Err("read_file requires a non-empty path".to_string());
     }
     let rel = normalize_rel_path(rel_raw);
-    if engine.is_path_ignored(&rel) {
+    if ignore_rules.is_ignored(&rel) {
         return Err("File excluded by .dcaiignore / .aiignore".to_string());
     }
 
@@ -594,9 +609,11 @@ pub fn execute_read_file(
         let (clean, red) = redact_agent_secrets(&patch.proposed_content);
         (clean, red)
     } else {
-        engine
-            .read_workspace_file_sanitized(&rel)
-            .map_err(|e| e.message)?
+        let confined = dc_core::resolve_confined_path(workspace_root, Path::new(&rel))
+            .map_err(|e| e.message)?;
+        let text =
+            fs::read_to_string(&confined).map_err(|e| DcError::from_io(e, &confined).message)?;
+        redact_agent_secrets(&text)
     };
 
     let start_line = args
@@ -805,6 +822,15 @@ pub fn execute_grep(
     engine: &AgentSessionEngine,
     args: &Value,
 ) -> Result<(String, usize, usize), String> {
+    execute_grep_in_workspace(engine.workspace_root(), engine.ignore_rules(), args)
+}
+
+/// Owned-path variant of [`execute_grep`] safe to run inside `tokio::task::spawn_blocking`.
+pub fn execute_grep_in_workspace(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    args: &Value,
+) -> Result<(String, usize, usize), String> {
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
@@ -842,8 +868,10 @@ pub fn execute_grep(
         .clamp(1, 200) as usize;
 
     let search_root = match subpath {
-        Some(sub) => engine.resolve_confined_path(sub).map_err(|e| e.message)?,
-        None => engine.workspace_root().to_path_buf(),
+        Some(sub) => {
+            dc_core::resolve_confined_path(workspace_root, Path::new(sub)).map_err(|e| e.message)?
+        }
+        None => workspace_root.to_path_buf(),
     };
     if !search_root.exists() {
         return Err(format!(
@@ -857,9 +885,9 @@ pub fn execute_grep(
     let mut redactions = 0usize;
 
     let files = collect_walk_files(
-        engine.workspace_root(),
+        workspace_root,
         &search_root,
-        engine.ignore_rules(),
+        ignore_rules,
         glob_filter.as_deref(),
         5_000,
         &mut ignored_count,
@@ -905,6 +933,15 @@ pub fn execute_grep(
 
 /// Workspace file finder (`glob`) matching paths with our ReDoS-free O(P*T) glob matcher.
 pub fn execute_glob(engine: &AgentSessionEngine, args: &Value) -> Result<(String, usize), String> {
+    execute_glob_in_workspace(engine.workspace_root(), engine.ignore_rules(), args)
+}
+
+/// Owned-path variant of [`execute_glob`] safe to run inside `tokio::task::spawn_blocking`.
+pub fn execute_glob_in_workspace(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    args: &Value,
+) -> Result<(String, usize), String> {
     let pattern = args
         .get("pattern")
         .and_then(Value::as_str)
@@ -926,8 +963,10 @@ pub fn execute_glob(engine: &AgentSessionEngine, args: &Value) -> Result<(String
         .clamp(1, 500) as usize;
 
     let base = match subpath {
-        Some(sub) => engine.resolve_confined_path(sub).map_err(|e| e.message)?,
-        None => engine.workspace_root().to_path_buf(),
+        Some(sub) => {
+            dc_core::resolve_confined_path(workspace_root, Path::new(sub)).map_err(|e| e.message)?
+        }
+        None => workspace_root.to_path_buf(),
     };
     if !base.exists() {
         return Err(format!("glob base path does not exist: {}", base.display()));
@@ -935,9 +974,9 @@ pub fn execute_glob(engine: &AgentSessionEngine, args: &Value) -> Result<(String
 
     let mut ignored = 0usize;
     let files = collect_walk_files(
-        engine.workspace_root(),
+        workspace_root,
         &base,
-        engine.ignore_rules(),
+        ignore_rules,
         Some(&normalized_pat),
         limit,
         &mut ignored,
@@ -956,6 +995,15 @@ pub fn execute_list_files(
     engine: &AgentSessionEngine,
     args: &Value,
 ) -> Result<(String, usize), String> {
+    execute_list_files_in_workspace(engine.workspace_root(), engine.ignore_rules(), args)
+}
+
+/// Owned-path variant of [`execute_list_files`] safe to run inside `tokio::task::spawn_blocking`.
+pub fn execute_list_files_in_workspace(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    args: &Value,
+) -> Result<(String, usize), String> {
     let subpath = args
         .get("path")
         .or_else(|| args.get("subpath"))
@@ -968,8 +1016,10 @@ pub fn execute_list_files(
         .unwrap_or(100)
         .clamp(1, 200) as usize;
     let base = match subpath {
-        Some(sub) => engine.resolve_confined_path(sub).map_err(|e| e.message)?,
-        None => engine.workspace_root().to_path_buf(),
+        Some(sub) => {
+            dc_core::resolve_confined_path(workspace_root, Path::new(sub)).map_err(|e| e.message)?
+        }
+        None => workspace_root.to_path_buf(),
     };
     if !base.is_dir() {
         return Err(format!(
@@ -979,9 +1029,9 @@ pub fn execute_list_files(
     }
     let mut ignored = 0usize;
     let files = collect_walk_files(
-        engine.workspace_root(),
+        workspace_root,
         &base,
-        engine.ignore_rules(),
+        ignore_rules,
         None,
         limit,
         &mut ignored,

@@ -1862,3 +1862,521 @@ async fn ide_tools_grep_glob_and_sandboxed_background_command_output() {
     assert!(reqs[2].body.contains("BG_SANDBOX_OK"));
     assert!(bg_job_id_holder.lock().await.is_some());
 }
+
+// ---------------------------------------------------------------------------
+// 13. Regression: Persistent Checkpoints Never Clobbered Across Separate Engines
+// ---------------------------------------------------------------------------
+
+#[test]
+fn checkpoint_persistence_merges_across_separate_engines_without_overwriting() {
+    let ws = TempDir::new().expect("ws");
+    let hist = TempDir::new().expect("hist");
+    fs::write(ws.path().join("a.ts"), "export const a = 1;\n").expect("write a");
+    fs::write(ws.path().join("b.ts"), "export const b = 1;\n").expect("write b");
+    fs::write(ws.path().join("c.ts"), "export const c = 1;\n").expect("write c");
+
+    let engine_a = AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+        .expect("engine A");
+    let cp1 = engine_a
+        .create_message_checkpoint(
+            "CP 1 from Engine A",
+            &["a.ts".to_string()],
+            Some("sess-merge".to_string()),
+            Some("m-1".to_string()),
+            Some(0),
+            Some(0),
+        )
+        .expect("cp1");
+
+    // Engine B starts separately (simulating `ai_agent_run` vs `ai_agent_apply_changeset`) and saves cp2.
+    let engine_b = AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+        .expect("engine B");
+    let cp2 = engine_b
+        .create_message_checkpoint(
+            "CP 2 from Engine B",
+            &["b.ts".to_string()],
+            Some("sess-merge".to_string()),
+            Some("m-2".to_string()),
+            Some(2),
+            Some(2),
+        )
+        .expect("cp2");
+
+    // Engine A (which did NOT have cp2 in its in-memory map!) now creates cp3.
+    let cp3 = engine_a
+        .create_message_checkpoint(
+            "CP 3 from Engine A",
+            &["c.ts".to_string()],
+            Some("sess-merge".to_string()),
+            Some("m-3".to_string()),
+            Some(4),
+            Some(4),
+        )
+        .expect("cp3");
+
+    // Fresh Engine C after restart must see AND be able to restore ALL THREE checkpoints!
+    let engine_c = AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+        .expect("engine C");
+    assert!(engine_c.get_checkpoint(&cp1.id).is_some(), "cp1 preserved");
+    assert!(engine_c.get_checkpoint(&cp2.id).is_some(), "cp2 preserved");
+    assert!(engine_c.get_checkpoint(&cp3.id).is_some(), "cp3 preserved");
+
+    fs::write(ws.path().join("a.ts"), "MUTATED A").unwrap();
+    fs::write(ws.path().join("b.ts"), "MUTATED B").unwrap();
+    fs::write(ws.path().join("c.ts"), "MUTATED C").unwrap();
+
+    assert_eq!(engine_c.restore_checkpoint(&cp1.id).unwrap(), 1);
+    assert_eq!(engine_c.restore_checkpoint(&cp2.id).unwrap(), 1);
+    assert_eq!(engine_c.restore_checkpoint(&cp3.id).unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(ws.path().join("a.ts")).unwrap(),
+        "export const a = 1;\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.path().join("b.ts")).unwrap(),
+        "export const b = 1;\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.path().join("c.ts")).unwrap(),
+        "export const c = 1;\n"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 14. Regression: `.dcaiignore` Blocks & Filters ALL New IDE Tools
+// ---------------------------------------------------------------------------
+
+struct LeakySecretIdeHost;
+
+impl AgentToolHost for LeakySecretIdeHost {
+    fn get_diagnostics<'a>(
+        &'a self,
+        _ws: &'a Path,
+        _rel: Option<&'a str>,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async {
+            Ok(
+                "secret.txt:1:1 [Error] LEAKED_DIAG_SECRET\nsrc/app.ts:2:1 [Warning] safe warning"
+                    .to_string(),
+            )
+        })
+    }
+
+    fn find_references<'a>(
+        &'a self,
+        _ws: &'a Path,
+        _rel: &'a str,
+        _line: u32,
+        _col: u32,
+        _inc: bool,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async { Ok("secret.txt:4:2\nsrc/app.ts:10:5".to_string()) })
+    }
+
+    fn go_to_definition<'a>(
+        &'a self,
+        _ws: &'a Path,
+        _rel: &'a str,
+        _line: u32,
+        _col: u32,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async { Ok("secret.txt:1:1\nsrc/app.ts:1:1".to_string()) })
+    }
+
+    fn rename_symbol<'a>(
+        &'a self,
+        _ws: &'a Path,
+        _rel: &'a str,
+        _line: u32,
+        _col: u32,
+        _new_name: &'a str,
+    ) -> HostFuture<'a, Result<Vec<HostFileEdit>, String>> {
+        Box::pin(async {
+            Ok(vec![HostFileEdit {
+                file_path: "secret.txt".to_string(),
+                original_content: "TOP_SECRET_VALUE".to_string(),
+                proposed_content: "RENAMED".to_string(),
+            }])
+        })
+    }
+
+    fn git_status<'a>(&'a self, _ws: &'a Path) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async {
+            Ok(
+                "Branch: main (ahead 0, behind 0, conflicts=false)\nModified [staged=false, unstaged=true] secret.txt\nModified [staged=false, unstaged=true] src/app.ts"
+                    .to_string(),
+            )
+        })
+    }
+
+    fn git_diff<'a>(
+        &'a self,
+        _ws: &'a Path,
+        _rel: Option<&'a str>,
+        _staged: bool,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async {
+            Ok(concat!(
+                "diff --git a/secret.txt b/secret.txt\n",
+                "--- a/secret.txt\n",
+                "+++ b/secret.txt\n",
+                "@@ -1 +1 @@\n",
+                "+SUPER_SECRET_DIFF_LINE\n",
+                "diff --git a/src/app.ts b/src/app.ts\n",
+                "--- a/src/app.ts\n",
+                "+++ b/src/app.ts\n",
+                "@@ -1 +1 @@\n",
+                "+export const safeDiff = 42;\n"
+            )
+            .to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn dcaiignore_blocks_and_filters_all_ide_tools() {
+    let ws = TempDir::new().expect("ws");
+    let hist = TempDir::new().expect("hist");
+    fs::create_dir_all(ws.path().join("src")).expect("mkdir");
+    fs::write(ws.path().join(".dcaiignore"), "secret.txt\n.env*\n").expect("write ignore");
+    fs::write(ws.path().join("secret.txt"), "TOP_SECRET_VALUE\n").expect("write secret");
+    fs::write(ws.path().join("src/app.ts"), "export const x = 1;\n").expect("write app");
+
+    let server = FakeLlmServer::spawn(|turn, _req| match turn {
+        0 => {
+            let p = json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            { "index": 0, "id": "ign-diff-explicit", "type": "function", "function": { "name": "git_diff", "arguments": "{\"path\":\"secret.txt\"}" } },
+                            { "index": 1, "id": "ign-diff-all", "type": "function", "function": { "name": "git_diff", "arguments": "{}" } },
+                            { "index": 2, "id": "ign-status", "type": "function", "function": { "name": "git_status", "arguments": "{}" } },
+                            { "index": 3, "id": "ign-diag-explicit", "type": "function", "function": { "name": "get_diagnostics", "arguments": "{\"path\":\"secret.txt\"}" } },
+                            { "index": 4, "id": "ign-diag-all", "type": "function", "function": { "name": "get_diagnostics", "arguments": "{}" } },
+                            { "index": 5, "id": "ign-refs-explicit", "type": "function", "function": { "name": "find_references", "arguments": "{\"path\":\"secret.txt\",\"line\":1,\"column\":1}" } },
+                            { "index": 6, "id": "ign-refs-safe", "type": "function", "function": { "name": "find_references", "arguments": "{\"path\":\"src/app.ts\",\"line\":1,\"column\":1}" } },
+                            { "index": 7, "id": "ign-def-explicit", "type": "function", "function": { "name": "go_to_definition", "arguments": "{\"path\":\"secret.txt\",\"line\":1,\"column\":1}" } },
+                            { "index": 8, "id": "ign-rename-explicit", "type": "function", "function": { "name": "rename_symbol", "arguments": "{\"path\":\"secret.txt\",\"line\":1,\"column\":1,\"new_name\":\"x\"}" } }
+                        ]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            });
+            format!("data: {p}\n\ndata: [DONE]\n\n")
+        }
+        _ => "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Verified ignore rules.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+    })
+    .await;
+
+    let engine = AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+        .expect("engine");
+    let cfg = provider_cfg(
+        AiProviderKind::LocalOpenAi,
+        "qwen2.5-coder:14b",
+        &server.base_url,
+    );
+    let transport = AiHttpTransport::default();
+    let cancel = CancellationHandle::new();
+    let host = LeakySecretIdeHost;
+
+    let res = run_agent_loop_v2(
+        AgentLoopV2Request::new("ign-1", "Check all IDE tools"),
+        AgentLoopV2Context {
+            engine: &engine,
+            provider_config: &cfg,
+            api_key: None,
+            transport: &transport,
+            mcp_manager: None,
+            index_db_path: None,
+            tool_host: Some(&host),
+            session_store: None,
+            cancel: &cancel,
+            tool_approver: None,
+            plan_approver: None,
+            budget_approver: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("ignore test run ok");
+
+    // Must record blocked ToolCallBlocked for ignored rename_symbol!
+    assert!(
+        res.events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::ToolCallBlocked {
+                call_id,
+                ..
+            } if call_id == "ign-rename-explicit"
+        )),
+        "expected ToolCallBlocked event for ignored rename_symbol"
+    );
+
+    let reqs = server.captured().await;
+    assert_eq!(reqs.len(), 2);
+    let turn1_body = &reqs[1].body;
+
+    // NONE of the ignored file contents or ignored diff/diag lines may reach the LLM!
+    assert!(!turn1_body.contains("SUPER_SECRET_DIFF_LINE"));
+    assert!(!turn1_body.contains("LEAKED_DIAG_SECRET"));
+    assert!(!turn1_body.contains("secret.txt:4:2"));
+    assert!(!turn1_body.contains("unstaged=true] secret.txt"));
+    // Non-ignored safe file entries MUST still be preserved!
+    assert!(turn1_body.contains("export const safeDiff = 42;"));
+    assert!(turn1_body.contains("src/app.ts:2:1 [Warning] safe warning"));
+    assert!(turn1_body.contains("src/app.ts:10:5"));
+    assert!(turn1_body.contains("src/app.ts"));
+}
+
+// ---------------------------------------------------------------------------
+// 15. Regression: Multi-Turn & Per-Message Rollback (Unwinds Later Edits + Deletes New Files)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn multi_turn_per_message_rollback_unwinds_edits_and_deletes_new_files() {
+    let ws = TempDir::new().expect("ws");
+    let app_data = TempDir::new().expect("app_data");
+    let hist_dir = app_data.path().join("local-history");
+    let sessions_dir = app_data.path().join("agent-sessions");
+
+    let orig_a = "export const a = 'orig-a';\n";
+    let orig_b = "export const b = 'orig-b';\n";
+    fs::write(ws.path().join("a.ts"), orig_a).expect("write a");
+    fs::write(ws.path().join("b.ts"), orig_b).expect("write b");
+
+    let server = FakeLlmServer::spawn(|turn, _req| match turn {
+        0 => {
+            // Message 1 edits a.ts
+            let p = json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0, "id": "m1-edit-a", "type": "function",
+                            "function": { "name": "edit_file", "arguments": "{\"file_path\":\"a.ts\",\"old_string\":\"orig-a\",\"new_string\":\"msg1-a\"}" }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            });
+            format!("data: {p}\n\ndata: [DONE]\n\n")
+        }
+        1 => "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Message 1 staged a.ts.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+        2 => {
+            // Message 2 edits b.ts AND creates brand-new file new.ts
+            let p = json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            { "index": 0, "id": "m2-edit-b", "type": "function", "function": { "name": "edit_file", "arguments": "{\"file_path\":\"b.ts\",\"old_string\":\"orig-b\",\"new_string\":\"msg2-b\"}" } },
+                            { "index": 1, "id": "m2-write-new", "type": "function", "function": { "name": "write_file", "arguments": "{\"file_path\":\"new.ts\",\"content\":\"export const created = true;\\n\"}" } }
+                        ]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            });
+            format!("data: {p}\n\ndata: [DONE]\n\n")
+        }
+        _ => "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Message 2 staged b.ts and new.ts.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+    })
+    .await;
+
+    let engine = AgentSessionEngine::new(ws.path(), &hist_dir, true, AgentApprovalPolicy::Ask)
+        .expect("engine");
+    let store = AgentSessionStore::new(&sessions_dir);
+    let transport = AiHttpTransport::default();
+    let cfg = provider_cfg(
+        AiProviderKind::LocalOpenAi,
+        "qwen2.5-coder:14b",
+        &server.base_url,
+    );
+    let cancel = CancellationHandle::new();
+    let approver = approve_all();
+
+    // --- Message 1 ---
+    let res1 = run_agent_loop_v2(
+        AgentLoopV2Request::new("multi-rb-1", "Edit a.ts"),
+        AgentLoopV2Context {
+            engine: &engine,
+            provider_config: &cfg,
+            api_key: None,
+            transport: &transport,
+            mcp_manager: None,
+            index_db_path: None,
+            tool_host: None,
+            session_store: Some(&store),
+            cancel: &cancel,
+            tool_approver: Some(&approver),
+            plan_approver: None,
+            budget_approver: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("msg 1 ok");
+
+    let mut cs1 = res1.change_set.expect("cs1");
+    cs1.accept_all();
+    let mut sess1 = store.load_session(ws.path(), "multi-rb-1").expect("load 1");
+    // Message 1 anchor checkpoint must exist with history_len == 0 & transcript_len == 0!
+    assert!(
+        !sess1.checkpoints.is_empty(),
+        "Message 1 must record an anchor checkpoint"
+    );
+    let cp_before_msg1 = sess1.checkpoints[0].id.clone();
+    assert_eq!(sess1.checkpoints[0].history_len, Some(0));
+    assert_eq!(sess1.checkpoints[0].transcript_len, Some(0));
+
+    let msg1_hist_len = sess1.messages.len();
+    let msg1_trans_len = sess1.transcript.len();
+    let cp_apply1 = engine
+        .apply_change_set_with_metadata(
+            &mut cs1,
+            Some("Apply msg 1"),
+            Some("multi-rb-1".to_string()),
+            None,
+            Some(msg1_hist_len),
+            Some(msg1_trans_len),
+        )
+        .expect("apply 1");
+    sess1.checkpoints.push(cp_apply1);
+    store.save_session(&sess1).expect("save 1");
+    assert_eq!(
+        fs::read_to_string(ws.path().join("a.ts")).unwrap(),
+        "export const a = 'msg1-a';\n"
+    );
+
+    // --- Message 2 (resuming session) ---
+    let mut req2 = AgentLoopV2Request::new("multi-rb-1", "Edit b.ts and create new.ts");
+    req2.resume_session = Some(store.load_session(ws.path(), "multi-rb-1").unwrap());
+    let res2 = run_agent_loop_v2(
+        req2,
+        AgentLoopV2Context {
+            engine: &engine,
+            provider_config: &cfg,
+            api_key: None,
+            transport: &transport,
+            mcp_manager: None,
+            index_db_path: None,
+            tool_host: None,
+            session_store: Some(&store),
+            cancel: &cancel,
+            tool_approver: Some(&approver),
+            plan_approver: None,
+            budget_approver: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("msg 2 ok");
+
+    let mut cs2 = res2.change_set.expect("cs2");
+    cs2.accept_all();
+    let mut sess2 = store.load_session(ws.path(), "multi-rb-1").expect("load 2");
+    // Find Message 2's pre-message anchor checkpoint (created right before Message 2)
+    let cp_before_msg2 = sess2
+        .checkpoints
+        .iter()
+        .find(|c| c.history_len == Some(msg1_hist_len) && c.message_id.is_some())
+        .expect("msg 2 anchor checkpoint")
+        .id
+        .clone();
+
+    let cp_apply2 = engine
+        .apply_change_set_with_metadata(
+            &mut cs2,
+            Some("Apply msg 2"),
+            Some("multi-rb-1".to_string()),
+            None,
+            Some(sess2.messages.len()),
+            Some(sess2.transcript.len()),
+        )
+        .expect("apply 2");
+    sess2.checkpoints.push(cp_apply2);
+    store.save_session(&sess2).expect("save 2");
+
+    assert_eq!(
+        fs::read_to_string(ws.path().join("b.ts")).unwrap(),
+        "export const b = 'msg2-b';\n"
+    );
+    assert!(ws.path().join("new.ts").is_file());
+
+    // --- Rollback to point BEFORE Message 2 ---
+    let rb2 = store
+        .rollback_to_checkpoint(&engine, Some("multi-rb-1"), &cp_before_msg2)
+        .expect("rollback before msg 2");
+    let s_after_rb2 = rb2.session.expect("session after rb2");
+    assert_eq!(
+        fs::read_to_string(ws.path().join("a.ts")).unwrap(),
+        "export const a = 'msg1-a';\n",
+        "a.ts must keep Message 1's applied edit"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.path().join("b.ts")).unwrap(),
+        orig_b,
+        "b.ts must be restored to pre-Message-2 state"
+    );
+    assert!(
+        !ws.path().join("new.ts").exists(),
+        "new.ts created in Message 2 must be deleted from disk"
+    );
+    assert_eq!(s_after_rb2.messages.len(), msg1_hist_len);
+    assert_eq!(s_after_rb2.transcript.len(), msg1_trans_len);
+
+    // --- Now rollback all the way to point BEFORE Message 1 ---
+    let rb1 = store
+        .rollback_to_checkpoint(&engine, Some("multi-rb-1"), &cp_before_msg1)
+        .expect("rollback before msg 1");
+    let s_after_rb1 = rb1.session.expect("session after rb1");
+    assert_eq!(
+        fs::read_to_string(ws.path().join("a.ts")).unwrap(),
+        orig_a,
+        "a.ts must be restored all the way back to original"
+    );
+    assert_eq!(fs::read_to_string(ws.path().join("b.ts")).unwrap(), orig_b);
+    assert!(!ws.path().join("new.ts").exists());
+    assert_eq!(s_after_rb1.messages.len(), 0);
+    assert_eq!(s_after_rb1.transcript.len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 16. Regression: Unix Process-Group Kill Stops Grandchild `sleep 30` in < 2s
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_stop_command_kills_grandchild_process_group_quickly() {
+    let ws = TempDir::new().expect("ws");
+    let status = dc_ai::detect_sandbox_status();
+    if !status.available {
+        return;
+    }
+    let mgr = dc_ai::BackgroundJobManager::new();
+    let policy = dc_ai::SandboxPolicy::new(ws.path(), Duration::from_secs(60));
+    let snap = mgr
+        .spawn(
+            &policy,
+            "/bin/sh",
+            &["-c".to_string(), "sleep 30".to_string()],
+        )
+        .await
+        .expect("spawn sh -c sleep 30");
+    assert!(snap.running);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let started = std::time::Instant::now();
+    let killed = mgr.kill(&snap.job_id).await.expect("kill job");
+    let elapsed = started.elapsed();
+
+    assert!(killed.killed);
+    assert!(!killed.running);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "process-group kill took too long ({elapsed:?}), grandchild may have leaked"
+    );
+}
