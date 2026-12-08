@@ -24,8 +24,8 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -35,17 +35,24 @@ const MANAGER_EVENT_CAPACITY: usize = 1024;
 /// Boxed future returned by [`TerminalRunner`] implementations.
 pub type TerminalRunnerFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
+/// Parameters forwarded from a DAP `runInTerminal` reverse request to a [`TerminalRunner`].
+#[derive(Debug, Clone)]
+pub struct TerminalSpawnRequest {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, Option<String>>,
+    pub args_can_be_interpreted_by_shell: bool,
+}
+
 /// Abstraction for executing DAP `runInTerminal` reverse requests inside the IDE's
 /// integrated terminal (`dc-shell::PtyManager`) without coupling `dc-debug` to Tauri or `dc-shell`.
 pub trait TerminalRunner: Send + Sync {
     /// Spawns the requested command in an integrated terminal PTY and returns its PID and session ID.
     fn spawn_in_terminal(
         &self,
-        session_id: String,
-        title: Option<String>,
-        cwd: Option<String>,
-        args: Vec<String>,
-        env: BTreeMap<String, Option<String>>,
+        request: TerminalSpawnRequest,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
     ) -> TerminalRunnerFuture<RunInTerminalResponse>;
 
@@ -117,6 +124,7 @@ struct SessionTreeContext {
     breakpoints_by_file: AsyncMutex<BTreeMap<String, Vec<BreakpointSpec>>>,
     exception_filters: AsyncMutex<Vec<String>>,
     terminal_sessions: AsyncMutex<Vec<String>>,
+    background_tasks: AsyncMutex<Vec<JoinHandle<()>>>,
 }
 
 struct ManagedSessionEntry {
@@ -236,9 +244,11 @@ impl DebugSessionManager {
 
         let (start_dbg_tx, start_dbg_rx) = mpsc::unbounded_channel::<StartDebuggingRequest>();
         let (run_term_tx, run_term_rx) = mpsc::unbounded_channel::<RunInTerminalRequest>();
+        let start_dbg_weak = start_dbg_tx.downgrade();
+        let run_term_weak = run_term_tx.downgrade();
         let hooks = ReverseRequestHooks {
-            start_debugging: Some(start_dbg_tx.clone()),
-            run_in_terminal: Some(run_term_tx.clone()),
+            start_debugging: Some(start_dbg_tx),
+            run_in_terminal: Some(run_term_tx),
         };
 
         let (client, tcp_server, tcp_attach_addr) = match launch_spec {
@@ -329,6 +339,10 @@ impl DebugSessionManager {
             }
         };
 
+        // Drop the local `hooks` strong senders so only live `DapClient` instances hold strong
+        // channel senders; once all sessions in the tree stop, channels close naturally.
+        drop(hooks);
+
         let tree = Arc::new(SessionTreeContext {
             root_session_id: session_id.clone(),
             tcp_server,
@@ -336,6 +350,7 @@ impl DebugSessionManager {
             breakpoints_by_file: AsyncMutex::new(by_file.clone()),
             exception_filters: AsyncMutex::new(initial_exception_filters.to_vec()),
             terminal_sessions: AsyncMutex::new(Vec::new()),
+            background_tasks: AsyncMutex::new(Vec::new()),
         });
 
         // Register root session before handshake so `startDebugging` emitted during `launch`
@@ -354,9 +369,20 @@ impl DebugSessionManager {
             );
         }
 
-        // Spawn reverse-request loops for this tree.
-        self.spawn_start_debugging_loop(start_dbg_rx, hooks.clone());
-        self.spawn_run_in_terminal_loop(run_term_rx, Arc::clone(&tree));
+        // Spawn reverse-request loops for this tree using weak manager & sender handles so no
+        // Arc cycle or lingering sender can leak tasks after `stop_session_tree`.
+        let start_dbg_loop = self.spawn_start_debugging_loop(
+            start_dbg_rx,
+            start_dbg_weak,
+            run_term_weak,
+            Arc::clone(&tree),
+        );
+        let run_term_loop = self.spawn_run_in_terminal_loop(run_term_rx, Arc::clone(&tree));
+        {
+            let mut tasks = tree.background_tasks.lock().await;
+            tasks.push(start_dbg_loop);
+            tasks.push(run_term_loop);
+        }
 
         let launch_arguments = config.to_dap_arguments_for_adapter(adapter_kind);
         let adapter_id = launch_arguments
@@ -392,8 +418,14 @@ impl DebugSessionManager {
         let mut rx = client.subscribe();
         let manager_events = self.events.clone();
         tokio::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
-                let _ = manager_events.send(ev);
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let _ = manager_events.send(ev);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
             }
         })
     }
@@ -401,18 +433,31 @@ impl DebugSessionManager {
     fn spawn_start_debugging_loop(
         self: &Arc<Self>,
         mut rx: mpsc::UnboundedReceiver<StartDebuggingRequest>,
-        hooks: ReverseRequestHooks,
-    ) {
-        let mgr = Arc::clone(self);
+        start_dbg_weak: mpsc::WeakUnboundedSender<StartDebuggingRequest>,
+        run_term_weak: mpsc::WeakUnboundedSender<RunInTerminalRequest>,
+        tree: Arc<SessionTreeContext>,
+    ) -> JoinHandle<()> {
+        let mgr_weak: Weak<Self> = Arc::downgrade(self);
+        let tree_weak: Weak<SessionTreeContext> = Arc::downgrade(&tree);
         tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
-                let mgr_c = Arc::clone(&mgr);
-                let hooks_c = hooks.clone();
-                tokio::spawn(async move {
-                    mgr_c.handle_child_start_debugging(req, hooks_c).await;
+                let Some(mgr_c) = mgr_weak.upgrade() else {
+                    break;
+                };
+                let child_hooks = ReverseRequestHooks {
+                    start_debugging: start_dbg_weak.upgrade(),
+                    run_in_terminal: run_term_weak.upgrade(),
+                };
+                let child_handle = tokio::spawn(async move {
+                    mgr_c.handle_child_start_debugging(req, child_hooks).await;
                 });
+                if let Some(tree_c) = tree_weak.upgrade() {
+                    let mut tasks = tree_c.background_tasks.lock().await;
+                    tasks.retain(|h| !h.is_finished());
+                    tasks.push(child_handle);
+                }
             }
-        });
+        })
     }
 
     async fn handle_child_start_debugging(
@@ -545,14 +590,21 @@ impl DebugSessionManager {
         self: &Arc<Self>,
         mut rx: mpsc::UnboundedReceiver<RunInTerminalRequest>,
         tree: Arc<SessionTreeContext>,
-    ) {
-        let mgr = Arc::clone(self);
+    ) -> JoinHandle<()> {
+        let mgr_weak: Weak<Self> = Arc::downgrade(self);
+        let tree_weak: Weak<SessionTreeContext> = Arc::downgrade(&tree);
         tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
+                let Some(mgr) = mgr_weak.upgrade() else {
+                    break;
+                };
+                let Some(tree_c) = tree_weak.upgrade() else {
+                    break;
+                };
                 let runner = mgr.terminal_runner.read().ok().and_then(|g| g.clone());
-                let tree_c = Arc::clone(&tree);
                 let events = mgr.events.clone();
-                tokio::spawn(async move {
+                let tree_for_task = Arc::clone(&tree_c);
+                let handler = tokio::spawn(async move {
                     let Some(runner) = runner else {
                         let _ = req.reply_tx.send(Err(
                             "Integrated terminal runner is not configured for runInTerminal"
@@ -572,37 +624,38 @@ impl DebugSessionManager {
                         });
                     });
 
-                    let req_sid = req.session_id.clone();
-                    let req_title = req.title.clone();
-                    let req_cwd = req.cwd.clone();
-                    let req_cmd = req.args.join(" ");
                     let res = runner
                         .spawn_in_terminal(
-                            req.session_id,
-                            req.title,
-                            req.cwd,
-                            req.args,
-                            req.env,
+                            TerminalSpawnRequest {
+                                session_id: req.session_id,
+                                title: req.title,
+                                cwd: req.cwd,
+                                args: req.args,
+                                env: req.env,
+                                args_can_be_interpreted_by_shell: req
+                                    .args_can_be_interpreted_by_shell,
+                            },
                             on_output,
                         )
                         .await;
                     if let Ok(ref resp) = res
                         && let Some(ref term_id) = resp.terminal_session_id
                     {
-                        tree_c.terminal_sessions.lock().await.push(term_id.clone());
-                        let _ = events.send(DebugEvent::RunInTerminal {
-                            session_id: req_sid,
-                            terminal_session_id: term_id.clone(),
-                            title: req_title,
-                            command: req_cmd,
-                            cwd: req_cwd,
-                            pid: resp.process_id.or(resp.shell_process_id),
-                        });
+                        // Track terminal ID for teardown; `DapClient` emits the single
+                        // `DebugEvent::RunInTerminal` event once when replying to the adapter.
+                        tree_for_task
+                            .terminal_sessions
+                            .lock()
+                            .await
+                            .push(term_id.clone());
                     }
                     let _ = req.reply_tx.send(res);
                 });
+                let mut tasks = tree_c.background_tasks.lock().await;
+                tasks.retain(|h| !h.is_finished());
+                tasks.push(handler);
             }
-        });
+        })
     }
 
     /// Returns the [`DapClient`] for any active session (root or child).
@@ -633,8 +686,18 @@ impl DebugSessionManager {
         &self,
         session_id: &str,
     ) -> DcResult<DebugSessionSnapshot> {
+        self.refresh_session_snapshot_for_thread(session_id, None)
+            .await
+    }
+
+    /// Refreshes threads, stack frames, and scopes for `thread_id` (when specified) if paused.
+    pub async fn refresh_session_snapshot_for_thread(
+        &self,
+        session_id: &str,
+        thread_id: Option<u64>,
+    ) -> DcResult<DebugSessionSnapshot> {
         let client = self.get_client(session_id).await?;
-        Ok(refresh_client_snapshot(&client).await)
+        Ok(refresh_client_snapshot_for_thread(&client, thread_id).await)
     }
 
     /// Syncs source breakpoints for `file_path` to `session_id` and all active sessions in its tree.
@@ -797,6 +860,12 @@ impl DebugSessionManager {
         }
 
         if let Some(tree) = root_tree_to_shutdown {
+            {
+                let mut tasks = tree.background_tasks.lock().await;
+                for handle in tasks.drain(..) {
+                    handle.abort();
+                }
+            }
             if let Some(ref server) = tree.tcp_server {
                 server.shutdown().await;
             }
@@ -871,18 +940,29 @@ impl DebugSessionManager {
 
 /// Refreshes threads, top stack frames, and scopes for a paused [`DapClient`].
 pub async fn refresh_client_snapshot(client: &DapClient) -> DebugSessionSnapshot {
+    refresh_client_snapshot_for_thread(client, None).await
+}
+
+/// Refreshes threads, stack frames, and scopes for `requested_thread_id` (or the active thread)
+/// on a paused [`DapClient`].
+pub async fn refresh_client_snapshot_for_thread(
+    client: &DapClient,
+    requested_thread_id: Option<u64>,
+) -> DebugSessionSnapshot {
     let mut snap = client.snapshot();
     if snap.state == DebugSessionState::Paused
         && let Ok(threads) = client.threads().await
     {
-        let active_tid = snap
-            .active_thread_id
+        let active_tid = requested_thread_id
+            .or(snap.active_thread_id)
             .or_else(|| threads.first().map(|t| t.id));
-        if let Some(tid) = active_tid
-            && let Ok(frames) = client.stack_trace(tid, Some(0), Some(50)).await
-            && let Some(top) = frames.first()
-        {
-            let _ = client.scopes(top.id).await;
+        if let Some(tid) = active_tid {
+            client.set_active_thread_id(tid);
+            if let Ok(frames) = client.stack_trace(tid, Some(0), Some(50)).await
+                && let Some(top) = frames.first()
+            {
+                let _ = client.scopes(top.id).await;
+            }
         }
         snap = client.snapshot();
     }

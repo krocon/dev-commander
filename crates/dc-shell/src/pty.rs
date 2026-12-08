@@ -58,6 +58,9 @@ pub struct SpawnShellRequest {
     pub rows: u16,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub env_remove: Option<Vec<String>>,
 }
 
 impl Default for SpawnShellRequest {
@@ -70,6 +73,7 @@ impl Default for SpawnShellRequest {
             cols: DEFAULT_COLS,
             rows: DEFAULT_ROWS,
             env: BTreeMap::new(),
+            env_remove: None,
         }
     }
 }
@@ -254,6 +258,11 @@ impl PtyManager {
         cmd.env("COLORTERM", "truecolor");
         for (key, value) in &request.env {
             cmd.env(key, value);
+        }
+        if let Some(ref to_remove) = request.env_remove {
+            for key in to_remove {
+                cmd.env_remove(key);
+            }
         }
 
         let mut child = pair.slave.spawn_command(cmd).map_err(|err| {
@@ -754,6 +763,7 @@ mod tests {
             cols: 100,
             rows: 30,
             env: BTreeMap::new(),
+            env_remove: None,
         };
 
         let info = manager
@@ -1020,6 +1030,50 @@ mod tests {
         assert!(
             stat.is_empty(),
             "process {pid} is still alive or zombie (stat={stat})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_remove_unsets_inherited_environment_variable() {
+        let manager = PtyManager::new();
+        let (tx, rx) = mpsc::channel::<ShellOutputChunk>();
+        // `HOME` is always present in Unix test environments; verify `env_remove` unsets it
+        // while keeping explicitly provided `env` variables.
+        let mut env = BTreeMap::new();
+        env.insert("DC_KEEP_ME".to_string(), "kept".to_string());
+        let info = manager
+            .spawn_session(
+                SpawnShellRequest {
+                    command: Some("/bin/sh".to_string()),
+                    args: vec![
+                        "-c".to_string(),
+                        "printf 'HOME=<%s>|KEEP=<%s>\\n' \"${HOME:-UNSET}\" \"${DC_KEEP_ME:-UNSET}\""
+                            .to_string(),
+                    ],
+                    env,
+                    env_remove: Some(vec!["HOME".to_string()]),
+                    ..SpawnShellRequest::default()
+                },
+                move |chunk| {
+                    let _ = tx.send(chunk);
+                },
+            )
+            .expect("spawn env_remove check");
+
+        let mut out = String::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !out.contains("KEEP=<kept>") {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+                out.push_str(&chunk.raw);
+            } else {
+                break;
+            }
+        }
+        let _ = manager.close_session(&info.session_id);
+        assert!(
+            out.contains("HOME=<UNSET>") && out.contains("KEEP=<kept>"),
+            "expected HOME unset and DC_KEEP_ME kept, got: {out:?}"
         );
     }
 }

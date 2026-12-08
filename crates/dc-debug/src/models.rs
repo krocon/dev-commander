@@ -322,6 +322,47 @@ pub enum LaunchConfigSource {
     Preset,
 }
 
+/// Zero-configuration debug launch request dispatched to `dc-debug`'s Single-Source-of-Truth builders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ZeroConfigLaunchRequest {
+    #[serde(rename_all = "camelCase")]
+    File {
+        workspace_root: String,
+        file_path: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    NpmScript {
+        workspace_root: String,
+        script_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        package_manager: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Test {
+        workspace_root: String,
+        file_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        test_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        runner_hint: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Cargo {
+        workspace_root: String,
+        mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        package_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        test_name: Option<String>,
+    },
+}
+
 /// A launch configuration annotated with where it was loaded from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

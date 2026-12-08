@@ -147,6 +147,21 @@ impl DebugAdapterInstaller {
         result
     }
 
+    fn build_http_client(&self) -> DcResult<reqwest::Client> {
+        reqwest::Client::builder()
+            .user_agent("dev-commander-debug-installer/0.1")
+            .https_only(!self.allow_loopback_http)
+            .connect_timeout(self.connect_timeout)
+            .timeout(self.request_timeout)
+            .build()
+            .map_err(|err| {
+                DcError::new(
+                    DcErrorCode::Internal,
+                    format!("failed to construct HTTP client: {err}"),
+                )
+            })
+    }
+
     async fn download_verify_and_extract<F>(
         &self,
         entry: &DebugAdapterManifestEntry,
@@ -167,17 +182,7 @@ impl DebugAdapterInstaller {
             message: format!("Downloading {} v{}...", entry.display_name, entry.version),
         });
 
-        let client = reqwest::Client::builder()
-            .user_agent("dev-commander-debug-installer/0.1")
-            .connect_timeout(self.connect_timeout)
-            .timeout(self.request_timeout)
-            .build()
-            .map_err(|err| {
-                DcError::new(
-                    DcErrorCode::Internal,
-                    format!("failed to construct HTTP client: {err}"),
-                )
-            })?;
+        let client = self.build_http_client()?;
 
         let response = client.get(&artifact.url).send().await.map_err(|err| {
             DcError::new(
@@ -185,6 +190,16 @@ impl DebugAdapterInstaller {
                 format!("failed to download '{}': {err}", artifact.url),
             )
         })?;
+
+        if !self.allow_loopback_http && response.url().scheme() != "https" {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "adapter download redirected to non-HTTPS URL '{}'",
+                    response.url()
+                ),
+            ));
+        }
 
         if !response.status().is_success() {
             return Err(DcError::new(
@@ -851,5 +866,46 @@ mod tests {
         let err = extract_zip_safe(&zip_path, &dest).expect_err("zip slip must fail");
         assert_eq!(err.code, DcErrorCode::PermissionDenied);
         assert!(!temp.path().join("escape.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn strict_https_installer_rejects_plain_http_urls() {
+        let temp = TempDir::new().expect("temp dir");
+        let adapters_dir = temp.path().join("adapters");
+        let workspace = temp.path().join("ws");
+        std::fs::create_dir_all(&workspace).expect("ws");
+
+        let entry = crate::registry::find_manifest_entry("vscode-js-debug").expect("manifest");
+        let artifact = DebugAdapterManifestArtifact {
+            url: "http://127.0.0.1:9/evil.tar.gz".to_owned(),
+            sha256: "a".repeat(64),
+            archive_kind: DebugAdapterArchiveKind::TarGz,
+            entrypoint_rel_path: "js-debug/src/dapDebugServer.js".to_owned(),
+        };
+
+        // Default `DebugAdapterInstaller::new` enforces HTTPS-only at both URL validation and reqwest redirect layer.
+        let installer = DebugAdapterInstaller::new(adapters_dir);
+        let err = installer
+            .install_artifact(entry, &artifact, &workspace, &mut |_| {})
+            .await
+            .expect_err("strict HTTPS installer must reject plain HTTP");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        // Verify the underlying reqwest client itself has `https_only(true)` enabled so redirects
+        // from HTTPS -> HTTP are rejected at the HTTP client layer as well.
+        let strict_client = installer.build_http_client().expect("build strict client");
+        let client_err = strict_client
+            .get("http://127.0.0.1:9/redirect-target.tar.gz")
+            .send()
+            .await
+            .expect_err("reqwest https_only client must block plain HTTP");
+        assert!(
+            client_err
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("https")
+                || client_err.is_builder(),
+            "unexpected strict https_only error: {client_err}"
+        );
     }
 }

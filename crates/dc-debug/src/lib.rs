@@ -52,15 +52,16 @@ pub use installer::{
     MAX_ADAPTER_EXTRACTED_BYTES,
 };
 pub use launch::{
-    LaunchPresetKind, VariableExpansionContext, build_zero_config_file_launch,
-    build_zero_config_npm_script_launch, build_zero_config_test_launch,
-    default_extension_search_dirs, default_launch_presets, detect_debug_adapters,
-    detect_debug_adapters_in_dirs, detect_debug_adapters_with_adapters_dir,
-    detect_debug_adapters_with_env, dev_commander_launch_path, expand_launch_configuration,
-    expand_launch_variables, find_executable_in_path, generate_launch_config_file,
-    generate_launch_preset, load_workspace_launch_configs, parse_cargo_artifact_executable,
-    parse_launch_json, read_launch_config_file, resolve_cargo_launch_executable,
-    save_dev_commander_launch_config, strip_jsonc, vscode_launch_path,
+    LaunchPresetKind, VariableExpansionContext, build_zero_config_cargo_launch,
+    build_zero_config_file_launch, build_zero_config_launch, build_zero_config_npm_script_launch,
+    build_zero_config_test_launch, default_extension_search_dirs, default_launch_presets,
+    detect_debug_adapters, detect_debug_adapters_in_dirs, detect_debug_adapters_with_adapters_dir,
+    detect_debug_adapters_with_env, detect_workspace_package_manager, dev_commander_launch_path,
+    expand_launch_configuration, expand_launch_variables, find_executable_in_path,
+    generate_launch_config_file, generate_launch_preset, load_workspace_launch_configs,
+    parse_cargo_artifact_executable, parse_launch_json, read_launch_config_file,
+    resolve_cargo_launch_executable, save_dev_commander_launch_config, strip_jsonc,
+    vscode_launch_path,
 };
 pub use mock::{MOCK_DEFAULT_PROGRAM, MOCK_DEFAULT_SOURCE_LINES, MockDapServer, MockDapSession};
 pub use models::{
@@ -69,7 +70,7 @@ pub use models::{
     DebugSessionSnapshot, DebugSessionState, DebugStackFrame, DebugThread, DebugVariable,
     DetectedDebugAdapter, ExceptionBreakpointFilter, InlineDebugValue, LaunchConfigFile,
     LaunchConfigSource, LaunchConfiguration, LaunchRequestKind, LoadedLaunchConfig, OutputCategory,
-    ThreadState, WatchEvaluationResult, WorkspaceLaunchConfigs,
+    ThreadState, WatchEvaluationResult, WorkspaceLaunchConfigs, ZeroConfigLaunchRequest,
 };
 pub use protocol::{
     DapCapabilities, DapEventMessage, DapInitializeArgs, DapMessage, DapRequest, DapResponse,
@@ -87,6 +88,7 @@ pub use registry::{
 };
 pub use session_manager::{
     AdapterLaunchSpec, DebugSessionManager, TerminalRunner, TerminalRunnerFuture,
+    TerminalSpawnRequest, refresh_client_snapshot, refresh_client_snapshot_for_thread,
 };
 pub use transport::{
     AdapterOutputCallback, DEFAULT_TCP_CONNECT_TIMEOUT, DEFAULT_TCP_STARTUP_TIMEOUT,

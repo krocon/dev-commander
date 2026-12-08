@@ -7,7 +7,7 @@ use dc_debug::{
     AdapterLaunchSpec, BreakpointSpec, DapMessage, DebugAdapterKind, DebugEvaluateContext,
     DebugEvent, DebugSessionManager, DebugSessionState, LaunchConfiguration, LaunchRequestKind,
     RunInTerminalResponse, TcpAdapterServer, TerminalRunner, TerminalRunnerFuture,
-    read_dap_message, write_dap_message,
+    TerminalSpawnRequest, read_dap_message, write_dap_message,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -521,28 +521,37 @@ async fn start_debugging_child_session_tree_and_cascading_teardown() {
     assert!(manager.list_sessions().await.is_empty());
     assert!(child_disconnected.load(Ordering::SeqCst));
     assert!(parent_disconnected.load(Ordering::SeqCst));
+
+    // Verify zero Arc reference cycle / background task leaks after stopping the session tree.
+    let weak_mgr = Arc::downgrade(&manager);
+    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        Arc::strong_count(&manager),
+        1,
+        "no background task may hold a strong Arc<DebugSessionManager> after stop_session_tree"
+    );
+    drop(manager);
+    assert!(
+        weak_mgr.upgrade().is_none(),
+        "DebugSessionManager must be completely dropped with zero reference cycles"
+    );
 }
 
-type RecordedTerminalSpawn = (String, Vec<String>, BTreeMap<String, Option<String>>);
-
 struct RecordingTerminalRunner {
-    spawned: Arc<AsyncMutex<Vec<RecordedTerminalSpawn>>>,
+    spawned: Arc<AsyncMutex<Vec<TerminalSpawnRequest>>>,
     closed: Arc<AsyncMutex<Vec<String>>>,
 }
 
 impl TerminalRunner for RecordingTerminalRunner {
     fn spawn_in_terminal(
         &self,
-        session_id: String,
-        _title: Option<String>,
-        _cwd: Option<String>,
-        args: Vec<String>,
-        env: BTreeMap<String, Option<String>>,
+        request: TerminalSpawnRequest,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
     ) -> TerminalRunnerFuture<RunInTerminalResponse> {
         let spawned = Arc::clone(&self.spawned);
         Box::pin(async move {
-            spawned.lock().await.push((session_id, args, env));
+            spawned.lock().await.push(request);
             on_output("terminal boot ok\n".to_owned());
             Ok(RunInTerminalResponse {
                 process_id: Some(4242),
@@ -608,7 +617,11 @@ async fn run_in_terminal_reverse_request_delegates_and_closes_on_stop() {
                                     "title": "Node Debuggee",
                                     "cwd": "/tmp",
                                     "args": ["node", "index.js"],
-                                    "env": { "NODE_OPTIONS": "--require loader.js" }
+                                    "argsCanBeInterpretedByShell": true,
+                                    "env": {
+                                        "NODE_OPTIONS": "--require loader.js",
+                                        "UNSET_ME": null
+                                    }
                                 })),
                             ),
                         )
@@ -681,10 +694,19 @@ async fn run_in_terminal_reverse_request_delegates_and_closes_on_stop() {
         .await
         .expect("start session");
 
-    let mut saw_event = false;
+    let mut run_in_terminal_count = 0usize;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while tokio::time::Instant::now() < deadline {
-        if saw_process_id.load(Ordering::SeqCst) == 4242 && saw_event {
+        if saw_process_id.load(Ordering::SeqCst) == 4242 && run_in_terminal_count > 0 {
+            // Drain briefly to guarantee no duplicate `RunInTerminal` event is emitted.
+            let drain_until = tokio::time::Instant::now() + Duration::from_millis(120);
+            while tokio::time::Instant::now() < drain_until {
+                if let Ok(Ok(DebugEvent::RunInTerminal { .. })) =
+                    tokio::time::timeout(Duration::from_millis(30), events.recv()).await
+                {
+                    run_in_terminal_count += 1;
+                }
+            }
             break;
         }
         if let Ok(Ok(DebugEvent::RunInTerminal {
@@ -695,18 +717,30 @@ async fn run_in_terminal_reverse_request_delegates_and_closes_on_stop() {
         {
             assert_eq!(terminal_session_id, "term-99");
             assert_eq!(pid, Some(4242));
-            saw_event = true;
+            run_in_terminal_count += 1;
         }
     }
 
     assert_eq!(saw_process_id.load(Ordering::SeqCst), 4242);
-    assert!(saw_event, "expected DebugEvent::RunInTerminal");
+    assert_eq!(
+        run_in_terminal_count, 1,
+        "each runInTerminal request must emit strictly one DebugEvent::RunInTerminal"
+    );
     let calls = spawned.lock().await;
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].1, vec!["node", "index.js"]);
+    assert_eq!(calls[0].args, vec!["node", "index.js"]);
+    assert!(
+        calls[0].args_can_be_interpreted_by_shell,
+        "argsCanBeInterpretedByShell must be forwarded to TerminalRunner"
+    );
     assert_eq!(
-        calls[0].2.get("NODE_OPTIONS").and_then(|v| v.as_deref()),
+        calls[0].env.get("NODE_OPTIONS").and_then(|v| v.as_deref()),
         Some("--require loader.js")
+    );
+    assert_eq!(
+        calls[0].env.get("UNSET_ME"),
+        Some(&None),
+        "null env entries must be forwarded as None so TerminalRunner can unset them"
     );
     drop(calls);
 
@@ -715,6 +749,12 @@ async fn run_in_terminal_reverse_request_delegates_and_closes_on_stop() {
         .await
         .expect("stop tree");
     assert_eq!(*closed.lock().await, vec!["term-99".to_owned()]);
+
+    let weak_mgr = Arc::downgrade(&manager);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(Arc::strong_count(&manager), 1);
+    drop(manager);
+    assert!(weak_mgr.upgrade().is_none());
 }
 
 #[tokio::test]

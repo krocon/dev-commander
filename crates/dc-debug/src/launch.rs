@@ -756,6 +756,128 @@ pub fn build_zero_config_file_launch(
     }
 }
 
+/// Detects the preferred Node package manager for `workspace_root` from lockfiles.
+pub fn detect_workspace_package_manager(workspace_root: &Path) -> &'static str {
+    if workspace_root.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else if workspace_root.join("yarn.lock").is_file() {
+        "yarn"
+    } else if workspace_root.join("bun.lock").is_file()
+        || workspace_root.join("bun.lockb").is_file()
+    {
+        "bun"
+    } else {
+        "npm"
+    }
+}
+
+/// Generates a zero-configuration [`LaunchConfiguration`] for debugging `cargo run` or `cargo test`.
+pub fn build_zero_config_cargo_launch(
+    workspace_root: &Path,
+    mode: &str,
+    package_name: Option<&str>,
+    test_name: Option<&str>,
+) -> LaunchConfiguration {
+    let is_test = mode.eq_ignore_ascii_case("test");
+    let pkg = package_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| read_cargo_package_name(workspace_root));
+    let mut cargo_args = if is_test {
+        vec!["test".to_owned(), "--no-run".to_owned()]
+    } else {
+        vec!["build".to_owned()]
+    };
+    if let Some(ref p) = pkg {
+        cargo_args.push("--package".to_owned());
+        cargo_args.push(p.clone());
+    }
+    let trimmed_test = test_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let args = if is_test {
+        trimmed_test
+            .as_ref()
+            .map(|t| vec![t.clone(), "--exact".to_owned(), "--nocapture".to_owned()])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let name = match (is_test, pkg.as_deref()) {
+        (true, Some(p)) => format!("Debug cargo test ({p})"),
+        (true, None) => "Debug cargo test".to_owned(),
+        (false, Some(p)) => format!("Debug cargo run ({p})"),
+        (false, None) => "Debug cargo run".to_owned(),
+    };
+    LaunchConfiguration {
+        name,
+        r#type: "lldb".to_owned(),
+        request: LaunchRequestKind::Launch,
+        args,
+        cwd: Some(workspace_root.to_string_lossy().into_owned()),
+        cargo: Some(CargoLaunchSpec {
+            args: cargo_args,
+            package: pkg.clone(),
+            bin: if is_test { None } else { pkg },
+            test: if is_test {
+                Some(trimmed_test.unwrap_or_else(|| "unit".to_owned()))
+            } else {
+                None
+            },
+        }),
+        ..LaunchConfiguration::default()
+    }
+}
+
+/// Dispatches any [`crate::models::ZeroConfigLaunchRequest`] through `dc-debug`'s Single Source of Truth.
+pub fn build_zero_config_launch(
+    req: &crate::models::ZeroConfigLaunchRequest,
+) -> DcResult<LaunchConfiguration> {
+    match req {
+        crate::models::ZeroConfigLaunchRequest::File {
+            workspace_root,
+            file_path,
+        } => build_zero_config_file_launch(Path::new(workspace_root), Path::new(file_path)),
+        crate::models::ZeroConfigLaunchRequest::NpmScript {
+            workspace_root,
+            script_name,
+            package_manager,
+        } => {
+            let root = Path::new(workspace_root);
+            let pm = package_manager
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| detect_workspace_package_manager(root));
+            Ok(build_zero_config_npm_script_launch(root, script_name, pm))
+        }
+        crate::models::ZeroConfigLaunchRequest::Test {
+            workspace_root,
+            file_path,
+            test_name,
+            runner_hint,
+        } => build_zero_config_test_launch(
+            Path::new(workspace_root),
+            Path::new(file_path),
+            test_name.as_deref(),
+            runner_hint.as_deref(),
+        ),
+        crate::models::ZeroConfigLaunchRequest::Cargo {
+            workspace_root,
+            mode,
+            package_name,
+            test_name,
+        } => Ok(build_zero_config_cargo_launch(
+            Path::new(workspace_root),
+            mode,
+            package_name.as_deref(),
+            test_name.as_deref(),
+        )),
+    }
+}
+
 /// Generates a zero-configuration [`LaunchConfiguration`] for debugging a `package.json` script.
 pub fn build_zero_config_npm_script_launch(
     package_dir: &Path,
@@ -1950,5 +2072,40 @@ mod tests {
         assert!(test_cfg.runtime_args.contains(&"vitest".to_owned()));
         assert!(test_cfg.runtime_args.contains(&"-t".to_owned()));
         assert!(test_cfg.runtime_args.contains(&"adds numbers".to_owned()));
+
+        // Verify unified ZeroConfigLaunchRequest dispatcher (Single Source of Truth).
+        std::fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"demo-bin\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("Cargo.toml");
+        let npm_auto =
+            build_zero_config_launch(&crate::models::ZeroConfigLaunchRequest::NpmScript {
+                workspace_root: temp.path().to_string_lossy().into_owned(),
+                script_name: "dev".to_owned(),
+                package_manager: None,
+            })
+            .expect("auto pm npm script");
+        assert_eq!(npm_auto.runtime_executable.as_deref(), Some("pnpm"));
+        assert_eq!(npm_auto.runtime_args, vec!["run", "dev"]);
+
+        let cargo_run = build_zero_config_launch(&crate::models::ZeroConfigLaunchRequest::Cargo {
+            workspace_root: temp.path().to_string_lossy().into_owned(),
+            mode: "run".to_owned(),
+            package_name: None,
+            test_name: None,
+        })
+        .expect("cargo run");
+        assert_eq!(cargo_run.r#type, "lldb");
+        assert_eq!(
+            cargo_run.cargo.as_ref().and_then(|c| c.package.as_deref()),
+            Some("demo-bin")
+        );
+        assert!(
+            cargo_run
+                .cargo
+                .as_ref()
+                .is_some_and(|c| c.args == vec!["build", "--package", "demo-bin"])
+        );
     }
 }

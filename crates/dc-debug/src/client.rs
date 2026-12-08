@@ -528,6 +528,15 @@ impl DapClient {
         guard.child_session_ids.retain(|id| id != child_id);
     }
 
+    /// Selects the active thread ID for subsequent snapshot/stack inspections.
+    pub fn set_active_thread_id(&self, thread_id: u64) {
+        let mut guard = self
+            .runtime
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.active_thread_id = Some(thread_id);
+    }
+
     /// Returns a serializable point-in-time [`DebugSessionSnapshot`] of this session.
     pub fn snapshot(&self) -> DebugSessionSnapshot {
         let caps = self.capabilities();
@@ -719,6 +728,7 @@ impl DapClient {
                             | Err(broadcast::error::RecvError::Closed) => {
                                 break;
                             }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
                             _ => {}
                         }
                     }
@@ -2075,7 +2085,7 @@ async fn handle_run_in_terminal_async(
                         title,
                         command: command_display,
                         cwd,
-                        pid: resp.process_id,
+                        pid: resp.process_id.or(resp.shell_process_id),
                     });
                 }
                 DapMessage::response_ok(
