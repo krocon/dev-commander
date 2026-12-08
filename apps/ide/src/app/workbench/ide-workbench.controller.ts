@@ -1214,7 +1214,9 @@ export class IdeWorkbenchController {
         return;
       }
       lastHandledMcpOpenSeq = ev.seq;
-      void this.openFileInEditor(ev.path, ev.line ?? 1, ev.column ?? 1);
+      void this.sessionRestore
+        .then(() => this.editorMounted)
+        .then(() => this.openFileInEditor(ev.path, ev.line ?? 1, ev.column ?? 1));
     });
 
     let lastHandledMcpDiffSeq = 0;

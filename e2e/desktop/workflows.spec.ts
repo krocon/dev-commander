@@ -635,7 +635,7 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         `
           if (!document.querySelector('dc-shell-console')) {
             const btn = document.querySelector('button[aria-label="Terminal Console"]');
-            if (btn) btn.click();
+            if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
             return false;
           }
           const host = document.querySelector('dc-shell-console .tpv-xterm-host[data-session-id]');

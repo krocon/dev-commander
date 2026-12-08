@@ -820,6 +820,8 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
               </span>
               @for (entry of ai.projectMcpServers(); track entry.config.id) {
                 @let pStatus = ai.mcpStatusFor(entry.config.id);
+                @let pPrompts = ai.mcpPromptsByServer()[entry.config.id] ?? [];
+                @let pResources = ai.mcpResourcesByServer()[entry.config.id] ?? [];
                 <div class="dc-ai-mcp-row">
                   <div class="dc-ai-mcp-info">
                     <div class="dc-ai-mcp-title-line">
@@ -830,6 +832,10 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                         [attr.data-health]="pStatus?.health ?? 'stopped'"
                       >
                         {{ pStatus?.health ?? (entry.approved ? 'approved' : 'needs approval') }}
+                        @if (pStatus && pStatus.health === 'running') {
+                          ({{ pStatus.toolCount }} tools, {{ pStatus.promptCount ?? 0 }} prompts,
+                          {{ pStatus.resourceCount }} res)
+                        }
                       </span>
                     </div>
                     <code class="dc-ai-mcp-cmd">
@@ -866,7 +872,57 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                         Start
                       </button>
                     }
+                    @if (
+                      entry.workspaceTrusted && entry.approved && entry.config.authKind === 'oAuth2'
+                    ) {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn"
+                        (click)="connectMcpOAuth(entry.config.id)"
+                      >
+                        {{ pStatus?.oauthAuthenticated ? 'Reconnect OAuth' : 'Connect OAuth' }}
+                      </button>
+                      @if (pStatus?.oauthAuthenticated) {
+                        <button
+                          type="button"
+                          class="dc-ai-mini-btn"
+                          (click)="ai.logoutMcpOAuth(entry.config.id)"
+                        >
+                          Sign Out
+                        </button>
+                      }
+                    }
                   </div>
+                  @if (pResources.length > 0) {
+                    <div class="dc-ai-mcp-controls">
+                      <span class="dc-ai-muted">Resources:</span>
+                      @for (res of pResources; track res.uri) {
+                        <button
+                          type="button"
+                          class="dc-ai-mini-btn"
+                          [title]="res.uri"
+                          (click)="attachMcpResource(entry.config.id, res.uri, res.name)"
+                        >
+                          + {{ res.name }}
+                        </button>
+                      }
+                    </div>
+                  }
+                  @if (pPrompts.length > 0) {
+                    <div class="dc-ai-mcp-controls">
+                      <span class="dc-ai-muted">Prompts:</span>
+                      @for (pr of pPrompts; track pr.name) {
+                        <button
+                          type="button"
+                          class="dc-ai-mini-btn"
+                          [title]="pr.description ?? pr.name"
+                          (click)="applyMcpPromptSlash(pr)"
+                        >
+                          /{{ pr.name }}
+                        </button>
+                      }
+                    </div>
+                  }
                 </div>
               }
             </div>
@@ -2398,11 +2454,63 @@ export class AiAssistantPanelComponent {
   }
 
   protected async applyMcpPromptSlash(prompt: McpPromptInfo): Promise<void> {
-    const result = await this.ai.executeMcpPrompt(prompt.serverId, prompt.name, {});
+    const parsedArgs = this.parseSlashPromptArgs(this.draftPrompt(), prompt);
+    const result = await this.ai.executeMcpPrompt(prompt.serverId, prompt.name, parsedArgs);
     if (result && result.messages.length > 0) {
       const rendered = result.messages.map((m) => m.text).join('\n\n');
       this.draftPrompt.set(rendered);
     }
+  }
+
+  private parseSlashPromptArgs(rawDraft: string, prompt: McpPromptInfo): Record<string, unknown> {
+    const trimmed = rawDraft.trim();
+    if (!trimmed.startsWith('/')) {
+      return {};
+    }
+    const firstSpace = trimmed.search(/\s/);
+    if (firstSpace < 0) {
+      return {};
+    }
+    const rest = trimmed.slice(firstSpace).trim();
+    if (!rest) {
+      return {};
+    }
+    const args: Record<string, unknown> = {};
+    const positional: string[] = [];
+    const tokens = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    for (const rawTok of tokens) {
+      const eqIdx = rawTok.indexOf('=');
+      if (eqIdx > 0) {
+        const key = rawTok.slice(0, eqIdx).trim();
+        let val = rawTok.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (key) {
+          args[key] = val;
+        }
+      } else {
+        let val = rawTok;
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        positional.push(val);
+      }
+    }
+    const declared = prompt.arguments ?? [];
+    for (let i = 0; i < positional.length && i < declared.length; i += 1) {
+      const argName = declared[i].name;
+      if (!(argName in args)) {
+        args[argName] = positional[i];
+      }
+    }
+    return args;
   }
 
   private async sendDraft(): Promise<void> {
@@ -2417,7 +2525,8 @@ export class AiAssistantPanelComponent {
         return token === qualified || token === p.name;
       });
       if (matched) {
-        const result = await this.ai.executeMcpPrompt(matched.serverId, matched.name, {});
+        const parsedArgs = this.parseSlashPromptArgs(prompt, matched);
+        const result = await this.ai.executeMcpPrompt(matched.serverId, matched.name, parsedArgs);
         if (result && result.messages.length > 0) {
           const expanded = result.messages.map((m) => m.text).join('\n\n');
           this.draftPrompt.set('');

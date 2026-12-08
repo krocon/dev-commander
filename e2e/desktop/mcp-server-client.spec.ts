@@ -210,7 +210,16 @@ test.describe('Real Desktop E2E: IDE MCP Server & MCP Client Upgrade (Prompt 014
         trusted: true,
       });
 
-      // 1. Wait for status bar pill to show running IDE MCP server port
+      // 1. Wait for workspace project load + status bar pill showing running IDE MCP server port
+      await app.waitFor(
+        `
+          const treeText = document.querySelector('dc-project-explorer')?.textContent || '';
+          return treeText.includes('src');
+        `,
+        {},
+        20_000,
+        200,
+      );
       const pillText = await app.waitFor<string | false>(
         `
           const pill = document.querySelector('#dc-mcp-status-pill');
