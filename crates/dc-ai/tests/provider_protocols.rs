@@ -808,6 +808,11 @@ async fn anthropic_loopback_caching_thinking_streamed_tools_and_verbatim_history
     .expect("Anthropic multi-turn agent session must succeed");
 
     assert_eq!(result.assistant_summary, "lib.rs returns 42.");
+    assert_eq!(
+        result.usage.total_tokens,
+        Some(4820),
+        "Anthropic multi-turn total_tokens must be (500+1200+800+90) + (200+0+2000+30) = 4820"
+    );
     assert_eq!(result.usage.cache_creation_input_tokens, Some(1200));
     assert_eq!(result.usage.cache_read_input_tokens, Some(2800));
     assert!(result.usage.cost_known);
@@ -1571,6 +1576,11 @@ async fn chat_read_tools_round_separator_precedes_second_round_deltas() {
     .expect("two-round chat with text + tool_use must succeed");
 
     assert_eq!(res.text, "Runde1\n\nRunde2");
+    assert_eq!(
+        res.usage.total_tokens,
+        Some(255),
+        "Anthropic two-round chat total_tokens must be (100+20) + (120+15) = 255"
+    );
     assert_eq!(
         streamed_text, "Runde1\n\nRunde2",
         "streamed delta_text chunks must emit round separator BEFORE round 2 text, matching res.text"

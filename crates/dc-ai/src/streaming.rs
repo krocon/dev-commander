@@ -230,10 +230,17 @@ impl SseStreamAssembler {
     }
 
     pub fn usage_metrics(&self, model: &str) -> AiUsageMetrics {
+        // Anthropic SSE `message_delta` only reports `output_tokens` (stored in `self.usage_tokens`
+        // for backwards-compatible `assembler.usage_tokens()` callers), never an explicit total.
+        // Passing `None` lets `resolve_total_tokens` compute `input + output + cache_create + cache_read`.
+        let explicit_total = match self.kind {
+            HttpProviderKind::Anthropic => None,
+            _ => self.usage_tokens,
+        };
         let mut metrics = AiUsageMetrics {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
-            total_tokens: self.usage_tokens,
+            total_tokens: explicit_total,
             cache_creation_input_tokens: self.cache_creation_input_tokens,
             cache_read_input_tokens: self.cache_read_input_tokens,
             thinking_tokens: self.thinking_tokens,
@@ -2039,29 +2046,19 @@ pub fn parse_non_stream_turn_response(
         }
     }
 
-    let computed_total = total_tokens.or_else(|| {
-        let sum = input_tokens.unwrap_or(0)
-            + output_tokens.unwrap_or(0)
-            + cache_creation_input_tokens.unwrap_or(0)
-            + cache_read_input_tokens.unwrap_or(0);
-        (sum > 0).then_some(sum)
-    });
-
     let mut usage = AiUsageMetrics {
         input_tokens,
         output_tokens,
-        total_tokens: computed_total,
+        total_tokens,
         cache_creation_input_tokens,
         cache_read_input_tokens,
         thinking_tokens,
         estimated_cost_usd: None,
         cost_known: false,
     };
-    let cost = embedded_model_catalog().estimate_cost_for_usage(
-        Some(kind.as_provider_kind()),
-        model,
-        &usage,
-    );
+    let catalog = embedded_model_catalog();
+    usage.total_tokens = catalog.resolve_total_tokens(Some(kind.as_provider_kind()), model, &usage);
+    let cost = catalog.estimate_cost_for_usage(Some(kind.as_provider_kind()), model, &usage);
     usage.cost_known = cost.is_some();
     usage.estimated_cost_usd = cost;
 

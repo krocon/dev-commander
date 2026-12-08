@@ -574,6 +574,7 @@ test.describe('Real Desktop E2E: Prompt 011 AI Provider Routing, Discovery, Cach
         expect(turn1Dom.thinkingBody).toContain('Inspecting src/math.ts via read_file tool.');
         expect(turn1Dom.toolPillText).toContain('read_file');
         expect(turn1Dom.toolPillStatus).toBe('completed');
+        expect(turn1Dom.usageFooter).toContain('4930 tokens');
         expect(turn1Dom.usageFooter).toContain('cache read 2800, write 1200');
         expect(turn1Dom.usageFooter).toMatch(/\$0\.\d{4}/);
         expect(turn1Dom.usageFooter).not.toContain('Cost unknown');
