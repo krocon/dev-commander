@@ -5850,10 +5850,12 @@ export class SuperEditorComponent {
     const fullText = await this.ensureIntelligenceText(true);
     const lines = fullText.split('\n');
     const curLine = lines[frame.caret.line - 1] ?? '';
-    const before = curLine.slice(0, frame.caret.column - 1);
-    const after = curLine.slice(frame.caret.column - 1);
-    const leftWordLen = /([A-Za-z0-9_$]*)$/.exec(before)?.[1]?.length ?? 0;
-    const rightWordLen = /^([A-Za-z0-9_$]*)/.exec(after)?.[1]?.length ?? 0;
+    const lineScalars = Array.from(curLine);
+    const col0 = Math.max(0, Math.min(frame.caret.column - 1, lineScalars.length));
+    const before = lineScalars.slice(0, col0).join('');
+    const after = lineScalars.slice(col0).join('');
+    const leftWordLen = Array.from(/([A-Za-z0-9_$]*)$/.exec(before)?.[1] ?? '').length;
+    const rightWordLen = Array.from(/^([A-Za-z0-9_$]*)/.exec(after)?.[1] ?? '').length;
 
     let primaryStart: EditorPosition;
     let primaryEnd: EditorPosition;
@@ -6227,13 +6229,15 @@ export class SuperEditorComponent {
       mode,
     );
     const title =
-      mode === 'typeDefinition'
-        ? 'Peek Type Definition'
-        : mode === 'implementation'
-          ? 'Peek Implementations'
-          : mode === 'references'
-            ? 'Peek References'
-            : 'Peek Definition / References';
+      mode === 'declaration'
+        ? 'Peek Declaration'
+        : mode === 'typeDefinition'
+          ? 'Peek Type Definition'
+          : mode === 'implementation'
+            ? 'Peek Implementations'
+            : mode === 'references'
+              ? 'Peek References'
+              : 'Peek Definition / References';
     this.peekTitle.set(title);
     this.peekAnchorLine.set(frame.caret.line);
     this.peekLocations.set(locs);
@@ -6263,9 +6267,26 @@ export class SuperEditorComponent {
   openInlineRename(): void {
     const frame = this.primaryFrame();
     if (!frame) return;
-    const line = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
-    const bounds = findWordBoundsAt(line, frame.caret.column);
-    const fallbackWord = line.slice(bounds.startCol - 1, bounds.endCol - 1).trim();
+    const lineAt = (lineNumber: number): string => {
+      const frameLine =
+        frame.firstCol === 0
+          ? frame.lines.find((l) => l.lineNumber === lineNumber)?.text
+          : undefined;
+      if (frameLine !== undefined) {
+        return frameLine;
+      }
+      return this.activeBufferFullText().split('\n')[lineNumber - 1] ?? '';
+    };
+    const sliceScalars = (text: string, startCol1: number, endCol1: number): string => {
+      const scalars = Array.from(text);
+      const startIdx = Math.max(0, Math.min(startCol1 - 1, scalars.length));
+      const endIdx = Math.max(startIdx, Math.min(endCol1 - 1, scalars.length));
+      return scalars.slice(startIdx, endIdx).join('');
+    };
+
+    const caretLine = lineAt(frame.caret.line);
+    const bounds = findWordBoundsAt(caretLine, frame.caret.column);
+    const fallbackWord = sliceScalars(caretLine, bounds.startCol, bounds.endCol).trim();
     const filePath = this.activeBuffer()?.path ?? null;
 
     if (filePath && this.intelligence.prepareRename) {
@@ -6273,17 +6294,35 @@ export class SuperEditorComponent {
         .prepareRename(filePath, frame.caret)
         .then((prepared) => {
           if (this.destroyed) return;
-          if (prepared) {
-            const placeholder = prepared.placeholder?.trim() || fallbackWord;
-            if (!placeholder) return;
-            this.inlineRenameOriginal = placeholder;
-            this.inlineRenameDraft.set(placeholder);
-            this.inlineRenameOpen.set(true);
-          } else if (fallbackWord) {
-            this.inlineRenameOriginal = fallbackWord;
-            this.inlineRenameDraft.set(fallbackWord);
-            this.inlineRenameOpen.set(true);
+          if (!prepared) {
+            this.showEditorHint('Symbol cannot be renamed at the current cursor position.');
+            return;
           }
+          let initialName = prepared.placeholder?.trim() ?? '';
+          if (
+            !initialName &&
+            prepared.range &&
+            prepared.range.start.line > 0 &&
+            prepared.range.start.line === prepared.range.end.line &&
+            prepared.range.end.column > prepared.range.start.column
+          ) {
+            const rangeLine = lineAt(prepared.range.start.line);
+            initialName = sliceScalars(
+              rangeLine,
+              prepared.range.start.column,
+              prepared.range.end.column,
+            ).trim();
+          }
+          if (!initialName && prepared.defaultBehavior) {
+            initialName = fallbackWord;
+          }
+          if (!initialName) {
+            this.showEditorHint('Symbol cannot be renamed at the current cursor position.');
+            return;
+          }
+          this.inlineRenameOriginal = initialName;
+          this.inlineRenameDraft.set(initialName);
+          this.inlineRenameOpen.set(true);
         })
         .catch(() => {
           if (!this.destroyed && fallbackWord) {
@@ -6332,7 +6371,10 @@ export class SuperEditorComponent {
         frame.caret,
         nextName,
       );
-      if (wsEdit && Object.keys(wsEdit.changes).length > 0) {
+      if (
+        wsEdit &&
+        (Object.keys(wsEdit.changes).length > 0 || (wsEdit.resourceOperations?.length ?? 0) > 0)
+      ) {
         await this.applyWorkspaceEditPayload(id, wsEdit);
         this.focusImeInput();
         return;
@@ -7341,11 +7383,15 @@ export class SuperEditorComponent {
     };
   }
 
-  private guardWritable(): boolean {
-    if (!this.readOnly()) {
-      return true;
-    }
-    this.readOnlyHint.set('Buffer is read-only. Click the lock icon to enable editing.');
+  /** Refreshes buffer metadata and active viewport frame from the live Rust Rope state. */
+  async syncFromBackendState(): Promise<void> {
+    await this.refreshBufferList();
+    await this.refreshPrimaryFrame();
+    await this.syncActiveBufferText();
+  }
+
+  private showEditorHint(message: string): void {
+    this.readOnlyHint.set(message);
     if (this.readOnlyHintTimer !== null) {
       clearTimeout(this.readOnlyHintTimer);
     }
@@ -7353,6 +7399,13 @@ export class SuperEditorComponent {
       this.readOnlyHintTimer = null;
       this.readOnlyHint.set(null);
     }, 3000);
+  }
+
+  private guardWritable(): boolean {
+    if (!this.readOnly()) {
+      return true;
+    }
+    this.showEditorHint('Buffer is read-only. Click the lock icon to enable editing.');
     return false;
   }
 

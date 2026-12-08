@@ -4,9 +4,12 @@ import {
   LspBackendApi,
   LspEvent,
   LspService,
+  LspStatusPopoverComponent,
   LspWorkspaceEdit,
   WorkspaceEditPreviewModalComponent,
   diagnosticKey,
+  fileUriToPath,
+  parseFileLinkTarget,
 } from '@dev-commander/ide-workbench/lsp';
 import { ProductivityService } from '@dev-commander/ide-workbench/productivity';
 import { QuickNavComponent } from '@dev-commander/ide-workbench/search';
@@ -586,5 +589,180 @@ describe('Prompt 018: LSP Correctness, Multi-Server, Semantic Frames & Full 3.17
     expect(
       navFixture.componentInstance.rows().some((r) => r.title.includes('RocketLauncher')),
     ).toBe(true);
+  });
+
+  it('uses Unicode scalar slicing after Emoji in rename & completion, rejects null prepareRename, handles resourceOp-only rename, wires declaration, and sets full inlay hint end column', async () => {
+    let prepareMode: 'null' | 'rangeOnly' = 'null';
+    const declSpy = vi.fn().mockResolvedValue([
+      {
+        uri: 'file:///repo/src/decl.d.ts',
+        range: { start: { line: 2, column: 18 }, end: { line: 2, column: 26 } },
+      },
+    ]);
+    const inlaySpy = vi.fn().mockResolvedValue([]);
+    const renameSpy = vi.fn().mockResolvedValue({
+      changes: {},
+      resourceOperations: [
+        {
+          kind: 'renameFile' as const,
+          oldUri: 'file:///repo/src/caller.ts',
+          newUri: 'file:///repo/src/renamed.ts',
+          overwrite: false,
+          ignoreIfExists: false,
+        },
+      ],
+    });
+
+    const backend = createBaseLspBackend({
+      requestDeclaration: declSpy,
+      requestInlayHints: inlaySpy,
+      requestPrepareRename: async () =>
+        prepareMode === 'null'
+          ? null
+          : {
+              // On "const 🚀 = rocketFn(42);", scalar cols 11..19 = "rocketFn" (UTF-16 would slice "ocketFn(")
+              range: { start: { line: 1, column: 11 }, end: { line: 1, column: 19 } },
+              placeholder: null,
+            },
+      requestRename: renameSpy,
+    });
+
+    const editorBackend = new InMemoryEditorBackend();
+    TestBed.configureTestingModule({
+      imports: [SuperEditorComponent],
+      providers: [
+        { provide: EDITOR_BACKEND_API, useValue: editorBackend },
+        { provide: LSP_BACKEND_API, useValue: backend },
+        { provide: EDITOR_INTELLIGENCE_PROVIDER, useClass: LspEditorIntelligenceProvider },
+      ],
+    });
+
+    const lsp = TestBed.inject(LspService);
+    lsp.setWorkspaceRoot('/repo');
+    await lsp.initialize();
+
+    const editorFixture = TestBed.createComponent(SuperEditorComponent);
+    const editor = editorFixture.componentInstance;
+    const emittedWorkspaceEdits: unknown[] = [];
+    editor.workspaceEditRequested.subscribe((ev) => emittedWorkspaceEdits.push(ev));
+
+    editorFixture.componentRef.setInput('initialBuffers', [
+      {
+        title: 'caller.ts',
+        path: '/repo/src/caller.ts',
+        language: 'typeScript',
+        text: 'const 🚀 = rocketFn(42);\n',
+      },
+    ]);
+    editorFixture.detectChanges();
+    await editor.ready;
+    await new Promise((r) => setTimeout(r, 25));
+
+    const bufId = editor.activeBufferId()!;
+    editor.primaryFrame.set(await editorBackend.setCaret(bufId, { line: 1, column: 14 }));
+
+    // 1. Go to Declaration calls lsp_declaration
+    await editor.openPeekDefinition('declaration');
+    expect(declSpy).toHaveBeenCalledWith('file:///repo/src/caller.ts', { line: 1, column: 14 });
+    expect(editor.peekTitle()).toBe('Peek Declaration');
+    expect(editor.peekLocations()[0]?.filePath).toBe('/repo/src/decl.d.ts');
+
+    // 2. prepareRename returning null MUST NOT open inline rename dialog and must show hint
+    prepareMode = 'null';
+    editor.openInlineRename();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(editor.inlineRenameOpen()).toBe(false);
+    expect(editor.readOnlyHint()).toContain('cannot be renamed');
+
+    // 3. prepareRename returning { range } without placeholder extracts exact scalar slice after Emoji 🚀
+    prepareMode = 'rangeOnly';
+    editor.openInlineRename();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(editor.inlineRenameOpen()).toBe(true);
+    expect(editor.inlineRenameDraft()).toBe('rocketFn');
+
+    // 4. commitInlineRename with resourceOperations-only edit emits workspaceEditRequested (never replaceAll!)
+    editor.inlineRenameDraft.set('renamedFn');
+    await editor.commitInlineRename();
+    expect(renameSpy).toHaveBeenCalled();
+    expect(emittedWorkspaceEdits.length).toBe(1);
+    expect(await editor.getActiveBufferText()).toBe('const 🚀 = rocketFn(42);\n');
+
+    // 5. Inlay hints requests full end-of-line column (1_000_000, not 1)
+    const provider = TestBed.inject(EDITOR_INTELLIGENCE_PROVIDER);
+    provider.provideInlayHints('const a = 1;\nconst b = 2;', 'typeScript', '/repo/src/caller.ts');
+    await new Promise((r) => setTimeout(r, 15));
+    expect(inlaySpy).toHaveBeenCalledWith('file:///repo/src/caller.ts', {
+      start: { line: 1, column: 1 },
+      end: { line: 2, column: 1_000_000 },
+    });
+  });
+
+  it('renders every multi-root server instance + framework servers in LspStatusPopoverComponent and parses file link fragments', async () => {
+    const backend = createBaseLspBackend({
+      listServerStatuses: async () => [
+        {
+          kind: 'typeScript',
+          name: 'TypeScript',
+          state: 'ready',
+          workspaceRoot: '/repo/apps/web',
+          positionEncoding: 'utf-16',
+          restartCount: 0,
+        },
+        {
+          kind: 'typeScript',
+          name: 'TypeScript',
+          state: 'indexing',
+          workspaceRoot: '/repo/apps/admin',
+          positionEncoding: 'utf-8',
+          progress: { token: 't1', title: 'Indexing', percentage: 40, done: false },
+          restartCount: 0,
+        },
+        {
+          kind: 'angular',
+          name: 'Angular Language Service',
+          state: 'ready',
+          workspaceRoot: '/repo/apps/web',
+          positionEncoding: 'utf-16',
+          restartCount: 0,
+        },
+      ],
+    });
+
+    TestBed.configureTestingModule({
+      imports: [LspStatusPopoverComponent],
+      providers: [{ provide: LSP_BACKEND_API, useValue: backend }],
+    });
+
+    const lsp = TestBed.inject(LspService);
+    lsp.setWorkspaceRoot('/repo');
+    await lsp.initialize();
+
+    const fixture = TestBed.createComponent(LspStatusPopoverComponent);
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+
+    const rows = fixture.componentInstance.rows();
+    const tsRows = rows.filter((r) => r.kind === 'typeScript');
+    expect(tsRows.length).toBe(2);
+    expect(tsRows.map((r) => r.label)).toEqual([
+      'TypeScript / JavaScript (web)',
+      'TypeScript / JavaScript (admin)',
+    ]);
+    expect(rows.some((r) => r.kind === 'angular' && r.badgeLabel === 'Ready')).toBe(true);
+
+    // fileUriToPath & parseFileLinkTarget strip #fragment/?query and extract target line/column
+    expect(fileUriToPath('file:///repo/src/foo.ts#L12')).toBe('/repo/src/foo.ts');
+    expect(fileUriToPath('file:///repo/src/foo.ts?v=2#15')).toBe('/repo/src/foo.ts');
+    expect(parseFileLinkTarget('file:///repo/src/foo.ts#L12C5')).toEqual({
+      path: '/repo/src/foo.ts',
+      line: 12,
+      column: 5,
+    });
+    expect(parseFileLinkTarget('file:///repo/src/foo.ts#42')).toEqual({
+      path: '/repo/src/foo.ts',
+      line: 42,
+      column: 1,
+    });
   });
 });

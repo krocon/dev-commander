@@ -657,7 +657,7 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       'lsp_preview_workspace_edit',
       {
         workspaceRoot: '/repo',
-        edit: { changes: {}, resourceOperations: [] },
+        edit: { changes: {}, resourceOperations: [], orderedOperations: [] },
         label: 'Preview',
       },
       undefined,

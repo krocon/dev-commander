@@ -1237,6 +1237,7 @@ export class TauriLspBackend implements LspBackendApi {
       edit: {
         changes: edit.changes,
         resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+        orderedOperations: edit.orderedOperations ? [...edit.orderedOperations] : [],
       },
       label: label ?? null,
     });
@@ -1248,6 +1249,7 @@ export class TauriLspBackend implements LspBackendApi {
       edit: {
         changes: edit.changes,
         resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+        orderedOperations: edit.orderedOperations ? [...edit.orderedOperations] : [],
       },
     });
   }
@@ -1266,6 +1268,7 @@ export class TauriLspBackend implements LspBackendApi {
         ? {
             changes: edit.changes,
             resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+            orderedOperations: edit.orderedOperations ? [...edit.orderedOperations] : [],
           }
         : null,
       failureReason: failureReason ?? null,

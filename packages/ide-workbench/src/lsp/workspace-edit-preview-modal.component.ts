@@ -1,5 +1,6 @@
 import { Component, ElementRef, computed, effect, inject, viewChild } from '@angular/core';
 import { DcIconComponent } from '@dev-commander/ui-kit';
+import { LspResourceOperationKind } from './lsp.models';
 import { LspService } from './lsp.service';
 
 /**
@@ -472,7 +473,7 @@ export class WorkspaceEditPreviewModalComponent {
     });
   }
 
-  formatOpKind(kind: string): string {
+  formatOpKind(kind: LspResourceOperationKind): string {
     switch (kind) {
       case 'createFile':
         return 'Create';
@@ -480,8 +481,6 @@ export class WorkspaceEditPreviewModalComponent {
         return 'Rename';
       case 'deleteFile':
         return 'Delete';
-      default:
-        return kind;
     }
   }
 

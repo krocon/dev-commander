@@ -113,6 +113,7 @@ import {
   WorkspacePackagesService,
   WorkspaceSearchHit,
   fileUriToPath,
+  parseFileLinkTarget,
   pathToFileUri,
   rankDefaultRootFiles,
   sameFsPath,
@@ -1386,7 +1387,11 @@ export class IdeWorkbenchController {
     effect(() => {
       const modified = this.lspService.lastAppliedWorkspaceEditFiles();
       if (modified.length > 0) {
-        void this.syncOpenFilesWithDisk(modified);
+        if (this.backend.isDesktop) {
+          void this.editorRef()?.syncFromBackendState();
+        } else {
+          void this.syncOpenFilesWithDisk(modified);
+        }
       }
     });
 
@@ -1589,7 +1594,9 @@ export class IdeWorkbenchController {
         const pyOrder: readonly LspServerKind[] =
           fmtPriority === 'linterFirst' ? ['pythonRuff', 'python'] : ['python', 'pythonRuff'];
         void this.lspService.setFormattingPriority('typescript', tsOrder);
+        void this.lspService.setFormattingPriority('typescriptreact', tsOrder);
         void this.lspService.setFormattingPriority('javascript', tsOrder);
+        void this.lspService.setFormattingPriority('javascriptreact', tsOrder);
         void this.lspService.setFormattingPriority('python', pyOrder);
       }
       if (lt.aiDefaultProvider !== lastSyncedAiProvider) {
@@ -2392,7 +2399,7 @@ export class IdeWorkbenchController {
     });
     this.actionCatalog.registerHandler('navigate.switcher', () => this.switcherOpen.set(true));
     this.actionCatalog.registerHandler('navigate.goToDeclaration', () => {
-      void this.editorRef()?.openPeekDefinition('definition');
+      void this.editorRef()?.openPeekDefinition('declaration');
     });
     this.actionCatalog.registerHandler('navigate.goToTypeDefinition', () => {
       void this.editorRef()?.openPeekDefinition('typeDefinition');
@@ -4636,13 +4643,14 @@ export class IdeWorkbenchController {
       return;
     }
     if (/^https?:\/\//i.test(target)) {
-      if (typeof window !== 'undefined') {
-        window.open(target, '_blank', 'noopener,noreferrer');
-      }
+      void this.openExternalUrl(target);
       return;
     }
-    const localPath = target.startsWith('file://') ? fileUriToPath(target) : target;
-    void this.openFileInEditor(localPath, 1, 1);
+    const parsed = parseFileLinkTarget(target);
+    if (!parsed.path) {
+      return;
+    }
+    void this.openFileInEditor(parsed.path, parsed.line, parsed.column);
   }
 
   onLspStatusPillClick(): void {
@@ -4705,6 +4713,7 @@ export class IdeWorkbenchController {
     const wsEdit: LspWorkspaceEdit = {
       changes,
       resourceOperations: payload.resourceOperations,
+      orderedOperations: payload.orderedOperations as LspWorkspaceEdit['orderedOperations'],
     };
     if ((payload.resourceOperations?.length ?? 0) > 0) {
       await this.lspService.requestWorkspaceEditWithPreview(
@@ -4715,7 +4724,11 @@ export class IdeWorkbenchController {
     }
     const touched = await this.lspService.applyWorkspaceEdit(wsEdit);
     if (touched.length > 0) {
-      await this.syncOpenFilesWithDisk(touched);
+      if (this.backend.isDesktop) {
+        await this.editorRef()?.syncFromBackendState();
+      } else {
+        await this.syncOpenFilesWithDisk(touched);
+      }
       this.toastService.show(`Applied workspace edit to ${touched.length} file(s)`, {
         severity: 'success',
       });

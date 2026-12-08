@@ -192,14 +192,17 @@ export type EditorResourceOperation =
 export interface EditorWorkspaceEditPayload {
   readonly changes: Readonly<Record<string, readonly EditorTextEdit[]>>;
   readonly resourceOperations?: readonly EditorResourceOperation[];
+  readonly orderedOperations?: readonly unknown[];
   readonly label?: string;
 }
 
-export type EditorPeekMode = 'definition' | 'typeDefinition' | 'implementation' | 'references';
+export type EditorPeekMode =
+  'definition' | 'declaration' | 'typeDefinition' | 'implementation' | 'references';
 
 export interface EditorPrepareRenameResult {
   readonly range: { readonly start: EditorPosition; readonly end: EditorPosition };
   readonly placeholder?: string;
+  readonly defaultBehavior?: boolean;
 }
 
 export interface EditorLinkedEditingRanges {

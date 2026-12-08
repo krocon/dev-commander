@@ -156,6 +156,7 @@ function fromLspWorkspaceEdit(ws: LspWorkspaceEdit, label?: string): EditorWorks
   return {
     changes,
     resourceOperations: ws.resourceOperations?.length ? ws.resourceOperations : undefined,
+    orderedOperations: ws.orderedOperations?.length ? ws.orderedOperations : undefined,
     label,
   };
 }
@@ -675,13 +676,18 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     if (this.lsp.isDesktopLive() && filePath) {
       try {
         let locations =
-          mode === 'typeDefinition'
-            ? await this.lsp.requestTypeDefinition(filePath, pos)
-            : mode === 'implementation'
-              ? await this.lsp.requestImplementation(filePath, pos)
-              : mode === 'references'
-                ? await this.lsp.requestReferences(filePath, pos)
-                : await this.lsp.requestDefinition(filePath, pos);
+          mode === 'declaration'
+            ? await this.lsp.requestDeclaration(filePath, pos)
+            : mode === 'typeDefinition'
+              ? await this.lsp.requestTypeDefinition(filePath, pos)
+              : mode === 'implementation'
+                ? await this.lsp.requestImplementation(filePath, pos)
+                : mode === 'references'
+                  ? await this.lsp.requestReferences(filePath, pos)
+                  : await this.lsp.requestDefinition(filePath, pos);
+        if (mode === 'declaration' && locations.length === 0) {
+          locations = await this.lsp.requestDefinition(filePath, pos);
+        }
         if (mode === 'definition' && locations.length === 0) {
           locations = await this.lsp.requestReferences(filePath, pos);
         }
@@ -734,6 +740,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           end: { line: prepared.range.end.line, column: prepared.range.end.column },
         },
         placeholder: prepared.placeholder ?? undefined,
+        defaultBehavior: prepared.defaultBehavior,
       };
     } catch {
       return null;
@@ -839,7 +846,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         void this.lsp
           .requestInlayHints(filePath, {
             start: { line: 1, column: 1 },
-            end: { line: lineCount, column: 1 },
+            end: { line: lineCount, column: 1_000_000 },
           })
           .then((hints) => {
             this.inlayCache.set(

@@ -35,6 +35,7 @@ import {
   LspProgressStatus,
   LspPullDiagnosticsResult,
   LspRange,
+  LspResourceOperationPreview,
   LspScoredCompletion,
   LspSelectionRange,
   LspServerCapabilitiesSummary,
@@ -79,7 +80,10 @@ export function pathToFileUri(filePath: string): string {
 }
 
 export function fileUriToPath(uri: string): string {
-  const stripped = uri.replace(/^file:\/\/localhost/i, '').replace(/^file:\/\//i, '');
+  const withoutFragmentOrQuery = uri.split(/[?#]/, 1)[0] ?? uri;
+  const stripped = withoutFragmentOrQuery
+    .replace(/^file:\/\/localhost/i, '')
+    .replace(/^file:\/\//i, '');
   let decoded = stripped;
   try {
     decoded = decodeURIComponent(stripped);
@@ -90,6 +94,53 @@ export function fileUriToPath(uri: string): string {
     return decoded.slice(1);
   }
   return decoded;
+}
+
+export interface ParsedFileLinkTarget {
+  readonly path: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/**
+ * Parses a local `file://` URI or filesystem path with optional `#L12`, `#L12C5`, `#L12-L20`,
+ * `#12`, `#12,5`, or `:12:5` line/column targets.
+ */
+export function parseFileLinkTarget(rawTarget: string): ParsedFileLinkTarget {
+  const trimmed = rawTarget.trim();
+  let line = 1;
+  let column = 1;
+
+  const hashIdx = trimmed.indexOf('#');
+  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : '';
+  const beforeHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+
+  if (fragment) {
+    const lineColMatch = /^L?(\d+)(?:(?:C|,|:)(\d+))?/i.exec(fragment);
+    if (lineColMatch) {
+      line = Math.max(1, Number.parseInt(lineColMatch[1], 10) || 1);
+      if (lineColMatch[2]) {
+        column = Math.max(1, Number.parseInt(lineColMatch[2], 10) || 1);
+      }
+    }
+  }
+
+  let pathPart = /^file:\/\//i.test(beforeHash)
+    ? fileUriToPath(beforeHash)
+    : (beforeHash.split('?', 1)[0] ?? beforeHash);
+
+  if (!fragment) {
+    const colonMatch = /^(.*):(\d+)(?::(\d+))?$/.exec(pathPart);
+    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
+      pathPart = colonMatch[1];
+      line = Math.max(1, Number.parseInt(colonMatch[2], 10) || 1);
+      if (colonMatch[3]) {
+        column = Math.max(1, Number.parseInt(colonMatch[3], 10) || 1);
+      }
+    }
+  }
+
+  return { path: pathPart, line, column };
 }
 
 export function normalizeFsPath(rawPath: string): string {
@@ -186,31 +237,33 @@ function buildFallbackWorkspaceEditPreview(
     beforeSnippet: '',
     afterSnippet: edits.map((e) => e.newText).join('\n'),
   }));
-  const resourceOperations = (edit.resourceOperations ?? []).map((op) => {
-    switch (op.kind) {
-      case 'createFile':
-        return {
-          kind: 'createFile',
-          path: fileUriToPath(op.uri),
-          targetPath: null,
-          detail: op.overwrite ? 'Create file (overwrite)' : 'Create file',
-        };
-      case 'renameFile':
-        return {
-          kind: 'renameFile',
-          path: fileUriToPath(op.oldUri),
-          targetPath: fileUriToPath(op.newUri),
-          detail: `Rename to ${fileUriToPath(op.newUri)}`,
-        };
-      case 'deleteFile':
-        return {
-          kind: 'deleteFile',
-          path: fileUriToPath(op.uri),
-          targetPath: null,
-          detail: op.recursive ? 'Delete recursively' : 'Delete file',
-        };
-    }
-  });
+  const resourceOperations: LspResourceOperationPreview[] = (edit.resourceOperations ?? []).map(
+    (op) => {
+      switch (op.kind) {
+        case 'createFile':
+          return {
+            kind: 'createFile' as const,
+            path: fileUriToPath(op.uri),
+            targetPath: null,
+            detail: op.overwrite ? 'Create file (overwrite)' : 'Create file',
+          };
+        case 'renameFile':
+          return {
+            kind: 'renameFile' as const,
+            path: fileUriToPath(op.oldUri),
+            targetPath: fileUriToPath(op.newUri),
+            detail: `Rename to ${fileUriToPath(op.newUri)}`,
+          };
+        case 'deleteFile':
+          return {
+            kind: 'deleteFile' as const,
+            path: fileUriToPath(op.uri),
+            targetPath: null,
+            detail: op.recursive ? 'Delete recursively' : 'Delete file',
+          };
+      }
+    },
+  );
   return {
     label: label ?? null,
     fileEdits,
@@ -1232,6 +1285,16 @@ export class LspService {
       return [];
     }
     return this.backend.requestTypeDefinition(pathToFileUri(filePath), position);
+  }
+
+  async requestDeclaration(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspLocation[]> {
+    if (!this.backend.requestDeclaration) {
+      return [];
+    }
+    return this.backend.requestDeclaration(pathToFileUri(filePath), position);
   }
 
   async requestImplementation(

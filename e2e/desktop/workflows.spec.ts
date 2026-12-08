@@ -629,18 +629,15 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
     try {
       app = await launchDesktopApp({ workspaceRoot: fixture.rootDir });
 
-      // Open real Terminal bottom panel via Left Stripe button
-      await app.evalAsync(
-        `
-          const btn = document.querySelector('button[aria-label="Terminal Console"]');
-          if (!btn) throw new Error('Terminal Console button not found');
-          btn.click();
-        `,
-      );
-
-      // Wait for `<dc-shell-console>` to auto-spawn its OWN real Rust PTY session & mount xterm UI
+      // Open real Terminal bottom panel via Left Stripe button (idempotent against async session restore
+      // or already-open bottom dock) and wait for `<dc-shell-console>` to auto-spawn its real Rust PTY.
       await app.waitFor(
         `
+          if (!document.querySelector('dc-shell-console')) {
+            const btn = document.querySelector('button[aria-label="Terminal Console"]');
+            if (btn) btn.click();
+            return false;
+          }
           const host = document.querySelector('dc-shell-console .tpv-xterm-host[data-session-id]');
           const sessionId = host?.getAttribute('data-session-id') || '';
           const ta = host?.querySelector('textarea.xterm-helper-textarea');

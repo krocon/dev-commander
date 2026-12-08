@@ -87,9 +87,23 @@ export type LspResourceOperation =
       readonly ignoreIfNotExists: boolean;
     };
 
+export type LspResourceOperationKind = 'createFile' | 'renameFile' | 'deleteFile';
+
+export type LspDocumentChangeStep =
+  | {
+      readonly stepKind: 'textEdits';
+      readonly uri: string;
+      readonly edits: readonly LspTextEdit[];
+    }
+  | {
+      readonly stepKind: 'resourceOp';
+      readonly operation: LspResourceOperation;
+    };
+
 export interface LspWorkspaceEdit {
   readonly changes: Readonly<Record<string, readonly LspTextEdit[]>>;
   readonly resourceOperations?: readonly LspResourceOperation[];
+  readonly orderedOperations?: readonly LspDocumentChangeStep[];
 }
 
 export interface LspWorkspaceEditFilePreview {
@@ -101,7 +115,7 @@ export interface LspWorkspaceEditFilePreview {
 }
 
 export interface LspResourceOperationPreview {
-  readonly kind: string;
+  readonly kind: LspResourceOperationKind;
   readonly path: string;
   readonly targetPath?: string | null;
   readonly detail: string;
@@ -323,6 +337,7 @@ export interface LspSignatureHelp {
 export interface LspPrepareRenameResult {
   readonly range: LspRange;
   readonly placeholder?: string | null;
+  readonly defaultBehavior?: boolean;
 }
 
 export interface LspCodeLens {

@@ -4,6 +4,7 @@ import { LspServerKind, LspServerStatus } from './lsp.models';
 import { LspService } from './lsp.service';
 
 interface LspPopoverRow {
+  readonly key: string;
   readonly kind: LspServerKind;
   readonly label: string;
   readonly status: LspServerStatus | null;
@@ -17,56 +18,87 @@ const CORE_LSP_ROWS: readonly {
   readonly kind: LspServerKind;
   readonly label: string;
   readonly defaultHint: string;
+  readonly alwaysShow?: boolean;
 }[] = [
   {
     kind: 'typeScript',
     label: 'TypeScript / JavaScript',
     defaultHint: 'pnpm add -D @vtsls/language-server typescript',
+    alwaysShow: true,
   },
   {
     kind: 'eslint',
     label: 'ESLint',
     defaultHint: 'npm i -g vscode-langservers-extracted',
+    alwaysShow: true,
+  },
+  {
+    kind: 'angular',
+    label: 'Angular Language Service',
+    defaultHint: 'pnpm add -D @angular/language-server',
+  },
+  {
+    kind: 'vue',
+    label: 'Vue (Volar)',
+    defaultHint: 'pnpm add -D @vue/language-server',
+  },
+  {
+    kind: 'tailwind',
+    label: 'Tailwind CSS',
+    defaultHint: 'npm i -g @tailwindcss/language-server',
+  },
+  {
+    kind: 'svelte',
+    label: 'Svelte',
+    defaultHint: 'npm i -g svelte-language-server',
   },
   {
     kind: 'rustAnalyzer',
     label: 'Rust (rust-analyzer)',
     defaultHint: 'rustup component add rust-analyzer',
+    alwaysShow: true,
   },
   {
     kind: 'python',
     label: 'Python (basedpyright / pyright)',
     defaultHint: 'pip install basedpyright',
+    alwaysShow: true,
   },
   {
     kind: 'pythonRuff',
     label: 'Python Ruff Linter',
     defaultHint: 'pip install ruff',
+    alwaysShow: true,
   },
   {
     kind: 'java',
     label: 'Java (Eclipse jdtls)',
     defaultHint: 'brew install jdtls (requires JDK 17+)',
+    alwaysShow: true,
   },
   {
     kind: 'html',
     label: 'HTML',
     defaultHint: 'npm i -g vscode-langservers-extracted',
+    alwaysShow: true,
   },
   {
     kind: 'css',
     label: 'CSS / SCSS',
     defaultHint: 'npm i -g vscode-langservers-extracted',
+    alwaysShow: true,
   },
   {
     kind: 'json',
     label: 'JSON',
     defaultHint: 'npm i -g vscode-langservers-extracted',
+    alwaysShow: true,
   },
   {
     kind: 'sql',
     label: 'SQL',
     defaultHint: 'npm i -g sql-language-server',
+    alwaysShow: true,
   },
 ];
 
@@ -129,7 +161,7 @@ const CORE_LSP_ROWS: readonly {
         }
 
         <div class="lsp-pop-list" role="list" aria-label="Configured language servers">
-          @for (row of rows(); track row.kind) {
+          @for (row of rows(); track row.key) {
             <div class="lsp-pop-row" role="listitem">
               <div class="lsp-pop-row-main">
                 <div class="lsp-pop-row-top">
@@ -389,16 +421,22 @@ export class LspStatusPopoverComponent {
 
   readonly rows = computed<readonly LspPopoverRow[]>(() => {
     const statuses = this.lsp.servers();
-    const byKind = new Map<LspServerKind, LspServerStatus>();
+    const byKind = new Map<LspServerKind, LspServerStatus[]>();
     for (const s of statuses) {
-      byKind.set(s.kind, s);
+      const list = byKind.get(s.kind) ?? [];
+      list.push(s);
+      byKind.set(s.kind, list);
     }
     const pyEnv = this.lsp.pythonEnvironment();
     const javaEnv = this.lsp.javaEnvironment();
     const restricted = this.restrictedMode();
 
-    return CORE_LSP_ROWS.map((spec) => {
-      const st = byKind.get(spec.kind) ?? null;
+    const buildRow = (
+      spec: (typeof CORE_LSP_ROWS)[number],
+      st: LspServerStatus | null,
+      instanceIndex: number,
+      instanceCount: number,
+    ): LspPopoverRow => {
       let badgeLabel = 'Stopped';
       let badgeTone: LspPopoverRow['badgeTone'] = 'muted';
 
@@ -451,16 +489,37 @@ export class LspStatusPopoverComponent {
           : `JDK${ver}: ${javaEnv.jdk.javaHome}`;
       }
 
+      const rootSegment = st?.workspaceRoot
+        ? st.workspaceRoot.split(/[\\/]/).filter(Boolean).pop()
+        : null;
+      const label =
+        instanceCount > 1 && rootSegment ? `${spec.label} (${rootSegment})` : spec.label;
+      const key = `${spec.kind}::${st?.workspaceRoot ?? 'default'}::${instanceIndex}`;
+
       return {
+        key,
         kind: spec.kind,
-        label: spec.label,
+        label,
         status: st,
         badgeLabel,
         badgeTone,
         binaryOrEnv,
         installHint: st?.message && badgeLabel === 'Not Found' ? st.message : spec.defaultHint,
       };
-    });
+    };
+
+    const result: LspPopoverRow[] = [];
+    for (const spec of CORE_LSP_ROWS) {
+      const instances = byKind.get(spec.kind) ?? [];
+      if (instances.length > 0) {
+        instances.forEach((st, idx) => {
+          result.push(buildRow(spec, st, idx, instances.length));
+        });
+      } else if (spec.alwaysShow) {
+        result.push(buildRow(spec, null, 0, 1));
+      }
+    }
+    return result;
   });
 
   onEscape(): void {

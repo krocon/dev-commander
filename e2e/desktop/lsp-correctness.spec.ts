@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
@@ -288,6 +289,240 @@ test.describe('Prompt 018: Live LSP Correctness with Emoji/CJK & Incremental Syn
       expect(result.reloadedCallerText).toContain(
         "const msg = '🚀'; const res = computeRocketScore(41);",
       );
+    } finally {
+      await app?.close();
+      fixture.cleanup();
+    }
+  });
+
+  test('renders real <dc-workspace-edit-preview-modal> for CreateFile/RenameFile/DeleteFile with destructive Cancel autofocus and applies ordered ops via UI', async () => {
+    const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-lsp018-modal-');
+    let app: DesktopAppSession | null = null;
+    try {
+      const createdPath = path.join(fixture.rootDir, 'src/generated-modal.ts');
+      const renameOldPath = path.join(fixture.rootDir, 'src/rename-me.ts');
+      const renameNewPath = path.join(fixture.rootDir, 'src/renamed-by-modal.ts');
+      const deletePath = path.join(fixture.rootDir, 'src/obsolete-by-modal.ts');
+      const replyMarkerPath = path.join(fixture.rootDir, 'src/.apply-edit-reply.json');
+
+      // "const 🚀 = oldSymbol();\n": UTF-16 cols for "oldSymbol" are 11..20 (scalar 10..19)
+      fixture.writeFile('src/rename-me.ts', 'const 🚀 = oldSymbol();\n');
+      fixture.writeFile('src/obsolete-by-modal.ts', 'export const obsolete = true;\n');
+
+      // Install a minimal real stdio LSP server binary inside an ISOLATED temp directory
+      // (never touching symlinked `node_modules/.bin`) and inject it via `extraEnv.PATH`.
+      const binDir = path.join(fixture.rootDir, '.e2e-lsp-bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
+      const scriptBody = `
+const fs = require('node:fs');
+const createdUri = ${JSON.stringify(pathToFileURL(createdPath).href)};
+const renameOldUri = ${JSON.stringify(pathToFileURL(renameOldPath).href)};
+const renameNewUri = ${JSON.stringify(pathToFileURL(renameNewPath).href)};
+const deleteUri = ${JSON.stringify(pathToFileURL(deletePath).href)};
+const replyMarker = ${JSON.stringify(replyMarkerPath)};
+
+let buf = Buffer.alloc(0);
+function send(msg) {
+  const body = Buffer.from(JSON.stringify(msg), 'utf8');
+  process.stdout.write('Content-Length: ' + body.length + '\\r\\n\\r\\n');
+  process.stdout.write(body);
+}
+
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  while (true) {
+    const sep = buf.indexOf('\\r\\n\\r\\n');
+    if (sep < 0) return;
+    const header = buf.slice(0, sep).toString('ascii');
+    const m = /Content-Length:\\s*(\\d+)/i.exec(header);
+    if (!m) return;
+    const len = Number.parseInt(m[1], 10);
+    if (buf.length < sep + 4 + len) return;
+    const payload = buf.slice(sep + 4, sep + 4 + len).toString('utf8');
+    buf = buf.slice(sep + 4 + len);
+    const msg = JSON.parse(payload);
+    if (msg.method === 'initialize') {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          capabilities: {
+            positionEncoding: 'utf-16',
+            textDocumentSync: 2,
+          },
+        },
+      });
+    } else if (msg.method === 'initialized') {
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          id: 777,
+          method: 'workspace/applyEdit',
+          params: {
+            label: 'Modal Resource Ops Refactor',
+            edit: {
+              documentChanges: [
+                { kind: 'create', uri: createdUri },
+                {
+                  textDocument: { uri: createdUri, version: null },
+                  edits: [{
+                    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+                    newText: "export const createdByModal = '🚀';\\n",
+                  }],
+                },
+                { kind: 'rename', oldUri: renameOldUri, newUri: renameNewUri },
+                {
+                  textDocument: { uri: renameNewUri, version: null },
+                  edits: [{
+                    range: { start: { line: 0, character: 11 }, end: { line: 0, character: 20 } },
+                    newText: 'renamedAfterMove',
+                  }],
+                },
+                { kind: 'delete', uri: deleteUri },
+              ],
+            },
+          },
+        });
+      }, 150);
+    } else if (msg.id === 777 && msg.result) {
+      fs.writeFileSync(replyMarker, JSON.stringify(msg.result), 'utf8');
+    } else if (msg.method === 'shutdown') {
+      send({ jsonrpc: '2.0', id: msg.id, result: null });
+    } else if (msg.method === 'exit') {
+      process.exit(0);
+    } else if (msg.id !== undefined && msg.method) {
+      send({ jsonrpc: '2.0', id: msg.id, result: null });
+    }
+  }
+});
+`;
+      if (process.platform === 'win32') {
+        const jsPath = path.join(binDir, 'vscode-eslint-language-server.cjs');
+        fs.writeFileSync(jsPath, scriptBody, 'utf8');
+        fs.writeFileSync(
+          path.join(binDir, 'vscode-eslint-language-server.cmd'),
+          `@echo off\r\nnode "%~dp0vscode-eslint-language-server.cjs" %*\r\n`,
+          'utf8',
+        );
+      } else {
+        const binPath = path.join(binDir, 'vscode-eslint-language-server');
+        fs.writeFileSync(binPath, `#!/usr/bin/env node\n${scriptBody}`, 'utf8');
+        fs.chmodSync(binPath, 0o755);
+      }
+
+      const existingPath = process.env['PATH'] ?? process.env['Path'] ?? '';
+      app = await launchDesktopApp({
+        workspaceRoot: fixture.rootDir,
+        extraEnv: {
+          PATH: `${binDir}${path.delimiter}${existingPath}`,
+        },
+      });
+
+      // Start the workspace ESLint LSP server via real Tauri IPC; it pushes `workspace/applyEdit`
+      // over `Channel<LspEvent>` which opens the real Angular `<dc-workspace-edit-preview-modal>`.
+      await app.evalAsync(
+        `
+          await window.__TAURI_INTERNALS__.invoke('lsp_start_server', {
+            workspaceRoot: args.workspaceRoot,
+            kind: 'eslint',
+          });
+        `,
+        { workspaceRoot: fixture.rootDir },
+        30_000,
+      );
+
+      // Wait for real `<dc-workspace-edit-preview-modal>` native `<dialog>` to open with all 3 typed badges!
+      const modalState = await app.waitFor<
+        | {
+            title: string;
+            badgeKinds: string[];
+            badgeTexts: string[];
+            hasWarningBanner: boolean;
+            cancelHasAutofocus: boolean;
+            applyIsDanger: boolean;
+            modifiedFileCount: number;
+          }
+        | false
+      >(
+        `
+          const dialog = document.querySelector('dc-workspace-edit-preview-modal dialog[open]');
+          if (!dialog) return false;
+          const badges = Array.from(dialog.querySelectorAll('.dc-ws-edit-op-badge'));
+          if (badges.length < 3) return false;
+          const footerBtns = Array.from(dialog.querySelectorAll('.dc-ws-edit-footer button'));
+          const cancelBtn = footerBtns.find((b) => (b.textContent || '').trim() === 'Cancel');
+          const applyBtn = footerBtns.find((b) => (b.textContent || '').includes('Apply'));
+          return {
+            title: (dialog.querySelector('#dc-ws-edit-title')?.textContent || '').trim(),
+            badgeKinds: badges.map((b) => b.getAttribute('data-kind') || ''),
+            badgeTexts: badges.map((b) => (b.textContent || '').trim()),
+            hasWarningBanner: !!dialog.querySelector('.dc-ws-edit-alert-warn'),
+            cancelHasAutofocus: cancelBtn ? cancelBtn.hasAttribute('autofocus') : false,
+            applyIsDanger: applyBtn ? applyBtn.classList.contains('dc-ws-edit-btn-danger') : false,
+            modifiedFileCount: dialog.querySelectorAll('.dc-ws-edit-file-card').length,
+          };
+        `,
+        {},
+        20_000,
+        200,
+      );
+
+      expect(modalState).toBeTruthy();
+      if (!modalState) throw new Error('modalState unexpectedly false');
+      expect(modalState.title).toContain('Modal Resource Ops Refactor');
+      expect(modalState.badgeKinds).toEqual(['createFile', 'renameFile', 'deleteFile']);
+      expect(modalState.badgeTexts).toEqual(['Create', 'Rename', 'Delete']);
+      expect(modalState.hasWarningBanner).toBe(false);
+      expect(modalState.cancelHasAutofocus).toBe(true);
+      expect(modalState.applyIsDanger).toBe(true);
+      expect(modalState.modifiedFileCount).toBe(2);
+
+      // Verify disk is STILL untouched BEFORE the user clicks Apply!
+      expect(fs.existsSync(createdPath)).toBe(false);
+      expect(fs.existsSync(renameOldPath)).toBe(true);
+      expect(fs.existsSync(renameNewPath)).toBe(false);
+      expect(fs.existsSync(deletePath)).toBe(true);
+
+      // Click the real "Apply Changes" button inside `<dc-workspace-edit-preview-modal>`!
+      await app.evalAsync(
+        `
+          const dialog = document.querySelector('dc-workspace-edit-preview-modal dialog[open]');
+          if (!dialog) throw new Error('preview dialog not open');
+          const applyBtn = Array.from(dialog.querySelectorAll('.dc-ws-edit-footer button'))
+            .find((b) => (b.textContent || '').includes('Apply'));
+          if (!applyBtn) throw new Error('Apply Changes button not found');
+          applyBtn.click();
+        `,
+      );
+
+      // Wait for `<dialog>` to close after real Rust `lsp_respond_apply_edit` succeeds
+      await app.waitFor(
+        `return !document.querySelector('dc-workspace-edit-preview-modal dialog[open]');`,
+        {},
+        15_000,
+        150,
+      );
+
+      // Verify all 5 ordered operations on REAL disk + `{ applied: true }` reply received by server!
+      expect(fs.existsSync(createdPath)).toBe(true);
+      expect(fixture.readFile('src/generated-modal.ts')).toBe(
+        "export const createdByModal = '🚀';\n",
+      );
+      expect(fs.existsSync(renameOldPath)).toBe(false);
+      expect(fs.existsSync(renameNewPath)).toBe(true);
+      expect(fixture.readFile('src/renamed-by-modal.ts')).toBe('const 🚀 = renamedAfterMove();\n');
+      expect(fs.existsSync(deletePath)).toBe(false);
+
+      const deadlineReply = Date.now() + 5_000;
+      while (Date.now() < deadlineReply && !fs.existsSync(replyMarkerPath)) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(fs.existsSync(replyMarkerPath)).toBe(true);
+      const replyJson = JSON.parse(fs.readFileSync(replyMarkerPath, 'utf8')) as {
+        applied: boolean;
+      };
+      expect(replyJson.applied).toBe(true);
     } finally {
       await app?.close();
       fixture.cleanup();
