@@ -9,6 +9,7 @@ members = [
     "crates/dc-lsp",
     "crates/dc-sql",
     "crates/dc-ai",
+    "crates/dc-mcp",
     "crates/dc-acp",
     "crates/dc-debug",
     "crates/dc-test",
@@ -42,6 +43,7 @@ repository = "https://github.com/krocon/dev-commander"
 [workspace.dependencies]
 dc-core = { path = "crates/dc-core" }
 dc-ai = { path = "crates/dc-ai" }
+dc-mcp = { path = "crates/dc-mcp" }
 dc-acp = { path = "crates/dc-acp" }
 dc-debug = { path = "crates/dc-debug" }
 dc-editor-core = { path = "crates/dc-editor-core" }

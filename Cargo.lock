@@ -825,6 +825,7 @@ version = "1.0.0"
 dependencies = [
  "dc-core",
  "dc-index",
+ "dc-mcp",
  "futures-util",
  "libc",
  "regex",
@@ -858,9 +859,11 @@ version = "1.0.0"
 dependencies = [
  "dc-core",
  "dc-ext",
+ "dc-mcp",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1078,6 +1081,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc-mcp"
+version = "1.0.0"
+dependencies = [
+ "dc-core",
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
 name = "dc-profile"
 version = "1.0.0"
 dependencies = [
@@ -1247,6 +1266,7 @@ dependencies = [
  "dc-index",
  "dc-k8s",
  "dc-lsp",
+ "dc-mcp",
  "dc-profile",
  "dc-remote",
  "dc-shell",
