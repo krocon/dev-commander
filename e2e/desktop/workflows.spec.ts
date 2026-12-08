@@ -3,6 +3,10 @@ import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type {
+  BreakpointSpec,
+  LaunchConfiguration,
+} from '../../packages/tauri-adapters/src/generated/ipc-types';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
 import { TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
 
@@ -138,85 +142,208 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
     try {
       app = await launchDesktopApp({ workspaceRoot: fixture.rootDir });
 
-      // Open `src/app.ts` in real Rust Rope editor
-      const appTsPath = path.join(fixture.rootDir, 'src/app.ts');
-      const result = await app.evalAsync<{
-        typedText: string;
-        afterMulti: string;
-        afterUndo: string;
-        afterRedo: string;
-      }>(
+      // Expand `src` in Project Explorer and open `app.ts` in `<dc-super-editor>` via real UI
+      await app.waitFor(
         `
-          const opened = await window.__TAURI_INTERNALS__.invoke('editor_open_file', {
-            path: args.appTsPath,
-            workspaceRoot: args.workspaceRoot,
-          });
-          const bufId = opened.id;
-
-          // 1. Insert UTF-8 special characters & emoji at line 1, col 1
-          const special = '// äöüß 🚀 café — Ω\\n';
-          await window.__TAURI_INTERNALS__.invoke('editor_set_caret', {
-            bufferId: bufId,
-            position: { line: 1, column: 1 },
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          await window.__TAURI_INTERNALS__.invoke('editor_apply_edit', {
-            bufferId: bufId,
-            edit: { kind: 'insertText', text: special },
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          const typedText = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: bufId });
-
-          // 2. Multi-Cursor across lines 1 and 2, col 1
-          await window.__TAURI_INTERNALS__.invoke('editor_set_selections', {
-            bufferId: bufId,
-            selection: { kind: 'setCaret', position: { line: 1, column: 1 } },
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          await window.__TAURI_INTERNALS__.invoke('editor_set_selections', {
-            bufferId: bufId,
-            selection: { kind: 'addCaret', position: { line: 2, column: 1 } },
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          await window.__TAURI_INTERNALS__.invoke('editor_apply_edit', {
-            bufferId: bufId,
-            edit: { kind: 'insertText', text: '/*MC*/' },
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          const afterMulti = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: bufId });
-
-          // 3. Undo multi-cursor edit
-          await window.__TAURI_INTERNALS__.invoke('editor_undo', {
-            bufferId: bufId,
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          const afterUndo = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: bufId });
-
-          // 4. Redo multi-cursor edit
-          await window.__TAURI_INTERNALS__.invoke('editor_redo', {
-            bufferId: bufId,
-            window: { firstLine: 1, visibleRows: 40, viewId: 'primary' },
-          });
-          const afterRedo = await window.__TAURI_INTERNALS__.invoke('editor_get_text', { bufferId: bufId });
-
-          return { typedText, afterMulti, afterUndo, afterRedo };
+          const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+          const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src' || (el.textContent || '').includes('src'));
+          if (!srcRow) return false;
+          if (!document.querySelector('dc-project-explorer')?.textContent?.includes('app.ts')) {
+            srcRow.click();
+          }
+          return (document.querySelector('dc-project-explorer')?.textContent || '').includes('app.ts');
         `,
-        { appTsPath, workspaceRoot: fixture.rootDir },
+        {},
+        15_000,
       );
 
-      expect(result.typedText).toContain('// äöüß 🚀 café — Ω');
+      await app.evalAsync(
+        `
+          const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+          const appRow = rows.find((el) => (el.textContent || '').includes('app.ts'));
+          if (!appRow) throw new Error('app.ts row not found in project explorer');
+          appRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          appRow.click();
+        `,
+      );
 
-      const multiLines = result.afterMulti.split('\n');
-      expect(multiLines[0]).toBe('/*MC*/// äöüß 🚀 café — Ω');
-      expect(multiLines[1]?.startsWith('/*MC*/import ')).toBe(true);
+      await app.waitFor(
+        `
+          const txt = document.querySelector('dc-super-editor')?.textContent || '';
+          return txt.includes('runFixtureApp') && !!document.querySelector('dc-super-editor textarea.se-ime-capture');
+        `,
+        {},
+        15_000,
+      );
 
-      const undoLines = result.afterUndo.split('\n');
-      expect(undoLines[0]).toBe('// äöüß 🚀 café — Ω');
-      expect(undoLines[1]?.startsWith('import ')).toBe(true);
+      // 1. Type UTF-8 special characters & emoji through real `<dc-super-editor>` IME textarea
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          if (!ta) throw new Error('Super-Editor textarea.se-ime-capture not found');
+          ta.focus();
+          const special = '// äöüß 🚀 café — Ω\\n';
+          ta.value = special;
+          ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: special }));
+        `,
+      );
 
-      const redoLines = result.afterRedo.split('\n');
-      expect(redoLines[0]).toBe('/*MC*/// äöüß 🚀 café — Ω');
-      expect(redoLines[1]?.startsWith('/*MC*/import ')).toBe(true);
+      // Verify rendered DOM line 1 contains the special characters & emoji
+      await app.waitFor(
+        `
+          const line1 = document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '';
+          return line1.includes('// äöüß 🚀 café — Ω');
+        `,
+        {},
+        10_000,
+      );
+
+      // 2. Move caret to line 1 col 1 via ArrowUp, then add a 2nd cursor on line 2 via Cmd/Ctrl+Alt+ArrowDown
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          const isMac = navigator.platform.toLowerCase().includes('mac');
+          ta.focus();
+          ta.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ArrowUp',
+            code: 'ArrowUp',
+            bubbles: true,
+            cancelable: true,
+          }));
+          ta.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'ArrowDown',
+            code: 'ArrowDown',
+            altKey: true,
+            metaKey: isMac,
+            ctrlKey: !isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+      );
+
+      await app.waitFor(
+        `return document.querySelectorAll('dc-super-editor .se-caret').length >= 2;`,
+        {},
+        10_000,
+      );
+
+      // Type `/*MC*/` with both cursors active through `textarea.se-ime-capture`
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          ta.focus();
+          ta.value = '/*MC*/';
+          ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '/*MC*/' }));
+        `,
+      );
+
+      // Verify BOTH rendered DOM lines have `/*MC*/` inserted
+      const domAfterMulti = await app.waitFor<{ line1: string; line2: string } | false>(
+        `
+          const line1 = (document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '').trim();
+          const line2 = (document.querySelector('dc-super-editor .se-row[data-line="2"] .se-code-line')?.textContent || '').trim();
+          if (line1.startsWith('/*MC*/// äöüß 🚀 café — Ω') && line2.startsWith('/*MC*/import ')) {
+            return { line1, line2 };
+          }
+          return false;
+        `,
+        {},
+        10_000,
+      );
+      expect(domAfterMulti).toBeTruthy();
+
+      // 3. Undo via real Cmd/Ctrl+Z keydown on `<dc-super-editor>`
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          const isMac = navigator.platform.toLowerCase().includes('mac');
+          ta.focus();
+          ta.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'z',
+            code: 'KeyZ',
+            metaKey: isMac,
+            ctrlKey: !isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+      );
+
+      const domAfterUndo = await app.waitFor<{ line1: string; line2: string } | false>(
+        `
+          const line1 = (document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '').trim();
+          const line2 = (document.querySelector('dc-super-editor .se-row[data-line="2"] .se-code-line')?.textContent || '').trim();
+          if (line1.startsWith('// äöüß 🚀 café — Ω') && !line1.includes('/*MC*/') && line2.startsWith('import ')) {
+            return { line1, line2 };
+          }
+          return false;
+        `,
+        {},
+        10_000,
+      );
+      expect(domAfterUndo).toBeTruthy();
+
+      // 4. Redo via real Cmd/Ctrl+Shift+Z keydown on `<dc-super-editor>`
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-super-editor textarea.se-ime-capture');
+          const isMac = navigator.platform.toLowerCase().includes('mac');
+          ta.focus();
+          ta.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'z',
+            code: 'KeyZ',
+            shiftKey: true,
+            metaKey: isMac,
+            ctrlKey: !isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+      );
+
+      const domAfterRedo = await app.waitFor<{ line1: string; line2: string } | false>(
+        `
+          const line1 = (document.querySelector('dc-super-editor .se-row[data-line="1"] .se-code-line')?.textContent || '').trim();
+          const line2 = (document.querySelector('dc-super-editor .se-row[data-line="2"] .se-code-line')?.textContent || '').trim();
+          if (line1.startsWith('/*MC*/// äöüß 🚀 café — Ω') && line2.startsWith('/*MC*/import ')) {
+            return { line1, line2 };
+          }
+          return false;
+        `,
+        {},
+        10_000,
+      );
+      expect(domAfterRedo).toBeTruthy();
+
+      // 5. Save via Cmd/Ctrl+S and verify Rust Rope buffer AND disk content match
+      await app.evalAsync(
+        `
+          const isMac = navigator.platform.toLowerCase().includes('mac');
+          window.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 's',
+            code: 'KeyS',
+            metaKey: isMac,
+            ctrlKey: !isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+      );
+
+      await app.waitFor(
+        `
+          const buffers = await window.__TAURI_INTERNALS__.invoke('editor_list_buffers');
+          const appBuf = buffers.find((b) => (b.path || '').endsWith('app.ts'));
+          return !!appBuf && appBuf.dirty === false;
+        `,
+        {},
+        10_000,
+      );
+
+      const diskLines = fixture.readFile('src/app.ts').split('\n');
+      expect(diskLines[0]).toBe('/*MC*/// äöüß 🚀 café — Ω');
+      expect(diskLines[1]?.startsWith('/*MC*/import ')).toBe(true);
     } finally {
       await app?.close();
       fixture.cleanup();
@@ -262,6 +389,7 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
 
         const lspOut = await app.evalAsync<{
           diagCount: number;
+          problemsUiMounted: boolean;
           defUri: string;
           defLine: number;
           appliedFiles: string[];
@@ -300,6 +428,12 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
               if (diags.length > 0) break;
               await new Promise((r) => setTimeout(r, 300));
             }
+            // Open Problems panel UI while diagnostic is active to verify UI surfaces diagnostics
+            const probBtn = document.querySelector('nav[aria-label="Left Tool Windows"] button[aria-label="Problems"]');
+            if (probBtn && !document.querySelector('dc-problems-panel')) probBtn.click();
+            await new Promise((r) => setTimeout(r, 400));
+            const problemsUiMounted = !!document.querySelector('dc-problems-panel');
+
             // Restore valid file
             await window.__TAURI_INTERNALS__.invoke('lsp_did_change', {
               uri: args.appUri,
@@ -326,17 +460,36 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
               workspaceRoot: args.workspaceRoot,
               edit: wsEdit,
             });
-            return { diagCount: diags.length, defUri: def.uri, defLine: def.range.start.line, appliedFiles };
+            return { diagCount: diags.length, problemsUiMounted, defUri: def.uri, defLine: def.range.start.line, appliedFiles };
           `,
           { workspaceRoot: fixture.rootDir, appUri, mathUri, origApp, origMath },
           60_000,
         );
 
         expect(lspOut.diagCount).toBeGreaterThan(0);
+        expect(lspOut.problemsUiMounted).toBe(true);
         expect(lspOut.defUri).toContain('math.ts');
         expect(lspOut.defLine).toBe(2);
         expect(fixture.readFile('src/math.ts')).toContain('export function sumNumbers');
         expect(fixture.readFile('src/app.ts')).toContain('sumNumbers(20, 22)');
+
+        // Verify UI opens definition target (`math.ts`) in `<dc-super-editor>` showing renamed symbol
+        await app.waitFor(
+          `
+            const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+            const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src');
+            if (srcRow && !(document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts')) {
+              srcRow.click();
+            }
+            const mathRow = rows.find((el) => (el.textContent || '').includes('math.ts'));
+            if (!mathRow) return false;
+            mathRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+            mathRow.click();
+            return (document.querySelector('dc-super-editor')?.textContent || '').includes('sumNumbers');
+          `,
+          {},
+          15_000,
+        );
       } else {
         // Real rust-analyzer LSP roundtrip across src/lib.rs & src/util.rs
         const libPath = path.join(fixture.rootDir, 'src/lib.rs');
@@ -465,6 +618,31 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         expect(appliedFiles.length).toBeGreaterThanOrEqual(2);
         expect(fixture.readFile('src/util.rs')).toContain('pub fn compute_sum');
         expect(fixture.readFile('src/lib.rs')).toContain('util::compute_sum(2, 3)');
+
+        // Verify Problems panel UI and opening the definition target (`util.rs`) in `<dc-super-editor>`
+        await app.evalAsync(
+          `
+            const probBtn = document.querySelector('nav[aria-label="Left Tool Windows"] button[aria-label="Problems"]');
+            if (probBtn && !document.querySelector('dc-problems-panel')) probBtn.click();
+          `,
+        );
+        await app.waitFor(`return !!document.querySelector('dc-problems-panel');`, {}, 10_000);
+        await app.waitFor(
+          `
+            const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+            const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src');
+            if (srcRow && !(document.querySelector('dc-project-explorer')?.textContent || '').includes('util.rs')) {
+              srcRow.click();
+            }
+            const utilRow = rows.find((el) => (el.textContent || '').includes('util.rs'));
+            if (!utilRow) return false;
+            utilRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+            utilRow.click();
+            return (document.querySelector('dc-super-editor')?.textContent || '').includes('compute_sum');
+          `,
+          {},
+          15_000,
+        );
       }
     } finally {
       await app?.close();
@@ -486,57 +664,56 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
           btn.click();
         `,
       );
-      await app.waitFor(`return !!document.querySelector('dc-shell-console');`, {}, 15_000);
 
-      // Spawn a real PTY session through Rust `dc-shell`, execute command, and stream real output
-      const output = await app.evalAsync<string>(
+      // Wait for `<dc-shell-console>` to auto-spawn its OWN real Rust PTY session & mount xterm UI
+      await app.waitFor(
         `
-          return await new Promise((resolve, reject) => {
-            const chunks = [];
-            let sessionId = null;
-            let settled = false;
-            const finish = (err) => {
-              if (settled) return;
-              settled = true;
-              if (sessionId) {
-                window.__TAURI_INTERNALS__.invoke('shell_close_session', { sessionId }).catch(() => {});
-              }
-              if (err) reject(err);
-              else resolve(chunks.join(''));
-            };
-            const timer = setTimeout(() => finish(new Error('PTY command timed out; output=' + chunks.join(''))), 15_000);
-
-            const cbId = window.__TAURI_INTERNALS__.transformCallback((evt) => {
-              const msg = evt && evt.message ? evt.message : evt;
-              if (msg && typeof msg.raw === 'string') {
-                chunks.push(msg.raw);
-                if (chunks.join('').includes('DC_E2E_TERM_OK_42')) {
-                  clearTimeout(timer);
-                  finish(null);
-                }
-              }
-            });
-
-            window.__TAURI_INTERNALS__.invoke('shell_spawn_session', {
-              request: { cwd: args.workspaceRoot, cols: 100, rows: 24 },
-              onChunk: '__CHANNEL__:' + cbId,
-            }).then((info) => {
-              sessionId = info.sessionId;
-              return window.__TAURI_INTERNALS__.invoke('shell_write_input', {
-                sessionId,
-                data: 'echo DC_E2E_TERM_OK_42\\r',
-              });
-            }).catch((err) => {
-              clearTimeout(timer);
-              finish(err);
-            });
-          });
+          const host = document.querySelector('dc-shell-console .tpv-xterm-host[data-session-id]');
+          const sessionId = host?.getAttribute('data-session-id') || '';
+          const ta = host?.querySelector('textarea.xterm-helper-textarea');
+          const rows = host?.querySelector('.xterm-rows');
+          return sessionId.length > 0 && !!ta && !!rows;
         `,
-        { workspaceRoot: fixture.rootDir },
+        {},
         20_000,
       );
 
-      expect(output).toContain('DC_E2E_TERM_OK_42');
+      // Wait briefly for the real shell prompt to initialize, then type a command via xterm textarea UI.
+      // Using `printf` with a format arg guarantees `DC_E2E_TERM_OK_42` ONLY appears in `.xterm-rows`
+      // after the real OS shell executes the command (never from echoed input alone).
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-shell-console textarea.xterm-helper-textarea');
+          if (!ta) throw new Error('xterm-helper-textarea not found');
+          ta.focus();
+          const cmd = "printf 'DC_E2E_TERM_%s\\\\n' OK_42";
+          ta.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cmd }));
+          ta.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true,
+          }));
+        `,
+      );
+
+      // Read the real shell stdout directly from the rendered xterm UI DOM (`.xterm-rows`)
+      const renderedOutput = await app.waitFor<string | false>(
+        `
+          const rows = document.querySelector('dc-shell-console .xterm-rows');
+          const txt = rows?.textContent || '';
+          return txt.includes('DC_E2E_TERM_OK_42') ? txt : false;
+        `,
+        {},
+        15_000,
+        200,
+      );
+
+      expect(renderedOutput).toBeTruthy();
+      expect(renderedOutput).toContain('DC_E2E_TERM_OK_42');
     } finally {
       await app?.close();
       fixture.cleanup();
@@ -567,67 +744,156 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       );
       await app.waitFor(`return !!document.querySelector('dc-git-browser');`, {}, 15_000);
 
-      // Execute real Git stage -> commit -> log -> diff roundtrip through Rust `dc-git`
-      const gitResult = await app.evalAsync<{
-        sawModified: boolean;
-        commitHash: string;
-        logHasCommit: boolean;
-        diffRight: string;
-      }>(
+      // 1. Switch to Changes tab in `<dc-git-browser>` UI and refresh to pick up modified `src/math.ts`
+      await app.evalAsync(
         `
-          const status = await window.__TAURI_INTERNALS__.invoke('git_status', { repoPath: args.workspaceRoot });
-          const sawModified = status.files.some((f) => f.path === 'src/math.ts');
-
-          await window.__TAURI_INTERNALS__.invoke('git_stage_file', {
-            repoPath: args.workspaceRoot,
-            filePath: 'src/math.ts',
-          });
-
-          const commitHash = await window.__TAURI_INTERNALS__.invoke('git_commit', {
-            repoPath: args.workspaceRoot,
-            message: 'e2e: verify real git commit',
-            amend: false,
-            sign: false,
-          });
-
-          const rows = await window.__TAURI_INTERNALS__.invoke('git_log_graph', {
-            repoPath: args.workspaceRoot,
-            filter: { maxCount: 10 },
-          });
-          const logHasCommit = rows.some((r) => r.commit.subject === 'e2e: verify real git commit');
-
-          const pair = await window.__TAURI_INTERNALS__.invoke('git_file_diff_pair', {
-            repoPath: args.workspaceRoot,
-            filePath: 'src/math.ts',
-            commitHash: typeof commitHash === 'string' ? commitHash : rows[0].commit.hash,
-          });
-
-          // Refresh Git Browser UI so the real Log view displays the new commit
+          const tabs = Array.from(document.querySelectorAll('dc-git-browser button[role="tab"]'));
+          const changesTab = tabs.find((t) => (t.textContent || '').includes('Changes'));
+          if (!changesTab) throw new Error('Git Browser Changes tab not found');
+          changesTab.click();
           const refreshBtn = document.querySelector('dc-git-browser button[aria-label="Refresh Git repository"]');
           if (refreshBtn) refreshBtn.click();
-
-          return {
-            sawModified,
-            commitHash: typeof commitHash === 'string' ? commitHash : (rows[0]?.commit?.hash || ''),
-            logHasCommit,
-            diffRight: pair.rightContent || '',
-          };
         `,
-        { workspaceRoot: fixture.rootDir },
       );
 
-      expect(gitResult.sawModified).toBe(true);
-      expect(gitResult.logHasCommit).toBe(true);
-      expect(gitResult.diffRight).toContain('// git-e2e-change');
+      // Wait for `src/math.ts` row in Changes tab
+      await app.waitFor(
+        `
+          const rows = Array.from(document.querySelectorAll('dc-git-browser .dc-gb-stage-row'));
+          return rows.some((r) => (r.textContent || '').includes('src/math.ts'));
+        `,
+        {},
+        15_000,
+      );
 
-      // Verify in Git Browser UI that the commit appears in the rendered DOM
+      // 2. Click `src/math.ts` in Changes tab and verify `<dc-file-compare>` opens with the real diff
+      await app.evalAsync(
+        `
+          const btns = Array.from(document.querySelectorAll('dc-git-browser .dc-gb-stage-file-btn'));
+          const mathBtn = btns.find((b) => (b.textContent || '').includes('src/math.ts'));
+          if (!mathBtn) throw new Error('src/math.ts file button not found in Changes list');
+          mathBtn.click();
+        `,
+      );
+
+      await app.waitFor(
+        `
+          const cmp = document.querySelector('dc-git-browser dc-file-compare');
+          return !!cmp && (cmp.textContent || '').includes('// git-e2e-change');
+        `,
+        {},
+        15_000,
+      );
+
+      // 3. Stage `src/math.ts` through the real `<dc-git-browser>` UI Stage button
+      await app.evalAsync(
+        `
+          const stageBtn = document.querySelector('dc-git-browser button[aria-label="Stage src/math.ts"]');
+          if (!stageBtn) throw new Error('Stage src/math.ts button not found');
+          stageBtn.click();
+        `,
+      );
+
+      await app.waitFor(
+        `
+          const txt = document.querySelector('dc-git-browser')?.textContent || '';
+          return txt.includes('1 staged');
+        `,
+        {},
+        15_000,
+      );
+
+      // 4. Enter commit message in `<textarea aria-label="Commit message">` and click real `Commit` button
+      await app.evalAsync(
+        `
+          const ta = document.querySelector('dc-git-browser textarea[aria-label="Commit message"]');
+          if (!ta) throw new Error('Commit message textarea not found');
+          ta.value = 'e2e: verify real git commit';
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        `,
+      );
+
+      await app.waitFor(
+        `
+          const btns = Array.from(document.querySelectorAll('dc-git-browser button.dc-gb-btn.primary'));
+          const commitBtn = btns.find((b) => (b.textContent || '').trim() === 'Commit');
+          if (!commitBtn || commitBtn.disabled) return false;
+          commitBtn.click();
+          return true;
+        `,
+        {},
+        10_000,
+        100,
+      );
+
+      // Wait for real Git commit to complete (working tree clean)
+      await app.waitFor(
+        `return (document.querySelector('dc-git-browser')?.textContent || '').includes('Working tree is clean.');`,
+        {},
+        15_000,
+      );
+
+      // 5. Switch to Log tab, verify new commit appears in Log DOM, and open commit file diff in `<dc-file-compare>`
+      await app.evalAsync(
+        `
+          const tabs = Array.from(document.querySelectorAll('dc-git-browser button[role="tab"]'));
+          const logTab = tabs.find((t) => (t.textContent || '').trim() === 'Log');
+          if (!logTab) throw new Error('Git Browser Log tab not found');
+          logTab.click();
+        `,
+      );
+
       await app.waitFor(
         `return (document.querySelector('dc-git-browser')?.textContent || '').includes('e2e: verify real git commit');`,
         {},
         15_000,
       );
 
-      // Independently verify real Git HEAD on disk via Node `git log`
+      // Select the newly created commit row in the GuiExpert Git Log table ONCE (avoiding duplicate selectCommit calls)
+      await app.waitFor(
+        `
+          const grid = document.querySelector('dc-git-browser dc-data-grid');
+          if (!grid) return false;
+          const cell = Array.from(grid.querySelectorAll('*')).find(
+            (el) => (el.textContent || '').includes('e2e: verify real git commit') && el.children.length === 0,
+          );
+          if (!cell) return false;
+          const rect = cell.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          cell.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          cell.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+          return true;
+        `,
+        {},
+        15_000,
+        150,
+      );
+
+      await app.waitFor(
+        `
+          const fileBtn = Array.from(document.querySelectorAll('dc-git-browser .dc-gb-file-row'))
+            .find((b) => (b.textContent || '').includes('src/math.ts'));
+          if (!fileBtn) return false;
+          fileBtn.click();
+          return true;
+        `,
+        {},
+        15_000,
+        150,
+      );
+
+      await app.waitFor(
+        `
+          const cmp = document.querySelector('dc-git-browser .dc-gb-inline-diff dc-file-compare');
+          return !!cmp && (cmp.textContent || '').includes('// git-e2e-change');
+        `,
+        {},
+        15_000,
+      );
+
+      // 6. Independently verify real Git HEAD on disk via Node `git log`
       expect(fixture.git(['log', '-1', '--pretty=%s'])).toBe('e2e: verify real git commit');
     } finally {
       await app?.close();
@@ -724,9 +990,26 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       );
 
       await app.waitFor(
-        `return (document.querySelector('dc-quick-nav')?.textContent || '').includes('greeter.py');`,
+        `
+          const item = Array.from(document.querySelectorAll('dc-quick-nav .dc-quick-nav-item'))
+            .find((el) => (el.textContent || '').includes('greeter.py'));
+          if (!item) return false;
+          item.click();
+          return true;
+        `,
         {},
         10_000,
+        100,
+      );
+
+      // Verify selecting `greeter.py` from Search Everywhere opens it in `<dc-super-editor>`
+      await app.waitFor(
+        `
+          const editorText = document.querySelector('dc-super-editor')?.textContent || '';
+          return editorText.includes('def greet(name: str)');
+        `,
+        {},
+        15_000,
       );
     } finally {
       await app?.close();
@@ -735,70 +1018,101 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
   });
 
   test('7. Debug: Breakpoint in einem Node-Skript wird getroffen (erwarteter Fehlschlag bis Prompt 020)', async () => {
-    // Honest expected failure until Prompt 020 repairs JS/TS DAP TCP + child sessions (Finding B2).
-    test.fail(
-      true,
-      'Erwarteter Fehlschlag bis Prompt 020: JS/TS-Debugging (js-debug TCP / Child-Session) ist noch defekt (Befund B2).',
-    );
-
     const fixture: TempFixtureWorkspace = createTempFixtureWorkspace('dc-e2e-wf7-');
     let app: DesktopAppSession | null = null;
     try {
       app = await launchDesktopApp({ workspaceRoot: fixture.rootDir });
       const targetScript = path.join(fixture.rootDir, 'src/debug-target.mjs');
 
-      const paused = await app.evalAsync<{ state: string; stoppedLine: number | null }>(
+      // Use the generated Rust->TS `LaunchConfiguration` & `BreakpointSpec` contracts
+      // so any IPC field drift (such as `adapterKind` instead of `type`) fails at compile time.
+      const launchConfig: LaunchConfiguration = {
+        name: 'E2E Node Target',
+        type: 'node',
+        request: 'launch',
+        program: targetScript,
+        args: [],
+        cwd: fixture.rootDir,
+        env: {},
+        stopOnEntry: false,
+      };
+      const breakpoints: BreakpointSpec[] = [
+        {
+          id: 'bp-e2e-1',
+          filePath: targetScript,
+          line: 2,
+          enabled: true,
+          verified: false,
+          hitCount: 0,
+        },
+      ];
+
+      const outcome = await app.evalAsync<{
+        state: string;
+        stoppedLine: number | null;
+        errorMessage: string | null;
+      }>(
         `
-          return await new Promise((resolve, reject) => {
+          return await new Promise((resolve) => {
             let stoppedLine = null;
+            let settled = false;
+            const done = (val) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(val);
+            };
             const cbId = window.__TAURI_INTERNALS__.transformCallback((evt) => {
               const msg = evt && evt.message ? evt.message : evt;
               if (msg && msg.type === 'stopped') {
                 stoppedLine = msg.line ?? 2;
-                resolve({ state: 'paused', stoppedLine });
+                done({ state: 'paused', stoppedLine, errorMessage: null });
               }
             });
-            const timer = setTimeout(() => resolve({ state: 'timeout', stoppedLine }), 8_000);
+            const timer = setTimeout(
+              () => done({ state: 'timeout', stoppedLine, errorMessage: 'Timed out waiting for Node DAP breakpoint stop (Befund B2)' }),
+              8_000,
+            );
             window.__TAURI_INTERNALS__.invoke('debug_start_session', {
-              config: {
-                name: 'E2E Node Target',
-                adapterKind: 'node',
-                request: 'launch',
-                program: args.targetScript,
-                args: [],
-                cwd: args.workspaceRoot,
-                env: {},
-                stopOnEntry: false,
-              },
-              breakpoints: [
-                {
-                  id: 'bp-e2e-1',
-                  filePath: args.targetScript,
-                  line: 2,
-                  enabled: true,
-                  verified: false,
-                  hitCount: 0,
-                },
-              ],
+              config: args.launchConfig,
+              breakpoints: args.breakpoints,
               workspaceRoot: args.workspaceRoot,
               onEvent: '__CHANNEL__:' + cbId,
             }).then((snap) => {
               if (snap && snap.state === 'paused') {
-                clearTimeout(timer);
-                resolve({ state: snap.state, stoppedLine: 2 });
+                done({ state: snap.state, stoppedLine: snap.activeLine ?? 2, errorMessage: null });
               }
             }).catch((err) => {
-              clearTimeout(timer);
-              reject(err);
+              const msg = typeof err === 'string'
+                ? err
+                : (err && typeof err === 'object' && 'message' in err)
+                  ? String(err.message)
+                  : JSON.stringify(err);
+              done({ state: 'error', stoppedLine: null, errorMessage: msg });
             });
           });
         `,
-        { workspaceRoot: fixture.rootDir, targetScript },
+        { workspaceRoot: fixture.rootDir, launchConfig, breakpoints },
         15_000,
       );
 
-      expect(paused.state).toBe('paused');
-      expect(paused.stoppedLine).toBe(2);
+      console.log('[WF7 B2 Diagnostic]', JSON.stringify(outcome));
+
+      // Guard BEFORE `test.fail()`: if Rust rejected the IPC payload due to Serde/schema mismatch,
+      // this assertion throws while `test.fail()` is NOT yet active, failing the suite HARD!
+      expect(
+        outcome.errorMessage ?? '',
+        'debug_start_session must reach the Rust DAP layer without Serde/schema errors',
+      ).not.toMatch(/invalid args|missing field|unknown field|unknown variant|deserializ/i);
+
+      // Honest expected failure ONLY after confirming `debug_start_session` reached the real Rust DAP layer (Befund B2).
+      test.fail(
+        true,
+        `Erwarteter Fehlschlag bis Prompt 020 (Befund B2): ${outcome.errorMessage ?? `state=${outcome.state}`}`,
+      );
+
+      expect(outcome.state).toBe('paused');
+      expect(outcome.stoppedLine).toBe(2);
     } finally {
       await app?.close();
       fixture.cleanup();
