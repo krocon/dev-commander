@@ -823,6 +823,21 @@ impl LspClient {
             }
         });
 
+        if self.kind == LspServerKind::TypeScript
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert(
+                "initializationOptions".to_owned(),
+                json!({
+                    "preferences": {
+                        "includeCompletionsForModuleExports": true,
+                        "includeCompletionsWithInsertText": true,
+                        "providePrefixAndSuffixTextForRename": false
+                    }
+                }),
+            );
+        }
+
         if self.kind == LspServerKind::Java
             && let Some(obj) = params.as_object_mut()
         {
@@ -2233,7 +2248,9 @@ fn typescript_suggest_config() -> Value {
 fn typescript_preferences_config() -> Value {
     json!({
         "includeCompletionsForModuleExports": true,
-        "includeCompletionsWithInsertText": true
+        "includeCompletionsWithInsertText": true,
+        "providePrefixAndSuffixTextForRename": false,
+        "useAliasesForRenames": false
     })
 }
 
