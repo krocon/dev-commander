@@ -525,4 +525,216 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
     expect(await service.rollbackToCheckpoint('cp-v2-1')).toBe(true);
     expect(rollbacks).toEqual(['cp-v2-1']);
   });
+
+  it('Prompt 013: runs an ACP agent session in the unified panel with streaming, permission approval, diff review, Follow Agent, and mode switch', async () => {
+    let acpListener: ((ev: import('./ai-agent.models').AcpEvent) => void) | null = null;
+    const permissionDecisions: { requestId: string; optionId: string | null }[] = [];
+    const modeChanges: string[] = [];
+    const promptsSent: { prompt: string; attachments: number }[] = [];
+
+    const baseSession: import('./ai-agent.models').AcpSessionInfo = {
+      sessionId: 'acp-sess-1',
+      acpSessionId: 'proto-sess-1',
+      agentId: 'fake-acp',
+      agentName: 'Fake ACP Agent',
+      agentVersion: '0.1.0',
+      workspaceRoot: '/tmp/ws-acp',
+      status: 'ready',
+      modes: [
+        { id: 'code', name: 'Code', description: 'Edit mode' },
+        { id: 'ask', name: 'Ask', description: 'Read-only mode' },
+      ],
+      currentModeId: 'code',
+      configOptions: [],
+      availableCommands: [],
+      supportsLoadSession: true,
+      supportsEmbeddedContext: true,
+      supportsImage: false,
+      forwardedMcpServers: ['local-mcp'],
+      stderrTail: [],
+    };
+
+    const { backend } = createFakeAiAgentBackend({
+      listAcpAgents: async () => [
+        {
+          id: 'fake-acp',
+          name: 'Fake ACP Agent',
+          description: 'Test ACP Agent',
+          version: '0.1.0',
+          source: 'projectConfig',
+          command: '/tmp/dc-fake-acp-agent',
+          args: [],
+          env: {},
+          installed: true,
+          available: true,
+          resolvedBinary: '/tmp/dc-fake-acp-agent',
+          installHint: '',
+          homepage: null,
+          requiresRuntime: null,
+          runtimeAvailable: true,
+          requiresWorkspaceTrust: true,
+        },
+      ],
+      startAcpSession: async (sessionId, _request, onEvent) => {
+        acpListener = onEvent;
+        return { ...baseSession, sessionId };
+      },
+      sendAcpPrompt: async (sessionId, prompt, attachments) => {
+        promptsSent.push({ prompt, attachments: attachments?.length ?? 0 });
+        acpListener?.({
+          kind: 'thoughtDelta',
+          sessionId,
+          text: 'Inspecting src/math.ts via ACP...',
+        });
+        acpListener?.({
+          kind: 'planUpdated',
+          sessionId,
+          steps: [
+            {
+              id: 'p1',
+              content: 'Update src/math.ts',
+              priority: 'high',
+              status: 'in_progress',
+            },
+          ],
+        });
+        acpListener?.({
+          kind: 'toolCall',
+          sessionId,
+          call: {
+            toolCallId: 'tc-acp-1',
+            title: 'Write src/math.ts',
+            name: 'fs/write_text_file',
+            kind: 'edit',
+            status: 'in_progress',
+            locations: [{ path: '/tmp/ws-acp/src/math.ts', relPath: 'src/math.ts', line: 3 }],
+            diffs: [],
+            terminalIds: [],
+            textPreview: null,
+            rawInputPreview: null,
+            rawOutputPreview: null,
+          },
+        });
+        acpListener?.({
+          kind: 'diffReported',
+          sessionId,
+          diff: {
+            path: '/tmp/ws-acp/src/math.ts',
+            relPath: 'src/math.ts',
+            oldText: 'export const a = 1;\n',
+            newText: 'export const a = 1;\nexport const b = 2;\n',
+            addedLines: 1,
+            removedLines: 0,
+            toolCallId: 'tc-acp-1',
+          },
+        });
+        acpListener?.({
+          kind: 'fileLocationTouched',
+          sessionId,
+          path: '/tmp/ws-acp/src/math.ts',
+          relPath: 'src/math.ts',
+          line: 3,
+        });
+        acpListener?.({
+          kind: 'permissionRequested',
+          sessionId,
+          request: {
+            requestId: 'perm-1',
+            sessionId,
+            toolCallId: 'tc-acp-1',
+            title: 'Write src/math.ts',
+            toolName: 'fs/write_text_file',
+            kind: 'edit',
+            preview: 'src/math.ts (+1/-0)',
+            options: [
+              { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+            ],
+          },
+        });
+        return {
+          sessionId,
+          stopReason: 'end_turn',
+          usage: {
+            usedTokens: 120,
+            contextWindow: 128000,
+            costAmount: 0.001,
+            costCurrency: 'USD',
+          },
+        };
+      },
+      respondAcpPermission: async (sessionId, requestId, optionId) => {
+        permissionDecisions.push({ requestId, optionId });
+        acpListener?.({
+          kind: 'messageDelta',
+          sessionId,
+          text: 'Updated src/math.ts via ACP.',
+        });
+        return true;
+      },
+      setAcpMode: async (sessionId, modeId) => {
+        modeChanges.push(modeId);
+        return { ...baseSession, sessionId, currentModeId: modeId };
+      },
+      stopAcpSession: async () => true,
+    });
+
+    TestBed.configureTestingModule({
+      imports: [AiAgentPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-acp');
+    await service.refreshAcpAgents();
+
+    const fixture = TestBed.createComponent(AiAgentPanelComponent);
+    const openedLocations: { filePath: string; line: number }[] = [];
+    fixture.componentInstance.openLocation.subscribe((loc) =>
+      openedLocations.push({ filePath: loc.filePath, line: loc.line }),
+    );
+    fixture.detectChanges();
+
+    expect(service.acpAgents().length).toBe(1);
+    service.selectAgentBackend('fake-acp');
+    service.addAcpAttachment({
+      kind: 'file',
+      path: 'src/math.ts',
+      name: 'math.ts',
+      text: 'export const a = 1;\n',
+    });
+    fixture.detectChanges();
+
+    service.runGoal('Add export b');
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(promptsSent).toEqual([{ prompt: 'Add export b', attachments: 1 }]);
+    expect(service.pendingAcpPermission()?.requestId).toBe('perm-1');
+    expect(service.changeSetFiles().length).toBe(1);
+    expect(service.changeSetFiles()[0]?.relPath).toBe('src/math.ts');
+    expect(openedLocations).toContainEqual({ filePath: '/tmp/ws-acp/src/math.ts', line: 3 });
+
+    const permGate = fixture.nativeElement.querySelector('#dc-ag-acp-permission-gate');
+    expect(permGate).not.toBeNull();
+    const allowBtn = permGate?.querySelector(
+      '[data-acp-option-id="allow_once"]',
+    ) as HTMLButtonElement | null;
+    expect(allowBtn).not.toBeNull();
+    allowBtn?.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(permissionDecisions).toEqual([{ requestId: 'perm-1', optionId: 'allow_once' }]);
+    expect(service.pendingAcpPermission()).toBeNull();
+    expect(service.streamingAssistantText()).toContain('Updated src/math.ts via ACP.');
+
+    await service.setAcpMode('ask');
+    expect(modeChanges).toEqual(['ask']);
+    expect(service.acpSessionInfo()?.currentModeId).toBe('ask');
+  });
 });

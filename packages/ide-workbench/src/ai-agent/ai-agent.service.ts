@@ -9,6 +9,13 @@ import {
 } from '../ai/ai-model-catalog';
 import {
   AI_AGENT_BACKEND_API,
+  AcpAgentDescriptor,
+  AcpDiffItem,
+  AcpEvent,
+  AcpPermissionRequestDto,
+  AcpPromptAttachment,
+  AcpRegistrySettings,
+  AcpSessionInfo,
   AgentApprovalPolicy,
   AgentApprovalPolicyInput,
   AgentBudgetConfig,
@@ -22,6 +29,7 @@ import {
   AgentToolRisk,
   AgentToolTraceItem,
   AgentTranscriptEntry,
+  AiAgentLocationEvent,
   AiChangeSetFile,
   AiChangeSetStatus,
   AiCheckpointItem,
@@ -545,6 +553,38 @@ export class AiAgentService {
     ];
   });
 
+  // --- External ACP Agents (Prompt 013) ---
+  readonly acpAgents = signal<readonly AcpAgentDescriptor[]>([]);
+  readonly acpRemoteAgents = signal<readonly AcpAgentDescriptor[]>([]);
+  readonly allAcpAgents = computed<readonly AcpAgentDescriptor[]>(() => {
+    const local = this.acpAgents();
+    const seen = new Set(local.map((a) => a.id));
+    const extras = this.acpRemoteAgents().filter((a) => !seen.has(a.id));
+    return [...local, ...extras];
+  });
+  readonly selectedAgentBackend = signal<string>('builtin');
+  readonly isAcpAgentSelected = computed<boolean>(() => this.selectedAgentBackend() !== 'builtin');
+  readonly selectedAcpDescriptor = computed<AcpAgentDescriptor | null>(() => {
+    const id = this.selectedAgentBackend();
+    if (id === 'builtin') {
+      return null;
+    }
+    return this.allAcpAgents().find((a) => a.id === id) ?? null;
+  });
+  readonly acpRegistrySettings = signal<AcpRegistrySettings>({
+    publicRegistryEnabled: false,
+    registryUrl: 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json',
+    defaultMcpSettings: { useCustomMcp: true, useIdeMcp: true },
+    agentServers: {},
+  });
+  readonly acpSessionInfo = signal<AcpSessionInfo | null>(null);
+  readonly pendingAcpPermission = signal<AcpPermissionRequestDto | null>(null);
+  readonly followAgent = signal<boolean>(true);
+  readonly followLocationEvent = signal<AiAgentLocationEvent | null>(null);
+  readonly acpAttachments = signal<readonly AcpPromptAttachment[]>([]);
+  private activeAcpSessionId: string | null = null;
+  private acpTurnCounter = 0;
+
   // --- Autonomous Agent Mode ---
   // Desktop live mode starts completely clean (zero fake demo runs); browser preview keeps demos.
   readonly runStatus = signal<AgentRunStatus>(this.backend ? 'idle' : 'awaitingApproval');
@@ -655,6 +695,8 @@ export class AiAgentService {
     if (this.backend) {
       void this.refreshProviderReadiness();
       void this.refreshSandboxStatus();
+      void this.refreshAcpAgents();
+      void this.loadAcpRegistrySettings();
     }
   }
 
@@ -688,6 +730,15 @@ export class AiAgentService {
     }
     this.workspaceRoot.set(normalized);
     this.activeSessionId = null;
+    if (this.activeAcpSessionId) {
+      const prevAcp = this.activeAcpSessionId;
+      this.activeAcpSessionId = null;
+      this.acpSessionInfo.set(null);
+      this.pendingAcpPermission.set(null);
+      if (this.backend?.stopAcpSession) {
+        void this.backend.stopAcpSession(prevAcp);
+      }
+    }
     this.activePersistedSessionId.set(null);
     this.lastBackendChangeSet = null;
     this.activeGoal.set('');
@@ -712,6 +763,7 @@ export class AiAgentService {
     );
     if (normalized) {
       void this.refreshSessions();
+      void this.refreshAcpAgents();
     } else {
       this.sessions.set([]);
     }
@@ -918,11 +970,11 @@ export class AiAgentService {
       if (!active && (connectedCli || anyCli)) {
         const cliLabel = (connectedCli ?? anyCli)?.label ?? 'Claude Code (CLI / Login)';
         this.cliProviderNotice.set(
-          `${cliLabel} uses a CLI transport and does not support the built-in HTTP tool-calling Agent Loop. Configure an HTTP API provider (Anthropic, OpenAI, Gemini) or Local Ollama, or use external CLI agents via ACP (Prompt 013) / Terminal.`,
+          `${cliLabel} uses a CLI transport. Select an external ACP agent (Claude Code, Gemini CLI, Codex, etc.) in the Agent selector above, or configure an HTTP API provider / Local Ollama for the built-in loop.`,
         );
       } else if (connectedCli && !cloudReady) {
         this.cliProviderNotice.set(
-          `${connectedCli.label} is not available in the built-in Agent Loop (CLI-only transport; ACP integration is tracked in Prompt 013). Using ${active?.label ?? 'an HTTP provider'} instead.`,
+          `${connectedCli.label} runs via ACP — choose it in the Agent selector above, or use ${active?.label ?? 'an HTTP provider'} for the built-in loop.`,
         );
       } else {
         this.cliProviderNotice.set(null);
@@ -955,7 +1007,7 @@ export class AiAgentService {
       return false;
     }
     if (!resolveProviderCapabilities(target).supportsAgentLoop) {
-      const msg = `Provider '${target.label}' is a CLI provider and does not support the built-in Agent Loop. Choose an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama), or run external CLI agents via ACP (Prompt 013).`;
+      const msg = `Provider '${target.label}' is a CLI provider and does not support the built-in Agent Loop. Choose an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama), or pick an external ACP agent in the Agent selector above.`;
       this.cliProviderNotice.set(msg);
       this.errorMessage.set(msg);
       this.statusMessage.set(msg);
@@ -1067,7 +1119,11 @@ export class AiAgentService {
     }
 
     if (this.backend) {
-      void this.runGoalLive(trimmed);
+      if (this.isAcpAgentSelected()) {
+        void this.runAcpGoal(trimmed);
+      } else {
+        void this.runGoalLive(trimmed);
+      }
       return;
     }
 
@@ -1337,7 +1393,11 @@ export class AiAgentService {
   }
 
   cancelRun(): void {
-    if (this.backend && this.activeSessionId) {
+    if (this.isAcpAgentSelected() && this.activeAcpSessionId && this.backend?.cancelAcpPrompt) {
+      const sid = this.activeAcpSessionId;
+      this.pendingAcpPermission.set(null);
+      void this.backend.cancelAcpPrompt(sid);
+    } else if (this.backend && this.activeSessionId) {
       const sid = this.activeSessionId;
       void this.backend.cancelAgent(sid);
     }
@@ -1851,7 +1911,7 @@ export class AiAgentService {
     }
     const selectedProvider = this.providers().find((p) => p.id === this.activeProviderId());
     if (selectedProvider && !resolveProviderCapabilities(selectedProvider).supportsAgentLoop) {
-      const msg = `Provider '${selectedProvider.label}' does not support the built-in Agent Loop. Select an HTTP API provider or run external CLI agents via ACP (Prompt 013).`;
+      const msg = `Provider '${selectedProvider.label}' does not support the built-in Agent Loop. Select an HTTP API provider or pick an external ACP agent in the Agent selector above.`;
       this.errorMessage.set(msg);
       this.cliProviderNotice.set(msg);
       this.statusMessage.set(msg);
@@ -1860,7 +1920,7 @@ export class AiAgentService {
     }
     if (this.providers().length > 0 && this.compatibleAgentProviders().length === 0) {
       const msg =
-        'No provider compatible with the built-in Agent Loop is enabled. Configure an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama) or use ACP (Prompt 013) for CLI agents.';
+        'No provider compatible with the built-in Agent Loop is enabled. Configure an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama) or pick an external ACP agent in the Agent selector above.';
       this.errorMessage.set(msg);
       this.cliProviderNotice.set(msg);
       this.statusMessage.set(msg);
@@ -2396,6 +2456,625 @@ export class AiAgentService {
       }
       this.statusMessage.set(msg);
     }
+  }
+
+  // --- External ACP Agent Methods (Prompt 013) ---
+
+  async refreshAcpAgents(): Promise<readonly AcpAgentDescriptor[]> {
+    if (!this.backend?.listAcpAgents) {
+      return this.acpAgents();
+    }
+    try {
+      const ws = this.workspaceRoot().trim() || null;
+      const list = await this.backend.listAcpAgents(ws);
+      if (Array.isArray(list)) {
+        this.acpAgents.set(list);
+      }
+      return this.acpAgents();
+    } catch {
+      return this.acpAgents();
+    }
+  }
+
+  async loadAcpRegistrySettings(): Promise<AcpRegistrySettings> {
+    if (!this.backend?.loadAcpRegistrySettings) {
+      return this.acpRegistrySettings();
+    }
+    try {
+      const settings = await this.backend.loadAcpRegistrySettings();
+      if (settings && typeof settings === 'object' && 'registryUrl' in settings) {
+        this.acpRegistrySettings.set(settings);
+      }
+      return this.acpRegistrySettings();
+    } catch {
+      return this.acpRegistrySettings();
+    }
+  }
+
+  async saveAcpRegistrySettings(settings: AcpRegistrySettings): Promise<boolean> {
+    if (!this.backend?.saveAcpRegistrySettings) {
+      this.acpRegistrySettings.set(settings);
+      return true;
+    }
+    try {
+      this.errorMessage.set(null);
+      const saved = await this.backend.saveAcpRegistrySettings(settings);
+      this.acpRegistrySettings.set(saved);
+      await this.refreshAcpAgents();
+      this.statusMessage.set('Saved ACP registry settings.');
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      this.statusMessage.set(msg);
+      return false;
+    }
+  }
+
+  async addCustomAcpAgent(
+    name: string,
+    command: string,
+    args: readonly string[],
+    description?: string,
+  ): Promise<boolean> {
+    const cleanName = name.trim();
+    const cleanCmd = command.trim();
+    if (!cleanName || !cleanCmd) {
+      return false;
+    }
+    const prev = this.acpRegistrySettings();
+    const next: AcpRegistrySettings = {
+      ...prev,
+      agentServers: {
+        ...prev.agentServers,
+        [cleanName]: {
+          command: cleanCmd,
+          args,
+          env: {},
+          description: description?.trim() || null,
+        },
+      },
+    };
+    return this.saveAcpRegistrySettings(next);
+  }
+
+  async removeCustomAcpAgent(name: string): Promise<boolean> {
+    const prev = this.acpRegistrySettings();
+    const updatedServers: Record<string, (typeof prev.agentServers)[string]> = {};
+    for (const [k, v] of Object.entries(prev.agentServers)) {
+      if (k !== name) {
+        updatedServers[k] = v;
+      }
+    }
+    return this.saveAcpRegistrySettings({
+      ...prev,
+      agentServers: updatedServers,
+    });
+  }
+
+  async fetchAcpPublicRegistry(customUrl?: string | null): Promise<readonly AcpAgentDescriptor[]> {
+    if (!this.backend?.fetchAcpPublicRegistry) {
+      return [];
+    }
+    try {
+      this.errorMessage.set(null);
+      const ws = this.workspaceRoot().trim() || null;
+      const list = await this.backend.fetchAcpPublicRegistry(customUrl ?? null, ws);
+      const safeList = Array.isArray(list) ? list : [];
+      this.acpRemoteAgents.set(safeList);
+      this.statusMessage.set(`Loaded ${safeList.length} agent(s) from ACP registry.`);
+      return safeList;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      this.statusMessage.set(msg);
+      return [];
+    }
+  }
+
+  selectAgentBackend(agentId: string): void {
+    const trimmed = agentId.trim() || 'builtin';
+    if (trimmed === this.selectedAgentBackend()) {
+      return;
+    }
+    if (this.activeAcpSessionId && this.backend?.stopAcpSession) {
+      const prev = this.activeAcpSessionId;
+      this.activeAcpSessionId = null;
+      void this.backend.stopAcpSession(prev);
+    }
+    this.acpSessionInfo.set(null);
+    this.pendingAcpPermission.set(null);
+    this.selectedAgentBackend.set(trimmed);
+    this.errorMessage.set(null);
+    if (trimmed === 'builtin') {
+      this.statusMessage.set('Switched to Built-in Agent Loop.');
+    } else {
+      const desc = this.allAcpAgents().find((a) => a.id === trimmed);
+      this.statusMessage.set(
+        desc
+          ? desc.available
+            ? `Selected external ACP agent: ${desc.name}. Send a prompt to connect.`
+            : `${desc.name} is not installed. ${desc.installHint}`
+          : `Selected external ACP agent: ${trimmed}.`,
+      );
+    }
+  }
+
+  setFollowAgent(enabled: boolean): void {
+    this.followAgent.set(enabled);
+  }
+
+  addAcpAttachment(attachment: AcpPromptAttachment): void {
+    this.acpAttachments.update((list) => [...list, attachment]);
+  }
+
+  removeAcpAttachment(index: number): void {
+    this.acpAttachments.update((list) => list.filter((_, idx) => idx !== index));
+  }
+
+  clearAcpAttachments(): void {
+    this.acpAttachments.set([]);
+  }
+
+  async respondAcpPermission(optionId: string | null, cancelled = false): Promise<boolean> {
+    const pending = this.pendingAcpPermission();
+    if (!pending || !this.backend?.respondAcpPermission) {
+      return false;
+    }
+    const sid = pending.sessionId;
+    const reqId = pending.requestId;
+    this.pendingAcpPermission.set(null);
+    this.runStatus.set(cancelled ? 'cancelled' : 'running');
+    this.statusMessage.set(
+      cancelled
+        ? `Cancelled ACP permission request for "${pending.title}".`
+        : `Sent ACP permission choice "${optionId ?? ''}" to agent...`,
+    );
+    try {
+      return await this.backend.respondAcpPermission(sid, reqId, optionId, cancelled);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      return false;
+    }
+  }
+
+  async setAcpMode(modeId: string): Promise<boolean> {
+    if (!this.backend?.setAcpMode || !this.activeAcpSessionId) {
+      return false;
+    }
+    try {
+      const info = await this.backend.setAcpMode(this.activeAcpSessionId, modeId);
+      this.acpSessionInfo.set(info);
+      this.statusMessage.set(`Switched ACP mode to "${modeId}".`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      return false;
+    }
+  }
+
+  async setAcpConfigOption(configId: string, value: string, isBoolean = false): Promise<boolean> {
+    if (!this.backend?.setAcpConfigOption || !this.activeAcpSessionId) {
+      return false;
+    }
+    try {
+      const options = await this.backend.setAcpConfigOption(
+        this.activeAcpSessionId,
+        configId,
+        value,
+        isBoolean,
+      );
+      this.acpSessionInfo.update((prev) => (prev ? { ...prev, configOptions: options } : prev));
+      this.statusMessage.set(`Updated ACP option "${configId}" to "${value}".`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      return false;
+    }
+  }
+
+  async stopAcpSession(): Promise<void> {
+    if (!this.activeAcpSessionId || !this.backend?.stopAcpSession) {
+      return;
+    }
+    const sid = this.activeAcpSessionId;
+    this.activeAcpSessionId = null;
+    this.pendingAcpPermission.set(null);
+    await this.backend.stopAcpSession(sid);
+    this.acpSessionInfo.set(null);
+    this.runStatus.set('idle');
+    this.statusMessage.set('Stopped ACP agent session.');
+  }
+
+  async restartAcpSession(): Promise<boolean> {
+    if (!this.activeAcpSessionId || !this.backend?.restartAcpSession) {
+      return false;
+    }
+    const sid = this.activeAcpSessionId;
+    const ws = this.workspaceRoot().trim();
+    try {
+      this.errorMessage.set(null);
+      this.pendingAcpPermission.set(null);
+      this.statusMessage.set('Restarting ACP agent session...');
+      const info = await this.backend.restartAcpSession(sid, (ev) => {
+        this.handleAcpEvent(ev, ws);
+      });
+      this.acpSessionInfo.set(info);
+      this.runStatus.set('idle');
+      this.statusMessage.set(`Restarted ACP agent: ${info.agentName}.`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      this.statusMessage.set(msg);
+      return false;
+    }
+  }
+
+  private async runAcpGoal(goal: string): Promise<void> {
+    if (!this.backend?.startAcpSession || !this.backend.sendAcpPrompt) {
+      this.errorMessage.set('ACP backend is unavailable in this runtime.');
+      return;
+    }
+    const ws = this.workspaceRoot().trim();
+    if (!ws) {
+      this.errorMessage.set('Open a project folder before running an ACP agent.');
+      this.statusMessage.set('Open a project folder first.');
+      return;
+    }
+
+    const agentId = this.selectedAgentBackend();
+    this.errorMessage.set(null);
+    this.activeGoal.set(goal);
+    this.streamingAssistantText.set('');
+    this.streamingThinkingText.set('');
+    this.runStatus.set('running');
+
+    // Append user prompt entry to the unified session transcript
+    this.transcript.update((entries) => [
+      ...entries,
+      {
+        id: this.nextId('acp-user'),
+        kind: 'user',
+        timestampMs: Date.now(),
+        text: goal,
+      },
+    ]);
+
+    try {
+      // Ensure ACP session is connected & running
+      const currentInfo = this.acpSessionInfo();
+      const needsStart =
+        !this.activeAcpSessionId ||
+        !currentInfo ||
+        currentInfo.agentId !== agentId ||
+        currentInfo.status === 'crashed' ||
+        currentInfo.status === 'exited';
+
+      if (needsStart) {
+        const sid = `acp-${Date.now()}-${this.seq++}`;
+        this.statusMessage.set(`Connecting to ACP agent (${agentId})...`);
+        const info = await this.backend.startAcpSession(
+          sid,
+          {
+            agentId,
+            workspaceRoot: ws,
+            resumeAcpSessionId: null,
+            extraEnv: {},
+          },
+          (ev) => this.handleAcpEvent(ev, ws),
+        );
+        this.activeAcpSessionId = info.sessionId;
+        this.acpSessionInfo.set(info);
+        this.tokenBudget.update((b) => ({ ...b, modelName: info.agentName }));
+      }
+
+      const sid = this.activeAcpSessionId;
+      if (!sid) {
+        return;
+      }
+      const attachments = this.acpAttachments();
+      this.statusMessage.set('ACP agent is processing prompt...');
+      const result = await this.backend.sendAcpPrompt(sid, goal, attachments);
+      this.acpTurnCounter += 1;
+
+      // Flush any remaining streamed thinking/assistant text into transcript
+      const thinking = this.streamingThinkingText();
+      const assistant = this.streamingAssistantText();
+      if (thinking || assistant) {
+        this.transcript.update((entries) => {
+          const next = [...entries];
+          if (thinking) {
+            next.push({
+              id: this.nextId('acp-think'),
+              kind: 'thinking',
+              timestampMs: Date.now(),
+              text: thinking,
+            });
+          }
+          if (assistant) {
+            next.push({
+              id: this.nextId('acp-asst'),
+              kind: 'assistant',
+              timestampMs: Date.now(),
+              text: assistant,
+            });
+          }
+          return next;
+        });
+        this.streamingThinkingText.set('');
+        this.streamingAssistantText.set('');
+      }
+
+      if (result.stopReason === 'cancelled') {
+        this.runStatus.set('cancelled');
+        this.statusMessage.set('ACP prompt cancelled.');
+      } else {
+        this.runStatus.set('completed');
+        this.statusMessage.set(`ACP turn completed (${result.stopReason}).`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      this.runStatus.set(msg.toLowerCase().includes('restricted') ? 'blocked' : 'paused');
+      this.statusMessage.set(msg);
+    }
+  }
+
+  private handleAcpEvent(ev: AcpEvent, workspaceRoot: string): void {
+    switch (ev.kind) {
+      case 'sessionStateChanged':
+        this.acpSessionInfo.update((prev) => (prev ? { ...prev, status: ev.status } : prev));
+        if (ev.status === 'crashed') {
+          this.runStatus.set('paused');
+          this.errorMessage.set(ev.detail ?? 'ACP agent crashed unexpectedly.');
+          this.statusMessage.set(ev.detail ?? 'ACP agent crashed. Click Restart to reconnect.');
+        } else if (ev.status === 'awaitingPermission') {
+          this.runStatus.set('awaitingApproval');
+        }
+        break;
+      case 'messageDelta':
+        this.streamingAssistantText.update((prev) => prev + ev.text);
+        break;
+      case 'thoughtDelta':
+        this.streamingThinkingText.update((prev) => prev + ev.text);
+        break;
+      case 'planUpdated':
+        this.planSteps.set(
+          ev.steps.map((s, idx) => ({
+            id: s.id,
+            index: idx + 1,
+            title: s.content,
+            detail: `Priority: ${s.priority}`,
+            status:
+              s.status === 'completed'
+                ? 'completed'
+                : s.status === 'in_progress'
+                  ? 'running'
+                  : 'pending',
+          })),
+        );
+        break;
+      case 'toolCall':
+      case 'toolCallUpdate': {
+        const tc = ev.call;
+        const risk: AgentToolRisk =
+          tc.kind === 'execute'
+            ? 'command'
+            : tc.kind === 'delete'
+              ? 'destructive'
+              : tc.kind === 'edit' || tc.kind === 'move'
+                ? 'modifiesFiles'
+                : 'readOnly';
+        const status: AgentToolTraceItem['status'] =
+          tc.status === 'completed'
+            ? 'completed'
+            : tc.status === 'failed'
+              ? 'rejected'
+              : tc.status === 'in_progress'
+                ? 'approved'
+                : 'pending';
+        const locSummary =
+          tc.locations.length > 0
+            ? tc.locations.map((l) => (l.line ? `${l.relPath}:${l.line}` : l.relPath)).join(', ')
+            : '';
+        const item: AgentToolTraceItem = {
+          id: tc.toolCallId,
+          toolName: tc.name ?? tc.kind,
+          summary: locSummary ? `${tc.title} (${locSummary})` : tc.title,
+          argumentsPreview: tc.rawInputPreview ?? (locSummary || tc.title),
+          risk,
+          status,
+          timestamp: nowTimestamp(),
+          outputPreview: tc.textPreview ?? tc.rawOutputPreview ?? undefined,
+          requiresApproval: status === 'pending',
+        };
+        this.toolTrace.update((list) => {
+          const idx = list.findIndex((existing) => existing.id === item.id);
+          if (idx >= 0) {
+            const existing = list[idx];
+            const mergedOutput = item.outputPreview ?? existing.outputPreview;
+            return list.map((x, i) => (i === idx ? { ...item, outputPreview: mergedOutput } : x));
+          }
+          return [...list, item];
+        });
+        break;
+      }
+      case 'terminalOutput':
+        if (ev.output.trim().length > 0 || ev.exited) {
+          this.toolTrace.update((list) => {
+            const termTraceId = `term-${ev.terminalId}`;
+            const idx = list.findIndex((t) => t.id === termTraceId);
+            const suffix = ev.exited ? `\n[exit ${ev.exitCode ?? 0}]` : '';
+            if (idx >= 0) {
+              const prev = list[idx];
+              const nextOut = `${prev.outputPreview ?? ''}${ev.output}${suffix}`.slice(-4000);
+              return list.map((t, i) =>
+                i === idx
+                  ? {
+                      ...t,
+                      status: ev.exited ? 'completed' : 'approved',
+                      outputPreview: nextOut,
+                    }
+                  : t,
+              );
+            }
+            return [
+              ...list,
+              {
+                id: termTraceId,
+                toolName: 'terminal',
+                summary: `ACP Terminal (${ev.terminalId})`,
+                argumentsPreview: ev.terminalId,
+                risk: 'command',
+                status: ev.exited ? 'completed' : 'approved',
+                timestamp: nowTimestamp(),
+                outputPreview: `${ev.output}${suffix}`.slice(-4000),
+                requiresApproval: false,
+              },
+            ];
+          });
+        }
+        break;
+      case 'diffReported':
+        this.ingestAcpDiff(ev.diff, workspaceRoot);
+        break;
+      case 'fileLocationTouched':
+        if (this.followAgent()) {
+          this.followLocationEvent.set({
+            filePath: ev.path,
+            line: ev.line ?? 1,
+            column: 1,
+            label: ev.relPath,
+          });
+        }
+        break;
+      case 'permissionRequested':
+        this.pendingAcpPermission.set(ev.request);
+        this.runStatus.set('awaitingApproval');
+        this.statusMessage.set(`ACP Permission required: ${ev.request.title}`);
+        break;
+      case 'modesUpdated':
+        this.acpSessionInfo.update((prev) =>
+          prev
+            ? { ...prev, modes: ev.modes, currentModeId: ev.currentModeId ?? prev.currentModeId }
+            : prev,
+        );
+        break;
+      case 'configOptionsUpdated':
+        this.acpSessionInfo.update((prev) =>
+          prev ? { ...prev, configOptions: ev.configOptions } : prev,
+        );
+        break;
+      case 'availableCommandsUpdated':
+        this.acpSessionInfo.update((prev) =>
+          prev ? { ...prev, availableCommands: ev.commands } : prev,
+        );
+        break;
+      case 'usageUpdated': {
+        const u = ev.usage;
+        this.tokenBudget.update((b) => ({
+          ...b,
+          usedTokens: u.usedTokens,
+          maxTokens: u.contextWindow > 0 ? u.contextWindow : b.maxTokens,
+        }));
+        const costKnown = typeof u.costAmount === 'number';
+        this.budgetStatus.set({
+          usedTokens: u.usedTokens,
+          maxTokens: u.contextWindow > 0 ? u.contextWindow : 200_000,
+          usedCostUsd: u.costAmount ?? 0,
+          maxCostUsd: null,
+          costKnown,
+          elapsedSecs: 0,
+          maxDurationSecs: null,
+          turns: Math.max(1, this.acpTurnCounter),
+          contextTokensEstimate: u.usedTokens,
+          contextWindow: u.contextWindow > 0 ? u.contextWindow : 200_000,
+          compactionsCount: 0,
+          cacheReadTokens: u.cachedReadTokens ?? 0,
+          cacheCreationTokens: 0,
+          thinkingTokens: u.thoughtTokens ?? 0,
+        });
+        break;
+      }
+      case 'error':
+        this.errorMessage.set(ev.message);
+        this.statusMessage.set(ev.message);
+        break;
+      case 'turnCompleted':
+      case 'stderrLine':
+        break;
+    }
+  }
+
+  private ingestAcpDiff(diff: AcpDiffItem, workspaceRoot: string): void {
+    const absPath = this.resolveWorkspaceFilePath(workspaceRoot, diff.path);
+    const relPath = diff.relPath || diff.path;
+    const entry: AiChangeSetFile = {
+      id: `acp-diff-${relPath}`,
+      filePath: absPath,
+      relPath,
+      language: guessLanguage(relPath),
+      linesAdded: diff.addedLines,
+      linesRemoved: diff.removedLines,
+      status: 'pending',
+      summary: `ACP agent change (${relPath})`,
+      originalContent: diff.oldText,
+      proposedContent: diff.newText,
+      hunks: [
+        {
+          id: `acp-hunk-${relPath}-1`,
+          header: `@@ -1,${diff.removedLines} +1,${diff.addedLines} @@ ${relPath}`,
+          oldStart: 1,
+          newStart: 1,
+          linesAdded: diff.addedLines,
+          linesRemoved: diff.removedLines,
+          status: 'pending',
+        },
+      ],
+    };
+
+    this.changeSetFiles.update((prev) => {
+      const idx = prev.findIndex((f) => f.relPath === relPath);
+      if (idx >= 0) {
+        return prev.map((f, i) => (i === idx ? entry : f));
+      }
+      return [entry, ...prev];
+    });
+
+    // Keep `lastBackendChangeSet` synchronized so Apply Accepted / Checkpoint works seamlessly.
+    const backendPatch = {
+      filePath: relPath,
+      originalContent: diff.oldText,
+      proposedContent: diff.newText,
+      addedLines: diff.addedLines,
+      removedLines: diff.removedLines,
+      hunks: [
+        {
+          id: entry.hunks[0].id,
+          oldStart: 1,
+          oldLines: diff.removedLines,
+          newStart: 1,
+          newLines: diff.addedLines,
+          oldText: diff.oldText,
+          newText: diff.newText,
+          status: 'pending' as const,
+        },
+      ],
+      status: 'pending' as const,
+    };
+    const prevCs = this.lastBackendChangeSet;
+    const existingFiles = prevCs ? prevCs.files.filter((f) => f.filePath !== relPath) : [];
+    this.lastBackendChangeSet = {
+      id: prevCs?.id ?? `acp-cs-${Date.now()}`,
+      title: `ACP Changes (${this.acpSessionInfo()?.agentName ?? 'External Agent'})`,
+      description: 'Changes reported by external ACP agent',
+      createdAtMs: Date.now(),
+      files: [backendPatch, ...existingFiles],
+    };
   }
 
   private nextId(prefix: string): string {

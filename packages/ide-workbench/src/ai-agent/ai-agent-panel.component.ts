@@ -89,6 +89,51 @@ const QUICK_GOALS: readonly string[] = [
           </span>
 
           <div class="dc-ag-header-controls">
+            <label class="dc-ag-sr" for="dc-ag-agent-select">Active agent runtime</label>
+            <select
+              id="dc-ag-agent-select"
+              class="dc-ag-select"
+              [value]="agent.selectedAgentBackend()"
+              (change)="onAgentBackendChange($event)"
+            >
+              <option value="builtin">Built-in Agent</option>
+              @if (agent.allAcpAgents().length > 0) {
+                <optgroup label="External ACP Agents">
+                  @for (acp of agent.allAcpAgents(); track acp.id) {
+                    <option [value]="acp.id">
+                      {{ acp.name }}{{ acp.available ? '' : ' (not installed)' }}
+                    </option>
+                  }
+                </optgroup>
+              }
+            </select>
+
+            <button
+              type="button"
+              id="dc-ag-follow-toggle"
+              class="dc-ag-chip"
+              [class.active]="agent.followAgent()"
+              [attr.aria-pressed]="agent.followAgent()"
+              title="Automatically open files in the editor as the agent touches or edits them"
+              (click)="agent.setFollowAgent(!agent.followAgent())"
+            >
+              <dc-icon name="external-link" [size]="11" />
+              <span>Follow Agent</span>
+            </button>
+
+            <button
+              type="button"
+              id="dc-ag-acp-settings-btn"
+              class="dc-ag-chip"
+              [class.active]="showAcpSettings()"
+              [attr.aria-expanded]="showAcpSettings()"
+              title="Configure custom ACP agents (acp.json) and optional public ACP registry"
+              (click)="showAcpSettings.set(!showAcpSettings())"
+            >
+              <dc-icon name="globe" [size]="11" />
+              <span>ACP</span>
+            </button>
+
             <span
               class="dc-ag-pill"
               [class.dc-ag-sandbox-ok]="agent.sandboxStatus().available"
@@ -206,7 +251,73 @@ const QUICK_GOALS: readonly string[] = [
         </div>
 
         <div class="dc-ag-budget-row" aria-label="AI context token budget">
-          @if (agent.compatibleAgentProviders().length > 0) {
+          @if (agent.isAcpAgentSelected()) {
+            @if (agent.acpSessionInfo(); as acpInfo) {
+              <span class="dc-ag-tag" title="Connected ACP agent version">
+                ACP: {{ acpInfo.agentName
+                }}{{ acpInfo.agentVersion ? ' v' + acpInfo.agentVersion : '' }} ({{
+                  acpInfo.status
+                }})
+              </span>
+
+              @if (acpInfo.modes.length > 0) {
+                <label class="dc-ag-sr" for="dc-ag-acp-mode">ACP agent mode</label>
+                <select
+                  id="dc-ag-acp-mode"
+                  class="dc-ag-select"
+                  [value]="acpInfo.currentModeId ?? ''"
+                  (change)="onAcpModeChange($event)"
+                >
+                  @for (m of acpInfo.modes; track m.id) {
+                    <option [value]="m.id">{{ m.name }}</option>
+                  }
+                </select>
+              }
+
+              @for (opt of acpInfo.configOptions; track opt.id) {
+                @if (opt.kind === 'select' && opt.choices.length > 0) {
+                  <label class="dc-ag-sr" [for]="'dc-ag-acp-cfg-' + opt.id">{{ opt.name }}</label>
+                  <select
+                    [id]="'dc-ag-acp-cfg-' + opt.id"
+                    class="dc-ag-select"
+                    [value]="opt.currentValue"
+                    (change)="onAcpConfigOptionChange(opt.id, $event)"
+                  >
+                    @for (choice of opt.choices; track choice.value) {
+                      <option [value]="choice.value">{{ choice.name }}</option>
+                    }
+                  </select>
+                }
+              }
+
+              @if (acpInfo.forwardedMcpServers.length > 0) {
+                <span class="dc-ag-tag" title="MCP servers bridged into this ACP session">
+                  MCP: {{ acpInfo.forwardedMcpServers.length }}
+                </span>
+              }
+
+              <button
+                type="button"
+                class="dc-ag-btn"
+                title="Restart ACP agent process"
+                (click)="agent.restartAcpSession()"
+              >
+                <span>Restart</span>
+              </button>
+              <button
+                type="button"
+                class="dc-ag-btn"
+                title="Stop ACP agent process"
+                (click)="agent.stopAcpSession()"
+              >
+                <dc-icon name="stop" [size]="11" />
+                <span>Stop</span>
+              </button>
+            } @else if (agent.selectedAcpDescriptor(); as acpDesc) {
+              <span class="dc-ag-mono">ACP: {{ acpDesc.name }}</span>
+              <span class="dc-ag-tag">{{ acpDesc.source }}</span>
+            }
+          } @else if (agent.compatibleAgentProviders().length > 0) {
             <label class="dc-ag-sr" for="dc-ag-provider">Agent AI provider</label>
             <select
               id="dc-ag-provider"
@@ -326,7 +437,93 @@ const QUICK_GOALS: readonly string[] = [
             </label>
           </div>
         }
+        @if (showAcpSettings()) {
+          <div class="dc-ag-budget-config" role="region" aria-label="ACP Registry Settings">
+            <label class="dc-ag-budget-field" for="dc-ag-acp-reg-enabled">
+              <input
+                id="dc-ag-acp-reg-enabled"
+                type="checkbox"
+                [checked]="agent.acpRegistrySettings().publicRegistryEnabled"
+                (change)="onAcpRegistryToggle($event)"
+              />
+              <span>Enable Public ACP Registry (HTTPS-only)</span>
+            </label>
+            <label class="dc-ag-sr" for="dc-ag-acp-reg-url">ACP Registry HTTPS URL</label>
+            <input
+              id="dc-ag-acp-reg-url"
+              type="url"
+              class="dc-ag-input"
+              placeholder="https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
+              [value]="acpRegistryUrlDraft() || agent.acpRegistrySettings().registryUrl"
+              (input)="onAcpRegistryUrlInput($event)"
+            />
+            <button
+              type="button"
+              class="dc-ag-btn"
+              [disabled]="!agent.acpRegistrySettings().publicRegistryEnabled"
+              (click)="fetchPublicAcpRegistry()"
+            >
+              <dc-icon name="globe" [size]="11" />
+              <span>Fetch Registry</span>
+            </button>
+            <button type="button" class="dc-ag-btn" (click)="agent.refreshAcpAgents()">
+              <span>Refresh Local</span>
+            </button>
+          </div>
+          <div class="dc-ag-budget-config" role="group" aria-label="Add custom ACP agent">
+            <label class="dc-ag-sr" for="dc-ag-custom-name">Custom ACP agent name</label>
+            <input
+              id="dc-ag-custom-name"
+              type="text"
+              class="dc-ag-input dc-ag-input-sm"
+              placeholder="Agent Name"
+              [value]="customAcpNameDraft()"
+              (input)="onCustomAcpNameInput($event)"
+            />
+            <label class="dc-ag-sr" for="dc-ag-custom-cmd">Custom ACP agent command</label>
+            <input
+              id="dc-ag-custom-cmd"
+              type="text"
+              class="dc-ag-input"
+              placeholder="Command (e.g. /path/to/agent or npx)"
+              [value]="customAcpCmdDraft()"
+              (input)="onCustomAcpCmdInput($event)"
+            />
+            <label class="dc-ag-sr" for="dc-ag-custom-args">Custom ACP agent args</label>
+            <input
+              id="dc-ag-custom-args"
+              type="text"
+              class="dc-ag-input dc-ag-input-sm"
+              placeholder="Args (space-separated)"
+              [value]="customAcpArgsDraft()"
+              (input)="onCustomAcpArgsInput($event)"
+            />
+            <button
+              type="button"
+              class="dc-ag-btn dc-ag-btn-accent"
+              [disabled]="!customAcpNameDraft().trim() || !customAcpCmdDraft().trim()"
+              (click)="addCustomAcpAgent()"
+            >
+              <dc-icon name="plus" [size]="11" />
+              <span>Add to acp.json</span>
+            </button>
+          </div>
+        }
       </header>
+
+      @if (agent.isAcpAgentSelected()) {
+        @if (agent.selectedAcpDescriptor(); as acpDesc) {
+          @if (!acpDesc.available) {
+            <div class="dc-ag-cli-notice" role="status" aria-live="polite">
+              <dc-icon name="info" [size]="13" tone="warning" />
+              <span>
+                {{ acpDesc.name }} is not installed locally. Install hint:
+                <code class="dc-ag-mono">{{ acpDesc.installHint }}</code>
+              </span>
+            </div>
+          }
+        }
+      }
 
       @if (agent.isDesktopRuntime() && !agent.sandboxStatus().available) {
         <div class="dc-ag-sandbox-notice" role="alert">
@@ -348,7 +545,7 @@ const QUICK_GOALS: readonly string[] = [
         </div>
       }
 
-      @if (agent.needsProviderSetup()) {
+      @if (!agent.isAcpAgentSelected() && agent.needsProviderSetup()) {
         <div class="dc-ag-setup" role="status" aria-live="polite">
           <div class="dc-ag-approval-copy">
             <dc-icon name="sparkles" [size]="14" tone="accent" />
@@ -444,6 +641,46 @@ const QUICK_GOALS: readonly string[] = [
               <span>Stop</span>
             </button>
           </div>
+        </div>
+      }
+
+      @if (agent.pendingAcpPermission(); as acpPerm) {
+        <div class="dc-ag-approval" id="dc-ag-acp-permission-gate" role="alert">
+          <div class="dc-ag-approval-row">
+            <div class="dc-ag-approval-copy">
+              <dc-icon name="warning" [size]="14" tone="warning" />
+              <span class="dc-ag-approval-title">ACP Permission: {{ acpPerm.title }}</span>
+              <span class="dc-ag-tag">{{ acpPerm.kind }}</span>
+              @if (acpPerm.toolName) {
+                <span class="dc-ag-mono">{{ acpPerm.toolName }}</span>
+              }
+            </div>
+            <div class="dc-ag-row-actions">
+              @for (opt of acpPerm.options; track opt.optionId) {
+                <button
+                  type="button"
+                  class="dc-ag-btn"
+                  [class.dc-ag-btn-accent]="opt.kind.startsWith('allow')"
+                  [class.dc-ag-btn-danger]="opt.kind.startsWith('reject')"
+                  [attr.data-acp-option-id]="opt.optionId"
+                  (click)="agent.respondAcpPermission(opt.optionId, false)"
+                >
+                  <span>{{ opt.name }}</span>
+                </button>
+              }
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-danger"
+                (click)="agent.respondAcpPermission(null, true)"
+              >
+                <dc-icon name="close" [size]="12" />
+                <span>Cancel</span>
+              </button>
+            </div>
+          </div>
+          @if (acpPerm.preview) {
+            <pre class="dc-ag-approval-preview">{{ acpPerm.preview }}</pre>
+          }
         </div>
       }
 
@@ -1708,6 +1945,11 @@ export class AiAgentPanelComponent {
   readonly goalDraft = signal<string>('');
   readonly planFeedbackDraft = signal<string>('');
   readonly showBudgetSettings = signal<boolean>(false);
+  readonly showAcpSettings = signal<boolean>(false);
+  readonly acpRegistryUrlDraft = signal<string>('');
+  readonly customAcpNameDraft = signal<string>('');
+  readonly customAcpCmdDraft = signal<string>('');
+  readonly customAcpArgsDraft = signal<string>('');
   readonly qaDraft = signal<string>('');
   readonly ignoreDraft = signal<string>('');
   readonly selectedChangeIndex = signal<number>(0);
@@ -1820,6 +2062,12 @@ export class AiAgentPanelComponent {
         this.agent.setWorkspaceRoot(root);
       }
     });
+    effect(() => {
+      const followLoc = this.agent.followLocationEvent();
+      if (followLoc && this.agent.followAgent()) {
+        this.openLocation.emit(followLoc);
+      }
+    });
   }
 
   tabBadgeCount(tab: AiAgentPanelTab): number {
@@ -1842,6 +2090,76 @@ export class AiAgentPanelComponent {
       this.activeTab(),
       (nextTab) => this.activeTab.set(nextTab),
     );
+  }
+
+  onAgentBackendChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    this.agent.selectAgentBackend(select.value || 'builtin');
+  }
+
+  onAcpModeChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    if (select.value) {
+      void this.agent.setAcpMode(select.value);
+    }
+  }
+
+  onAcpConfigOptionChange(configId: string, event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    if (select.value) {
+      void this.agent.setAcpConfigOption(configId, select.value, false);
+    }
+  }
+
+  onAcpRegistryToggle(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    const prev = this.agent.acpRegistrySettings();
+    const url = this.acpRegistryUrlDraft().trim() || prev.registryUrl;
+    void this.agent.saveAcpRegistrySettings({
+      ...prev,
+      publicRegistryEnabled: checked,
+      registryUrl: url,
+    });
+  }
+
+  onAcpRegistryUrlInput(event: Event): void {
+    this.acpRegistryUrlDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  fetchPublicAcpRegistry(): void {
+    const url = this.acpRegistryUrlDraft().trim() || this.agent.acpRegistrySettings().registryUrl;
+    void this.agent.fetchAcpPublicRegistry(url);
+  }
+
+  onCustomAcpNameInput(event: Event): void {
+    this.customAcpNameDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  onCustomAcpCmdInput(event: Event): void {
+    this.customAcpCmdDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  onCustomAcpArgsInput(event: Event): void {
+    this.customAcpArgsDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  addCustomAcpAgent(): void {
+    const name = this.customAcpNameDraft().trim();
+    const cmd = this.customAcpCmdDraft().trim();
+    const args = this.customAcpArgsDraft()
+      .trim()
+      .split(/\s+/)
+      .filter((a) => a.length > 0);
+    if (!name || !cmd) {
+      return;
+    }
+    void this.agent.addCustomAcpAgent(name, cmd, args).then((ok) => {
+      if (ok) {
+        this.customAcpNameDraft.set('');
+        this.customAcpCmdDraft.set('');
+        this.customAcpArgsDraft.set('');
+      }
+    });
   }
 
   onPolicyChange(event: Event): void {

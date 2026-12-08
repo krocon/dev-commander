@@ -58,6 +58,14 @@ import type {
   WorkspaceTrustState as RustWorkspaceTrustState,
 } from '@dev-commander/tauri-adapters/ipc-types';
 import {
+  AcpAgentDescriptor,
+  AcpConfigOption,
+  AcpEvent,
+  AcpPromptAttachment,
+  AcpPromptTurnResult,
+  AcpRegistrySettings,
+  AcpSessionInfo,
+  AcpStartSessionRequest,
   AgentApprovalPolicy,
   AgentBudgetConfig,
   AgentMode,
@@ -2040,6 +2048,106 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       providerId: request.providerId ?? null,
       model: request.model ?? null,
       workspaceRoot: request.workspaceRoot ?? null,
+    });
+  }
+
+  async listAcpAgents(workspaceRoot?: string | null): Promise<readonly AcpAgentDescriptor[]> {
+    return invokeCommand<AcpAgentDescriptor[]>('acp_list_agents', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
+  async loadAcpRegistrySettings(): Promise<AcpRegistrySettings> {
+    return invokeCommand<AcpRegistrySettings>('acp_load_registry_settings', {});
+  }
+
+  async saveAcpRegistrySettings(settings: AcpRegistrySettings): Promise<AcpRegistrySettings> {
+    return invokeCommand<AcpRegistrySettings>('acp_save_registry_settings', { settings });
+  }
+
+  async fetchAcpPublicRegistry(
+    registryUrl?: string | null,
+    workspaceRoot?: string | null,
+  ): Promise<readonly AcpAgentDescriptor[]> {
+    return invokeCommand<AcpAgentDescriptor[]>('acp_fetch_public_registry', {
+      registryUrl: registryUrl ?? null,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
+  async startAcpSession(
+    sessionId: string,
+    request: AcpStartSessionRequest,
+    onEvent: (event: AcpEvent) => void,
+  ): Promise<AcpSessionInfo> {
+    const channel = createIpcChannel<AcpEvent>((ev) => onEvent(ev));
+    return invokeCommand<AcpSessionInfo>('acp_start_session', {
+      sessionId,
+      request,
+      onEvent: channel,
+    });
+  }
+
+  async sendAcpPrompt(
+    sessionId: string,
+    prompt: string,
+    attachments?: readonly AcpPromptAttachment[] | null,
+  ): Promise<AcpPromptTurnResult> {
+    return invokeCommand<AcpPromptTurnResult>('acp_send_prompt', {
+      sessionId,
+      prompt,
+      attachments: attachments ?? null,
+    });
+  }
+
+  async cancelAcpPrompt(sessionId: string): Promise<boolean> {
+    return invokeCommand<boolean>('acp_cancel_prompt', { sessionId });
+  }
+
+  async respondAcpPermission(
+    sessionId: string,
+    requestId: string,
+    optionId: string | null,
+    cancelled: boolean,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('acp_respond_permission', {
+      sessionId,
+      requestId,
+      optionId,
+      cancelled,
+    });
+  }
+
+  async setAcpMode(sessionId: string, modeId: string): Promise<AcpSessionInfo> {
+    return invokeCommand<AcpSessionInfo>('acp_set_mode', { sessionId, modeId });
+  }
+
+  async setAcpConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string,
+    isBoolean?: boolean | null,
+  ): Promise<readonly AcpConfigOption[]> {
+    return invokeCommand<AcpConfigOption[]>('acp_set_config_option', {
+      sessionId,
+      configId,
+      value,
+      isBoolean: isBoolean ?? null,
+    });
+  }
+
+  async stopAcpSession(sessionId: string): Promise<boolean> {
+    return invokeCommand<boolean>('acp_stop_session', { sessionId });
+  }
+
+  async restartAcpSession(
+    sessionId: string,
+    onEvent: (event: AcpEvent) => void,
+  ): Promise<AcpSessionInfo> {
+    const channel = createIpcChannel<AcpEvent>((ev) => onEvent(ev));
+    return invokeCommand<AcpSessionInfo>('acp_restart_session', {
+      sessionId,
+      onEvent: channel,
     });
   }
 }

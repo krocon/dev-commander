@@ -358,8 +358,11 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
     const text = el.textContent ?? '';
     expect(text).toContain('OS Command Sandbox unavailable');
     expect(text).toContain('downgraded to "Ask"');
-    // Desktop trust indicator is read-only (no clickable toggle button with aria-pressed)
-    expect(el.querySelector('button[aria-pressed]')).toBeNull();
+    // Desktop trust indicator is read-only (no clickable trust toggle button with aria-pressed)
+    const trustButtons = Array.from(el.querySelectorAll('button[aria-pressed]')).filter(
+      (btn) => btn.id !== 'dc-ag-follow-toggle',
+    );
+    expect(trustButtons).toEqual([]);
   });
 
   it('TauriAiAgentBackend queries ai_sandbox_status cleanly', async () => {

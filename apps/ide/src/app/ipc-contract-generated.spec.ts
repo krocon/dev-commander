@@ -5,6 +5,12 @@ import { TauriGitBackend } from '@dev-commander/tauri-adapters/git';
 import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fixtures';
 import {
   IDE_IPC_COMMANDS,
+  type AcpAgentDescriptor,
+  type AcpEvent,
+  type AcpPromptTurnResult,
+  type AcpRegistrySettings,
+  type AcpSessionInfo,
+  type AcpStartSessionRequest,
   type ActiveSshTunnelInfo,
   type AgentBudgetStatus,
   type AgentRollbackResult,
@@ -533,6 +539,68 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(await backend.deleteSession('/workspace', 'agent-sess-1')).toBe(true);
     const rolledBack = await backend.rollbackToCheckpoint('/workspace', 'cp-1', 'agent-sess-1');
     expect(rolledBack.restoredFiles).toBe(1);
+  });
+
+  it('13b. TauriAiAgentBackend maps all 12 real Rust ACP Host IPC commands & Channel<AcpEvent>', async () => {
+    const acpAgent = RUST_IPC_CONTRACT_FIXTURES.acp.agent satisfies AcpAgentDescriptor;
+    const acpSettings = RUST_IPC_CONTRACT_FIXTURES.acp
+      .registrySettings satisfies AcpRegistrySettings;
+    const acpSession = RUST_IPC_CONTRACT_FIXTURES.acp.sessionInfo satisfies AcpSessionInfo;
+    const acpTurn = RUST_IPC_CONTRACT_FIXTURES.acp.turnResult satisfies AcpPromptTurnResult;
+    const acpEvent = RUST_IPC_CONTRACT_FIXTURES.acp.event satisfies AcpEvent;
+    const reqStart = RUST_IPC_CONTRACT_FIXTURES.requests
+      .acpStartSession satisfies AcpStartSessionRequest;
+
+    mockTauri((cmd, args, emitChannel) => {
+      if (cmd === 'acp_list_agents') return [acpAgent];
+      if (cmd === 'acp_load_registry_settings') return acpSettings;
+      if (cmd === 'acp_save_registry_settings') return acpSettings;
+      if (cmd === 'acp_fetch_public_registry') return [acpAgent];
+      if (cmd === 'acp_start_session' || cmd === 'acp_restart_session') {
+        const ch = args?.['onEvent'] as { id?: number } | undefined;
+        if (typeof ch?.id === 'number') {
+          emitChannel(ch.id, acpEvent);
+        }
+        return acpSession;
+      }
+      if (cmd === 'acp_send_prompt') return acpTurn;
+      if (cmd === 'acp_cancel_prompt') return true;
+      if (cmd === 'acp_respond_permission') return true;
+      if (cmd === 'acp_set_mode') return acpSession;
+      if (cmd === 'acp_set_config_option') return acpSession.configOptions;
+      if (cmd === 'acp_stop_session') return true;
+      throw new Error(`Unexpected ACP command: ${cmd}`);
+    });
+
+    const backend = new TauriAiAgentBackend();
+    const agents = await backend.listAcpAgents('/workspace');
+    expect(agents[0]?.id).toBe('claude-code');
+    const settings = await backend.loadAcpRegistrySettings();
+    expect(settings.defaultMcpSettings.useCustomMcp).toBe(true);
+    expect((await backend.saveAcpRegistrySettings(settings)).registryUrl).toContain('https://');
+    expect((await backend.fetchAcpPublicRegistry(null, '/workspace')).length).toBe(1);
+
+    const receivedEvents: { readonly kind: string }[] = [];
+    const started = await backend.startAcpSession('acp-sess-1', reqStart, (ev) =>
+      receivedEvents.push(ev),
+    );
+    expect(started.agentName).toBe('Claude Code (ACP)');
+    expect(receivedEvents[0]?.kind).toBe('permissionRequested');
+
+    const turn = await backend.sendAcpPrompt('acp-sess-1', 'Hello ACP', []);
+    expect(turn.stopReason).toBe('end_turn');
+    expect(await backend.cancelAcpPrompt('acp-sess-1')).toBe(true);
+    expect(
+      await backend.respondAcpPermission('acp-sess-1', 'acp-perm-1', 'allow_once', false),
+    ).toBe(true);
+    expect((await backend.setAcpMode('acp-sess-1', 'code')).currentModeId).toBe('code');
+    expect(
+      (await backend.setAcpConfigOption('acp-sess-1', 'model', 'claude-sonnet', false)).length,
+    ).toBe(1);
+    expect(
+      (await backend.restartAcpSession('acp-sess-1', (ev) => receivedEvents.push(ev))).status,
+    ).toBe('ready');
+    expect(await backend.stopAcpSession('acp-sess-1')).toBe(true);
   });
 
   it('14. TauriDebugBackend serializes LaunchConfiguration (type/request + extra, never adapterKind) + BreakpointSpec[] and deserializes DetectedDebugAdapter + DebugAdapterRegistryStatus + DebugSessionSnapshot', async () => {

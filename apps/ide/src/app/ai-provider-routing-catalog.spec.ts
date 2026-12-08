@@ -109,7 +109,7 @@ describe('Prompt 011: AI Provider Capability Routing, Model Catalog/Discovery, T
     expect(service.needsProviderSetup()).toBe(true);
     expect(service.compatibleAgentProviders().map((p) => p.id)).toEqual(['anthropic-claude']);
     expect(service.cliProviderNotice()).toContain('ACP');
-    expect(service.cliProviderNotice()).toContain('013');
+    expect(service.cliProviderNotice()).toContain('Agent selector');
 
     // Explicitly attempting to select a CLI provider must be rejected with ACP guidance.
     expect(service.selectProvider('claude-code-cli')).toBe(false);
@@ -127,10 +127,10 @@ describe('Prompt 011: AI Provider Capability Routing, Model Catalog/Discovery, T
     expect(providerOptions).toEqual(['anthropic-claude']);
     expect(providerOptions).not.toContain('claude-code-cli');
 
-    // Banner clearly surfaces ACP (Prompt 013) explanation.
+    // Banner clearly surfaces ACP Agent selector guidance.
     const notice = host.querySelector('.dc-ag-cli-notice');
     expect(notice?.textContent).toContain('ACP');
-    expect(notice?.textContent).toContain('Prompt 013');
+    expect(notice?.textContent).toContain('Agent selector');
     expect(calls.some((c) => c.cmd === 'ai_agent_run')).toBe(false);
   });
 

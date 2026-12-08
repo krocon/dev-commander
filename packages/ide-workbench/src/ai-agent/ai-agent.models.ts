@@ -433,7 +433,253 @@ export interface LiveAgentRunResult {
   readonly checkpoints?: readonly BackendAgentCheckpoint[];
 }
 
-/** Typed Tauri IPC facade for live AI Agent, Diff Apply, Code Review, and Codebase Q&A. */
+// --- ACP (Agent Client Protocol) Models ---
+
+export type AcpAgentSource = 'builtin' | 'projectConfig' | 'userConfig' | 'remoteRegistry';
+
+export interface AcpAgentDescriptor {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly version?: string | null;
+  readonly source: AcpAgentSource;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly installed: boolean;
+  readonly available: boolean;
+  readonly resolvedBinary?: string | null;
+  readonly installHint: string;
+  readonly homepage?: string | null;
+  readonly requiresRuntime?: string | null;
+  readonly runtimeAvailable: boolean;
+  readonly requiresWorkspaceTrust: boolean;
+}
+
+export interface AcpCustomAgentSpec {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly description?: string | null;
+}
+
+export interface AcpDefaultMcpSettings {
+  readonly useCustomMcp: boolean;
+  readonly useIdeMcp: boolean;
+}
+
+export interface AcpRegistrySettings {
+  readonly publicRegistryEnabled: boolean;
+  readonly registryUrl: string;
+  readonly defaultMcpSettings: AcpDefaultMcpSettings;
+  readonly agentServers: Readonly<Record<string, AcpCustomAgentSpec>>;
+}
+
+export type AcpPromptAttachmentKind = 'file' | 'selection' | 'resourceLink' | 'image';
+
+export interface AcpPromptAttachment {
+  readonly kind: AcpPromptAttachmentKind;
+  readonly path?: string | null;
+  readonly uri?: string | null;
+  readonly name?: string | null;
+  readonly mimeType?: string | null;
+  readonly text?: string | null;
+  readonly dataBase64?: string | null;
+}
+
+export interface AcpStartSessionRequest {
+  readonly agentId: string;
+  readonly workspaceRoot: string;
+  readonly resumeAcpSessionId?: string | null;
+  readonly extraEnv: Readonly<Record<string, string>>;
+}
+
+export type AcpSessionStatus =
+  'connecting' | 'ready' | 'running' | 'awaitingPermission' | 'exited' | 'crashed' | 'error';
+
+export interface AcpSessionMode {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string | null;
+}
+
+export interface AcpConfigChoice {
+  readonly value: string;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly group?: string | null;
+}
+
+export interface AcpConfigOption {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly category?: string | null;
+  readonly kind: string;
+  readonly currentValue: string;
+  readonly choices: readonly AcpConfigChoice[];
+}
+
+export interface AcpAvailableCommand {
+  readonly name: string;
+  readonly description: string;
+  readonly inputHint?: string | null;
+}
+
+export interface AcpUsageSnapshot {
+  readonly usedTokens: number;
+  readonly contextWindow: number;
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly cachedReadTokens?: number | null;
+  readonly thoughtTokens?: number | null;
+  readonly costAmount?: number | null;
+  readonly costCurrency?: string | null;
+}
+
+export interface AcpSessionInfo {
+  readonly sessionId: string;
+  readonly acpSessionId: string;
+  readonly agentId: string;
+  readonly agentName: string;
+  readonly agentVersion?: string | null;
+  readonly workspaceRoot: string;
+  readonly status: AcpSessionStatus;
+  readonly modes: readonly AcpSessionMode[];
+  readonly currentModeId?: string | null;
+  readonly configOptions: readonly AcpConfigOption[];
+  readonly availableCommands: readonly AcpAvailableCommand[];
+  readonly supportsLoadSession: boolean;
+  readonly supportsEmbeddedContext: boolean;
+  readonly supportsImage: boolean;
+  readonly forwardedMcpServers: readonly string[];
+  readonly stderrTail: readonly string[];
+}
+
+export interface AcpPlanStepDto {
+  readonly id: string;
+  readonly content: string;
+  readonly priority: string;
+  readonly status: string;
+}
+
+export interface AcpToolLocationDto {
+  readonly path: string;
+  readonly relPath: string;
+  readonly line?: number | null;
+}
+
+export interface AcpDiffItem {
+  readonly path: string;
+  readonly relPath: string;
+  readonly oldText: string;
+  readonly newText: string;
+  readonly addedLines: number;
+  readonly removedLines: number;
+  readonly toolCallId?: string | null;
+}
+
+export interface AcpToolCallDto {
+  readonly toolCallId: string;
+  readonly title: string;
+  readonly name?: string | null;
+  readonly kind: string;
+  readonly status: string;
+  readonly locations: readonly AcpToolLocationDto[];
+  readonly diffs: readonly AcpDiffItem[];
+  readonly terminalIds: readonly string[];
+  readonly textPreview?: string | null;
+  readonly rawInputPreview?: string | null;
+  readonly rawOutputPreview?: string | null;
+}
+
+export interface AcpPermissionOptionDto {
+  readonly optionId: string;
+  readonly name: string;
+  readonly kind: string;
+}
+
+export interface AcpPermissionRequestDto {
+  readonly requestId: string;
+  readonly sessionId: string;
+  readonly toolCallId: string;
+  readonly title: string;
+  readonly toolName?: string | null;
+  readonly kind: string;
+  readonly preview?: string | null;
+  readonly options: readonly AcpPermissionOptionDto[];
+}
+
+export interface AcpPromptTurnResult {
+  readonly sessionId: string;
+  readonly stopReason: string;
+  readonly usage?: AcpUsageSnapshot | null;
+}
+
+export type AcpEvent =
+  | {
+      readonly kind: 'sessionStateChanged';
+      readonly sessionId: string;
+      readonly status: AcpSessionStatus;
+      readonly detail?: string | null;
+    }
+  | { readonly kind: 'messageDelta'; readonly sessionId: string; readonly text: string }
+  | { readonly kind: 'thoughtDelta'; readonly sessionId: string; readonly text: string }
+  | {
+      readonly kind: 'planUpdated';
+      readonly sessionId: string;
+      readonly steps: readonly AcpPlanStepDto[];
+    }
+  | { readonly kind: 'toolCall'; readonly sessionId: string; readonly call: AcpToolCallDto }
+  | { readonly kind: 'toolCallUpdate'; readonly sessionId: string; readonly call: AcpToolCallDto }
+  | { readonly kind: 'diffReported'; readonly sessionId: string; readonly diff: AcpDiffItem }
+  | {
+      readonly kind: 'fileLocationTouched';
+      readonly sessionId: string;
+      readonly path: string;
+      readonly relPath: string;
+      readonly line?: number | null;
+    }
+  | {
+      readonly kind: 'terminalOutput';
+      readonly sessionId: string;
+      readonly terminalId: string;
+      readonly output: string;
+      readonly exited: boolean;
+      readonly exitCode?: number | null;
+    }
+  | {
+      readonly kind: 'permissionRequested';
+      readonly sessionId: string;
+      readonly request: AcpPermissionRequestDto;
+    }
+  | {
+      readonly kind: 'modesUpdated';
+      readonly sessionId: string;
+      readonly modes: readonly AcpSessionMode[];
+      readonly currentModeId?: string | null;
+    }
+  | {
+      readonly kind: 'configOptionsUpdated';
+      readonly sessionId: string;
+      readonly configOptions: readonly AcpConfigOption[];
+    }
+  | {
+      readonly kind: 'availableCommandsUpdated';
+      readonly sessionId: string;
+      readonly commands: readonly AcpAvailableCommand[];
+    }
+  | { readonly kind: 'usageUpdated'; readonly sessionId: string; readonly usage: AcpUsageSnapshot }
+  | { readonly kind: 'stderrLine'; readonly sessionId: string; readonly line: string }
+  | {
+      readonly kind: 'turnCompleted';
+      readonly sessionId: string;
+      readonly stopReason: string;
+      readonly usage?: AcpUsageSnapshot | null;
+    }
+  | { readonly kind: 'error'; readonly sessionId: string; readonly message: string };
+
+/** Typed Tauri IPC facade for live AI Agent, ACP Host, Diff Apply, Code Review, and Codebase Q&A. */
 export interface AiAgentBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
   getSandboxStatus?(): Promise<SandboxStatusDto | null>;
@@ -518,6 +764,43 @@ export interface AiAgentBackendApi {
       readonly redactedSecrets: number;
     };
   }>;
+  // --- ACP Host API (Prompt 013) ---
+  listAcpAgents?(workspaceRoot?: string | null): Promise<readonly AcpAgentDescriptor[]>;
+  loadAcpRegistrySettings?(): Promise<AcpRegistrySettings>;
+  saveAcpRegistrySettings?(settings: AcpRegistrySettings): Promise<AcpRegistrySettings>;
+  fetchAcpPublicRegistry?(
+    registryUrl?: string | null,
+    workspaceRoot?: string | null,
+  ): Promise<readonly AcpAgentDescriptor[]>;
+  startAcpSession?(
+    sessionId: string,
+    request: AcpStartSessionRequest,
+    onEvent: (event: AcpEvent) => void,
+  ): Promise<AcpSessionInfo>;
+  sendAcpPrompt?(
+    sessionId: string,
+    prompt: string,
+    attachments?: readonly AcpPromptAttachment[] | null,
+  ): Promise<AcpPromptTurnResult>;
+  cancelAcpPrompt?(sessionId: string): Promise<boolean>;
+  respondAcpPermission?(
+    sessionId: string,
+    requestId: string,
+    optionId: string | null,
+    cancelled: boolean,
+  ): Promise<boolean>;
+  setAcpMode?(sessionId: string, modeId: string): Promise<AcpSessionInfo>;
+  setAcpConfigOption?(
+    sessionId: string,
+    configId: string,
+    value: string,
+    isBoolean?: boolean | null,
+  ): Promise<readonly AcpConfigOption[]>;
+  stopAcpSession?(sessionId: string): Promise<boolean>;
+  restartAcpSession?(
+    sessionId: string,
+    onEvent: (event: AcpEvent) => void,
+  ): Promise<AcpSessionInfo>;
 }
 
 export const AI_AGENT_BACKEND_API = new InjectionToken<AiAgentBackendApi | null>(
