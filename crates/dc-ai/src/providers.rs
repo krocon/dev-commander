@@ -972,16 +972,21 @@ fn serialize_gemini_message(role: &str, msg: &ChatMessage) -> Value {
                 tool_use_id,
                 tool_name,
                 content,
-                ..
+                is_error,
             } => {
                 let fn_name = tool_name
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(tool_use_id.as_str());
+                let response_obj = if *is_error {
+                    json!({ "error": content })
+                } else {
+                    json!({ "result": content })
+                };
                 parts.push(json!({
                     "functionResponse": {
                         "name": fn_name,
-                        "response": { "result": content },
+                        "response": response_obj,
                     }
                 }));
             }

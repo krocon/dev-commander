@@ -1,6 +1,9 @@
 //! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
 
 pub mod agent;
+pub mod agent_loop;
+pub mod agent_session;
+pub mod agent_tools;
 pub mod catalog;
 pub mod claude_cli;
 pub mod credentials;
@@ -41,9 +44,27 @@ pub use agent::{
     classify_terminal_command_risk, command_matches_allowlist, estimate_token_budget,
     estimate_tokens, redact_agent_secrets,
 };
+pub use agent_loop::{
+    AgentLoopV2Context, AgentLoopV2Request, AsyncBudgetApprover, AsyncPlanApprover,
+    MAX_SUBAGENT_DEPTH, compact_history_if_needed, run_agent_loop_v2,
+};
+pub use agent_session::{
+    AgentBudgetConfig, AgentBudgetDecision, AgentBudgetStatus, AgentMode, AgentPlanDecision,
+    AgentPlanState, AgentRollbackResult, AgentSessionStatus, AgentSessionStore,
+    AgentSessionSummary, AgentTranscriptEntry, AgentTranscriptKind,
+    DEFAULT_AGENT_BUDGET_MAX_COST_USD, DEFAULT_AGENT_BUDGET_MAX_DURATION_SECS,
+    DEFAULT_AGENT_BUDGET_MAX_TOKENS, DEFAULT_COMPACTION_TRIGGER_RATIO, PersistedAgentSession,
+    validate_session_id, workspace_storage_hash,
+};
+pub use agent_tools::{
+    AgentToolHost, HostFileEdit, HostFuture, NoopAgentToolHost, PreparedStagedEdit,
+    builtin_agent_tool_specs_v2, collect_scoped_rule_files, format_command_approval_preview,
+    format_unified_diff_preview, map_tool_name_to_kind, prepare_edit_file, prepare_write_file,
+};
 pub use sandbox::{
-    SandboxBackendKind, SandboxExecutionOutput, SandboxPolicy, SandboxStatus,
-    build_macos_seatbelt_profile, detect_sandbox_status, escape_sbpl_string, execute_in_sandbox,
+    BackgroundJobManager, BackgroundJobSnapshot, SandboxBackendKind, SandboxExecutionOutput,
+    SandboxPolicy, SandboxStatus, build_macos_seatbelt_profile, detect_sandbox_status,
+    escape_sbpl_string, execute_in_sandbox,
 };
 
 pub use live_workflows::{

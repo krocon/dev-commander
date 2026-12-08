@@ -1,10 +1,12 @@
 //! Autonomous IDE Agent Mode, Multi-File AI Editing, AI Code Review, Doc Gen,
 //! Terminal AI Agent, and Codebase Q&A with `.dcaiignore` & secret redaction (`crates/dc-ai`).
 
+use crate::agent_session::{AgentBudgetStatus, workspace_storage_hash};
 use crate::models::{ContextBundle, ContextItem, redact_secrets_in_text};
 use crate::sandbox::{SandboxStatus, detect_sandbox_status};
 use dc_core::{
     DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore, atomic_write_bytes,
+    atomic_write_json, read_json_optional,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,8 +15,8 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// File name of the workspace AI exclusion file (`.gitignore`-like patterns).
@@ -200,8 +202,21 @@ pub enum AgentToolKind {
     ListSymbols,
     GetDiagnostics,
     ProposeEdit,
+    EditFile,
+    WriteFile,
+    Grep,
+    Glob,
+    FindReferences,
+    GoToDefinition,
+    RenameSymbol,
+    GitStatus,
+    GitDiff,
     RunTests,
     RunShellCommand,
+    GetCommandOutput,
+    StopCommand,
+    SubagentTask,
+    SubmitPlan,
     McpTool,
 }
 
@@ -210,14 +225,40 @@ impl AgentToolKind {
     pub fn is_read_only(self) -> bool {
         matches!(
             self,
-            Self::ReadFile | Self::SearchWorkspace | Self::ListSymbols | Self::GetDiagnostics
+            Self::ReadFile
+                | Self::SearchWorkspace
+                | Self::ListSymbols
+                | Self::GetDiagnostics
+                | Self::Grep
+                | Self::Glob
+                | Self::FindReferences
+                | Self::GoToDefinition
+                | Self::GitStatus
+                | Self::GitDiff
+                | Self::GetCommandOutput
+                | Self::SubagentTask
+                | Self::SubmitPlan
         )
     }
 
-    /// Returns `true` if this tool executes shell commands, tests, or external MCP tools
-    /// and is therefore forbidden when the workspace is in Restricted Mode (`workspace_trusted == false`).
+    /// Returns `true` if this tool modifies files/review queue or runs commands.
+    pub fn is_mutating_or_exec(self) -> bool {
+        !self.is_read_only()
+    }
+
+    /// Returns `true` if this tool executes shell commands, git subprocesses, tests, LSP rename,
+    /// or external MCP tools and is therefore forbidden when the workspace is in Restricted Mode.
     pub fn requires_workspace_trust(self) -> bool {
-        matches!(self, Self::RunShellCommand | Self::McpTool | Self::RunTests)
+        matches!(
+            self,
+            Self::RunShellCommand
+                | Self::StopCommand
+                | Self::McpTool
+                | Self::RunTests
+                | Self::GitStatus
+                | Self::GitDiff
+                | Self::RenameSymbol
+        )
     }
 }
 
@@ -262,6 +303,10 @@ pub struct AgentToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub output_preview: Option<String>,
+    /// Concrete command string or unified diff preview presented in the UI approval gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub approval_preview: Option<String>,
 }
 
 /// Review state of a proposed file patch or individual diff hunk.
@@ -539,7 +584,8 @@ pub struct AgentCheckpointFile {
     pub snapshot_id: Option<String>,
 }
 
-/// Named Local-History-backed checkpoint created before an agent applies edits.
+/// Named Local-History-backed persistent checkpoint created before an agent applies edits
+/// or at message boundaries for per-message rollback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCheckpoint {
@@ -547,10 +593,22 @@ pub struct AgentCheckpoint {
     pub label: String,
     pub created_at_ms: u64,
     pub files: Vec<AgentCheckpointFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub history_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub transcript_len: Option<usize>,
 }
 
 /// Streaming event emitted by the agent loop over IPC channels to the UI.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -560,11 +618,27 @@ pub enum AgentEvent {
     PlanUpdated {
         steps: Vec<AgentPlanStep>,
     },
+    PlanApprovalRequested {
+        summary: String,
+        steps: Vec<AgentPlanStep>,
+    },
+    PlanApproved {
+        steps: Vec<AgentPlanStep>,
+    },
     StepStatusChanged {
         step_id: String,
         status: AgentStepStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
         detail: Option<String>,
+    },
+    ToolCallArgumentsDelta {
+        call_id: String,
+        tool_name: String,
+        arguments_delta: String,
+    },
+    ToolCallStarted {
+        call: AgentToolCall,
     },
     ToolCallRequested {
         call: AgentToolCall,
@@ -585,6 +659,31 @@ pub enum AgentEvent {
     },
     MessageDelta {
         text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    BudgetUpdated {
+        status: AgentBudgetStatus,
+    },
+    BudgetExceeded {
+        reason: String,
+        status: AgentBudgetStatus,
+    },
+    ContextCompacted {
+        compacted_blocks: usize,
+        saved_tokens: usize,
+    },
+    SubagentStarted {
+        call_id: String,
+        prompt: String,
+    },
+    SubagentCompleted {
+        call_id: String,
+        summary: String,
+    },
+    SessionPersisted {
+        session_id: String,
     },
     Completed {
         summary: String,
@@ -720,7 +819,7 @@ fn rule_matches_path(rule: &IgnorePattern, normalized_path: &str) -> bool {
     glob_match(&rule.pattern, normalized_path)
 }
 
-fn glob_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     glob_match_slice(&p, &t)
@@ -969,7 +1068,7 @@ fn match_extended_secret_prefix(text: &str) -> Option<(usize, &str)> {
 }
 
 /// Summary of token usage, `.dcaiignore` exclusions, and secret redactions before a prompt call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenBudgetSummary {
     pub used_tokens: usize,
@@ -1047,12 +1146,14 @@ pub struct AgentSessionEngine {
     command_allowlist: Vec<String>,
     ignore_rules: AiIgnoreRules,
     history_store: LocalHistoryStore,
+    checkpoint_index_path: PathBuf,
     cancelled: Arc<AtomicBool>,
-    checkpoints: BTreeMap<String, AgentCheckpoint>,
+    checkpoints: Mutex<BTreeMap<String, AgentCheckpoint>>,
 }
 
 impl AgentSessionEngine {
     /// Creates a new agent session rooted at `workspace_root` with checkpoints stored in `history_store_dir`.
+    /// Automatically loads previously persisted checkpoints for this workspace from disk.
     pub fn new(
         workspace_root: impl Into<PathBuf>,
         history_store_dir: impl Into<PathBuf>,
@@ -1060,7 +1161,18 @@ impl AgentSessionEngine {
         approval_policy: AgentApprovalPolicy,
     ) -> DcResult<Self> {
         let workspace_root = workspace_root.into();
+        let history_dir = history_store_dir.into();
         let ignore_rules = AiIgnoreRules::load_from_workspace(&workspace_root)?;
+        let ws_hash = workspace_storage_hash(&workspace_root);
+        let checkpoint_index_path = history_dir
+            .join("agent-checkpoints")
+            .join(format!("{ws_hash}.json"));
+        let persisted: Vec<AgentCheckpoint> =
+            read_json_optional(&checkpoint_index_path)?.unwrap_or_default();
+        let mut checkpoints = BTreeMap::new();
+        for cp in persisted {
+            checkpoints.insert(cp.id.clone(), cp);
+        }
         Ok(Self {
             workspace_root,
             workspace_trusted,
@@ -1071,9 +1183,10 @@ impl AgentSessionEngine {
                 .map(|s| (*s).to_string())
                 .collect(),
             ignore_rules,
-            history_store: LocalHistoryStore::new(history_store_dir),
+            history_store: LocalHistoryStore::new(history_dir),
+            checkpoint_index_path,
             cancelled: Arc::new(AtomicBool::new(false)),
-            checkpoints: BTreeMap::new(),
+            checkpoints: Mutex::new(checkpoints),
         })
     }
 
@@ -1195,9 +1308,13 @@ impl AgentSessionEngine {
                 }
             }
             AgentApprovalPolicy::Allowlist => match tool {
-                AgentToolKind::ProposeEdit => Ok(()),
+                AgentToolKind::ProposeEdit
+                | AgentToolKind::EditFile
+                | AgentToolKind::WriteFile
+                | AgentToolKind::RenameSymbol => Ok(()),
                 AgentToolKind::RunTests
                 | AgentToolKind::RunShellCommand
+                | AgentToolKind::StopCommand
                 | AgentToolKind::McpTool => {
                     if user_approved {
                         Ok(())
@@ -1334,11 +1451,25 @@ impl AgentSessionEngine {
         Ok(redact_agent_secrets(&raw))
     }
 
-    /// Creates a [`LocalHistoryStore`]-backed checkpoint capturing every file in `relative_paths`.
+    /// Creates a [`LocalHistoryStore`]-backed persistent checkpoint capturing every file in `relative_paths`.
     pub fn create_checkpoint(
-        &mut self,
+        &self,
         label: impl Into<String>,
         relative_paths: &[String],
+    ) -> DcResult<AgentCheckpoint> {
+        self.create_message_checkpoint(label, relative_paths, None, None, None, None)
+    }
+
+    /// Creates a persistent checkpoint optionally linked to a specific agent session & message position
+    /// so rollback restores both disk files and session transcript state across restarts.
+    pub fn create_message_checkpoint(
+        &self,
+        label: impl Into<String>,
+        relative_paths: &[String],
+        session_id: Option<String>,
+        message_id: Option<String>,
+        history_len: Option<usize>,
+        transcript_len: Option<usize>,
     ) -> DcResult<AgentCheckpoint> {
         let label = label.into();
         let mut files = Vec::with_capacity(relative_paths.len());
@@ -1372,23 +1503,88 @@ impl AgentSessionEngine {
             }
         }
 
+        let created_at_ms = current_epoch_ms();
         let checkpoint = AgentCheckpoint {
-            id: next_id("checkpoint"),
+            id: format!(
+                "checkpoint-{created_at_ms}-{}",
+                ID_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ),
             label,
-            created_at_ms: current_epoch_ms(),
+            created_at_ms,
             files,
+            session_id,
+            message_id,
+            history_len,
+            transcript_len,
         };
-        self.checkpoints
-            .insert(checkpoint.id.clone(), checkpoint.clone());
+        {
+            let mut guard = self.checkpoints.lock().map_err(|_| {
+                DcError::new(DcErrorCode::Internal, "Agent checkpoint lock poisoned")
+            })?;
+            guard.insert(checkpoint.id.clone(), checkpoint.clone());
+            let list: Vec<&AgentCheckpoint> = guard.values().collect();
+            atomic_write_json(&self.checkpoint_index_path, &list)?;
+        }
         Ok(checkpoint)
     }
 
+    pub fn get_checkpoint(&self, checkpoint_id: &str) -> Option<AgentCheckpoint> {
+        if let Ok(guard) = self.checkpoints.lock()
+            && let Some(found) = guard.get(checkpoint_id)
+        {
+            return Some(found.clone());
+        }
+        // Fallback reload from disk in case another engine instance persisted a newer checkpoint.
+        if let Ok(Some(persisted)) =
+            read_json_optional::<Vec<AgentCheckpoint>>(&self.checkpoint_index_path)
+            && let Ok(mut guard) = self.checkpoints.lock()
+        {
+            for cp in persisted {
+                guard.insert(cp.id.clone(), cp);
+            }
+            return guard.get(checkpoint_id).cloned();
+        }
+        None
+    }
+
+    pub fn list_checkpoints(&self) -> Vec<AgentCheckpoint> {
+        if let Ok(Some(persisted)) =
+            read_json_optional::<Vec<AgentCheckpoint>>(&self.checkpoint_index_path)
+            && let Ok(mut guard) = self.checkpoints.lock()
+        {
+            for cp in persisted {
+                guard.insert(cp.id.clone(), cp);
+            }
+        }
+        let mut list: Vec<AgentCheckpoint> = self
+            .checkpoints
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        list.sort_by_key(|a| std::cmp::Reverse(a.created_at_ms));
+        list
+    }
+
     /// Atomically applies all accepted files/hunks in `change_set` after recording a
-    /// [`LocalHistoryStore`] checkpoint so the entire round can be rolled back in one click.
+    /// persistent [`LocalHistoryStore`] checkpoint so the entire round can be rolled back in one click.
     pub fn apply_change_set(
-        &mut self,
+        &self,
         change_set: &mut AiChangeSet,
         checkpoint_label: Option<&str>,
+    ) -> DcResult<AgentCheckpoint> {
+        self.apply_change_set_with_metadata(change_set, checkpoint_label, None, None, None, None)
+    }
+
+    /// Atomically applies accepted changes and links the created persistent checkpoint to
+    /// an agent session/message position for per-message rollback across restarts.
+    pub fn apply_change_set_with_metadata(
+        &self,
+        change_set: &mut AiChangeSet,
+        checkpoint_label: Option<&str>,
+        session_id: Option<String>,
+        message_id: Option<String>,
+        history_len: Option<usize>,
+        transcript_len: Option<usize>,
     ) -> DcResult<AgentCheckpoint> {
         if self.is_cancelled() {
             return Err(DcError::new(
@@ -1433,7 +1629,14 @@ impl AgentSessionEngine {
         let label = checkpoint_label
             .map(str::to_string)
             .unwrap_or_else(|| format!("AI Agent: {}", change_set.title));
-        let checkpoint = self.create_checkpoint(label, &accepted_paths)?;
+        let checkpoint = self.create_message_checkpoint(
+            label,
+            &accepted_paths,
+            session_id,
+            message_id,
+            history_len,
+            transcript_len,
+        )?;
 
         for (abs_path, content) in planned_writes {
             if let Err(write_err) = atomic_write_bytes(&abs_path, content.as_bytes()) {
@@ -1460,7 +1663,7 @@ impl AgentSessionEngine {
     /// Restores every file tracked in `checkpoint_id` back to its pre-agent state
     /// (restoring existing files from `LocalHistoryStore` and removing newly created files).
     pub fn restore_checkpoint(&self, checkpoint_id: &str) -> DcResult<usize> {
-        let checkpoint = self.checkpoints.get(checkpoint_id).ok_or_else(|| {
+        let checkpoint = self.get_checkpoint(checkpoint_id).ok_or_else(|| {
             DcError::new(
                 DcErrorCode::NotFound,
                 format!("Agent checkpoint not found: {checkpoint_id}"),
@@ -1621,6 +1824,7 @@ impl AgentSessionEngine {
                 approved: true,
                 blocked_reason: None,
                 output_preview: Some(sanitized.chars().take(120).collect()),
+                approval_preview: None,
             };
             events.push(AgentEvent::ToolCallCompleted { call });
             file_originals.push((normalized, sanitized));
@@ -1726,6 +1930,7 @@ impl AgentSessionEngine {
                         approved: true,
                         blocked_reason: None,
                         output_preview: Some("Mock verification passed (exit 0)".to_string()),
+                        approval_preview: None,
                     };
                     events.push(AgentEvent::ToolCallCompleted { call });
                 }
@@ -2999,7 +3204,7 @@ mod tests {
         fs::write(&file_a, "export const a = 1;\n").expect("write a.ts");
         fs::write(&file_b, "export const b = 2;\n").expect("write b.ts");
 
-        let mut engine =
+        let engine =
             AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
                 .expect("init engine");
 
@@ -3422,7 +3627,7 @@ mod tests {
         let colliding_dir = src_dir.join("third_is_dir");
         fs::create_dir_all(&colliding_dir).expect("mkdir colliding_dir");
 
-        let mut engine =
+        let engine =
             AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
                 .expect("init engine");
 

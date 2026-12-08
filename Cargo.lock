@@ -754,10 +754,13 @@ version = "1.0.0"
 dependencies = [
  "dc-core",
  "dc-index",
+ "futures-util",
  "libc",
+ "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "ts-rs",

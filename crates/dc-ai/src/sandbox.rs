@@ -17,8 +17,12 @@
 //! to `ask`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Active OS sandbox backend detected for AI agent shell command execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
@@ -86,6 +90,364 @@ pub struct SandboxExecutionOutput {
     pub stderr: String,
     pub sandboxed: bool,
     pub backend: SandboxBackendKind,
+}
+
+const MAX_BACKGROUND_OUTPUT_BYTES: usize = 256 * 1024;
+static NEXT_BG_JOB_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Live snapshot of a background command executing inside the OS sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundJobSnapshot {
+    pub job_id: String,
+    pub command: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub sandboxed: bool,
+    pub backend: SandboxBackendKind,
+    pub truncated: bool,
+    pub killed: bool,
+}
+
+pub(crate) struct BgJobState {
+    command: String,
+    running: bool,
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    sandboxed: bool,
+    backend: SandboxBackendKind,
+    truncated: bool,
+    killed: bool,
+}
+
+impl BgJobState {
+    fn append_stdout(&mut self, chunk: &str) {
+        append_bounded(&mut self.stdout, chunk, &mut self.truncated);
+    }
+
+    fn append_stderr(&mut self, chunk: &str) {
+        append_bounded(&mut self.stderr, chunk, &mut self.truncated);
+    }
+}
+
+fn append_bounded(target: &mut String, chunk: &str, truncated: &mut bool) {
+    if chunk.is_empty() {
+        return;
+    }
+    if target.len().saturating_add(chunk.len()) <= MAX_BACKGROUND_OUTPUT_BYTES {
+        target.push_str(chunk);
+        return;
+    }
+    *truncated = true;
+    let remaining = MAX_BACKGROUND_OUTPUT_BYTES.saturating_sub(target.len());
+    if remaining > 0 {
+        let mut end = remaining.min(chunk.len());
+        while end > 0 && !chunk.is_char_boundary(end) {
+            end -= 1;
+        }
+        target.push_str(&chunk[..end]);
+    }
+}
+
+struct ManagedBgJob {
+    state: Arc<Mutex<BgJobState>>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
+    done_notify: Arc<Notify>,
+}
+
+/// Manages long-running background commands launched strictly inside the OS sandbox.
+///
+/// Automatically kills all running child processes on `kill_all()` or `Drop`.
+#[derive(Default)]
+pub struct BackgroundJobManager {
+    jobs: Mutex<HashMap<String, ManagedBgJob>>,
+}
+
+impl Drop for BackgroundJobManager {
+    fn drop(&mut self) {
+        self.kill_all();
+    }
+}
+
+impl BackgroundJobManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Spawns `program` with `args` inside the OS sandbox as a background job and returns its `job_id`.
+    pub async fn spawn(
+        &self,
+        policy: &SandboxPolicy,
+        program: &str,
+        args: &[String],
+    ) -> Result<BackgroundJobSnapshot, String> {
+        if program.trim().is_empty() || program.contains('\0') {
+            return Err("Command program must not be empty or contain NUL bytes".to_string());
+        }
+        if args.iter().any(|a| a.contains('\0')) {
+            return Err("Command arguments must not contain NUL bytes".to_string());
+        }
+
+        let job_id = format!("bg-{}", NEXT_BG_JOB_ID.fetch_add(1, Ordering::Relaxed));
+        let display_cmd = if args.is_empty() {
+            program.to_string()
+        } else {
+            format!("{program} {}", args.join(" "))
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(Notify::new());
+        let done_notify = Arc::new(Notify::new());
+
+        let state = platform::spawn_in_sandbox(
+            policy,
+            program,
+            args,
+            display_cmd,
+            Arc::clone(&cancel_flag),
+            Arc::clone(&cancel_notify),
+            Arc::clone(&done_notify),
+        )
+        .await?;
+
+        let snapshot = snapshot_from_state(&job_id, &state);
+        if let Ok(mut guard) = self.jobs.lock() {
+            guard.insert(
+                job_id,
+                ManagedBgJob {
+                    state,
+                    cancel_flag,
+                    cancel_notify,
+                    done_notify,
+                },
+            );
+        }
+        Ok(snapshot)
+    }
+
+    /// Returns the current output and lifecycle state of `job_id`, optionally waiting up to `wait_ms`
+    /// for completion or new output.
+    pub async fn get_output(
+        &self,
+        job_id: &str,
+        wait_ms: u64,
+    ) -> Result<BackgroundJobSnapshot, String> {
+        let (state, done_notify) = {
+            let guard = self
+                .jobs
+                .lock()
+                .map_err(|_| "Background job registry lock poisoned".to_string())?;
+            let job = guard
+                .get(job_id)
+                .ok_or_else(|| format!("Background command job not found: {job_id}"))?;
+            (Arc::clone(&job.state), Arc::clone(&job.done_notify))
+        };
+
+        let clamped_wait = wait_ms.min(10_000);
+        if clamped_wait > 0 {
+            let is_running = state.lock().map(|g| g.running).unwrap_or(false);
+            if is_running {
+                let notified = done_notify.notified();
+                let still_running = state.lock().map(|g| g.running).unwrap_or(false);
+                if still_running {
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(clamped_wait), notified).await;
+                }
+            }
+        }
+
+        Ok(snapshot_from_state(job_id, &state))
+    }
+
+    /// Terminates a single background job and returns its final snapshot.
+    pub async fn kill(&self, job_id: &str) -> Result<BackgroundJobSnapshot, String> {
+        let (state, cancel_flag, cancel_notify, done_notify) = {
+            let guard = self
+                .jobs
+                .lock()
+                .map_err(|_| "Background job registry lock poisoned".to_string())?;
+            let job = guard
+                .get(job_id)
+                .ok_or_else(|| format!("Background command job not found: {job_id}"))?;
+            (
+                Arc::clone(&job.state),
+                Arc::clone(&job.cancel_flag),
+                Arc::clone(&job.cancel_notify),
+                Arc::clone(&job.done_notify),
+            )
+        };
+
+        cancel_flag.store(true, Ordering::SeqCst);
+        cancel_notify.notify_waiters();
+        let is_running = state.lock().map(|g| g.running).unwrap_or(false);
+        if is_running {
+            let notified = done_notify.notified();
+            if state.lock().map(|g| g.running).unwrap_or(false) {
+                let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
+            }
+        }
+        Ok(snapshot_from_state(job_id, &state))
+    }
+
+    /// Signals every managed background job to terminate immediately.
+    pub fn kill_all(&self) {
+        if let Ok(guard) = self.jobs.lock() {
+            for job in guard.values() {
+                job.cancel_flag.store(true, Ordering::SeqCst);
+                job.cancel_notify.notify_waiters();
+            }
+        }
+    }
+}
+
+fn snapshot_from_state(job_id: &str, state: &Arc<Mutex<BgJobState>>) -> BackgroundJobSnapshot {
+    match state.lock() {
+        Ok(g) => BackgroundJobSnapshot {
+            job_id: job_id.to_string(),
+            command: g.command.clone(),
+            running: g.running,
+            exit_code: g.exit_code,
+            stdout: g.stdout.clone(),
+            stderr: g.stderr.clone(),
+            sandboxed: g.sandboxed,
+            backend: g.backend,
+            truncated: g.truncated,
+            killed: g.killed,
+        },
+        Err(_) => BackgroundJobSnapshot {
+            job_id: job_id.to_string(),
+            command: String::new(),
+            running: false,
+            exit_code: Some(-1),
+            stdout: String::new(),
+            stderr: "Background job state unavailable".to_string(),
+            sandboxed: false,
+            backend: SandboxBackendKind::Unavailable,
+            truncated: false,
+            killed: true,
+        },
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+async fn spawn_tokio_sandbox_child(
+    mut cmd: tokio::process::Command,
+    timeout: Duration,
+    backend: SandboxBackendKind,
+    sandboxed: bool,
+    display_cmd: String,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
+    done_notify: Arc<Notify>,
+) -> Result<Arc<Mutex<BgJobState>>, String> {
+    use tokio::io::AsyncReadExt;
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("Failed to spawn background sandboxed command: {err}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let state = Arc::new(Mutex::new(BgJobState {
+        command: display_cmd,
+        running: true,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        sandboxed,
+        backend,
+        truncated: false,
+        killed: false,
+    }));
+
+    let out_handle = stdout_pipe.map(|mut pipe| {
+        let st = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if let Ok(mut g) = st.lock() {
+                    g.append_stdout(&text);
+                }
+            }
+        })
+    });
+
+    let err_handle = stderr_pipe.map(|mut pipe| {
+        let st = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if let Ok(mut g) = st.lock() {
+                    g.append_stderr(&text);
+                }
+            }
+        })
+    });
+
+    let waiter_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let deadline = tokio::time::sleep(timeout);
+        tokio::pin!(deadline);
+
+        let (exit_code, killed) = loop {
+            if cancel_flag.load(Ordering::SeqCst) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                break (Some(-1), true);
+            }
+            tokio::select! {
+                biased;
+                _ = cancel_notify.notified() => {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        break (Some(-1), true);
+                    }
+                }
+                _ = &mut deadline => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    if let Ok(mut g) = waiter_state.lock() {
+                        g.append_stderr(&format!("\n[background command timed out after {}s]", timeout.as_secs()));
+                    }
+                    break (Some(-1), true);
+                }
+                status = child.wait() => {
+                    let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+                    break (Some(code), false);
+                }
+            }
+        };
+
+        if let Some(h) = out_handle {
+            let _ = h.await;
+        }
+        if let Some(h) = err_handle {
+            let _ = h.await;
+        }
+        if let Ok(mut g) = waiter_state.lock() {
+            g.running = false;
+            g.exit_code = exit_code;
+            g.killed = killed;
+        }
+        done_notify.notify_waiters();
+    });
+
+    Ok(state)
 }
 
 /// Escapes a path string for embedding inside a macOS Seatbelt (SBPL) string literal.
@@ -243,6 +605,51 @@ mod platform {
             sandboxed: true,
             backend: SandboxBackendKind::MacOsSeatbelt,
         })
+    }
+
+    pub async fn spawn_in_sandbox(
+        policy: &SandboxPolicy,
+        program: &str,
+        args: &[String],
+        display_cmd: String,
+        cancel_flag: Arc<AtomicBool>,
+        cancel_notify: Arc<Notify>,
+        done_notify: Arc<Notify>,
+    ) -> Result<Arc<Mutex<BgJobState>>, String> {
+        if !Path::new(SANDBOX_EXEC_BIN).is_file() {
+            return Err("macOS sandbox-exec is unavailable on this host".to_string());
+        }
+        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+            format!(
+                "Failed to canonicalize sandbox workspace root '{}': {err}",
+                policy.writable_root.display()
+            )
+        })?;
+        let profile = build_macos_seatbelt_profile(&canonical_root, policy.allow_network)?;
+
+        let mut cmd = Command::new(SANDBOX_EXEC_BIN);
+        cmd.arg("-p")
+            .arg(&profile)
+            .arg("--")
+            .arg(program)
+            .args(args)
+            .current_dir(&canonical_root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        spawn_tokio_sandbox_child(
+            cmd,
+            policy.timeout,
+            SandboxBackendKind::MacOsSeatbelt,
+            true,
+            display_cmd,
+            cancel_flag,
+            cancel_notify,
+            done_notify,
+        )
+        .await
     }
 }
 
@@ -675,6 +1082,104 @@ mod platform {
 
         Err("No Linux OS sandbox (bwrap or Landlock) is available on this host".to_string())
     }
+
+    pub async fn spawn_in_sandbox(
+        policy: &SandboxPolicy,
+        program: &str,
+        args: &[String],
+        display_cmd: String,
+        cancel_flag: Arc<AtomicBool>,
+        cancel_notify: Arc<Notify>,
+        done_notify: Arc<Notify>,
+    ) -> Result<Arc<Mutex<BgJobState>>, String> {
+        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+            format!(
+                "Failed to canonicalize sandbox workspace root '{}': {err}",
+                policy.writable_root.display()
+            )
+        })?;
+
+        if let Some(bwrap) = find_verified_bwrap_binary() {
+            let mut cmd = Command::new(&bwrap);
+            cmd.arg("--ro-bind")
+                .arg("/")
+                .arg("/")
+                .arg("--dev")
+                .arg("/dev")
+                .arg("--proc")
+                .arg("/proc")
+                .arg("--bind")
+                .arg(&canonical_root)
+                .arg(&canonical_root)
+                .arg("--chdir")
+                .arg(&canonical_root)
+                .arg("--die-with-parent")
+                .arg("--new-session");
+            if !policy.allow_network {
+                cmd.arg("--unshare-net");
+            }
+            cmd.arg("--")
+                .arg(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+
+            return spawn_tokio_sandbox_child(
+                cmd,
+                policy.timeout,
+                SandboxBackendKind::LinuxBubblewrap,
+                true,
+                display_cmd,
+                cancel_flag,
+                cancel_notify,
+                done_notify,
+            )
+            .await;
+        }
+
+        if let Some(abi) = detect_landlock_abi_version() {
+            let isolates_network = abi >= 4;
+            if !policy.allow_network && !isolates_network {
+                return Err(format!(
+                    "Linux Landlock ABI v{abi} lacks TCP network isolation (requires ABI v4+ or bubblewrap); refusing to claim full sandbox isolation"
+                ));
+            }
+            let landlock_plan = prepare_landlock_plan(&canonical_root, policy.allow_network, abi)?;
+            let mut std_cmd = std::process::Command::new(program);
+            std_cmd
+                .args(args)
+                .current_dir(&canonical_root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            use std::os::unix::process::CommandExt;
+            // SAFETY: `landlock_plan` pre-allocates all `CString` paths in the parent before
+            // `fork()`; `apply_landlock_plan_in_child` performs zero heap allocations and calls
+            // only async-signal-safe syscalls (`open`, `close`, `prctl`, `landlock_*`).
+            unsafe {
+                std_cmd.pre_exec(move || apply_landlock_plan_in_child(&landlock_plan));
+            }
+            let mut cmd = Command::from(std_cmd);
+            cmd.kill_on_drop(true);
+
+            return spawn_tokio_sandbox_child(
+                cmd,
+                policy.timeout,
+                SandboxBackendKind::LinuxLandlock,
+                true,
+                display_cmd,
+                cancel_flag,
+                cancel_notify,
+                done_notify,
+            )
+            .await;
+        }
+
+        Err("No Linux OS sandbox (bwrap or Landlock) is available on this host".to_string())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -780,6 +1285,7 @@ mod platform {
         program: &str,
         args: &[String],
         timeout: Duration,
+        cancel_flag: Option<&AtomicBool>,
     ) -> Result<SandboxExecutionOutput, String> {
         // 1. Open current process token and derive a restricted token dropping all privileges.
         let mut proc_token: HANDLE = std::ptr::null_mut();
@@ -993,18 +1499,34 @@ mod platform {
             buf
         });
 
-        let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
-        // SAFETY: `child_proc.0` is valid.
-        let wait_rc = unsafe { WaitForSingleObject(child_proc.0, wait_ms) };
-        if wait_rc != WAIT_OBJECT_0 {
-            // SAFETY: Terminate entire job tree on timeout.
-            unsafe {
-                TerminateJobObject(job.0, 1);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                // SAFETY: Terminate entire job tree on explicit cancellation.
+                unsafe {
+                    TerminateJobObject(job.0, 1);
+                }
+                return Err(format!(
+                    "Windows restricted-job command '{program}' cancelled"
+                ));
             }
-            return Err(format!(
-                "Windows restricted-job command '{program}' timed out after {}s",
-                timeout.as_secs()
-            ));
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                // SAFETY: Terminate entire job tree on timeout.
+                unsafe {
+                    TerminateJobObject(job.0, 1);
+                }
+                return Err(format!(
+                    "Windows restricted-job command '{program}' timed out after {}s",
+                    timeout.as_secs()
+                ));
+            }
+            let slice_ms = u32::try_from((deadline - now).as_millis().min(100)).unwrap_or(100);
+            // SAFETY: `child_proc.0` is valid.
+            let wait_rc = unsafe { WaitForSingleObject(child_proc.0, slice_ms) };
+            if wait_rc == WAIT_OBJECT_0 {
+                break;
+            }
         }
 
         let mut exit_code: u32 = 1;
@@ -1043,10 +1565,71 @@ mod platform {
         let owned_args = args.to_vec();
         let timeout = policy.timeout;
         tokio::task::spawn_blocking(move || {
-            run_in_restricted_job_blocking(&canonical_root, &prog, &owned_args, timeout)
+            run_in_restricted_job_blocking(&canonical_root, &prog, &owned_args, timeout, None)
         })
         .await
         .map_err(|err| format!("Windows sandbox worker join error: {err}"))?
+    }
+
+    pub async fn spawn_in_sandbox(
+        policy: &SandboxPolicy,
+        program: &str,
+        args: &[String],
+        display_cmd: String,
+        cancel_flag: Arc<AtomicBool>,
+        _cancel_notify: Arc<Notify>,
+        done_notify: Arc<Notify>,
+    ) -> Result<Arc<Mutex<BgJobState>>, String> {
+        let canonical_root = std::fs::canonicalize(&policy.writable_root).map_err(|err| {
+            format!(
+                "Failed to canonicalize sandbox workspace root '{}': {err}",
+                policy.writable_root.display()
+            )
+        })?;
+        let state = Arc::new(Mutex::new(BgJobState {
+            command: display_cmd,
+            running: true,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            sandboxed: false,
+            backend: SandboxBackendKind::WindowsRestrictedJob,
+            truncated: false,
+            killed: false,
+        }));
+        let state_bg = Arc::clone(&state);
+        let prog = program.to_string();
+        let owned_args = args.to_vec();
+        let timeout = policy.timeout;
+
+        tokio::task::spawn_blocking(move || {
+            let outcome = run_in_restricted_job_blocking(
+                &canonical_root,
+                &prog,
+                &owned_args,
+                timeout,
+                Some(&cancel_flag),
+            );
+            if let Ok(mut g) = state_bg.lock() {
+                match outcome {
+                    Ok(out) => {
+                        g.append_stdout(&out.stdout);
+                        g.append_stderr(&out.stderr);
+                        g.exit_code = Some(out.exit_code);
+                        g.killed = cancel_flag.load(Ordering::SeqCst);
+                    }
+                    Err(err_msg) => {
+                        g.append_stderr(&err_msg);
+                        g.exit_code = Some(-1);
+                        g.killed = true;
+                    }
+                }
+                g.running = false;
+            }
+            done_notify.notify_waiters();
+        });
+
+        Ok(state)
     }
 }
 
@@ -1069,6 +1652,18 @@ mod platform {
         _program: &str,
         _args: &[String],
     ) -> Result<SandboxExecutionOutput, String> {
+        Err("OS command sandbox is unavailable on this platform".to_string())
+    }
+
+    pub async fn spawn_in_sandbox(
+        _policy: &SandboxPolicy,
+        _program: &str,
+        _args: &[String],
+        _display_cmd: String,
+        _cancel_flag: Arc<AtomicBool>,
+        _cancel_notify: Arc<Notify>,
+        _done_notify: Arc<Notify>,
+    ) -> Result<Arc<Mutex<BgJobState>>, String> {
         Err("OS command sandbox is unavailable on this platform".to_string())
     }
 }

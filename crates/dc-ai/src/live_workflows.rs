@@ -3,10 +3,14 @@
 //! and `dc-index`-grounded Codebase Q&A (`crates/dc-ai`).
 
 use crate::agent::{
-    AgentEvent, AgentPlanStep, AgentSessionEngine, AgentStepStatus, AgentToolCall, AgentToolKind,
-    AiChangeSet, AiCodeReviewFinding, AiFilePatch, AiIgnoreRules, CodeCitation, CodebaseQaAnswer,
-    ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
-    classify_terminal_command_risk, estimate_tokens, redact_agent_secrets,
+    AgentCheckpoint, AgentEvent, AgentPlanStep, AgentSessionEngine, AgentToolKind, AiChangeSet,
+    AiCodeReviewFinding, AiIgnoreRules, CodeCitation, CodebaseQaAnswer, ReviewCategory,
+    ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary, classify_terminal_command_risk,
+    estimate_tokens, redact_agent_secrets,
+};
+use crate::agent_loop::{AgentLoopV2Context, AgentLoopV2Request, run_agent_loop_v2};
+use crate::agent_session::{
+    AgentBudgetConfig, AgentBudgetStatus, AgentMode, AgentPlanState, AgentTranscriptEntry,
 };
 use crate::catalog::embedded_model_catalog;
 use crate::claude_cli::{stream_claude_cli_chat, stream_claude_cli_chat_with_options};
@@ -14,10 +18,9 @@ use crate::mcp::McpClientManager;
 use crate::models::{
     AiStreamChunk, AiUsageMetrics, AiWorkflow, ApiProviderConfig, ChatContentBlock, ChatMessage,
     ChatRole, ChatToolEvent, ChatToolEventStatus, ContextBundle, ContextItem, ContextItemKind,
-    HttpProviderConfig, InlineCodeResult, QuickAiActionKind, ResolvedAiRoute, ThinkingConfig,
+    InlineCodeResult, QuickAiActionKind, ResolvedAiRoute, ThinkingConfig,
 };
 use crate::providers::{AiChatRequest, build_quick_action_prompt, collect_project_rule_files};
-use crate::sandbox::{SandboxBackendKind, SandboxPolicy, execute_in_sandbox};
 use crate::transport::{AiHttpTransport, AiStreamResult, CancellationHandle, LlmToolSpec};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
@@ -28,16 +31,9 @@ use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::process::Stdio;
-use std::time::Duration;
-use tokio::process::Command;
 
-const MAX_AGENT_TURNS: usize = 8;
 const MAX_CHAT_TOOL_ROUNDS: usize = 6;
 const MAX_TOOL_OUTPUT_CHARS: usize = 12_000;
-const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 30;
-const MAX_COMMAND_TIMEOUT_SECS: u64 = 120;
-const MAX_LIST_FILES: usize = 200;
 const MAX_QA_CITATIONS: usize = 8;
 const MAX_SNIPPET_CHARS: usize = 200;
 
@@ -48,29 +44,40 @@ When read-only workspace tools are available (`read_file`, `search_workspace`, `
 Never fabricate file contents you have not read.";
 
 /// Async approval callback invoked whenever the agent requests a non-auto-approved tool.
-pub type AsyncToolApprover =
-    Box<dyn Fn(AgentToolCall) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+pub type AsyncToolApprover = Box<
+    dyn Fn(crate::agent::AgentToolCall) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
+>;
 
-/// Result of a real multi-step LLM agent session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Result of a real multi-step LLM agent session (Agent-Loop v2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveAgentSessionResult {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub mode: AgentMode,
+    #[serde(default)]
+    pub plan_state: AgentPlanState,
     pub plan: Vec<AgentPlanStep>,
     pub events: Vec<AgentEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub change_set: Option<AiChangeSet>,
     pub budget: TokenBudgetSummary,
+    #[serde(default)]
+    pub budget_status: AgentBudgetStatus,
     pub usage: AiUsageMetrics,
     pub blocked_tools: Vec<AgentToolKind>,
     pub cancelled: bool,
     pub assistant_summary: String,
+    #[serde(default)]
+    pub transcript: Vec<AgentTranscriptEntry>,
+    #[serde(default)]
+    pub checkpoints: Vec<AgentCheckpoint>,
 }
 
-/// Runs a real multi-step LLM tool-calling agent session against `provider_config`.
-///
-/// Built-in tools: `read_file`, `search_workspace` (`dc-index` FTS5 + symbols), `list_files`,
-/// `propose_edit` (staged into Diff Review queue), `run_command` (strictly gated on Workspace
-/// Trust + approval + bounded timeout), plus any active tools discovered on `mcp_manager`.
+/// Runs a real multi-step LLM tool-calling agent session against `provider_config`
+/// by delegating to Agent-Loop v2 ([`run_agent_loop_v2`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_live_agent_session<F>(
     engine: &AgentSessionEngine,
@@ -83,681 +90,31 @@ pub async fn run_live_agent_session<F>(
     max_tokens: usize,
     cancel: &CancellationHandle,
     approver: Option<&AsyncToolApprover>,
-    mut emit: F,
+    emit: F,
 ) -> DcResult<LiveAgentSessionResult>
 where
-    F: FnMut(AgentEvent),
+    F: FnMut(AgentEvent) + Send,
 {
-    let (clean_goal, goal_redactions) = redact_agent_secrets(goal.trim());
-    if clean_goal.is_empty() {
-        return Err(DcError::new(
-            DcErrorCode::InvalidInput,
-            "Agent goal must not be empty",
-        ));
-    }
-
-    // Type-safe capability gate: CLI providers (e.g. ClaudeCodeCli) can never enter the HTTP agent loop.
-    let http_cfg =
-        HttpProviderConfig::try_from_for_workflow(provider_config, AiWorkflow::AgentLoop)?;
-
-    let mut events: Vec<AgentEvent> = Vec::new();
-    let mut blocked_tools: Vec<AgentToolKind> = Vec::new();
-    let mut patches: Vec<AiFilePatch> = Vec::new();
-    let mut total_input: u64 = 0;
-    let mut total_output: u64 = 0;
-    let mut total_cache_create: u64 = 0;
-    let mut total_cache_read: u64 = 0;
-    let mut total_thinking: u64 = 0;
-    let mut total_tokens_sum: u64 = 0;
-    let mut total_cost: f64 = 0.0;
-    let mut has_cost = false;
-    let mut all_costs_known = true;
-    let mut excluded_by_ignore: usize = 0;
-    let mut redacted_secrets: usize = goal_redactions;
-    let mut estimated_used_tokens: usize = estimate_tokens(&clean_goal);
-
-    let mut plan = vec![
-        AgentPlanStep {
-            id: "step-1".to_string(),
-            title: "Inspect workspace & gather context".to_string(),
-            status: AgentStepStatus::InProgress,
-            tool: Some(AgentToolKind::SearchWorkspace),
-            detail: Some(clean_goal.clone()),
-        },
-        AgentPlanStep {
-            id: "step-2".to_string(),
-            title: "Propose targeted edits for review".to_string(),
-            status: AgentStepStatus::Pending,
-            tool: Some(AgentToolKind::ProposeEdit),
-            detail: None,
-        },
-        AgentPlanStep {
-            id: "step-3".to_string(),
-            title: "Verify & summarize changes".to_string(),
-            status: AgentStepStatus::Pending,
-            tool: Some(AgentToolKind::RunShellCommand),
-            detail: None,
-        },
-    ];
-
-    let mut push_event = |ev: AgentEvent| {
-        events.push(ev.clone());
-        emit(ev);
+    let mut req = AgentLoopV2Request::new("agent-session", goal);
+    req.budget = AgentBudgetConfig {
+        max_tokens: (max_tokens as u64).max(1),
+        ..AgentBudgetConfig::default()
     };
-
-    push_event(AgentEvent::PlanUpdated {
-        steps: plan.clone(),
-    });
-
-    // Build tool catalog (built-in IDE tools + active MCP server tools).
-    let mut tools = builtin_agent_tool_specs();
-    let mut mcp_tool_map: Vec<(String, String, String)> = Vec::new();
-    if let Some(mgr) = mcp_manager {
-        for mcp_tool in mgr.list_all_cached_tools().await {
-            let exposed_name = format!("mcp__{}__{}", mcp_tool.server_id, mcp_tool.name);
-            tools.push(LlmToolSpec {
-                name: exposed_name.clone(),
-                description: format!("[MCP {}] {}", mcp_tool.server_id, mcp_tool.description),
-                input_schema: mcp_tool.input_schema,
-            });
-            mcp_tool_map.push((exposed_name, mcp_tool.server_id, mcp_tool.name));
-        }
-    }
-
-    let system_prompt = format!(
-        "You are Dev Commander's autonomous IDE coding agent operating on workspace `{}`. \
-         Workspace trusted: {}. \
-         Use tools to inspect files (`read_file`, `search_workspace`, `list_files`), propose \
-         multi-file edits via `propose_edit` (providing full proposed file content so the IDE \
-         can compute reviewable hunks), and optionally run verification commands via `run_command`. \
-         Never invent file contents you have not read. Keep responses concise and grounded.",
-        engine.workspace_root().display(),
-        engine.workspace_trusted()
-    );
-
-    let mut messages = vec![ChatMessage::text(
-        "agent-user-0",
-        ChatRole::User,
-        clean_goal.clone(),
-        "",
-    )];
-
-    let catalog_entry = embedded_model_catalog()
-        .find_model(http_cfg.http_kind().as_provider_kind(), http_cfg.model());
-    let catalog_max_tokens = embedded_model_catalog()
-        .default_max_tokens_for(http_cfg.http_kind().as_provider_kind(), http_cfg.model());
-    let agent_thinking = catalog_entry
-        .filter(|e| e.thinking_mode != crate::catalog::ModelThinkingMode::None)
-        .map(|_| ThinkingConfig {
-            enabled: true,
-            effort: crate::models::ThinkingEffort::Medium,
-            budget_tokens: None,
-        });
-
-    let mut final_summary = String::new();
-    let mut turn_counter: usize = 0;
-
-    for turn in 0..MAX_AGENT_TURNS {
-        turn_counter = turn + 1;
-        if cancel.is_cancelled() || engine.is_cancelled() {
-            for step in &mut plan {
-                if matches!(
-                    step.status,
-                    AgentStepStatus::Pending | AgentStepStatus::InProgress
-                ) {
-                    step.status = AgentStepStatus::Cancelled;
-                }
-            }
-            push_event(AgentEvent::Cancelled {
-                reason: "Agent cancelled by user".to_string(),
-            });
-            return Ok(LiveAgentSessionResult {
-                plan,
-                events,
-                change_set: (!patches.is_empty())
-                    .then(|| AiChangeSet::new(clean_goal.clone(), "Partial agent edits", patches)),
-                budget: TokenBudgetSummary {
-                    used_tokens: estimated_used_tokens,
-                    max_tokens,
-                    excluded_by_ignore,
-                    redacted_secrets,
-                },
-                usage: finalize_usage_detailed(
-                    total_input,
-                    total_output,
-                    total_cache_create,
-                    total_cache_read,
-                    total_thinking,
-                    total_tokens_sum,
-                    (has_cost && all_costs_known).then_some(total_cost),
-                ),
-                blocked_tools,
-                cancelled: true,
-                assistant_summary: "Cancelled by user.".to_string(),
-            });
-        }
-
-        let chat_req = AiChatRequest {
-            model: String::new(),
-            system_prompt: Some(system_prompt.clone()),
-            messages: messages.clone(),
-            context: ContextBundle::default(),
-            tools: tools.clone(),
-            max_tokens: Some(catalog_max_tokens),
-            temperature: Some(0.1),
-            thinking: agent_thinking.clone(),
-            enable_prompt_caching: true,
-            gemini_cached_content: None,
-            stream: true,
-        };
-
-        let mut streamed_any_delta = false;
-        let turn_output = match transport
-            .stream_chat_with_tools(
-                &http_cfg,
-                &chat_req,
-                &tools,
-                api_key,
-                Some(engine.ignore_rules()),
-                cancel,
-                |chunk| {
-                    if !chunk.delta_text.is_empty() {
-                        streamed_any_delta = true;
-                        push_event(AgentEvent::MessageDelta {
-                            text: chunk.delta_text,
-                        });
-                    }
-                },
-            )
-            .await
-        {
-            Ok(out) => out,
-            Err(err) if err.code == DcErrorCode::Cancelled => {
-                push_event(AgentEvent::Cancelled {
-                    reason: err.message,
-                });
-                return Ok(LiveAgentSessionResult {
-                    plan,
-                    events,
-                    change_set: (!patches.is_empty()).then(|| {
-                        AiChangeSet::new(clean_goal.clone(), "Partial agent edits", patches)
-                    }),
-                    budget: TokenBudgetSummary {
-                        used_tokens: estimated_used_tokens,
-                        max_tokens,
-                        excluded_by_ignore,
-                        redacted_secrets,
-                    },
-                    usage: finalize_usage_detailed(
-                        total_input,
-                        total_output,
-                        total_cache_create,
-                        total_cache_read,
-                        total_thinking,
-                        total_tokens_sum,
-                        (has_cost && all_costs_known).then_some(total_cost),
-                    ),
-                    blocked_tools,
-                    cancelled: true,
-                    assistant_summary: "Cancelled.".to_string(),
-                });
-            }
-            Err(err) => {
-                push_event(AgentEvent::Error {
-                    message: err.message.clone(),
-                });
-                return Err(err);
-            }
-        };
-
-        excluded_by_ignore = excluded_by_ignore.saturating_add(turn_output.excluded_by_ignore);
-        redacted_secrets = redacted_secrets.saturating_add(turn_output.redacted_secrets);
-        if let Some(i) = turn_output.usage.input_tokens {
-            total_input = total_input.saturating_add(i);
-        }
-        if let Some(o) = turn_output.usage.output_tokens {
-            total_output = total_output.saturating_add(o);
-        }
-        if let Some(cc) = turn_output.usage.cache_creation_input_tokens {
-            total_cache_create = total_cache_create.saturating_add(cc);
-        }
-        if let Some(cr) = turn_output.usage.cache_read_input_tokens {
-            total_cache_read = total_cache_read.saturating_add(cr);
-        }
-        if let Some(th) = turn_output.usage.thinking_tokens {
-            total_thinking = total_thinking.saturating_add(th);
-        }
-        let turn_total = embedded_model_catalog()
-            .resolve_total_tokens(
-                Some(http_cfg.http_kind().as_provider_kind()),
-                http_cfg.model(),
-                &turn_output.usage,
-            )
-            .unwrap_or(0);
-        total_tokens_sum = total_tokens_sum.saturating_add(turn_total);
-        if let Some(c) = turn_output.usage.estimated_cost_usd {
-            total_cost += c;
-            has_cost = true;
-        } else if turn_output.usage.total_tokens.unwrap_or(0) > 0 && !turn_output.usage.cost_known {
-            all_costs_known = false;
-        }
-
-        if !turn_output.assistant_text.trim().is_empty() {
-            final_summary = turn_output.assistant_text.clone();
-            estimated_used_tokens =
-                estimated_used_tokens.saturating_add(estimate_tokens(&turn_output.assistant_text));
-            if !streamed_any_delta {
-                push_event(AgentEvent::MessageDelta {
-                    text: turn_output.assistant_text.clone(),
-                });
-            }
-        }
-
-        if !turn_output.assistant_text.is_empty() || !turn_output.content_blocks.is_empty() {
-            messages.push(ChatMessage {
-                id: format!("agent-asst-{turn}"),
-                role: ChatRole::Assistant,
-                content: turn_output.assistant_text.clone(),
-                timestamp: String::new(),
-                blocks: turn_output.content_blocks.clone(),
-            });
-        }
-
-        if turn_output.tool_calls.is_empty() {
-            break;
-        }
-
-        let mut tool_results_summary = Vec::new();
-        let mut tool_result_blocks = Vec::new();
-
-        for call_req in turn_output.tool_calls {
-            let tool_kind = map_tool_name_to_kind(&call_req.name);
-            let mut call_record = AgentToolCall {
-                id: call_req.id.clone(),
-                tool: tool_kind,
-                arguments: call_req.arguments.clone(),
-                approved: false,
-                blocked_reason: None,
-                output_preview: None,
-            };
-
-            // 1. Check Workspace Trust unconditionally first.
-            if !engine.workspace_trusted() && tool_kind.requires_workspace_trust() {
-                let reason = format!(
-                    "Tool '{}' is blocked in Restricted Mode because the workspace is untrusted.",
-                    call_req.name
-                );
-                blocked_tools.push(tool_kind);
-                push_event(AgentEvent::ToolCallBlocked {
-                    call_id: call_record.id.clone(),
-                    tool: tool_kind,
-                    reason: reason.clone(),
-                });
-                let msg = format!("Tool `{}` BLOCKED: {reason}", call_req.name);
-                tool_results_summary.push(msg.clone());
-                tool_result_blocks.push(ChatContentBlock::ToolResult {
-                    tool_use_id: call_req.id.clone(),
-                    tool_name: Some(call_req.name.clone()),
-                    content: msg,
-                    is_error: true,
-                });
-                continue;
-            }
-
-            // 2. Check Approval Policy (including command allowlist & sandbox availability)
-            // and invoke interactive approver if required.
-            let auth_check = if call_req.name == "run_command" {
-                let program = call_req
-                    .arguments
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let args: Vec<String> = call_req
-                    .arguments
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToOwned::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                engine.authorize_command(program, &args, false)
-            } else {
-                engine.authorize_tool(tool_kind, false)
-            };
-            let approved = match auth_check {
-                Ok(()) => true,
-                Err(_) => {
-                    push_event(AgentEvent::ToolCallRequested {
-                        call: call_record.clone(),
-                    });
-                    if let Some(cb) = approver {
-                        cb(call_record.clone()).await
-                    } else {
-                        false
-                    }
-                }
-            };
-
-            if !approved {
-                let reason = format!("Tool '{}' was not approved by user.", call_req.name);
-                blocked_tools.push(tool_kind);
-                push_event(AgentEvent::ToolCallBlocked {
-                    call_id: call_record.id.clone(),
-                    tool: tool_kind,
-                    reason: reason.clone(),
-                });
-                let msg = format!("Tool `{}` REJECTED: {reason}", call_req.name);
-                tool_results_summary.push(msg.clone());
-                tool_result_blocks.push(ChatContentBlock::ToolResult {
-                    tool_use_id: call_req.id.clone(),
-                    tool_name: Some(call_req.name.clone()),
-                    content: msg,
-                    is_error: true,
-                });
-                continue;
-            }
-
-            call_record.approved = true;
-
-            // Execute the requested real tool!
-            let tool_output = match call_req.name.as_str() {
-                "read_file" => {
-                    let path = call_req
-                        .arguments
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if engine.is_path_ignored(path) {
-                        excluded_by_ignore = excluded_by_ignore.saturating_add(1);
-                        Err("File excluded by .dcaiignore / .aiignore".to_string())
-                    } else {
-                        match engine.read_workspace_file_sanitized(path) {
-                            Ok((content, redactions)) => {
-                                redacted_secrets = redacted_secrets.saturating_add(redactions);
-                                Ok(truncate_tool_output(&content))
-                            }
-                            Err(e) => Err(e.message),
-                        }
-                    }
-                }
-                "search_workspace" => {
-                    let query = call_req
-                        .arguments
-                        .get("query")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let limit = call_req
-                        .arguments
-                        .get("limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(15) as usize;
-                    match search_workspace_with_index(
-                        engine.workspace_root(),
-                        engine.ignore_rules(),
-                        index_db_path,
-                        query,
-                        limit.clamp(1, 50),
-                    ) {
-                        Ok((hits_text, ignored_cnt, redactions)) => {
-                            excluded_by_ignore = excluded_by_ignore.saturating_add(ignored_cnt);
-                            redacted_secrets = redacted_secrets.saturating_add(redactions);
-                            Ok(truncate_tool_output(&hits_text))
-                        }
-                        Err(e) => Err(e.message),
-                    }
-                }
-                "list_files" => {
-                    let subpath = call_req
-                        .arguments
-                        .get("path")
-                        .or_else(|| call_req.arguments.get("subpath"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(".");
-                    let limit = call_req
-                        .arguments
-                        .get("limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(100) as usize;
-                    match list_workspace_files_sanitized(
-                        engine,
-                        subpath,
-                        limit.clamp(1, MAX_LIST_FILES),
-                    ) {
-                        Ok((listing, ignored_cnt)) => {
-                            excluded_by_ignore = excluded_by_ignore.saturating_add(ignored_cnt);
-                            Ok(listing)
-                        }
-                        Err(e) => Err(e.message),
-                    }
-                }
-                "propose_edit" => {
-                    plan[0].status = AgentStepStatus::Completed;
-                    plan[1].status = AgentStepStatus::InProgress;
-                    let file_path = call_req
-                        .arguments
-                        .get("file_path")
-                        .or_else(|| call_req.arguments.get("filePath"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let proposed = call_req
-                        .arguments
-                        .get("proposed_content")
-                        .or_else(|| call_req.arguments.get("proposedContent"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if file_path.trim().is_empty() {
-                        Err("propose_edit requires a non-empty file_path".to_string())
-                    } else if engine.is_path_ignored(file_path) {
-                        excluded_by_ignore = excluded_by_ignore.saturating_add(1);
-                        Err("Refusing to edit file excluded by .dcaiignore / .aiignore".to_string())
-                    } else {
-                        match engine.resolve_confined_path(file_path) {
-                            Ok(abs) => {
-                                let original = if abs.is_file() {
-                                    fs::read_to_string(&abs).unwrap_or_default()
-                                } else {
-                                    String::new()
-                                };
-                                let patch = AiFilePatch::from_contents(
-                                    file_path.to_string(),
-                                    original,
-                                    proposed.to_string(),
-                                );
-                                let msg = format!(
-                                    "Staged patch for {} (+{} / -{}, {} hunk(s))",
-                                    patch.file_path,
-                                    patch.added_lines,
-                                    patch.removed_lines,
-                                    patch.hunks.len()
-                                );
-                                patches.push(patch);
-                                plan[1].status = AgentStepStatus::Completed;
-                                Ok(msg)
-                            }
-                            Err(e) => Err(e.message),
-                        }
-                    }
-                }
-                "run_command" => {
-                    plan[2].status = AgentStepStatus::InProgress;
-                    let program = call_req
-                        .arguments
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    let args: Vec<String> = call_req
-                        .arguments
-                        .get("args")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(ToOwned::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let timeout_secs = call_req
-                        .arguments
-                        .get("timeout_secs")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS)
-                        .clamp(1, MAX_COMMAND_TIMEOUT_SECS);
-                    match execute_sandboxed_agent_command(
-                        engine,
-                        program,
-                        &args,
-                        Duration::from_secs(timeout_secs),
-                    )
-                    .await
-                    {
-                        Ok(out) => {
-                            plan[2].status = AgentStepStatus::Completed;
-                            Ok(truncate_tool_output(&out))
-                        }
-                        Err(err_msg) => {
-                            plan[2].status = AgentStepStatus::Failed;
-                            Err(err_msg)
-                        }
-                    }
-                }
-                other => {
-                    if let (Some(mgr), Some((_, server_id, tool_name))) = (
-                        mcp_manager,
-                        mcp_tool_map.iter().find(|(exposed, _, _)| exposed == other),
-                    ) {
-                        match mgr
-                            .call_tool(server_id, tool_name, call_req.arguments.clone())
-                            .await
-                        {
-                            Ok(res) => Ok(truncate_tool_output(&res.content_text)),
-                            Err(e) => Err(e.message),
-                        }
-                    } else {
-                        Err(format!("Unknown agent tool: {other}"))
-                    }
-                }
-            };
-
-            match tool_output {
-                Ok(out) => {
-                    let preview: String = out.chars().take(240).collect();
-                    call_record.output_preview = Some(preview);
-                    push_event(AgentEvent::ToolCallCompleted { call: call_record });
-                    estimated_used_tokens =
-                        estimated_used_tokens.saturating_add(estimate_tokens(&out));
-                    tool_results_summary.push(format!("Tool `{}` result:\n{out}", call_req.name));
-                    tool_result_blocks.push(ChatContentBlock::ToolResult {
-                        tool_use_id: call_req.id.clone(),
-                        tool_name: Some(call_req.name.clone()),
-                        content: out,
-                        is_error: false,
-                    });
-                }
-                Err(err_msg) => {
-                    call_record.blocked_reason = Some(err_msg.clone());
-                    push_event(AgentEvent::ToolCallBlocked {
-                        call_id: call_record.id,
-                        tool: tool_kind,
-                        reason: err_msg.clone(),
-                    });
-                    tool_results_summary.push(format!("Tool `{}` error: {err_msg}", call_req.name));
-                    tool_result_blocks.push(ChatContentBlock::ToolResult {
-                        tool_use_id: call_req.id.clone(),
-                        tool_name: Some(call_req.name.clone()),
-                        content: err_msg,
-                        is_error: true,
-                    });
-                }
-            }
-        }
-
-        messages.push(ChatMessage {
-            id: format!("agent-tool-results-{turn}"),
-            role: ChatRole::User,
-            content: format!(
-                "Tool execution results (turn {}):\n\n{}",
-                turn + 1,
-                tool_results_summary.join("\n\n---\n\n")
-            ),
-            timestamp: String::new(),
-            blocks: tool_result_blocks,
-        });
-    }
-
-    // Finalize plan states.
-    if plan[0].status == AgentStepStatus::InProgress {
-        plan[0].status = AgentStepStatus::Completed;
-    }
-    if plan[1].status == AgentStepStatus::Pending {
-        plan[1].status = if patches.is_empty() {
-            AgentStepStatus::Skipped
-        } else {
-            AgentStepStatus::Completed
-        };
-    }
-    if plan[2].status == AgentStepStatus::Pending {
-        plan[2].status = AgentStepStatus::Completed;
-    }
-    push_event(AgentEvent::PlanUpdated {
-        steps: plan.clone(),
-    });
-
-    let change_set = if patches.is_empty() {
-        None
-    } else {
-        let cs = AiChangeSet::new(
-            clean_goal.clone(),
-            format!(
-                "Proposed {} file edit(s) across {turn_counter} turn(s)",
-                patches.len()
-            ),
-            patches,
-        );
-        push_event(AgentEvent::ChangeSetProposed {
-            change_set: cs.clone(),
-        });
-        Some(cs)
+    let ctx = AgentLoopV2Context {
+        engine,
+        provider_config,
+        api_key,
+        transport,
+        mcp_manager,
+        index_db_path,
+        tool_host: None,
+        session_store: None,
+        cancel,
+        tool_approver: approver,
+        plan_approver: None,
+        budget_approver: None,
     };
-
-    if final_summary.trim().is_empty() {
-        final_summary = format!(
-            "Completed agent run for \"{}\" ({} file patch(es) staged).",
-            clean_goal,
-            change_set.as_ref().map_or(0, |cs| cs.files.len())
-        );
-    }
-    push_event(AgentEvent::Completed {
-        summary: final_summary.clone(),
-    });
-
-    Ok(LiveAgentSessionResult {
-        plan,
-        events,
-        change_set,
-        budget: TokenBudgetSummary {
-            used_tokens: estimated_used_tokens,
-            max_tokens,
-            excluded_by_ignore,
-            redacted_secrets,
-        },
-        usage: finalize_usage_detailed(
-            total_input,
-            total_output,
-            total_cache_create,
-            total_cache_read,
-            total_thinking,
-            total_tokens_sum,
-            (has_cost && all_costs_known).then_some(total_cost),
-        ),
-        blocked_tools,
-        cancelled: false,
-        assistant_summary: final_summary,
-    })
+    run_agent_loop_v2(req, ctx, emit).await
 }
 
 /// Executes a streaming AI Chat turn with configurable system prompt, automatic workspace
@@ -1821,81 +1178,6 @@ fn list_workspace_symbols(
     }
 }
 
-fn builtin_agent_tool_specs() -> Vec<LlmToolSpec> {
-    vec![
-        LlmToolSpec {
-            name: "read_file".to_string(),
-            description: "Reads a workspace-relative file (respects .dcaiignore/.aiignore and redacts secrets).".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "path": { "type": "string", "description": "Workspace-relative file path" } },
-                "required": ["path"]
-            }),
-        },
-        LlmToolSpec {
-            name: "search_workspace".to_string(),
-            description: "Searches workspace files and symbols via dc-index FTS5 & symbol index.".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
-                },
-                "required": ["query"]
-            }),
-        },
-        LlmToolSpec {
-            name: "list_files".to_string(),
-            description: "Lists non-ignored files inside a workspace-relative directory.".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
-                }
-            }),
-        },
-        LlmToolSpec {
-            name: "propose_edit".to_string(),
-            description: "Stages a file edit in the IDE Diff Review queue with unified diff hunks.".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "file_path": { "type": "string" },
-                    "proposed_content": { "type": "string" },
-                    "summary": { "type": "string" }
-                },
-                "required": ["file_path", "proposed_content"]
-            }),
-        },
-        LlmToolSpec {
-            name: "run_command".to_string(),
-            description: "Executes a verification command inside the workspace (requires Workspace Trust + user approval).".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string" },
-                    "args": { "type": "array", "items": { "type": "string" } },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 120 }
-                },
-                "required": ["command"]
-            }),
-        },
-    ]
-}
-
-fn map_tool_name_to_kind(name: &str) -> AgentToolKind {
-    match name {
-        "read_file" => AgentToolKind::ReadFile,
-        "search_workspace" => AgentToolKind::SearchWorkspace,
-        "list_files" => AgentToolKind::ListSymbols,
-        "propose_edit" => AgentToolKind::ProposeEdit,
-        "run_command" => AgentToolKind::RunShellCommand,
-        _ if name.starts_with("mcp__") => AgentToolKind::McpTool,
-        _ => AgentToolKind::RunShellCommand,
-    }
-}
-
 fn open_or_build_index(
     workspace_root: &Path,
     index_db_path: Option<&Path>,
@@ -2022,129 +1304,6 @@ fn search_workspace_with_index(
     } else {
         Ok((lines.join("\n"), excluded, redactions))
     }
-}
-
-fn list_workspace_files_sanitized(
-    engine: &AgentSessionEngine,
-    subpath: &str,
-    limit: usize,
-) -> DcResult<(String, usize)> {
-    let base = if subpath.trim().is_empty() || subpath.trim() == "." {
-        engine.workspace_root().to_path_buf()
-    } else {
-        engine.resolve_confined_path(subpath)?
-    };
-    if !base.is_dir() {
-        return Err(DcError::with_path(
-            DcErrorCode::NotFound,
-            "Target directory does not exist",
-            &base,
-        ));
-    }
-
-    let mut out = Vec::new();
-    let mut ignored = 0usize;
-    let mut stack = vec![base];
-    while let Some(dir) = stack.pop() {
-        if out.len() >= limit {
-            break;
-        }
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut children: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-        children.sort();
-        for child in children {
-            if out.len() >= limit {
-                break;
-            }
-            let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if matches!(
-                name,
-                ".git" | "node_modules" | "target" | "dist" | ".angular"
-            ) {
-                continue;
-            }
-            let Ok(meta) = fs::symlink_metadata(&child) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            let Ok(rel) = child.strip_prefix(engine.workspace_root()) else {
-                continue;
-            };
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            if engine.is_path_ignored(&rel_str) {
-                ignored = ignored.saturating_add(1);
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(child);
-            } else if meta.is_file() {
-                out.push(rel_str);
-            }
-        }
-    }
-    Ok((out.join("\n"), ignored))
-}
-
-async fn execute_sandboxed_agent_command(
-    engine: &AgentSessionEngine,
-    program: &str,
-    args: &[String],
-    timeout: Duration,
-) -> Result<String, String> {
-    if program.is_empty() || program.contains('\0') {
-        return Err("Command program must not be empty".to_string());
-    }
-    let workspace_root = engine.workspace_root();
-    let sandbox_status = engine.sandbox_status();
-
-    // When a sandbox or OS containment backend exists (macOS Seatbelt, Linux bwrap/Landlock,
-    // or Windows Job Object + Restricted Token), ALWAYS execute through it and NEVER fall back
-    // silently to an unsandboxed raw Command::new if sandbox execution fails.
-    if sandbox_status.backend != SandboxBackendKind::Unavailable {
-        let policy = SandboxPolicy::new(workspace_root, timeout);
-        let result = execute_in_sandbox(&policy, program, args).await?;
-        let combined = if result.stderr.trim().is_empty() {
-            format!("exit_code={}\n{}", result.exit_code, result.stdout)
-        } else {
-            format!(
-                "exit_code={}\nstdout:\n{}\nstderr:\n{}",
-                result.exit_code, result.stdout, result.stderr
-            )
-        };
-        let (clean, _) = redact_agent_secrets(&combined);
-        return Ok(clean);
-    }
-
-    // Reached ONLY when no OS sandbox primitive exists on the host AND the user explicitly
-    // confirmed execution under the automatically downgraded 'ask' policy.
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(workspace_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| format!("Command '{program}' timed out after {}s", timeout.as_secs()))?
-        .map_err(|err| format!("Failed to spawn '{program}': {err}"))?;
-
-    let exit_code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let warning = "[WARNING: OS sandbox unavailable on this host; executed after explicit user approval under downgraded 'ask' policy]";
-    let combined = if stderr.trim().is_empty() {
-        format!("{warning}\nexit_code={exit_code}\n{stdout}")
-    } else {
-        format!("{warning}\nexit_code={exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-    };
-    let (clean, _) = redact_agent_secrets(&combined);
-    Ok(clean)
 }
 
 fn read_verified_line(workspace_root: &Path, rel_path: &str, line: u32) -> Option<(String, usize)> {

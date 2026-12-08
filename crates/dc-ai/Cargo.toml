@@ -11,9 +11,12 @@ repository.workspace = true
 [dependencies]
 dc-core.workspace = true
 dc-index.workspace = true
+futures-util.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 ts-rs.workspace = true
 tokio.workspace = true
 

@@ -748,7 +748,7 @@ impl ContextBundle {
 }
 
 /// Role of a chat message in an AI session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatRole {
     System,
@@ -786,7 +786,7 @@ pub struct ThinkingConfig {
 
 /// Structured content block inside a [`ChatMessage`] enabling verbatim round-tripping
 /// of thinking blocks, cryptographic signatures, redacted thinking, and tool calls/results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChatContentBlock {
     Text {
@@ -795,6 +795,7 @@ pub enum ChatContentBlock {
     Thinking {
         thinking: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
         signature: Option<String>,
     },
     RedactedThinking {
@@ -805,11 +806,13 @@ pub enum ChatContentBlock {
         name: String,
         input: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
         thought_signature: Option<String>,
     },
     ToolResult {
         tool_use_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
         tool_name: Option<String>,
         content: String,
         #[serde(default)]
@@ -818,7 +821,7 @@ pub enum ChatContentBlock {
 }
 
 /// Single chat turn exchanged with an AI provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
