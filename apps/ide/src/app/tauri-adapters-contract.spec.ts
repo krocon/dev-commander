@@ -776,7 +776,7 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     const collab = new TauriCollabBackend();
     await collab.sendOps('src/main.ts', [{ kind: 'insert', pos: 0, text: 'a' }]);
 
-    expect(spy).toHaveBeenCalledWith('security_load_trust', { configDir: null }, undefined);
+    expect(spy).toHaveBeenCalledWith('security_load_trust', {}, undefined);
     expect(spy).toHaveBeenCalledWith(
       'index_stats',
       { workspaceRoot: '/repo', configDir: null },

@@ -8,6 +8,12 @@
  *    `apps/*-app` binaries is called by the frontend (0 dead commands).
  * 3. Every frontend `invoke()` / `invokeCommand()` string command name exists in Rust
  *    (0 missing commands).
+ * 4. Every dangerous Tauri command in `apps/ide/src-tauri/src` and `apps/tauri-bridge/src`
+ *    enforces `require_trusted_workspace` / `require_trusted_workspace_or_active`, legacy
+ *    `ensure_workspace_trusted` is absent, and `security_*trust*` commands never accept caller
+ *    `config_dir` (with `security_trust_folder` enforcing native OS confirmation).
+ * 5. `apps/ide/src-tauri/src/command_manifest.rs` (when present) stays 1:1 synchronized with
+ *    `apps/ide/src-tauri/src/lib.rs` `tauri::generate_handler![...]`.
  *
  * Pure Node ESM, zero external dependencies.
  */
@@ -32,8 +38,241 @@ const IGNORED_DIRS = new Set([
 
 const FORBIDDEN_COMMAND_PATTERNS = [/(^|_)mock(_|$)/i, /(^|_)demo(_|$)/i, /(^|_)sample(_|$)/i];
 
+/**
+ * Authoritative catalog of dangerous Tauri commands (process spawn, shell, debug, test,
+ * LSP spawn/edit, Docker, Kubernetes, SSH/DevContainer, VSIX/extension install/WASM,
+ * AI agent/MCP, SQL/HTTP/CDP/Profiler/Collab, filesystem & Git mutations).
+ *
+ * Every Rust implementation of a command in this list MUST call
+ * `require_trusted_workspace(` or `require_trusted_workspace_or_active(`.
+ */
+const DANGEROUS_COMMANDS = new Set([
+  // Shell, terminal & external execution
+  'shell_spawn_session',
+  'external_terminal_open',
+  'open_in_associated_app',
+  // Debugger & test execution
+  'debug_start_session',
+  'debug_save_launch_configs',
+  'test_run_suite',
+  'test_start_live_watch',
+  // LSP process spawn & workspace edits
+  'lsp_start_server',
+  'lsp_restart_server',
+  'lsp_apply_workspace_edit',
+  'lsp_clean_java_workspace_cache',
+  // AI agent & MCP servers/tools
+  'ai_agent_run',
+  'ai_agent_apply_changeset',
+  'ai_agent_restore_checkpoint',
+  'mcp_start_server',
+  'mcp_call_tool',
+  'mcp_read_resource',
+  // Docker & Compose actions
+  'docker_container_action',
+  'docker_compose_action',
+  'docker_pull_image',
+  'docker_remove_image',
+  'docker_prune_images',
+  'docker_remove_volume',
+  'docker_remove_network',
+  'docker_build_image',
+  'docker_build_exec_shell_args',
+  'docker_run_container',
+  // Kubernetes live mutations, exec, logs & port-forward
+  'k8s_scale_workload_live',
+  'k8s_restart_workload_live',
+  'k8s_apply_yaml_live',
+  'k8s_build_pod_exec_command',
+  'k8s_start_pod_logs_stream',
+  'k8s_start_port_forward',
+  // Remote SSH / SFTP / DevContainer
+  'remote_list_sftp_dir_live',
+  'remote_build_ssh_command',
+  'remote_start_ssh_tunnel',
+  'remote_start_devcontainer_live',
+  // Marketplace VSIX, extensions & WASM execution
+  'marketplace_install_vsix',
+  'marketplace_uninstall_package',
+  'marketplace_run_wasm_sandbox',
+  'marketplace_run_wasm_security_probe',
+  'ext_install_from_folder',
+  'ext_uninstall_extension',
+  'ext_run_migration',
+  // SQL, HTTP, Preview servers, CDP, Profiler & Live Share
+  'sql_test_connection',
+  'sql_introspect_schema',
+  'sql_execute_query',
+  'sql_explain_query',
+  'http_execute_request',
+  'start_static_web_server',
+  'devtools_start_preview_server',
+  'devtools_cdp_connect',
+  'devtools_cdp_evaluate',
+  'profile_capture_v8_cpu',
+  'profile_capture_v8_heap',
+  'collab_host_start',
+  'collab_guest_join',
+  // Security audit, diagnostics export & workspace writes/deletes/moves
+  'security_run_dependency_audit',
+  'diagnostics_export_bundle',
+  'create_fs_entry',
+  'rename_fs_entry',
+  'copy_fs_entry',
+  'move_fs_entry',
+  'delete_fs_entry',
+  'write_text_file',
+  'editor_save_file',
+  'restore_local_history',
+  'workspace_replace_in_files',
+  'workspace_save_run_configs',
+  'framework_write_generated_files',
+  'ignore_add_entry',
+  'ignore_remove_or_unignore',
+  'core_apply_safe_move',
+  'recovery_restore_backup',
+  'diff_sync_entry',
+  'diff_sync_entry_with_options',
+  'diff_save_text_file',
+  // Mutating, network & hook-triggering Git commands
+  'git_checkout_branch',
+  'git_create_branch',
+  'git_delete_branch',
+  'git_merge_branch',
+  'git_stage_file',
+  'git_unstage_file',
+  'git_commit',
+  'git_add_worktree',
+  'git_remove_worktree',
+  'git_stash_push',
+  'git_stash_pop',
+  'git_stage_hunk_patch',
+  'git_push',
+  'git_pull',
+  'git_fetch',
+  'git_clone',
+  'git_reset',
+  'git_rebase',
+  'git_cherry_pick',
+  'git_revert_commit',
+  'git_create_tag',
+  'git_delete_tag',
+  'git_add_remote',
+  'git_remove_remote',
+  'git_rollback_file',
+  'git_apply_patch',
+  'git_stash_apply',
+  'git_stash_drop',
+  'git_rename_branch',
+  'git_unstage_hunk_patch',
+  'git_revert_hunk_patch',
+  'git_shelve_changes',
+  'git_unshelve_patch',
+  'git_execute_interactive_rebase',
+  'git_abort_rebase',
+  'git_continue_rebase',
+  'git_pr_checkout',
+  'git_pr_comment',
+  'git_pr_approve',
+  'git_pr_merge',
+  'git_create_gist',
+]);
+
+const TRUST_MANAGEMENT_COMMANDS = new Set([
+  'security_load_trust',
+  'security_trust_folder',
+  'security_revoke_trust',
+  'security_check_path_trusted',
+  'security_trust_prompt_state',
+]);
+
 function stripRustComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function collectRustFiles(dirPath, out = []) {
+  if (!fs.existsSync(dirPath)) return out;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      collectRustFiles(full, out);
+    } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts every `#[tauri::command]` function name, parameter list, and body from a Rust source file.
+ */
+function extractTauriCommandDefs(filePath) {
+  const rel = path.relative(REPO_ROOT, filePath).replace(/\\/g, '/');
+  const raw = stripRustComments(fs.readFileSync(filePath, 'utf8'));
+  const defs = [];
+  const attrRegex = /#\[tauri::command\](?:\s*#\[[^\]]*\])*\s*pub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(/g;
+  let m;
+  while ((m = attrRegex.exec(raw)) !== null) {
+    const name = m[1];
+    // Balance parentheses to extract parameters
+    let idx = attrRegex.lastIndex;
+    let parenDepth = 1;
+    const paramsStart = idx;
+    while (idx < raw.length && parenDepth > 0) {
+      const ch = raw[idx];
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth--;
+      idx++;
+    }
+    const params = raw.slice(paramsStart, idx - 1);
+    // Find opening brace of function body
+    const bodyOpen = raw.indexOf('{', idx);
+    if (bodyOpen === -1) continue;
+    let braceDepth = 1;
+    let pos = bodyOpen + 1;
+    while (pos < raw.length && braceDepth > 0) {
+      const ch = raw[pos];
+      if (ch === '"') {
+        pos++;
+        while (pos < raw.length) {
+          if (raw[pos] === '\\') {
+            pos += 2;
+            continue;
+          }
+          if (raw[pos] === '"') {
+            pos++;
+            break;
+          }
+          pos++;
+        }
+        continue;
+      }
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth--;
+      pos++;
+    }
+    const body = raw.slice(bodyOpen, pos);
+    defs.push({ name, params, body, file: rel });
+  }
+  return defs;
+}
+
+/**
+ * Extracts all string literals inside `APP_COMMANDS: &[&str] = &[...];` from `command_manifest.rs`.
+ */
+function extractManifestCommands(manifestFilePath) {
+  const abs = path.join(REPO_ROOT, manifestFilePath);
+  if (!fs.existsSync(abs)) return null;
+  const raw = stripRustComments(fs.readFileSync(abs, 'utf8'));
+  const m = /APP_COMMANDS\s*:\s*&\s*\[\s*&\s*str\s*\]\s*=\s*&\[([\s\S]*?)\]\s*;/.exec(raw);
+  if (!m) return [];
+  const out = [];
+  const strRegex = /"([a-zA-Z0-9_]+)"/g;
+  let sm;
+  while ((sm = strRegex.exec(m[1])) !== null) {
+    out.push(sm[1]);
+  }
+  return out;
 }
 
 /**
@@ -259,6 +498,156 @@ function main() {
     }
   }
 
+  // Audit Workspace Trust guards across all IDE and standalone bridge command modules
+  const trustAuditDirs = [
+    path.join(REPO_ROOT, 'apps/ide/src-tauri/src'),
+    path.join(REPO_ROOT, 'apps/tauri-bridge/src'),
+  ];
+  const trustRustFiles = trustAuditDirs.flatMap((dir) => collectRustFiles(dir));
+  const allCommandDefs = trustRustFiles.flatMap((file) => extractTauriCommandDefs(file));
+  const defsByCommand = new Map();
+  for (const def of allCommandDefs) {
+    if (!defsByCommand.has(def.name)) defsByCommand.set(def.name, []);
+    defsByCommand.get(def.name).push(def);
+  }
+
+  const trustViolations = [];
+  for (const file of trustRustFiles) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    const cleaned = stripRustComments(fs.readFileSync(file, 'utf8'));
+    if (/\bensure_workspace_trusted\b/.test(cleaned)) {
+      trustViolations.push(
+        `${rel}: legacy ensure_workspace_trusted found; use crate::trust::require_trusted_workspace`,
+      );
+    }
+  }
+
+  for (const dangerousCmd of DANGEROUS_COMMANDS) {
+    const defs = defsByCommand.get(dangerousCmd) ?? [];
+    if (defs.length === 0) {
+      trustViolations.push(
+        `DANGEROUS_COMMANDS entry "${dangerousCmd}" has no matching #[tauri::command] definition`,
+      );
+      continue;
+    }
+    for (const def of defs) {
+      if (
+        !/\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body)
+      ) {
+        trustViolations.push(
+          `${def.file}: dangerous command "${def.name}" is missing require_trusted_workspace(_or_active) guard`,
+        );
+      }
+    }
+  }
+
+  for (const trustCmd of TRUST_MANAGEMENT_COMMANDS) {
+    const defs = defsByCommand.get(trustCmd) ?? [];
+    for (const def of defs) {
+      if (/\bconfig_dir\b/.test(def.params)) {
+        trustViolations.push(
+          `${def.file}: trust command "${def.name}" must not accept caller config_dir argument`,
+        );
+      }
+      if (
+        trustCmd === 'security_trust_folder' &&
+        !/\bconfirm_trust_folder_natively\s*\(/.test(def.body)
+      ) {
+        trustViolations.push(
+          `${def.file}: security_trust_folder must enforce native OS confirmation via confirm_trust_folder_natively`,
+        );
+      }
+    }
+  }
+
+  // Verify Tauri 2 AppManifest command list matches lib.rs generate_handler! and permissions/capabilities
+  const manifestViolations = [];
+  const manifestPath = 'apps/ide/src-tauri/src/command_manifest.rs';
+  const manifestCmds = extractManifestCommands(manifestPath);
+  if (manifestCmds === null) {
+    manifestViolations.push(`${manifestPath}: missing AppManifest command list`);
+  } else {
+    const manifestSet = new Set(manifestCmds);
+    for (const cmd of ideRegistered) {
+      if (!manifestSet.has(cmd)) {
+        manifestViolations.push(`${manifestPath}: missing IDE command "${cmd}" in APP_COMMANDS`);
+      }
+    }
+    for (const cmd of manifestSet) {
+      if (!ideRegistered.has(cmd)) {
+        manifestViolations.push(`${manifestPath}: stale command "${cmd}" not in lib.rs handler`);
+      }
+    }
+
+    // Verify permissions/main-ide.toml covers every command in APP_COMMANDS
+    const mainPermPath = path.join(REPO_ROOT, 'apps/ide/src-tauri/permissions/main-ide.toml');
+    if (!fs.existsSync(mainPermPath)) {
+      manifestViolations.push('apps/ide/src-tauri/permissions/main-ide.toml: file missing');
+    } else {
+      const mainPermRaw = fs.readFileSync(mainPermPath, 'utf8');
+      for (const cmd of ideRegistered) {
+        const allowId = `allow-${cmd.replace(/_/g, '-')}`;
+        if (!mainPermRaw.includes(`"${allowId}"`)) {
+          manifestViolations.push(
+            `apps/ide/src-tauri/permissions/main-ide.toml: missing "${allowId}"`,
+          );
+        }
+      }
+    }
+
+    // Verify detached-editor.toml never grants dangerous non-editor commands
+    const detachedPermPath = path.join(
+      REPO_ROOT,
+      'apps/ide/src-tauri/permissions/detached-editor.toml',
+    );
+    if (!fs.existsSync(detachedPermPath)) {
+      manifestViolations.push('apps/ide/src-tauri/permissions/detached-editor.toml: file missing');
+    } else {
+      const detachedRaw = fs.readFileSync(detachedPermPath, 'utf8');
+      const forbiddenInDetached = [
+        'allow-shell-spawn-session',
+        'allow-external-terminal-open',
+        'allow-security-trust-folder',
+        'allow-security-revoke-trust',
+        'allow-ai-agent-run',
+        'allow-mcp-start-server',
+        'allow-debug-start-session',
+        'allow-test-run-suite',
+        'allow-docker-run-container',
+        'allow-k8s-apply-yaml-live',
+        'allow-k8s-scale-workload-live',
+        'allow-remote-start-ssh-tunnel',
+        'allow-marketplace-install-vsix',
+        'allow-marketplace-run-wasm-sandbox',
+        'allow-delete-fs-entry',
+        'allow-git-push',
+        'allow-start-static-web-server',
+        'allow-devtools-start-preview-server',
+      ];
+      for (const forbidden of forbiddenInDetached) {
+        if (detachedRaw.includes(`"${forbidden}"`)) {
+          manifestViolations.push(
+            `apps/ide/src-tauri/permissions/detached-editor.toml: forbidden permission "${forbidden}"`,
+          );
+        }
+      }
+    }
+
+    // Verify IDE capabilities never grant IPC access to remote/preview origins
+    const capsDir = path.join(REPO_ROOT, 'apps/ide/src-tauri/capabilities');
+    if (fs.existsSync(capsDir)) {
+      for (const entry of fs.readdirSync(capsDir)) {
+        if (!entry.endsWith('.json')) continue;
+        const capJson = JSON.parse(fs.readFileSync(path.join(capsDir, entry), 'utf8'));
+        if (capJson.remote !== undefined) {
+          manifestViolations.push(
+            `apps/ide/src-tauri/capabilities/${entry}: capabilities must not grant remote/preview origin IPC access`,
+          );
+        }
+      }
+    }
+  }
+
   const failures = [];
   if (forbiddenCommands.length > 0) {
     failures.push(`Forbidden mock/demo/sample commands (${forbiddenCommands.length}):`);
@@ -276,6 +665,14 @@ function main() {
     failures.push(`Standalone app invokes missing Rust commands (${missingStandaloneCommands.length}):`);
     for (const msg of missingStandaloneCommands) failures.push(`  - ${msg}`);
   }
+  if (trustViolations.length > 0) {
+    failures.push(`Workspace Trust guard violations (${trustViolations.length}):`);
+    for (const msg of trustViolations) failures.push(`  - ${msg}`);
+  }
+  if (manifestViolations.length > 0) {
+    failures.push(`Tauri AppManifest synchronization errors (${manifestViolations.length}):`);
+    for (const msg of manifestViolations) failures.push(`  - ${msg}`);
+  }
 
   if (failures.length > 0) {
     console.error('IPC wiring check FAILED:\n' + failures.join('\n'));
@@ -283,7 +680,7 @@ function main() {
   }
 
   console.log(
-    `IPC wiring check PASSED: ${ideRegistered.size} IDE Rust commands + ${allStandaloneRegistered.size} standalone commands verified across ${ideTsFiles.length} frontend files (0 dead, 0 missing, 0 mock/demo).`,
+    `IPC wiring check PASSED: ${ideRegistered.size} IDE Rust commands + ${allStandaloneRegistered.size} standalone commands verified across ${ideTsFiles.length} frontend files (0 dead, 0 missing, 0 mock/demo, ${DANGEROUS_COMMANDS.size} dangerous commands trust-guarded).`,
   );
 }
 

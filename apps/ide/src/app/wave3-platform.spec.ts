@@ -394,6 +394,10 @@ describe('Wave-3 Platform Integration (Prompts 034 - 045)', () => {
     expect(collab.isFileExcluded('apps/ide/src/app/app.ts')).toBe(false);
 
     const req = collab.simulateIncomingGuest('Alex Chen');
+    expect(req).not.toBeNull();
+    if (!req) {
+      throw new Error('Expected pending guest request in browser preview mode');
+    }
     const guest = collab.approveGuest(req.id, 'readOnly');
     expect(guest?.role).toBe('readOnly');
 
