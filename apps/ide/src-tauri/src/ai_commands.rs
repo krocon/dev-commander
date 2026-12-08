@@ -64,7 +64,7 @@ pub struct AiRuntimeRegistry {
     active_agents: AsyncMutex<HashMap<String, ActiveAgentControl>>,
     active_claude_login: AsyncMutex<Option<CancellationHandle>>,
     cached_claude_auth: AsyncMutex<Option<CliAuthStatus>>,
-    agent_engines: StdMutex<HashMap<String, AgentSessionEngine>>,
+    agent_engines: Arc<StdMutex<HashMap<String, AgentSessionEngine>>>,
 }
 
 impl Default for AiRuntimeRegistry {
@@ -79,7 +79,7 @@ impl Default for AiRuntimeRegistry {
             active_agents: AsyncMutex::new(HashMap::new()),
             active_claude_login: AsyncMutex::new(None),
             cached_claude_auth: AsyncMutex::new(None),
-            agent_engines: StdMutex::new(HashMap::new()),
+            agent_engines: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 }
@@ -1150,31 +1150,46 @@ pub async fn ai_agent_run(
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
     let ws_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&ws_path)?;
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
 
     let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let dir_clone = dir.clone();
     let pid_clone = provider_id.clone();
-    let (mut provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
-        resolve_provider_and_key(
-            &dir_clone,
-            pid_clone.as_deref(),
-            AiWorkflow::AgentLoop,
-            secret_store.as_ref(),
-        )
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
-    if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        provider_cfg.model = m.to_string();
-    }
-
     let policy = parse_approval_policy(&approval_policy);
     let hist_dir = history_dir_for_workspace(&dir);
-    let mut engine = AgentSessionEngine::new(&ws_path, &hist_dir, true, policy)?;
-    if let Some(prefixes) = command_allowlist.filter(|p| !p.is_empty()) {
-        engine = engine.with_command_allowlist(prefixes);
+    let sessions_dir = agent_sessions_dir(&dir);
+    let ws_for_setup = ws_path.clone();
+    let allowlist_for_setup = command_allowlist.filter(|p| !p.is_empty());
+    let resume_id_for_setup = resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let (mut provider_cfg, api_key, engine, resume_session) =
+        tokio::task::spawn_blocking(move || {
+            let (provider_cfg, api_key) = resolve_provider_and_key(
+                &dir_clone,
+                pid_clone.as_deref(),
+                AiWorkflow::AgentLoop,
+                secret_store.as_ref(),
+            )?;
+            let mut engine = AgentSessionEngine::new(&ws_for_setup, &hist_dir, true, policy)?;
+            if let Some(prefixes) = allowlist_for_setup {
+                engine = engine.with_command_allowlist(prefixes);
+            }
+            let resume_session = if let Some(rid) = resume_id_for_setup {
+                Some(AgentSessionStore::new(&sessions_dir).load_session(&ws_for_setup, &rid)?)
+            } else {
+                None
+            };
+            Ok::<_, DcError>((provider_cfg, api_key, engine, resume_session))
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        provider_cfg.model = m.to_string();
     }
 
     let cancel = CancellationHandle::new();
@@ -1260,16 +1275,6 @@ pub async fn ai_agent_run(
         effective_budget.max_tokens = limit as u64;
     }
 
-    let resume_session = if let Some(rid) = resume_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(session_store.load_session(&ws_path, rid)?)
-    } else {
-        None
-    };
-
     let request = AgentLoopV2Request {
         session_id: session_id.clone(),
         goal: goal.clone(),
@@ -1317,6 +1322,7 @@ pub async fn ai_agent_respond_approval(
     approved: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
+    require_trusted_workspace_or_active(None, &state)?;
     let maybe_map = state
         .ai_registry
         .active_agents
@@ -1438,25 +1444,86 @@ pub async fn ai_agent_apply_changeset(
     message_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentCheckpoint> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let ws_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&ws_path)?;
     let dir = app_config_dir();
     let hist_dir = history_dir_for_workspace(&dir);
     let sessions_dir = agent_sessions_dir(&dir);
+    let engines = Arc::clone(&state.ai_registry.agent_engines);
 
-    let (history_len, transcript_len) = if let Some(ref sid) = session_id {
-        let store = AgentSessionStore::new(&sessions_dir);
-        if let Ok(sess) = store.load_session(&ws_path, sid) {
-            (Some(sess.messages.len()), Some(sess.transcript.len()))
+    tokio::task::spawn_blocking(move || {
+        let (history_len, transcript_len) = if let Some(ref sid) = session_id {
+            let store = AgentSessionStore::new(&sessions_dir);
+            if let Ok(sess) = store.load_session(&ws_path, sid) {
+                (Some(sess.messages.len()), Some(sess.transcript.len()))
+            } else {
+                (None, None)
+            }
         } else {
             (None, None)
-        }
-    } else {
-        (None, None)
-    };
+        };
 
-    let checkpoint = {
-        let mut guard = state.ai_registry.agent_engines.lock().map_err(|_| {
+        let checkpoint = {
+            let mut guard = engines.lock().map_err(|_| {
+                DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
+            })?;
+            let engine = match guard.entry(workspace_root.clone()) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
+                    &ws_path,
+                    &hist_dir,
+                    true,
+                    AgentApprovalPolicy::Ask,
+                )?),
+            };
+            engine.apply_change_set_with_metadata(
+                &mut change_set,
+                checkpoint_label.as_deref(),
+                session_id.clone(),
+                message_id.clone(),
+                history_len,
+                transcript_len,
+            )?
+        };
+
+        if let Some(ref sid) = session_id {
+            let store = AgentSessionStore::new(&sessions_dir);
+            if let Ok(mut sess) = store.load_session(&ws_path, sid) {
+                sess.checkpoints.push(checkpoint.clone());
+                if let Some(ref mid) = message_id
+                    && let Some(entry) = sess.transcript.iter_mut().rev().find(|e| e.id == *mid)
+                {
+                    entry.checkpoint_id = Some(checkpoint.id.clone());
+                } else if let Some(last) = sess.transcript.last_mut()
+                    && last.checkpoint_id.is_none()
+                {
+                    last.checkpoint_id = Some(checkpoint.id.clone());
+                }
+                sess.updated_at_ms = current_epoch_ms();
+                let _ = store.save_session(&sess);
+            }
+        }
+
+        Ok(checkpoint)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_agent_restore_checkpoint(
+    workspace_root: String,
+    checkpoint_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<usize> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let ws_path = PathBuf::from(&workspace_root);
+    let dir = app_config_dir();
+    let hist_dir = history_dir_for_workspace(&dir);
+    let engines = Arc::clone(&state.ai_registry.agent_engines);
+
+    tokio::task::spawn_blocking(move || {
+        let mut guard = engines.lock().map_err(|_| {
             DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
         })?;
         let engine = match guard.entry(workspace_root.clone()) {
@@ -1468,62 +1535,10 @@ pub async fn ai_agent_apply_changeset(
                 AgentApprovalPolicy::Ask,
             )?),
         };
-        engine.apply_change_set_with_metadata(
-            &mut change_set,
-            checkpoint_label.as_deref(),
-            session_id.clone(),
-            message_id.clone(),
-            history_len,
-            transcript_len,
-        )?
-    };
-
-    if let Some(ref sid) = session_id {
-        let store = AgentSessionStore::new(&sessions_dir);
-        if let Ok(mut sess) = store.load_session(&ws_path, sid) {
-            sess.checkpoints.push(checkpoint.clone());
-            if let Some(ref mid) = message_id
-                && let Some(entry) = sess.transcript.iter_mut().rev().find(|e| e.id == *mid)
-            {
-                entry.checkpoint_id = Some(checkpoint.id.clone());
-            } else if let Some(last) = sess.transcript.last_mut()
-                && last.checkpoint_id.is_none()
-            {
-                last.checkpoint_id = Some(checkpoint.id.clone());
-            }
-            sess.updated_at_ms = current_epoch_ms();
-            let _ = store.save_session(&sess);
-        }
-    }
-
-    Ok(checkpoint)
-}
-
-#[tauri::command]
-pub async fn ai_agent_restore_checkpoint(
-    workspace_root: String,
-    checkpoint_id: String,
-    state: State<'_, BackendState>,
-) -> DcResult<usize> {
-    let ws_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&ws_path)?;
-    let dir = app_config_dir();
-    let hist_dir = history_dir_for_workspace(&dir);
-
-    let mut guard =
-        state.ai_registry.agent_engines.lock().map_err(|_| {
-            DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
-        })?;
-    let engine = match guard.entry(workspace_root.clone()) {
-        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
-            &ws_path,
-            &hist_dir,
-            true,
-            AgentApprovalPolicy::Ask,
-        )?),
-    };
-    engine.restore_checkpoint(&checkpoint_id)
+        engine.restore_checkpoint(&checkpoint_id)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -1580,27 +1595,31 @@ pub async fn ai_agent_rollback_to_checkpoint(
     session_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentRollbackResult> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let ws_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&ws_path)?;
     let dir = app_config_dir();
     let hist_dir = history_dir_for_workspace(&dir);
     let sessions_dir = agent_sessions_dir(&dir);
+    let engines = Arc::clone(&state.ai_registry.agent_engines);
 
-    let mut guard =
-        state.ai_registry.agent_engines.lock().map_err(|_| {
+    tokio::task::spawn_blocking(move || {
+        let mut guard = engines.lock().map_err(|_| {
             DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
         })?;
-    let engine = match guard.entry(workspace_root.clone()) {
-        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
-            &ws_path,
-            &hist_dir,
-            true,
-            AgentApprovalPolicy::Ask,
-        )?),
-    };
-    let store = AgentSessionStore::new(&sessions_dir);
-    store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)
+        let engine = match guard.entry(workspace_root.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
+                &ws_path,
+                &hist_dir,
+                true,
+                AgentApprovalPolicy::Ask,
+            )?),
+        };
+        let store = AgentSessionStore::new(&sessions_dir);
+        store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
 }
 
 #[tauri::command]

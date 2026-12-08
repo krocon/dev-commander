@@ -61,6 +61,7 @@ import type {
   MarketplaceSearchResult,
   MergeResult,
   OsProcessInfo,
+  PersistedAgentSession,
   ProcessResourceSnapshot,
   ProfileStoreState,
   ProviderCredentialStatus,
@@ -121,6 +122,7 @@ export interface RustIpcContractFixtures {
     sessionSummary: AgentSessionSummary;
     budgetStatus: AgentBudgetStatus;
     rollbackResult: AgentRollbackResult;
+    persistedSession: PersistedAgentSession;
   };
   debug: {
     adapter: DetectedDebugAdapter;
@@ -277,6 +279,65 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       turns: 2,
       usedCostUsd: 0.012,
       usedTokens: 1240,
+    },
+    persistedSession: {
+      blockedTools: [],
+      budgetConfig: {
+        compactionTriggerRatio: 0.75,
+        maxCostUsd: 2.0,
+        maxDurationSecs: 600,
+        maxTokens: 200000,
+      },
+      budgetStatus: {
+        cacheCreationTokens: 0,
+        cacheReadTokens: 200,
+        compactionsCount: 0,
+        contextTokensEstimate: 1240,
+        contextWindow: 200000,
+        costKnown: true,
+        elapsedSecs: 5,
+        maxCostUsd: 5.0,
+        maxDurationSecs: 600,
+        maxTokens: 250000,
+        thinkingTokens: 120,
+        turns: 2,
+        usedCostUsd: 0.012,
+        usedTokens: 1240,
+      },
+      checkpoints: [],
+      createdAtMs: 1733500000000,
+      id: 'agent-sess-1',
+      messages: [],
+      mode: 'execute',
+      model: 'claude-sonnet-5-5',
+      plan: [],
+      planState: 'approved',
+      proposedPlanSummary: 'Add multiply helper',
+      providerId: 'anthropic-claude',
+      status: 'completed',
+      title: 'Refactor math helper',
+      toolCalls: [],
+      touchedFiles: ['src/math.ts'],
+      transcript: [
+        {
+          checkpointId: 'cp-1',
+          id: 'msg-1',
+          kind: 'assistant',
+          text: 'Updated math helper.',
+          timestampMs: 1733500004000,
+        },
+      ],
+      updatedAtMs: 1733500005000,
+      usage: {
+        cacheReadInputTokens: 200,
+        costKnown: true,
+        estimatedCostUsd: 0.012,
+        inputTokens: 820,
+        outputTokens: 420,
+        thinkingTokens: 120,
+        totalTokens: 1240,
+      },
+      workspaceRoot: '/workspace',
     },
     reviewFinding: {
       category: 'security',

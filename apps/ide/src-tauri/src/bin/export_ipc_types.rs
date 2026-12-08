@@ -703,6 +703,50 @@ fn build_contract_fixtures() -> Result<Value, String> {
         restored_files: 1,
         session: None,
     };
+    let ai_agent_persisted_session = dc_ai::PersistedAgentSession {
+        id: "agent-sess-1".to_string(),
+        title: "Refactor math helper".to_string(),
+        workspace_root: "/workspace".to_string(),
+        created_at_ms: 1_733_500_000_000,
+        updated_at_ms: 1_733_500_005_000,
+        provider_id: Some("anthropic-claude".to_string()),
+        model: Some("claude-sonnet-5-5".to_string()),
+        mode: dc_ai::AgentMode::Execute,
+        plan_state: dc_ai::AgentPlanState::Approved,
+        status: dc_ai::AgentSessionStatus::Completed,
+        messages: Vec::new(),
+        transcript: vec![dc_ai::AgentTranscriptEntry {
+            id: "msg-1".to_string(),
+            kind: dc_ai::AgentTranscriptKind::Assistant,
+            timestamp_ms: 1_733_500_004_000,
+            text: "Updated math helper.".to_string(),
+            tool_name: None,
+            call_id: None,
+            status: None,
+            checkpoint_id: Some("cp-1".to_string()),
+            arguments_preview: None,
+            output_preview: None,
+        }],
+        plan: Vec::new(),
+        proposed_plan_summary: Some("Add multiply helper".to_string()),
+        tool_calls: Vec::new(),
+        change_set: None,
+        usage: dc_ai::AiUsageMetrics {
+            input_tokens: Some(820),
+            output_tokens: Some(420),
+            total_tokens: Some(1_240),
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: Some(200),
+            thinking_tokens: Some(120),
+            estimated_cost_usd: Some(0.012),
+            cost_known: true,
+        },
+        budget_config: dc_ai::AgentBudgetConfig::default(),
+        budget_status: ai_agent_budget_status.clone(),
+        checkpoints: Vec::new(),
+        blocked_tools: Vec::new(),
+        touched_files: vec!["src/math.ts".to_string()],
+    };
 
     // 14. Debug
     let debug_adapter = dc_debug::DetectedDebugAdapter {
@@ -1531,6 +1575,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "sessionSummary": ser(&ai_agent_session_summary)?,
             "budgetStatus": ser(&ai_agent_budget_status)?,
             "rollbackResult": ser(&ai_agent_rollback)?,
+            "persistedSession": ser(&ai_agent_persisted_session)?,
         },
         "debug": {
             "adapter": ser(&debug_adapter)?,
@@ -1740,6 +1785,7 @@ fn run() -> Result<(), String> {
                MarketplaceSearchResult,\n\
                MergeResult,\n\
                OsProcessInfo,\n\
+               PersistedAgentSession,\n\
                ProcessResourceSnapshot,\n\
                ProfileStoreState,\n\
                ProviderCredentialStatus,\n\
@@ -1799,6 +1845,7 @@ fn run() -> Result<(), String> {
                  sessionSummary: AgentSessionSummary;\n\
                  budgetStatus: AgentBudgetStatus;\n\
                  rollbackResult: AgentRollbackResult;\n\
+                 persistedSession: PersistedAgentSession;\n\
                }};\n\
                debug: {{ adapter: DetectedDebugAdapter; registryStatus: DebugAdapterRegistryStatus; sessionSnapshot: DebugSessionSnapshot }};\n\
                test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\

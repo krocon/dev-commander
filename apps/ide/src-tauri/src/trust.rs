@@ -402,6 +402,73 @@ mod tests {
         .expect_err("ai_agent_run must fail in Restricted Mode");
         assert_eq!(agent_err.code, DcErrorCode::PermissionDenied);
 
+        let agent_approve_err = crate::ai_commands::ai_agent_respond_approval(
+            "sess-1".to_string(),
+            "call-1".to_string(),
+            true,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_respond_approval must fail in Restricted Mode");
+        assert_eq!(agent_approve_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_plan_err = crate::ai_commands::ai_agent_respond_plan(
+            "sess-1".to_string(),
+            "approve".to_string(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_respond_plan must fail in Restricted Mode");
+        assert_eq!(agent_plan_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_budget_err = crate::ai_commands::ai_agent_respond_budget(
+            "sess-1".to_string(),
+            true,
+            Some(10_000),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_respond_budget must fail in Restricted Mode");
+        assert_eq!(agent_budget_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_list_err =
+            crate::ai_commands::ai_agent_list_sessions(ws_str.clone(), state.clone())
+                .await
+                .expect_err("ai_agent_list_sessions must fail in Restricted Mode");
+        assert_eq!(agent_list_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_load_err = crate::ai_commands::ai_agent_load_session(
+            ws_str.clone(),
+            "sess-1".to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_load_session must fail in Restricted Mode");
+        assert_eq!(agent_load_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_del_err = crate::ai_commands::ai_agent_delete_session(
+            ws_str.clone(),
+            "sess-1".to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_delete_session must fail in Restricted Mode");
+        assert_eq!(agent_del_err.code, DcErrorCode::PermissionDenied);
+
+        let agent_rb_err = crate::ai_commands::ai_agent_rollback_to_checkpoint(
+            ws_str.clone(),
+            "cp-1".to_string(),
+            Some("sess-1".to_string()),
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_rollback_to_checkpoint must fail in Restricted Mode");
+        assert_eq!(agent_rb_err.code, DcErrorCode::PermissionDenied);
+
         let ai_auth_err = crate::ai_commands::ai_claude_auth_status(state.clone())
             .await
             .expect_err("ai_claude_auth_status must fail in Restricted Mode");

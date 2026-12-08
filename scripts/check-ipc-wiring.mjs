@@ -82,6 +82,7 @@ const DANGEROUS_COMMANDS = new Set([
   'ai_inline_completion',
   'ai_detect_local_fim_models',
   'ai_agent_run',
+  'ai_agent_respond_approval',
   'ai_agent_respond_plan',
   'ai_agent_respond_budget',
   'ai_agent_apply_changeset',
