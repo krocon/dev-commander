@@ -1,5 +1,5 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import { DataGridComponent, DcIconComponent } from '@dev-commander/ui-kit';
+import { DataGridComponent, DcIconComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
 import { TableModelIf, TableOptions } from '@guiexpert/table';
 import { DebugConsoleComponent } from './debug-console.component';
 import {
@@ -20,6 +20,7 @@ import {
 import {
   BreakpointKind,
   BreakpointSpec,
+  DebugAdapterRegistryStatus,
   DebugLocationEvent,
   DebugPanelTabId,
   DebugStackFrame,
@@ -39,6 +40,7 @@ const DEBUG_TABS: readonly DebugTabDescriptor[] = [
   { id: 'callStack', label: 'Call Stack' },
   { id: 'breakpoints', label: 'Breakpoints' },
   { id: 'console', label: 'Debug Console' },
+  { id: 'adapters', label: 'Adapters' },
 ];
 
 interface VariableEditDraft {
@@ -64,7 +66,7 @@ interface NewBreakpointDraft {
 
 @Component({
   selector: 'dc-debug-panel',
-  imports: [DataGridComponent, DcIconComponent, DebugConsoleComponent],
+  imports: [DataGridComponent, DcIconComponent, DebugConsoleComponent, ModalDialogComponent],
   host: {
     class: 'dc-debug-panel-host',
   },
@@ -79,7 +81,7 @@ interface NewBreakpointDraft {
             class="dc-launch-select"
             aria-label="Launch configuration"
             [value]="debug.selectedConfigName()"
-            [disabled]="debug.launchConfigs().length === 0"
+            [disabled]="debug.launchConfigs().length === 0 && debug.launchCompounds().length === 0"
             (change)="onLaunchConfigChange($event)"
           >
             @for (entry of debug.launchConfigs(); track entry.config.name) {
@@ -87,7 +89,23 @@ interface NewBreakpointDraft {
                 {{ entry.config.name }}{{ formatConfigSourceTag(entry.source) }}
               </option>
             }
+            @for (compound of debug.launchCompounds(); track compound.name) {
+              <option [value]="'compound:' + compound.name">{{ compound.name }} [compound]</option>
+            }
           </select>
+
+          @if (activeFilePath(); as currentFile) {
+            <button
+              type="button"
+              class="dc-chip-btn"
+              [title]="'Debug current file: ' + formatFile(currentFile)"
+              [disabled]="debug.loading()"
+              (click)="onDebugCurrentFile(currentFile)"
+            >
+              <dc-icon name="debug" [size]="11" tone="accent" />
+              <span>Debug File</span>
+            </button>
+          }
 
           <span
             class="dc-state-pill"
@@ -188,6 +206,45 @@ interface NewBreakpointDraft {
         </div>
       </header>
 
+      @if (debug.sessionTreeNodes().length > 0) {
+        <div class="dc-session-tree" role="tree" aria-label="Active debug sessions">
+          <span class="dc-scope-name">Sessions:</span>
+          @for (node of debug.sessionTreeNodes(); track node.snapshot.sessionId) {
+            <div
+              class="dc-session-item"
+              role="treeitem"
+              [attr.aria-selected]="debug.sessionId() === node.snapshot.sessionId"
+              [attr.aria-level]="node.depth + 1"
+              [style.margin-inline-start.px]="node.depth * 14"
+            >
+              <button
+                type="button"
+                class="dc-session-btn"
+                [class.dc-session-active]="debug.sessionId() === node.snapshot.sessionId"
+                (click)="debug.selectSession(node.snapshot.sessionId)"
+              >
+                @if (node.depth > 0) {
+                  <span class="dc-session-branch" aria-hidden="true">|-</span>
+                }
+                <span class="dc-session-name">{{ node.snapshot.name }}</span>
+                <span class="dc-state-pill" [attr.data-state]="node.snapshot.state">
+                  {{ node.snapshot.state }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="dc-micro-btn"
+                [attr.aria-label]="'Stop session ' + node.snapshot.name"
+                [title]="'Stop ' + node.snapshot.name"
+                (click)="debug.stopSession(node.snapshot.sessionId)"
+              >
+                <dc-icon name="stop" [size]="10" tone="danger" />
+              </button>
+            </div>
+          }
+        </div>
+      }
+
       @if (debug.activeExecutionLocation(); as execLoc) {
         <div class="dc-exec-banner">
           <dc-icon name="arrow-right" [size]="12" tone="warning" />
@@ -282,13 +339,17 @@ interface NewBreakpointDraft {
                       >
                         {{ row.variable.pinned ? 'Unpin' : 'Pin' }}
                       </button>
-                      <button
-                        type="button"
-                        class="dc-chip-btn"
-                        (click)="startVariableEdit(row.parentRef, row.variable)"
-                      >
-                        Edit
-                      </button>
+                      @if (
+                        debug.activeCapabilities().supportsSetVariable || debug.usingBrowserFake()
+                      ) {
+                        <button
+                          type="button"
+                          class="dc-chip-btn"
+                          (click)="startVariableEdit(row.parentRef, row.variable)"
+                        >
+                          Edit
+                        </button>
+                      }
                       <button
                         type="button"
                         class="dc-chip-btn"
@@ -697,8 +758,153 @@ interface NewBreakpointDraft {
           @case ('console') {
             <dc-debug-console (openLocation)="openLocation.emit($event)" />
           }
+
+          @case ('adapters') {
+            <div class="dc-subbar">
+              <span class="dc-scope-name">Debug Adapter Registry</span>
+              <span class="dc-scope-count">
+                {{ installedAdapterCount() }} / {{ debug.adapterRegistry().length }} installed
+              </span>
+              <div class="dc-var-actions">
+                <button
+                  type="button"
+                  class="dc-chip-btn"
+                  [disabled]="debug.loading() || debug.installingAdapterId() !== null"
+                  (click)="debug.loadAdapterRegistry(workspaceRoot())"
+                >
+                  <dc-icon name="refresh" [size]="11" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            @if (debug.installProgress(); as progress) {
+              @if (debug.installingAdapterId() !== null) {
+                <div class="dc-install-progress" role="status" aria-live="polite">
+                  <span>{{ progress.message }}</span>
+                  <progress
+                    class="dc-progress-bar"
+                    [value]="progress.totalBytes ? progress.bytesDownloaded : null"
+                    [max]="progress.totalBytes ?? 100"
+                  ></progress>
+                </div>
+              }
+            }
+
+            <div class="dc-adapter-list" role="list" aria-label="Debug adapters">
+              @if (debug.adapterRegistry().length === 0) {
+                <div class="dc-empty-state">
+                  No adapter registry entries loaded. Open a workspace or press Refresh.
+                </div>
+              }
+              @for (adapter of debug.adapterRegistry(); track adapter.id) {
+                <article class="dc-adapter-card" role="listitem">
+                  <div class="dc-adapter-head">
+                    <strong class="dc-adapter-name">{{ adapter.displayName }}</strong>
+                    <span class="dc-scope-count"
+                      >v{{ adapter.installedVersion ?? adapter.version }}</span
+                    >
+                    <span class="dc-scope-count">{{ adapter.license }}</span>
+                    <span class="dc-scope-count">{{ adapter.transport }}</span>
+                    <span
+                      class="dc-state-pill"
+                      [attr.data-state]="adapter.installed ? 'running' : 'idle'"
+                    >
+                      {{ adapter.installed ? 'Installed' : 'Not installed' }}
+                    </span>
+                  </div>
+                  <p class="dc-adapter-desc">{{ adapter.description }}</p>
+                  <div class="dc-adapter-meta">
+                    @if (adapter.installed && adapter.resolvedCommand) {
+                      <span class="dc-adapter-cmd">{{ adapter.resolvedCommand }}</span>
+                    } @else {
+                      <span class="dc-adapter-hint">{{ adapter.installHint }}</span>
+                    }
+                    @if (adapter.requiresRuntime && !adapter.runtimeAvailable) {
+                      <span class="dc-adapter-warn">
+                        Runtime '{{ adapter.requiresRuntime }}' not found on PATH
+                      </span>
+                    }
+                  </div>
+                  <div class="dc-adapter-actions">
+                    @if (!adapter.installed && adapter.supportsAutoInstall) {
+                      <button
+                        type="button"
+                        class="dc-mini-btn dc-mini-accent"
+                        [disabled]="debug.installingAdapterId() !== null"
+                        (click)="requestAdapterInstall(adapter)"
+                      >
+                        <dc-icon name="download" [size]="11" />
+                        <span>
+                          {{
+                            debug.installingAdapterId() === adapter.id
+                              ? 'Installing...'
+                              : 'Install v' + adapter.version
+                          }}
+                        </span>
+                      </button>
+                    }
+                    @if (adapter.managedByIde) {
+                      <button
+                        type="button"
+                        class="dc-chip-btn dc-chip-danger"
+                        [disabled]="debug.installingAdapterId() !== null"
+                        (click)="debug.uninstallAdapter(adapter.id)"
+                      >
+                        Uninstall
+                      </button>
+                    }
+                  </div>
+                </article>
+              }
+            </div>
+          }
         }
       </div>
+
+      <dc-modal-dialog
+        [open]="pendingInstallAdapter() !== null"
+        title="Confirm Debug Adapter Download"
+        width="520px"
+        (closed)="cancelAdapterInstall()"
+      >
+        @if (pendingInstallAdapter(); as target) {
+          <div class="dc-confirm-install">
+            <p>
+              Download and install <strong>{{ target.displayName }}</strong> (<code
+                >v{{ target.version }}</code
+              >) into Dev Commander's local adapter directory?
+            </p>
+            <dl class="dc-confirm-meta">
+              <dt>License</dt>
+              <dd>{{ target.license }}</dd>
+              @if (target.downloadUrl) {
+                <dt>Source URL</dt>
+                <dd class="dc-confirm-mono">{{ target.downloadUrl }}</dd>
+              }
+              @if (target.downloadSha256) {
+                <dt>SHA-256</dt>
+                <dd class="dc-confirm-mono">{{ target.downloadSha256 }}</dd>
+              }
+            </dl>
+            <p class="dc-confirm-note">
+              The archive checksum is verified before extraction. Downloads are blocked in
+              Restricted Mode.
+            </p>
+          </div>
+        }
+        <div dcModalFooter class="dc-confirm-footer">
+          <button type="button" class="dc-mini-btn" (click)="cancelAdapterInstall()">Cancel</button>
+          <button
+            type="button"
+            class="dc-mini-btn dc-mini-accent"
+            data-autofocus
+            (click)="confirmAdapterInstall()"
+          >
+            Download &amp; Verify
+          </button>
+        </div>
+      </dc-modal-dialog>
     </section>
   `,
   styles: `
@@ -1172,6 +1378,181 @@ interface NewBreakpointDraft {
       font-size: 12px;
     }
 
+    .dc-session-tree {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+      padding: 3px 8px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .dc-session-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .dc-session-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 24px;
+      padding: 2px 7px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .dc-session-btn.dc-session-active {
+      border-color: var(--dc-accent);
+      background: var(--dc-bg-selected);
+    }
+
+    .dc-session-branch {
+      font-family: var(--dc-font-mono);
+      color: var(--dc-text-muted);
+    }
+
+    .dc-session-name {
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-install-progress {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px;
+      background: var(--dc-bg-surface-alt);
+      border-bottom: 1px solid var(--dc-border-subtle);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .dc-progress-bar {
+      width: 140px;
+      height: 8px;
+      accent-color: var(--dc-accent);
+    }
+
+    .dc-adapter-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dc-adapter-card {
+      padding: 8px 10px;
+      border: 1px solid var(--dc-border);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .dc-adapter-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dc-adapter-name {
+      font-size: 12px;
+      color: var(--dc-text);
+    }
+
+    .dc-adapter-desc {
+      margin: 0;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-adapter-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 11px;
+    }
+
+    .dc-adapter-cmd {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text-muted);
+      word-break: break-all;
+    }
+
+    .dc-adapter-hint {
+      color: var(--dc-text-muted);
+    }
+
+    .dc-adapter-warn {
+      color: var(--dc-warning);
+      font-weight: 600;
+    }
+
+    .dc-adapter-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .dc-confirm-install {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .dc-confirm-meta {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 90px 1fr;
+      gap: 4px 8px;
+      font-size: 11px;
+    }
+
+    .dc-confirm-meta dt {
+      color: var(--dc-text-muted);
+      font-weight: 600;
+    }
+
+    .dc-confirm-meta dd {
+      margin: 0;
+    }
+
+    .dc-confirm-mono {
+      font-family: var(--dc-font-mono);
+      word-break: break-all;
+      font-size: 10px;
+    }
+
+    .dc-confirm-note {
+      margin: 0;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
+    .dc-confirm-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      width: 100%;
+    }
+
     button:focus-visible,
     select:focus-visible,
     input:focus-visible {
@@ -1199,6 +1580,11 @@ export class DebugPanelComponent {
 
   readonly editingVar = signal<VariableEditDraft | null>(null);
   readonly editingBp = signal<BreakpointEditorDraft | null>(null);
+  readonly pendingInstallAdapter = signal<DebugAdapterRegistryStatus | null>(null);
+
+  readonly installedAdapterCount = computed<number>(
+    () => this.debug.adapterRegistry().filter((item) => item.installed).length,
+  );
 
   readonly addBpFormOpen = signal<boolean>(false);
   readonly addGroupFormOpen = signal<boolean>(false);
@@ -1336,8 +1722,29 @@ export class DebugPanelComponent {
     if (this.debug.isPaused()) {
       await this.debug.continue();
     } else {
-      await this.debug.start();
+      await this.debug.start(undefined, this.activeFilePath());
     }
+  }
+
+  async onDebugCurrentFile(filePath: string): Promise<void> {
+    await this.debug.debugCurrentFile(filePath, this.workspaceRoot());
+  }
+
+  requestAdapterInstall(adapter: DebugAdapterRegistryStatus): void {
+    this.pendingInstallAdapter.set(adapter);
+  }
+
+  cancelAdapterInstall(): void {
+    this.pendingInstallAdapter.set(null);
+  }
+
+  async confirmAdapterInstall(): Promise<void> {
+    const target = this.pendingInstallAdapter();
+    this.pendingInstallAdapter.set(null);
+    if (!target) {
+      return;
+    }
+    await this.debug.installAdapter(target.id, true);
   }
 
   tabBadgeCount(tabId: DebugPanelTabId): number {
@@ -1350,6 +1757,8 @@ export class DebugPanelComponent {
         return this.debug.activeBreakpointCount();
       case 'console':
         return this.debug.consoleEntries().length;
+      case 'adapters':
+        return this.installedAdapterCount();
     }
   }
 

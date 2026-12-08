@@ -1,6 +1,7 @@
 import { Injectable, effect, inject, signal } from '@angular/core';
 import { AiAssistantService } from '@dev-commander/ide-workbench/ai-service';
 import { CODE_ANALYSIS_BACKEND_API } from '@dev-commander/ide-workbench/analysis-service';
+import { DebugService } from '@dev-commander/ide-workbench/debug-service';
 import { SettingsStoreService } from '@dev-commander/ide-workbench/settings-store';
 import {
   LspCompletionContext,
@@ -180,6 +181,35 @@ function extractHoverSymbol(text: string, pos: EditorPosition): string {
   return scalars.slice(start, end).join('') || 'symbol';
 }
 
+function extractDebugHoverExpression(text: string, pos: EditorPosition): string | null {
+  const line = text.split('\n')[pos.line - 1] ?? '';
+  const scalars = Array.from(line);
+  if (scalars.length === 0) {
+    return null;
+  }
+  const idx = Math.max(0, Math.min(pos.column - 1, scalars.length - 1));
+  if (!/[A-Za-z0-9_$]/.test(scalars[idx] ?? '')) {
+    return null;
+  }
+  let start = idx;
+  let end = idx;
+  // Walk left through chained member access (`obj.prop.nested`) while stopping at operators/whitespace.
+  while (start > 0 && /[A-Za-z0-9_$.]/.test(scalars[start - 1] ?? '')) {
+    start -= 1;
+  }
+  while (end < scalars.length && /[A-Za-z0-9_$]/.test(scalars[end] ?? '')) {
+    end += 1;
+  }
+  const expr = scalars
+    .slice(start, end)
+    .join('')
+    .replace(/^\.+|\.+$/g, '');
+  if (!expr || /^\d/.test(expr)) {
+    return null;
+  }
+  return expr;
+}
+
 export function hashTextContentFnv1a(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {
@@ -197,6 +227,7 @@ export function hashTextContentFnv1a(text: string): string {
 @Injectable({ providedIn: 'root' })
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
   private readonly lsp = inject(LspService);
+  private readonly debugService = inject(DebugService, { optional: true });
   private readonly aiService = inject(AiAssistantService, { optional: true });
   private readonly codeAnalysisBackend = inject(CODE_ANALYSIS_BACKEND_API, { optional: true });
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
@@ -587,6 +618,27 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     pos: EditorPosition,
     filePath?: string,
   ): Promise<EditorHoverCard | null> {
+    if (this.debugService?.isPaused()) {
+      const expr = extractDebugHoverExpression(text, pos);
+      if (expr) {
+        try {
+          const evaluated = await this.debugService.evaluateHover(expr);
+          if (evaluated && !evaluated.isError && evaluated.result.length > 0) {
+            const typeSuffix = evaluated.varType ? `: ${evaluated.varType}` : '';
+            return {
+              symbol: expr,
+              signature: `${expr}${typeSuffix} = ${evaluated.result}`,
+              documentation: `Debug DataTip (${this.debugService.sessionId() ?? 'paused'})\n\n\`${expr} = ${evaluated.result}\``,
+              lineNumber: pos.line,
+              column: pos.column,
+            };
+          }
+        } catch {
+          // Fall through to LSP hover when expression is not in scope.
+        }
+      }
+    }
+
     if (this.lsp.isDesktopLive() && filePath) {
       try {
         const hover = await this.lsp.requestHover(filePath, pos);

@@ -1,7 +1,63 @@
-export type DebugAdapterKind = 'node' | 'browser' | 'codeLldb' | 'lldbDap' | 'gdb' | 'mock';
+export type DebugAdapterKind =
+  'node' | 'browser' | 'python' | 'codeLldb' | 'lldbDap' | 'gdb' | 'go' | 'java' | 'mock';
+
+export type AdapterTransportKind = 'stdio' | 'tcpServer' | 'tcpAttach';
 
 export type AdapterDiscoverySource =
-  'workspaceNodeModules' | 'systemPath' | 'vsCodeExtension' | 'builtin';
+  | 'ideManaged'
+  | 'workspaceNodeModules'
+  | 'systemPath'
+  | 'xcodeToolchain'
+  | 'vsCodeExtension'
+  | 'builtin';
+
+export interface DapCapabilities {
+  readonly supportsConfigurationDoneRequest: boolean;
+  readonly supportsFunctionBreakpoints: boolean;
+  readonly supportsConditionalBreakpoints: boolean;
+  readonly supportsHitConditionalBreakpoints: boolean;
+  readonly supportsEvaluateForHovers: boolean;
+  readonly supportsSetVariable: boolean;
+  readonly supportsLogPoints: boolean;
+  readonly supportsTerminateRequest: boolean;
+  readonly supportsRestartRequest: boolean;
+  readonly supportsExceptionOptions: boolean;
+  readonly supportsExceptionFilterOptions: boolean;
+  readonly supportsSteppingGranularity: boolean;
+  readonly supportsInstructionBreakpoints: boolean;
+  readonly supportsDisassembleRequest: boolean;
+  readonly supportsReadMemoryRequest: boolean;
+  readonly supportsWriteMemoryRequest: boolean;
+  readonly supportsDataBreakpoints: boolean;
+  readonly supportsStepInTargetsRequest: boolean;
+  readonly supportsGotoTargetsRequest: boolean;
+  readonly supportsLoadedSourcesRequest: boolean;
+  readonly exceptionBreakpointFilters: readonly ExceptionBreakpointFilter[];
+}
+
+export const EMPTY_DAP_CAPABILITIES: DapCapabilities = {
+  supportsConfigurationDoneRequest: false,
+  supportsFunctionBreakpoints: false,
+  supportsConditionalBreakpoints: false,
+  supportsHitConditionalBreakpoints: false,
+  supportsEvaluateForHovers: false,
+  supportsSetVariable: false,
+  supportsLogPoints: false,
+  supportsTerminateRequest: false,
+  supportsRestartRequest: false,
+  supportsExceptionOptions: false,
+  supportsExceptionFilterOptions: false,
+  supportsSteppingGranularity: false,
+  supportsInstructionBreakpoints: false,
+  supportsDisassembleRequest: false,
+  supportsReadMemoryRequest: false,
+  supportsWriteMemoryRequest: false,
+  supportsDataBreakpoints: false,
+  supportsStepInTargetsRequest: false,
+  supportsGotoTargetsRequest: false,
+  supportsLoadedSourcesRequest: false,
+  exceptionBreakpointFilters: [],
+};
 
 export interface DetectedDebugAdapter {
   readonly kind: DebugAdapterKind;
@@ -9,8 +65,57 @@ export interface DetectedDebugAdapter {
   readonly command: string;
   readonly args: readonly string[];
   readonly source: AdapterDiscoverySource;
+  readonly transport?: AdapterTransportKind;
+  readonly env?: Readonly<Record<string, string>>;
   readonly available: boolean;
+  readonly adapterId?: string | null;
+  readonly version?: string | null;
   readonly description?: string | null;
+}
+
+export type DebugAdapterArchiveKind = 'tarGz' | 'zip' | 'vsix' | 'wheel';
+
+export type DebugAdapterInstallStage =
+  'downloading' | 'verifying' | 'extracting' | 'completed' | 'failed';
+
+export interface DebugAdapterRegistryStatus {
+  readonly id: string;
+  readonly displayName: string;
+  readonly adapterKinds: readonly DebugAdapterKind[];
+  readonly languages: readonly string[];
+  readonly version: string;
+  readonly installedVersion?: string | null;
+  readonly license: string;
+  readonly homepage: string;
+  readonly description: string;
+  readonly transport: AdapterTransportKind;
+  readonly installed: boolean;
+  readonly managedByIde: boolean;
+  readonly supportsAutoInstall: boolean;
+  readonly downloadUrl?: string | null;
+  readonly downloadSha256?: string | null;
+  readonly requiresRuntime?: string | null;
+  readonly runtimeAvailable: boolean;
+  readonly source?: AdapterDiscoverySource | null;
+  readonly resolvedCommand?: string | null;
+  readonly installHint: string;
+}
+
+export interface DebugAdapterInstallProgress {
+  readonly adapterId: string;
+  readonly stage: DebugAdapterInstallStage;
+  readonly bytesDownloaded: number;
+  readonly totalBytes?: number | null;
+  readonly message: string;
+}
+
+export interface DebugAdapterInstallResult {
+  readonly adapterId: string;
+  readonly version: string;
+  readonly sha256: string;
+  readonly installDir: string;
+  readonly entrypoint: string;
+  readonly status: DebugAdapterRegistryStatus;
 }
 
 export type LaunchRequestKind = 'launch' | 'attach';
@@ -141,6 +246,7 @@ export interface DebugStackFrame {
   readonly isLibrary: boolean;
   readonly isAsyncBoundary: boolean;
   readonly presentationHint?: string | null;
+  readonly instructionPointerReference?: string | null;
 }
 
 export interface DebugScope {
@@ -163,6 +269,7 @@ export interface DebugVariable {
   readonly indexedVariables?: number | null;
   readonly changed: boolean;
   readonly pinned: boolean;
+  readonly memoryReference?: string | null;
 }
 
 export interface InlineDebugValue {
@@ -191,6 +298,8 @@ export type DebugSessionState =
 
 export interface DebugSessionSnapshot {
   readonly sessionId: string;
+  readonly parentSessionId?: string | null;
+  readonly childSessionIds?: readonly string[];
   readonly name: string;
   readonly adapterKind: DebugAdapterKind;
   readonly state: DebugSessionState;
@@ -206,6 +315,7 @@ export interface DebugSessionSnapshot {
   readonly breakpointsMuted: boolean;
   readonly exceptionFilters: readonly ExceptionBreakpointFilter[];
   readonly inlineValues: readonly InlineDebugValue[];
+  readonly capabilities?: DapCapabilities;
 }
 
 export type OutputCategory = 'console' | 'stdout' | 'stderr' | 'telemetry' | 'logpoint';
@@ -226,7 +336,7 @@ export interface DebugConsoleEntry {
 export type DebugControlAction =
   'continue' | 'next' | 'stepIn' | 'stepOut' | 'pause' | 'terminate' | 'disconnect';
 
-export type DebugPanelTabId = 'variables' | 'callStack' | 'breakpoints' | 'console';
+export type DebugPanelTabId = 'variables' | 'callStack' | 'breakpoints' | 'console' | 'adapters';
 
 export interface DebugWatchItem {
   readonly id: string;
@@ -293,6 +403,29 @@ export type DebugEvent =
       readonly sessionId: string;
       readonly state: DebugSessionState;
       readonly message?: string | null;
+    }
+  | {
+      readonly type: 'sessionStarted';
+      readonly session: DebugSessionSnapshot;
+    }
+  | {
+      readonly type: 'sessionRemoved';
+      readonly sessionId: string;
+      readonly parentSessionId?: string | null;
+    }
+  | {
+      readonly type: 'capabilitiesChanged';
+      readonly sessionId: string;
+      readonly capabilities: DapCapabilities;
+    }
+  | {
+      readonly type: 'runInTerminal';
+      readonly sessionId: string;
+      readonly terminalSessionId: string;
+      readonly title?: string | null;
+      readonly command: string;
+      readonly cwd?: string | null;
+      readonly pid?: number | null;
     };
 
 export function resolveBreakpointKind(bp: BreakpointSpec): BreakpointKind {

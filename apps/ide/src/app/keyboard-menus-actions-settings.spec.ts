@@ -265,12 +265,18 @@ describe('Prompt 048: Keyboard Engine, Menus, Actions, Navigation & Effective Se
       tags: [],
       children: [],
     });
+    await fixture.whenStable();
     expect(debugStartSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         request: 'launch',
-        program: 'crates/dc-core/src/keymap.rs',
         type: 'lldb',
+        args: ['parses keymap chords', '--exact', '--nocapture'],
+        cargo: expect.objectContaining({
+          args: ['test', '--no-run'],
+          test: 'parses keymap chords',
+        }),
       }),
+      'crates/dc-core/src/keymap.rs',
     );
 
     app.onProfilerAttachProcess({

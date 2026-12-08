@@ -197,6 +197,9 @@ import {
   DaemonStatus,
   DatabaseBackendApi,
   DatabaseSchema,
+  DebugAdapterInstallProgress,
+  DebugAdapterInstallResult,
+  DebugAdapterRegistryStatus,
   DebugBackendApi,
   DebugConsoleEntry,
   DebugControlAction,
@@ -207,6 +210,7 @@ import {
   DebugVariable,
   DeleteResult,
   DetectedDebugAdapter,
+  StartDebugSessionOptions,
   DirectoryMark,
   DockerBackendApi,
   DockerStreamEvent,
@@ -2010,6 +2014,38 @@ export class TauriDebugBackend implements DebugBackendApi {
     });
   }
 
+  async listAdapterRegistry(
+    workspaceRoot?: string,
+  ): Promise<readonly DebugAdapterRegistryStatus[]> {
+    return invokeCommand<DebugAdapterRegistryStatus[]>('debug_list_adapter_registry', {
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
+  async installAdapter(
+    adapterId: string,
+    confirmed: boolean,
+    workspaceRoot?: string,
+    onProgress?: (progress: DebugAdapterInstallProgress) => void,
+  ): Promise<DebugAdapterInstallResult> {
+    const onProgressChannel = createIpcChannel<DebugAdapterInstallProgress>((progress) => {
+      onProgress?.(progress);
+    });
+    return invokeCommand<DebugAdapterInstallResult>('debug_install_adapter', {
+      adapterId,
+      confirmed,
+      workspaceRoot: workspaceRoot ?? null,
+      onProgress: onProgressChannel,
+    });
+  }
+
+  async uninstallAdapter(adapterId: string, workspaceRoot?: string): Promise<boolean> {
+    return invokeCommand<boolean>('debug_uninstall_adapter', {
+      adapterId,
+      workspaceRoot: workspaceRoot ?? null,
+    });
+  }
+
   async loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs> {
     if (!workspaceRoot?.trim()) {
       return { entries: [], compounds: [], devCommanderPath: null, vscodePath: null };
@@ -2024,11 +2060,13 @@ export class TauriDebugBackend implements DebugBackendApi {
     breakpoints: readonly BreakpointSpec[],
     workspaceRoot?: string,
     onEvent?: (event: DebugEvent) => void,
+    options?: StartDebugSessionOptions,
   ): Promise<DebugSessionSnapshot> {
     const onEventChannel = createIpcChannel<DebugEvent>((ev) => {
       onEvent?.(ev);
     });
-    const wireConfig: RustLaunchConfiguration = {
+    const wireConfig: RustLaunchConfiguration & Record<string, unknown> = {
+      ...(config.extra ?? {}),
       name: config.name,
       type: config.type,
       request: config.request,
@@ -2058,7 +2096,24 @@ export class TauriDebugBackend implements DebugBackendApi {
       config: wireConfig,
       breakpoints: wireBreakpoints,
       workspaceRoot: workspaceRoot ?? null,
+      activeFile: options?.activeFile ?? null,
+      exceptionFilters: options?.exceptionFilters ? [...options.exceptionFilters] : null,
       onEvent: onEventChannel,
+    });
+  }
+
+  async listSessions(): Promise<readonly DebugSessionSnapshot[]> {
+    return invokeCommand<DebugSessionSnapshot[]>('debug_list_sessions');
+  }
+
+  async getSessionSnapshot(sessionId: string): Promise<DebugSessionSnapshot> {
+    return invokeCommand<DebugSessionSnapshot>('debug_get_session_snapshot', { sessionId });
+  }
+
+  async setExceptionBreakpoints(sessionId: string, filters: readonly string[]): Promise<void> {
+    await invokeCommand<void>('debug_set_exception_breakpoints', {
+      sessionId,
+      filters: [...filters],
     });
   }
 

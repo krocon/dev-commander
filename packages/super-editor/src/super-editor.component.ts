@@ -576,6 +576,26 @@ const IS_MAC =
                           >
                             <dc-icon name="play" [size]="15" tone="success" />
                           </button>
+                          <button
+                            type="button"
+                            class="se-run-btn"
+                            [attr.aria-label]="'Debug script ' + scriptName"
+                            [title]="'Debug ' + scriptName"
+                            (click)="onDebugScript($event, scriptName)"
+                          >
+                            <dc-icon name="debug" [size]="13" tone="accent" />
+                          </button>
+                        }
+                        @if (!line.runnableScript && line.runnableTest; as testName) {
+                          <button
+                            type="button"
+                            class="se-run-btn"
+                            [attr.aria-label]="'Debug test ' + testName"
+                            [title]="'Debug test: ' + testName"
+                            (click)="onDebugTest($event, testName, line.lineNumber)"
+                          >
+                            <dc-icon name="debug" [size]="13" tone="accent" />
+                          </button>
                         }
                         @if (line.gutterKind === 'error' || line.gutterKind === 'warning') {
                           <span class="se-gutter-badge" aria-hidden="true">
@@ -2825,6 +2845,12 @@ export class SuperEditorComponent {
   readonly activeImageMetricsChange = output<EditorImageMetrics | null>();
   readonly bufferSaved = output<BufferSummary>();
   readonly runScript = output<string>();
+  readonly debugScript = output<string>();
+  readonly debugTest = output<{
+    readonly filePath: string;
+    readonly line: number;
+    readonly testName: string;
+  }>();
   readonly breadcrumbSelected = output<BreadcrumbSegment>();
   readonly breakpointToggled = output<number>();
   readonly stageGitHunk = output<EditorGitHunk>();
@@ -7694,6 +7720,19 @@ export class SuperEditorComponent {
   onRunScript(event: MouseEvent, scriptName: string): void {
     event.stopPropagation();
     this.runScript.emit(scriptName);
+  }
+
+  onDebugScript(event: MouseEvent, scriptName: string): void {
+    event.stopPropagation();
+    this.debugScript.emit(scriptName);
+  }
+
+  onDebugTest(event: MouseEvent, testName: string, line: number): void {
+    event.stopPropagation();
+    const filePath = this.activeBuffer()?.path ?? '';
+    if (filePath) {
+      this.debugTest.emit({ filePath, line, testName });
+    }
   }
 
   onEditorKeydown(event: KeyboardEvent, pane: EditorViewId = 'primary'): void {

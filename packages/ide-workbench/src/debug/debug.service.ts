@@ -5,7 +5,12 @@ import {
   BreakpointGroupSummary,
   BreakpointSpec,
   BreakpointUpdate,
+  CompoundLaunchConfiguration,
+  DapCapabilities,
+  DebugAdapterInstallProgress,
+  DebugAdapterInstallResult,
   DebugAdapterKind,
+  DebugAdapterRegistryStatus,
   DebugConsoleEntry,
   DebugControlAction,
   DebugEvaluateContext,
@@ -18,6 +23,7 @@ import {
   DebugVariable,
   DebugWatchItem,
   DetectedDebugAdapter,
+  EMPTY_DAP_CAPABILITIES,
   ExceptionBreakpointFilter,
   InlineDebugValue,
   LaunchConfiguration,
@@ -27,16 +33,38 @@ import {
   resolveBreakpointKind,
 } from './debug.models';
 
+export interface StartDebugSessionOptions {
+  readonly activeFile?: string | null;
+  readonly exceptionFilters?: readonly string[];
+}
+
+export interface DebugSessionTreeNode {
+  readonly snapshot: DebugSessionSnapshot;
+  readonly depth: number;
+}
+
 export interface DebugBackendApi {
   readonly isBrowserFake?: boolean;
   detectAdapters(workspaceRoot?: string): Promise<readonly DetectedDebugAdapter[]>;
+  listAdapterRegistry?(workspaceRoot?: string): Promise<readonly DebugAdapterRegistryStatus[]>;
+  installAdapter?(
+    adapterId: string,
+    confirmed: boolean,
+    workspaceRoot?: string,
+    onProgress?: (progress: DebugAdapterInstallProgress) => void,
+  ): Promise<DebugAdapterInstallResult>;
+  uninstallAdapter?(adapterId: string, workspaceRoot?: string): Promise<boolean>;
   loadLaunchConfigs(workspaceRoot?: string): Promise<WorkspaceLaunchConfigs>;
   startSession(
     config: LaunchConfiguration,
     breakpoints: readonly BreakpointSpec[],
     workspaceRoot?: string,
     onEvent?: (event: DebugEvent) => void,
+    options?: StartDebugSessionOptions,
   ): Promise<DebugSessionSnapshot>;
+  listSessions?(): Promise<readonly DebugSessionSnapshot[]>;
+  getSessionSnapshot?(sessionId: string): Promise<DebugSessionSnapshot>;
+  setExceptionBreakpoints?(sessionId: string, filters: readonly string[]): Promise<void>;
   controlSession(
     sessionId: string,
     action: DebugControlAction,
@@ -109,12 +137,18 @@ export function formatDebugAdapterLabel(kind: DebugAdapterKind): string {
       return 'Node.js / TS';
     case 'browser':
       return 'Chrome / Browser';
+    case 'python':
+      return 'Python (debugpy)';
     case 'codeLldb':
       return 'CodeLLDB (Rust)';
     case 'lldbDap':
       return 'LLDB-DAP (Rust)';
     case 'gdb':
       return 'GDB DAP';
+    case 'go':
+      return 'Go (Delve)';
+    case 'java':
+      return 'Java (jdtls)';
     case 'mock':
       return 'Mock DAP';
   }
@@ -994,6 +1028,51 @@ export class BrowserDebugBackendFake implements DebugBackendApi {
     return this.pendingConsole.splice(0, this.pendingConsole.length);
   }
 
+  async listAdapterRegistry(): Promise<readonly DebugAdapterRegistryStatus[]> {
+    return [
+      {
+        id: 'vscode-js-debug',
+        displayName: 'JavaScript / TypeScript Debugger (vscode-js-debug)',
+        adapterKinds: ['node', 'browser'],
+        languages: ['javascript', 'typescript'],
+        version: '1.140.1',
+        installedVersion: '1.140.1',
+        license: 'MIT',
+        homepage: 'https://github.com/microsoft/vscode-js-debug',
+        description: 'Browser preview stub for vscode-js-debug.',
+        transport: 'tcpServer',
+        installed: true,
+        managedByIde: false,
+        supportsAutoInstall: true,
+        downloadUrl: null,
+        downloadSha256: null,
+        requiresRuntime: 'node',
+        runtimeAvailable: true,
+        source: 'builtin',
+        resolvedCommand: 'mock-dap',
+        installHint: 'Run desktop IDE to install real adapters.',
+      },
+    ];
+  }
+
+  async listSessions(): Promise<readonly DebugSessionSnapshot[]> {
+    return this.activeSessionId ? [this.buildSnapshot()] : [];
+  }
+
+  async getSessionSnapshot(_sessionId: string): Promise<DebugSessionSnapshot> {
+    return this.buildSnapshot();
+  }
+
+  async setExceptionBreakpoints(_sessionId: string, filters: readonly string[]): Promise<void> {
+    const enabledSet = new Set(filters);
+    for (let i = 0; i < this.exceptionFilters.length; i += 1) {
+      const item = this.exceptionFilters[i];
+      if (item) {
+        this.exceptionFilters[i] = { ...item, enabled: enabledSet.has(item.filter) };
+      }
+    }
+  }
+
   private buildSnapshot(): DebugSessionSnapshot {
     const step = this.steps[this.currentStepIndex];
     const isPaused = this.state === 'paused' && step !== undefined;
@@ -1041,6 +1120,8 @@ export class BrowserDebugBackendFake implements DebugBackendApi {
 
     return {
       sessionId: this.activeSessionId ?? 'dap-session-0',
+      parentSessionId: null,
+      childSessionIds: [],
       name: this.activeConfig?.name ?? 'Mock DAP Session',
       adapterKind: this.resolveAdapterKind(this.activeConfig?.type ?? 'mock'),
       state: this.state,
@@ -1056,6 +1137,22 @@ export class BrowserDebugBackendFake implements DebugBackendApi {
       breakpointsMuted: false,
       exceptionFilters: this.exceptionFilters,
       inlineValues,
+      capabilities: {
+        ...EMPTY_DAP_CAPABILITIES,
+        supportsConfigurationDoneRequest: true,
+        supportsConditionalBreakpoints: true,
+        supportsHitConditionalBreakpoints: true,
+        supportsEvaluateForHovers: true,
+        supportsSetVariable: true,
+        supportsLogPoints: true,
+        supportsTerminateRequest: true,
+        supportsRestartRequest: true,
+        supportsExceptionOptions: true,
+        supportsDisassembleRequest: true,
+        supportsReadMemoryRequest: true,
+        supportsWriteMemoryRequest: true,
+        exceptionBreakpointFilters: this.exceptionFilters,
+      },
     };
   }
 
@@ -1309,11 +1406,18 @@ export class BrowserDebugBackendFake implements DebugBackendApi {
       case 'node':
       case 'pwa-node':
       case 'vitest':
+      case 'deno':
+      case 'bun':
         return 'node';
       case 'chrome':
       case 'pwa-chrome':
+      case 'msedge':
+      case 'pwa-msedge':
       case 'browser':
         return 'browser';
+      case 'python':
+      case 'debugpy':
+        return 'python';
       case 'lldb':
       case 'codelldb':
         return 'codeLldb';
@@ -1321,6 +1425,13 @@ export class BrowserDebugBackendFake implements DebugBackendApi {
         return 'lldbDap';
       case 'gdb':
         return 'gdb';
+      case 'go':
+      case 'delve':
+      case 'dlv':
+        return 'go';
+      case 'java':
+      case 'java-debug':
+        return 'java';
       default:
         return 'mock';
     }
@@ -1441,9 +1552,14 @@ export class DebugService {
   readonly errorMessage = signal<string | null>(null);
 
   readonly adapters = signal<readonly DetectedDebugAdapter[]>([]);
+  readonly adapterRegistry = signal<readonly DebugAdapterRegistryStatus[]>([]);
+  readonly installingAdapterId = signal<string | null>(null);
+  readonly installProgress = signal<DebugAdapterInstallProgress | null>(null);
   readonly launchConfigs = signal<readonly LoadedLaunchConfig[]>([]);
+  readonly launchCompounds = signal<readonly CompoundLaunchConfiguration[]>([]);
   readonly selectedConfigName = signal<string>('');
 
+  readonly sessions = signal<ReadonlyMap<string, DebugSessionSnapshot>>(new Map());
   readonly sessionId = signal<string | null>(null);
   readonly sessionState = signal<DebugSessionState>('idle');
   readonly stopReason = signal<string | null>(null);
@@ -1534,6 +1650,57 @@ export class DebugService {
   readonly isPaused = computed<boolean>(() => this.sessionState() === 'paused');
 
   readonly isRunning = computed<boolean>(() => this.sessionState() === 'running');
+
+  readonly activeCapabilities = computed<DapCapabilities>(() => {
+    const sid = this.sessionId();
+    if (sid) {
+      const snap = this.sessions().get(sid);
+      if (snap?.capabilities) {
+        return snap.capabilities;
+      }
+    }
+    return EMPTY_DAP_CAPABILITIES;
+  });
+
+  readonly sessionTreeNodes = computed<readonly DebugSessionTreeNode[]>(() => {
+    const map = this.sessions();
+    const all = [...map.values()];
+    if (all.length === 0) {
+      return [];
+    }
+    const childrenByParent = new Map<string, DebugSessionSnapshot[]>();
+    const roots: DebugSessionSnapshot[] = [];
+    for (const snap of all) {
+      const pid = snap.parentSessionId ?? null;
+      if (pid && map.has(pid)) {
+        const list = childrenByParent.get(pid) ?? [];
+        list.push(snap);
+        childrenByParent.set(pid, list);
+      } else {
+        roots.push(snap);
+      }
+    }
+    roots.sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+    const ordered: DebugSessionTreeNode[] = [];
+    const visited = new Set<string>();
+    const visit = (snap: DebugSessionSnapshot, depth: number): void => {
+      if (visited.has(snap.sessionId)) {
+        return;
+      }
+      visited.add(snap.sessionId);
+      ordered.push({ snapshot: snap, depth });
+      const kids = (childrenByParent.get(snap.sessionId) ?? []).sort((a, b) =>
+        a.sessionId.localeCompare(b.sessionId),
+      );
+      for (const kid of kids) {
+        visit(kid, depth + 1);
+      }
+    };
+    for (const root of roots) {
+      visit(root, 0);
+    }
+    return ordered;
+  });
 
   readonly activeExecutionLocation = computed<{
     readonly filePath: string;
@@ -1646,7 +1813,9 @@ export class DebugService {
     this.lastWorkspaceRoot = undefined;
     this.errorMessage.set(null);
     this.launchConfigs.set([]);
+    this.launchCompounds.set([]);
     this.selectedConfigName.set('');
+    this.sessions.set(new Map());
     this.sessionId.set(null);
     this.sessionState.set('idle');
     this.stopReason.set(null);
@@ -1669,6 +1838,7 @@ export class DebugService {
     const workspaceChanged = normalizedRoot !== this.lastWorkspaceRoot;
     if (workspaceChanged) {
       this.selectedConfigName.set('');
+      this.sessions.set(new Map());
       this.sessionId.set(null);
       this.sessionState.set('idle');
       this.stopReason.set(null);
@@ -1686,15 +1856,19 @@ export class DebugService {
     if (!normalizedRoot && !this.usingBrowserFake()) {
       this.adapters.set([]);
       this.launchConfigs.set([]);
+      this.launchCompounds.set([]);
       this.initialized = false;
       return;
     }
     this.loading.set(true);
     this.errorMessage.set(null);
     try {
-      const [detected, launchWorkspace] = await Promise.all([
+      const [detected, launchWorkspace, registry] = await Promise.all([
         this.api.detectAdapters(normalizedRoot),
         this.api.loadLaunchConfigs(normalizedRoot),
+        this.api.listAdapterRegistry
+          ? this.api.listAdapterRegistry(normalizedRoot).catch(() => [])
+          : Promise.resolve([]),
       ]);
       if (this.lastWorkspaceRoot !== normalizedRoot) {
         return;
@@ -1709,7 +1883,9 @@ export class DebugService {
           )
         : launchWorkspace.entries;
       this.adapters.set(filteredAdapters);
+      this.adapterRegistry.set(registry);
       this.launchConfigs.set(filteredEntries);
+      this.launchCompounds.set(launchWorkspace.compounds ?? []);
       if (
         filteredEntries.length > 0 &&
         !filteredEntries.some((entry) => entry.config.name === this.selectedConfigName())
@@ -1724,13 +1900,103 @@ export class DebugService {
     }
   }
 
+  async loadAdapterRegistry(workspaceRoot?: string): Promise<void> {
+    if (!this.api.listAdapterRegistry) {
+      return;
+    }
+    const root = workspaceRoot?.trim() || this.lastWorkspaceRoot;
+    try {
+      const [registry, detected] = await Promise.all([
+        this.api.listAdapterRegistry(root),
+        this.api.detectAdapters(root),
+      ]);
+      this.adapterRegistry.set(registry);
+      const isDesktop = this.isDesktopRuntime();
+      this.adapters.set(isDesktop ? detected.filter((a) => a.kind !== 'mock') : detected);
+    } catch (err: unknown) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : 'Failed to refresh debug adapter registry.',
+      );
+    }
+  }
+
+  async installAdapter(
+    adapterId: string,
+    confirmed: boolean,
+  ): Promise<DebugAdapterInstallResult | null> {
+    if (!this.api.installAdapter) {
+      this.errorMessage.set('Adapter installation is only supported in the desktop IDE.');
+      return null;
+    }
+    if (!confirmed) {
+      this.errorMessage.set('Debug adapter installation requires explicit confirmation.');
+      return null;
+    }
+    this.installingAdapterId.set(adapterId);
+    this.errorMessage.set(null);
+    this.installProgress.set({
+      adapterId,
+      stage: 'downloading',
+      bytesDownloaded: 0,
+      totalBytes: null,
+      message: `Starting verified download for ${adapterId}...`,
+    });
+    try {
+      const result = await this.api.installAdapter(
+        adapterId,
+        true,
+        this.lastWorkspaceRoot,
+        (progress) => {
+          this.installProgress.set(progress);
+        },
+      );
+      this.appendConsoleEntry(
+        'system',
+        `Installed debug adapter ${result.adapterId} v${result.version} (SHA-256 verified).`,
+      );
+      await this.loadAdapterRegistry(this.lastWorkspaceRoot);
+      return result;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : `Failed to install adapter '${adapterId}'.`;
+      this.errorMessage.set(msg);
+      return null;
+    } finally {
+      this.installingAdapterId.set(null);
+    }
+  }
+
+  async uninstallAdapter(adapterId: string): Promise<boolean> {
+    if (!this.api.uninstallAdapter) {
+      return false;
+    }
+    this.errorMessage.set(null);
+    try {
+      const removed = await this.api.uninstallAdapter(adapterId, this.lastWorkspaceRoot);
+      if (removed) {
+        this.appendConsoleEntry('system', `Removed IDE-managed debug adapter '${adapterId}'.`);
+      }
+      await this.loadAdapterRegistry(this.lastWorkspaceRoot);
+      return removed;
+    } catch (err: unknown) {
+      this.errorMessage.set(
+        err instanceof Error ? err.message : `Failed to uninstall adapter '${adapterId}'.`,
+      );
+      return false;
+    }
+  }
+
   selectLaunchConfig(name: string): void {
     this.selectedConfigName.set(name);
   }
 
-  async start(configOverride?: LaunchConfiguration): Promise<void> {
+  async start(configOverride?: LaunchConfiguration, activeFile?: string | null): Promise<void> {
     if (!this.initialized) {
       await this.initialize(this.lastWorkspaceRoot);
+    }
+    const selectedName = this.selectedConfigName();
+    if (!configOverride && selectedName.startsWith('compound:')) {
+      await this.startCompound(selectedName.slice('compound:'.length), activeFile);
+      return;
     }
     const config = configOverride ?? this.selectedLaunchConfig();
     if (!config) {
@@ -1743,13 +2009,27 @@ export class DebugService {
     this.sessionState.set('initializing');
     try {
       const effectiveBps = this.computeEffectiveBreakpoints();
+      const enabledExceptionFilters = this.exceptionFilters()
+        .filter((f) => f.enabled)
+        .map((f) => f.filter);
       const snapshot = await this.api.startSession(
         config,
         effectiveBps,
         this.lastWorkspaceRoot,
         (event) => this.handleStreamedDebugEvent(event),
+        {
+          activeFile: activeFile ?? null,
+          exceptionFilters: enabledExceptionFilters,
+        },
       );
+      this.upsertSession(snapshot);
       await this.applySnapshot(snapshot);
+      if (this.api.listSessions) {
+        const activeList = await this.api.listSessions().catch(() => []);
+        for (const item of activeList) {
+          this.upsertSession(item);
+        }
+      }
     } catch (err: unknown) {
       this.sessionState.set('error');
       this.errorMessage.set(err instanceof Error ? err.message : 'Failed to start debug session.');
@@ -1758,7 +2038,425 @@ export class DebugService {
     }
   }
 
+  async startCompound(compoundName: string, activeFile?: string | null): Promise<void> {
+    const compound = this.launchCompounds().find((c) => c.name === compoundName);
+    if (!compound) {
+      this.errorMessage.set(`Compound launch configuration '${compoundName}' not found.`);
+      return;
+    }
+    const entries = this.launchConfigs();
+    for (const cfgName of compound.configurations) {
+      const match = entries.find((e) => e.config.name === cfgName);
+      if (match) {
+        await this.start(match.config, activeFile);
+      }
+    }
+  }
+
+  async selectSession(sessionId: string): Promise<void> {
+    const existing = this.sessions().get(sessionId);
+    if (!existing) {
+      return;
+    }
+    this.sessionId.set(sessionId);
+    if (this.api.getSessionSnapshot) {
+      try {
+        const fresh = await this.api.getSessionSnapshot(sessionId);
+        this.upsertSession(fresh);
+        await this.applySnapshot(fresh);
+        return;
+      } catch {
+        // Fall back to cached snapshot if session just terminated.
+      }
+    }
+    await this.applySnapshot(existing);
+  }
+
+  async stopSession(targetSessionId?: string): Promise<void> {
+    const sid = targetSessionId ?? this.sessionId();
+    if (!sid) {
+      return;
+    }
+    this.loading.set(true);
+    this.errorMessage.set(null);
+    try {
+      const snapshot = await this.api.controlSession(sid, 'terminate');
+      this.removeSessionFromTree(sid);
+      const remaining = [...this.sessions().values()];
+      if (remaining.length > 0 && this.sessionId() === sid) {
+        const nextSession = remaining[0];
+        if (nextSession) {
+          await this.selectSession(nextSession.sessionId);
+        }
+      } else if (remaining.length === 0) {
+        await this.applySnapshot(snapshot);
+      }
+    } catch (err: unknown) {
+      this.errorMessage.set(err instanceof Error ? err.message : 'Failed to stop debug session.');
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  async debugCurrentFile(filePath: string, workspaceRoot?: string): Promise<void> {
+    const root = workspaceRoot?.trim() || this.lastWorkspaceRoot || '';
+    const trimmed = filePath.trim();
+    if (!trimmed) {
+      this.errorMessage.set('Open a source file before starting "Debug Current File".');
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    const baseName = formatDebugFileName(trimmed);
+    let config: LaunchConfiguration;
+    if (
+      lower.endsWith('.js') ||
+      lower.endsWith('.mjs') ||
+      lower.endsWith('.cjs') ||
+      lower.endsWith('.ts') ||
+      lower.endsWith('.tsx') ||
+      lower.endsWith('.mts') ||
+      lower.endsWith('.cts')
+    ) {
+      const isTs =
+        lower.endsWith('.ts') ||
+        lower.endsWith('.tsx') ||
+        lower.endsWith('.mts') ||
+        lower.endsWith('.cts');
+      config = {
+        name: `Debug ${baseName}`,
+        type: 'pwa-node',
+        request: 'launch',
+        program: trimmed,
+        cwd: root || undefined,
+        runtimeArgs: isTs ? ['--enable-source-maps'] : [],
+        sourceMaps: true,
+        console: 'integratedTerminal',
+        extra: {
+          autoAttachChildProcesses: true,
+          skipFiles: ['<node_internals>/**', '**/node_modules/**'],
+          ...(isTs && root ? { outFiles: [`${root}/**/*.js`, '!**/node_modules/**'] } : {}),
+        },
+      };
+    } else if (lower.endsWith('.py')) {
+      config = {
+        name: `Debug ${baseName}`,
+        type: 'debugpy',
+        request: 'launch',
+        program: trimmed,
+        cwd: root || undefined,
+        console: 'integratedTerminal',
+        extra: { justMyCode: true },
+      };
+    } else if (lower.endsWith('.rs')) {
+      config = {
+        name: `Debug Cargo (${baseName})`,
+        type: 'lldb',
+        request: 'launch',
+        cwd: root || undefined,
+        cargo: { args: ['build'] },
+      };
+    } else if (lower.endsWith('.go')) {
+      const dir = trimmed.includes('/') ? trimmed.slice(0, trimmed.lastIndexOf('/')) : root || '.';
+      config = {
+        name: `Debug ${baseName}`,
+        type: 'go',
+        request: 'launch',
+        program: dir,
+        cwd: root || undefined,
+        extra: { mode: 'debug' },
+      };
+    } else if (lower.endsWith('.java')) {
+      const stem = baseName.replace(/\.java$/i, '');
+      config = {
+        name: `Debug ${baseName}`,
+        type: 'java',
+        request: 'launch',
+        cwd: root || undefined,
+        extra: { mainClass: stem },
+      };
+    } else {
+      this.errorMessage.set(`Zero-config debugging is not supported for '${baseName}'.`);
+      return;
+    }
+    await this.initialize(root || undefined);
+    await this.start(config, trimmed);
+  }
+
+  async debugNpmScript(scriptName: string, cwd: string, packageManager = 'pnpm'): Promise<void> {
+    const root = this.lastWorkspaceRoot || cwd;
+    await this.initialize(root || undefined);
+    const config: LaunchConfiguration = {
+      name: `Debug script: ${scriptName}`,
+      type: 'pwa-node',
+      request: 'launch',
+      runtimeExecutable: packageManager,
+      runtimeArgs: ['run', scriptName],
+      cwd: cwd || root || undefined,
+      sourceMaps: true,
+      console: 'integratedTerminal',
+      extra: {
+        autoAttachChildProcesses: true,
+        skipFiles: ['<node_internals>/**', '**/node_modules/**'],
+      },
+    };
+    await this.start(config);
+  }
+
+  async debugTest(
+    filePath: string,
+    testName?: string,
+    runnerHint?: string,
+    workspaceRoot?: string,
+  ): Promise<void> {
+    const root = workspaceRoot?.trim() || this.lastWorkspaceRoot || '';
+    await this.initialize(root || undefined);
+    const lower = filePath.toLowerCase();
+    const runner = (runnerHint ?? '').toLowerCase();
+    const label = testName?.trim() || formatDebugFileName(filePath) || 'test';
+
+    let config: LaunchConfiguration;
+    if (runner === 'cargo' || lower.endsWith('.rs')) {
+      const testArgs = testName?.trim() ? [testName.trim(), '--exact', '--nocapture'] : [];
+      config = {
+        name: `Debug Cargo Test: ${label}`,
+        type: 'lldb',
+        request: 'launch',
+        args: testArgs,
+        cwd: root || undefined,
+        cargo: { args: ['test', '--no-run'], test: label },
+      };
+    } else if (runner === 'pytest' || lower.endsWith('.py')) {
+      const args = [filePath, ...(testName?.trim() ? ['-k', testName.trim()] : [])];
+      config = {
+        name: `Debug Pytest: ${label}`,
+        type: 'debugpy',
+        request: 'launch',
+        args,
+        cwd: root || undefined,
+        console: 'integratedTerminal',
+        extra: { module: 'pytest', justMyCode: true },
+      };
+    } else if (runner === 'go' || lower.endsWith('.go')) {
+      const dir = filePath.includes('/')
+        ? filePath.slice(0, filePath.lastIndexOf('/'))
+        : root || '.';
+      config = {
+        name: `Debug Go Test: ${label}`,
+        type: 'go',
+        request: 'launch',
+        program: dir,
+        args: testName?.trim() ? ['-test.run', `^${testName.trim()}$`] : [],
+        cwd: root || undefined,
+        extra: { mode: 'test' },
+      };
+    } else {
+      const rel =
+        root && filePath.startsWith(root)
+          ? filePath.slice(root.length).replace(/^[/\\]+/, '')
+          : filePath;
+      const runtimeArgs =
+        runner === 'jest'
+          ? [
+              'exec',
+              'jest',
+              '--runInBand',
+              rel,
+              ...(testName?.trim() ? ['-t', testName.trim()] : []),
+            ]
+          : ['exec', 'vitest', 'run', rel, ...(testName?.trim() ? ['-t', testName.trim()] : [])];
+      config = {
+        name: `Debug Test: ${label}`,
+        type: 'pwa-node',
+        request: 'launch',
+        runtimeExecutable: 'pnpm',
+        runtimeArgs,
+        cwd: root || undefined,
+        sourceMaps: true,
+        console: 'integratedTerminal',
+        extra: {
+          autoAttachChildProcesses: true,
+          skipFiles: ['<node_internals>/**', '**/node_modules/**'],
+        },
+      };
+    }
+    await this.start(config, filePath);
+  }
+
+  async debugCargo(
+    mode: 'run' | 'test',
+    packageName?: string,
+    testName?: string,
+    workspaceRoot?: string,
+  ): Promise<void> {
+    const root = workspaceRoot?.trim() || this.lastWorkspaceRoot || '';
+    await this.initialize(root || undefined);
+    const cargoArgs = mode === 'test' ? ['test', '--no-run'] : ['build'];
+    if (packageName?.trim()) {
+      cargoArgs.push('--package', packageName.trim());
+    }
+    const config: LaunchConfiguration = {
+      name:
+        mode === 'test'
+          ? `Debug cargo test${packageName ? ` (${packageName})` : ''}`
+          : `Debug cargo run${packageName ? ` (${packageName})` : ''}`,
+      type: 'lldb',
+      request: 'launch',
+      args: testName?.trim() ? [testName.trim(), '--exact', '--nocapture'] : [],
+      cwd: root || undefined,
+      cargo: {
+        args: cargoArgs,
+        package: packageName?.trim() || null,
+        bin: mode === 'run' ? packageName?.trim() || null : null,
+        test: mode === 'test' ? testName?.trim() || 'unit' : null,
+      },
+    };
+    await this.start(config);
+  }
+
+  async disassembleActiveFrame(instructionCount = 32): Promise<readonly Record<string, unknown>[]> {
+    const sid = this.sessionId();
+    if (!sid || !this.isPaused() || !this.activeCapabilities().supportsDisassembleRequest) {
+      return [];
+    }
+    if (!this.api.disassemble) {
+      return [];
+    }
+    const frame =
+      this.stackFrames().find((f) => f.id === this.activeFrameId()) ?? this.stackFrames()[0];
+    const memRef = frame?.instructionPointerReference;
+    if (!memRef) {
+      return [];
+    }
+    return this.api.disassemble(sid, memRef, instructionCount);
+  }
+
+  async readMemoryReference(
+    memoryReference: string,
+    count = 256,
+  ): Promise<Record<string, unknown> | null> {
+    const sid = this.sessionId();
+    if (!sid || !this.isPaused() || !this.activeCapabilities().supportsReadMemoryRequest) {
+      return null;
+    }
+    if (!this.api.readMemory || !memoryReference.trim()) {
+      return null;
+    }
+    return this.api.readMemory(sid, memoryReference, count);
+  }
+
+  private upsertSession(snapshot: DebugSessionSnapshot): void {
+    this.sessions.update((prev) => {
+      const next = new Map(prev);
+      next.set(snapshot.sessionId, snapshot);
+      const pid = snapshot.parentSessionId ?? null;
+      if (pid) {
+        const parent = next.get(pid);
+        if (parent && !(parent.childSessionIds ?? []).includes(snapshot.sessionId)) {
+          next.set(pid, {
+            ...parent,
+            childSessionIds: [...(parent.childSessionIds ?? []), snapshot.sessionId],
+          });
+        }
+      }
+      return next;
+    });
+  }
+
+  private removeSessionFromTree(sessionId: string): void {
+    this.sessions.update((prev) => {
+      const next = new Map(prev);
+      const removed = next.get(sessionId);
+      next.delete(sessionId);
+      // Remove any children attached to this session.
+      for (const [id, snap] of next.entries()) {
+        if (snap.parentSessionId === sessionId) {
+          next.delete(id);
+        }
+      }
+      const pid = removed?.parentSessionId ?? null;
+      if (pid) {
+        const parent = next.get(pid);
+        if (parent) {
+          next.set(pid, {
+            ...parent,
+            childSessionIds: (parent.childSessionIds ?? []).filter((c) => c !== sessionId),
+          });
+        }
+      }
+      return next;
+    });
+  }
+
   private handleStreamedDebugEvent(event: DebugEvent): void {
+    if (event.type === 'sessionStarted') {
+      this.upsertSession(event.session);
+      if (event.session.parentSessionId) {
+        this.appendConsoleEntry(
+          'system',
+          `Attached child session '${event.session.name}' (${event.session.sessionId}).`,
+        );
+      }
+      return;
+    }
+
+    if (event.type === 'sessionRemoved') {
+      this.removeSessionFromTree(event.sessionId);
+      if (this.sessionId() === event.sessionId) {
+        const remaining = [...this.sessions().values()];
+        if (remaining.length > 0 && remaining[0]) {
+          void this.selectSession(remaining[0].sessionId);
+        } else {
+          this.sessionState.set('terminated');
+        }
+      }
+      return;
+    }
+
+    if (event.type === 'capabilitiesChanged') {
+      this.sessions.update((prev) => {
+        const existing = prev.get(event.sessionId);
+        if (!existing) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(event.sessionId, { ...existing, capabilities: event.capabilities });
+        return next;
+      });
+      if (event.capabilities.exceptionBreakpointFilters.length > 0) {
+        this.hydrateExceptionFilters(event.capabilities.exceptionBreakpointFilters);
+      }
+      return;
+    }
+
+    if (event.type === 'runInTerminal') {
+      this.appendConsoleEntry(
+        'system',
+        `[Terminal] Started '${event.title ?? event.command}' (${event.terminalSessionId}).`,
+      );
+      return;
+    }
+
+    if (event.type === 'breakpoint') {
+      this.breakpoints.update((prev) =>
+        prev.map((bp) => {
+          if (
+            (event.breakpoint.adapterId != null && bp.adapterId === event.breakpoint.adapterId) ||
+            (bp.filePath === event.breakpoint.filePath && bp.line === event.breakpoint.line)
+          ) {
+            return {
+              ...bp,
+              verified: event.breakpoint.verified,
+              line: event.breakpoint.line > 0 ? event.breakpoint.line : bp.line,
+              message: event.breakpoint.message ?? bp.message,
+              adapterId: event.breakpoint.adapterId ?? bp.adapterId,
+            };
+          }
+          return bp;
+        }),
+      );
+      return;
+    }
+
     if (event.type === 'output') {
       const text = event.output.replace(/\r?\n$/, '');
       if (text.length === 0) {
@@ -1775,19 +2473,93 @@ export class DebugService {
       };
       this.consoleEntries.update((prev) => [...prev.slice(-499), entry]);
     } else if (event.type === 'stopped') {
-      this.sessionState.set('paused');
-      this.stopReason.set(event.reason);
-      if (event.threadId !== null && event.threadId !== undefined) {
-        this.activeThreadId.set(event.threadId);
+      this.sessions.update((prev) => {
+        const existing = prev.get(event.sessionId);
+        if (!existing) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(event.sessionId, {
+          ...existing,
+          state: 'paused',
+          stopReason: event.reason,
+          activeThreadId: event.threadId ?? existing.activeThreadId,
+        });
+        return next;
+      });
+      // Focus the stopped session (crucial for vscode-js-debug child sessions hitting breakpoints!)
+      if (this.sessionId() !== event.sessionId && !this.isPaused()) {
+        this.sessionId.set(event.sessionId);
+      }
+      if (this.sessionId() === event.sessionId) {
+        this.sessionState.set('paused');
+        this.stopReason.set(event.reason);
+        if (event.threadId !== null && event.threadId !== undefined) {
+          this.activeThreadId.set(event.threadId);
+        }
+        if (this.api.getSessionSnapshot) {
+          void this.api
+            .getSessionSnapshot(event.sessionId)
+            .then((fresh) => {
+              this.upsertSession(fresh);
+              if (this.sessionId() === fresh.sessionId) {
+                return this.applySnapshot(fresh);
+              }
+              return undefined;
+            })
+            .catch(() => undefined);
+        }
       }
     } else if (event.type === 'continued') {
-      this.sessionState.set('running');
-      this.stopReason.set(null);
+      this.sessions.update((prev) => {
+        const existing = prev.get(event.sessionId);
+        if (!existing) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(event.sessionId, { ...existing, state: 'running', stopReason: null });
+        return next;
+      });
+      if (this.sessionId() === event.sessionId) {
+        this.sessionState.set('running');
+        this.stopReason.set(null);
+      }
     } else if (event.type === 'terminated') {
-      this.sessionState.set('terminated');
+      this.sessions.update((prev) => {
+        const existing = prev.get(event.sessionId);
+        if (!existing) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(event.sessionId, { ...existing, state: 'terminated' });
+        return next;
+      });
+      if (this.sessionId() === event.sessionId) {
+        this.sessionState.set('terminated');
+      }
     } else if (event.type === 'stateChanged') {
-      this.sessionState.set(event.state);
+      this.sessions.update((prev) => {
+        const existing = prev.get(event.sessionId);
+        if (!existing) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.set(event.sessionId, { ...existing, state: event.state });
+        return next;
+      });
+      if (this.sessionId() === event.sessionId) {
+        this.sessionState.set(event.state);
+      }
     }
+  }
+
+  private hydrateExceptionFilters(incoming: readonly ExceptionBreakpointFilter[]): void {
+    const currentById = new Map(this.exceptionFilters().map((f) => [f.filter, f]));
+    const merged = incoming.map((item) => {
+      const existing = currentById.get(item.filter);
+      return existing ? { ...item, enabled: existing.enabled } : item;
+    });
+    this.exceptionFilters.set(merged);
   }
 
   async continue(): Promise<void> {
@@ -1811,7 +2583,7 @@ export class DebugService {
   }
 
   async stop(): Promise<void> {
-    await this.runControl('terminate');
+    await this.stopSession(this.sessionId() ?? undefined);
   }
 
   async restart(): Promise<void> {
@@ -2082,6 +2854,13 @@ export class DebugService {
     this.exceptionFilters.update((prev) =>
       prev.map((item) => (item.filter === filterId ? { ...item, enabled: !item.enabled } : item)),
     );
+    const sid = this.sessionId();
+    if (sid && this.isActive() && this.api.setExceptionBreakpoints) {
+      const enabledFilters = this.exceptionFilters()
+        .filter((f) => f.enabled)
+        .map((f) => f.filter);
+      void this.api.setExceptionBreakpoints(sid, enabledFilters).catch(() => undefined);
+    }
   }
 
   breakpointsForFile(filePath: string): readonly BreakpointSpec[] {
@@ -2212,6 +2991,7 @@ export class DebugService {
   }
 
   private async applySnapshot(snapshot: DebugSessionSnapshot): Promise<void> {
+    this.upsertSession(snapshot);
     this.sessionId.set(snapshot.sessionId);
     this.sessionState.set(snapshot.state);
     this.stopReason.set(snapshot.stopReason ?? null);
@@ -2223,9 +3003,24 @@ export class DebugService {
     this.stackFrames.set(snapshot.stackFrames);
     this.scopes.set(snapshot.scopes);
     this.inlineValues.set(snapshot.inlineValues);
+    if (snapshot.exceptionFilters.length > 0) {
+      this.hydrateExceptionFilters(snapshot.exceptionFilters);
+    }
 
     if (snapshot.state === 'paused' && snapshot.scopes.length > 0) {
       await this.loadScopeVariables(snapshot.sessionId, snapshot.scopes);
+      if (snapshot.inlineValues.length === 0 && snapshot.activeFile && snapshot.activeLine) {
+        try {
+          const inline = await this.api.getInlineValues(
+            snapshot.sessionId,
+            snapshot.activeFile,
+            snapshot.activeLine,
+          );
+          this.inlineValues.set(inline);
+        } catch {
+          // Non-fatal if source file cannot be read for inline extraction.
+        }
+      }
       await this.refreshWatches();
     } else {
       this.variablesByRef.set(new Map());

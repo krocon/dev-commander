@@ -26,6 +26,7 @@ import {
   type CreateGistResult,
   type DaemonStatus,
   type DeadCodeIssue,
+  type DebugAdapterRegistryStatus,
   type DebugSessionSnapshot,
   type DependencyAuditReport,
   type DetectedDebugAdapter,
@@ -504,8 +505,10 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(findings[0]?.status).toBe('open');
   });
 
-  it('14. TauriDebugBackend serializes LaunchConfiguration (type/request, never adapterKind) + BreakpointSpec[] and deserializes DetectedDebugAdapter + DebugSessionSnapshot', async () => {
+  it('14. TauriDebugBackend serializes LaunchConfiguration (type/request + extra, never adapterKind) + BreakpointSpec[] and deserializes DetectedDebugAdapter + DebugAdapterRegistryStatus + DebugSessionSnapshot', async () => {
     const adapter = RUST_IPC_CONTRACT_FIXTURES.debug.adapter satisfies DetectedDebugAdapter;
+    const registryStatus = RUST_IPC_CONTRACT_FIXTURES.debug
+      .registryStatus satisfies DebugAdapterRegistryStatus;
     const snapshot = RUST_IPC_CONTRACT_FIXTURES.debug
       .sessionSnapshot satisfies DebugSessionSnapshot;
     const launchFixture = RUST_IPC_CONTRACT_FIXTURES.requests
@@ -515,11 +518,32 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
 
     let capturedConfig: Record<string, unknown> | undefined;
     let capturedBreakpoints: BreakpointSpec[] | undefined;
+    let capturedActiveFile: unknown;
+    let capturedExceptionFilters: unknown;
+    let capturedInstallConfirmed: unknown;
     mockTauri((cmd, args) => {
       if (cmd === 'debug_detect_adapters') return [adapter];
+      if (cmd === 'debug_list_adapter_registry') return [registryStatus];
+      if (cmd === 'debug_install_adapter') {
+        capturedInstallConfirmed = args?.['confirmed'];
+        return {
+          adapterId: registryStatus.id,
+          version: registryStatus.version,
+          sha256: registryStatus.downloadSha256 ?? '',
+          installDir: '/cfg/debug-adapters/vscode-js-debug/1.140.1',
+          entrypoint: '/cfg/debug-adapters/vscode-js-debug/1.140.1/js-debug/src/dapDebugServer.js',
+          status: registryStatus,
+        };
+      }
+      if (cmd === 'debug_uninstall_adapter') return true;
+      if (cmd === 'debug_list_sessions') return [snapshot];
+      if (cmd === 'debug_get_session_snapshot') return snapshot;
+      if (cmd === 'debug_set_exception_breakpoints') return null;
       if (cmd === 'debug_start_session') {
         capturedConfig = args?.['config'] as Record<string, unknown>;
         capturedBreakpoints = args?.['breakpoints'] as BreakpointSpec[];
+        capturedActiveFile = args?.['activeFile'];
+        capturedExceptionFilters = args?.['exceptionFilters'];
         return snapshot;
       }
       throw new Error(`Unexpected command: ${cmd}`);
@@ -529,15 +553,41 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const adapters = await backend.detectAdapters('/workspace');
     expect(adapters[0]?.kind).toBe('node');
     expect(adapters[0]?.available).toBe(true);
+    expect(adapters[0]?.transport).toBe('tcpServer');
 
-    const started = await backend.startSession(launchFixture, [breakpointFixture], '/workspace');
+    const reg = await backend.listAdapterRegistry('/workspace');
+    expect(reg[0]?.id).toBe('vscode-js-debug');
+    expect(reg[0]?.license).toBe('MIT');
+
+    const installed = await backend.installAdapter('vscode-js-debug', true, '/workspace');
+    expect(capturedInstallConfirmed).toBe(true);
+    expect(installed.version).toBe('1.140.1');
+    expect(await backend.uninstallAdapter('vscode-js-debug', '/workspace')).toBe(true);
+
+    const started = await backend.startSession(
+      { ...launchFixture, extra: { skipFiles: ['<node_internals>/**'] } },
+      [breakpointFixture],
+      '/workspace',
+      undefined,
+      { activeFile: '/workspace/src/app.ts', exceptionFilters: ['uncaught'] },
+    );
     expect(started.state).toBe('paused');
     expect(started.stopReason).toBe('breakpoint');
+    expect(started.childSessionIds).toEqual(['dbg-2']);
     expect(capturedConfig?.['type']).toBe('node');
     expect(capturedConfig?.['request']).toBe('launch');
+    expect(capturedConfig?.['skipFiles']).toEqual(['<node_internals>/**']);
+    expect(capturedActiveFile).toBe('/workspace/src/app.ts');
+    expect(capturedExceptionFilters).toEqual(['uncaught']);
     expect('adapterKind' in (capturedConfig ?? {})).toBe(false);
     expect(capturedBreakpoints?.[0]?.filePath).toBe(breakpointFixture.filePath);
     expect(capturedBreakpoints?.[0]?.line).toBe(2);
+
+    const activeSessions = await backend.listSessions();
+    expect(activeSessions.length).toBe(1);
+    const refreshed = await backend.getSessionSnapshot('dbg-1');
+    expect(refreshed.sessionId).toBe('dbg-1');
+    await backend.setExceptionBreakpoints('dbg-1', ['uncaught']);
   });
 
   it('15. TauriTestBackend serializes TestRunRequest and deserializes real Rust TestDiscoveryResult', async () => {

@@ -8,6 +8,8 @@ import {
   ProfilerBackendApi,
   ProfilerService,
 } from './profiler.service';
+import { EMPTY_DAP_CAPABILITIES } from '../debug/debug.models';
+import { DEBUG_BACKEND_API, DebugBackendApi, DebugService } from '../debug/debug.service';
 
 function createSampleCpuReport(): BackendCpuProfileReport {
   return {
@@ -279,5 +281,97 @@ describe('Performance Profiler, Flamegraph, Heap Delta & Advanced Debug (Backend
       fixture.componentInstance.attachSelectedProcess(proc);
     }
     expect(attachedPids).toEqual([9012]);
+  });
+
+  it('hides Disassembly and Hex Memory subtabs unless the active DAP adapter advertises those capabilities', async () => {
+    const fakeDebugBackend: DebugBackendApi = {
+      isBrowserFake: false,
+      detectAdapters: async () => [],
+      loadLaunchConfigs: async () => ({
+        entries: [],
+        compounds: [],
+        devCommanderPath: null,
+        vscodePath: null,
+      }),
+      startSession: async (cfg) => ({
+        sessionId: 'dbg-cap-1',
+        parentSessionId: null,
+        childSessionIds: [],
+        name: cfg.name,
+        adapterKind: cfg.type === 'lldb' ? 'codeLldb' : 'node',
+        state: 'paused',
+        activeThreadId: 1,
+        activeFrameId: 1,
+        stopReason: 'breakpoint',
+        activeFile: '/ws/main.rs',
+        activeLine: 10,
+        threads: [{ id: 1, name: 'main', state: 'stopped' }],
+        stackFrames: [],
+        scopes: [],
+        breakpoints: [],
+        breakpointsMuted: false,
+        exceptionFilters: [],
+        inlineValues: [],
+        capabilities:
+          cfg.type === 'lldb'
+            ? {
+                ...EMPTY_DAP_CAPABILITIES,
+                supportsDisassembleRequest: true,
+                supportsReadMemoryRequest: true,
+              }
+            : EMPTY_DAP_CAPABILITIES,
+      }),
+      controlSession: async () => {
+        throw new Error('not called');
+      },
+      syncBreakpoints: async (_sid, _f, bps) => bps,
+      getScopes: async () => [],
+      getVariables: async () => [],
+      setVariable: async () => {
+        throw new Error('not called');
+      },
+      evaluate: async () => ({
+        expression: '',
+        result: '',
+        variablesReference: 0,
+        isError: false,
+      }),
+      getInlineValues: async () => [],
+    };
+
+    TestBed.configureTestingModule({
+      imports: [ProfilerPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PROFILER_BACKEND_API, useValue: createFakeProfilerBackend() },
+        { provide: DEBUG_BACKEND_API, useValue: fakeDebugBackend },
+      ],
+    });
+
+    const debugService = TestBed.inject(DebugService);
+    const fixture = TestBed.createComponent(ProfilerPanelComponent);
+    fixture.componentInstance.activeTab.set('advancedDebug');
+    fixture.detectChanges();
+
+    // No active debug session -> only Attach Process tab visible
+    expect(fixture.componentInstance.visibleAdvancedDebugTabs().map((t) => t.id)).toEqual([
+      'attach',
+    ]);
+
+    // Active JS/TS session without disassemble/readMemory -> still only Attach Process
+    await debugService.start({ name: 'Node', type: 'pwa-node', request: 'launch' });
+    fixture.detectChanges();
+    expect(fixture.componentInstance.visibleAdvancedDebugTabs().map((t) => t.id)).toEqual([
+      'attach',
+    ]);
+
+    // Active native session advertising supportsDisassembleRequest + supportsReadMemoryRequest
+    await debugService.start({ name: 'Rust', type: 'lldb', request: 'launch' });
+    fixture.detectChanges();
+    expect(fixture.componentInstance.visibleAdvancedDebugTabs().map((t) => t.id)).toEqual([
+      'attach',
+      'disassembly',
+      'memory',
+    ]);
   });
 });

@@ -42,6 +42,7 @@ import {
   ProfilerPanelTab,
 } from './profiler.models';
 import { ProfilerService } from './profiler.service';
+import { DebugService } from '../debug/debug.service';
 
 interface ProfilerTabDescriptor {
   readonly id: ProfilerPanelTab;
@@ -359,7 +360,7 @@ const ROW_GAP = 2;
 
           @case ('advancedDebug') {
             <div class="dc-pf-subtabs" role="tablist" aria-label="Advanced debug views">
-              @for (sub of advancedDebugTabs; track sub.id) {
+              @for (sub of visibleAdvancedDebugTabs(); track sub.id) {
                 <button
                   type="button"
                   role="tab"
@@ -407,100 +408,135 @@ const ROW_GAP = 2;
               }
 
               @case ('disassembly') {
-                <div class="dc-pf-toolbar">
-                  @if (!profiler.isDesktopRuntime()) {
-                    <button
-                      type="button"
-                      class="dc-pf-btn dc-pf-btn-accent"
-                      (click)="profiler.stepInstruction()"
-                    >
-                      <dc-icon name="step-into" [size]="12" />
-                      <span>Step Instruction</span>
-                    </button>
-                  }
-                  <span class="dc-pf-muted"> DAP disassemble view (instruction granularity) </span>
-                </div>
+                @if (supportsDisassemble()) {
+                  <div class="dc-pf-toolbar">
+                    @if (!profiler.isDesktopRuntime()) {
+                      <button
+                        type="button"
+                        class="dc-pf-btn dc-pf-btn-accent"
+                        (click)="profiler.stepInstruction()"
+                      >
+                        <dc-icon name="step-into" [size]="12" />
+                        <span>Step Instruction</span>
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="dc-pf-btn dc-pf-btn-accent"
+                        [disabled]="!(debug?.isPaused() ?? false)"
+                        (click)="loadLiveDisassembly()"
+                      >
+                        <dc-icon name="refresh" [size]="12" />
+                        <span>Load Disassembly</span>
+                      </button>
+                    }
+                    <span class="dc-pf-muted">
+                      DAP disassemble view (instruction granularity)
+                    </span>
+                  </div>
 
-                <div class="dc-pf-disasm-list" role="list" aria-label="Disassembly listing">
-                  @if (profiler.disassemblyLines().length === 0) {
-                    <div class="dc-pf-status">
-                      No disassembly loaded. Pause a native DAP debug session (codelldb / lldb-dap)
-                      in the Debug tool window to inspect machine instructions.
-                    </div>
-                  }
-                  @for (line of profiler.disassemblyLines(); track line.address) {
-                    <div
-                      class="dc-pf-disasm-row"
-                      role="listitem"
-                      [class.current]="line.isCurrentIp"
-                    >
-                      <button
-                        type="button"
-                        class="dc-pf-bp-btn"
-                        [attr.aria-pressed]="line.hasBreakpoint"
-                        [attr.aria-label]="'Toggle breakpoint at ' + line.address"
-                        (click)="profiler.toggleDisassemblyBreakpoint(line.address)"
+                  <div class="dc-pf-disasm-list" role="list" aria-label="Disassembly listing">
+                    @if (activeDisassemblyRows().length === 0) {
+                      <div class="dc-pf-status">
+                        Pause at a native frame and press Load Disassembly to inspect instructions.
+                      </div>
+                    }
+                    @for (line of activeDisassemblyRows(); track line.address) {
+                      <div
+                        class="dc-pf-disasm-row"
+                        role="listitem"
+                        [class.current]="line.isCurrentIp"
                       >
-                        <dc-icon
-                          name="breakpoint"
-                          [size]="11"
-                          [tone]="line.hasBreakpoint ? 'danger' : 'muted'"
-                        />
-                      </button>
-                      <span class="dc-pf-mono dc-pf-addr">{{ line.address }}</span>
-                      <span class="dc-pf-mono dc-pf-opcode">{{ line.opcode }}</span>
-                      <span class="dc-pf-mono dc-pf-instr">{{ line.instruction }}</span>
-                      <span class="dc-pf-mono dc-pf-ops">{{ line.operands }}</span>
-                      <button
-                        type="button"
-                        class="dc-pf-link-btn dc-pf-push-right"
-                        (click)="
-                          emitLocation(
-                            line.sourceFile,
-                            line.sourceLine,
-                            line.symbol ?? line.address
-                          )
-                        "
-                      >
-                        {{ line.relPath }}:{{ line.sourceLine }}
-                      </button>
-                    </div>
-                  }
-                </div>
+                        <button
+                          type="button"
+                          class="dc-pf-bp-btn"
+                          [attr.aria-pressed]="line.hasBreakpoint"
+                          [attr.aria-label]="'Toggle breakpoint at ' + line.address"
+                          (click)="profiler.toggleDisassemblyBreakpoint(line.address)"
+                        >
+                          <dc-icon
+                            name="breakpoint"
+                            [size]="11"
+                            [tone]="line.hasBreakpoint ? 'danger' : 'muted'"
+                          />
+                        </button>
+                        <span class="dc-pf-mono dc-pf-addr">{{ line.address }}</span>
+                        <span class="dc-pf-mono dc-pf-opcode">{{ line.opcode }}</span>
+                        <span class="dc-pf-mono dc-pf-instr">{{ line.instruction }}</span>
+                        <span class="dc-pf-mono dc-pf-ops">{{ line.operands }}</span>
+                        @if (line.sourceFile && line.sourceLine > 0) {
+                          <button
+                            type="button"
+                            class="dc-pf-link-btn dc-pf-push-right"
+                            (click)="
+                              emitLocation(
+                                line.sourceFile,
+                                line.sourceLine,
+                                line.symbol ?? line.address
+                              )
+                            "
+                          >
+                            {{ line.relPath }}:{{ line.sourceLine }}
+                          </button>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
               }
 
               @case ('memory') {
-                <div class="dc-pf-toolbar">
-                  <label class="dc-pf-sr" for="dc-pf-mem-search">Search hex memory</label>
-                  <input
-                    id="dc-pf-mem-search"
-                    type="search"
-                    class="dc-pf-input dc-pf-mono"
-                    placeholder="Filter hex address, bytes, or ASCII..."
-                    [value]="profiler.memorySearchQuery()"
-                    (input)="onMemorySearch($event)"
-                  />
-                  @if (!profiler.isDesktopRuntime()) {
-                    <button type="button" class="dc-pf-btn" (click)="profiler.stepInstruction()">
-                      <dc-icon name="step-into" [size]="12" />
-                      <span>Step &amp; Diff Bytes</span>
-                    </button>
-                  }
-                </div>
-
-                <div class="dc-pf-grid-wrap">
-                  @if (profiler.isDesktopRuntime() && profiler.filteredMemoryRows().length === 0) {
-                    <div class="dc-pf-status">
-                      No memory snapshot loaded. Pause a native DAP debug session with memory
-                      reference support to inspect hex memory.
-                    </div>
-                  } @else {
-                    <dc-data-grid
-                      [tableModel]="memoryTableModel()"
-                      ariaLabel="Hex Memory Viewer with changed byte highlights"
+                @if (supportsReadMemory()) {
+                  <div class="dc-pf-toolbar">
+                    <label class="dc-pf-sr" for="dc-pf-mem-search">Search hex memory</label>
+                    <input
+                      id="dc-pf-mem-search"
+                      type="search"
+                      class="dc-pf-input dc-pf-mono"
+                      placeholder="Filter hex address, bytes, or ASCII..."
+                      [value]="profiler.memorySearchQuery()"
+                      (input)="onMemorySearch($event)"
                     />
-                  }
-                </div>
+                    @if (!profiler.isDesktopRuntime()) {
+                      <button type="button" class="dc-pf-btn" (click)="profiler.stepInstruction()">
+                        <dc-icon name="step-into" [size]="12" />
+                        <span>Step &amp; Diff Bytes</span>
+                      </button>
+                    } @else {
+                      <input
+                        type="text"
+                        class="dc-pf-input dc-pf-mono"
+                        aria-label="Memory reference address"
+                        placeholder="0x... memory reference"
+                        [value]="memoryRefInput()"
+                        (input)="onMemoryRefInput($event)"
+                      />
+                      <button
+                        type="button"
+                        class="dc-pf-btn dc-pf-btn-accent"
+                        [disabled]="!(debug?.isPaused() ?? false) || !memoryRefInput().trim()"
+                        (click)="loadLiveMemory()"
+                      >
+                        <dc-icon name="refresh" [size]="12" />
+                        <span>Read Memory</span>
+                      </button>
+                    }
+                  </div>
+
+                  <div class="dc-pf-grid-wrap">
+                    @if (profiler.isDesktopRuntime() && activeMemoryRows().length === 0) {
+                      <div class="dc-pf-status">
+                        Enter a memory reference from a paused variable or frame and press Read
+                        Memory.
+                      </div>
+                    } @else {
+                      <dc-data-grid
+                        [tableModel]="memoryTableModel()"
+                        ariaLabel="Hex Memory Viewer with changed byte highlights"
+                      />
+                    }
+                  </div>
+                }
               }
             }
           }
@@ -1001,6 +1037,7 @@ const ROW_GAP = 2;
 })
 export class ProfilerPanelComponent {
   readonly profiler = inject(ProfilerService);
+  readonly debug = inject(DebugService, { optional: true });
 
   readonly initialTab = input<ProfilerPanelTab>('flamegraph');
 
@@ -1011,6 +1048,76 @@ export class ProfilerPanelComponent {
 
   readonly tabs = PROFILER_TABS;
   readonly advancedDebugTabs = ADVANCED_DEBUG_TABS;
+
+  readonly supportsDisassemble = computed<boolean>(() =>
+    Boolean(this.debug?.isActive() && this.debug.activeCapabilities().supportsDisassembleRequest),
+  );
+
+  readonly supportsReadMemory = computed<boolean>(() =>
+    Boolean(this.debug?.isActive() && this.debug.activeCapabilities().supportsReadMemoryRequest),
+  );
+
+  readonly visibleAdvancedDebugTabs = computed<
+    readonly { readonly id: AdvancedDebugSubTab; readonly label: string }[]
+  >(() =>
+    ADVANCED_DEBUG_TABS.filter((tab) => {
+      if (tab.id === 'disassembly') {
+        return this.supportsDisassemble();
+      }
+      if (tab.id === 'memory') {
+        return this.supportsReadMemory();
+      }
+      return true;
+    }),
+  );
+
+  readonly liveDisassemblyRows = signal<
+    readonly {
+      readonly address: string;
+      readonly opcode: string;
+      readonly instruction: string;
+      readonly operands: string;
+      readonly sourceFile: string;
+      readonly relPath: string;
+      readonly sourceLine: number;
+      readonly symbol: string | null;
+      readonly hasBreakpoint: boolean;
+      readonly isCurrentIp: boolean;
+    }[]
+  >([]);
+
+  readonly liveMemoryRows = signal<
+    readonly {
+      readonly address: string;
+      readonly bytes: readonly string[];
+      readonly ascii: string;
+      readonly changedOffsets: readonly number[];
+    }[]
+  >([]);
+
+  readonly memoryRefInput = signal<string>('');
+
+  readonly activeDisassemblyRows = computed(() =>
+    this.profiler.isDesktopRuntime()
+      ? this.liveDisassemblyRows()
+      : this.profiler.disassemblyLines(),
+  );
+
+  readonly activeMemoryRows = computed(() => {
+    const base = this.profiler.isDesktopRuntime()
+      ? this.liveMemoryRows()
+      : this.profiler.filteredMemoryRows();
+    const query = this.profiler.memorySearchQuery().trim().toLowerCase();
+    if (!query || !this.profiler.isDesktopRuntime()) {
+      return base;
+    }
+    return base.filter(
+      (row) =>
+        row.address.toLowerCase().includes(query) ||
+        row.ascii.toLowerCase().includes(query) ||
+        row.bytes.some((b) => b.toLowerCase().includes(query)),
+    );
+  });
 
   readonly activeTab = signal<ProfilerPanelTab>('flamegraph');
   readonly activeDebugTab = signal<AdvancedDebugSubTab>('attach');
@@ -1191,7 +1298,7 @@ export class ProfilerPanelComponent {
   });
 
   readonly memoryTableModel = computed<TableModelIf>(() => {
-    const rows = this.profiler.filteredMemoryRows().map((row) => {
+    const rows = this.activeMemoryRows().map((row) => {
       const formatted = row.bytes.map((byte, idx) =>
         row.changedOffsets.includes(idx) ? `[${byte}]` : byte,
       );
@@ -1233,6 +1340,14 @@ export class ProfilerPanelComponent {
     });
 
     effect(() => {
+      const visible = this.visibleAdvancedDebugTabs();
+      const current = this.activeDebugTab();
+      if (!visible.some((tab) => tab.id === current)) {
+        this.activeDebugTab.set('attach');
+      }
+    });
+
+    effect(() => {
       const canvasRef = this.flameCanvas();
       const frames = this.profiler.visibleFrames();
       const matched = this.profiler.matchedFrameIds();
@@ -1255,6 +1370,57 @@ export class ProfilerPanelComponent {
       case 'ideSelfProfiler':
         return this.profiler.startupPhases().length;
     }
+  }
+
+  onMemoryRefInput(event: Event): void {
+    this.memoryRefInput.set((event.target as HTMLInputElement).value);
+  }
+
+  async loadLiveDisassembly(): Promise<void> {
+    if (!this.debug) {
+      return;
+    }
+    const items = await this.debug.disassembleActiveFrame(32);
+    const mapped = items.map((item, idx) => ({
+      address: String(item['address'] ?? ''),
+      opcode: String(item['instructionBytes'] ?? ''),
+      instruction: String(item['instruction'] ?? ''),
+      operands: '',
+      sourceFile: String(item['sourcePath'] ?? ''),
+      relPath:
+        String(item['sourcePath'] ?? '')
+          .split('/')
+          .pop() ?? '',
+      sourceLine: Number(item['line'] ?? 0),
+      symbol: typeof item['symbol'] === 'string' ? item['symbol'] : null,
+      hasBreakpoint: false,
+      isCurrentIp: idx === 0,
+    }));
+    this.liveDisassemblyRows.set(mapped);
+  }
+
+  async loadLiveMemory(): Promise<void> {
+    if (!this.debug) {
+      return;
+    }
+    const ref = this.memoryRefInput().trim();
+    if (!ref) {
+      return;
+    }
+    const snapshot = await this.debug.readMemoryReference(ref, 256);
+    const rawRows = Array.isArray(snapshot?.['rows'])
+      ? (snapshot['rows'] as readonly Record<string, unknown>[])
+      : [];
+    this.liveMemoryRows.set(
+      rawRows.map((row) => ({
+        address: String(row['address'] ?? ''),
+        bytes: Array.isArray(row['bytes']) ? row['bytes'].map(String) : [],
+        ascii: String(row['ascii'] ?? ''),
+        changedOffsets: Array.isArray(row['changedOffsets'])
+          ? row['changedOffsets'].map(Number)
+          : [],
+      })),
+    );
   }
 
   onTabsKeydown(event: KeyboardEvent): void {

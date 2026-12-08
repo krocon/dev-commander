@@ -1075,6 +1075,27 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: { 'webstorm-macos': 'Ctrl+D', 'webstorm-win-linux': 'Shift+F9', vscode: '' },
   },
   {
+    id: 'debug.currentFile',
+    title: 'Debug Current File',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': '', 'webstorm-win-linux': '', vscode: '' },
+  },
+  {
+    id: 'debug.cargoRun',
+    title: 'Debug Cargo Run',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': '', 'webstorm-win-linux': '', vscode: '' },
+  },
+  {
+    id: 'debug.cargoTest',
+    title: 'Debug Cargo Test',
+    category: 'Run',
+    when: 'global',
+    shortcuts: { 'webstorm-macos': '', 'webstorm-win-linux': '', vscode: '' },
+  },
+  {
     id: 'debug.continue',
     title: 'Debug: Start / Continue',
     category: 'Run',

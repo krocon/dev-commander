@@ -73,6 +73,7 @@ export interface RenderedLine {
   readonly wholeLineDecoClass: string;
   readonly gutterKind: DecorationKind | null;
   readonly runnableScript: string | null;
+  readonly runnableTest: string | null;
   readonly foldRange: FoldRange | null;
   readonly isFoldedHeader: boolean;
   readonly foldedLineCount: number;
@@ -242,6 +243,32 @@ export function tabScopeColorToken(path: string | null): string | null {
   }
   if (norm.endsWith('.sql') || norm.endsWith('.http')) {
     return 'var(--syn-property)';
+  }
+  return null;
+}
+
+export function detectRunnableTestName(lineText: string): string | null {
+  const trimmed = lineText.trim();
+  if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) {
+    return null;
+  }
+  const jsTest = /^(?:(?:it|test|describe)(?:\.only|\.skip)?)\s*\(\s*['"`]([^'"`]+)['"`]/.exec(
+    trimmed,
+  );
+  if (jsTest?.[1]) {
+    return jsTest[1];
+  }
+  const pyTest = /^(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
+  if (pyTest?.[1]) {
+    return pyTest[1];
+  }
+  const goTest = /^func\s+(Test[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
+  if (goTest?.[1]) {
+    return goTest[1];
+  }
+  const rustTest = /^(?:pub\s+)?(?:async\s+)?fn\s+(test_[A-Za-z0-9_]+)\s*\(/.exec(trimmed);
+  if (rustTest?.[1]) {
+    return rustTest[1];
   }
   return null;
 }
@@ -754,6 +781,7 @@ export function buildRenderedLines(
       wholeLineDecoClass: wholeLineDeco ? DECO_CLASS_MAP[wholeLineDeco.kind] : '',
       gutterKind: gutterDeco?.kind ?? null,
       runnableScript: line.runnableScript ?? null,
+      runnableTest: detectRunnableTestName(text),
       foldRange,
       isFoldedHeader,
       foldedLineCount,

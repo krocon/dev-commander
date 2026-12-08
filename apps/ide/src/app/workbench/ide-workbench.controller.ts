@@ -2564,7 +2564,23 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('run.debugSelected', () => {
       this.ensureBottomTool('debug');
       const root = this.activeProjectRoot();
-      void this.debugService.initialize(root || undefined).then(() => this.debugService.start());
+      const activeFile = this.activeFileDisplayPath() || null;
+      void this.debugService
+        .initialize(root || undefined)
+        .then(() => this.debugService.start(undefined, activeFile));
+    });
+    this.actionCatalog.registerHandler('debug.currentFile', () => {
+      this.debugCurrentFile();
+    });
+    this.actionCatalog.registerHandler('debug.cargoRun', () => {
+      this.ensureBottomTool('debug');
+      void this.debugService.debugCargo('run', undefined, undefined, this.activeProjectRoot());
+      this.lastRunMessage.set('Debugging cargo run');
+    });
+    this.actionCatalog.registerHandler('debug.cargoTest', () => {
+      this.ensureBottomTool('debug');
+      void this.debugService.debugCargo('test', undefined, undefined, this.activeProjectRoot());
+      this.lastRunMessage.set('Debugging cargo test');
     });
     this.actionCatalog.registerHandler('debug.continue', () => {
       this.ensureBottomTool('debug');
@@ -2572,7 +2588,10 @@ export class IdeWorkbenchController {
         void this.debugService.continue();
       } else {
         const root = this.activeProjectRoot();
-        void this.debugService.initialize(root || undefined).then(() => this.debugService.start());
+        const activeFile = this.activeFileDisplayPath() || null;
+        void this.debugService
+          .initialize(root || undefined)
+          .then(() => this.debugService.start(undefined, activeFile));
       }
     });
     this.actionCatalog.registerHandler('debug.stepOver', () => {
@@ -3685,15 +3704,8 @@ export class IdeWorkbenchController {
   onDebugTestNode(node: TestNode): void {
     this.ensureBottomTool('debug');
     const filePath = node.filePath ?? '';
-    const launchConfig: LaunchConfiguration = {
-      name: `Debug Test: ${node.label}`,
-      type: filePath.endsWith('.rs') ? 'lldb' : 'node',
-      request: 'launch',
-      program: filePath || undefined,
-      args: [node.label],
-      cwd: this.activeProjectRoot(),
-    };
-    void this.debugService.start(launchConfig);
+    const testName = node.kind === 'test' ? node.label : undefined;
+    void this.debugService.debugTest(filePath, testName, node.framework, this.activeProjectRoot());
     this.lastRunMessage.set(`Debugging test: ${node.label}`);
   }
 
@@ -4090,6 +4102,16 @@ export class IdeWorkbenchController {
 
   onPackageScriptRun(req: ScriptRunRequest): void {
     const cwd = req.manifestPath ? this.parentDirectoryOf(req.manifestPath) : undefined;
+    if (req.debug) {
+      this.ensureBottomTool('debug');
+      void this.debugService.debugNpmScript(
+        req.scriptName,
+        cwd || this.activeProjectRoot(),
+        req.packageManager,
+      );
+      this.lastRunMessage.set(`Debugging script: ${req.scriptName}`);
+      return;
+    }
     this.executeCommandInTerminal(req.resolvedCommand, cwd || this.activeProjectRoot(), {
       announce: `Running ${req.resolvedCommand}`,
     });
@@ -6888,6 +6910,40 @@ export class IdeWorkbenchController {
     const path = this.activeFileDisplayPath();
     const isManifest = basenameOf(path) === 'package.json' && /[\\/]/.test(path);
     this.runScript(scriptName, isManifest ? this.parentDirectoryOf(path) : undefined);
+  }
+
+  debugScriptFromEditor(scriptName: string): void {
+    const path = this.activeFileDisplayPath();
+    const isManifest = basenameOf(path) === 'package.json' && /[\\/]/.test(path);
+    const cwd = (isManifest ? this.parentDirectoryOf(path) : undefined) || this.activeProjectRoot();
+    this.ensureBottomTool('debug');
+    void this.debugService.debugNpmScript(
+      scriptName,
+      cwd,
+      this.packagesService.packageManager() || 'pnpm',
+    );
+    this.lastRunMessage.set(`Debugging script: ${scriptName}`);
+  }
+
+  debugTestFromEditor(ev: {
+    readonly filePath: string;
+    readonly line: number;
+    readonly testName: string;
+  }): void {
+    this.ensureBottomTool('debug');
+    void this.debugService.debugTest(ev.filePath, ev.testName, undefined, this.activeProjectRoot());
+    this.lastRunMessage.set(`Debugging test: ${ev.testName}`);
+  }
+
+  debugCurrentFile(): void {
+    const filePath = this.activeFileDisplayPath();
+    if (!filePath) {
+      this.toastService.show('Open a source file to debug.', { severity: 'warning' });
+      return;
+    }
+    this.ensureBottomTool('debug');
+    void this.debugService.debugCurrentFile(filePath, this.activeProjectRoot());
+    this.lastRunMessage.set(`Debugging ${filePath}`);
   }
 
   runScript(scriptName: string, cwd?: string): void {
