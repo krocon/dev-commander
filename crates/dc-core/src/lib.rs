@@ -120,11 +120,11 @@ pub use security::{
     DependencyAuditReport, DependencyVulnerability, SecretFinding, TrustCapability, TrustDecision,
     TrustPromptState, VulnerabilitySeverity, WORKSPACE_TRUST_FILE_NAME, WorkspaceTrustState,
     app_trust_config_dir, canonical_display_path, is_capability_allowed, is_path_trusted,
-    is_workspace_capability_allowed, load_workspace_trust, mock_dependency_vulnerabilities,
-    normalize_trust_path_str, parse_cargo_audit_json, parse_npm_audit_json, parse_pnpm_audit_json,
-    redact_secrets_in_text, require_trusted_workspace, require_trusted_workspace_in, revoke_trust,
-    run_dependency_audit, save_workspace_trust, scan_text_for_secrets, trust_folder,
-    workspace_trust_decision, workspace_trust_prompt_state,
+    is_workspace_capability_allowed, load_workspace_trust, normalize_trust_path_str,
+    parse_cargo_audit_json, parse_npm_audit_json, parse_pnpm_audit_json, redact_secrets_in_text,
+    require_trusted_workspace, require_trusted_workspace_in, revoke_trust, run_dependency_audit,
+    save_workspace_trust, scan_text_for_secrets, trust_folder, workspace_trust_decision,
+    workspace_trust_prompt_state,
 };
 pub use settings::{
     AppearanceSettings, CODE_COMPLETION_SETTINGS_FILE_NAME, CodeCompletionSettings,
@@ -133,8 +133,8 @@ pub use settings::{
 };
 pub use tasks::{
     ListeningPortInfo, WorkspaceTask, detect_listening_ports, load_workspace_tasks,
-    mock_listening_ports, parse_lsof_listening_ports, parse_netstat_listening_ports,
-    parse_powershell_listening_ports, parse_ss_listening_ports, parse_tasks_jsonc, strip_jsonc,
+    parse_lsof_listening_ports, parse_netstat_listening_ports, parse_powershell_listening_ports,
+    parse_ss_listening_ports, parse_tasks_jsonc, strip_jsonc,
 };
 pub use theme::{
     ThemeDescriptor, ThemeMode, builtin_themes, contrast_ratio, find_theme, parse_hex_color,

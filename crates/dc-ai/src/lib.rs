@@ -39,8 +39,7 @@ pub use agent::{
     CommandRiskLevel, DCAIIGNORE_FILE_NAME, DEFAULT_COMMAND_ALLOWLIST_PREFIXES, PatchReviewStatus,
     ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
     classify_terminal_command_risk, command_matches_allowlist, estimate_token_budget,
-    estimate_tokens, generate_doc_comment, redact_agent_secrets, run_ai_code_review,
-    suggest_terminal_command,
+    estimate_tokens, redact_agent_secrets,
 };
 pub use sandbox::{
     SandboxBackendKind, SandboxExecutionOutput, SandboxPolicy, SandboxStatus,

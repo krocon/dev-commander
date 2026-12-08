@@ -19,7 +19,7 @@ pub use advanced::{
 };
 pub use gist::{
     CreateGistRequest, CreateGistResult, GistCommandSpec, GistProvider, GistVisibility,
-    build_gist_cli_command, create_gist_mock, execute_create_gist, validate_gist_request,
+    build_gist_cli_command, execute_create_gist, validate_gist_request,
 };
 pub use graph::{GRAPH_COLOR_PALETTE_SIZE, assign_commit_lanes, build_commit_graph_rows};
 pub use models::{
@@ -32,10 +32,10 @@ pub use pr::{
     CiCheckStatus, PullRequestComment, PullRequestDetail, PullRequestProvider, PullRequestState,
     PullRequestSummary, approve_pull_request, checkout_pull_request, comment_pull_request,
     detect_pr_provider, get_pull_request_detail, get_pull_request_diff, list_pull_requests,
-    merge_pull_request, mock_pull_request_details, mock_pull_requests, parse_gh_pr_detail_json,
-    parse_gh_pr_list_json, parse_glab_mr_detail_json, parse_glab_mr_list_json,
+    merge_pull_request, parse_gh_pr_detail_json, parse_gh_pr_list_json, parse_glab_mr_detail_json,
+    parse_glab_mr_list_json,
 };
-pub use repo::{GitRepo, group_branches_tree};
+pub use repo::{GitRepo, SAFE_GIT_CONFIG_ARGS, apply_hardened_git_args, group_branches_tree};
 
 #[cfg(test)]
 mod tests {

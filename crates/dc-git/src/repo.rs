@@ -23,6 +23,38 @@ use crate::models::{
 const FIELD_SEP: char = '\x1f';
 const RECORD_SEP: char = '\x1e';
 
+/// Hardened `git -c ...` overrides prepended to every Git invocation to prevent
+/// `.git/config` code execution (`core.fsmonitor`, `diff.external`, `core.sshCommand`,
+/// `protocol.ext.allow`) when inspecting untrusted repositories.
+pub const SAFE_GIT_CONFIG_ARGS: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=false",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "protocol.ext.allow=never",
+];
+
+/// Appends [`SAFE_GIT_CONFIG_ARGS`] and the subcommand `args` to `cmd`.
+/// For diff-capable subcommands (`diff`, `show`, `log`, `diff-*`), also injects
+/// `--no-ext-diff` and `--no-textconv` right after the subcommand so Git's built-in
+/// diff engine runs safely while poisoned `diff.external` / `textconv` hooks remain inert.
+pub fn apply_hardened_git_args(cmd: &mut Command, args: &[&str]) {
+    cmd.args(SAFE_GIT_CONFIG_ARGS);
+    if let Some((&sub, rest)) = args.split_first() {
+        cmd.arg(sub);
+        if matches!(
+            sub,
+            "diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files"
+        ) {
+            cmd.args(["--no-ext-diff", "--no-textconv"]);
+        }
+        cmd.args(rest);
+    }
+}
+
 /// Tauri-free handle to a local Git repository.
 #[derive(Debug, Clone)]
 pub struct GitRepo {
@@ -196,8 +228,9 @@ impl GitRepo {
         let matcher = CommitTextMatcher::new(query, use_regex, case_sensitive)?;
         let target_matches = limit.map(|l| offset.saturating_add(l));
 
-        let mut child = Command::new("git")
-            .args(args)
+        let mut cmd = Command::new("git");
+        apply_hardened_git_args(&mut cmd, args);
+        let mut child = cmd
             .current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
@@ -564,6 +597,7 @@ impl GitRepo {
         }
 
         let mut child = Command::new("git")
+            .args(SAFE_GIT_CONFIG_ARGS)
             .args(["clone", "--progress", "--", trimmed_url, &dest_str])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
@@ -1206,8 +1240,9 @@ impl GitRepo {
     }
 
     fn run_git_with_stdin(&self, args: &[&str], stdin_data: &str) -> DcResult<String> {
-        let mut child = Command::new("git")
-            .args(args)
+        let mut cmd = Command::new("git");
+        apply_hardened_git_args(&mut cmd, args);
+        let mut child = cmd
             .current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
@@ -1275,8 +1310,9 @@ impl GitRepo {
     }
 
     fn run_git_raw(&self, args: &[&str]) -> DcResult<GitOutput> {
-        let output = Command::new("git")
-            .args(args)
+        let mut cmd = Command::new("git");
+        apply_hardened_git_args(&mut cmd, args);
+        let output = cmd
             .current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
@@ -2132,5 +2168,41 @@ index 111..222 100644
             .expect("compare c2 vs local");
         assert!(rev_text.contains("line 2 edited"));
         assert!(local_text.contains("line 2 working"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_config_rce_hooks_are_disabled_on_status_and_diff() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let pwn_marker = dir.path().join("rce-triggered.txt");
+        let repo = GitRepo::init(dir.path()).expect("init repo");
+        repo.run_git(&["config", "user.name", "Tester"])
+            .expect("name");
+        repo.run_git(&["config", "user.email", "tester@example.com"])
+            .expect("email");
+        std::fs::write(dir.path().join("hello.txt"), "hello\n").expect("write hello");
+        repo.stage_file("hello.txt").expect("stage");
+        repo.commit("initial", false).expect("commit");
+
+        // Inject malicious core.fsmonitor and diff.external hooks into .git/config.
+        let payload = format!("sh -c 'echo PWN > \"{}\"'", pwn_marker.display());
+        let cfg_path = dir.path().join(".git").join("config");
+        let mut cfg = std::fs::read_to_string(&cfg_path).expect("read .git/config");
+        cfg.push_str(&format!(
+            "\n[core]\n\tfsmonitor = {payload}\n[diff]\n\texternal = {payload}\n"
+        ));
+        std::fs::write(&cfg_path, cfg).expect("write poisoned .git/config");
+
+        std::fs::write(dir.path().join("hello.txt"), "hello modified\n").expect("modify hello");
+        let status = repo.status().expect("status should succeed cleanly");
+        assert!(!status.files.is_empty());
+        let diff = repo
+            .diff_file_unified("hello.txt", false)
+            .expect("diff should succeed using built-in diff engine");
+        assert!(diff.contains("+hello modified"));
+        assert!(
+            !pwn_marker.exists(),
+            "poisoned .git/config core.fsmonitor / diff.external must NEVER execute"
+        );
     }
 }

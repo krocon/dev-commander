@@ -3,7 +3,7 @@ use crate::fs::{atomic_write_json, read_json_optional};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const WORKSPACE_TRUST_FILE_NAME: &str = "workspace-trust.json";
@@ -221,32 +221,78 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
             "Workspace trust path must not be empty",
         ));
     }
-    // Walk up to the nearest existing ancestor so new files inside symlinked roots
-    // (such as macOS `/var` -> `/private/var` or `/tmp` -> `/private/tmp`) inherit trust.
-    let resolved = {
-        let mut current = path;
-        let mut tail = Vec::new();
-        loop {
-            if let Ok(canon) = std::fs::canonicalize(current) {
-                let mut out = canon;
-                for seg in tail.into_iter().rev() {
-                    out.push(seg);
-                }
-                break out;
-            }
-            let Some(name) = current.file_name() else {
-                break path.to_path_buf();
-            };
-            tail.push(name.to_os_string());
-            let Some(parent) = current.parent() else {
-                break path.to_path_buf();
-            };
-            if parent.as_os_str().is_empty() {
-                break path.to_path_buf();
-            }
-            current = parent;
-        }
+    if path.to_string_lossy().contains('\0') {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Workspace trust path must not contain NUL bytes",
+            path,
+        ));
+    }
+
+    // Anchor relative paths against cwd before normalizing so relative `..` segments
+    // resolve deterministically and can never produce an unnormalized traversal path.
+    let anchored: PathBuf = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| DcError::from_io(err, path))?
+            .join(path)
     };
+
+    // Walk components left-to-right: resolve symlinks/canonical ancestors as long as the
+    // prefix exists on disk, reduce `.` and `..` lexically without ever leaving unresolved
+    // `ParentDir` components, and re-probe canonicalization whenever `..` returns to an
+    // existing directory. This blocks both `<trusted>/ghost/../../../outside/pwn.txt` and
+    // `<trusted>/symlink_outside/../secret` traversal bypasses.
+    let mut resolved = PathBuf::new();
+    let mut ancestor_exists = true;
+    for comp in anchored.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                resolved.push(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                resolved.push(comp.as_os_str());
+                if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                    resolved = canon;
+                    ancestor_exists = true;
+                }
+            }
+            Component::CurDir => {}
+            Component::Normal(seg) => {
+                resolved.push(seg);
+                if ancestor_exists {
+                    match std::fs::canonicalize(&resolved) {
+                        Ok(canon) => resolved = canon,
+                        Err(_) => ancestor_exists = false,
+                    }
+                }
+            }
+            Component::ParentDir => {
+                // `PathBuf::pop()` removes only normal segments and is a safe no-op at root.
+                resolved.pop();
+                match std::fs::canonicalize(&resolved) {
+                    Ok(canon) => {
+                        resolved = canon;
+                        ancestor_exists = true;
+                    }
+                    Err(_) => ancestor_exists = false,
+                }
+            }
+        }
+    }
+
+    if resolved
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Workspace trust path contains unresolved traversal segments",
+            path,
+        ));
+    }
+
     let unified = resolved.to_string_lossy().replace('\\', "/");
     Ok(normalize_trust_path_str(&unified, cfg!(windows)))
 }
@@ -279,6 +325,9 @@ pub fn normalize_trust_path_str(raw: &str, case_insensitive: bool) -> String {
 fn path_is_same_or_descendant(candidate: &str, ancestor: &str) -> bool {
     let cand_norm = normalize_trust_path_str(candidate, cfg!(windows));
     let anc_norm = normalize_trust_path_str(ancestor, cfg!(windows));
+    if cand_norm.split('/').any(|seg| seg == "..") || anc_norm.split('/').any(|seg| seg == "..") {
+        return false;
+    }
     let anc = anc_norm.trim_end_matches('/');
     if anc.is_empty() {
         return cand_norm.starts_with('/');
@@ -869,7 +918,8 @@ pub fn parse_cargo_audit_json(raw: &str) -> DcResult<Vec<DependencyVulnerability
     Ok(out)
 }
 
-/// Deterministic mock dependency vulnerability list for browser-mode fallback and UI previews.
+/// Deterministic mock dependency vulnerability list for unit tests only.
+#[cfg(test)]
 pub fn mock_dependency_vulnerabilities() -> Vec<DependencyVulnerability> {
     vec![
         DependencyVulnerability {
@@ -1646,5 +1696,69 @@ mod tests {
         let revoked_err = require_trusted_workspace_in(cfg.path(), &nested)
             .expect_err("revoked workspace must fail again");
         assert_eq!(revoked_err.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn normalize_trust_path_blocks_dotdot_and_symlink_traversal_escapes() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let parent = TempDir::new().expect("parent tempdir");
+        let trusted_ws = parent.path().join("trusted-ws");
+        let outside_dir = parent.path().join("outside");
+        std::fs::create_dir_all(&trusted_ws).expect("create trusted ws");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+
+        trust_folder(cfg.path(), &trusted_ws).expect("trust workspace");
+
+        // Critical regression: non-existent child followed by `..` escaping trusted root.
+        let escape_outside = trusted_ws
+            .join("nonexistent")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("pwn.txt");
+        let err1 = require_trusted_workspace_in(cfg.path(), &escape_outside)
+            .expect_err("nonexistent/../.. traversal outside trusted root must be denied");
+        assert_eq!(err1.code, DcErrorCode::PermissionDenied);
+
+        let escape_trust_store = trusted_ws
+            .join("ghost")
+            .join("..")
+            .join("..")
+            .join("workspace-trust.json");
+        let err2 = require_trusted_workspace_in(cfg.path(), &escape_trust_store)
+            .expect_err("ghost/../../workspace-trust.json traversal must be denied");
+        assert_eq!(err2.code, DcErrorCode::PermissionDenied);
+
+        let escape_deep = trusted_ws
+            .join("ghost")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("pwn.txt");
+        let err3 = require_trusted_workspace_in(cfg.path(), &escape_deep)
+            .expect_err("deep dotdot escape must be denied");
+        assert_eq!(err3.code, DcErrorCode::PermissionDenied);
+
+        // Internal `..` that legitimately stays inside the trusted workspace is still allowed.
+        let internal_ok = trusted_ws.join("src").join("..").join("README.md");
+        require_trusted_workspace_in(cfg.path(), &internal_ok)
+            .expect("internal path remaining inside trusted root should be allowed");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = trusted_ws.join("escape-link");
+            symlink(&outside_dir, &link).expect("create escape symlink");
+            let via_symlink = link.join("secret.txt");
+            let err4 = require_trusted_workspace_in(cfg.path(), &via_symlink)
+                .expect_err("symlink pointing outside trusted root must be denied");
+            assert_eq!(err4.code, DcErrorCode::PermissionDenied);
+
+            let via_symlink_dotdot = link.join("sub").join("..").join("..").join("secret.txt");
+            let err5 = require_trusted_workspace_in(cfg.path(), &via_symlink_dotdot)
+                .expect_err("symlink + dotdot escaping trusted root must be denied");
+            assert_eq!(err5.code, DcErrorCode::PermissionDenied);
+        }
     }
 }

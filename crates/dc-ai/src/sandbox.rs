@@ -132,7 +132,11 @@ pub fn build_macos_seatbelt_profile(
          (allow process-fork)\n\
          (allow signal (target same-sandbox))\n\
          (allow sysctl-read)\n\
-         (allow mach-lookup)\n\
+         (allow mach-lookup\n\
+           (global-name \"com.apple.system.logger\")\n\
+           (global-name \"com.apple.system.opendirectoryd.libinfo\")\n\
+           (global-name \"com.apple.bsd.dirhelper\")\n\
+           (global-name \"com.apple.CoreServices.coreservicesd\"))\n\
          (allow file-read*)\n\
          (allow file-write*\n\
            (subpath \"{escaped_root}\")\n\
@@ -213,6 +217,7 @@ mod platform {
         let mut cmd = Command::new(SANDBOX_EXEC_BIN);
         cmd.arg("-p")
             .arg(&profile)
+            .arg("--")
             .arg(program)
             .args(args)
             .current_dir(&canonical_root)
@@ -270,6 +275,8 @@ mod platform {
     const LANDLOCK_ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
     const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
     const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
+    // Landlock FS access right (ABI v3): prevents truncating existing files outside workspace.
+    const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
 
     // Landlock network access rights (ABI v4)
     const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
@@ -376,8 +383,13 @@ mod platform {
         allow_network: bool,
         abi: i64,
     ) -> std::io::Result<()> {
+        let handled_fs = if abi >= 3 {
+            LANDLOCK_FS_ALL_V1 | LANDLOCK_ACCESS_FS_TRUNCATE
+        } else {
+            LANDLOCK_FS_ALL_V1
+        };
         let attr = LandlockRulesetAttr {
-            handled_access_fs: LANDLOCK_FS_ALL_V1,
+            handled_access_fs: handled_fs,
             handled_access_net: if !allow_network && abi >= 4 {
                 LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
             } else {
@@ -438,12 +450,16 @@ mod platform {
 
         let result = (|| -> std::io::Result<()> {
             add_path_rule(Path::new("/"), LANDLOCK_FS_READ_ONLY)?;
-            add_path_rule(canonical_root, LANDLOCK_FS_ALL_V1)?;
+            add_path_rule(canonical_root, handled_fs)?;
             if Path::new("/dev/null").exists() {
-                let _ = add_path_rule(
-                    Path::new("/dev/null"),
-                    LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
-                );
+                let dev_null_access = LANDLOCK_ACCESS_FS_READ_FILE
+                    | LANDLOCK_ACCESS_FS_WRITE_FILE
+                    | if abi >= 3 {
+                        LANDLOCK_ACCESS_FS_TRUNCATE
+                    } else {
+                        0
+                    };
+                let _ = add_path_rule(Path::new("/dev/null"), dev_null_access);
             }
             // SAFETY: PR_SET_NO_NEW_PRIVS is required prior to `landlock_restrict_self`.
             if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -522,6 +538,12 @@ mod platform {
         }
 
         if let Some(abi) = detect_landlock_abi_version() {
+            let isolates_network = abi >= 4;
+            if !policy.allow_network && !isolates_network {
+                return Err(format!(
+                    "Linux Landlock ABI v{abi} lacks TCP network isolation (requires ABI v4+ or bubblewrap); refusing to claim full sandbox isolation"
+                ));
+            }
             let root_for_child = canonical_root.clone();
             let allow_network = policy.allow_network;
             let mut std_cmd = std::process::Command::new(program);
@@ -983,6 +1005,8 @@ mod tests {
         assert!(profile.contains("(subpath \"/tmp/workspace\")"));
         assert!(profile.contains("(deny network*)"));
         assert!(!profile.contains("(allow network*)"));
+        assert!(!profile.contains("(allow mach-lookup)\n"));
+        assert!(profile.contains("com.apple.system.logger"));
     }
 
     #[cfg(target_os = "macos")]
@@ -1065,5 +1089,100 @@ mod tests {
             net_res.stdout, net_res.stderr
         );
         drop(listener);
+
+        // 4. Tightened mach-lookup still runs core dev tools cleanly while blocking clipboard/Keychain IPC.
+        let git_res = execute_in_sandbox(&policy, "/usr/bin/git", &["--version".to_string()])
+            .await
+            .expect("git version inside seatbelt");
+        assert_eq!(
+            git_res.exit_code, 0,
+            "git --version stderr={}",
+            git_res.stderr
+        );
+
+        let pb_res = execute_in_sandbox(&policy, "/usr/bin/pbcopy", &[])
+            .await
+            .expect("pbcopy probe inside seatbelt");
+        assert_ne!(
+            pb_res.exit_code, 0,
+            "pbcopy mach-lookup must be blocked by narrowed Seatbelt profile"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_sandbox_enforces_workspace_confinement_or_downgrades_to_ask() {
+        let status = detect_sandbox_status();
+        let ws = tempfile::TempDir::new().expect("workspace tempdir");
+        let outside = tempfile::TempDir::new().expect("outside tempdir");
+        let inside_file = ws.path().join("inside.txt");
+        let outside_file = outside.path().join("escape.txt");
+        let policy = SandboxPolicy::new(ws.path(), Duration::from_secs(10));
+
+        if !status.available {
+            // Honest reporting: without bwrap or Landlock ABI v4+, auto policy MUST downgrade to ask.
+            assert!(!status.isolates_network || !status.isolates_filesystem);
+            return;
+        }
+
+        let inside_res = execute_in_sandbox(
+            &policy,
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                format!("echo ok > '{}'", inside_file.display()),
+            ],
+        )
+        .await
+        .expect("inside write under linux sandbox");
+        assert_eq!(inside_res.exit_code, 0, "stderr={}", inside_res.stderr);
+        assert!(inside_res.sandboxed);
+        assert_eq!(
+            std::fs::read_to_string(&inside_file)
+                .expect("read inside")
+                .trim(),
+            "ok"
+        );
+
+        let outside_res = execute_in_sandbox(
+            &policy,
+            "/bin/sh",
+            &[
+                "-c".to_string(),
+                format!("echo pwn > '{}'", outside_file.display()),
+            ],
+        )
+        .await
+        .expect("outside write under linux sandbox");
+        assert_ne!(outside_res.exit_code, 0);
+        assert!(!outside_file.exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_sandbox_executes_under_job_and_restricted_token_and_reports_honest_downgrade()
+    {
+        let status = detect_sandbox_status();
+        assert_eq!(
+            status.backend,
+            SandboxBackendKind::WindowsJobRestrictedToken
+        );
+        assert!(
+            !status.available,
+            "Windows Job Object + Restricted Token without AppContainer ACLs must report available=false so auto downgrades to ask"
+        );
+
+        let ws = tempfile::TempDir::new().expect("workspace tempdir");
+        let policy = SandboxPolicy::new(ws.path(), Duration::from_secs(10));
+        let res = execute_in_sandbox(
+            &policy,
+            "cmd.exe",
+            &["/C".to_string(), "echo".to_string(), "ok".to_string()],
+        )
+        .await
+        .expect("windows restricted token execution");
+        assert_eq!(res.exit_code, 0, "stderr={}", res.stderr);
+        assert!(res.stdout.contains("ok"));
+        assert!(!res.sandboxed);
     }
 }

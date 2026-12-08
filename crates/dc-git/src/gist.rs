@@ -318,7 +318,8 @@ fn extract_first_https_url(text: &str) -> Option<String> {
     None
 }
 
-/// Deterministic mock gist/snippet creator for browser previews, Vitest, and Playwright E2E tests.
+/// Deterministic mock gist/snippet creator for unit tests only.
+#[cfg(test)]
 pub fn create_gist_mock(req: &CreateGistRequest) -> DcResult<CreateGistResult> {
     validate_gist_request(req)?;
     let file_name = req.file_name.trim().to_string();
@@ -352,6 +353,7 @@ fn default_true() -> bool {
     true
 }
 
+#[cfg(test)]
 fn fnv1a_64_hash(provider: GistProvider, file_name: &str, content: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let prime: u64 = 0x0000_0100_0000_01b3;

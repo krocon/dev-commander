@@ -151,7 +151,8 @@ impl LaunchConfiguration {
         DebugAdapterKind::from_launch_type(&self.r#type)
     }
 
-    /// Resolves the [`DebugAdapterKind`] implied by this configuration's `"type"` field.
+    /// Resolves the [`DebugAdapterKind`] implied by this configuration's `"type"` field (tests only).
+    #[cfg(test)]
     pub fn adapter_kind(&self) -> DebugAdapterKind {
         DebugAdapterKind::from_launch_type(&self.r#type).unwrap_or(DebugAdapterKind::Mock)
     }

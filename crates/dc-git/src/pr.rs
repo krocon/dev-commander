@@ -16,6 +16,7 @@ use crate::models::PrMergeStrategy;
 pub enum PullRequestProvider {
     GitHub,
     GitLab,
+    #[cfg(test)]
     Mock,
 }
 
@@ -86,6 +87,7 @@ pub struct PullRequestDetail {
 /// Detects whether `repo`'s configured Git remotes point to GitHub or GitLab.
 pub fn detect_pr_provider(repo: &Path) -> Option<PullRequestProvider> {
     let output = Command::new("git")
+        .args(crate::repo::SAFE_GIT_CONFIG_ARGS)
         .args(["remote", "-v"])
         .current_dir(repo)
         .env("LC_ALL", "C")
@@ -116,6 +118,7 @@ pub fn list_pull_requests(repo: &Path) -> DcResult<Vec<PullRequestSummary>> {
     match provider {
         Some(PullRequestProvider::GitHub) => try_list_github_prs(repo),
         Some(PullRequestProvider::GitLab) => try_list_gitlab_mrs(repo),
+        #[cfg(test)]
         Some(PullRequestProvider::Mock) => Ok(mock_pull_requests()),
         None => {
             // No matching remote URL; gracefully return empty rather than failing offline repos.
@@ -167,6 +170,7 @@ pub fn get_pull_request_detail(repo: &Path, number: u64) -> DcResult<Option<Pull
             let detail = parse_glab_mr_detail_json(&raw)?;
             Ok(Some(detail))
         }
+        #[cfg(test)]
         Some(PullRequestProvider::Mock) => Ok(mock_pull_request_details()
             .into_iter()
             .find(|d| d.summary.number == number)),
@@ -605,7 +609,8 @@ fn parse_glab_summary_value(item: &serde_json::Value) -> Option<PullRequestSumma
     })
 }
 
-/// Deterministic mock pull-request summaries for offline previews, browser mode, and tests.
+/// Deterministic mock pull-request summaries for unit tests only.
+#[cfg(test)]
 pub fn mock_pull_requests() -> Vec<PullRequestSummary> {
     mock_pull_request_details()
         .into_iter()
@@ -613,7 +618,8 @@ pub fn mock_pull_requests() -> Vec<PullRequestSummary> {
         .collect()
 }
 
-/// Deterministic mock pull-request details including inline review threads.
+/// Deterministic mock pull-request details for unit tests only.
+#[cfg(test)]
 pub fn mock_pull_request_details() -> Vec<PullRequestDetail> {
     vec![
         PullRequestDetail {

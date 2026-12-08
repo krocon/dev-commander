@@ -1803,7 +1803,7 @@ pub enum ReviewSeverity {
     Low,
 }
 
-/// Structured inline/table finding produced by [`run_ai_code_review`].
+/// Structured inline/table finding produced by code-review workflows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiCodeReviewFinding {
@@ -1819,7 +1819,8 @@ pub struct AiCodeReviewFinding {
     pub dismissed: bool,
 }
 
-/// Analyzes a unified diff or raw source code snippet and emits structured code-review findings.
+/// Deterministic heuristic code-review helper for unit tests only.
+#[cfg(test)]
 pub fn run_ai_code_review(diff_or_code: &str, file_path: &str) -> Vec<AiCodeReviewFinding> {
     let normalized_path = normalize_rel_path_str(file_path);
     let is_diff = diff_or_code
@@ -2080,6 +2081,7 @@ pub fn run_ai_code_review(diff_or_code: &str, file_path: &str) -> Vec<AiCodeRevi
     findings
 }
 
+#[cfg(test)]
 fn parse_unified_diff_new_start(line: &str) -> Option<u32> {
     let rest = line.strip_prefix("@@ ")?;
     let plus_pos = rest.find('+')?;
@@ -2088,7 +2090,8 @@ fn parse_unified_diff_new_start(line: &str) -> Option<u32> {
     after_plus[..end].parse::<u32>().ok()
 }
 
-/// Generates idiomatic Rustdoc, TSDoc, or JSDoc documentation comments for `symbol_name`.
+/// Deterministic doc-comment helper for unit tests only.
+#[cfg(test)]
 pub fn generate_doc_comment(code: &str, language: &str, symbol_name: &str) -> String {
     let lang = language.trim().to_ascii_lowercase();
     let sig_line = code
@@ -2175,6 +2178,7 @@ pub fn generate_doc_comment(code: &str, language: &str, symbol_name: &str) -> St
     }
 }
 
+#[cfg(test)]
 fn extract_signature_params(sig_line: &str) -> Vec<(String, Option<String>)> {
     let Some(open) = sig_line.find('(') else {
         return Vec::new();
@@ -2225,6 +2229,7 @@ fn extract_signature_params(sig_line: &str) -> Vec<(String, Option<String>)> {
     params
 }
 
+#[cfg(test)]
 fn extract_return_type(sig_line: &str) -> Option<String> {
     if let Some(arrow_pos) = sig_line.find("->") {
         let after = &sig_line[arrow_pos + 2..];
@@ -2341,11 +2346,8 @@ pub fn classify_terminal_command_risk(command: &str) -> CommandRiskLevel {
     CommandRiskLevel::ReadOnly
 }
 
-/// Suggests an OS- and shell-tailored command for a natural-language developer `goal`.
-///
-/// Destructive commands (`rm -rf`, `git reset --hard`, `git push --force`, `DROP TABLE`, etc.)
-/// are ALWAYS classified as [`CommandRiskLevel::Destructive`] with `requires_confirmation: true`.
-/// No suggested command is ever auto-executed without explicit user confirmation.
+/// Deterministic terminal-command heuristic for unit tests only.
+#[cfg(test)]
 pub fn suggest_terminal_command(goal: &str, shell: &str, os: &str) -> TerminalAiSuggestion {
     let shell_norm = shell.trim().to_ascii_lowercase();
     let os_norm = os.trim().to_ascii_lowercase();

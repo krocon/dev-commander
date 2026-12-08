@@ -308,7 +308,8 @@ pub fn detect_listening_ports() -> DcResult<Vec<ListeningPortInfo>> {
     platform_detect_listening_ports()
 }
 
-/// Deterministic mock listening ports for browser-mode fallback and UI previews.
+/// Deterministic mock listening ports for unit tests only.
+#[cfg(test)]
 pub fn mock_listening_ports() -> Vec<ListeningPortInfo> {
     vec![
         ListeningPortInfo {

@@ -773,7 +773,8 @@ pub fn continue_rebase(repo: &Path) -> DcResult<String> {
     let idx_path = state_dir.join("msg_idx.txt");
 
     let mut cmd = Command::new("git");
-    cmd.args(["rebase", "--continue"])
+    cmd.args(crate::repo::SAFE_GIT_CONFIG_ARGS)
+        .args(["rebase", "--continue"])
         .current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -898,7 +899,8 @@ fn run_rebase_in_temp_dir(
     let has_custom_messages = editor_slots.iter().any(Option::is_some);
 
     let mut cmd = Command::new("git");
-    cmd.args(["rebase", "-i", base])
+    cmd.args(crate::repo::SAFE_GIT_CONFIG_ARGS)
+        .args(["rebase", "-i", base])
         .current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -1206,8 +1208,9 @@ fn validate_git_ref(value: &str) -> DcResult<()> {
 }
 
 fn run_git_capture(repo: &Path, args: &[&str]) -> DcResult<String> {
-    let output = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    crate::repo::apply_hardened_git_args(&mut cmd, args);
+    let output = cmd
         .current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1223,8 +1226,9 @@ fn run_git_capture(repo: &Path, args: &[&str]) -> DcResult<String> {
 }
 
 fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> DcResult<String> {
-    let mut child = Command::new("git")
-        .args(args)
+    let mut cmd = Command::new("git");
+    crate::repo::apply_hardened_git_args(&mut cmd, args);
+    let mut child = cmd
         .current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
