@@ -572,6 +572,16 @@ export interface AcpDefaultMcpSettings {
   useIdeMcp: boolean;
 }
 
+export interface AcpDiffHunkDto {
+  id: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  oldText: string;
+  newText: string;
+}
+
 export interface AcpDiffItem {
   path: string;
   relPath: string;
@@ -579,6 +589,9 @@ export interface AcpDiffItem {
   newText: string;
   addedLines: number;
   removedLines: number;
+  hunks: AcpDiffHunkDto[];
+  existedBefore: boolean;
+  appliedToDisk: boolean;
   toolCallId?: string | null;
 }
 
@@ -960,6 +973,18 @@ export interface AiFilePatch {
   removedLines: number;
   hunks: AiPatchHunk[];
   status: PatchReviewStatus;
+  /**
+   * `true` when an external agent (e.g. ACP `fs/write_text_file`) already wrote
+   * `proposed_content` to disk prior to user review, so Reject/Revert/Partial-Hunk
+   * decisions must rewrite (or remove) the file on disk and checkpoints must snapshot
+   * `original_content` (pre-write) instead of the already-mutated disk file.
+   */
+  preAppliedOnDisk: boolean;
+  /**
+   * Pre-write existence flag for `pre_applied_on_disk` patches (`Some(false)` means the
+   * external agent created a brand-new file that must be removed on Reject/Restore).
+   */
+  existedBefore?: boolean | null;
 }
 
 export interface AiPatchHunk {

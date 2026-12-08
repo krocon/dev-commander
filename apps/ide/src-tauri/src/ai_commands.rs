@@ -1450,6 +1450,8 @@ pub async fn ai_agent_apply_changeset(
     let hist_dir = history_dir_for_workspace(&dir);
     let sessions_dir = agent_sessions_dir(&dir);
     let engines = Arc::clone(&state.ai_registry.agent_engines);
+    let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
 
     tokio::task::spawn_blocking(move || {
         let (history_len, transcript_len) = if let Some(ref sid) = session_id {
@@ -1504,6 +1506,11 @@ pub async fn ai_agent_apply_changeset(
             }
         }
 
+        for entry in &checkpoint.files {
+            let abs = ws_path.join(&entry.relative_path);
+            crate::acp_commands::reload_open_buffers_for_path(&editors, &lsp, &abs, None);
+        }
+
         Ok(checkpoint)
     })
     .await
@@ -1521,6 +1528,8 @@ pub async fn ai_agent_restore_checkpoint(
     let dir = app_config_dir();
     let hist_dir = history_dir_for_workspace(&dir);
     let engines = Arc::clone(&state.ai_registry.agent_engines);
+    let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
 
     tokio::task::spawn_blocking(move || {
         let mut guard = engines.lock().map_err(|_| {
@@ -1535,7 +1544,16 @@ pub async fn ai_agent_restore_checkpoint(
                 AgentApprovalPolicy::Ask,
             )?),
         };
-        engine.restore_checkpoint(&checkpoint_id)
+        let cp_files = engine
+            .get_checkpoint(&checkpoint_id)
+            .map(|cp| cp.files)
+            .unwrap_or_default();
+        let restored = engine.restore_checkpoint(&checkpoint_id)?;
+        for entry in &cp_files {
+            let abs = ws_path.join(&entry.relative_path);
+            crate::acp_commands::reload_open_buffers_for_path(&editors, &lsp, &abs, None);
+        }
+        Ok(restored)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
@@ -1601,6 +1619,8 @@ pub async fn ai_agent_rollback_to_checkpoint(
     let hist_dir = history_dir_for_workspace(&dir);
     let sessions_dir = agent_sessions_dir(&dir);
     let engines = Arc::clone(&state.ai_registry.agent_engines);
+    let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
 
     tokio::task::spawn_blocking(move || {
         let mut guard = engines.lock().map_err(|_| {
@@ -1615,8 +1635,17 @@ pub async fn ai_agent_rollback_to_checkpoint(
                 AgentApprovalPolicy::Ask,
             )?),
         };
+        let cp_files = engine
+            .get_checkpoint(&checkpoint_id)
+            .map(|cp| cp.files)
+            .unwrap_or_default();
         let store = AgentSessionStore::new(&sessions_dir);
-        store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)
+        let res = store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)?;
+        for entry in &cp_files {
+            let abs = ws_path.join(&entry.relative_path);
+            crate::acp_commands::reload_open_buffers_for_path(&editors, &lsp, &abs, None);
+        }
+        Ok(res)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?

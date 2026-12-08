@@ -210,6 +210,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_acp::AcpSessionInfo>();
     c.register::<dc_acp::AcpPlanStepDto>();
     c.register::<dc_acp::AcpToolLocationDto>();
+    c.register::<dc_acp::AcpDiffHunkDto>();
     c.register::<dc_acp::AcpDiffItem>();
     c.register::<dc_acp::AcpToolCallDto>();
     c.register::<dc_acp::AcpPermissionOptionDto>();

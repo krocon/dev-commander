@@ -4,6 +4,7 @@
 //! live inside the Tauri-free `crates/dc-acp` crate.
 
 use crate::commands::{BackendState, app_config_dir};
+use crate::editor_commands::sync_session_open_to_lsp;
 use crate::trust::{is_workspace_trusted, require_trusted_workspace_or_active};
 use dc_acp::{
     AcpAgentDescriptor, AcpConfigOption, AcpEvent, AcpHost, AcpPermissionDecision,
@@ -13,7 +14,8 @@ use dc_acp::{
 };
 use dc_ai::load_mcp_servers;
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_editor_core::EditorSession;
+use dc_editor_core::{Document, EditorSession};
+use dc_lsp::LspOrchestrator;
 use dc_shell::PtyManager;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,10 +34,50 @@ fn paths_match(a: &Path, b: &Path) -> bool {
     false
 }
 
+/// Synchronizes every open `EditorSession` matching `canonical_path` with freshly written
+/// disk content, marking the buffer clean (disk-synchronized) and pushing the update to LSP.
+pub(crate) fn reload_open_buffers_for_path(
+    editors: &StdMutex<HashMap<String, EditorSession>>,
+    lsp: &LspOrchestrator,
+    canonical_path: &Path,
+    new_content: Option<&str>,
+) {
+    let Ok(mut guard) = editors.lock() else {
+        return;
+    };
+    let disk_fallback = if new_content.is_none() && canonical_path.is_file() {
+        std::fs::read_to_string(canonical_path).ok()
+    } else {
+        None
+    };
+    let Some(content) = new_content.or(disk_fallback.as_deref()) else {
+        return;
+    };
+    for session in guard.values_mut() {
+        if session
+            .document()
+            .path()
+            .is_some_and(|p| paths_match(p, canonical_path))
+        {
+            let existing_path = session.document().path().map(PathBuf::from);
+            let lang = session.language();
+            let mut doc = Document::from_text(content);
+            if let Some(p) = existing_path {
+                doc = doc.with_path(p);
+            }
+            let mut fresh = EditorSession::from_document(doc);
+            fresh.set_language(lang);
+            *session = fresh;
+            sync_session_open_to_lsp(session, lsp);
+        }
+    }
+}
+
 /// Real IDE host adapter bridging `dc-acp` to `BackendState`'s open `EditorSession`s,
-/// `PtyManager`, and authoritative Rust Workspace Trust store.
+/// `LspOrchestrator`, `PtyManager`, and authoritative Rust Workspace Trust store.
 struct IdeAcpHost {
     editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+    lsp: Arc<LspOrchestrator>,
     pty: Arc<PtyManager>,
 }
 
@@ -43,6 +85,7 @@ impl IdeAcpHost {
     fn from_state(state: &BackendState) -> Self {
         Self {
             editors: Arc::clone(&state.editors),
+            lsp: Arc::clone(&state.lsp),
             pty: Arc::clone(&state.pty),
         }
     }
@@ -67,6 +110,10 @@ impl AcpHost for IdeAcpHost {
         None
     }
 
+    fn on_file_written(&self, canonical_path: &Path, new_content: &str) {
+        reload_open_buffers_for_path(&self.editors, &self.lsp, canonical_path, Some(new_content));
+    }
+
     fn pty_manager(&self) -> Arc<PtyManager> {
         Arc::clone(&self.pty)
     }
@@ -78,6 +125,50 @@ impl AcpHost for IdeAcpHost {
         // Permission decisions arrive asynchronously from the UI via `acp_respond_permission`.
         Box::pin(std::future::pending())
     }
+}
+
+/// Resolves the `workspace_root` bound to `session_id` (if active) so dangerous session
+/// commands pass it directly to `require_trusted_workspace_or_active`.
+async fn session_workspace_root(session_id: &str, state: &BackendState) -> Option<String> {
+    state
+        .acp_manager
+        .get(session_id)
+        .await
+        .ok()
+        .map(|s| s.info().workspace_root)
+}
+
+fn ensure_public_registry_enabled(user_settings: &AcpRegistrySettings) -> DcResult<()> {
+    if !user_settings.public_registry_enabled {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "Public ACP registry is disabled in settings. Enable it first to fetch remote agents.",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_agent_descriptor(
+    discovered: Vec<AcpAgentDescriptor>,
+    agent_id: &str,
+    user_settings: &AcpRegistrySettings,
+    remote_cache: &StdMutex<HashMap<String, AcpAgentDescriptor>>,
+) -> DcResult<AcpAgentDescriptor> {
+    if let Some(found) = discovered.into_iter().find(|a| a.id == agent_id) {
+        return Ok(found);
+    }
+    if agent_id.starts_with("registry:") {
+        ensure_public_registry_enabled(user_settings)?;
+        if let Ok(guard) = remote_cache.lock()
+            && let Some(cached) = guard.get(agent_id)
+        {
+            return Ok(cached.clone());
+        }
+    }
+    Err(DcError::new(
+        DcErrorCode::NotFound,
+        format!("ACP agent `{agent_id}` not found in registry"),
+    ))
 }
 
 fn spawn_event_relay(mut rx: broadcast::Receiver<AcpEvent>, on_event: Channel<AcpEvent>) {
@@ -145,21 +236,20 @@ pub async fn acp_fetch_public_registry(
         .await
         .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))??;
 
+    ensure_public_registry_enabled(&user_settings)?;
+
     let effective_url = registry_url
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or(user_settings.registry_url);
 
-    if !user_settings.public_registry_enabled
-        && effective_url == dc_acp::DEFAULT_PUBLIC_ACP_REGISTRY_URL
-    {
-        return Err(DcError::new(
-            DcErrorCode::PermissionDenied,
-            "Public ACP registry is disabled in settings. Enable it first to fetch remote agents.",
-        ));
+    let remote_agents = fetch_public_registry(&effective_url).await?;
+    if let Ok(mut cache) = state.acp_remote_registry_cache.lock() {
+        for desc in &remote_agents {
+            cache.insert(desc.id.clone(), desc.clone());
+        }
     }
-
-    fetch_public_registry(&effective_url).await
+    Ok(remote_agents)
 }
 
 #[tauri::command]
@@ -179,19 +269,18 @@ pub async fn acp_start_session(
         ));
     }
     let ws_root = PathBuf::from(request.workspace_root.trim());
-    if !ws_root.is_dir() {
-        return Err(DcError::with_path(
-            DcErrorCode::InvalidPath,
-            "ACP workspace_root must be an existing directory",
-            &ws_root,
-        ));
-    }
-
     let cfg_dir = app_config_dir();
     let ws_for_io = ws_root.clone();
     let agent_id = request.agent_id.clone();
 
     let (agents, user_settings, mcp_servers) = tokio::task::spawn_blocking(move || {
+        if !ws_for_io.is_dir() {
+            return Err(DcError::with_path(
+                DcErrorCode::InvalidPath,
+                "ACP workspace_root must be an existing directory",
+                &ws_for_io,
+            ));
+        }
         let agents = discover_agents(&cfg_dir, Some(&ws_for_io))?;
         let user_settings = load_user_registry_settings(&cfg_dir)?;
         let mcp_servers = load_mcp_servers(&cfg_dir).unwrap_or_default();
@@ -200,15 +289,12 @@ pub async fn acp_start_session(
     .await
     .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))??;
 
-    let agent = agents
-        .into_iter()
-        .find(|a| a.id == agent_id)
-        .ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::NotFound,
-                format!("ACP agent `{agent_id}` not found in registry"),
-            )
-        })?;
+    let agent = resolve_agent_descriptor(
+        agents,
+        &agent_id,
+        &user_settings,
+        &state.acp_remote_registry_cache,
+    )?;
 
     if !agent.available {
         return Err(DcError::new(
@@ -245,7 +331,8 @@ pub async fn acp_send_prompt(
     attachments: Option<Vec<AcpPromptAttachment>>,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpPromptTurnResult> {
-    require_trusted_workspace_or_active(None, &state)?;
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let list = attachments.unwrap_or_default();
     state
         .acp_manager
@@ -275,7 +362,8 @@ pub async fn acp_respond_permission(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
-        require_trusted_workspace_or_active(None, &state)?;
+        let session_ws = session_workspace_root(&session_id, &state).await;
+        require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
         AcpPermissionDecision::Selected { option_id: id }
     } else {
         AcpPermissionDecision::Cancelled
@@ -292,7 +380,8 @@ pub async fn acp_set_mode(
     mode_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
-    require_trusted_workspace_or_active(None, &state)?;
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     state.acp_manager.set_mode(&session_id, mode_id).await
 }
 
@@ -304,7 +393,8 @@ pub async fn acp_set_config_option(
     is_boolean: Option<bool>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<AcpConfigOption>> {
-    require_trusted_workspace_or_active(None, &state)?;
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     state
         .acp_manager
         .set_config_option(&session_id, config_id, value, is_boolean)
@@ -325,9 +415,127 @@ pub async fn acp_restart_session(
     on_event: Channel<AcpEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<AcpSessionInfo> {
-    require_trusted_workspace_or_active(None, &state)?;
+    let session_ws = session_workspace_root(&session_id, &state).await;
+    require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let host = Arc::new(IdeAcpHost::from_state(&state));
     let (info, rx) = state.acp_manager.restart_session(&session_id, host).await?;
     spawn_event_relay(rx, on_event);
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dc_acp::{AcpAgentSource, handle_read_text_file, handle_write_text_file};
+    use std::collections::BTreeMap;
+    use tempfile::TempDir;
+
+    #[test]
+    fn on_file_written_synchronizes_open_editor_buffer_and_clears_dirty_flag() {
+        let dir = TempDir::new().expect("tempdir");
+        let file_path = dir.path().join("math.ts");
+        std::fs::write(&file_path, "export const v = 1;\n").expect("write");
+        let canon = std::fs::canonicalize(&file_path).expect("canon");
+
+        let state = BackendState::default();
+        let doc = Document::from_text("export const v = 1;\n").with_path(&canon);
+        let mut session = EditorSession::from_document(doc);
+        session.insert_text("// unsaved\n");
+        assert!(session.document().is_dirty());
+        state
+            .editors
+            .lock()
+            .expect("lock")
+            .insert("buf-1".to_string(), session);
+
+        struct AlwaysTrustedIdeHost(IdeAcpHost);
+        impl AcpHost for AlwaysTrustedIdeHost {
+            fn is_workspace_trusted(&self, _ws: &Path) -> bool {
+                true
+            }
+            fn read_open_buffer(&self, canonical_path: &Path) -> Option<String> {
+                self.0.read_open_buffer(canonical_path)
+            }
+            fn on_file_written(&self, canonical_path: &Path, new_content: &str) {
+                self.0.on_file_written(canonical_path, new_content);
+            }
+            fn pty_manager(&self) -> Arc<PtyManager> {
+                self.0.pty_manager()
+            }
+            fn request_permission<'a>(
+                &'a self,
+                req: AcpPermissionRequestDto,
+            ) -> HostFuture<'a, AcpPermissionDecision> {
+                self.0.request_permission(req)
+            }
+        }
+
+        let host = AlwaysTrustedIdeHost(IdeAcpHost::from_state(&state));
+
+        // 1. Before write: fs/read_text_file reads the unsaved buffer
+        let before =
+            handle_read_text_file(&host, dir.path(), &file_path, None, None).expect("read before");
+        assert!(before.contains("unsaved"));
+
+        // 2. fs/write_text_file writes disk AND updates open EditorSession cleanly
+        let diff =
+            handle_write_text_file(&host, dir.path(), &file_path, "export const v = 2;\n", None)
+                .expect("write");
+        assert!(diff.applied_to_disk);
+        assert!(diff.existed_before);
+        assert!(!diff.hunks.is_empty());
+
+        // 3. Subsequent fs/read_text_file sees the NEW content, and open buffer is clean!
+        let after =
+            handle_read_text_file(&host, dir.path(), &file_path, None, None).expect("read after");
+        assert_eq!(after, "export const v = 2;\n");
+        let guard = state.editors.lock().expect("lock");
+        let buf = guard.get("buf-1").expect("buf-1");
+        assert_eq!(buf.document().text(), "export const v = 2;\n");
+        assert!(!buf.document().is_dirty(), "reloaded buffer must be clean");
+    }
+
+    #[test]
+    fn disabled_public_registry_blocks_custom_urls_and_remote_cache_resolution() {
+        let mut settings = AcpRegistrySettings::default();
+        assert!(!settings.public_registry_enabled);
+        let err = ensure_public_registry_enabled(&settings).expect_err("must block when disabled");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+
+        let cache = StdMutex::new(HashMap::new());
+        let remote_desc = AcpAgentDescriptor {
+            id: "registry:acme".to_string(),
+            name: "Acme ACP".to_string(),
+            description: "Remote agent".to_string(),
+            version: Some("1.0.0".to_string()),
+            source: AcpAgentSource::RemoteRegistry,
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), "@acme/acp".to_string()],
+            env: BTreeMap::new(),
+            installed: false,
+            available: true,
+            resolved_binary: Some("/usr/local/bin/npx".to_string()),
+            install_hint: "npx -y @acme/acp".to_string(),
+            homepage: None,
+            requires_runtime: Some("npx".to_string()),
+            runtime_available: true,
+            requires_workspace_trust: true,
+        };
+        cache
+            .lock()
+            .expect("lock")
+            .insert(remote_desc.id.clone(), remote_desc.clone());
+
+        // Disabled -> remote cache entry is blocked
+        let blocked = resolve_agent_descriptor(Vec::new(), "registry:acme", &settings, &cache)
+            .expect_err("blocked when public registry disabled");
+        assert_eq!(blocked.code, DcErrorCode::PermissionDenied);
+
+        // Enabled -> remote cache entry resolves cleanly so it can be launched
+        settings.public_registry_enabled = true;
+        let resolved = resolve_agent_descriptor(Vec::new(), "registry:acme", &settings, &cache)
+            .expect("resolved when enabled");
+        assert_eq!(resolved.id, "registry:acme");
+        assert_eq!(resolved.command, "npx");
+    }
 }

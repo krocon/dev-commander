@@ -583,6 +583,15 @@ pub fn run() {
             platform_wave4_commands::collab_guest_join,
             platform_wave4_commands::collab_guest_leave,
         ])
-        .run(tauri::generate_context!())
-        .unwrap_or_else(|err| eprintln!("error while running Dev Commander: {err}"));
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            eprintln!("error while building Dev Commander: {err}");
+            std::process::exit(1);
+        })
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<commands::BackendState>();
+                state.acp_manager.stop_all_sync();
+            }
+        });
 }
