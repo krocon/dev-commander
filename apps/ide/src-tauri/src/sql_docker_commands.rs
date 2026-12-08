@@ -266,9 +266,10 @@ pub async fn docker_build_image(
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
     let ctx_path = PathBuf::from(&context_dir);
-    require_trusted_workspace(&ctx_path)?;
-
     let df_path = PathBuf::from(&dockerfile_path);
+    require_trusted_workspace(&ctx_path)?;
+    require_trusted_workspace(&df_path)?;
+
     let sid = stream_id.unwrap_or_else(|| format!("build-{tag}"));
     let cancel = state.docker_stream_registry.register(sid.clone());
     let client = DockerClient::new();
@@ -290,6 +291,7 @@ pub async fn docker_stream_logs(
     on_event: Channel<DockerStreamEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    require_trusted_workspace_or_active(None, &state)?;
     let cancel = state.docker_stream_registry.register(stream_id.clone());
     let client = DockerClient::new();
     let outcome = client
@@ -315,6 +317,7 @@ pub async fn docker_stream_stats(
     on_stats: Channel<Vec<ContainerStats>>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
+    require_trusted_workspace_or_active(None, &state)?;
     let cancel = state.docker_stream_registry.register(stream_id.clone());
     let client = DockerClient::new();
     let outcome = client
@@ -361,7 +364,9 @@ pub async fn docker_run_container(
 pub async fn docker_registry_list_repos(
     registry: RegistryConfig,
     query: Option<String>,
+    state: State<'_, BackendState>,
 ) -> DcResult<Vec<RegistryRepository>> {
+    require_trusted_workspace_or_active(None, &state)?;
     let client = RegistryHttpClient::new();
     client.list_repositories(&registry, query.as_deref()).await
 }
@@ -370,7 +375,9 @@ pub async fn docker_registry_list_repos(
 pub async fn docker_registry_list_tags(
     registry: RegistryConfig,
     repository: String,
+    state: State<'_, BackendState>,
 ) -> DcResult<Vec<RegistryTag>> {
+    require_trusted_workspace_or_active(None, &state)?;
     let client = RegistryHttpClient::new();
     client.list_tags(&registry, &repository).await
 }

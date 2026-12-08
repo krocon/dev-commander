@@ -19,8 +19,8 @@ use dc_core::{
     ProjectTreeNode, ReplaceSummary, RunConfiguration, ThemeDescriptor, WorkspaceFileEntry,
     WorkspaceLayout, WorkspacePackagesReport, WorkspaceSearchHit, WorkspaceSearchOptions,
     WorkspaceState, WorkspaceWatcher, atomic_write_bytes, builtin_themes, current_app_info,
-    default_config_dir, find_linked_files, generate_framework_files, load_run_configurations,
-    save_run_configurations, scan_workspace_packages, write_generated_files,
+    find_linked_files, generate_framework_files, load_run_configurations, save_run_configurations,
+    scan_workspace_packages, write_generated_files,
 };
 use dc_diff::{DiffOptions, FullDiffResult, MergeResult, compute_diff, merge_three_way};
 use dc_docker::{
@@ -66,6 +66,14 @@ pub(crate) fn bind_preview_listener(
     preferred_port: Option<u16>,
 ) -> DcResult<std::net::TcpListener> {
     if let Some(port) = preferred_port.filter(|&p| p > 0) {
+        if !(PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).contains(&port) {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Preview server port {port} is outside the managed loopback pool ({PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX})"
+                ),
+            ));
+        }
         return std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|err| {
             DcError::new(
                 DcErrorCode::IoError,
@@ -78,12 +86,12 @@ pub(crate) fn bind_preview_listener(
             return Ok(listener);
         }
     }
-    std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| {
-        DcError::new(
-            DcErrorCode::IoError,
-            format!("Failed to bind local preview server: {err}"),
-        )
-    })
+    Err(DcError::new(
+        DcErrorCode::IoError,
+        format!(
+            "All managed loopback preview ports ({PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX}) are currently in use"
+        ),
+    ))
 }
 
 struct ActiveWorkspaceWatcher {
@@ -151,7 +159,7 @@ impl Default for BackendState {
             editor_order: Arc::new(Mutex::new(Vec::new())),
             editor_titles: Arc::new(Mutex::new(HashMap::new())),
             frecency: Arc::new(Mutex::new(
-                dc_editor_core::CompletionFrecencyScorer::load_from_dir(&resolve_config_dir(None)),
+                dc_editor_core::CompletionFrecencyScorer::load_from_dir(&app_config_dir()),
             )),
             pty: Arc::new(PtyManager::new()),
             lsp: Arc::new(dc_lsp::LspOrchestrator::new()),
@@ -260,11 +268,10 @@ pub async fn confirm_close_window(app: AppHandle, state: State<'_, BackendState>
     Ok(())
 }
 
-pub(crate) fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
-    config_dir
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_config_dir)
+/// Returns the authoritative OS application configuration directory determined strictly in Rust
+/// (never supplied by WebView IPC arguments). Under `#[cfg(test)]`, honors `TestTrustDirGuard`.
+pub(crate) fn app_config_dir() -> PathBuf {
+    crate::trust::trust_store_dir()
 }
 
 #[tauri::command]
@@ -278,8 +285,8 @@ pub async fn list_themes() -> DcResult<Vec<ThemeDescriptor>> {
 }
 
 #[tauri::command]
-pub async fn load_appearance_settings(config_dir: Option<String>) -> DcResult<AppearanceSettings> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn load_appearance_settings() -> DcResult<AppearanceSettings> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_appearance_settings(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -288,47 +295,40 @@ pub async fn load_appearance_settings(config_dir: Option<String>) -> DcResult<Ap
 #[tauri::command]
 pub async fn save_appearance_settings(
     settings: AppearanceSettings,
-    config_dir: Option<String>,
 ) -> DcResult<AppearanceSettings> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::save_appearance_settings(&dir, settings))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn load_workspace_layout(config_dir: Option<String>) -> DcResult<WorkspaceLayout> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn load_workspace_layout() -> DcResult<WorkspaceLayout> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_workspace_layout(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn save_workspace_layout(
-    layout: WorkspaceLayout,
-    config_dir: Option<String>,
-) -> DcResult<WorkspaceLayout> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn save_workspace_layout(layout: WorkspaceLayout) -> DcResult<WorkspaceLayout> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::save_workspace_layout(&dir, layout))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn load_keymap_config(config_dir: Option<String>) -> DcResult<KeymapConfig> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn load_keymap_config() -> DcResult<KeymapConfig> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_keymap_config(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn save_keymap_config(
-    config: KeymapConfig,
-    config_dir: Option<String>,
-) -> DcResult<KeymapConfig> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn save_keymap_config(config: KeymapConfig) -> DcResult<KeymapConfig> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::save_keymap_config(&dir, config))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -344,11 +344,8 @@ pub async fn detect_keymap_conflicts(
 // --- Prompt 004: Workspace, Project Explorer & Local History ---
 
 #[tauri::command]
-pub async fn load_workspace_state(
-    config_dir: Option<String>,
-    backend: State<'_, BackendState>,
-) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn load_workspace_state(backend: State<'_, BackendState>) -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
     let ws = tokio::task::spawn_blocking(move || dc_core::load_workspace_state(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
@@ -360,10 +357,9 @@ pub async fn load_workspace_state(
 pub async fn open_project(
     root_path: String,
     attach: Option<bool>,
-    config_dir: Option<String>,
     backend: State<'_, BackendState>,
 ) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let path = PathBuf::from(root_path);
     let attach_mode = attach.unwrap_or(false);
     let ws = tokio::task::spawn_blocking(move || {
@@ -387,9 +383,8 @@ pub async fn mark_directory(
     project_id: String,
     rel_path: String,
     mark: Option<DirectoryMark>,
-    config_dir: Option<String>,
 ) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let mut state = dc_core::load_workspace_state(&dir)?;
         dc_core::mark_directory(&mut state, &project_id, &rel_path, mark)?;
@@ -417,13 +412,9 @@ pub async fn read_directory_tree(
 }
 
 #[tauri::command]
-pub async fn create_fs_entry(
-    path: String,
-    is_dir: bool,
-    config_dir: Option<String>,
-) -> DcResult<()> {
+pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
     let target = PathBuf::from(path);
-    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&target)?;
         if is_dir {
@@ -440,10 +431,10 @@ pub async fn create_fs_entry(
 }
 
 #[tauri::command]
-pub async fn rename_fs_entry(from: String, to: String, config_dir: Option<String>) -> DcResult<()> {
+pub async fn rename_fs_entry(from: String, to: String) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
-    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&src)?;
         require_trusted_workspace(&dst)?;
@@ -481,11 +472,10 @@ pub async fn delete_fs_entry(
     path: String,
     workspace_root: String,
     permanent: bool,
-    config_dir: Option<String>,
 ) -> DcResult<DeleteResult> {
     let target = PathBuf::from(path);
     let root = PathBuf::from(workspace_root);
-    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         let confined_target = dc_core::resolve_confined_path(&root, &target)?;
@@ -510,11 +500,8 @@ pub async fn delete_fs_entry(
 }
 
 #[tauri::command]
-pub async fn list_local_history(
-    file_path: String,
-    config_dir: Option<String>,
-) -> DcResult<Vec<HistorySnapshot>> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+pub async fn list_local_history(file_path: String) -> DcResult<Vec<HistorySnapshot>> {
+    let dir = app_config_dir().join("local-history");
     let path = PathBuf::from(file_path);
     tokio::task::spawn_blocking(move || {
         let store = LocalHistoryStore::new(&dir);
@@ -528,9 +515,8 @@ pub async fn list_local_history(
 pub async fn list_project_local_history(
     project_root: String,
     limit: Option<usize>,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<HistorySnapshot>> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+    let dir = app_config_dir().join("local-history");
     let root = PathBuf::from(project_root);
     tokio::task::spawn_blocking(move || {
         let store = LocalHistoryStore::new(&dir);
@@ -546,9 +532,8 @@ pub async fn search_local_history(
     query: String,
     is_project_scope: bool,
     limit: Option<usize>,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<HistorySnapshot>> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+    let dir = app_config_dir().join("local-history");
     let scope = PathBuf::from(scope_path);
     tokio::task::spawn_blocking(move || {
         let store = LocalHistoryStore::new(&dir);
@@ -564,9 +549,8 @@ pub async fn record_local_history_snapshot(
     content: String,
     action: Option<HistoryAction>,
     label: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<HistorySnapshot> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+    let dir = app_config_dir().join("local-history");
     let path = PathBuf::from(file_path);
     let act = action.unwrap_or(HistoryAction::Save);
     tokio::task::spawn_blocking(move || {
@@ -581,9 +565,8 @@ pub async fn record_local_history_snapshot(
 pub async fn restore_local_history(
     snapshot_id: String,
     target_path: String,
-    config_dir: Option<String>,
 ) -> DcResult<HistorySnapshot> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+    let dir = app_config_dir().join("local-history");
     let target = PathBuf::from(target_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&target)?;
@@ -621,10 +604,9 @@ pub async fn workspace_replace_in_files(
     options: WorkspaceSearchOptions,
     replacement: String,
     selected_files: Option<Vec<String>>,
-    config_dir: Option<String>,
 ) -> DcResult<ReplaceSummary> {
     let root_path = PathBuf::from(root);
-    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root_path)?;
         let history = LocalHistoryStore::new(&history_dir);
@@ -656,8 +638,8 @@ pub async fn list_workspace_files(
 }
 
 #[tauri::command]
-pub async fn list_bookmarks(config_dir: Option<String>) -> DcResult<Vec<BookmarkEntry>> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn list_bookmarks() -> DcResult<Vec<BookmarkEntry>> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).list_bookmarks())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -668,9 +650,8 @@ pub async fn toggle_bookmark(
     file_path: String,
     line: usize,
     description: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<Option<BookmarkEntry>> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         BookmarkStore::new(&dir).toggle_bookmark(&file_path, line, description)
     })
@@ -705,7 +686,8 @@ pub async fn diff_merge_three_way(
 // --- Prompt 015: Docker & Registry Explorer ---
 
 #[tauri::command]
-pub async fn docker_daemon_status() -> DcResult<DaemonStatus> {
+pub async fn docker_daemon_status(state: State<'_, BackendState>) -> DcResult<DaemonStatus> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().daemon_status())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))
@@ -720,19 +702,16 @@ pub async fn docker_discover_compose(workspace_root: String) -> DcResult<Vec<Com
 }
 
 #[tauri::command]
-pub async fn docker_load_registries(config_dir: Option<String>) -> DcResult<Vec<RegistryConfig>> {
-    let path = resolve_config_dir(config_dir).join("registries.json");
+pub async fn docker_load_registries() -> DcResult<Vec<RegistryConfig>> {
+    let path = app_config_dir().join("registries.json");
     tokio::task::spawn_blocking(move || load_registries(&path))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn docker_save_registries(
-    registries: Vec<RegistryConfig>,
-    config_dir: Option<String>,
-) -> DcResult<()> {
-    let path = resolve_config_dir(config_dir).join("registries.json");
+pub async fn docker_save_registries(registries: Vec<RegistryConfig>) -> DcResult<()> {
+    let path = app_config_dir().join("registries.json");
     tokio::task::spawn_blocking(move || {
         let _client = DockerClient::new();
         save_registries(&path, &registries)
@@ -810,10 +789,7 @@ pub async fn framework_generate_preview(
 // --- Prompt 013: LSP JS/TS & Rust ---
 
 #[tauri::command]
-pub async fn lsp_detect_servers(
-    workspace_root: String,
-    _config_dir: Option<String>,
-) -> DcResult<Vec<DetectedServer>> {
+pub async fn lsp_detect_servers(workspace_root: String) -> DcResult<Vec<DetectedServer>> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         let trusted = is_workspace_trusted(&root);
@@ -919,19 +895,16 @@ pub async fn ai_collect_project_rules(workspace_root: String) -> DcResult<Contex
 }
 
 #[tauri::command]
-pub async fn ai_load_mcp_servers(config_dir: Option<String>) -> DcResult<Vec<McpServerConfig>> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn ai_load_mcp_servers() -> DcResult<Vec<McpServerConfig>> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || load_mcp_servers(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn ai_save_mcp_servers(
-    servers: Vec<McpServerConfig>,
-    config_dir: Option<String>,
-) -> DcResult<()> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn ai_save_mcp_servers(servers: Vec<McpServerConfig>) -> DcResult<()> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || save_mcp_servers(&dir, &servers))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -948,7 +921,6 @@ pub async fn ai_list_exposed_mcp_tools(opt_in: bool) -> DcResult<Vec<McpIdeToolD
 pub async fn detect_shell_profiles(
     custom_profiles: Option<Vec<dc_shell::CustomProfileSpec>>,
     workspace_root: Option<String>,
-    _config_dir: Option<String>,
 ) -> DcResult<Vec<ShellProfile>> {
     tokio::task::spawn_blocking(move || {
         let specs = custom_profiles.unwrap_or_default();
@@ -971,7 +943,6 @@ pub async fn shell_spawn_session(
     request: SpawnShellRequest,
     on_chunk: Channel<ShellOutputChunk>,
     state: State<'_, BackendState>,
-    _config_dir: Option<String>,
 ) -> DcResult<ShellSessionInfo> {
     let pty = Arc::clone(&state.pty);
     let active_root = state.active_workspace_root();
@@ -1238,13 +1209,9 @@ pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
 }
 
 #[tauri::command]
-pub async fn write_text_file(
-    path: String,
-    content: String,
-    config_dir: Option<String>,
-) -> DcResult<()> {
+pub async fn write_text_file(path: String, content: String) -> DcResult<()> {
     let file_path = PathBuf::from(path);
-    let history_dir = resolve_config_dir(config_dir).join("local-history");
+    let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&file_path)?;
         let bytes = content.as_bytes();
@@ -1260,10 +1227,9 @@ pub async fn write_text_file(
 #[tauri::command]
 pub async fn close_project(
     project_id: String,
-    config_dir: Option<String>,
     backend: State<'_, BackendState>,
 ) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let ws = tokio::task::spawn_blocking(move || {
         let mut state = dc_core::load_workspace_state(&dir)?;
         dc_core::close_project(&mut state, &project_id)?;
@@ -1279,10 +1245,9 @@ pub async fn close_project(
 #[tauri::command]
 pub async fn close_other_projects(
     keep_project_id: String,
-    config_dir: Option<String>,
     backend: State<'_, BackendState>,
 ) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let ws = tokio::task::spawn_blocking(move || {
         let mut state = dc_core::load_workspace_state(&dir)?;
         dc_core::close_other_projects(&mut state, &keep_project_id)?;
@@ -1296,11 +1261,8 @@ pub async fn close_other_projects(
 }
 
 #[tauri::command]
-pub async fn close_all_projects(
-    config_dir: Option<String>,
-    backend: State<'_, BackendState>,
-) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn close_all_projects(backend: State<'_, BackendState>) -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
     let ws = tokio::task::spawn_blocking(move || {
         let mut state = dc_core::load_workspace_state(&dir)?;
         dc_core::close_all_projects(&mut state);
@@ -1314,12 +1276,8 @@ pub async fn close_all_projects(
 }
 
 #[tauri::command]
-pub async fn rename_project(
-    project_id: String,
-    new_name: String,
-    config_dir: Option<String>,
-) -> DcResult<WorkspaceState> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn rename_project(project_id: String, new_name: String) -> DcResult<WorkspaceState> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let mut state = dc_core::load_workspace_state(&dir)?;
         dc_core::rename_project(&mut state, &project_id, &new_name)?;
@@ -1331,7 +1289,7 @@ pub async fn rename_project(
 }
 
 #[tauri::command]
-pub async fn copy_fs_entry(from: String, to: String, _config_dir: Option<String>) -> DcResult<()> {
+pub async fn copy_fs_entry(from: String, to: String) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
     tokio::task::spawn_blocking(move || {
@@ -1343,7 +1301,7 @@ pub async fn copy_fs_entry(from: String, to: String, _config_dir: Option<String>
 }
 
 #[tauri::command]
-pub async fn move_fs_entry(from: String, to: String, _config_dir: Option<String>) -> DcResult<()> {
+pub async fn move_fs_entry(from: String, to: String) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
     tokio::task::spawn_blocking(move || {
@@ -1356,11 +1314,8 @@ pub async fn move_fs_entry(from: String, to: String, _config_dir: Option<String>
 }
 
 #[tauri::command]
-pub async fn read_history_snapshot(
-    snapshot_id: String,
-    config_dir: Option<String>,
-) -> DcResult<String> {
-    let dir = resolve_config_dir(config_dir).join("local-history");
+pub async fn read_history_snapshot(snapshot_id: String) -> DcResult<String> {
+    let dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         let store = LocalHistoryStore::new(&dir);
         let bytes = store.read_snapshot_content(&snapshot_id)?;
@@ -1371,7 +1326,11 @@ pub async fn read_history_snapshot(
 }
 
 #[tauri::command]
-pub async fn reveal_in_os_file_manager(path: String) -> DcResult<()> {
+pub async fn reveal_in_os_file_manager(
+    path: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    require_trusted_workspace_or_active(Some(&path), &state)?;
     let target = PathBuf::from(path);
     tokio::task::spawn_blocking(move || reveal_path_native(&target))
         .await
@@ -1532,7 +1491,8 @@ pub(crate) fn validate_external_url(url: &str) -> DcResult<String> {
 }
 
 #[tauri::command]
-pub async fn open_external_url(url: String) -> DcResult<()> {
+pub async fn open_external_url(url: String, state: State<'_, BackendState>) -> DcResult<()> {
+    require_trusted_workspace_or_active(None, &state)?;
     let validated = validate_external_url(&url)?;
     tokio::task::spawn_blocking(move || open_url_native(&validated))
         .await
@@ -1770,7 +1730,6 @@ pub async fn start_static_web_server(
     state: State<'_, BackendState>,
     root_dir: String,
     entry_file: String,
-    _config_dir: Option<String>,
 ) -> DcResult<StaticServerInfo> {
     let target_root = PathBuf::from(root_dir.trim());
     let canonical_target = tokio::task::spawn_blocking(move || {
@@ -1873,8 +1832,8 @@ fn open_url_native(url: &str) -> DcResult<()> {
 }
 
 #[tauri::command]
-pub async fn load_ide_settings_doc(config_dir: Option<String>) -> DcResult<Option<String>> {
-    let file = resolve_config_dir(config_dir).join("ide_settings.json");
+pub async fn load_ide_settings_doc() -> DcResult<Option<String>> {
+    let file = app_config_dir().join("ide_settings.json");
     tokio::task::spawn_blocking(move || {
         if !file.exists() {
             return Ok(None);
@@ -1892,11 +1851,8 @@ pub async fn load_ide_settings_doc(config_dir: Option<String>) -> DcResult<Optio
 }
 
 #[tauri::command]
-pub async fn save_ide_settings_doc(
-    settings_json: String,
-    config_dir: Option<String>,
-) -> DcResult<()> {
-    let file = resolve_config_dir(config_dir).join("ide_settings.json");
+pub async fn save_ide_settings_doc(settings_json: String) -> DcResult<()> {
+    let file = app_config_dir().join("ide_settings.json");
     tokio::task::spawn_blocking(move || atomic_write_bytes(&file, settings_json.as_bytes()))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -1906,9 +1862,8 @@ pub async fn save_ide_settings_doc(
 pub async fn set_bookmark_mnemonic(
     bookmark_id: String,
     mnemonic: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<BookmarkEntry> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let ch = mnemonic.and_then(|s| s.chars().next());
     tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).set_mnemonic(&bookmark_id, ch))
         .await
@@ -1916,8 +1871,8 @@ pub async fn set_bookmark_mnemonic(
 }
 
 #[tauri::command]
-pub async fn remove_bookmark(bookmark_id: String, config_dir: Option<String>) -> DcResult<bool> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn remove_bookmark(bookmark_id: String) -> DcResult<bool> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || BookmarkStore::new(&dir).remove_bookmark(&bookmark_id))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -2029,6 +1984,7 @@ pub async fn git_add_worktree(
     let wt = PathBuf::from(worktree_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
+        require_trusted_workspace(&wt)?;
         GitRepo::new(path).add_worktree(&wt, &branch, create_branch)
     })
     .await
@@ -2045,6 +2001,7 @@ pub async fn git_remove_worktree(
     let wt = PathBuf::from(worktree_path);
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&path)?;
+        require_trusted_workspace(&wt)?;
         GitRepo::new(path).remove_worktree(&wt, force.unwrap_or(false))
     })
     .await
@@ -2218,7 +2175,11 @@ pub async fn git_file_diff_pair(
 }
 
 #[tauri::command]
-pub async fn docker_list_containers(include_all: Option<bool>) -> DcResult<Vec<ContainerInfo>> {
+pub async fn docker_list_containers(
+    include_all: Option<bool>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<ContainerInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(move || {
         DockerClient::new().list_containers(include_all.unwrap_or(true))
     })
@@ -2243,7 +2204,12 @@ pub async fn docker_container_action(
 }
 
 #[tauri::command]
-pub async fn docker_container_logs(container_id: String, tail: Option<usize>) -> DcResult<String> {
+pub async fn docker_container_logs(
+    container_id: String,
+    tail: Option<usize>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(move || {
         DockerClient::new().container_logs(&container_id, tail.unwrap_or(200))
     })
@@ -2252,28 +2218,34 @@ pub async fn docker_container_logs(container_id: String, tail: Option<usize>) ->
 }
 
 #[tauri::command]
-pub async fn docker_container_stats() -> DcResult<Vec<ContainerStats>> {
+pub async fn docker_container_stats(
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<ContainerStats>> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().container_stats())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn docker_list_images() -> DcResult<Vec<ImageInfo>> {
+pub async fn docker_list_images(state: State<'_, BackendState>) -> DcResult<Vec<ImageInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().list_images())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn docker_list_volumes() -> DcResult<Vec<VolumeInfo>> {
+pub async fn docker_list_volumes(state: State<'_, BackendState>) -> DcResult<Vec<VolumeInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().list_volumes())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn docker_list_networks() -> DcResult<Vec<NetworkInfo>> {
+pub async fn docker_list_networks(state: State<'_, BackendState>) -> DcResult<Vec<NetworkInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().list_networks())
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -2295,19 +2267,16 @@ pub async fn docker_compose_action(
 }
 
 #[tauri::command]
-pub async fn sql_load_connections(config_dir: Option<String>) -> DcResult<Vec<ConnectionConfig>> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn sql_load_connections() -> DcResult<Vec<ConnectionConfig>> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || load_connections(&dir))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
-pub async fn sql_save_connections(
-    connections: Vec<ConnectionConfig>,
-    config_dir: Option<String>,
-) -> DcResult<()> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn sql_save_connections(connections: Vec<ConnectionConfig>) -> DcResult<()> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || save_connections(&dir, &connections))
         .await
         .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -2349,7 +2318,6 @@ pub async fn framework_write_generated_files(
     kind: FrameworkGeneratorKind,
     name: String,
     target_dir: String,
-    _config_dir: Option<String>,
 ) -> DcResult<Vec<GeneratedFile>> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
@@ -2384,7 +2352,7 @@ mod tests {
         assert_eq!(themes.len(), 25);
         assert!(themes.iter().any(|t| t.id == "2026-dark-mid"));
 
-        let shells = detect_shell_profiles(None, None, None)
+        let shells = detect_shell_profiles(None, None)
             .await
             .expect("detect_shell_profiles");
         assert!(!shells.is_empty());
@@ -2393,27 +2361,21 @@ mod tests {
     #[tokio::test]
     async fn settings_and_layout_commands_roundtrip() {
         let dir = TempDir::new().expect("temp dir");
-        let dir_str = dir.path().to_string_lossy().into_owned();
+        let _cfg_guard = crate::trust::TestTrustDirGuard::new(dir.path());
 
-        let mut settings = load_appearance_settings(Some(dir_str.clone()))
-            .await
-            .expect("load settings");
+        let mut settings = load_appearance_settings().await.expect("load settings");
         settings.ide_theme_id = "moonlight".to_string();
         settings.ui_zoom = 115;
 
-        let saved_settings = save_appearance_settings(settings, Some(dir_str.clone()))
+        let saved_settings = save_appearance_settings(settings)
             .await
             .expect("save settings");
         assert_eq!(saved_settings.ide_theme_id, "moonlight");
         assert_eq!(saved_settings.ui_zoom, 115);
 
-        let mut layout = load_workspace_layout(Some(dir_str.clone()))
-            .await
-            .expect("load layout");
+        let mut layout = load_workspace_layout().await.expect("load layout");
         layout.left_dock.size_px = 300;
-        let saved_layout = save_workspace_layout(layout, Some(dir_str))
-            .await
-            .expect("save layout");
+        let saved_layout = save_workspace_layout(layout).await.expect("save layout");
         assert_eq!(saved_layout.left_dock.size_px, 300);
     }
 
@@ -2510,36 +2472,33 @@ mod tests {
         let cfg = TempDir::new().expect("cfg dir");
         let forged_cfg = TempDir::new().expect("forged cfg dir");
         let _trust_guard = crate::trust::TestTrustDirGuard::new(cfg.path());
-        let cfg_str = cfg.path().to_string_lossy().into_owned();
-        let forged_str = forged_cfg.path().to_string_lossy().into_owned();
         let file_path = ws.path().join("notes.txt");
         let file_str = file_path.to_string_lossy().into_owned();
         let ws_str = ws.path().to_string_lossy().into_owned();
 
-        // Even if a caller trusts a forged config_dir, the Rust-owned trust store MUST reject writes.
+        // Even if a separate forged trust store trusts ws, the Rust-owned trust store MUST reject writes.
         dc_core::trust_folder(forged_cfg.path(), ws.path()).expect("forged trust");
-        let forged_err = write_text_file(file_str.clone(), "hello".to_string(), Some(forged_str))
+        let forged_err = write_text_file(file_str.clone(), "hello".to_string())
             .await
-            .expect_err("forged config_dir must not bypass workspace trust");
+            .expect_err("forged trust store must not bypass workspace trust");
         assert_eq!(forged_err.code, DcErrorCode::PermissionDenied);
 
         // Untrusted workspace must reject writes and deletes.
-        let write_err =
-            write_text_file(file_str.clone(), "hello".to_string(), Some(cfg_str.clone()))
-                .await
-                .expect_err("untrusted write must fail");
+        let write_err = write_text_file(file_str.clone(), "hello".to_string())
+            .await
+            .expect_err("untrusted write must fail");
         assert_eq!(write_err.code, DcErrorCode::PermissionDenied);
 
         // After trusting folder in the real trust store, writes succeed.
         dc_core::trust_folder(cfg.path(), ws.path()).expect("trust folder");
-        write_text_file(file_str.clone(), "hello".to_string(), Some(cfg_str.clone()))
+        write_text_file(file_str.clone(), "hello".to_string())
             .await
             .expect("trusted write succeeds");
         assert_eq!(std::fs::read_to_string(&file_path).expect("read"), "hello");
 
         // After revoking trust, delete is blocked again.
         dc_core::revoke_trust(cfg.path(), ws.path()).expect("revoke trust");
-        let del_err = delete_fs_entry(file_str, ws_str, true, Some(cfg_str))
+        let del_err = delete_fs_entry(file_str, ws_str, true)
             .await
             .expect_err("revoked trust delete must fail");
         assert_eq!(del_err.code, DcErrorCode::PermissionDenied);

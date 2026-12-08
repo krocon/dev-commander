@@ -8,9 +8,8 @@ use dc_arch::{
 use dc_core::{
     BackupGenerationEntry, DcError, DcErrorCode, DcResult, DependencyAuditReport, EnvProfile,
     LogEntry, LogLevel, RecoveryJournal, SafeMovePreview, ScratchFileEntry, SecretFinding,
-    apply_safe_move_file, default_config_dir, delete_scratch_file, discover_env_files,
-    read_log_entries, read_scratch_file, run_dependency_audit, save_scratch_file,
-    scan_text_for_secrets,
+    apply_safe_move_file, delete_scratch_file, discover_env_files, read_log_entries,
+    read_scratch_file, run_dependency_audit, save_scratch_file, scan_text_for_secrets,
 };
 use dc_editor_core::{SsrMatch, structural_search};
 use dc_index::{
@@ -64,12 +63,7 @@ pub struct WorkspaceSsrMatch {
     pub match_item: SsrMatch,
 }
 
-fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
-    config_dir
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_config_dir)
-}
+use crate::commands::app_config_dir;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
@@ -104,7 +98,6 @@ fn extract_graph_for_level(root: &std::path::Path, level: &str) -> DcResult<Arch
 #[tauri::command]
 pub async fn index_start_background(
     workspace_root: String,
-    config_dir: Option<String>,
     on_progress: Channel<IndexProgressEvent>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
@@ -116,7 +109,7 @@ pub async fn index_start_background(
         ));
     }
     let root = PathBuf::from(&workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
 
     let handle = start_background_indexer(
@@ -141,12 +134,9 @@ pub async fn index_cancel_background(
 }
 
 #[tauri::command]
-pub async fn index_invalidate_caches(
-    workspace_root: String,
-    config_dir: Option<String>,
-) -> DcResult<IndexStats> {
+pub async fn index_invalidate_caches(workspace_root: String) -> DcResult<IndexStats> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
         let mut store = WorkspaceIndexStore::open(&db_path)?;
@@ -158,12 +148,9 @@ pub async fn index_invalidate_caches(
 }
 
 #[tauri::command]
-pub async fn index_stats(
-    workspace_root: String,
-    config_dir: Option<String>,
-) -> DcResult<IndexStats> {
+pub async fn index_stats(workspace_root: String) -> DcResult<IndexStats> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
@@ -178,10 +165,9 @@ pub async fn index_search_fulltext(
     workspace_root: String,
     query: String,
     limit: usize,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<FullTextQueryHit>> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
@@ -225,7 +211,6 @@ pub async fn analysis_dead_code(workspace_root: String) -> DcResult<Vec<DeadCode
 #[tauri::command]
 pub async fn security_run_dependency_audit(
     workspace_root: String,
-    _config_dir: Option<String>,
 ) -> DcResult<DependencyAuditReport> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
@@ -263,9 +248,8 @@ pub async fn security_list_logs(
     subsystem: Option<String>,
     text: Option<String>,
     limit: Option<usize>,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<LogEntry>> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         read_log_entries(
             &cfg,
@@ -283,10 +267,9 @@ pub async fn security_list_logs(
 pub async fn recovery_discard(
     workspace_root: String,
     buffer_id: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<usize> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let journal = RecoveryJournal::new(&cfg, &root);
         journal.discard_recovery(buffer_id.as_deref())
@@ -296,12 +279,9 @@ pub async fn recovery_discard(
 }
 
 #[tauri::command]
-pub async fn recovery_list_backups(
-    workspace_root: String,
-    config_dir: Option<String>,
-) -> DcResult<Vec<BackupGenerationEntry>> {
+pub async fn recovery_list_backups(workspace_root: String) -> DcResult<Vec<BackupGenerationEntry>> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let journal = RecoveryJournal::new(&cfg, &root);
         journal.list_config_backups()
@@ -315,10 +295,9 @@ pub async fn recovery_create_backup(
     workspace_root: String,
     label: String,
     max_generations: Option<usize>,
-    config_dir: Option<String>,
 ) -> DcResult<BackupGenerationEntry> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let journal = RecoveryJournal::new(&cfg, &root);
         journal.create_config_backup(&label, max_generations.unwrap_or(10))
@@ -331,10 +310,9 @@ pub async fn recovery_create_backup(
 pub async fn recovery_restore_backup(
     workspace_root: String,
     backup_id: String,
-    config_dir: Option<String>,
 ) -> DcResult<BackupGenerationEntry> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         let journal = RecoveryJournal::new(&cfg, &root);
@@ -424,28 +402,24 @@ pub async fn arch_check_rules(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn core_read_scratch(name: String, config_dir: Option<String>) -> DcResult<String> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn core_read_scratch(name: String) -> DcResult<String> {
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || read_scratch_file(&cfg, &name))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn core_save_scratch(
-    name: String,
-    content: String,
-    config_dir: Option<String>,
-) -> DcResult<ScratchFileEntry> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn core_save_scratch(name: String, content: String) -> DcResult<ScratchFileEntry> {
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || save_scratch_file(&cfg, &name, &content))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn core_delete_scratch(name: String, config_dir: Option<String>) -> DcResult<()> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn core_delete_scratch(name: String) -> DcResult<()> {
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || delete_scratch_file(&cfg, &name))
         .await
         .map_err(join_err)?
@@ -456,12 +430,11 @@ pub async fn core_apply_safe_move(
     workspace_root: String,
     old_path: String,
     new_path: String,
-    config_dir: Option<String>,
 ) -> DcResult<SafeMovePreview> {
     let root = PathBuf::from(workspace_root);
     let old_p = PathBuf::from(old_path);
     let new_p = PathBuf::from(new_path);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         apply_safe_move_file(&root, &old_p, &new_p, &cfg)

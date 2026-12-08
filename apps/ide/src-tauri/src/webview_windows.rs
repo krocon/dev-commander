@@ -59,6 +59,7 @@ pub(crate) fn is_allowed_navigation_url(
         && scheme == "http"
         && matches!(host, "127.0.0.1" | "localhost")
         && let Some(port) = url.port()
+        && (PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).contains(&port)
         && active_preview_ports.contains(&port)
     {
         return true;
@@ -68,24 +69,19 @@ pub(crate) fn is_allowed_navigation_url(
 
 /// Computes the exact CSP `frame-src` sources for the given IDE window.
 ///
-/// - Detached editor windows (`editor-tab-*`) receive `'self'` only (zero loopback frame access).
-/// - The `main` window receives `'self'`, the dedicated loopback preview pool
-///   (`127.0.0.1:41730..=41737`), and any dynamically registered active preview ports.
+/// - Detached editor windows (`editor-tab-*`) receive `'none'` (zero iframe / preview access).
+/// - The `main` window receives `'self'` plus the managed loopback preview pool
+///   (`127.0.0.1:41730..=41737`), while `on_navigation` additionally enforces live
+///   membership in `active_preview_ports` so unstarted pool ports cannot be loaded.
 pub(crate) fn build_window_frame_src_sources(
     window_label: &str,
-    active_preview_ports: &[u16],
+    _active_preview_ports: &[u16],
 ) -> Vec<String> {
-    let mut sources = vec!["'self'".to_string()];
     if window_label != MAIN_WINDOW_LABEL {
-        return sources;
+        return vec!["'none'".to_string()];
     }
-    let mut ports: BTreeSet<u16> = (PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).collect();
-    for &port in active_preview_ports {
-        if port > 0 {
-            ports.insert(port);
-        }
-    }
-    for port in ports {
+    let mut sources = vec!["'self'".to_string()];
+    for port in PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX {
         sources.push(format!("http://127.0.0.1:{port}"));
     }
     sources
@@ -138,11 +134,17 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
             is_allowed_navigation_url(url, &label_for_nav, &ports, cfg!(dev))
         })
         .on_web_resource_request(move |request, response| {
-            let is_app_origin = request.uri().scheme_str() == Some("tauri")
-                || request
-                    .uri()
+            let uri = request.uri();
+            let is_app_origin = uri.scheme_str() == Some("tauri")
+                || uri
                     .host()
-                    .is_some_and(|h| h.eq_ignore_ascii_case("tauri.localhost"));
+                    .is_some_and(|h| h.eq_ignore_ascii_case("tauri.localhost"))
+                || (cfg!(dev)
+                    && uri.scheme_str() == Some("http")
+                    && uri
+                        .host()
+                        .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1"))
+                    && uri.port_u16() == Some(1460));
             if !is_app_origin {
                 return;
             }
@@ -259,11 +261,33 @@ mod tests {
             &[41730],
             false
         ));
-        // Detached editor windows must NEVER navigate to loopback preview ports.
+        // Detached editor windows must NEVER navigate to loopback preview ports (even in dev mode).
         assert!(!is_allowed_navigation_url(
             &started_local,
             "editor-tab-1",
             &[41730],
+            false
+        ));
+        assert!(!is_allowed_navigation_url(
+            &started_local,
+            "editor-tab-1",
+            &[41730],
+            true
+        ));
+        // Unstarted port inside the managed pool must ALSO be blocked on main.
+        let unstarted_pool = Url::parse("http://127.0.0.1:41731/").expect("unstarted pool");
+        assert!(!is_allowed_navigation_url(
+            &unstarted_pool,
+            MAIN_WINDOW_LABEL,
+            &[41730],
+            false
+        ));
+        // Even if a port outside the managed pool were passed, navigation must block it.
+        let outside_pool = Url::parse("http://127.0.0.1:51234/").expect("outside pool");
+        assert!(!is_allowed_navigation_url(
+            &outside_pool,
+            MAIN_WINDOW_LABEL,
+            &[51234],
             false
         ));
 
@@ -283,14 +307,15 @@ mod tests {
     }
 
     #[test]
-    fn frame_src_scopes_detached_windows_to_self_only() {
+    fn frame_src_scopes_detached_windows_to_none_and_main_to_managed_pool() {
         let detached = build_window_frame_src_sources("editor-tab-42", &[41730, 51234]);
-        assert_eq!(detached, vec!["'self'"]);
+        assert_eq!(detached, vec!["'none'"]);
 
         let main = build_window_frame_src_sources(MAIN_WINDOW_LABEL, &[51234]);
         assert!(main.contains(&"'self'".to_string()));
         assert!(main.contains(&"http://127.0.0.1:41730".to_string()));
-        assert!(main.contains(&"http://127.0.0.1:51234".to_string()));
+        assert!(main.contains(&"http://127.0.0.1:41737".to_string()));
+        assert!(!main.contains(&"http://127.0.0.1:51234".to_string()));
         assert!(!main.iter().any(|s| s.contains('*')));
     }
 }

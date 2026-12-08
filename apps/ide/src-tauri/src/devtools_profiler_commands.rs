@@ -82,6 +82,14 @@ pub async fn devtools_start_preview_server(
 
     let server = match port.filter(|&p| p > 0) {
         Some(explicit) => {
+            if !(PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).contains(&explicit) {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!(
+                        "Preview server port {explicit} is outside the managed loopback pool ({PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX})"
+                    ),
+                ));
+            }
             cfg.port = explicit;
             StaticPreviewServer::start(cfg.clone()).await?
         }
@@ -97,8 +105,12 @@ pub async fn devtools_start_preview_server(
             match bound {
                 Some(srv) => srv,
                 None => {
-                    cfg.port = 0;
-                    StaticPreviewServer::start(cfg.clone()).await?
+                    return Err(DcError::new(
+                        DcErrorCode::IoError,
+                        format!(
+                            "All managed loopback preview ports ({PREVIEW_PORT_MIN}..={PREVIEW_PORT_MAX}) are currently in use"
+                        ),
+                    ));
                 }
             }
         }
@@ -166,6 +178,7 @@ pub async fn devtools_discover_cdp_targets(
     port: u16,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<CdpTargetInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     let started = Instant::now();
     let targets = discover_cdp_targets(port).await?;
     record_ipc(&state, "devtools_discover_cdp_targets", started);

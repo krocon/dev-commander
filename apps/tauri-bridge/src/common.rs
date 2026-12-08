@@ -1,7 +1,7 @@
 //! Common Tauri commands shared by every standalone Dev Commander desktop app
 //! (appearance/themes, window title, dirty-close guard, native OS file dialogs).
 
-use crate::{StandaloneBridgeState, join_err, resolve_config_dir};
+use crate::{StandaloneBridgeState, app_config_dir, join_err};
 use dc_core::{
     AppearanceSettings, DcError, DcErrorCode, DcResult, ThemeDescriptor, builtin_themes,
 };
@@ -18,8 +18,8 @@ pub async fn list_themes() -> DcResult<Vec<ThemeDescriptor>> {
 }
 
 #[tauri::command]
-pub async fn load_appearance_settings(config_dir: Option<String>) -> DcResult<AppearanceSettings> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn load_appearance_settings() -> DcResult<AppearanceSettings> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::load_appearance_settings(&dir))
         .await
         .map_err(join_err)?
@@ -28,9 +28,8 @@ pub async fn load_appearance_settings(config_dir: Option<String>) -> DcResult<Ap
 #[tauri::command]
 pub async fn save_appearance_settings(
     settings: AppearanceSettings,
-    config_dir: Option<String>,
 ) -> DcResult<AppearanceSettings> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || dc_core::save_appearance_settings(&dir, settings))
         .await
         .map_err(join_err)?

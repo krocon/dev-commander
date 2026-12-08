@@ -11,7 +11,7 @@ pub mod git;
 #[cfg(feature = "shell")]
 pub mod shell;
 
-use dc_core::{DcError, DcErrorCode, DcResult, default_config_dir};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -91,11 +91,10 @@ pub(crate) fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
 }
 
-pub fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
-    config_dir
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_config_dir)
+/// Returns the authoritative OS application configuration directory determined strictly in Rust
+/// (never supplied by WebView IPC arguments). Under `#[cfg(test)]`, honors [`TestTrustDirGuard`].
+pub fn app_config_dir() -> PathBuf {
+    trust_store_dir()
 }
 
 #[cfg(test)]

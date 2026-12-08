@@ -1,8 +1,8 @@
 //! Live Tauri 2 IPC commands for streaming LLM providers, real MCP JSON-RPC 2.0 runtime,
 //! autonomous multi-step AI Agent, Code Review, Doc Gen, Terminal AI, and Codebase Q&A.
 
-use crate::commands::{BackendState, resolve_config_dir};
-use crate::trust::require_trusted_workspace;
+use crate::commands::{BackendState, app_config_dir};
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_ai::{
     AgentApprovalPolicy, AgentCheckpoint, AgentEvent, AgentSessionEngine, AiChangeSet,
     AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind, AiStreamChunk,
@@ -199,8 +199,9 @@ fn collect_git_diff_for_scope(workspace_root: &Path, scope: &str) -> String {
         "branchVsBase" | "openPr" => &["diff", "HEAD~1..HEAD"],
         _ => &["diff", "HEAD"],
     };
-    let output = std::process::Command::new("git")
-        .args(args)
+    let mut cmd = std::process::Command::new("git");
+    dc_git::apply_hardened_git_args(&mut cmd, args);
+    let output = cmd
         .current_dir(workspace_root)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -217,10 +218,9 @@ fn collect_git_diff_for_scope(workspace_root: &Path, scope: &str) -> String {
 
 #[tauri::command]
 pub async fn ai_list_providers(
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
@@ -238,10 +238,9 @@ pub async fn ai_list_providers(
 #[tauri::command]
 pub async fn ai_save_providers(
     providers: Vec<ApiProviderConfig>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
@@ -260,10 +259,9 @@ pub async fn ai_save_providers(
 pub async fn ai_set_provider_api_key(
     provider_id: String,
     api_key: String,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
@@ -302,10 +300,9 @@ pub async fn ai_set_provider_api_key(
 #[tauri::command]
 pub async fn ai_delete_provider_api_key(
     provider_id: String,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
@@ -343,6 +340,7 @@ pub async fn ai_delete_provider_api_key(
 
 #[tauri::command]
 pub async fn ai_claude_auth_status(state: State<'_, BackendState>) -> DcResult<CliAuthStatus> {
+    require_trusted_workspace_or_active(None, &state)?;
     Ok(get_or_refresh_claude_auth(&state.ai_registry, true).await)
 }
 
@@ -351,6 +349,7 @@ pub async fn ai_claude_auth_login(
     mode: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<CliAuthStatus> {
+    require_trusted_workspace_or_active(None, &state)?;
     let cancel = CancellationHandle::new();
     {
         let mut active = state.ai_registry.active_claude_login.lock().await;
@@ -385,6 +384,7 @@ pub async fn ai_claude_auth_cancel(state: State<'_, BackendState>) -> DcResult<b
 
 #[tauri::command]
 pub async fn ai_claude_auth_logout(state: State<'_, BackendState>) -> DcResult<CliAuthStatus> {
+    require_trusted_workspace_or_active(None, &state)?;
     let status = run_claude_auth_logout().await?;
     *state.ai_registry.cached_claude_auth.lock().await = Some(status.clone());
     Ok(status)
@@ -394,10 +394,10 @@ pub async fn ai_claude_auth_logout(state: State<'_, BackendState>) -> DcResult<C
 pub async fn ai_discover_models(
     provider_id: String,
     force_refresh: Option<bool>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<DiscoveredModelsResult> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace_or_active(None, &state)?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
         resolve_provider_for_discovery(&dir, &provider_id, secret_store.as_ref())
@@ -429,11 +429,11 @@ pub async fn ai_stream_chat(
     system_prompt: Option<String>,
     thinking: Option<ThinkingConfig>,
     enable_read_tools: Option<bool>,
-    config_dir: Option<String>,
     on_chunk: Channel<AiStreamChunk>,
     state: State<'_, BackendState>,
 ) -> DcResult<AiStreamResult> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
     let dir_clone = dir.clone();
@@ -518,10 +518,10 @@ pub async fn ai_generate_inline_code(
     prompt: String,
     previous_proposal: Option<String>,
     workspace_root: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<InlineCodeResult> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let pid_clone = provider_id.clone();
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
@@ -568,14 +568,13 @@ pub async fn ai_agent_run(
     approval_policy: String,
     command_allowlist: Option<Vec<String>>,
     max_tokens: Option<usize>,
-    config_dir: Option<String>,
     on_event: Channel<AgentEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
 
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let dir_clone = dir.clone();
     let pid_clone = provider_id.clone();
@@ -706,12 +705,11 @@ pub async fn ai_agent_apply_changeset(
     workspace_root: String,
     mut change_set: AiChangeSet,
     checkpoint_label: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentCheckpoint> {
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let hist_dir = history_dir_for_workspace(&dir);
 
     let mut guard =
@@ -734,7 +732,6 @@ pub async fn ai_agent_apply_changeset(
 pub async fn ai_agent_restore_checkpoint(
     workspace_root: String,
     checkpoint_id: String,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<usize> {
     let ws_path = PathBuf::from(&workspace_root);
@@ -761,10 +758,10 @@ pub async fn ai_code_review_live(
     diff_or_code: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<AiCodeReviewFinding>> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace(Path::new(&workspace_root))?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
         resolve_provider_and_key(
@@ -823,10 +820,10 @@ pub async fn ai_generate_docs_live(
     provider_id: Option<String>,
     model: Option<String>,
     workspace_root: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
         resolve_provider_and_key(
@@ -864,10 +861,10 @@ pub async fn ai_suggest_terminal_command_live(
     cwd: Option<String>,
     provider_id: Option<String>,
     model: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<TerminalAiSuggestion> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace_or_active(cwd.as_deref(), &state)?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
         resolve_provider_and_key(
@@ -903,10 +900,10 @@ pub async fn ai_codebase_qa_live(
     max_tokens: Option<usize>,
     provider_id: Option<String>,
     model: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<CodebaseQaAnswer> {
-    let dir = resolve_config_dir(config_dir);
+    require_trusted_workspace(Path::new(&workspace_root))?;
+    let dir = app_config_dir();
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let dir_clone = dir.clone();
     let (provider_cfg, api_key) = tokio::task::spawn_blocking(move || {
@@ -945,12 +942,11 @@ pub async fn ai_codebase_qa_live(
 pub async fn mcp_start_server(
     server_id: String,
     workspace_root: String,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpServerStatus> {
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     let servers = load_mcp_servers(&dir)?;
     let cfg = servers
         .into_iter()
@@ -992,7 +988,6 @@ pub async fn mcp_call_tool(
     tool_name: String,
     arguments: Value,
     workspace_root: String,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpToolCallResult> {
     require_trusted_workspace(Path::new(&workspace_root))?;
@@ -1020,7 +1015,6 @@ pub async fn mcp_read_resource(
     server_id: String,
     uri: String,
     workspace_root: String,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpResourceContent> {
     require_trusted_workspace(Path::new(&workspace_root))?;
@@ -1038,13 +1032,13 @@ pub async fn mcp_read_resource(
 #[tauri::command]
 pub async fn ai_inline_completion(
     request: InlineCompletionRequest,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<InlineCompletionResponse> {
+    require_trusted_workspace_or_active(request.workspace_root.as_deref(), &state)?;
     let cloud_creds: Option<(ApiProviderConfig, Option<String>)> = if request.mode
         == InlineCompletionMode::CloudFim
     {
-        let dir = resolve_config_dir(config_dir);
+        let dir = app_config_dir();
         let secret_store = Arc::clone(&state.ai_registry.secret_store);
         let provider_id = request.provider_id.clone();
         let resolved = tokio::task::spawn_blocking(move || {
@@ -1088,6 +1082,7 @@ pub async fn ai_detect_local_fim_models(
     base_url: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LocalFimModelInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     detect_local_fim_models(base_url.as_deref(), &state.ai_registry.transport).await
 }
 

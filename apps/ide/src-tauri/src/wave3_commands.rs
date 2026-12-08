@@ -15,11 +15,11 @@ use dc_core::{
     ExternalTerminalProfile, FileTypeOverrides, HistorySnapshot, IgnoreFileKind, IgnoreFileStatus,
     LocalHistoryStore, ProcessResourceSnapshot, RecoveryBufferEntry, RecoveryJournal,
     SecretFinding, WorkspaceTrustState, add_to_ignore_file, build_copy_path_references,
-    collect_process_snapshots, default_config_dir, detect_external_terminals,
-    discover_build_systems, export_sanitized_diagnostics_bundle, inspect_ignore_status,
-    is_path_trusted, load_editor_tabs_settings, load_file_type_overrides, load_workspace_trust,
-    remove_or_unignore, revoke_trust, save_editor_tabs_settings, scan_text_for_secrets,
-    set_file_type_override, spawn_external_terminal, trust_folder,
+    collect_process_snapshots, detect_external_terminals, discover_build_systems,
+    export_sanitized_diagnostics_bundle, inspect_ignore_status, is_path_trusted,
+    load_editor_tabs_settings, load_file_type_overrides, load_workspace_trust, remove_or_unignore,
+    revoke_trust, save_editor_tabs_settings, scan_text_for_secrets, set_file_type_override,
+    spawn_external_terminal, trust_folder,
 };
 use dc_debug::{OsProcessInfo, list_attachable_processes};
 use dc_http::{ApiExplorerTree, parse_graphql_schema, parse_openapi_json};
@@ -31,12 +31,7 @@ use dc_profile::IdeSelfProfileReport;
 use dc_remote::{DevContainerConfig, discover_devcontainers};
 use std::path::PathBuf;
 
-fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
-    config_dir
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_config_dir)
-}
+use crate::commands::app_config_dir;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
@@ -63,11 +58,10 @@ pub async fn ignore_add_entry(
     project_root: String,
     target_path: String,
     kind: IgnoreFileKind,
-    config_dir: Option<String>,
 ) -> DcResult<IgnoreFileStatus> {
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(target_path);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         add_to_ignore_file(&root, &target, kind, &cfg)
@@ -81,11 +75,10 @@ pub async fn ignore_remove_or_unignore(
     project_root: String,
     target_path: String,
     kind: IgnoreFileKind,
-    config_dir: Option<String>,
 ) -> DcResult<IgnoreFileStatus> {
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(target_path);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         remove_or_unignore(&root, &target, kind, &cfg)
@@ -95,8 +88,8 @@ pub async fn ignore_remove_or_unignore(
 }
 
 #[tauri::command]
-pub async fn editor_tabs_load_settings(config_dir: Option<String>) -> DcResult<EditorTabsSettings> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn editor_tabs_load_settings() -> DcResult<EditorTabsSettings> {
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || load_editor_tabs_settings(&cfg))
         .await
         .map_err(join_err)?
@@ -105,19 +98,16 @@ pub async fn editor_tabs_load_settings(config_dir: Option<String>) -> DcResult<E
 #[tauri::command]
 pub async fn editor_tabs_save_settings(
     settings: EditorTabsSettings,
-    config_dir: Option<String>,
 ) -> DcResult<EditorTabsSettings> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || save_editor_tabs_settings(&cfg, settings))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn editor_file_type_overrides_load(
-    config_dir: Option<String>,
-) -> DcResult<FileTypeOverrides> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn editor_file_type_overrides_load() -> DcResult<FileTypeOverrides> {
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || load_file_type_overrides(&cfg))
         .await
         .map_err(join_err)?
@@ -127,9 +117,8 @@ pub async fn editor_file_type_overrides_load(
 pub async fn editor_file_type_override_set(
     file_path: String,
     language_id: String,
-    config_dir: Option<String>,
 ) -> DcResult<FileTypeOverrides> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     let path = PathBuf::from(file_path);
     tokio::task::spawn_blocking(move || set_file_type_override(&cfg, &path, &language_id))
         .await
@@ -171,10 +160,9 @@ pub async fn external_terminal_detect() -> DcResult<Vec<ExternalTerminalProfile>
 pub async fn external_terminal_open(
     directory: String,
     profile_id: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<ExternalTerminalCommandSpec> {
     let dir = PathBuf::from(directory);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&dir)?;
         spawn_external_terminal(&dir, profile_id.as_deref(), &cfg)
@@ -262,9 +250,8 @@ pub async fn local_history_put_label(
     file_path: String,
     content: String,
     label: String,
-    config_dir: Option<String>,
 ) -> DcResult<HistorySnapshot> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     let path = PathBuf::from(file_path);
     tokio::task::spawn_blocking(move || {
         let store = LocalHistoryStore::new(cfg.join("local-history"));
@@ -279,11 +266,8 @@ pub async fn local_history_put_label(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn recovery_list_buffers(
-    workspace_root: String,
-    config_dir: Option<String>,
-) -> DcResult<Vec<RecoveryBufferEntry>> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn recovery_list_buffers(workspace_root: String) -> DcResult<Vec<RecoveryBufferEntry>> {
+    let cfg = app_config_dir();
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
         let journal = RecoveryJournal::new(&cfg, &root);
@@ -367,13 +351,13 @@ pub async fn diagnostics_list_processes() -> DcResult<Vec<ProcessResourceSnapsho
 #[tauri::command]
 pub async fn diagnostics_export_bundle(
     output_path: String,
-    config_dir: Option<String>,
     workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<DiagnosticsBundleReport> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let cfg = resolve_config_dir(config_dir);
     let out = PathBuf::from(output_path);
+    require_trusted_workspace(&out)?;
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || export_sanitized_diagnostics_bundle(&cfg, &out))
         .await
         .map_err(join_err)?
@@ -394,12 +378,9 @@ pub async fn workspace_discover_build_systems(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn index_workspace_summary(
-    workspace_root: String,
-    config_dir: Option<String>,
-) -> DcResult<IndexStats> {
+pub async fn index_workspace_summary(workspace_root: String) -> DcResult<IndexStats> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
         let mut store = WorkspaceIndexStore::open(&db_path)?;
@@ -414,10 +395,9 @@ pub async fn index_search_symbols(
     workspace_root: String,
     query: String,
     limit: usize,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<SymbolQueryHit>> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let db_path = WorkspaceIndexStore::default_cache_db_path(&cfg, &root);
         let store = WorkspaceIndexStore::open(&db_path)?;
@@ -451,7 +431,8 @@ pub async fn ai_suggest_terminal_command(
     model: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<TerminalAiSuggestion> {
-    ai_suggest_terminal_command_live(goal, shell, os, cwd, provider_id, model, None, state).await
+    require_trusted_workspace_or_active(cwd.as_deref(), &state)?;
+    ai_suggest_terminal_command_live(goal, shell, os, cwd, provider_id, model, state).await
 }
 
 // ---------------------------------------------------------------------------

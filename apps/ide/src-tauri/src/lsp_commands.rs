@@ -49,7 +49,6 @@ async fn resolve_running_client(
 #[tauri::command]
 pub async fn lsp_list_statuses(
     workspace_root: Option<String>,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspServerStatus>> {
     let lsp = Arc::clone(&state.lsp);
@@ -120,7 +119,6 @@ pub async fn lsp_list_statuses(
 pub async fn lsp_start_server(
     workspace_root: String,
     kind: LspServerKind,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
     let root_path = PathBuf::from(&workspace_root);
@@ -140,7 +138,6 @@ pub async fn lsp_stop_server(kind: LspServerKind, state: State<'_, BackendState>
 pub async fn lsp_restart_server(
     workspace_root: String,
     kind: LspServerKind,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
     let root_path = PathBuf::from(&workspace_root);
@@ -199,7 +196,6 @@ pub async fn lsp_did_open(
     version: i32,
     text: String,
     workspace_root: Option<String>,
-    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     let Some(kind) = resolve_server_kind_for_uri(&uri, Some(&language_id)) else {
@@ -542,7 +538,6 @@ pub async fn lsp_linked_editing_range(
 pub async fn lsp_detect_python_env(
     workspace_root: String,
     explicit_python_path: Option<String>,
-    _config_dir: Option<String>,
 ) -> DcResult<PythonEnvDiscoveryResult> {
     tokio::task::spawn_blocking(move || {
         let root_path = Path::new(&workspace_root);
@@ -563,10 +558,7 @@ pub async fn lsp_detect_python_env(
 }
 
 #[tauri::command]
-pub async fn lsp_detect_java_env(
-    workspace_root: String,
-    _config_dir: Option<String>,
-) -> DcResult<JavaEnvironmentInfo> {
+pub async fn lsp_detect_java_env(workspace_root: String) -> DcResult<JavaEnvironmentInfo> {
     tokio::task::spawn_blocking(move || {
         let root_path = PathBuf::from(&workspace_root);
         let trusted = is_workspace_trusted(&root_path);
@@ -609,7 +601,6 @@ pub async fn lsp_java_classfile_contents(
 pub async fn lsp_apply_workspace_edit(
     workspace_root: String,
     edit: LspWorkspaceEdit,
-    _config_dir: Option<String>,
 ) -> DcResult<Vec<String>> {
     tokio::task::spawn_blocking(move || {
         let root_path = Path::new(&workspace_root);

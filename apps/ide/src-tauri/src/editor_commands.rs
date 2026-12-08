@@ -4,7 +4,7 @@
 //! operations execute inside `crates/dc-editor-core` on `tokio::task::spawn_blocking`, sending
 //! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
 
-use crate::commands::{BackendState, resolve_config_dir};
+use crate::commands::{BackendState, app_config_dir};
 use crate::trust::require_trusted_workspace;
 use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
@@ -330,7 +330,7 @@ pub async fn editor_open_file(
             && meta.len() <= 2 * 1024 * 1024
             && let Ok(bytes) = std::fs::read(&file_path)
         {
-            let history_dir = resolve_config_dir(None).join("local-history");
+            let history_dir = app_config_dir().join("local-history");
             let store = LocalHistoryStore::new(&history_dir);
             let _ = store.record_baseline_if_absent(&file_path, &bytes);
         }
@@ -449,7 +449,6 @@ pub async fn editor_reload_buffer(
 pub async fn editor_save_file(
     buffer_id: String,
     target_path: Option<String>,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
@@ -479,7 +478,7 @@ pub async fn editor_save_file(
 
         // Record Local History: capture any unrecorded external/pre-save disk version first,
         // then save atomically and record the newly saved revision (deduplicated by SHA-256).
-        let history_dir = resolve_config_dir(config_dir.clone()).join("local-history");
+        let history_dir = app_config_dir().join("local-history");
         let pre_save_bytes = if check_path.is_file()
             && std::fs::metadata(&check_path)
                 .map(|m| m.len() <= 4 * 1024 * 1024)
@@ -1208,7 +1207,6 @@ pub async fn editor_rank_completions(
 pub async fn editor_record_completion_selection(
     language: String,
     symbol: String,
-    config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     let frecency = Arc::clone(&state.frecency);
@@ -1218,7 +1216,7 @@ pub async fn editor_record_completion_selection(
             guard.record_selection(&language, &symbol);
             guard.clone()
         };
-        let dir = resolve_config_dir(config_dir);
+        let dir = app_config_dir();
         let _ = snapshot.save_to_dir(&dir);
         Ok(())
     })
@@ -1227,10 +1225,7 @@ pub async fn editor_record_completion_selection(
 }
 
 #[tauri::command]
-pub async fn editor_reset_completion_frecency(
-    config_dir: Option<String>,
-    state: State<'_, BackendState>,
-) -> DcResult<()> {
+pub async fn editor_reset_completion_frecency(state: State<'_, BackendState>) -> DcResult<()> {
     let frecency = Arc::clone(&state.frecency);
     tokio::task::spawn_blocking(move || {
         let snapshot = {
@@ -1238,7 +1233,7 @@ pub async fn editor_reset_completion_frecency(
             guard.clear();
             guard.clone()
         };
-        let dir = resolve_config_dir(config_dir);
+        let dir = app_config_dir();
         let _ = snapshot.save_to_dir(&dir);
         Ok(())
     })
@@ -1264,11 +1259,9 @@ pub async fn editor_parse_snippet(
 }
 
 #[tauri::command]
-pub async fn editor_load_live_templates(
-    config_dir: Option<String>,
-) -> DcResult<Vec<LiveTemplateEntry>> {
+pub async fn editor_load_live_templates() -> DcResult<Vec<LiveTemplateEntry>> {
     tokio::task::spawn_blocking(move || {
-        let dir = resolve_config_dir(config_dir);
+        let dir = app_config_dir();
         Ok(load_user_live_templates(&dir))
     })
     .await
@@ -1276,12 +1269,9 @@ pub async fn editor_load_live_templates(
 }
 
 #[tauri::command]
-pub async fn editor_save_live_templates(
-    templates: Vec<LiveTemplateEntry>,
-    config_dir: Option<String>,
-) -> DcResult<()> {
+pub async fn editor_save_live_templates(templates: Vec<LiveTemplateEntry>) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
-        let dir = resolve_config_dir(config_dir);
+        let dir = app_config_dir();
         save_user_live_templates(&dir, &templates)
     })
     .await

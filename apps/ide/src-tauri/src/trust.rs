@@ -74,19 +74,31 @@ pub(crate) fn require_trusted_workspace(target: &Path) -> DcResult<()> {
     dc_core::require_trusted_workspace_in(&dir, target)
 }
 
-/// Resolves either an explicit `workspace_root` argument or the currently active workspace root
-/// tracked in [`BackendState`], failing closed with `PermissionDenied` if neither is trusted.
+/// Enforces Workspace Trust on both the active workspace (when one is open in [`BackendState`])
+/// and any caller-supplied `explicit_root`.
+///
+/// If an active workspace is open and untrusted, passing an unrelated trusted `explicit_root`
+/// cannot bypass Restricted Mode. If neither is set, fails closed with `PermissionDenied`.
 pub(crate) fn require_trusted_workspace_or_active(
     explicit_root: Option<&str>,
     state: &BackendState,
 ) -> DcResult<()> {
-    let resolved = explicit_root
+    let active = state.active_workspace_root();
+    let explicit = explicit_root
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| state.active_workspace_root())
-        .unwrap_or_default();
-    require_trusted_workspace(&resolved)
+        .map(PathBuf::from);
+
+    if let Some(active_root) = active.as_ref() {
+        require_trusted_workspace(active_root)?;
+    }
+    if let Some(explicit_path) = explicit.as_ref() {
+        require_trusted_workspace(explicit_path)?;
+    }
+    if active.is_none() && explicit.is_none() {
+        return require_trusted_workspace(Path::new(""));
+    }
+    Ok(())
 }
 
 /// Read-only helper used by discovery/status commands that degrade gracefully in Restricted Mode.
@@ -173,8 +185,7 @@ mod tests {
         let _guard = TestTrustDirGuard::new(cfg.path());
 
         let ws_str = ws.path().to_string_lossy().into_owned();
-        let forged_str = forged_cfg.path().to_string_lossy().into_owned();
-        // Trust inside a forged config_dir to prove caller-supplied config_dir cannot bypass trust!
+        // Trust inside a separate forged trust store to prove only the Rust-owned store is consulted.
         dc_core::trust_folder(forged_cfg.path(), ws.path()).expect("forged trust");
 
         let app = tauri::test::mock_app();
@@ -196,25 +207,31 @@ mod tests {
             },
             Channel::new(|_| Ok(())),
             state.clone(),
-            Some(forged_str.clone()),
         )
         .await
         .expect_err("shell_spawn_session must fail in Restricted Mode");
         assert_eq!(shell_err.code, DcErrorCode::PermissionDenied);
 
-        let ext_term_err = crate::wave3_commands::external_terminal_open(
-            ws_str.clone(),
-            None,
-            Some(forged_str.clone()),
-        )
-        .await
-        .expect_err("external_terminal_open must fail");
+        let ext_term_err = crate::wave3_commands::external_terminal_open(ws_str.clone(), None)
+            .await
+            .expect_err("external_terminal_open must fail");
         assert_eq!(ext_term_err.code, DcErrorCode::PermissionDenied);
 
         let assoc_err = crate::commands::open_in_associated_app(ws_str.clone())
             .await
             .expect_err("open_in_associated_app must fail");
         assert_eq!(assoc_err.code, DcErrorCode::PermissionDenied);
+
+        let ext_url_err =
+            crate::commands::open_external_url("https://example.com".to_string(), state.clone())
+                .await
+                .expect_err("open_external_url must fail in Restricted Mode");
+        assert_eq!(ext_url_err.code, DcErrorCode::PermissionDenied);
+
+        let reveal_err = crate::commands::reveal_in_os_file_manager(ws_str.clone(), state.clone())
+            .await
+            .expect_err("reveal_in_os_file_manager must fail in Restricted Mode");
+        assert_eq!(reveal_err.code, DcErrorCode::PermissionDenied);
 
         // 2. Debugger & Test Runner
         let debug_cfg: dc_debug::LaunchConfiguration = serde_json::from_value(serde_json::json!({
@@ -270,7 +287,6 @@ mod tests {
         let lsp_start_err = crate::lsp_commands::lsp_start_server(
             ws_str.clone(),
             dc_lsp::LspServerKind::TypeScript,
-            Some(forged_str.clone()),
             state.clone(),
         )
         .await
@@ -280,14 +296,13 @@ mod tests {
         let lsp_restart_err = crate::lsp_commands::lsp_restart_server(
             ws_str.clone(),
             dc_lsp::LspServerKind::RustAnalyzer,
-            Some(forged_str.clone()),
             state.clone(),
         )
         .await
         .expect_err("lsp_restart_server must fail in Restricted Mode");
         assert_eq!(lsp_restart_err.code, DcErrorCode::PermissionDenied);
 
-        // 4. AI Agent & MCP
+        // 4. AI Agent, CLI/Network AI & MCP
         let agent_err = crate::ai_commands::ai_agent_run(
             "sess-1".to_string(),
             ws_str.clone(),
@@ -297,7 +312,6 @@ mod tests {
             "ask".to_string(),
             None,
             None,
-            Some(forged_str.clone()),
             Channel::new(|_| Ok(())),
             state.clone(),
         )
@@ -305,10 +319,25 @@ mod tests {
         .expect_err("ai_agent_run must fail in Restricted Mode");
         assert_eq!(agent_err.code, DcErrorCode::PermissionDenied);
 
+        let ai_auth_err = crate::ai_commands::ai_claude_auth_status(state.clone())
+            .await
+            .expect_err("ai_claude_auth_status must fail in Restricted Mode");
+        assert_eq!(ai_auth_err.code, DcErrorCode::PermissionDenied);
+
+        let ai_disc_err =
+            crate::ai_commands::ai_discover_models("openai".to_string(), None, state.clone())
+                .await
+                .expect_err("ai_discover_models must fail in Restricted Mode");
+        assert_eq!(ai_disc_err.code, DcErrorCode::PermissionDenied);
+
+        let ai_fim_err = crate::ai_commands::ai_detect_local_fim_models(None, state.clone())
+            .await
+            .expect_err("ai_detect_local_fim_models must fail in Restricted Mode");
+        assert_eq!(ai_fim_err.code, DcErrorCode::PermissionDenied);
+
         let mcp_start_err = crate::ai_commands::mcp_start_server(
             "srv-1".to_string(),
             ws_str.clone(),
-            Some(forged_str.clone()),
             state.clone(),
         )
         .await
@@ -320,7 +349,6 @@ mod tests {
             "exec".to_string(),
             serde_json::json!({}),
             ws_str.clone(),
-            Some(forged_str.clone()),
             state.clone(),
         )
         .await
@@ -485,7 +513,7 @@ mod tests {
         .expect_err("remote_list_sftp_dir_live must fail in Restricted Mode");
         assert_eq!(sftp_err.code, DcErrorCode::PermissionDenied);
 
-        // 8. Marketplace VSIX / Extensions / WASM Host
+        // 8. Marketplace VSIX / Extensions / WASM Host / Docker CLI / K8s list / CDP / Git PR
         let vsix_err = crate::platform_wave4_commands::marketplace_install_vsix(
             dc_ext::VsixInstallRequest {
                 package_id: "rust-lang.rust-analyzer".to_string(),
@@ -496,13 +524,60 @@ mod tests {
                 approved_permissions: Vec::new(),
             },
             None,
-            Some(forged_str.clone()),
             Some(ws_str.clone()),
             state.clone(),
         )
         .await
         .expect_err("marketplace_install_vsix must fail in Restricted Mode");
         assert_eq!(vsix_err.code, DcErrorCode::PermissionDenied);
+
+        let mkt_search_err = crate::platform_wave4_commands::marketplace_search_live(
+            dc_ext::MarketplaceSearchQuery {
+                query: "rust".to_string(),
+                ..dc_ext::MarketplaceSearchQuery::default()
+            },
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("marketplace_search_live must fail in Restricted Mode");
+        assert_eq!(mkt_search_err.code, DcErrorCode::PermissionDenied);
+
+        let docker_status_err = crate::commands::docker_daemon_status(state.clone())
+            .await
+            .expect_err("docker_daemon_status must fail in Restricted Mode");
+        assert_eq!(docker_status_err.code, DcErrorCode::PermissionDenied);
+
+        let docker_list_err = crate::commands::docker_list_containers(None, state.clone())
+            .await
+            .expect_err("docker_list_containers must fail in Restricted Mode");
+        assert_eq!(docker_list_err.code, DcErrorCode::PermissionDenied);
+
+        let k8s_pods_err = crate::platform_wave4_commands::k8s_list_pods_live(
+            None,
+            "default".to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("k8s_list_pods_live must fail in Restricted Mode");
+        assert_eq!(k8s_pods_err.code, DcErrorCode::PermissionDenied);
+
+        let cdp_disc_err =
+            crate::devtools_profiler_commands::devtools_discover_cdp_targets(9222, state.clone())
+                .await
+                .expect_err("devtools_discover_cdp_targets must fail in Restricted Mode");
+        assert_eq!(cdp_disc_err.code, DcErrorCode::PermissionDenied);
+
+        let pr_list_err = crate::wave2_commands::git_list_pull_requests(ws_str.clone())
+            .await
+            .expect_err("git_list_pull_requests must fail in Restricted Mode");
+        assert_eq!(pr_list_err.code, DcErrorCode::PermissionDenied);
+
+        let cl_err =
+            crate::git_commands::git_create_changelist(ws_str.clone(), "feat".to_string(), None)
+                .await
+                .expect_err("git_create_changelist must fail in Restricted Mode");
+        assert_eq!(cl_err.code, DcErrorCode::PermissionDenied);
 
         let wasm_err = crate::platform_wave4_commands::marketplace_run_wasm_sandbox(
             ws_str.clone(),
@@ -526,12 +601,9 @@ mod tests {
         .expect_err("devtools_start_preview_server must fail in Restricted Mode");
         assert_eq!(preview_err.code, DcErrorCode::PermissionDenied);
 
-        let audit_err = crate::indexer_arch_commands::security_run_dependency_audit(
-            ws_str.clone(),
-            Some(forged_str.clone()),
-        )
-        .await
-        .expect_err("security_run_dependency_audit must fail in Restricted Mode");
+        let audit_err = crate::indexer_arch_commands::security_run_dependency_audit(ws_str.clone())
+            .await
+            .expect_err("security_run_dependency_audit must fail in Restricted Mode");
         assert_eq!(audit_err.code, DcErrorCode::PermissionDenied);
 
         let git_push_err = crate::git_commands::git_push(ws_str.clone(), None, None, None, None)
@@ -577,5 +649,116 @@ mod tests {
         .await
         .expect_err("Mock DAP must be rejected even in a trusted desktop workspace");
         assert_eq!(mock_err.code, DcErrorCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn traversal_bypass_cross_workspace_spoofing_and_target_paths_are_blocked() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let parent = TempDir::new().expect("parent tempdir");
+        let trusted_ws = parent.path().join("trusted-ws");
+        let untrusted_ws = parent.path().join("untrusted-ws");
+        let outside_dir = parent.path().join("outside");
+        std::fs::create_dir_all(&trusted_ws).expect("create trusted ws");
+        std::fs::create_dir_all(&untrusted_ws).expect("create untrusted ws");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+
+        let _guard = TestTrustDirGuard::new(cfg.path());
+        dc_core::trust_folder(cfg.path(), &trusted_ws).expect("trust trusted_ws");
+
+        let trusted_str = trusted_ws.to_string_lossy().into_owned();
+        let outside_str = outside_dir.to_string_lossy().into_owned();
+
+        // 1. Path traversal escape via non-existent child + `..` must NEVER pass trust check!
+        let traversal_pwn = trusted_ws
+            .join("nonexistent")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("pwn.txt");
+        let err1 = crate::commands::write_text_file(
+            traversal_pwn.to_string_lossy().into_owned(),
+            "pwn".to_string(),
+        )
+        .await
+        .expect_err("traversal outside trusted workspace must return PermissionDenied");
+        assert_eq!(err1.code, DcErrorCode::PermissionDenied);
+        assert!(!outside_dir.join("pwn.txt").exists());
+
+        let traversal_store = trusted_ws
+            .join("ghost")
+            .join("..")
+            .join("..")
+            .join("workspace-trust.json");
+        let err2 = require_trusted_workspace(&traversal_store)
+            .expect_err("ghost/../../workspace-trust.json must return PermissionDenied");
+        assert_eq!(err2.code, DcErrorCode::PermissionDenied);
+
+        // 2. Cross-workspace spoofing: active workspace is untrusted, caller passes unrelated trusted_ws.
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(untrusted_ws.clone()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
+        let spoof_err = require_trusted_workspace_or_active(Some(&trusted_str), &state).expect_err(
+            "untrusted active workspace must block spoofing with unrelated trusted root",
+        );
+        assert_eq!(spoof_err.code, DcErrorCode::PermissionDenied);
+
+        // 3. Switch active workspace to trusted_ws, then verify untrusted secondary target paths are blocked!
+        state.set_active_workspace_root(Some(trusted_ws.clone()));
+
+        let diag_err = crate::wave3_commands::diagnostics_export_bundle(
+            outside_dir.join("diag.json").to_string_lossy().into_owned(),
+            Some(trusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("diagnostics_export_bundle outside trusted root must fail");
+        assert_eq!(diag_err.code, DcErrorCode::PermissionDenied);
+
+        let wt_err = crate::commands::git_add_worktree(
+            trusted_str.clone(),
+            outside_dir.join("wt").to_string_lossy().into_owned(),
+            "feat".to_string(),
+            true,
+        )
+        .await
+        .expect_err("git_add_worktree to untrusted worktree_path must fail");
+        assert_eq!(wt_err.code, DcErrorCode::PermissionDenied);
+
+        let ext_err = crate::platform_wave4_commands::ext_install_from_folder(
+            outside_str.clone(),
+            Some(trusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("ext_install_from_folder from untrusted folder_path must fail");
+        assert_eq!(ext_err.code, DcErrorCode::PermissionDenied);
+
+        let mig_err = crate::platform_wave4_commands::ext_run_migration(
+            outside_str.clone(),
+            Vec::new(),
+            Some(trusted_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("ext_run_migration from untrusted source_dir must fail");
+        assert_eq!(mig_err.code, DcErrorCode::PermissionDenied);
+
+        let build_err = crate::sql_docker_commands::docker_build_image(
+            outside_dir
+                .join("Dockerfile")
+                .to_string_lossy()
+                .into_owned(),
+            trusted_str,
+            "evil:latest".to_string(),
+            None,
+            Channel::new(|_| Ok(())),
+            state,
+        )
+        .await
+        .expect_err("docker_build_image with untrusted dockerfile_path must fail");
+        assert_eq!(build_err.code, DcErrorCode::PermissionDenied);
     }
 }

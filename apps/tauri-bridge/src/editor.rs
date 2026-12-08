@@ -431,7 +431,6 @@ pub async fn editor_reload_buffer(
 pub async fn editor_save_file(
     buffer_id: String,
     target_path: Option<String>,
-    _config_dir: Option<String>,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);

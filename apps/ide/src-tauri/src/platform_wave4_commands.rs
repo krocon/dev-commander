@@ -4,7 +4,7 @@
 //! - Live Kubernetes (`kubectl`) & Helm (`helm`) Explorer (`dc-k8s`),
 //! - Persistent WebSocket Live Share host & guest sessions (`dc-collab`).
 
-use crate::commands::{BackendState, resolve_config_dir};
+use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_collab::{
     CollabChatMessage, CollabLiveEvent, CollabParticipant, CollabSecurityPolicy,
@@ -100,7 +100,9 @@ pub struct WasmSecurityProbeResult {
 pub async fn marketplace_search_live(
     query: MarketplaceSearchQuery,
     base_url: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<MarketplaceSearchResult> {
+    require_trusted_workspace_or_active(None, &state)?;
     let client = match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(url) => OpenVsxClient::with_base_url(url)?,
         None => OpenVsxClient::new()?,
@@ -114,7 +116,9 @@ pub async fn marketplace_get_extension_details(
     name: String,
     version: Option<String>,
     base_url: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<OpenVsxExtensionDetails> {
+    require_trusted_workspace_or_active(None, &state)?;
     let client = match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(url) => OpenVsxClient::with_base_url(url)?,
         None => OpenVsxClient::new()?,
@@ -128,12 +132,11 @@ pub async fn marketplace_get_extension_details(
 pub async fn marketplace_install_vsix(
     request: VsixInstallRequest,
     base_url: Option<String>,
-    config_dir: Option<String>,
     workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledVsixResult> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let storage = resolve_config_dir(config_dir).join("marketplace");
+    let storage = app_config_dir().join("marketplace");
     let client = match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(url) => OpenVsxClient::with_base_url(url)?,
         None => OpenVsxClient::new()?,
@@ -142,10 +145,8 @@ pub async fn marketplace_install_vsix(
 }
 
 #[tauri::command]
-pub async fn marketplace_list_installed_locks(
-    config_dir: Option<String>,
-) -> DcResult<Vec<InstalledPackageLock>> {
-    let storage = resolve_config_dir(config_dir).join("marketplace");
+pub async fn marketplace_list_installed_locks() -> DcResult<Vec<InstalledPackageLock>> {
+    let storage = app_config_dir().join("marketplace");
     tokio::task::spawn_blocking(move || list_installed_marketplace_locks(&storage))
         .await
         .map_err(join_err)?
@@ -155,9 +156,8 @@ pub async fn marketplace_list_installed_locks(
 pub async fn marketplace_pin_package(
     package_id: String,
     pinned: bool,
-    config_dir: Option<String>,
 ) -> DcResult<InstalledPackageLock> {
-    let storage = resolve_config_dir(config_dir).join("marketplace");
+    let storage = app_config_dir().join("marketplace");
     tokio::task::spawn_blocking(move || {
         pin_installed_marketplace_package(&storage, &package_id, pinned)
     })
@@ -168,12 +168,11 @@ pub async fn marketplace_pin_package(
 #[tauri::command]
 pub async fn marketplace_uninstall_package(
     package_id: String,
-    config_dir: Option<String>,
     workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledPackageLock> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let storage = resolve_config_dir(config_dir).join("marketplace");
+    let storage = app_config_dir().join("marketplace");
     tokio::task::spawn_blocking(move || uninstall_marketplace_package(&storage, &package_id))
         .await
         .map_err(join_err)?
@@ -266,13 +265,13 @@ pub async fn ext_preview_local_folder(folder_path: String) -> DcResult<Installed
 #[tauri::command]
 pub async fn ext_install_from_folder(
     folder_path: String,
-    config_dir: Option<String>,
     workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledExtension> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let source = PathBuf::from(folder_path);
-    let global_dir = resolve_config_dir(config_dir).join("extensions");
+    require_trusted_workspace(&source)?;
+    let global_dir = app_config_dir().join("extensions");
     tokio::task::spawn_blocking(move || install_extension_from_dir(&source, &global_dir))
         .await
         .map_err(join_err)?
@@ -281,12 +280,11 @@ pub async fn ext_install_from_folder(
 #[tauri::command]
 pub async fn ext_uninstall_extension(
     extension_id: String,
-    config_dir: Option<String>,
     workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<bool> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     let global_dir = cfg.join("extensions");
     tokio::task::spawn_blocking(move || uninstall_extension(&extension_id, &global_dir, &cfg))
         .await
@@ -302,6 +300,7 @@ pub async fn ext_run_migration(
 ) -> DcResult<MigrationImportReport> {
     require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let path = PathBuf::from(source_dir);
+    require_trusted_workspace(&path)?;
     tokio::task::spawn_blocking(move || {
         let sel = (!selected_ids.is_empty()).then_some(selected_ids.as_slice());
         run_migration_import(&path, sel, &[])
@@ -374,7 +373,6 @@ pub async fn remote_start_devcontainer_live(
     workspace_root: String,
     config: DevContainerConfig,
     workspace_trusted: bool,
-    _config_dir: Option<String>,
     on_log: Channel<String>,
 ) -> DcResult<DevContainerRunResult> {
     let root = PathBuf::from(&workspace_root);
@@ -407,7 +405,11 @@ pub async fn k8s_load_kubeconfig(
 }
 
 #[tauri::command]
-pub async fn k8s_list_namespaces_live(context: Option<String>) -> DcResult<Vec<String>> {
+pub async fn k8s_list_namespaces_live(
+    context: Option<String>,
+    state: tauri::State<'_, BackendState>,
+) -> DcResult<Vec<String>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_namespaces(context.as_deref())
         .await
@@ -417,7 +419,9 @@ pub async fn k8s_list_namespaces_live(context: Option<String>) -> DcResult<Vec<S
 pub async fn k8s_list_pods_live(
     context: Option<String>,
     namespace: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<K8sPodInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_pods(context.as_deref(), &namespace)
         .await
@@ -427,7 +431,9 @@ pub async fn k8s_list_pods_live(
 pub async fn k8s_list_workloads_live(
     context: Option<String>,
     namespace: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<K8sWorkloadInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_workloads(context.as_deref(), &namespace)
         .await
@@ -437,7 +443,9 @@ pub async fn k8s_list_workloads_live(
 pub async fn k8s_list_services_live(
     context: Option<String>,
     namespace: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<K8sServiceInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_services(context.as_deref(), &namespace)
         .await
@@ -447,7 +455,9 @@ pub async fn k8s_list_services_live(
 pub async fn k8s_list_secrets_live(
     context: Option<String>,
     namespace: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<K8sSecretEntry>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_secrets_masked(context.as_deref(), &namespace)
         .await
@@ -457,7 +467,9 @@ pub async fn k8s_list_secrets_live(
 pub async fn k8s_list_helm_releases_live(
     context: Option<String>,
     namespace: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<HelmReleaseInfo>> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .list_helm_releases(context.as_deref(), &namespace)
         .await
@@ -469,7 +481,9 @@ pub async fn k8s_get_resource_yaml_live(
     namespace: String,
     kind: K8sResourceKind,
     name: String,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
+    require_trusted_workspace_or_active(None, &state)?;
     KubectlClient::default()
         .get_resource_yaml(context.as_deref(), &namespace, kind, &name)
         .await

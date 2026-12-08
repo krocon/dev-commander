@@ -3,10 +3,9 @@ use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_activ
 use dc_core::{
     DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo, ParsedCliInvocation,
     ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
-    WorkspaceTask, check_safe_delete, create_scratch_file, default_config_dir,
-    detect_listening_ports, list_scratches, load_profile_store, load_workspace_tasks,
-    parse_cli_args_strict, preview_safe_move_file, resolve_editorconfig, save_profile_store,
-    scan_workspace_todos,
+    WorkspaceTask, check_safe_delete, create_scratch_file, detect_listening_ports, list_scratches,
+    load_profile_store, load_workspace_tasks, parse_cli_args_strict, preview_safe_move_file,
+    resolve_editorconfig, save_profile_store, scan_workspace_todos,
 };
 use dc_debug::{
     DetectedDebugAdapter, LaunchConfigFile, WorkspaceLaunchConfigs, detect_debug_adapters,
@@ -31,12 +30,7 @@ use dc_test::{
 };
 use std::path::PathBuf;
 
-fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
-    config_dir
-        .filter(|dir| !dir.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_config_dir)
-}
+use crate::commands::app_config_dir;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("task join error: {err}"))
@@ -133,7 +127,7 @@ pub async fn http_execute_request(
     )
     .await?;
 
-    let dir = resolve_config_dir(None);
+    let dir = app_config_dir();
     let req_clone = request.clone();
     let resp_clone = response.clone();
     let env_name = opts.environment.clone();
@@ -160,8 +154,8 @@ pub async fn http_generate_snippet(
 }
 
 #[tauri::command]
-pub async fn http_load_history(config_dir: Option<String>) -> DcResult<Vec<HttpHistoryEntry>> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn http_load_history() -> DcResult<Vec<HttpHistoryEntry>> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let store = HttpHistoryStore::new(dir.join(HISTORY_FILE_NAME));
         store.load()
@@ -209,8 +203,8 @@ pub async fn core_check_safe_delete(
 }
 
 #[tauri::command]
-pub async fn core_list_scratches(config_dir: Option<String>) -> DcResult<Vec<ScratchFileEntry>> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn core_list_scratches() -> DcResult<Vec<ScratchFileEntry>> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || list_scratches(&dir))
         .await
         .map_err(join_err)?
@@ -221,9 +215,8 @@ pub async fn core_create_scratch(
     name: Option<String>,
     language: String,
     initial_content: String,
-    config_dir: Option<String>,
 ) -> DcResult<ScratchFileEntry> {
-    let dir = resolve_config_dir(config_dir);
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         create_scratch_file(&dir, name.as_deref(), &language, &initial_content)
     })
@@ -244,19 +237,16 @@ pub async fn core_scan_todos(
 }
 
 #[tauri::command]
-pub async fn core_load_profiles(config_dir: Option<String>) -> DcResult<ProfileStoreState> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn core_load_profiles() -> DcResult<ProfileStoreState> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || load_profile_store(&dir))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn core_save_profiles(
-    state: ProfileStoreState,
-    config_dir: Option<String>,
-) -> DcResult<ProfileStoreState> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn core_save_profiles(state: ProfileStoreState) -> DcResult<ProfileStoreState> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || save_profile_store(&dir, state))
         .await
         .map_err(join_err)?
@@ -327,9 +317,12 @@ pub async fn git_suggest_conventional_scopes(changed_paths: Vec<String>) -> DcRe
 #[tauri::command]
 pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullRequestSummary>> {
     let repo = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || list_pull_requests(&repo))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&repo)?;
+        list_pull_requests(&repo)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 // ---------------------------------------------------------------------------
@@ -340,9 +333,8 @@ pub async fn git_list_pull_requests(repo_path: String) -> DcResult<Vec<PullReque
 pub async fn ext_discover_extensions(
     workspace_root: Option<String>,
     profile_id: Option<String>,
-    config_dir: Option<String>,
 ) -> DcResult<Vec<InstalledExtension>> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     let global_dir = cfg.join("extensions");
     let ws_dir = workspace_root
         .filter(|w| !w.trim().is_empty())
@@ -367,9 +359,8 @@ pub async fn ext_set_enabled(
     profile_id: String,
     extension_id: String,
     enabled: bool,
-    config_dir: Option<String>,
 ) -> DcResult<ExtensionRegistryState> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = app_config_dir();
     tokio::task::spawn_blocking(move || {
         set_extension_enabled(&cfg, &profile_id, &extension_id, enabled)
     })

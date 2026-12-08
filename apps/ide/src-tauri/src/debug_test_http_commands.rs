@@ -1,4 +1,4 @@
-use crate::commands::{BackendState, resolve_config_dir};
+use crate::commands::{BackendState, app_config_dir};
 use crate::trust::require_trusted_workspace;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_debug::{
@@ -838,8 +838,8 @@ pub async fn http_list_environments(base_dir: Option<String>) -> DcResult<HttpEn
 }
 
 #[tauri::command]
-pub async fn http_clear_history(config_dir: Option<String>) -> DcResult<()> {
-    let dir = resolve_config_dir(config_dir);
+pub async fn http_clear_history() -> DcResult<()> {
+    let dir = app_config_dir();
     tokio::task::spawn_blocking(move || {
         let store = HttpHistoryStore::new(dir.join(HISTORY_FILE_NAME));
         store.clear()

@@ -23,7 +23,7 @@ use dc_git::{
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-use crate::commands::{BackendState, resolve_config_dir};
+use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
@@ -31,7 +31,7 @@ fn join_err(err: tokio::task::JoinError) -> DcError {
 }
 
 fn changelist_storage_dir(repo_path: &std::path::Path) -> PathBuf {
-    let base = resolve_config_dir(None).join("git-changelists");
+    let base = app_config_dir().join("git-changelists");
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in repo_path.to_string_lossy().as_bytes() {
         hash ^= u64::from(*b);
@@ -381,7 +381,9 @@ pub async fn git_create_changelist(
     comment: Option<String>,
 ) -> DcResult<ChangelistState> {
     tokio::task::spawn_blocking(move || {
-        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        let dir = changelist_storage_dir(&root);
         let mut state = load_changelist_state(&dir)?;
         let _ = create_changelist(&mut state, &name, comment.as_deref().unwrap_or(""))?;
         save_changelist_state(&dir, &state)?;
@@ -397,7 +399,9 @@ pub async fn git_delete_changelist(
     changelist_id: String,
 ) -> DcResult<ChangelistState> {
     tokio::task::spawn_blocking(move || {
-        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        let dir = changelist_storage_dir(&root);
         let mut state = load_changelist_state(&dir)?;
         delete_changelist(&mut state, &changelist_id)?;
         save_changelist_state(&dir, &state)?;
@@ -414,7 +418,9 @@ pub async fn git_assign_changelist_files(
     files: Vec<String>,
 ) -> DcResult<ChangelistState> {
     tokio::task::spawn_blocking(move || {
-        let dir = changelist_storage_dir(&PathBuf::from(repo_path));
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        let dir = changelist_storage_dir(&root);
         let mut state = load_changelist_state(&dir)?;
         assign_files_to_changelist(&mut state, &changelist_id, &files)?;
         save_changelist_state(&dir, &state)?;
@@ -525,16 +531,24 @@ pub async fn git_continue_rebase(repo_path: String) -> DcResult<String> {
 
 #[tauri::command]
 pub async fn git_pr_detail(repo_path: String, number: u64) -> DcResult<Option<PullRequestDetail>> {
-    tokio::task::spawn_blocking(move || get_pull_request_detail(&PathBuf::from(repo_path), number))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        get_pull_request_detail(&root, number)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
 pub async fn git_pr_diff(repo_path: String, number: u64) -> DcResult<String> {
-    tokio::task::spawn_blocking(move || get_pull_request_diff(&PathBuf::from(repo_path), number))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        get_pull_request_diff(&root, number)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
