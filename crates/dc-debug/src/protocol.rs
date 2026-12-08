@@ -163,7 +163,7 @@ impl DapInitializeArgs {
 }
 
 /// Capabilities returned by a debug adapter in its `initialize` response body.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DapCapabilities {
     #[serde(default)]
@@ -187,7 +187,13 @@ pub struct DapCapabilities {
     #[serde(default)]
     pub supports_exception_options: bool,
     #[serde(default)]
+    pub supports_exception_filter_options: bool,
+    #[serde(default)]
     pub supports_step_back: bool,
+    #[serde(default)]
+    pub supports_stepping_granularity: bool,
+    #[serde(default)]
+    pub supports_instruction_breakpoints: bool,
     #[serde(default)]
     pub supports_value_formatting_options: bool,
     #[serde(default)]

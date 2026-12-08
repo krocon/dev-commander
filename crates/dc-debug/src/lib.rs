@@ -3,20 +3,31 @@
 //! Provides:
 //! - [`protocol`]: Sync and async Tokio `Content-Length` DAP framing codec and typed wire envelopes.
 //! - [`models`]: CamelCase serializable domain DTOs for Tauri IPC and Angular UI panels.
+//! - [`transport`]: TCP DAP server process spawning, port banner parsing, and connect retries.
 //! - [`launch`]: `.dev-commander/launch.json` + `.vscode/launch.json` (JSONC) parser/generator,
-//!   variable expansion, presets, and cross-platform debug adapter discovery.
+//!   variable expansion, presets, zero-config launch builders, and cross-platform adapter discovery.
+//! - [`registry`]: Data-driven pinned adapter manifest (`data/adapters.json`), lockfile storage,
+//!   and truthful host/registry availability status.
+//! - [`installer`]: HTTPS streaming downloader with strict SHA-256 verification and zip-slip-safe
+//!   archive extraction into the IDE-owned adapters directory.
 //! - [`breakpoints`]: [`BreakpointManager`] with Visual Studio-style Breakpoint Groups, Mute All,
 //!   hit-count matching, logpoint interpolation, and WebStorm-style inline variable extraction.
-//! - [`client`]: Async [`DapClient`] over child-process stdio, TCP, or `tokio::io::duplex`.
+//! - [`client`]: Async [`DapClient`] over child-process stdio, TCP, or `tokio::io::duplex` with
+//!   universal non-deadlocking handshake and reverse-request (`startDebugging`, `runInTerminal`) support.
+//! - [`session_manager`]: Multi-session parent/child DAP tree coordinator with cascading teardown.
 //! - [`mock`]: Deterministic in-process [`MockDapServer`] and [`MockDapSession`] over duplex streams.
 
 pub mod advanced;
 pub mod breakpoints;
 pub mod client;
+pub mod installer;
 pub mod launch;
 pub mod mock;
 pub mod models;
 pub mod protocol;
+pub mod registry;
+pub mod session_manager;
+pub mod transport;
 
 pub use advanced::{
     CompoundSessionCoordinator, CompoundSessionEntry, DataBreakpoint, DataBreakpointAccess,
@@ -32,17 +43,28 @@ pub use breakpoints::{
     ToggleBreakpointResult, extract_inline_values, interpolate_logpoint,
     interpolate_logpoint_from_variables, matches_hit_condition,
 };
-pub use client::{DapClient, DataBreakpointInfoResponse, LoadedSourceInfo};
+pub use client::{
+    DapClient, DapHandshakeParams, DataBreakpointInfoResponse, LoadedSourceInfo, PendingDapRequest,
+    ReverseRequestHooks, RunInTerminalRequest, RunInTerminalResponse, StartDebuggingRequest,
+};
+pub use installer::{
+    DebugAdapterInstaller, MAX_ADAPTER_ARCHIVE_ENTRIES, MAX_ADAPTER_DOWNLOAD_BYTES,
+    MAX_ADAPTER_EXTRACTED_BYTES,
+};
 pub use launch::{
-    LaunchPresetKind, VariableExpansionContext, default_launch_presets, detect_debug_adapters,
+    LaunchPresetKind, VariableExpansionContext, build_zero_config_file_launch,
+    build_zero_config_npm_script_launch, build_zero_config_test_launch,
+    default_extension_search_dirs, default_launch_presets, detect_debug_adapters,
+    detect_debug_adapters_in_dirs, detect_debug_adapters_with_adapters_dir,
     detect_debug_adapters_with_env, dev_commander_launch_path, expand_launch_configuration,
-    expand_launch_variables, generate_launch_config_file, generate_launch_preset,
-    load_workspace_launch_configs, parse_cargo_artifact_executable, parse_launch_json,
-    read_launch_config_file, save_dev_commander_launch_config, strip_jsonc, vscode_launch_path,
+    expand_launch_variables, find_executable_in_path, generate_launch_config_file,
+    generate_launch_preset, load_workspace_launch_configs, parse_cargo_artifact_executable,
+    parse_launch_json, read_launch_config_file, resolve_cargo_launch_executable,
+    save_dev_commander_launch_config, strip_jsonc, vscode_launch_path,
 };
 pub use mock::{MOCK_DEFAULT_PROGRAM, MOCK_DEFAULT_SOURCE_LINES, MockDapServer, MockDapSession};
 pub use models::{
-    AdapterDiscoverySource, BreakpointKind, BreakpointSpec, CargoLaunchSpec,
+    AdapterDiscoverySource, AdapterTransportKind, BreakpointKind, BreakpointSpec, CargoLaunchSpec,
     CompoundLaunchConfiguration, DebugAdapterKind, DebugEvaluateContext, DebugEvent, DebugScope,
     DebugSessionSnapshot, DebugSessionState, DebugStackFrame, DebugThread, DebugVariable,
     DetectedDebugAdapter, ExceptionBreakpointFilter, InlineDebugValue, LaunchConfigFile,
@@ -53,4 +75,20 @@ pub use protocol::{
     DapCapabilities, DapEventMessage, DapInitializeArgs, DapMessage, DapRequest, DapResponse,
     MAX_DAP_HEADERS, MAX_DAP_MESSAGE_BYTES, encode_dap_bytes, encode_dap_message, encode_dap_value,
     read_dap_message, read_dap_message_sync, write_dap_message, write_dap_message_sync,
+};
+pub use registry::{
+    DebugAdapterArchiveKind, DebugAdapterInstallProgress, DebugAdapterInstallResult,
+    DebugAdapterInstallStage, DebugAdapterManifestArtifact, DebugAdapterManifestEntry,
+    DebugAdapterRegistryStatus, InstalledAdaptersLockFile, InstalledDebugAdapterLock,
+    builtin_adapter_manifest, current_target_platform, find_ide_managed_adapter,
+    find_manifest_entry, installed_lockfile_path, list_adapter_registry,
+    list_adapter_registry_with_env, load_installed_adapters_lock, resolve_java_debug_plugin_jar,
+    save_installed_adapters_lock,
+};
+pub use session_manager::{
+    AdapterLaunchSpec, DebugSessionManager, TerminalRunner, TerminalRunnerFuture,
+};
+pub use transport::{
+    AdapterOutputCallback, DEFAULT_TCP_CONNECT_TIMEOUT, DEFAULT_TCP_STARTUP_TIMEOUT,
+    TcpAdapterServer, connect_tcp_with_retry, parse_listening_addr_from_line,
 };

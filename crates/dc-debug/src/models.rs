@@ -1,5 +1,6 @@
 //! Serializable domain DTOs shared across `dc-debug`, Tauri IPC commands, and Angular UI panels.
 
+use crate::protocol::DapCapabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -11,9 +12,12 @@ use std::path::PathBuf;
 pub enum DebugAdapterKind {
     Node,
     Browser,
+    Python,
     CodeLldb,
     LldbDap,
     Gdb,
+    Go,
+    Java,
     Mock,
 }
 
@@ -23,9 +27,12 @@ impl DebugAdapterKind {
         match self {
             Self::Node => "pwa-node",
             Self::Browser => "pwa-chrome",
+            Self::Python => "debugpy",
             Self::CodeLldb => "lldb",
             Self::LldbDap => "lldb-dap",
             Self::Gdb => "gdb",
+            Self::Go => "delve",
+            Self::Java => "java",
             Self::Mock => "mock",
         }
     }
@@ -35,9 +42,12 @@ impl DebugAdapterKind {
         match self {
             Self::Node => "Node.js / JS / TS",
             Self::Browser => "Browser (Chrome / Edge)",
+            Self::Python => "Python (debugpy)",
             Self::CodeLldb => "CodeLLDB (Rust / Native)",
             Self::LldbDap => "LLDB-DAP (Rust / Native)",
             Self::Gdb => "GDB DAP (Rust / Native)",
+            Self::Go => "Go (Delve DAP)",
+            Self::Java => "Java (java-debug / jdtls)",
             Self::Mock => "Mock DAP Adapter (Simulated)",
         }
     }
@@ -45,23 +55,40 @@ impl DebugAdapterKind {
     /// Resolves a VS Code or Dev Commander `launch.json` `"type"` field to a [`DebugAdapterKind`].
     pub fn from_launch_type(launch_type: &str) -> Option<Self> {
         match launch_type.trim().to_ascii_lowercase().as_str() {
-            "node" | "pwa-node" | "node-terminal" | "vitest" | "ts-node" => Some(Self::Node),
+            "node" | "pwa-node" | "node-terminal" | "vitest" | "ts-node" | "deno" | "bun" => {
+                Some(Self::Node)
+            }
             "chrome" | "pwa-chrome" | "msedge" | "pwa-msedge" | "browser" => Some(Self::Browser),
+            "python" | "debugpy" => Some(Self::Python),
             "lldb" | "codelldb" => Some(Self::CodeLldb),
             "lldb-dap" | "lldb-vscode" => Some(Self::LldbDap),
             "gdb" | "cppdbg" => Some(Self::Gdb),
+            "go" | "delve" | "dlv" => Some(Self::Go),
+            "java" | "java-debug" => Some(Self::Java),
             "mock" | "dc-mock" => Some(Self::Mock),
             _ => None,
         }
     }
 }
 
+/// Wire transport spoken by a debug adapter binary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AdapterTransportKind {
+    #[default]
+    Stdio,
+    TcpServer,
+    TcpAttach,
+}
+
 /// Where a debug adapter executable was discovered on the host machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AdapterDiscoverySource {
+    IdeManaged,
     WorkspaceNodeModules,
     SystemPath,
+    XcodeToolchain,
     VsCodeExtension,
     Builtin,
 }
@@ -75,7 +102,17 @@ pub struct DetectedDebugAdapter {
     pub command: PathBuf,
     pub args: Vec<String>,
     pub source: AdapterDiscoverySource,
+    #[serde(default)]
+    pub transport: AdapterTransportKind,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub adapter_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub description: Option<String>,
@@ -175,6 +212,67 @@ impl LaunchConfiguration {
     /// Converts this launch configuration into a DAP `launch` or `attach` arguments JSON object.
     pub fn to_dap_arguments(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
+    }
+
+    /// Converts this launch configuration into adapter-normalized DAP `launch`/`attach` arguments.
+    ///
+    /// For `vscode-js-debug` (`Node` / `Chrome`), standalone `dapDebugServer.js` requires:
+    /// - canonical `pwa-*` adapter types (`node` -> `pwa-node`, `chrome` -> `pwa-chrome`, `msedge` -> `pwa-msedge`)
+    /// - `__workspaceFolder` and `rootPath` populated so `OutFiles` and `BreakpointsPredictor`
+    ///   resolve TypeScript/bundled Source Maps before `Runtime.runIfWaitingForDebugger`.
+    pub fn to_dap_arguments_for_adapter(&self, adapter_kind: DebugAdapterKind) -> Value {
+        let mut value = self.to_dap_arguments();
+        let Some(obj) = value.as_object_mut() else {
+            return value;
+        };
+
+        if matches!(
+            adapter_kind,
+            DebugAdapterKind::Node | DebugAdapterKind::Browser
+        ) {
+            let normalized_type = match self.r#type.trim().to_ascii_lowercase().as_str() {
+                "" | "node" | "node2" | "javascript" | "typescript" => Some("pwa-node"),
+                "chrome" => Some("pwa-chrome"),
+                "edge" | "msedge" => Some("pwa-msedge"),
+                _ => None,
+            };
+            if let Some(canonical) = normalized_type {
+                obj.insert("type".to_owned(), Value::String(canonical.to_owned()));
+            }
+
+            let existing_ws = obj
+                .get("__workspaceFolder")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
+            let derived_ws = existing_ws
+                .or_else(|| {
+                    self.cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    self.program
+                        .as_deref()
+                        .map(std::path::Path::new)
+                        .and_then(std::path::Path::parent)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                });
+
+            if let Some(ws) = derived_ws {
+                obj.entry("__workspaceFolder".to_owned())
+                    .or_insert_with(|| Value::String(ws.clone()));
+                obj.entry("rootPath".to_owned())
+                    .or_insert_with(|| Value::String(ws));
+            }
+        }
+
+        value
     }
 }
 
@@ -426,6 +524,9 @@ pub struct DebugStackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub presentation_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub instruction_pointer_reference: Option<String>,
 }
 
 /// A lexical scope (`Locals`, `Closure`, `Globals`) for a stack frame.
@@ -473,6 +574,9 @@ pub struct DebugVariable {
     pub changed: bool,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub memory_reference: Option<String>,
 }
 
 /// Compact inline variable annotation displayed at the end of a code line while paused.
@@ -550,6 +654,11 @@ pub enum DebugSessionState {
 #[serde(rename_all = "camelCase")]
 pub struct DebugSessionSnapshot {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub child_session_ids: Vec<String>,
     pub name: String,
     pub adapter_kind: DebugAdapterKind,
     pub state: DebugSessionState,
@@ -582,6 +691,8 @@ pub struct DebugSessionSnapshot {
     pub exception_filters: Vec<ExceptionBreakpointFilter>,
     #[serde(default)]
     pub inline_values: Vec<InlineDebugValue>,
+    #[serde(default)]
+    pub capabilities: DapCapabilities,
 }
 
 /// Category of a DAP `output` event for Debug Console filtering and styling.
@@ -677,6 +788,50 @@ pub enum DebugEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    SessionStarted {
+        session: Box<DebugSessionSnapshot>,
+    },
+    SessionRemoved {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_id: Option<String>,
+    },
+    CapabilitiesChanged {
+        session_id: String,
+        capabilities: Box<DapCapabilities>,
+    },
+    RunInTerminal {
+        session_id: String,
+        terminal_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+    },
+}
+
+impl DebugEvent {
+    /// Returns the debug session identifier associated with this event.
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::Initialized { session_id }
+            | Self::Stopped { session_id, .. }
+            | Self::Continued { session_id, .. }
+            | Self::Output { session_id, .. }
+            | Self::Breakpoint { session_id, .. }
+            | Self::Thread { session_id, .. }
+            | Self::Exited { session_id, .. }
+            | Self::Terminated { session_id, .. }
+            | Self::StateChanged { session_id, .. }
+            | Self::SessionRemoved { session_id, .. }
+            | Self::CapabilitiesChanged { session_id, .. }
+            | Self::RunInTerminal { session_id, .. } => session_id,
+            Self::SessionStarted { session } => &session.session_id,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -741,5 +896,47 @@ mod tests {
         assert!(json.contains("\"type\":\"stopped\""));
         assert!(json.contains("\"sessionId\":\"sess-1\""));
         assert!(json.contains("\"hitBreakpointIds\":[7]"));
+    }
+
+    #[test]
+    fn normalizes_js_debug_type_and_workspace_folder() {
+        let cfg = LaunchConfiguration {
+            name: "Legacy Node".to_owned(),
+            r#type: "node".to_owned(),
+            request: LaunchRequestKind::Launch,
+            program: Some("/repo/dist/app.js".to_owned()),
+            cwd: Some("/repo".to_owned()),
+            ..LaunchConfiguration::default()
+        };
+        let dap_args = cfg.to_dap_arguments_for_adapter(DebugAdapterKind::Node);
+        assert_eq!(
+            dap_args.get("type").and_then(Value::as_str),
+            Some("pwa-node")
+        );
+        assert_eq!(
+            dap_args.get("__workspaceFolder").and_then(Value::as_str),
+            Some("/repo")
+        );
+        assert_eq!(
+            dap_args.get("rootPath").and_then(Value::as_str),
+            Some("/repo")
+        );
+
+        let chrome = LaunchConfiguration {
+            name: "Legacy Chrome".to_owned(),
+            r#type: "chrome".to_owned(),
+            request: LaunchRequestKind::Launch,
+            cwd: Some("/web".to_owned()),
+            ..LaunchConfiguration::default()
+        };
+        let chrome_args = chrome.to_dap_arguments_for_adapter(DebugAdapterKind::Browser);
+        assert_eq!(
+            chrome_args.get("type").and_then(Value::as_str),
+            Some("pwa-chrome")
+        );
+        assert_eq!(
+            chrome_args.get("__workspaceFolder").and_then(Value::as_str),
+            Some("/web")
+        );
     }
 }

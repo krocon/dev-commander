@@ -1,0 +1,175 @@
+[
+  {
+    "id": "vscode-js-debug",
+    "displayName": "JavaScript / TypeScript Debugger (vscode-js-debug)",
+    "adapterKinds": ["node", "browser"],
+    "languages": ["javascript", "typescript", "jsx", "tsx", "mjs", "cjs"],
+    "version": "1.140.1",
+    "license": "MIT",
+    "homepage": "https://github.com/microsoft/vscode-js-debug",
+    "description": "Microsoft official DAP server for Node.js, TypeScript (source maps), Vitest, Deno/Bun, and Chrome/Edge.",
+    "transport": "tcpServer",
+    "supportsAutoInstall": true,
+    "requiresRuntime": "node",
+    "installHint": "Install automatically via Dev Commander Adapter Registry or unpack js-debug-dap from https://github.com/microsoft/vscode-js-debug/releases.",
+    "artifacts": {
+      "any": {
+        "url": "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz",
+        "sha256": "c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf",
+        "archiveKind": "tarGz",
+        "entrypointRelPath": "js-debug/src/dapDebugServer.js"
+      }
+    }
+  },
+  {
+    "id": "debugpy",
+    "displayName": "Python Debugger (debugpy)",
+    "adapterKinds": ["python"],
+    "languages": ["python"],
+    "version": "1.8.22",
+    "license": "MIT",
+    "homepage": "https://github.com/microsoft/debugpy",
+    "description": "Microsoft official DAP debugger for Python 3 scripts, modules, and pytest.",
+    "transport": "stdio",
+    "supportsAutoInstall": true,
+    "requiresRuntime": "python3",
+    "installHint": "Install automatically via Dev Commander Adapter Registry or run 'python3 -m pip install debugpy'.",
+    "artifacts": {
+      "any": {
+        "url": "https://files.pythonhosted.org/packages/56/3d/c7dc9f35bc9e22cdb53679f844bee40fd5cff871862f60595869a433400d/debugpy-1.8.22-py2.py3-none-any.whl",
+        "sha256": "a9e9d3550e15ca479c59333e90845029190531f0cacfedab3b815a57bd913947",
+        "archiveKind": "wheel",
+        "entrypointRelPath": "debugpy/adapter/__main__.py"
+      }
+    }
+  },
+  {
+    "id": "codelldb",
+    "displayName": "CodeLLDB (Rust / C / C++)",
+    "adapterKinds": ["codeLldb"],
+    "languages": ["rust", "c", "cpp"],
+    "version": "1.12.3",
+    "license": "MIT",
+    "homepage": "https://github.com/vadimcn/codelldb",
+    "description": "Native LLDB-based DAP debugger with Rust pretty-printers, disassembly, and memory inspection.",
+    "transport": "tcpServer",
+    "supportsAutoInstall": true,
+    "requiresRuntime": null,
+    "installHint": "Install automatically via Dev Commander Adapter Registry or install vadimcn.vscode-lldb.",
+    "artifacts": {
+      "macos-arm64": {
+        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-darwin-arm64.vsix",
+        "sha256": "2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/adapter/codelldb"
+      },
+      "macos-x64": {
+        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-darwin-x64.vsix",
+        "sha256": "e25cc716b94c62c07fec268ff2785d2b797245b160502baef8b9c970a0c4d8e8",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/adapter/codelldb"
+      },
+      "linux-x64": {
+        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix",
+        "sha256": "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/adapter/codelldb"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-arm64.vsix",
+        "sha256": "0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/adapter/codelldb"
+      },
+      "windows-x64": {
+        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-win32-x64.vsix",
+        "sha256": "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/adapter/codelldb.exe"
+      }
+    }
+  },
+  {
+    "id": "lldb-dap",
+    "displayName": "LLVM LLDB-DAP (System / Xcode)",
+    "adapterKinds": ["lldbDap"],
+    "languages": ["rust", "c", "cpp", "swift"],
+    "version": "system",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "homepage": "https://lldb.llvm.org/",
+    "description": "Official LLVM native DAP server shipped with Xcode Command Line Tools or LLVM packages.",
+    "transport": "stdio",
+    "supportsAutoInstall": false,
+    "requiresRuntime": null,
+    "installHint": "On macOS install Xcode Command Line Tools ('xcode-select --install'); on Linux/Windows install LLVM ('lldb-dap') or use CodeLLDB.",
+    "artifacts": {}
+  },
+  {
+    "id": "delve",
+    "displayName": "Go Debugger (Delve DAP)",
+    "adapterKinds": ["go"],
+    "languages": ["go"],
+    "version": "1.27.2",
+    "license": "MIT",
+    "homepage": "https://github.com/go-delve/delve",
+    "description": "Delve native Go debugger with built-in DAP server mode ('dlv dap').",
+    "transport": "tcpServer",
+    "supportsAutoInstall": true,
+    "requiresRuntime": "go",
+    "installHint": "Install automatically via Dev Commander Adapter Registry or run 'go install github.com/go-delve/delve/cmd/dlv@latest'.",
+    "artifacts": {
+      "macos-arm64": {
+        "url": "https://github.com/go-delve/delve/releases/download/v1.27.2/dlv_1.27.2_darwin_arm64.tar.gz",
+        "sha256": "c32fc68e11ff3820ba267ab12c96fa68e3804319f807fc5db4fba3b9d868df26",
+        "archiveKind": "tarGz",
+        "entrypointRelPath": "dlv"
+      },
+      "macos-x64": {
+        "url": "https://github.com/go-delve/delve/releases/download/v1.27.2/dlv_1.27.2_darwin_amd64.tar.gz",
+        "sha256": "66992990307bd0328994960df0cbfa34ecfb16e9cd32f5cf6c83c34912e59cc3",
+        "archiveKind": "tarGz",
+        "entrypointRelPath": "dlv"
+      },
+      "linux-x64": {
+        "url": "https://github.com/go-delve/delve/releases/download/v1.27.2/dlv_1.27.2_linux_amd64.tar.gz",
+        "sha256": "30783eb68dc1598d965491cc97762270cd63ce13f09d0cac22faa7e3eafc1b9c",
+        "archiveKind": "tarGz",
+        "entrypointRelPath": "dlv"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/go-delve/delve/releases/download/v1.27.2/dlv_1.27.2_linux_arm64.tar.gz",
+        "sha256": "b2969e00711f905d189784654e485ea5bc6c2eaa8c5d3effcb646487f4e0bb2f",
+        "archiveKind": "tarGz",
+        "entrypointRelPath": "dlv"
+      },
+      "windows-x64": {
+        "url": "https://github.com/go-delve/delve/releases/download/v1.27.2/dlv_1.27.2_windows_amd64.zip",
+        "sha256": "630b5b9b14c89becb1123790563111c70f7e0cf90820a666582ad1caba05dbd6",
+        "archiveKind": "zip",
+        "entrypointRelPath": "dlv.exe"
+      }
+    }
+  },
+  {
+    "id": "java-debug",
+    "displayName": "Java Debug Server (jdtls Bundle)",
+    "adapterKinds": ["java"],
+    "languages": ["java"],
+    "version": "0.60.0",
+    "license": "MIT (extension) / EPL-1.0 (java-debug server)",
+    "homepage": "https://github.com/microsoft/java-debug",
+    "description": "Microsoft Java Debug Server plugin JAR loaded as an Eclipse JDT Language Server (jdtls) OSGi bundle.",
+    "transport": "tcpAttach",
+    "supportsAutoInstall": true,
+    "requiresRuntime": "java",
+    "installHint": "Install via Dev Commander Adapter Registry and ensure Eclipse jdtls + JDK 17+ are installed.",
+    "artifacts": {
+      "any": {
+        "url": "https://open-vsx.org/api/vscjava/vscode-java-debug/0.60.0/file/vscjava.vscode-java-debug-0.60.0.vsix",
+        "sha256": "f09ebe358a7b08b3c17b21b8d8207b0649acad120eb6f1604dc4f15379f59d66",
+        "archiveKind": "vsix",
+        "entrypointRelPath": "extension/server/com.microsoft.java.debug.plugin-0.53.2.jar"
+      }
+    }
+  }
+]

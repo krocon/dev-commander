@@ -2,10 +2,11 @@
 //! JSONC sanitization, variable expansion, preset generation, and cross-platform adapter discovery.
 
 use crate::models::{
-    AdapterDiscoverySource, CargoLaunchSpec, DebugAdapterKind, DetectedDebugAdapter,
-    LaunchConfigFile, LaunchConfigSource, LaunchConfiguration, LaunchRequestKind,
-    LoadedLaunchConfig, WorkspaceLaunchConfigs,
+    AdapterDiscoverySource, AdapterTransportKind, CargoLaunchSpec, DebugAdapterKind,
+    DetectedDebugAdapter, LaunchConfigFile, LaunchConfigSource, LaunchConfiguration,
+    LaunchRequestKind, LoadedLaunchConfig, WorkspaceLaunchConfigs,
 };
+use crate::registry::{find_ide_managed_adapter, resolve_java_debug_plugin_jar};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,8 +20,11 @@ use std::path::{Path, PathBuf};
 pub enum LaunchPresetKind {
     Node,
     Vitest,
+    Python,
     CargoBin,
     CargoTest,
+    Go,
+    Java,
     AttachNode,
     Mock,
 }
@@ -392,6 +396,22 @@ pub fn expand_launch_configuration(
         .iter()
         .map(|(k, v)| (k.clone(), expand_json_value(v, ctx)))
         .collect();
+    if matches!(
+        expanded.try_adapter_kind(),
+        Some(DebugAdapterKind::Node | DebugAdapterKind::Browser)
+    ) {
+        let ws = ctx.workspace_folder.to_string_lossy().into_owned();
+        if !ws.is_empty() {
+            expanded
+                .extra
+                .entry("__workspaceFolder".to_owned())
+                .or_insert_with(|| Value::String(ws.clone()));
+            expanded
+                .extra
+                .entry("rootPath".to_owned())
+                .or_insert_with(|| Value::String(ws));
+        }
+    }
     expanded
 }
 
@@ -457,6 +477,16 @@ pub fn generate_launch_preset(
             console: Some("integratedTerminal".to_owned()),
             ..LaunchConfiguration::default()
         },
+        LaunchPresetKind::Python => LaunchConfiguration {
+            name: "Debug Current Python File (debugpy)".to_owned(),
+            r#type: "debugpy".to_owned(),
+            request: LaunchRequestKind::Launch,
+            program: Some("${file}".to_owned()),
+            cwd: Some("${workspaceFolder}".to_owned()),
+            console: Some("integratedTerminal".to_owned()),
+            extra: BTreeMap::from([("justMyCode".to_owned(), json!(true))]),
+            ..LaunchConfiguration::default()
+        },
         LaunchPresetKind::CargoBin => {
             let pkg_name = cargo_pkg.unwrap_or_else(|| "${workspaceFolderBasename}".to_owned());
             let mut build_args = vec!["build".to_owned(), "--bin".to_owned(), pkg_name.clone()];
@@ -501,6 +531,23 @@ pub fn generate_launch_preset(
                 ..LaunchConfiguration::default()
             }
         }
+        LaunchPresetKind::Go => LaunchConfiguration {
+            name: "Debug Go Package (Delve)".to_owned(),
+            r#type: "go".to_owned(),
+            request: LaunchRequestKind::Launch,
+            program: Some("${fileDirname}".to_owned()),
+            cwd: Some("${workspaceFolder}".to_owned()),
+            extra: BTreeMap::from([("mode".to_owned(), json!("debug"))]),
+            ..LaunchConfiguration::default()
+        },
+        LaunchPresetKind::Java => LaunchConfiguration {
+            name: "Debug Java Main Class".to_owned(),
+            r#type: "java".to_owned(),
+            request: LaunchRequestKind::Launch,
+            cwd: Some("${workspaceFolder}".to_owned()),
+            extra: BTreeMap::from([("mainClass".to_owned(), json!("${fileBasenameNoExtension}"))]),
+            ..LaunchConfiguration::default()
+        },
         LaunchPresetKind::AttachNode => LaunchConfiguration {
             name: "Attach to Node (--inspect)".to_owned(),
             r#type: "pwa-node".to_owned(),
@@ -529,8 +576,15 @@ pub fn default_launch_presets(workspace_root: &Path) -> Vec<LaunchConfiguration>
     let mut presets = Vec::new();
     let has_package_json = workspace_root.join("package.json").is_file();
     let has_cargo_toml = workspace_root.join("Cargo.toml").is_file();
+    let has_python = workspace_root.join("pyproject.toml").is_file()
+        || workspace_root.join("requirements.txt").is_file()
+        || workspace_root.join("setup.py").is_file();
+    let has_go = workspace_root.join("go.mod").is_file();
+    let has_java = workspace_root.join("pom.xml").is_file()
+        || workspace_root.join("build.gradle").is_file()
+        || workspace_root.join("build.gradle.kts").is_file();
 
-    if has_package_json || !has_cargo_toml {
+    if has_package_json || (!has_cargo_toml && !has_python && !has_go && !has_java) {
         presets.push(generate_launch_preset(
             LaunchPresetKind::Node,
             Some(workspace_root),
@@ -556,7 +610,385 @@ pub fn default_launch_presets(workspace_root: &Path) -> Vec<LaunchConfiguration>
         ));
     }
 
+    if has_python {
+        presets.push(generate_launch_preset(
+            LaunchPresetKind::Python,
+            Some(workspace_root),
+        ));
+    }
+
+    if has_go {
+        presets.push(generate_launch_preset(
+            LaunchPresetKind::Go,
+            Some(workspace_root),
+        ));
+    }
+
+    if has_java {
+        presets.push(generate_launch_preset(
+            LaunchPresetKind::Java,
+            Some(workspace_root),
+        ));
+    }
+
     presets
+}
+
+/// Generates a zero-configuration [`LaunchConfiguration`] for debugging `file_path`.
+pub fn build_zero_config_file_launch(
+    workspace_root: &Path,
+    file_path: &Path,
+) -> DcResult<LaunchConfiguration> {
+    let ext = file_path
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let file_name = file_path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file");
+
+    match ext.as_str() {
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
+            let mut extra = BTreeMap::from([
+                (
+                    "skipFiles".to_owned(),
+                    json!(["<node_internals>/**", "**/node_modules/**"]),
+                ),
+                ("autoAttachChildProcesses".to_owned(), json!(true)),
+            ]);
+            let mut runtime_args = Vec::new();
+            let mut runtime_executable = None;
+
+            if matches!(ext.as_str(), "ts" | "tsx" | "mts" | "cts") {
+                let tsx_bin = workspace_root.join("node_modules").join(".bin").join("tsx");
+                if tsx_bin.is_file() {
+                    runtime_executable = Some(tsx_bin.to_string_lossy().into_owned());
+                } else {
+                    runtime_args.push("--enable-source-maps".to_owned());
+                }
+                extra.insert(
+                    "outFiles".to_owned(),
+                    json!(["${workspaceFolder}/**/*.js", "!**/node_modules/**"]),
+                );
+            }
+
+            Ok(LaunchConfiguration {
+                name: format!("Debug {file_name}"),
+                r#type: "pwa-node".to_owned(),
+                request: LaunchRequestKind::Launch,
+                program: Some(file_path.to_string_lossy().into_owned()),
+                cwd: Some(workspace_root.to_string_lossy().into_owned()),
+                runtime_executable,
+                runtime_args,
+                source_maps: Some(true),
+                console: Some("integratedTerminal".to_owned()),
+                extra,
+                ..LaunchConfiguration::default()
+            })
+        }
+        "py" => Ok(LaunchConfiguration {
+            name: format!("Debug {file_name}"),
+            r#type: "debugpy".to_owned(),
+            request: LaunchRequestKind::Launch,
+            program: Some(file_path.to_string_lossy().into_owned()),
+            cwd: Some(workspace_root.to_string_lossy().into_owned()),
+            console: Some("integratedTerminal".to_owned()),
+            extra: BTreeMap::from([("justMyCode".to_owned(), json!(true))]),
+            ..LaunchConfiguration::default()
+        }),
+        "rs" => {
+            let pkg = find_nearest_cargo_package(file_path, workspace_root)
+                .or_else(|| read_cargo_package_name(workspace_root));
+            let mut build_args = vec!["build".to_owned()];
+            if let Some(ref p) = pkg {
+                build_args.push("--package".to_owned());
+                build_args.push(p.clone());
+            }
+            Ok(LaunchConfiguration {
+                name: format!("Debug Cargo ({})", pkg.as_deref().unwrap_or(file_name)),
+                r#type: "lldb".to_owned(),
+                request: LaunchRequestKind::Launch,
+                cwd: Some(workspace_root.to_string_lossy().into_owned()),
+                cargo: Some(CargoLaunchSpec {
+                    args: build_args,
+                    package: pkg.clone(),
+                    bin: pkg,
+                    test: None,
+                }),
+                ..LaunchConfiguration::default()
+            })
+        }
+        "go" => {
+            let pkg_dir = file_path.parent().unwrap_or(workspace_root);
+            Ok(LaunchConfiguration {
+                name: format!("Debug {file_name}"),
+                r#type: "go".to_owned(),
+                request: LaunchRequestKind::Launch,
+                program: Some(pkg_dir.to_string_lossy().into_owned()),
+                cwd: Some(workspace_root.to_string_lossy().into_owned()),
+                extra: BTreeMap::from([("mode".to_owned(), json!("debug"))]),
+                ..LaunchConfiguration::default()
+            })
+        }
+        "java" => {
+            let stem = file_path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .unwrap_or("Main");
+            Ok(LaunchConfiguration {
+                name: format!("Debug {file_name}"),
+                r#type: "java".to_owned(),
+                request: LaunchRequestKind::Launch,
+                cwd: Some(workspace_root.to_string_lossy().into_owned()),
+                extra: BTreeMap::from([("mainClass".to_owned(), json!(stem))]),
+                ..LaunchConfiguration::default()
+            })
+        }
+        _ => Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Cannot derive a zero-config debug launch configuration for '{}'",
+                file_path.display()
+            ),
+        )),
+    }
+}
+
+/// Generates a zero-configuration [`LaunchConfiguration`] for debugging a `package.json` script.
+pub fn build_zero_config_npm_script_launch(
+    package_dir: &Path,
+    script_name: &str,
+    package_manager: &str,
+) -> LaunchConfiguration {
+    let pm = if package_manager.trim().is_empty() {
+        "npm"
+    } else {
+        package_manager.trim()
+    };
+    LaunchConfiguration {
+        name: format!("Debug script: {script_name}"),
+        r#type: "pwa-node".to_owned(),
+        request: LaunchRequestKind::Launch,
+        runtime_executable: Some(pm.to_owned()),
+        runtime_args: vec!["run".to_owned(), script_name.to_owned()],
+        cwd: Some(package_dir.to_string_lossy().into_owned()),
+        source_maps: Some(true),
+        console: Some("integratedTerminal".to_owned()),
+        extra: BTreeMap::from([
+            ("autoAttachChildProcesses".to_owned(), json!(true)),
+            (
+                "skipFiles".to_owned(),
+                json!(["<node_internals>/**", "**/node_modules/**"]),
+            ),
+        ]),
+        ..LaunchConfiguration::default()
+    }
+}
+
+/// Generates a zero-configuration [`LaunchConfiguration`] for debugging a test file or single test.
+pub fn build_zero_config_test_launch(
+    workspace_root: &Path,
+    file_path: &Path,
+    test_name: Option<&str>,
+    runner_hint: Option<&str>,
+) -> DcResult<LaunchConfiguration> {
+    let ext = file_path
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let runner = runner_hint.unwrap_or_default().to_ascii_lowercase();
+    let label = test_name.unwrap_or_else(|| {
+        file_path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("test")
+    });
+
+    if runner == "cargo" || ext == "rs" {
+        let pkg = find_nearest_cargo_package(file_path, workspace_root)
+            .or_else(|| read_cargo_package_name(workspace_root));
+        let mut cargo_args = vec!["test".to_owned(), "--no-run".to_owned()];
+        if let Some(ref p) = pkg {
+            cargo_args.push("--package".to_owned());
+            cargo_args.push(p.clone());
+        }
+        let mut test_args = Vec::new();
+        if let Some(name) = test_name.filter(|s| !s.trim().is_empty()) {
+            test_args.push(name.to_owned());
+            test_args.push("--exact".to_owned());
+            test_args.push("--nocapture".to_owned());
+        }
+        return Ok(LaunchConfiguration {
+            name: format!("Debug Cargo Test: {label}"),
+            r#type: "lldb".to_owned(),
+            request: LaunchRequestKind::Launch,
+            args: test_args,
+            cwd: Some(workspace_root.to_string_lossy().into_owned()),
+            cargo: Some(CargoLaunchSpec {
+                args: cargo_args,
+                package: pkg,
+                bin: None,
+                test: Some(label.to_owned()),
+            }),
+            ..LaunchConfiguration::default()
+        });
+    }
+
+    if runner == "pytest" || ext == "py" {
+        let mut args = vec![file_path.to_string_lossy().into_owned()];
+        if let Some(name) = test_name.filter(|s| !s.trim().is_empty()) {
+            args.push("-k".to_owned());
+            args.push(name.to_owned());
+        }
+        return Ok(LaunchConfiguration {
+            name: format!("Debug Pytest: {label}"),
+            r#type: "debugpy".to_owned(),
+            request: LaunchRequestKind::Launch,
+            args,
+            cwd: Some(workspace_root.to_string_lossy().into_owned()),
+            console: Some("integratedTerminal".to_owned()),
+            extra: BTreeMap::from([
+                ("module".to_owned(), json!("pytest")),
+                ("justMyCode".to_owned(), json!(true)),
+            ]),
+            ..LaunchConfiguration::default()
+        });
+    }
+
+    if runner == "go" || ext == "go" {
+        let pkg_dir = file_path.parent().unwrap_or(workspace_root);
+        let mut args = Vec::new();
+        if let Some(name) = test_name.filter(|s| !s.trim().is_empty()) {
+            args.push("-test.run".to_owned());
+            args.push(format!("^{name}$"));
+        }
+        return Ok(LaunchConfiguration {
+            name: format!("Debug Go Test: {label}"),
+            r#type: "go".to_owned(),
+            request: LaunchRequestKind::Launch,
+            program: Some(pkg_dir.to_string_lossy().into_owned()),
+            args,
+            cwd: Some(workspace_root.to_string_lossy().into_owned()),
+            extra: BTreeMap::from([("mode".to_owned(), json!("test"))]),
+            ..LaunchConfiguration::default()
+        });
+    }
+
+    // Default JS/TS test runner: Vitest (or Jest when requested).
+    let relative = file_path
+        .strip_prefix(workspace_root)
+        .unwrap_or(file_path)
+        .to_string_lossy()
+        .into_owned();
+    let pm = if workspace_root.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else {
+        "npx"
+    };
+    let mut runtime_args = if pm == "pnpm" {
+        vec!["exec".to_owned()]
+    } else {
+        Vec::new()
+    };
+    if runner == "jest" {
+        runtime_args.push("jest".to_owned());
+        runtime_args.push("--runInBand".to_owned());
+        runtime_args.push(relative);
+    } else {
+        runtime_args.push("vitest".to_owned());
+        runtime_args.push("run".to_owned());
+        runtime_args.push(relative);
+    }
+    if let Some(name) = test_name.filter(|s| !s.trim().is_empty()) {
+        runtime_args.push("-t".to_owned());
+        runtime_args.push(name.to_owned());
+    }
+
+    Ok(LaunchConfiguration {
+        name: format!("Debug Test: {label}"),
+        r#type: "pwa-node".to_owned(),
+        request: LaunchRequestKind::Launch,
+        runtime_executable: Some(pm.to_owned()),
+        runtime_args,
+        cwd: Some(workspace_root.to_string_lossy().into_owned()),
+        source_maps: Some(true),
+        console: Some("integratedTerminal".to_owned()),
+        extra: BTreeMap::from([
+            ("autoAttachChildProcesses".to_owned(), json!(true)),
+            (
+                "skipFiles".to_owned(),
+                json!(["<node_internals>/**", "**/node_modules/**"]),
+            ),
+        ]),
+        ..LaunchConfiguration::default()
+    })
+}
+
+fn find_nearest_cargo_package(file_path: &Path, workspace_root: &Path) -> Option<String> {
+    let mut cursor = file_path.parent()?;
+    loop {
+        if let Some(name) = read_cargo_package_name(cursor) {
+            return Some(name);
+        }
+        if cursor == workspace_root {
+            break;
+        }
+        cursor = cursor.parent()?;
+    }
+    None
+}
+
+/// Runs `cargo <spec.args> --message-format=json` in `cwd` and extracts the compiled executable path.
+pub async fn resolve_cargo_launch_executable(
+    workspace_root: &Path,
+    cargo_spec: &CargoLaunchSpec,
+    cwd: Option<&Path>,
+) -> DcResult<PathBuf> {
+    let mut args = if cargo_spec.args.is_empty() {
+        vec!["build".to_owned()]
+    } else {
+        cargo_spec.args.clone()
+    };
+    if !args.iter().any(|a| a.starts_with("--message-format")) {
+        args.push("--message-format=json".to_owned());
+    }
+
+    let workdir = cwd.unwrap_or(workspace_root);
+    let output = tokio::process::Command::new("cargo")
+        .args(&args)
+        .current_dir(workdir)
+        .output()
+        .await
+        .map_err(|err| {
+            DcError::new(
+                DcErrorCode::IoError,
+                format!("failed to invoke 'cargo' for debug build: {err}"),
+            )
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(DcError::new(
+            DcErrorCode::Internal,
+            format!(
+                "cargo build failed with status {}: {}",
+                output.status,
+                stderr.trim()
+            ),
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let preferred = cargo_spec.bin.as_deref().or(cargo_spec.package.as_deref());
+    parse_cargo_artifact_executable(&stdout, preferred).ok_or_else(|| {
+        DcError::new(
+            DcErrorCode::NotFound,
+            "cargo succeeded but produced no debuggable executable artifact".to_owned(),
+        )
+    })
 }
 
 /// Generates a full [`LaunchConfigFile`] with workspace-tailored presets.
@@ -652,7 +1084,8 @@ fn resolve_executable_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
     }
 }
 
-fn find_in_path_env(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
+/// Searches `path_env` for an executable matching `binary`.
+pub fn find_executable_in_path(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
     for dir in std::env::split_paths(path_env) {
         if let Some(found) = resolve_executable_in_dir(&dir, binary) {
             return Some(found);
@@ -661,7 +1094,7 @@ fn find_in_path_env(path_env: &OsStr, binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn default_vscode_extensions_dir() -> Option<PathBuf> {
+fn user_home_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     let home = std::env::var_os("HOME");
     #[cfg(windows)]
@@ -669,54 +1102,186 @@ fn default_vscode_extensions_dir() -> Option<PathBuf> {
     #[cfg(not(any(unix, windows)))]
     let home: Option<std::ffi::OsString> = None;
 
-    home.map(|h| PathBuf::from(h).join(".vscode").join("extensions"))
+    home.map(PathBuf::from)
 }
 
-fn find_codelldb_in_vscode_extensions(extensions_dir: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(extensions_dir).ok()?;
-    let mut matches: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
+/// Returns standard editor extension directories on the host (`~/.vscode/extensions`,
+/// `~/.antigravity/extensions`, `~/.cursor/extensions`).
+pub fn default_extension_search_dirs() -> Vec<PathBuf> {
+    let Some(home) = user_home_dir() else {
+        return Vec::new();
+    };
+    vec![
+        home.join(".vscode").join("extensions"),
+        home.join(".antigravity").join("extensions"),
+        home.join(".cursor").join("extensions"),
+    ]
+}
+
+fn find_codelldb_in_extensions(extensions_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut matches: Vec<PathBuf> = Vec::new();
+    for dir in extensions_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
             let name = entry.file_name();
-            let name_str = name.to_str()?;
-            if name_str.starts_with("vadimcn.vscode-lldb-") {
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("vadimcn.vscode-lldb-"))
+            {
                 let adapter_dir = entry.path().join("adapter");
-                resolve_executable_in_dir(&adapter_dir, "codelldb")
-            } else {
-                None
-            }
-        })
-        .collect();
-    matches.sort();
-    matches.pop()
-}
-
-fn find_js_debug_in_vscode_extensions(extensions_dir: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(extensions_dir).ok()?;
-    let mut matches: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name_str = name.to_str()?;
-            if name_str.starts_with("ms-vscode.js-debug-") {
-                let server = entry.path().join("src").join("dapDebugServer.js");
-                if server.is_file() {
-                    return Some(server);
+                if let Some(bin) = resolve_executable_in_dir(&adapter_dir, "codelldb") {
+                    matches.push(bin);
                 }
             }
-            None
-        })
-        .collect();
+        }
+    }
     matches.sort();
     matches.pop()
 }
 
-/// Discovers available debug adapters (`node`, `codelldb`, `lldb-dap`, `gdb`, and built-in `mock`)
-/// across workspace `node_modules/.bin`, system `PATH`, and VS Code extensions.
+fn find_js_debug_in_extensions(extensions_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut matches: Vec<PathBuf> = Vec::new();
+    for dir in extensions_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("ms-vscode.js-debug-"))
+            {
+                let server = entry.path().join("src").join("dapDebugServer.js");
+                if server.is_file() {
+                    matches.push(server);
+                }
+            }
+        }
+    }
+    matches.sort();
+    matches.pop()
+}
+
+fn find_debugpy_bundled_libs_in_extensions(extensions_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut matches: Vec<PathBuf> = Vec::new();
+    for dir in extensions_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("ms-python.debugpy-"))
+            {
+                let libs = entry.path().join("bundled").join("libs");
+                if libs
+                    .join("debugpy")
+                    .join("adapter")
+                    .join("__main__.py")
+                    .is_file()
+                {
+                    matches.push(libs);
+                }
+            }
+        }
+    }
+    matches.sort();
+    matches.pop()
+}
+
+fn find_workspace_venv_python(workspace_root: &Path) -> Option<PathBuf> {
+    for venv in [".venv", "venv"] {
+        #[cfg(windows)]
+        let candidate = workspace_root.join(venv).join("Scripts").join("python.exe");
+        #[cfg(not(windows))]
+        let candidate = workspace_root.join(venv).join("bin").join("python");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn probe_python_has_debugpy(python_exe: &Path) -> bool {
+    std::process::Command::new(python_exe)
+        .args([
+            "-c",
+            "import importlib.util; print('dc-debugpy-ok' if importlib.util.find_spec('debugpy') else '')",
+        ])
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("dc-debugpy-ok")
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn find_macos_xcode_lldb_dap() -> Option<PathBuf> {
+    for fixed in [
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap",
+        "/Library/Developer/CommandLineTools/usr/bin/lldb-dap",
+    ] {
+        let candidate = PathBuf::from(fixed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let output = std::process::Command::new("xcrun")
+        .args(["--find", "lldb-dap"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let found = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if found.is_file() { Some(found) } else { None }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn find_macos_xcode_lldb_dap() -> Option<PathBuf> {
+    None
+}
+
+fn find_host_go_bin_dlv() -> Option<PathBuf> {
+    if let Some(gopath) = std::env::var_os("GOPATH") {
+        for dir in std::env::split_paths(&gopath) {
+            if let Some(found) = resolve_executable_in_dir(&dir.join("bin"), "dlv") {
+                return Some(found);
+            }
+        }
+    }
+    if let Some(home) = user_home_dir()
+        && let Some(found) = resolve_executable_in_dir(&home.join("go").join("bin"), "dlv")
+    {
+        return Some(found);
+    }
+    None
+}
+
+/// Discovers available debug adapters across the IDE-managed adapters directory,
+/// workspace `node_modules/.bin`, system `PATH`, Xcode toolchain (macOS), and editor extensions.
 pub fn detect_debug_adapters(workspace_root: &Path) -> Vec<DetectedDebugAdapter> {
+    detect_debug_adapters_with_adapters_dir(workspace_root, None)
+}
+
+/// Discovers available debug adapters including IDE-managed installations under `adapters_dir`.
+pub fn detect_debug_adapters_with_adapters_dir(
+    workspace_root: &Path,
+    adapters_dir: Option<&Path>,
+) -> Vec<DetectedDebugAdapter> {
     let path_env = std::env::var_os("PATH");
-    let vscode_ext = default_vscode_extensions_dir();
-    detect_debug_adapters_with_env(workspace_root, path_env.as_deref(), vscode_ext.as_deref())
+    let ext_dirs = default_extension_search_dirs();
+    detect_debug_adapters_internal(
+        workspace_root,
+        adapters_dir,
+        path_env.as_deref(),
+        &ext_dirs,
+        true,
+    )
 }
 
 /// Deterministic variant of [`detect_debug_adapters`] taking explicit `PATH` and VS Code extension
@@ -726,96 +1291,267 @@ pub fn detect_debug_adapters_with_env(
     path_env: Option<&OsStr>,
     vscode_extensions_dir: Option<&Path>,
 ) -> Vec<DetectedDebugAdapter> {
+    let ext_dirs: Vec<PathBuf> = vscode_extensions_dir
+        .into_iter()
+        .map(Path::to_path_buf)
+        .collect();
+    detect_debug_adapters_internal(workspace_root, None, path_env, &ext_dirs, false)
+}
+
+/// Deterministic discovery taking explicit IDE `adapters_dir`, `PATH`, and extension search directories.
+pub fn detect_debug_adapters_in_dirs(
+    workspace_root: &Path,
+    adapters_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+    extension_dirs: &[PathBuf],
+) -> Vec<DetectedDebugAdapter> {
+    detect_debug_adapters_internal(workspace_root, adapters_dir, path_env, extension_dirs, true)
+}
+
+fn detect_debug_adapters_internal(
+    workspace_root: &Path,
+    adapters_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+    extension_dirs: &[PathBuf],
+    allow_host_probes: bool,
+) -> Vec<DetectedDebugAdapter> {
     let mut adapters = Vec::new();
     let local_bin = workspace_root.join("node_modules").join(".bin");
-    let node_bin = path_env.and_then(|p| find_in_path_env(p, "node"));
+    let node_bin = path_env.and_then(|p| find_executable_in_path(p, "node"));
+    let python_bin = find_workspace_venv_python(workspace_root).or_else(|| {
+        path_env.and_then(|p| {
+            find_executable_in_path(p, "python3").or_else(|| find_executable_in_path(p, "python"))
+        })
+    });
 
-    // 1. Node / JS / TS DAP server (never fall back to `node --inspect-brk=0`, which speaks CDP/WebSocket, not DAP).
-    if let Some(js_debug) = resolve_executable_in_dir(&local_bin, "js-debug-dap")
-        .or_else(|| resolve_executable_in_dir(&local_bin, "js-debug-adapter"))
-    {
-        adapters.push(DetectedDebugAdapter {
-            kind: DebugAdapterKind::Node,
-            name: "js-debug-dap (workspace)".to_owned(),
-            command: js_debug,
-            args: Vec::new(),
-            source: AdapterDiscoverySource::WorkspaceNodeModules,
-            available: true,
-            description: Some("Workspace-local JavaScript/TypeScript DAP server".to_owned()),
-        });
-    } else if let Some(js_debug) = path_env.and_then(|p| {
-        find_in_path_env(p, "js-debug-dap").or_else(|| find_in_path_env(p, "js-debug-adapter"))
-    }) {
-        adapters.push(DetectedDebugAdapter {
-            kind: DebugAdapterKind::Node,
-            name: "js-debug-dap".to_owned(),
-            command: js_debug,
-            args: Vec::new(),
-            source: AdapterDiscoverySource::SystemPath,
-            available: true,
-            description: Some("System JavaScript/TypeScript DAP server via PATH".to_owned()),
-        });
-    } else if let (Some(node_exe), Some(dap_server_js)) = (
+    // 1. JavaScript / TypeScript + Browser (`vscode-js-debug`, TCP DAP server).
+    // Never fall back to `node --inspect-brk=0`, which speaks CDP/WebSocket, not DAP.
+    let mut js_debug_resolved: Option<DetectedDebugAdapter> = None;
+
+    if let (Some(node_exe), Some(managed)) = (
         node_bin.as_ref(),
-        vscode_extensions_dir.and_then(find_js_debug_in_vscode_extensions),
+        adapters_dir.and_then(|d| find_ide_managed_adapter(d, "vscode-js-debug")),
     ) {
-        adapters.push(DetectedDebugAdapter {
+        js_debug_resolved = Some(DetectedDebugAdapter {
             kind: DebugAdapterKind::Node,
-            name: "vscode-js-debug (VS Code extension)".to_owned(),
+            name: format!("vscode-js-debug v{} (IDE Registry)", managed.version),
             command: node_exe.clone(),
-            args: vec![dap_server_js.to_string_lossy().into_owned(), "0".to_owned()],
-            source: AdapterDiscoverySource::VsCodeExtension,
+            args: vec![
+                managed.entrypoint.to_string_lossy().into_owned(),
+                "0".to_owned(),
+                "127.0.0.1".to_owned(),
+            ],
+            source: AdapterDiscoverySource::IdeManaged,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
             available: true,
+            adapter_id: Some("vscode-js-debug".to_owned()),
+            version: Some(managed.version),
             description: Some(
-                "JavaScript/TypeScript DAP server from ~/.vscode/extensions/ms-vscode.js-debug"
+                "IDE-managed vscode-js-debug TCP DAP server for Node.js, TypeScript, and Browser."
                     .to_owned(),
             ),
         });
-    } else {
-        adapters.push(DetectedDebugAdapter {
+    } else if let Some(js_debug) = resolve_executable_in_dir(&local_bin, "js-debug-dap")
+        .or_else(|| resolve_executable_in_dir(&local_bin, "js-debug-adapter"))
+    {
+        js_debug_resolved = Some(DetectedDebugAdapter {
             kind: DebugAdapterKind::Node,
-            name: "js-debug-dap (not installed)".to_owned(),
-            command: node_bin.unwrap_or_else(|| PathBuf::from("js-debug-dap")),
-            args: Vec::new(),
+            name: "js-debug-dap (workspace)".to_owned(),
+            command: js_debug,
+            args: vec!["0".to_owned(), "127.0.0.1".to_owned()],
+            source: AdapterDiscoverySource::WorkspaceNodeModules,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("vscode-js-debug".to_owned()),
+            version: None,
+            description: Some("Workspace-local JavaScript/TypeScript TCP DAP server".to_owned()),
+        });
+    } else if let Some(js_debug) = path_env.and_then(|p| {
+        find_executable_in_path(p, "js-debug-dap")
+            .or_else(|| find_executable_in_path(p, "js-debug-adapter"))
+    }) {
+        js_debug_resolved = Some(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Node,
+            name: "js-debug-dap".to_owned(),
+            command: js_debug,
+            args: vec!["0".to_owned(), "127.0.0.1".to_owned()],
             source: AdapterDiscoverySource::SystemPath,
-            available: false,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("vscode-js-debug".to_owned()),
+            version: None,
+            description: Some("System JavaScript/TypeScript TCP DAP server via PATH".to_owned()),
+        });
+    } else if let (Some(node_exe), Some(dap_server_js)) = (
+        node_bin.as_ref(),
+        find_js_debug_in_extensions(extension_dirs),
+    ) {
+        js_debug_resolved = Some(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Node,
+            name: "vscode-js-debug (editor extension)".to_owned(),
+            command: node_exe.clone(),
+            args: vec![
+                dap_server_js.to_string_lossy().into_owned(),
+                "0".to_owned(),
+                "127.0.0.1".to_owned(),
+            ],
+            source: AdapterDiscoverySource::VsCodeExtension,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("vscode-js-debug".to_owned()),
+            version: None,
             description: Some(
-                "Install 'js-debug-dap' (or VS Code's 'ms-vscode.js-debug' extension) for JS/TS DAP debugging; plain 'node --inspect-brk' speaks CDP, not DAP."
+                "JavaScript/TypeScript TCP DAP server from editor extensions (ms-vscode.js-debug)"
                     .to_owned(),
             ),
         });
     }
 
-    // 2. CodeLLDB (Rust / C / C++)
-    if let Some(codelldb) = path_env.and_then(|p| find_in_path_env(p, "codelldb")) {
+    if let Some(node_adapter) = js_debug_resolved {
+        let mut browser_adapter = node_adapter.clone();
+        browser_adapter.kind = DebugAdapterKind::Browser;
+        browser_adapter.name = format!("{} (Chrome / Edge)", node_adapter.name);
+        adapters.push(node_adapter);
+        adapters.push(browser_adapter);
+    } else {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Node,
+            name: "vscode-js-debug (not installed)".to_owned(),
+            command: node_bin.unwrap_or_else(|| PathBuf::from("js-debug-dap")),
+            args: Vec::new(),
+            source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: false,
+            adapter_id: Some("vscode-js-debug".to_owned()),
+            version: None,
+            description: Some(
+                "Install 'vscode-js-debug' via the Debug Adapter Registry for JS/TS/Node/Browser debugging."
+                    .to_owned(),
+            ),
+        });
+    }
+
+    // 2. Python (`debugpy`, stdio DAP adapter)
+    if let (Some(py_exe), Some(managed)) = (
+        python_bin.as_ref(),
+        adapters_dir.and_then(|d| find_ide_managed_adapter(d, "debugpy")),
+    ) {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "PYTHONPATH".to_owned(),
+            managed.install_dir.to_string_lossy().into_owned(),
+        );
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Python,
+            name: format!("debugpy v{} (IDE Registry)", managed.version),
+            command: py_exe.clone(),
+            args: vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
+            source: AdapterDiscoverySource::IdeManaged,
+            transport: AdapterTransportKind::Stdio,
+            env,
+            available: true,
+            adapter_id: Some("debugpy".to_owned()),
+            version: Some(managed.version),
+            description: Some("IDE-managed Python debugpy DAP adapter".to_owned()),
+        });
+    } else if let (Some(py_exe), Some(bundled_libs)) = (
+        python_bin.as_ref(),
+        find_debugpy_bundled_libs_in_extensions(extension_dirs),
+    ) {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "PYTHONPATH".to_owned(),
+            bundled_libs.to_string_lossy().into_owned(),
+        );
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Python,
+            name: "debugpy (editor extension)".to_owned(),
+            command: py_exe.clone(),
+            args: vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
+            source: AdapterDiscoverySource::VsCodeExtension,
+            transport: AdapterTransportKind::Stdio,
+            env,
+            available: true,
+            adapter_id: Some("debugpy".to_owned()),
+            version: None,
+            description: Some(
+                "Python debugpy DAP adapter bundled in ms-python.debugpy extension".to_owned(),
+            ),
+        });
+    } else if let Some(py_exe) = python_bin.as_ref()
+        && allow_host_probes
+        && probe_python_has_debugpy(py_exe)
+    {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Python,
+            name: "debugpy (Python environment)".to_owned(),
+            command: py_exe.clone(),
+            args: vec!["-m".to_owned(), "debugpy.adapter".to_owned()],
+            source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::Stdio,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("debugpy".to_owned()),
+            version: None,
+            description: Some(
+                "Python debugpy module installed in active Python runtime".to_owned(),
+            ),
+        });
+    }
+
+    // 3. CodeLLDB (Rust / C / C++, TCP DAP server with `--port 0`)
+    if let Some(managed) = adapters_dir.and_then(|d| find_ide_managed_adapter(d, "codelldb")) {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::CodeLldb,
+            name: format!("CodeLLDB v{} (IDE Registry)", managed.version),
+            command: managed.entrypoint,
+            args: vec!["--port".to_owned(), "0".to_owned()],
+            source: AdapterDiscoverySource::IdeManaged,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("codelldb".to_owned()),
+            version: Some(managed.version),
+            description: Some("IDE-managed CodeLLDB TCP DAP server".to_owned()),
+        });
+    } else if let Some(codelldb) = path_env.and_then(|p| find_executable_in_path(p, "codelldb")) {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::CodeLldb,
             name: "CodeLLDB".to_owned(),
             command: codelldb,
-            args: Vec::new(),
+            args: vec!["--port".to_owned(), "0".to_owned()],
             source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
             available: true,
+            adapter_id: Some("codelldb".to_owned()),
+            version: None,
             description: Some("Native Rust/LLVM debug adapter via PATH".to_owned()),
         });
-    } else if let Some(codelldb) =
-        vscode_extensions_dir.and_then(find_codelldb_in_vscode_extensions)
-    {
+    } else if let Some(codelldb) = find_codelldb_in_extensions(extension_dirs) {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::CodeLldb,
-            name: "CodeLLDB (VS Code extension)".to_owned(),
+            name: "CodeLLDB (editor extension)".to_owned(),
             command: codelldb,
-            args: Vec::new(),
+            args: vec!["--port".to_owned(), "0".to_owned()],
             source: AdapterDiscoverySource::VsCodeExtension,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
             available: true,
-            description: Some(
-                "Native Rust/LLVM debug adapter from ~/.vscode/extensions".to_owned(),
-            ),
+            adapter_id: Some("codelldb".to_owned()),
+            version: None,
+            description: Some("Native Rust/LLVM debug adapter from editor extensions".to_owned()),
         });
     }
 
-    // 3. lldb-dap (or legacy lldb-vscode)
+    // 4. LLVM lldb-dap (PATH or macOS Xcode toolchain, stdio)
     if let Some(lldb_dap) = path_env.and_then(|p| {
-        find_in_path_env(p, "lldb-dap").or_else(|| find_in_path_env(p, "lldb-vscode"))
+        find_executable_in_path(p, "lldb-dap").or_else(|| find_executable_in_path(p, "lldb-vscode"))
     }) {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::LldbDap,
@@ -823,21 +1559,112 @@ pub fn detect_debug_adapters_with_env(
             command: lldb_dap,
             args: Vec::new(),
             source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::Stdio,
+            env: BTreeMap::new(),
             available: true,
-            description: Some("LLVM native DAP server".to_owned()),
+            adapter_id: Some("lldb-dap".to_owned()),
+            version: None,
+            description: Some("LLVM native DAP server via PATH".to_owned()),
+        });
+    } else if allow_host_probes && let Some(xcode_lldb) = find_macos_xcode_lldb_dap() {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::LldbDap,
+            name: "LLDB-DAP (Xcode Toolchain)".to_owned(),
+            command: xcode_lldb,
+            args: Vec::new(),
+            source: AdapterDiscoverySource::XcodeToolchain,
+            transport: AdapterTransportKind::Stdio,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("lldb-dap".to_owned()),
+            version: None,
+            description: Some("LLVM native DAP server from macOS Xcode toolchain".to_owned()),
         });
     }
 
-    // 4. GNU GDB with native DAP interpreter (GDB 14+)
-    if let Some(gdb) = path_env.and_then(|p| find_in_path_env(p, "gdb")) {
+    // 5. GNU GDB with native DAP interpreter (GDB 14+, stdio)
+    if let Some(gdb) = path_env.and_then(|p| find_executable_in_path(p, "gdb")) {
         adapters.push(DetectedDebugAdapter {
             kind: DebugAdapterKind::Gdb,
             name: "GDB (--interpreter=dap)".to_owned(),
             command: gdb,
             args: vec!["--interpreter=dap".to_owned()],
             source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::Stdio,
+            env: BTreeMap::new(),
             available: true,
+            adapter_id: None,
+            version: None,
             description: Some("GNU Debugger DAP mode".to_owned()),
+        });
+    }
+
+    // 6. Go Delve (`dlv dap --listen=127.0.0.1:0`, TCP DAP server)
+    if let Some(managed) = adapters_dir.and_then(|d| find_ide_managed_adapter(d, "delve")) {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Go,
+            name: format!("Delve v{} (IDE Registry)", managed.version),
+            command: managed.entrypoint,
+            args: vec!["dap".to_owned(), "--listen=127.0.0.1:0".to_owned()],
+            source: AdapterDiscoverySource::IdeManaged,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("delve".to_owned()),
+            version: Some(managed.version),
+            description: Some("IDE-managed Go Delve DAP server".to_owned()),
+        });
+    } else if let Some(dlv) = path_env
+        .and_then(|p| find_executable_in_path(p, "dlv"))
+        .or_else(|| {
+            if allow_host_probes {
+                find_host_go_bin_dlv()
+            } else {
+                None
+            }
+        })
+    {
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Go,
+            name: "Delve (dlv dap)".to_owned(),
+            command: dlv,
+            args: vec!["dap".to_owned(), "--listen=127.0.0.1:0".to_owned()],
+            source: AdapterDiscoverySource::SystemPath,
+            transport: AdapterTransportKind::TcpServer,
+            env: BTreeMap::new(),
+            available: true,
+            adapter_id: Some("delve".to_owned()),
+            version: None,
+            description: Some("Go Delve native DAP server".to_owned()),
+        });
+    }
+
+    // 7. Java Debug Server (`com.microsoft.java.debug.plugin-*.jar` for jdtls)
+    if let Some(jar) = resolve_java_debug_plugin_jar(adapters_dir, extension_dirs) {
+        let java_bin = path_env.and_then(|p| find_executable_in_path(p, "java"));
+        let source = if adapters_dir
+            .and_then(|d| find_ide_managed_adapter(d, "java-debug"))
+            .is_some()
+        {
+            AdapterDiscoverySource::IdeManaged
+        } else {
+            AdapterDiscoverySource::VsCodeExtension
+        };
+        let version = adapters_dir
+            .and_then(|d| find_ide_managed_adapter(d, "java-debug"))
+            .map(|m| m.version);
+        adapters.push(DetectedDebugAdapter {
+            kind: DebugAdapterKind::Java,
+            name: "Java Debug Server (jdtls bundle)".to_owned(),
+            command: java_bin.clone().unwrap_or_else(|| PathBuf::from("java")),
+            args: vec![jar.to_string_lossy().into_owned()],
+            source,
+            transport: AdapterTransportKind::TcpAttach,
+            env: BTreeMap::new(),
+            available: java_bin.is_some(),
+            adapter_id: Some("java-debug".to_owned()),
+            version,
+            description: Some("Java Debug Server OSGi bundle JAR for Eclipse jdtls".to_owned()),
         });
     }
 
@@ -1022,8 +1849,10 @@ mod tests {
         let bin_dir = temp.path().join("bin");
         std::fs::create_dir_all(&bin_dir).expect("bin dir");
         create_fake_executable(&bin_dir.join("node"));
+        create_fake_executable(&bin_dir.join("python3"));
         create_fake_executable(&bin_dir.join("lldb-dap"));
         create_fake_executable(&bin_dir.join("gdb"));
+        create_fake_executable(&bin_dir.join("dlv"));
 
         let vscode_ext = temp.path().join("vscode-ext");
         let codelldb_dir = vscode_ext
@@ -1031,6 +1860,15 @@ mod tests {
             .join("adapter");
         std::fs::create_dir_all(&codelldb_dir).expect("codelldb dir");
         create_fake_executable(&codelldb_dir.join("codelldb"));
+
+        let debugpy_dir = vscode_ext
+            .join("ms-python.debugpy-2026.6.0")
+            .join("bundled")
+            .join("libs")
+            .join("debugpy")
+            .join("adapter");
+        std::fs::create_dir_all(&debugpy_dir).expect("debugpy dir");
+        std::fs::write(debugpy_dir.join("__main__.py"), "# debugpy").expect("debugpy main");
 
         let path_env = std::env::join_paths([bin_dir.as_path()]).expect("join PATH");
         let detected = detect_debug_adapters_with_env(
@@ -1041,9 +1879,11 @@ mod tests {
 
         let kinds: Vec<DebugAdapterKind> = detected.iter().map(|a| a.kind).collect();
         assert!(kinds.contains(&DebugAdapterKind::Node));
+        assert!(kinds.contains(&DebugAdapterKind::Python));
         assert!(kinds.contains(&DebugAdapterKind::CodeLldb));
         assert!(kinds.contains(&DebugAdapterKind::LldbDap));
         assert!(kinds.contains(&DebugAdapterKind::Gdb));
+        assert!(kinds.contains(&DebugAdapterKind::Go));
         assert!(
             !kinds.contains(&DebugAdapterKind::Mock),
             "desktop adapter discovery must not advertise Mock DAP"
@@ -1057,7 +1897,7 @@ mod tests {
         assert!(!node_adapter.available);
         assert!(!node_adapter.args.iter().any(|a| a.contains("inspect-brk")));
 
-        // Installing VS Code ms-vscode.js-debug extension makes Node DAP available
+        // Installing VS Code ms-vscode.js-debug extension makes Node & Browser TCP DAP available
         let js_debug_dir = vscode_ext.join("ms-vscode.js-debug-1.93.0").join("src");
         std::fs::create_dir_all(&js_debug_dir).expect("js-debug dir");
         std::fs::write(js_debug_dir.join("dapDebugServer.js"), "// dap").expect("dap server");
@@ -1072,11 +1912,43 @@ mod tests {
             .find(|a| a.kind == DebugAdapterKind::Node)
             .expect("node ext entry");
         assert!(node_ext.available);
+        assert_eq!(node_ext.transport, AdapterTransportKind::TcpServer);
         assert!(
             node_ext
                 .args
                 .first()
                 .is_some_and(|a| a.ends_with("dapDebugServer.js"))
         );
+        assert!(
+            detected_with_ext
+                .iter()
+                .any(|a| a.kind == DebugAdapterKind::Browser && a.available)
+        );
+    }
+
+    #[test]
+    fn builds_zero_config_launches_for_ts_npm_and_tests() {
+        let temp = TempDir::new().expect("temp dir");
+        std::fs::write(temp.path().join("pnpm-lock.yaml"), "").expect("lockfile");
+        let ts_file = temp.path().join("src").join("app.ts");
+        let cfg = build_zero_config_file_launch(temp.path(), &ts_file).expect("ts launch");
+        assert_eq!(cfg.r#type, "pwa-node");
+        assert_eq!(cfg.source_maps, Some(true));
+
+        let npm_cfg = build_zero_config_npm_script_launch(temp.path(), "test:unit", "pnpm");
+        assert_eq!(npm_cfg.runtime_executable.as_deref(), Some("pnpm"));
+        assert_eq!(npm_cfg.runtime_args, vec!["run", "test:unit"]);
+
+        let test_cfg = build_zero_config_test_launch(
+            temp.path(),
+            &temp.path().join("src").join("math.spec.ts"),
+            Some("adds numbers"),
+            Some("vitest"),
+        )
+        .expect("vitest launch");
+        assert_eq!(test_cfg.runtime_executable.as_deref(), Some("pnpm"));
+        assert!(test_cfg.runtime_args.contains(&"vitest".to_owned()));
+        assert!(test_cfg.runtime_args.contains(&"-t".to_owned()));
+        assert!(test_cfg.runtime_args.contains(&"adds numbers".to_owned()));
     }
 }

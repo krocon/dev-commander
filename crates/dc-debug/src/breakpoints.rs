@@ -1050,6 +1050,7 @@ mod tests {
                 indexed_variables: None,
                 changed: false,
                 pinned: false,
+                memory_reference: None,
             },
             DebugVariable {
                 name: "tax".to_owned(),
@@ -1061,6 +1062,7 @@ mod tests {
                 indexed_variables: None,
                 changed: false,
                 pinned: false,
+                memory_reference: None,
             },
             DebugVariable {
                 name: "total".to_owned(),
@@ -1072,6 +1074,7 @@ mod tests {
                 indexed_variables: None,
                 changed: false,
                 pinned: false,
+                memory_reference: None,
             },
         ];
         let prev = BTreeMap::from([
@@ -1135,6 +1138,7 @@ mod tests {
             indexed_variables: None,
             changed: false,
             pinned: false,
+            memory_reference: None,
         }];
         let inline = extract_inline_values("/src/u.ts", &source, 1, &dbg_vars, &BTreeMap::new());
         assert_eq!(inline.len(), 1);
@@ -1167,6 +1171,7 @@ mod tests {
             indexed_variables: None,
             changed: false,
             pinned: false,
+            memory_reference: None,
         }];
         // At line 9 (`const label = \`total\`;`), line 7 is in a closed inner block and line 4 is
         // inside a block comment, so `total` must anchor to outer line 2!

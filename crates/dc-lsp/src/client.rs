@@ -210,6 +210,7 @@ pub struct LspClient {
     active_completion_requests: Arc<AsyncMutex<HashMap<String, u64>>>,
     logs: Arc<RwLock<VecDeque<String>>>,
     python_path: Arc<RwLock<Option<String>>>,
+    java_bundles: Arc<RwLock<Vec<String>>>,
     shutting_down: Arc<AtomicBool>,
     events: broadcast::Sender<LspEvent>,
     request_timeout: Duration,
@@ -402,6 +403,7 @@ impl LspClient {
             active_completion_requests,
             logs,
             python_path,
+            java_bundles: Arc::new(RwLock::new(Vec::new())),
             shutting_down,
             events,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
@@ -550,6 +552,28 @@ impl LspClient {
             Err(poisoned) => poisoned.into_inner(),
         };
         *guard = path;
+    }
+
+    /// Configures OSGi bundle JAR paths (e.g. `com.microsoft.java.debug.plugin-*.jar`) passed to
+    /// Eclipse `jdtls` in `initializationOptions.bundles` when the workspace is trusted.
+    pub fn set_java_bundles(&self, bundles: Vec<String>) {
+        let mut guard = match self.java_bundles.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = bundles;
+    }
+
+    /// Invokes LSP `workspace/executeCommand` on this language server.
+    pub async fn execute_command(&self, command: &str, arguments: Vec<Value>) -> DcResult<Value> {
+        self.send_request(
+            "workspace/executeCommand",
+            json!({
+                "command": command,
+                "arguments": arguments,
+            }),
+        )
+        .await
     }
 
     /// Returns the negotiated LSP 3.17 [`PositionEncoding`] (`utf-8`, `utf-16`, or `utf-32`).
@@ -841,9 +865,18 @@ impl LspClient {
         if self.kind == LspServerKind::Java
             && let Some(obj) = params.as_object_mut()
         {
+            let bundles: Vec<String> = if self.workspace_trusted {
+                match self.java_bundles.read() {
+                    Ok(g) => g.clone(),
+                    Err(poisoned) => poisoned.into_inner().clone(),
+                }
+            } else {
+                Vec::new()
+            };
             obj.insert(
                 "initializationOptions".to_owned(),
                 json!({
+                    "bundles": bundles,
                     "settings": {
                         "java": crate::java_env::java_lsp_settings_json(self.workspace_trusted)
                     },
@@ -2826,6 +2859,7 @@ pub struct LspOrchestrator {
     tracked_docs: RwLock<HashMap<String, TrackedDocumentState>>,
     workspace_folders: RwLock<Vec<PathBuf>>,
     formatting_priority: RwLock<HashMap<String, Vec<LspServerKind>>>,
+    java_bundles: RwLock<Vec<String>>,
     events: broadcast::Sender<LspEvent>,
 }
 
@@ -2840,6 +2874,7 @@ impl Default for LspOrchestrator {
             tracked_docs: RwLock::new(HashMap::new()),
             workspace_folders: RwLock::new(Vec::new()),
             formatting_priority: RwLock::new(HashMap::new()),
+            java_bundles: RwLock::new(Vec::new()),
             events,
         }
     }
@@ -2859,6 +2894,35 @@ impl LspOrchestrator {
     /// Subscribes to aggregated live LSP events across all managed servers.
     pub fn subscribe(&self) -> broadcast::Receiver<LspEvent> {
         self.events.subscribe()
+    }
+
+    /// Configures OSGi bundle JARs (such as `com.microsoft.java.debug.plugin-*.jar`) passed to
+    /// `jdtls` when starting Java language servers in trusted workspaces.
+    pub fn set_java_bundles(&self, bundles: Vec<String>) {
+        let mut guard = match self.java_bundles.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = bundles;
+    }
+
+    /// Invokes LSP `workspace/executeCommand` on an active server of `kind`.
+    pub async fn execute_command(
+        &self,
+        kind: LspServerKind,
+        command: &str,
+        arguments: Vec<Value>,
+    ) -> DcResult<Value> {
+        let client = self.client(kind).ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!(
+                    "No active '{}' language server running",
+                    kind.display_name()
+                ),
+            )
+        })?;
+        client.execute_command(command, arguments).await
     }
 
     /// Registers a client keyed by `(kind, workspace_root)`.
@@ -3301,6 +3365,13 @@ impl LspOrchestrator {
             let py_env =
                 crate::python_env::detect_python_environment(project_root, None, workspace_trusted);
             client.set_python_path(py_env.selected.map(|env| env.python_path));
+        }
+        if kind == LspServerKind::Java && workspace_trusted {
+            let bundles = match self.java_bundles.read() {
+                Ok(g) => g.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            };
+            client.set_java_bundles(bundles);
         }
         let mut init_folders = self.workspace_folders();
         if !init_folders
