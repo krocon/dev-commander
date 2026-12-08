@@ -147,6 +147,33 @@ export interface LaunchConfiguration {
   readonly extra?: Readonly<Record<string, unknown>>;
 }
 
+export type ZeroConfigLaunchRequest =
+  | {
+      readonly kind: 'file';
+      readonly workspaceRoot: string;
+      readonly filePath: string;
+    }
+  | {
+      readonly kind: 'npmScript';
+      readonly workspaceRoot: string;
+      readonly scriptName: string;
+      readonly packageManager?: string | null;
+    }
+  | {
+      readonly kind: 'test';
+      readonly workspaceRoot: string;
+      readonly filePath: string;
+      readonly testName?: string | null;
+      readonly runnerHint?: string | null;
+    }
+  | {
+      readonly kind: 'cargo';
+      readonly workspaceRoot: string;
+      readonly mode: 'run' | 'test' | string;
+      readonly packageName?: string | null;
+      readonly testName?: string | null;
+    };
+
 export interface CompoundLaunchConfiguration {
   readonly name: string;
   readonly configurations: readonly string[];

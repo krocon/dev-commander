@@ -330,6 +330,7 @@ import {
   WorkspaceSearchOptions,
   WorkspaceSearchStats,
   WorkspaceState,
+  ZeroConfigLaunchRequest,
 } from '@dev-commander/ide-workbench/tokens';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from './ipc';
 
@@ -2001,6 +2002,26 @@ export function createAiBackend(): AiBackendApi {
   return isDesktopRuntime() ? new TauriAiBackend() : new BrowserAiBackendFake();
 }
 
+const KNOWN_LAUNCH_CONFIG_KEYS = new Set<string>([
+  'name',
+  'type',
+  'request',
+  'program',
+  'args',
+  'cwd',
+  'env',
+  'runtimeExecutable',
+  'runtimeArgs',
+  'port',
+  'host',
+  'sourceMaps',
+  'stopOnEntry',
+  'preLaunchTask',
+  'console',
+  'cargo',
+  'extra',
+]);
+
 /**
  * Direct Tauri IPC implementation of `DebugBackendApi` backed by Rust `crates/dc-debug`
  * (real DAP 1.60 client over stdio/TCP + `Channel<DebugEvent>` streaming).
@@ -2065,7 +2086,14 @@ export class TauriDebugBackend implements DebugBackendApi {
     const onEventChannel = createIpcChannel<DebugEvent>((ev) => {
       onEvent?.(ev);
     });
+    const topLevelExtras: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(config as unknown as Record<string, unknown>)) {
+      if (!KNOWN_LAUNCH_CONFIG_KEYS.has(key) && value !== undefined) {
+        topLevelExtras[key] = value;
+      }
+    }
     const wireConfig: RustLaunchConfiguration & Record<string, unknown> = {
+      ...topLevelExtras,
       ...(config.extra ?? {}),
       name: config.name,
       type: config.type,
@@ -2106,8 +2134,15 @@ export class TauriDebugBackend implements DebugBackendApi {
     return invokeCommand<DebugSessionSnapshot[]>('debug_list_sessions');
   }
 
-  async getSessionSnapshot(sessionId: string): Promise<DebugSessionSnapshot> {
-    return invokeCommand<DebugSessionSnapshot>('debug_get_session_snapshot', { sessionId });
+  async getSessionSnapshot(sessionId: string, threadId?: number): Promise<DebugSessionSnapshot> {
+    return invokeCommand<DebugSessionSnapshot>('debug_get_session_snapshot', {
+      sessionId,
+      threadId: threadId ?? null,
+    });
+  }
+
+  async buildZeroConfigLaunch(request: ZeroConfigLaunchRequest): Promise<LaunchConfiguration> {
+    return invokeCommand<LaunchConfiguration>('debug_build_zero_config_launch', { request });
   }
 
   async setExceptionBreakpoints(sessionId: string, filters: readonly string[]): Promise<void> {

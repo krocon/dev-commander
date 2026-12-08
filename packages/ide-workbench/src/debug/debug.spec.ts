@@ -380,4 +380,283 @@ describe('Integrated Debugger DAP Frontend (Prompt 025)', () => {
     expect(startedConfigs.at(-1)?.runtimeArgs).toEqual(['run', 'test']);
     expect(startedConfigs.at(-1)?.extra?.['autoAttachChildProcesses']).toBe(true);
   });
+
+  it('enforces compound stopAll, loads stack trace on selectThread, and delegates zero-config to Rust backend', async () => {
+    const terminatedIds: string[] = [];
+    const zeroConfigCalls: unknown[] = [];
+    const snapshotCalls: Array<{ sid: string; threadId?: number }> = [];
+    let sessionSeq = 0;
+
+    const makeSnap = (
+      sessionId: string,
+      name: string,
+      threadId = 1,
+      frameName = 'main',
+    ): DebugSessionSnapshot => ({
+      sessionId,
+      parentSessionId: null,
+      childSessionIds: [],
+      name,
+      adapterKind: 'node',
+      state: 'paused',
+      activeThreadId: threadId,
+      activeFrameId: threadId * 10,
+      stopReason: 'breakpoint',
+      activeFile: '/ws/src/app.ts',
+      activeLine: threadId === 2 ? 42 : 7,
+      threads: [
+        { id: 1, name: 'Main Thread', state: 'stopped' },
+        { id: 2, name: 'Worker Thread', state: 'stopped' },
+      ],
+      stackFrames: [
+        {
+          id: threadId * 10,
+          name: frameName,
+          filePath: '/ws/src/app.ts',
+          sourceName: 'app.ts',
+          line: threadId === 2 ? 42 : 7,
+          column: 1,
+          isLibrary: false,
+          isAsyncBoundary: false,
+        },
+      ],
+      scopes: [
+        { name: `Local-T${threadId}`, variablesReference: threadId * 100, expensive: false },
+      ],
+      breakpoints: [],
+      breakpointsMuted: false,
+      exceptionFilters: [],
+      inlineValues: [],
+      capabilities: EMPTY_DAP_CAPABILITIES,
+    });
+
+    const api: DebugBackendApi = {
+      isBrowserFake: false,
+      detectAdapters: async () => [],
+      loadLaunchConfigs: async () => ({
+        entries: [
+          {
+            config: {
+              name: 'API Server',
+              type: 'pwa-node',
+              request: 'launch',
+              program: '/ws/api.js',
+            },
+            source: 'vsCode',
+            sourcePath: '/ws/.vscode/launch.json',
+          },
+          {
+            config: {
+              name: 'Worker',
+              type: 'pwa-node',
+              request: 'launch',
+              program: '/ws/worker.js',
+            },
+            source: 'vsCode',
+            sourcePath: '/ws/.vscode/launch.json',
+          },
+        ],
+        compounds: [
+          { name: 'All (stopAll)', configurations: ['API Server', 'Worker'], stopAll: true },
+          { name: 'All (independent)', configurations: ['API Server', 'Worker'], stopAll: false },
+        ],
+      }),
+      startSession: async (cfg) => {
+        sessionSeq += 1;
+        return makeSnap(`sess-${sessionSeq}`, cfg.name, 1, `${cfg.name}:main`);
+      },
+      getSessionSnapshot: async (sid, threadId) => {
+        snapshotCalls.push({ sid, threadId });
+        return makeSnap(sid, sid, threadId ?? 1, threadId === 2 ? 'workerLoop' : 'main');
+      },
+      controlSession: async (sid, action) => {
+        if (action === 'terminate') {
+          terminatedIds.push(sid);
+        }
+        return { ...makeSnap(sid, sid), state: 'terminated' };
+      },
+      syncBreakpoints: async (_sid, _f, bps) => bps,
+      getScopes: async (_sid, frameId) => [
+        { name: `Scope-${frameId}`, variablesReference: frameId * 10, expensive: false },
+      ],
+      getVariables: async () => [],
+      setVariable: async () => {
+        throw new Error('not called');
+      },
+      evaluate: async () => ({
+        expression: '',
+        result: '',
+        variablesReference: 0,
+        isError: false,
+      }),
+      getInlineValues: async () => [],
+      buildZeroConfigLaunch: async (request) => {
+        zeroConfigCalls.push(request);
+        return {
+          name: `Rust ZeroConfig (${request.kind})`,
+          type: 'pwa-node',
+          request: 'launch',
+          program: '/ws/src/app.ts',
+          runtimeExecutable: '/ws/node_modules/.bin/tsx',
+        };
+      },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: DEBUG_BACKEND_API, useValue: api },
+      ],
+    });
+    const svc = TestBed.inject(DebugService);
+    await svc.initialize('/ws');
+
+    // 1. Compound with stopAll: true stops both sibling sessions when one stops
+    await svc.startCompound('All (stopAll)');
+    expect(svc.sessions().size).toBe(2);
+
+    // 2. Selecting thread 2 fetches thread 2's stack frames & scopes via getSessionSnapshot(sid, 2)
+    await svc.selectThread(2);
+    expect(snapshotCalls.at(-1)).toEqual({ sid: 'sess-2', threadId: 2 });
+    expect(svc.activeThreadId()).toBe(2);
+    expect(svc.activeLine()).toBe(42);
+    expect(svc.stackFrames()[0]?.name).toBe('workerLoop');
+
+    await svc.stopSession('sess-2');
+    expect(terminatedIds).toEqual(['sess-2', 'sess-1']);
+    expect(svc.sessions().size).toBe(0);
+
+    // 3. Compound with stopAll: false only stops the single targeted session
+    terminatedIds.length = 0;
+    await svc.startCompound('All (independent)');
+    expect(svc.sessions().size).toBe(2);
+    await svc.stopSession('sess-4');
+    expect(terminatedIds).toEqual(['sess-4']);
+    expect(svc.sessions().size).toBe(1);
+    await svc.stopSession('sess-3');
+
+    // 4. Zero-config entry points delegate to Rust `buildZeroConfigLaunch` as Single Source of Truth
+    await svc.debugCurrentFile('/ws/src/app.ts', '/ws');
+    await svc.debugNpmScript('dev', '/ws');
+    await svc.debugTest('/ws/src/math.spec.ts', 'adds', 'vitest', '/ws');
+    await svc.debugCargo('test', 'dc-debug', 'my_test', '/ws');
+    expect(zeroConfigCalls).toEqual([
+      { kind: 'file', workspaceRoot: '/ws', filePath: '/ws/src/app.ts' },
+      { kind: 'npmScript', workspaceRoot: '/ws', scriptName: 'dev', packageManager: null },
+      {
+        kind: 'test',
+        workspaceRoot: '/ws',
+        filePath: '/ws/src/math.spec.ts',
+        testName: 'adds',
+        runnerHint: 'vitest',
+      },
+      {
+        kind: 'cargo',
+        workspaceRoot: '/ws',
+        mode: 'test',
+        packageName: 'dc-debug',
+        testName: 'my_test',
+      },
+    ]);
+  });
+
+  it('keeps focus on a child session that pauses before root startSession RPC resolves', async () => {
+    const rootRunningSnap: DebugSessionSnapshot = {
+      sessionId: 'root-1',
+      parentSessionId: null,
+      childSessionIds: ['child-2'],
+      name: 'VSCode TS SourceMap Launch',
+      adapterKind: 'node',
+      state: 'running',
+      activeThreadId: null,
+      activeFrameId: null,
+      stopReason: null,
+      activeFile: null,
+      activeLine: null,
+      threads: [],
+      stackFrames: [],
+      scopes: [],
+      breakpoints: [],
+      breakpointsMuted: false,
+      exceptionFilters: [],
+      inlineValues: [],
+      capabilities: EMPTY_DAP_CAPABILITIES,
+    };
+    const childPausedSnap: DebugSessionSnapshot = {
+      ...rootRunningSnap,
+      sessionId: 'child-2',
+      parentSessionId: 'root-1',
+      childSessionIds: [],
+      name: 'debug-ts-target.js [1234]',
+      state: 'paused',
+      activeThreadId: 0,
+      activeFrameId: 1,
+      stopReason: 'breakpoint',
+      activeFile: '/ws/src/debug-ts-target.ts',
+      activeLine: 3,
+      threads: [{ id: 0, name: 'Main', state: 'stopped' }],
+      stackFrames: [
+        {
+          id: 1,
+          name: 'calculateDoubleSum',
+          filePath: '/ws/src/debug-ts-target.ts',
+          sourceName: 'debug-ts-target.ts',
+          line: 3,
+          column: 3,
+          isLibrary: false,
+          isAsyncBoundary: false,
+        },
+      ],
+      scopes: [{ name: 'Local', variablesReference: 10, expensive: false }],
+    };
+
+    const api: DebugBackendApi = {
+      isBrowserFake: false,
+      detectAdapters: async () => [],
+      loadLaunchConfigs: async () => ({ entries: [], compounds: [] }),
+      startSession: async (_cfg, _bps, _root, onEvent) => {
+        // Simulate vscode-js-debug spawning and pausing the child BEFORE the root RPC returns.
+        onEvent?.({ type: 'sessionStarted', session: { ...childPausedSnap, state: 'running' } });
+        onEvent?.({
+          type: 'stopped',
+          sessionId: 'child-2',
+          reason: 'breakpoint',
+          threadId: 0,
+          allThreadsStopped: false,
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        return rootRunningSnap;
+      },
+      listSessions: async () => [rootRunningSnap, childPausedSnap],
+      getSessionSnapshot: async (sid) => (sid === 'child-2' ? childPausedSnap : rootRunningSnap),
+      controlSession: async () => ({ ...rootRunningSnap, state: 'terminated' }),
+      syncBreakpoints: async (_sid, _f, bps) => bps,
+      getScopes: async () => [],
+      getVariables: async () => [],
+      setVariable: async () => {
+        throw new Error('not called');
+      },
+      evaluate: async () => ({
+        expression: '',
+        result: '',
+        variablesReference: 0,
+        isError: false,
+      }),
+      getInlineValues: async () => [],
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: DEBUG_BACKEND_API, useValue: api },
+      ],
+    });
+    const svc = TestBed.inject(DebugService);
+    await svc.start({ name: 'VSCode TS SourceMap Launch', type: 'node', request: 'launch' });
+
+    expect(svc.sessionId()).toBe('child-2');
+    expect(svc.isPaused()).toBe(true);
+    expect(svc.loading()).toBe(false);
+    expect(svc.activeLine()).toBe(3);
+  });
 });

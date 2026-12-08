@@ -30,6 +30,7 @@ import {
   LoadedLaunchConfig,
   WatchEvaluationResult,
   WorkspaceLaunchConfigs,
+  ZeroConfigLaunchRequest,
   resolveBreakpointKind,
 } from './debug.models';
 
@@ -63,8 +64,9 @@ export interface DebugBackendApi {
     options?: StartDebugSessionOptions,
   ): Promise<DebugSessionSnapshot>;
   listSessions?(): Promise<readonly DebugSessionSnapshot[]>;
-  getSessionSnapshot?(sessionId: string): Promise<DebugSessionSnapshot>;
+  getSessionSnapshot?(sessionId: string, threadId?: number): Promise<DebugSessionSnapshot>;
   setExceptionBreakpoints?(sessionId: string, filters: readonly string[]): Promise<void>;
+  buildZeroConfigLaunch?(request: ZeroConfigLaunchRequest): Promise<LaunchConfiguration>;
   controlSession(
     sessionId: string,
     action: DebugControlAction,
@@ -1631,6 +1633,7 @@ export class DebugService {
   ]);
 
   readonly restartOnSave = signal<boolean>(false);
+  private readonly compoundStopAllGroups: Set<string>[] = [];
 
   readonly selectedLaunchEntry = computed<LoadedLaunchConfig | null>(() => {
     const name = this.selectedConfigName();
@@ -2003,7 +2006,13 @@ export class DebugService {
       this.errorMessage.set('No launch configuration available.');
       return;
     }
+    await this.startSingleSession(config, activeFile);
+  }
 
+  private async startSingleSession(
+    config: LaunchConfiguration,
+    activeFile?: string | null,
+  ): Promise<string | null> {
     this.loading.set(true);
     this.errorMessage.set(null);
     this.sessionState.set('initializing');
@@ -2023,16 +2032,31 @@ export class DebugService {
         },
       );
       this.upsertSession(snapshot);
-      await this.applySnapshot(snapshot);
       if (this.api.listSessions) {
         const activeList = await this.api.listSessions().catch(() => []);
         for (const item of activeList) {
           this.upsertSession(item);
         }
       }
+      // Never clobber a child session that already paused while the root `startSession` RPC
+      // was completing (common with `vscode-js-debug` `startDebugging` child sessions).
+      const currentSid = this.sessionId();
+      const currentSession = currentSid ? this.sessions().get(currentSid) : null;
+      const childAlreadyPaused =
+        currentSid !== null &&
+        currentSid !== snapshot.sessionId &&
+        (this.sessionState() === 'paused' || currentSession?.state === 'paused');
+      if (!childAlreadyPaused) {
+        const pausedChild = [...this.sessions().values()].find(
+          (s) => s.parentSessionId === snapshot.sessionId && s.state === 'paused',
+        );
+        await this.applySnapshot(pausedChild ?? snapshot);
+      }
+      return snapshot.sessionId;
     } catch (err: unknown) {
       this.sessionState.set('error');
       this.errorMessage.set(err instanceof Error ? err.message : 'Failed to start debug session.');
+      return null;
     } finally {
       this.loading.set(false);
     }
@@ -2045,12 +2069,51 @@ export class DebugService {
       return;
     }
     const entries = this.launchConfigs();
+    const startedRootIds: string[] = [];
     for (const cfgName of compound.configurations) {
       const match = entries.find((e) => e.config.name === cfgName);
       if (match) {
-        await this.start(match.config, activeFile);
+        const startedId = await this.startSingleSession(match.config, activeFile);
+        if (startedId) {
+          startedRootIds.push(startedId);
+        }
       }
     }
+    if (compound.stopAll && startedRootIds.length > 1) {
+      this.compoundStopAllGroups.push(new Set(startedRootIds));
+    }
+  }
+
+  private resolveRootSessionId(sessionId: string): string {
+    const map = this.sessions();
+    let current = sessionId;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const parent = map.get(current)?.parentSessionId;
+      if (!parent || !map.has(parent)) {
+        break;
+      }
+      current = parent;
+    }
+    return current;
+  }
+
+  private takeCompoundStopAllSiblings(sessionId: string): string[] {
+    const rootId = this.resolveRootSessionId(sessionId);
+    const siblings = new Set<string>();
+    for (let i = this.compoundStopAllGroups.length - 1; i >= 0; i--) {
+      const group = this.compoundStopAllGroups[i];
+      if (group && (group.has(sessionId) || group.has(rootId))) {
+        this.compoundStopAllGroups.splice(i, 1);
+        for (const memberId of group) {
+          if (memberId !== sessionId && memberId !== rootId) {
+            siblings.add(memberId);
+          }
+        }
+      }
+    }
+    return [...siblings];
   }
 
   async selectSession(sessionId: string): Promise<void> {
@@ -2077,19 +2140,34 @@ export class DebugService {
     if (!sid) {
       return;
     }
+    const siblingRootIds = this.takeCompoundStopAllSiblings(sid);
     this.loading.set(true);
     this.errorMessage.set(null);
     try {
-      const snapshot = await this.api.controlSession(sid, 'terminate');
+      let lastSnapshot = await this.api.controlSession(sid, 'terminate');
       this.removeSessionFromTree(sid);
+      for (const siblingId of siblingRootIds) {
+        if (!this.sessions().has(siblingId)) {
+          continue;
+        }
+        try {
+          lastSnapshot = await this.api.controlSession(siblingId, 'terminate');
+        } catch {
+          // Sibling may have already terminated on its own.
+        }
+        this.removeSessionFromTree(siblingId);
+      }
       const remaining = [...this.sessions().values()];
-      if (remaining.length > 0 && this.sessionId() === sid) {
+      if (
+        remaining.length > 0 &&
+        (this.sessionId() === sid || !this.sessions().has(this.sessionId() ?? ''))
+      ) {
         const nextSession = remaining[0];
         if (nextSession) {
           await this.selectSession(nextSession.sessionId);
         }
       } else if (remaining.length === 0) {
-        await this.applySnapshot(snapshot);
+        await this.applySnapshot(lastSnapshot);
       }
     } catch (err: unknown) {
       this.errorMessage.set(err instanceof Error ? err.message : 'Failed to stop debug session.');
@@ -2105,6 +2183,27 @@ export class DebugService {
       this.errorMessage.set('Open a source file before starting "Debug Current File".');
       return;
     }
+    await this.initialize(root || undefined);
+
+    if (this.api.buildZeroConfigLaunch) {
+      try {
+        const rustConfig = await this.api.buildZeroConfigLaunch({
+          kind: 'file',
+          workspaceRoot: root,
+          filePath: trimmed,
+        });
+        await this.start(rustConfig, trimmed);
+        return;
+      } catch (err: unknown) {
+        this.errorMessage.set(
+          err instanceof Error
+            ? err.message
+            : `Zero-config debugging is not supported for '${formatDebugFileName(trimmed)}'.`,
+        );
+        return;
+      }
+    }
+
     const lower = trimmed.toLowerCase();
     const baseName = formatDebugFileName(trimmed);
     let config: LaunchConfiguration;
@@ -2178,18 +2277,34 @@ export class DebugService {
       this.errorMessage.set(`Zero-config debugging is not supported for '${baseName}'.`);
       return;
     }
-    await this.initialize(root || undefined);
     await this.start(config, trimmed);
   }
 
-  async debugNpmScript(scriptName: string, cwd: string, packageManager = 'pnpm'): Promise<void> {
+  async debugNpmScript(scriptName: string, cwd: string, packageManager?: string): Promise<void> {
     const root = this.lastWorkspaceRoot || cwd;
     await this.initialize(root || undefined);
+    if (this.api.buildZeroConfigLaunch) {
+      try {
+        const rustConfig = await this.api.buildZeroConfigLaunch({
+          kind: 'npmScript',
+          workspaceRoot: cwd || root,
+          scriptName,
+          packageManager: packageManager ?? null,
+        });
+        await this.start(rustConfig);
+        return;
+      } catch (err: unknown) {
+        this.errorMessage.set(
+          err instanceof Error ? err.message : `Failed to build debug config for '${scriptName}'.`,
+        );
+        return;
+      }
+    }
     const config: LaunchConfiguration = {
       name: `Debug script: ${scriptName}`,
       type: 'pwa-node',
       request: 'launch',
-      runtimeExecutable: packageManager,
+      runtimeExecutable: packageManager ?? 'npm',
       runtimeArgs: ['run', scriptName],
       cwd: cwd || root || undefined,
       sourceMaps: true,
@@ -2210,6 +2325,24 @@ export class DebugService {
   ): Promise<void> {
     const root = workspaceRoot?.trim() || this.lastWorkspaceRoot || '';
     await this.initialize(root || undefined);
+    if (this.api.buildZeroConfigLaunch) {
+      try {
+        const rustConfig = await this.api.buildZeroConfigLaunch({
+          kind: 'test',
+          workspaceRoot: root,
+          filePath,
+          testName: testName ?? null,
+          runnerHint: runnerHint ?? null,
+        });
+        await this.start(rustConfig, filePath);
+        return;
+      } catch (err: unknown) {
+        this.errorMessage.set(
+          err instanceof Error ? err.message : `Failed to build debug config for test.`,
+        );
+        return;
+      }
+    }
     const lower = filePath.toLowerCase();
     const runner = (runnerHint ?? '').toLowerCase();
     const label = testName?.trim() || formatDebugFileName(filePath) || 'test';
@@ -2290,6 +2423,24 @@ export class DebugService {
   ): Promise<void> {
     const root = workspaceRoot?.trim() || this.lastWorkspaceRoot || '';
     await this.initialize(root || undefined);
+    if (this.api.buildZeroConfigLaunch) {
+      try {
+        const rustConfig = await this.api.buildZeroConfigLaunch({
+          kind: 'cargo',
+          workspaceRoot: root,
+          mode,
+          packageName: packageName ?? null,
+          testName: testName ?? null,
+        });
+        await this.start(rustConfig);
+        return;
+      } catch (err: unknown) {
+        this.errorMessage.set(
+          err instanceof Error ? err.message : `Failed to build Cargo debug config.`,
+        );
+        return;
+      }
+    }
     const cargoArgs = mode === 'test' ? ['test', '--no-run'] : ['build'];
     if (packageName?.trim()) {
       cargoArgs.push('--package', packageName.trim());
@@ -2621,8 +2772,19 @@ export class DebugService {
     await this.refreshWatches();
   }
 
-  selectThread(threadId: number): void {
+  async selectThread(threadId: number): Promise<void> {
     this.activeThreadId.set(threadId);
+    const sid = this.sessionId();
+    if (!sid || !this.isPaused() || !this.api.getSessionSnapshot) {
+      return;
+    }
+    try {
+      const fresh = await this.api.getSessionSnapshot(sid, threadId);
+      this.upsertSession(fresh);
+      await this.applySnapshot(fresh);
+    } catch {
+      // Keep optimistic thread selection if the session resumed in the meantime.
+    }
   }
 
   toggleHideLibraryFrames(): void {

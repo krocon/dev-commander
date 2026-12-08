@@ -521,6 +521,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     let capturedActiveFile: unknown;
     let capturedExceptionFilters: unknown;
     let capturedInstallConfirmed: unknown;
+    let capturedSnapshotThreadId: unknown;
+    let capturedZeroConfigReq: unknown;
     mockTauri((cmd, args) => {
       if (cmd === 'debug_detect_adapters') return [adapter];
       if (cmd === 'debug_list_adapter_registry') return [registryStatus];
@@ -536,8 +538,15 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
         };
       }
       if (cmd === 'debug_uninstall_adapter') return true;
+      if (cmd === 'debug_build_zero_config_launch') {
+        capturedZeroConfigReq = args?.['request'];
+        return { ...launchFixture, outFiles: ['${workspaceFolder}/dist/**/*.js'] };
+      }
       if (cmd === 'debug_list_sessions') return [snapshot];
-      if (cmd === 'debug_get_session_snapshot') return snapshot;
+      if (cmd === 'debug_get_session_snapshot') {
+        capturedSnapshotThreadId = args?.['threadId'];
+        return snapshot;
+      }
       if (cmd === 'debug_set_exception_breakpoints') return null;
       if (cmd === 'debug_start_session') {
         capturedConfig = args?.['config'] as Record<string, unknown>;
@@ -564,8 +573,32 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(installed.version).toBe('1.140.1');
     expect(await backend.uninstallAdapter('vscode-js-debug', '/workspace')).toBe(true);
 
+    const zeroCfg = await backend.buildZeroConfigLaunch({
+      kind: 'file',
+      workspaceRoot: '/workspace',
+      filePath: '/workspace/src/app.ts',
+    });
+    expect(capturedZeroConfigReq).toEqual({
+      kind: 'file',
+      workspaceRoot: '/workspace',
+      filePath: '/workspace/src/app.ts',
+    });
+    expect(zeroCfg.type).toBe('node');
+
+    // Regression test for flattened top-level fields returned by Rust `debug_load_launch_configs`
+    // (`#[serde(flatten)]` emits outFiles/skipFiles/justMyCode/mainClass/mode at top-level, not under `.extra`).
+    const flattenedVsCodeLaunch = {
+      ...launchFixture,
+      outFiles: ['/workspace/dist/**/*.js'],
+      skipFiles: ['<node_internals>/**'],
+      justMyCode: true,
+      mainClass: 'com.example.Main',
+      mode: 'debug',
+      autoAttachChildProcesses: true,
+    } as unknown as LaunchConfiguration;
+
     const started = await backend.startSession(
-      { ...launchFixture, extra: { skipFiles: ['<node_internals>/**'] } },
+      flattenedVsCodeLaunch,
       [breakpointFixture],
       '/workspace',
       undefined,
@@ -576,7 +609,12 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(started.childSessionIds).toEqual(['dbg-2']);
     expect(capturedConfig?.['type']).toBe('node');
     expect(capturedConfig?.['request']).toBe('launch');
+    expect(capturedConfig?.['outFiles']).toEqual(['/workspace/dist/**/*.js']);
     expect(capturedConfig?.['skipFiles']).toEqual(['<node_internals>/**']);
+    expect(capturedConfig?.['justMyCode']).toBe(true);
+    expect(capturedConfig?.['mainClass']).toBe('com.example.Main');
+    expect(capturedConfig?.['mode']).toBe('debug');
+    expect(capturedConfig?.['autoAttachChildProcesses']).toBe(true);
     expect(capturedActiveFile).toBe('/workspace/src/app.ts');
     expect(capturedExceptionFilters).toEqual(['uncaught']);
     expect('adapterKind' in (capturedConfig ?? {})).toBe(false);
@@ -585,8 +623,9 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
 
     const activeSessions = await backend.listSessions();
     expect(activeSessions.length).toBe(1);
-    const refreshed = await backend.getSessionSnapshot('dbg-1');
+    const refreshed = await backend.getSessionSnapshot('dbg-1', 2);
     expect(refreshed.sessionId).toBe('dbg-1');
+    expect(capturedSnapshotThreadId).toBe(2);
     await backend.setExceptionBreakpoints('dbg-1', ['uncaught']);
   });
 

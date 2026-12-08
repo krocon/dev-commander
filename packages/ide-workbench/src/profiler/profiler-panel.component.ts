@@ -1381,21 +1381,21 @@ export class ProfilerPanelComponent {
       return;
     }
     const items = await this.debug.disassembleActiveFrame(32);
-    const mapped = items.map((item, idx) => ({
-      address: String(item['address'] ?? ''),
-      opcode: String(item['instructionBytes'] ?? ''),
-      instruction: String(item['instruction'] ?? ''),
-      operands: '',
-      sourceFile: String(item['sourcePath'] ?? ''),
-      relPath:
-        String(item['sourcePath'] ?? '')
-          .split('/')
-          .pop() ?? '',
-      sourceLine: Number(item['line'] ?? 0),
-      symbol: typeof item['symbol'] === 'string' ? item['symbol'] : null,
-      hasBreakpoint: false,
-      isCurrentIp: idx === 0,
-    }));
+    const mapped = items.map((item, idx) => {
+      const sourceFile = String(item['sourceFile'] ?? item['sourcePath'] ?? '');
+      return {
+        address: String(item['address'] ?? ''),
+        opcode: String(item['opcodes'] ?? item['instructionBytes'] ?? ''),
+        instruction: String(item['instruction'] ?? ''),
+        operands: '',
+        sourceFile,
+        relPath: sourceFile.split(/[/\\]/).pop() ?? '',
+        sourceLine: Number(item['line'] ?? 0),
+        symbol: typeof item['symbol'] === 'string' ? item['symbol'] : null,
+        hasBreakpoint: false,
+        isCurrentIp: idx === 0,
+      };
+    });
     this.liveDisassemblyRows.set(mapped);
   }
 
@@ -1414,11 +1414,17 @@ export class ProfilerPanelComponent {
     this.liveMemoryRows.set(
       rawRows.map((row) => ({
         address: String(row['address'] ?? ''),
-        bytes: Array.isArray(row['bytes']) ? row['bytes'].map(String) : [],
+        bytes: Array.isArray(row['hexBytes'])
+          ? row['hexBytes'].map(String)
+          : Array.isArray(row['bytes'])
+            ? row['bytes'].map(String)
+            : [],
         ascii: String(row['ascii'] ?? ''),
-        changedOffsets: Array.isArray(row['changedOffsets'])
-          ? row['changedOffsets'].map(Number)
-          : [],
+        changedOffsets: Array.isArray(row['changedIndices'])
+          ? row['changedIndices'].map(Number)
+          : Array.isArray(row['changedOffsets'])
+            ? row['changedOffsets'].map(Number)
+            : [],
       })),
     );
   }

@@ -374,4 +374,138 @@ describe('Performance Profiler, Flamegraph, Heap Delta & Advanced Debug (Backend
       'memory',
     ]);
   });
+
+  it('maps real Rust DisassemblyInstruction (opcodes, sourceFile) and MemoryRow (hexBytes, changedIndices) DTOs', async () => {
+    const nativePausedBackend: DebugBackendApi = {
+      isBrowserFake: false,
+      detectAdapters: async () => [],
+      loadLaunchConfigs: async () => ({ entries: [], compounds: [] }),
+      startSession: async () => ({
+        sessionId: 'native-1',
+        parentSessionId: null,
+        childSessionIds: [],
+        name: 'Rust Native',
+        adapterKind: 'lldbDap',
+        state: 'paused',
+        activeThreadId: 1,
+        activeFrameId: 10,
+        stopReason: 'breakpoint',
+        activeFile: '/repo/src/main.rs',
+        activeLine: 12,
+        threads: [{ id: 1, name: 'main', state: 'stopped' }],
+        stackFrames: [
+          {
+            id: 10,
+            name: 'compute',
+            filePath: '/repo/src/main.rs',
+            sourceName: 'main.rs',
+            line: 12,
+            column: 5,
+            isLibrary: false,
+            isAsyncBoundary: false,
+            instructionPointerReference: '0x00001000',
+          },
+        ],
+        scopes: [],
+        breakpoints: [],
+        breakpointsMuted: false,
+        exceptionFilters: [],
+        inlineValues: [],
+        capabilities: {
+          ...EMPTY_DAP_CAPABILITIES,
+          supportsDisassembleRequest: true,
+          supportsReadMemoryRequest: true,
+        },
+      }),
+      controlSession: async () => {
+        throw new Error('not called');
+      },
+      syncBreakpoints: async (_sid, _f, bps) => bps,
+      getScopes: async () => [],
+      getVariables: async () => [],
+      setVariable: async () => {
+        throw new Error('not called');
+      },
+      evaluate: async () => ({
+        expression: '',
+        result: '',
+        variablesReference: 0,
+        isError: false,
+      }),
+      getInlineValues: async () => [],
+      // Exact JSON wire shapes produced by `crates/dc-debug/src/advanced.rs` (`#[serde(rename_all = "camelCase")]`).
+      disassemble: async () => [
+        {
+          address: '0x00001000',
+          opcodes: '48 89 e5',
+          instruction: 'mov rbp, rsp',
+          symbol: 'compute',
+          sourceFile: '/repo/src/main.rs',
+          line: 12,
+        },
+      ],
+      readMemory: async () => ({
+        memoryReference: '0x00002000',
+        baseAddress: 0x2000,
+        bytesPerRow: 16,
+        totalBytes: 4,
+        rows: [
+          {
+            address: '0x00002000',
+            hexBytes: ['48', '89', 'e5', 'c3'],
+            ascii: 'H...',
+            changedIndices: [1, 3],
+          },
+        ],
+      }),
+    };
+
+    TestBed.configureTestingModule({
+      imports: [ProfilerPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PROFILER_BACKEND_API, useValue: createFakeProfilerBackend() },
+        { provide: DEBUG_BACKEND_API, useValue: nativePausedBackend },
+      ],
+    });
+
+    const debugService = TestBed.inject(DebugService);
+    await debugService.start({ name: 'Rust Native', type: 'lldb', request: 'launch' });
+
+    const fixture = TestBed.createComponent(ProfilerPanelComponent);
+    const comp = fixture.componentInstance;
+    comp.activeTab.set('advancedDebug');
+    comp.activeDebugTab.set('disassembly');
+    await comp.loadLiveDisassembly();
+    fixture.detectChanges();
+
+    expect(comp.liveDisassemblyRows()).toEqual([
+      {
+        address: '0x00001000',
+        opcode: '48 89 e5',
+        instruction: 'mov rbp, rsp',
+        operands: '',
+        sourceFile: '/repo/src/main.rs',
+        relPath: 'main.rs',
+        sourceLine: 12,
+        symbol: 'compute',
+        hasBreakpoint: false,
+        isCurrentIp: true,
+      },
+    ]);
+
+    comp.activeDebugTab.set('memory');
+    comp.memoryRefInput.set('0x00002000');
+    await comp.loadLiveMemory();
+    fixture.detectChanges();
+
+    expect(comp.liveMemoryRows()).toEqual([
+      {
+        address: '0x00002000',
+        bytes: ['48', '89', 'e5', 'c3'],
+        ascii: 'H...',
+        changedOffsets: [1, 3],
+      },
+    ]);
+  });
 });
