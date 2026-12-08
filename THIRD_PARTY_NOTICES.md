@@ -29,6 +29,7 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |
 | `flate2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`) and tar archive extraction for verified debug adapter installs in `crates/dc-debug` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
+| `agent-client-protocol` & `agent-client-protocol-schema` | Apache-2.0 | Official Rust SDK and protocol v1 wire schema for the Agent Client Protocol (ACP) host in `crates/dc-acp` |
 
 ## Optional User-Installed Debug Adapters (Adapter Registry)
 

@@ -30,6 +30,7 @@ const requiredAttributions = [
   'tokio-tungstenite',
   'wasmi',
   'zip',
+  'agent-client-protocol',
 ];
 
 const missing = requiredAttributions.filter(

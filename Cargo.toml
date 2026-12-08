@@ -9,6 +9,7 @@ members = [
     "crates/dc-lsp",
     "crates/dc-sql",
     "crates/dc-ai",
+    "crates/dc-acp",
     "crates/dc-debug",
     "crates/dc-test",
     "crates/dc-http",
@@ -41,6 +42,7 @@ repository = "https://github.com/krocon/dev-commander"
 [workspace.dependencies]
 dc-core = { path = "crates/dc-core" }
 dc-ai = { path = "crates/dc-ai" }
+dc-acp = { path = "crates/dc-acp" }
 dc-debug = { path = "crates/dc-debug" }
 dc-editor-core = { path = "crates/dc-editor-core" }
 dc-ext = { path = "crates/dc-ext" }
@@ -102,3 +104,5 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 tar = "0.4"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
+agent-client-protocol = { version = "5.7", default-features = false }
+tokio-util = { version = "0.7", features = ["compat"] }
