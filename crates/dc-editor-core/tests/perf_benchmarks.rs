@@ -102,9 +102,23 @@ fn measure_semantic_merge_100k_lines() {
     let visible_rows = 60_usize;
     let frame = session.viewport_frame(first_line, visible_rows, 0, 160);
 
+    let syntax_rows: Vec<Vec<dc_editor_core::HighlightSpan>> = frame
+        .spans
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|s| dc_editor_core::HighlightSpan {
+                    start_col: s.start_col,
+                    end_col: s.end_col,
+                    token_kind: s.token_kind,
+                })
+                .collect()
+        })
+        .collect();
+
     let started = Instant::now();
     let mut total_merged = 0_usize;
-    for (idx, line_spans) in frame.spans.iter().enumerate() {
+    for (idx, line_spans) in syntax_rows.iter().enumerate() {
         let line_zero_based = (first_line - 1) + idx;
         let merged = merge_semantic_over_syntax(line_spans, &decoded, line_zero_based);
         total_merged += merged.len();

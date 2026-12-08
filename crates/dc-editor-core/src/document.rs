@@ -262,6 +262,76 @@ pub struct EditTransaction {
 /// `(from_char, to_char, inserted_char_len)` edit delta used for range tracking.
 pub type EditDelta = (usize, usize, usize);
 
+/// A single sequential replacement applied to a [`Document`] Rope, capturing exact
+/// pre-edit 0-based coordinates in Unicode scalar, UTF-8 byte, and UTF-16 code-unit columns.
+///
+/// Emitted in exact execution order so an LSP client can forward incremental
+/// `textDocument/didChange` events directly from Rust without ever copying full text over IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentChangeRecord {
+    pub start_line: usize,
+    pub start_col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    pub start_utf8_col: usize,
+    pub end_utf8_col: usize,
+    pub start_utf16_col: usize,
+    pub end_utf16_col: usize,
+    pub new_text: String,
+}
+
+/// Recorded mutation batch drained by the Rust LSP sync bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DocumentMutationEvent {
+    Incremental { changes: Vec<DocumentChangeRecord> },
+    FullReset,
+}
+
+fn rope_change_record(
+    rope: &Rope,
+    start_char: usize,
+    end_char: usize,
+    new_text: String,
+) -> DocumentChangeRecord {
+    let total = rope.len_chars();
+    let s = start_char.min(total);
+    let e = end_char.clamp(s, total);
+
+    let start_line = rope.char_to_line(s);
+    let start_line_char = rope.line_to_char(start_line);
+    let start_col = s.saturating_sub(start_line_char);
+    let start_utf8_col = rope
+        .char_to_byte(s)
+        .saturating_sub(rope.char_to_byte(start_line_char));
+    let start_utf16_col = rope
+        .char_to_utf16_cu(s)
+        .saturating_sub(rope.char_to_utf16_cu(start_line_char));
+
+    let end_line = rope.char_to_line(e);
+    let end_line_char = rope.line_to_char(end_line);
+    let end_col = e.saturating_sub(end_line_char);
+    let end_utf8_col = rope
+        .char_to_byte(e)
+        .saturating_sub(rope.char_to_byte(end_line_char));
+    let end_utf16_col = rope
+        .char_to_utf16_cu(e)
+        .saturating_sub(rope.char_to_utf16_cu(end_line_char));
+
+    DocumentChangeRecord {
+        start_line,
+        start_col,
+        end_line,
+        end_col,
+        start_utf8_col,
+        end_utf8_col,
+        start_utf16_col,
+        end_utf16_col,
+        new_text,
+    }
+}
+
 /// Bounded undo/redo stack with word-boundary and time-window typing coalescing.
 #[derive(Debug, Clone, Default)]
 pub struct UndoStack {
@@ -448,6 +518,7 @@ pub struct Document {
     saved_state_id: u64,
     next_state_id: u64,
     undo: UndoStack,
+    pending_changes: Vec<DocumentMutationEvent>,
 }
 
 impl Document {
@@ -464,6 +535,7 @@ impl Document {
             saved_state_id: 0,
             next_state_id: 1,
             undo: UndoStack::new(),
+            pending_changes: Vec::new(),
         }
     }
 
@@ -502,6 +574,8 @@ impl Document {
         self.saved_state_id = 0;
         self.next_state_id = 1;
         self.undo.clear();
+        self.pending_changes.clear();
+        self.pending_changes.push(DocumentMutationEvent::FullReset);
         Ok(())
     }
 
@@ -683,6 +757,7 @@ impl Document {
             saved_state_id: 0,
             next_state_id: 1,
             undo: UndoStack::new(),
+            pending_changes: Vec::new(),
         })
     }
 
@@ -873,6 +948,21 @@ impl Document {
         &self.undo
     }
 
+    /// Drains all incremental or reset mutation events accumulated since the last drain.
+    pub fn drain_pending_changes(&mut self) -> Vec<DocumentMutationEvent> {
+        std::mem::take(&mut self.pending_changes)
+    }
+
+    /// Returns whether any unconsumed mutation events are waiting to be flushed to LSP.
+    pub fn has_pending_changes(&self) -> bool {
+        !self.pending_changes.is_empty()
+    }
+
+    /// Clears accumulated mutation events (e.g. immediately after sending a fresh `didOpen`).
+    pub fn clear_pending_changes(&mut self) {
+        self.pending_changes.clear();
+    }
+
     /// Applies a single replacement `[start_char, end_char) -> replacement` and pushes to undo history.
     pub fn replace_range(
         &mut self,
@@ -926,9 +1016,11 @@ impl Document {
 
         let mut deltas = Vec::with_capacity(normalized_edits.len());
         let mut recorded = Vec::with_capacity(normalized_edits.len());
+        let mut incremental_changes = Vec::with_capacity(normalized_edits.len());
 
         // Apply back-to-front so earlier char indices remain valid during batch application.
         for (start, end, new_text) in normalized_edits.into_iter().rev() {
+            incremental_changes.push(rope_change_record(&self.rope, start, end, new_text.clone()));
             let old_text = self.rope.slice(start..end).to_string();
             let inserted_chars = new_text.chars().count();
             if start < end {
@@ -949,6 +1041,12 @@ impl Document {
         deltas.reverse();
         recorded.reverse();
 
+        if !incremental_changes.is_empty() {
+            self.pending_changes.push(DocumentMutationEvent::Incremental {
+                changes: incremental_changes,
+            });
+        }
+
         let before_state_id = self.state_id;
         let after_state_id = self.mint_state_id();
         self.state_id = after_state_id;
@@ -966,6 +1064,7 @@ impl Document {
     pub fn undo(&mut self) -> Option<Vec<EditDelta>> {
         let tx = self.undo.pop_undo()?;
         let mut deltas = Vec::with_capacity(tx.changes.len());
+        let mut incremental_changes = Vec::with_capacity(tx.changes.len());
 
         // Forward order of original edits maps cleanly when computing post-edit positions.
         let mut shift: isize = 0;
@@ -980,6 +1079,12 @@ impl Document {
         }
 
         for (start, end, restore_text, restore_len) in reverse_ops.into_iter().rev() {
+            incremental_changes.push(rope_change_record(
+                &self.rope,
+                start,
+                end,
+                restore_text.clone(),
+            ));
             if start < end {
                 self.rope.remove(start..end);
             }
@@ -990,6 +1095,11 @@ impl Document {
         }
 
         deltas.reverse();
+        if !incremental_changes.is_empty() {
+            self.pending_changes.push(DocumentMutationEvent::Incremental {
+                changes: incremental_changes,
+            });
+        }
         self.state_id = tx.before_state_id;
         self.revision = self.revision.saturating_add(1);
         Some(deltas)
@@ -999,11 +1109,18 @@ impl Document {
     pub fn redo(&mut self) -> Option<Vec<EditDelta>> {
         let tx = self.undo.pop_redo()?;
         let mut deltas = Vec::with_capacity(tx.changes.len());
+        let mut incremental_changes = Vec::with_capacity(tx.changes.len());
 
         for change in tx.changes.iter().rev() {
             let start = change.start_char.min(self.rope.len_chars());
             let end = change.end_char.clamp(start, self.rope.len_chars());
             let new_len = change.new_text.chars().count();
+            incremental_changes.push(rope_change_record(
+                &self.rope,
+                start,
+                end,
+                change.new_text.clone(),
+            ));
             if start < end {
                 self.rope.remove(start..end);
             }
@@ -1014,6 +1131,11 @@ impl Document {
         }
 
         deltas.reverse();
+        if !incremental_changes.is_empty() {
+            self.pending_changes.push(DocumentMutationEvent::Incremental {
+                changes: incremental_changes,
+            });
+        }
         self.state_id = tx.after_state_id;
         self.revision = self.revision.saturating_add(1);
         Some(deltas)

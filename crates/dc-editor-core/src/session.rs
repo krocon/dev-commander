@@ -6,16 +6,20 @@
 use crate::brackets::{BracketColorSpan, compute_bracket_color_spans};
 use crate::deco::{Bias, DecorationStore, EditMap, FrameDecoration};
 use crate::document::{
-    CoalesceKind, Document, EditDelta, EditorPosition, EncodingKind, LineEnding,
+    CoalesceKind, Document, DocumentMutationEvent, EditDelta, EditorPosition, EncodingKind,
+    LineEnding,
 };
 use crate::extras::{
     FrameColorSwatch, detect_runnable_script, extract_css_colors, toggle_block_comment,
     toggle_line_comment,
 };
 use crate::folding::{FoldRange, compute_fold_ranges};
-use crate::highlight::{HighlightSpan, Highlighter, LanguageId};
+use crate::highlight::{HighlightSpan, Highlighter, LanguageId, TokenKind};
 use crate::postfix::expand_postfix;
 use crate::read_only_encoding::{ReadOnlyReason, detect_read_only_reason};
+use crate::semantic::{
+    SemanticTokenModifier, SemanticTokenSpan, SemanticTokenType, merge_semantic_over_syntax,
+};
 use crate::treesitter::{IncrementalTsState, ts_compute_bracket_color_spans, ts_highlight_line};
 use crate::vscode_ops::CaseTransformKind;
 use dc_core::{DcError, DcErrorCode, DcResult};
@@ -157,6 +161,32 @@ pub struct FrameLine {
     pub runnable_script: Option<String>,
 }
 
+/// Highlight span inside a [`ViewportFrame`], combining baseline syntax highlighting with
+/// optional LSP semantic token overlays (`--syn-sem-*` and `.syn-mod-*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameSpan {
+    pub start_col: usize,
+    pub end_col: usize,
+    pub token_kind: TokenKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_type: Option<SemanticTokenType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub semantic_modifiers: Vec<SemanticTokenModifier>,
+}
+
+impl FrameSpan {
+    pub fn from_syntax(span: HighlightSpan) -> Self {
+        Self {
+            start_col: span.start_col,
+            end_col: span.end_col,
+            token_kind: span.token_kind,
+            semantic_type: None,
+            semantic_modifiers: Vec::new(),
+        }
+    }
+}
+
 /// Bounded viewport snapshot sent across IPC.
 ///
 /// Payload size is strictly proportional to `visible_rows * visible_cols`, independent of file size.
@@ -181,8 +211,8 @@ pub struct ViewportFrame {
     pub caret: EditorPosition,
     pub carets: Vec<Caret>,
     pub lines: Vec<FrameLine>,
-    /// Highlight spans aligned 1:1 with `lines`.
-    pub spans: Vec<Vec<HighlightSpan>>,
+    /// Highlight spans aligned 1:1 with `lines` (syntax + merged LSP semantic tokens).
+    pub spans: Vec<Vec<FrameSpan>>,
     pub decorations: Vec<FrameDecoration>,
     pub colors: Vec<FrameColorSwatch>,
     #[serde(default)]
@@ -263,6 +293,7 @@ pub struct EditorSession {
     pub(crate) collapsed_folds: BTreeSet<usize>,
     pub(crate) fold_ranges: Vec<FoldRange>,
     pub(crate) fold_ranges_rev: Option<u64>,
+    pub(crate) semantic_tokens: Vec<SemanticTokenSpan>,
 }
 
 impl EditorSession {
@@ -294,6 +325,7 @@ impl EditorSession {
             collapsed_folds: BTreeSet::new(),
             fold_ranges: Vec::new(),
             fold_ranges_rev: None,
+            semantic_tokens: Vec::new(),
         }
     }
 
@@ -406,6 +438,7 @@ impl EditorSession {
         let _ = self.ts_state.ensure_parsed(&self.document);
         self.fold_ranges_rev = None;
         self.collapsed_folds.clear();
+        self.semantic_tokens.clear();
         self.carets = vec![Caret::at(EditorPosition::new(1, 1))];
         self.secondary_carets = vec![Caret::at(EditorPosition::new(1, 1))];
         Ok(())
@@ -839,6 +872,7 @@ impl EditorSession {
         }
         self.highlighter.set_language(language);
         self.ts_state.set_language(language);
+        self.semantic_tokens.clear();
         if language == LanguageId::Python && self.indent_style == IndentStyle::default() {
             self.indent_style = IndentStyle {
                 use_tabs: false,
@@ -886,6 +920,34 @@ impl EditorSession {
 
     pub fn decorations_mut(&mut self) -> &mut DecorationStore {
         &mut self.decorations
+    }
+
+    /// Replaces the LSP semantic token overlay merged into rendered [`ViewportFrame`] spans.
+    ///
+    /// Expects 0-based line and Unicode scalar columns (sorted by line, start_col).
+    pub fn set_semantic_tokens(&mut self, mut tokens: Vec<SemanticTokenSpan>) {
+        tokens.sort_by_key(|t| (t.line, t.start_col));
+        self.semantic_tokens = tokens;
+    }
+
+    /// Clears the active LSP semantic token overlay.
+    pub fn clear_semantic_tokens(&mut self) {
+        self.semantic_tokens.clear();
+    }
+
+    /// Returns the currently installed semantic token spans.
+    pub fn semantic_tokens(&self) -> &[SemanticTokenSpan] {
+        &self.semantic_tokens
+    }
+
+    /// Drains incremental/reset document mutation records for direct Rust LSP synchronization.
+    pub fn drain_pending_changes(&mut self) -> Vec<DocumentMutationEvent> {
+        self.document.drain_pending_changes()
+    }
+
+    /// Returns whether this session has unconsumed document mutations waiting for LSP sync.
+    pub fn has_pending_changes(&self) -> bool {
+        self.document.has_pending_changes()
     }
 
     pub fn carets(&self) -> &[Caret] {
@@ -1052,6 +1114,7 @@ impl EditorSession {
         let deltas = self.document.apply_edits(edits, coalesce);
         self.decorations.track_edit(&deltas);
         self.highlighter.invalidate_from_line(earliest_line);
+        self.semantic_tokens.retain(|tok| tok.line < earliest_line);
         self.fold_ranges_rev = None;
 
         let map = EditMap::new(&deltas);
@@ -1170,6 +1233,7 @@ impl EditorSession {
             .line
             .saturating_sub(1);
         self.highlighter.invalidate_from_line(earliest_line);
+        self.semantic_tokens.retain(|tok| tok.line < earliest_line);
         self.ts_state.invalidate();
         let _ = self.ts_state.ensure_parsed(&self.document);
         if let Some(&(start, _, inserted)) = deltas.last() {
@@ -1298,34 +1362,40 @@ impl EditorSession {
             };
             let display_width = grapheme_display_width(&visible_text);
 
+            let has_semantics = !self.semantic_tokens.is_empty();
             let (line_spans, next_state) = if raw_len <= MAX_FULL_LINE_LEX_CHARS {
                 let full_line = self.document.line_text(line_idx);
+                let col_end = first_col.saturating_add(visible_cols);
                 let res = if let Some(ts_tree) = self.ts_state.tree() {
                     let raw_ts_spans =
                         ts_highlight_line(ts_tree, &full_line, line_idx, self.language());
-                    let col_end = first_col.saturating_add(visible_cols);
-                    let mut clipped = Vec::with_capacity(raw_ts_spans.len());
-                    for span in raw_ts_spans {
-                        if span.end_col <= first_col || span.start_col >= col_end {
-                            continue;
-                        }
-                        let s = span.start_col.max(first_col) - first_col;
-                        let e = span.end_col.min(col_end) - first_col;
-                        if s < e {
-                            clipped.push(HighlightSpan {
-                                start_col: s,
-                                end_col: e,
-                                token_kind: span.token_kind,
-                            });
-                        }
-                    }
-                    (clipped, lex_state)
+                    let frame_spans = if has_semantics {
+                        clip_merged_spans(
+                            &merge_semantic_over_syntax(&raw_ts_spans, &self.semantic_tokens, line_idx),
+                            first_col,
+                            col_end,
+                        )
+                    } else {
+                        clip_syntax_spans(&raw_ts_spans, first_col, col_end)
+                    };
+                    (frame_spans, lex_state)
+                } else if has_semantics {
+                    let (raw_lex_spans, next_lex) = self
+                        .highlighter
+                        .highlight_line_clipped(&full_line, lex_state, 0, usize::MAX);
+                    let merged =
+                        merge_semantic_over_syntax(&raw_lex_spans, &self.semantic_tokens, line_idx);
+                    (clip_merged_spans(&merged, first_col, col_end), next_lex)
                 } else {
-                    self.highlighter.highlight_line_clipped(
+                    let (clipped, next_lex) = self.highlighter.highlight_line_clipped(
                         &full_line,
                         lex_state,
                         first_col,
                         visible_cols,
+                    );
+                    (
+                        clipped.into_iter().map(FrameSpan::from_syntax).collect(),
+                        next_lex,
                     )
                 };
                 if matches!(
@@ -1337,7 +1407,6 @@ impl EditorSession {
                         | LanguageId::JavaScript
                         | LanguageId::Json
                 ) {
-                    let col_end = first_col.saturating_add(visible_cols);
                     for swatch in extract_css_colors(&full_line) {
                         if swatch.end_col <= first_col || swatch.start_col >= col_end {
                             continue;
@@ -1361,6 +1430,25 @@ impl EditorSession {
                     0,
                     visible_cols,
                 );
+                let frame_spans = if has_semantics {
+                    let shifted: Vec<HighlightSpan> = clipped_spans
+                        .into_iter()
+                        .map(|s| HighlightSpan {
+                            start_col: s.start_col.saturating_add(first_col),
+                            end_col: s.end_col.saturating_add(first_col),
+                            token_kind: s.token_kind,
+                        })
+                        .collect();
+                    let col_end = first_col.saturating_add(visible_cols);
+                    let merged =
+                        merge_semantic_over_syntax(&shifted, &self.semantic_tokens, line_idx);
+                    clip_merged_spans(&merged, first_col, col_end)
+                } else {
+                    clipped_spans
+                        .into_iter()
+                        .map(FrameSpan::from_syntax)
+                        .collect()
+                };
                 for swatch in extract_css_colors(&visible_text) {
                     colors.push(FrameColorSwatch {
                         line_number,
@@ -1370,7 +1458,7 @@ impl EditorSession {
                         raw: swatch.raw,
                     });
                 }
-                (clipped_spans, lex_state)
+                (frame_spans, lex_state)
             };
             lex_state = next_state;
 
@@ -1442,6 +1530,56 @@ impl EditorSession {
             folded_line_starts: self.collapsed_folds.iter().copied().collect(),
         }
     }
+}
+
+fn clip_syntax_spans(
+    raw: &[HighlightSpan],
+    first_col: usize,
+    col_end: usize,
+) -> Vec<FrameSpan> {
+    let mut clipped = Vec::with_capacity(raw.len());
+    for span in raw {
+        if span.end_col <= first_col || span.start_col >= col_end {
+            continue;
+        }
+        let s = span.start_col.max(first_col) - first_col;
+        let e = span.end_col.min(col_end) - first_col;
+        if s < e {
+            clipped.push(FrameSpan {
+                start_col: s,
+                end_col: e,
+                token_kind: span.token_kind,
+                semantic_type: None,
+                semantic_modifiers: Vec::new(),
+            });
+        }
+    }
+    clipped
+}
+
+fn clip_merged_spans(
+    merged: &[crate::semantic::MergedHighlightSpan],
+    first_col: usize,
+    col_end: usize,
+) -> Vec<FrameSpan> {
+    let mut clipped = Vec::with_capacity(merged.len());
+    for span in merged {
+        if span.end_col <= first_col || span.start_col >= col_end {
+            continue;
+        }
+        let s = span.start_col.max(first_col) - first_col;
+        let e = span.end_col.min(col_end) - first_col;
+        if s < e {
+            clipped.push(FrameSpan {
+                start_col: s,
+                end_col: e,
+                token_kind: span.syntax_kind,
+                semantic_type: span.semantic_type,
+                semantic_modifiers: span.modifiers.clone(),
+            });
+        }
+    }
+    clipped
 }
 
 fn detect_scripts_block_state(doc: &Document, before_line_idx: usize) -> bool {
@@ -1776,5 +1914,105 @@ mod tests {
         // A single undo reverts BOTH the completion and the auto-import!
         assert!(session.undo());
         assert_eq!(session.text(), original);
+    }
+
+    #[test]
+    fn records_incremental_change_journal_with_utf8_and_utf16_columns_for_emoji_and_cjk() {
+        let mut session = EditorSession::from_text("const 🚀 = 日本語(e\u{0301});\nlet next = 1;\n");
+        session.set_language(LanguageId::TypeScript);
+        assert!(!session.has_pending_changes());
+
+        // Replace `日本語` on line 1 (1-based scalar cols 11..14) with `sum`
+        session.replace_pos_range(EditorPosition::new(1, 11), EditorPosition::new(1, 14), "sum");
+        let events = session.drain_pending_changes();
+        assert_eq!(events.len(), 1);
+        let DocumentMutationEvent::Incremental { changes } = &events[0] else {
+            panic!("expected incremental mutation");
+        };
+        assert_eq!(changes.len(), 1);
+        let c = &changes[0];
+        // "const " (6 bytes, 6 u16, 6 chars) + "🚀" (4 bytes, 2 u16, 1 char) + " = " (3 bytes, 3 u16, 3 chars)
+        assert_eq!(c.start_line, 0);
+        assert_eq!(c.start_col, 10);
+        assert_eq!(c.start_utf8_col, 13);
+        assert_eq!(c.start_utf16_col, 11);
+        // "日本語" = 3 chars, 9 UTF-8 bytes, 3 UTF-16 code units
+        assert_eq!(c.end_line, 0);
+        assert_eq!(c.end_col, 13);
+        assert_eq!(c.end_utf8_col, 22);
+        assert_eq!(c.end_utf16_col, 14);
+        assert_eq!(c.new_text, "sum");
+
+        // Undo & Redo must also emit exact incremental change records
+        assert!(session.undo());
+        let undo_events = session.drain_pending_changes();
+        assert_eq!(undo_events.len(), 1);
+        let DocumentMutationEvent::Incremental {
+            changes: undo_changes,
+        } = &undo_events[0]
+        else {
+            panic!("expected undo incremental mutation");
+        };
+        assert_eq!(undo_changes[0].new_text, "日本語");
+        assert_eq!(undo_changes[0].start_utf16_col, 11);
+        assert_eq!(undo_changes[0].end_utf16_col, 14);
+
+        assert!(session.redo());
+        let redo_events = session.drain_pending_changes();
+        assert_eq!(redo_events.len(), 1);
+    }
+
+    #[test]
+    fn merges_semantic_tokens_into_viewport_frame_with_emoji_offsets_and_clipping() {
+        let mut session = EditorSession::from_text("const 🚀 = deprecatedFn(param);\nconst ok = 1;\n");
+        session.set_language(LanguageId::TypeScript);
+
+        // Scalar columns on line 0: "const " (6) + "🚀" (1) + " = " (3) = 10 -> "deprecatedFn" is 10..22
+        session.set_semantic_tokens(vec![
+            SemanticTokenSpan {
+                line: 0,
+                start_col: 10,
+                length: 12,
+                token_type: SemanticTokenType::Function,
+                modifiers: vec![SemanticTokenModifier::Deprecated],
+            },
+            SemanticTokenSpan {
+                line: 0,
+                start_col: 23,
+                length: 5,
+                token_type: SemanticTokenType::Parameter,
+                modifiers: vec![SemanticTokenModifier::Readonly],
+            },
+        ]);
+
+        let frame = session.viewport_frame(1, 5, 0, 80);
+        let fn_span = frame.spans[0]
+            .iter()
+            .find(|s| s.start_col == 10 && s.end_col == 22)
+            .expect("semantic function span in viewport frame");
+        assert_eq!(fn_span.semantic_type, Some(SemanticTokenType::Function));
+        assert_eq!(
+            fn_span.semantic_modifiers,
+            vec![SemanticTokenModifier::Deprecated]
+        );
+
+        let param_span = frame.spans[0]
+            .iter()
+            .find(|s| s.start_col == 23 && s.end_col == 28)
+            .expect("semantic parameter span in viewport frame");
+        assert_eq!(param_span.semantic_type, Some(SemanticTokenType::Parameter));
+        assert_eq!(
+            param_span.semantic_modifiers,
+            vec![SemanticTokenModifier::Readonly]
+        );
+
+        // Horizontal scroll clipping shifts semantic spans accurately by first_col
+        let scrolled = session.viewport_frame(1, 5, 8, 20);
+        let clipped_fn = scrolled.spans[0]
+            .iter()
+            .find(|s| s.semantic_type == Some(SemanticTokenType::Function))
+            .expect("clipped semantic span");
+        assert_eq!(clipped_fn.start_col, 2);
+        assert_eq!(clipped_fn.end_col, 14);
     }
 }

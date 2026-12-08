@@ -45,8 +45,9 @@ pub use deco::{
     Bias, Decoration, DecorationKind, DecorationOnEdit, DecorationStore, EditMap, FrameDecoration,
 };
 pub use document::{
-    CoalesceKind, Document, EditChange, EditDelta, EditTransaction, EditorPosition, EncodingKind,
-    LineEnding, UndoStack, decode_bytes, detect_line_ending, encode_text,
+    CoalesceKind, Document, DocumentChangeRecord, DocumentMutationEvent, EditChange, EditDelta,
+    EditTransaction, EditorPosition, EncodingKind, LineEnding, UndoStack, decode_bytes,
+    detect_line_ending, encode_text,
 };
 pub use expected_type::{
     ExpectedTypeCategory, ExpectedTypeContextKind, ExpectedTypeHint, analyze_expected_type,
@@ -95,8 +96,9 @@ pub use semantic::{
     convert_syntax, decode_semantic_tokens_data, merge_semantic_over_syntax, plan_move_symbol,
 };
 pub use session::{
-    BatchTextEdit, Caret, EditorSession, FrameLine, IndentStyle, ScrollOffset, ViewportFrame,
-    grapheme_display_width, next_grapheme_col, prev_grapheme_col, slice_visible_columns,
+    BatchTextEdit, Caret, EditorSession, FrameLine, FrameSpan, IndentStyle, ScrollOffset,
+    ViewportFrame, grapheme_display_width, next_grapheme_col, prev_grapheme_col,
+    slice_visible_columns,
 };
 pub use snippets::{
     LiveTemplateEntry, ParsedSnippet, SnippetContext, SnippetTabstopGroup, SnippetTabstopRange,
