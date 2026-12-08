@@ -155,14 +155,24 @@ pub fn oauth_keychain_account(server_id: &str, url: &str) -> String {
     format!("DC_MCP_OAUTH_{}", digest[..20].to_ascii_uppercase())
 }
 
-/// Returns `true` if `host` refers to the local loopback interface.
+/// Returns `true` if `host` refers to the local loopback interface (`localhost`, IPv4 `127.0.0.0/8`
+/// via [`std::net::Ipv4Addr::is_loopback`], or IPv6 `::1` via [`std::net::Ipv6Addr::is_loopback`]).
 pub fn is_loopback_host(host: &str) -> bool {
     let lower = host.trim().to_ascii_lowercase();
-    lower == "localhost"
-        || lower == "127.0.0.1"
-        || lower == "::1"
-        || lower == "[::1]"
-        || lower.starts_with("127.")
+    if lower == "localhost" {
+        return true;
+    }
+    let unbracketed = lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&lower);
+    if let Ok(v4) = unbracketed.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback();
+    }
+    if let Ok(v6) = unbracketed.parse::<std::net::Ipv6Addr>() {
+        return v6.is_loopback();
+    }
+    false
 }
 
 /// Validates that an MCP / OAuth endpoint URL uses `https://`, or `http://` strictly for loopback
@@ -714,6 +724,52 @@ mod tests {
             "http://192.168.1.50:8080"
         )));
         assert!(!validate_ide_server_origin(Some("file:///etc/passwd")));
+        assert!(!validate_ide_server_origin(Some("http://127.evil.com")));
+        assert!(!validate_ide_server_origin(Some(
+            "https://127.0.0.1.nip.io:8080"
+        )));
+        assert!(!validate_ide_server_origin(Some(
+            "http://localhost.evil.com"
+        )));
+    }
+
+    #[test]
+    fn loopback_host_and_url_validation_reject_lookalike_domains() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.1.1"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+
+        for spoofed in [
+            "127.evil.com",
+            "127.0.0.1.nip.io",
+            "127.0.0.1.evil.example",
+            "localhost.evil.com",
+            "[::1].evil.com",
+            "127.0.0.999",
+            "192.168.1.1",
+            "0.0.0.0",
+        ] {
+            assert!(
+                !is_loopback_host(spoofed),
+                "is_loopback_host must reject spoofed host '{spoofed}'"
+            );
+            assert!(
+                !validate_ide_server_origin(Some(&format!("http://{spoofed}:1460"))),
+                "validate_ide_server_origin must reject spoofed origin '{spoofed}'"
+            );
+            assert!(
+                validate_mcp_url(&format!("http://{spoofed}:8080/mcp")).is_err(),
+                "validate_mcp_url must reject insecure http:// for spoofed host '{spoofed}'"
+            );
+        }
+
+        assert!(validate_mcp_url("http://127.0.0.1:8080/mcp").is_ok());
+        assert!(validate_mcp_url("http://localhost:8080/mcp").is_ok());
+        assert!(validate_mcp_url("http://[::1]:8080/mcp").is_ok());
+        assert!(validate_mcp_url("https://mcp.example.com/mcp").is_ok());
     }
 
     #[test]

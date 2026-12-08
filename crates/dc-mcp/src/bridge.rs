@@ -347,3 +347,61 @@ async fn read_stdio_jsonrpc_message<R: AsyncBufRead + Unpin>(
         return Ok(Some(trimmed.to_string()));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security::write_ide_mcp_lockfile;
+    use tempfile::TempDir;
+
+    #[test]
+    fn discover_running_ide_mcp_server_rejects_loopback_lookalike_domains() {
+        let dir = TempDir::new().expect("tempdir");
+        for bad_url in [
+            "http://127.evil.com:49999/mcp",
+            "http://127.0.0.1.nip.io:49999/mcp",
+            "https://127.evil.com:49999/mcp",
+            "https://127.0.0.1.nip.io:49999/mcp",
+            "https://localhost.evil.example/mcp",
+        ] {
+            let lock_path = dir.path().join("ide-mcp-server.json");
+            let lock = IdeMcpLockfile {
+                pid: 42,
+                port: 49999,
+                url: bad_url.to_string(),
+                token: "test-token-0123456789abcdef".to_string(),
+                protocol_version: MCP_LATEST_PROTOCOL_VERSION.to_string(),
+                workspace_root: None,
+                started_at_ms: 1000,
+            };
+            write_ide_mcp_lockfile(&lock_path, &lock).expect("write lockfile");
+            let err = discover_running_ide_mcp_server(&lock_path).expect_err(&format!(
+                "discover_running_ide_mcp_server must reject '{bad_url}'"
+            ));
+            assert!(
+                matches!(
+                    err.code,
+                    DcErrorCode::InvalidInput | DcErrorCode::PermissionDenied
+                ),
+                "unexpected error code {:?} for '{bad_url}': {}",
+                err.code,
+                err.message
+            );
+        }
+
+        // Valid loopback lockfile succeeds
+        let ok_path = dir.path().join("ok-lock.json");
+        let ok_lock = IdeMcpLockfile {
+            pid: 42,
+            port: 49999,
+            url: "http://127.0.0.1:49999/mcp".to_string(),
+            token: "test-token-0123456789abcdef".to_string(),
+            protocol_version: MCP_LATEST_PROTOCOL_VERSION.to_string(),
+            workspace_root: None,
+            started_at_ms: 1000,
+        };
+        write_ide_mcp_lockfile(&ok_path, &ok_lock).expect("write ok lock");
+        let loaded = discover_running_ide_mcp_server(&ok_path).expect("valid loopback lock");
+        assert_eq!(loaded.url, ok_lock.url);
+    }
+}

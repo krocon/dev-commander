@@ -22,13 +22,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot, watch};
 
+const MAX_REQUEST_LINE_BYTES: usize = 4096;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_HEADER_COUNT: usize = 64;
+const MAX_CHUNK_LINE_BYTES: usize = 128;
 const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CALL_LOG_ENTRIES: usize = 200;
 const APPROVAL_TIMEOUT_SECS: u64 = 120;
 
@@ -464,12 +467,14 @@ struct SharedServerState {
     pending_approvals: AsyncMutex<HashMap<String, oneshot::Sender<bool>>>,
     sse_tx: broadcast::Sender<String>,
     ui_event_tx: broadcast::Sender<IdeMcpServerEvent>,
+    shutdown_watch: watch::Sender<bool>,
 }
 
 impl SharedServerState {
     fn new() -> Self {
         let (sse_tx, _) = broadcast::channel(64);
         let (ui_event_tx, _) = broadcast::channel(128);
+        let (shutdown_watch, _) = watch::channel(false);
         Self {
             allow_write_tools: AtomicBool::new(false),
             total_calls: AtomicU64::new(0),
@@ -480,6 +485,7 @@ impl SharedServerState {
             pending_approvals: AsyncMutex::new(HashMap::new()),
             sse_tx,
             ui_event_tx,
+            shutdown_watch,
         }
     }
 }
@@ -576,8 +582,15 @@ impl IdeMcpServerManager {
                 .map(|p| p.to_string_lossy().into_owned()),
             started_at_ms: current_epoch_ms(),
         };
-        write_ide_mcp_lockfile(&lockfile_path, &lockfile)?;
+        let lock_path_for_write = lockfile_path.clone();
+        let lockfile_for_write = lockfile.clone();
+        tokio::task::spawn_blocking(move || {
+            write_ide_mcp_lockfile(&lock_path_for_write, &lockfile_for_write)
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
 
+        let _ = self.shared.shutdown_watch.send_replace(false);
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let shared_for_task = Arc::clone(&self.shared);
         let token_for_task = Arc::new(token.clone());
@@ -635,13 +648,19 @@ impl IdeMcpServerManager {
 
     /// Stops the running IDE MCP Server cleanly and removes its discovery lockfile.
     pub async fn stop(&self) -> IdeMcpServerStatus {
+        let _ = self.shared.shutdown_watch.send_replace(true);
         let handle = self.running.lock().await.take();
         if let Some(mut h) = handle {
             if let Some(tx) = h.shutdown_tx.take() {
                 let _ = tx.send(());
             }
             h.server_task.abort();
-            remove_ide_mcp_lockfile_if_owned(&h.lockfile_path, &h.token);
+            let lock_path = h.lockfile_path;
+            let lock_token = h.token;
+            let _ = tokio::task::spawn_blocking(move || {
+                remove_ide_mcp_lockfile_if_owned(&lock_path, &lock_token);
+            })
+            .await;
         }
         if let Ok(mut info) = self.cleanup_info.lock() {
             *info = None;
@@ -669,6 +688,7 @@ impl IdeMcpServerManager {
 
     /// Synchronous cleanup invoked on Tauri `RunEvent::Exit` and `Drop`.
     pub fn stop_sync(&self) {
+        let _ = self.shared.shutdown_watch.send_replace(true);
         if let Ok(mut info) = self.cleanup_info.lock()
             && let Some((path, token)) = info.take()
         {
@@ -893,21 +913,50 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong,
+    Timeout,
+    IoError,
+}
+
+/// Reads a single `\n`-terminated UTF-8 line from `reader` with a hard pre-allocation byte cap
+/// (`take(max_bytes + 1)`) and an async read timeout to defend against slowloris / unbounded-line DoS.
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout_dur: Duration,
+) -> BoundedLine {
+    let mut buf = String::new();
+    let limit = max_bytes.saturating_add(1) as u64;
+    let res = tokio::time::timeout(timeout_dur, reader.take(limit).read_line(&mut buf)).await;
+    match res {
+        Err(_) => BoundedLine::Timeout,
+        Ok(Err(_)) => BoundedLine::IoError,
+        Ok(Ok(0)) => BoundedLine::Eof,
+        Ok(Ok(n)) => {
+            if n > max_bytes || (n == max_bytes && !buf.ends_with('\n')) {
+                BoundedLine::TooLong
+            } else {
+                BoundedLine::Line(buf)
+            }
+        }
+    }
+}
+
 async fn read_http_request(
     stream: &mut TcpStream,
 ) -> Result<ParsedHttpRequest, (u16, &'static str)> {
     let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    let n = reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|_| (400, "Failed to read request line"))?;
-    if n == 0 {
-        return Err((400, "Empty connection"));
-    }
-    if request_line.len() > 4096 {
-        return Err((414, "Request line too long"));
-    }
+    let request_line =
+        match read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES, HTTP_READ_TIMEOUT).await {
+            BoundedLine::Eof => return Err((400, "Empty connection")),
+            BoundedLine::TooLong => return Err((414, "Request line too long")),
+            BoundedLine::Timeout => return Err((408, "Request Timeout")),
+            BoundedLine::IoError => return Err((400, "Failed to read request line")),
+            BoundedLine::Line(line) => line,
+        };
 
     let mut parts = request_line.split_whitespace();
     let method = parts
@@ -924,17 +973,19 @@ async fn read_http_request(
     let mut headers = HashMap::new();
     let mut total_header_bytes = request_line.len();
     let mut header_count = 0usize;
-    let mut line = String::new();
     loop {
-        line.clear();
-        let read = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|_| (400, "Failed reading HTTP headers"))?;
-        if read == 0 {
-            break;
+        let remaining = MAX_HTTP_HEADER_BYTES.saturating_sub(total_header_bytes);
+        if remaining == 0 {
+            return Err((431, "HTTP headers too large"));
         }
-        total_header_bytes += read;
+        let line = match read_bounded_line(&mut reader, remaining, HTTP_READ_TIMEOUT).await {
+            BoundedLine::Eof => break,
+            BoundedLine::TooLong => return Err((431, "HTTP headers too large")),
+            BoundedLine::Timeout => return Err((408, "Request Timeout")),
+            BoundedLine::IoError => return Err((400, "Failed reading HTTP headers")),
+            BoundedLine::Line(l) => l,
+        };
+        total_header_bytes += line.len();
         if total_header_bytes > MAX_HTTP_HEADER_BYTES {
             return Err((431, "HTTP headers too large"));
         }
@@ -958,20 +1009,21 @@ async fn read_http_request(
 
     if is_chunked {
         loop {
-            let mut size_line = String::new();
-            let r = reader
-                .read_line(&mut size_line)
-                .await
-                .map_err(|_| (400, "Invalid chunked body"))?;
-            if r == 0 {
-                break;
-            }
+            let size_line =
+                match read_bounded_line(&mut reader, MAX_CHUNK_LINE_BYTES, HTTP_READ_TIMEOUT).await
+                {
+                    BoundedLine::Eof => break,
+                    BoundedLine::TooLong => return Err((400, "Chunk size line too long")),
+                    BoundedLine::Timeout => return Err((408, "Request Timeout")),
+                    BoundedLine::IoError => return Err((400, "Invalid chunked body")),
+                    BoundedLine::Line(l) => l,
+                };
             let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
             let chunk_size =
                 usize::from_str_radix(hex_part, 16).map_err(|_| (400, "Invalid chunk size"))?;
             if chunk_size == 0 {
-                let mut trailing = String::new();
-                let _ = reader.read_line(&mut trailing).await;
+                let _ =
+                    read_bounded_line(&mut reader, MAX_CHUNK_LINE_BYTES, HTTP_READ_TIMEOUT).await;
                 break;
             }
             if body.len().saturating_add(chunk_size) > MAX_HTTP_BODY_BYTES {
@@ -979,12 +1031,12 @@ async fn read_http_request(
             }
             let start = body.len();
             body.resize(start + chunk_size, 0);
-            reader
-                .read_exact(&mut body[start..])
+            tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_exact(&mut body[start..]))
                 .await
+                .map_err(|_| (408, "Request Timeout"))?
                 .map_err(|_| (400, "Truncated chunked payload"))?;
             let mut crlf = [0u8; 2];
-            let _ = reader.read_exact(&mut crlf).await;
+            let _ = tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_exact(&mut crlf)).await;
         }
     } else if let Some(cl_str) = headers.get("content-length") {
         let content_len = cl_str
@@ -996,9 +1048,9 @@ async fn read_http_request(
         }
         if content_len > 0 {
             body.resize(content_len, 0);
-            reader
-                .read_exact(&mut body)
+            tokio::time::timeout(HTTP_READ_TIMEOUT, reader.read_exact(&mut body))
                 .await
+                .map_err(|_| (408, "Request Timeout"))?
                 .map_err(|_| (400, "Truncated request body"))?;
         }
     }
@@ -1188,11 +1240,20 @@ async fn handle_get_mcp_sse(
     let _ = stream.flush().await;
 
     let mut rx = shared.sse_tx.subscribe();
+    let mut shutdown_rx = shared.shutdown_watch.subscribe();
+    if *shutdown_rx.borrow() {
+        return;
+    }
     let mut keepalive = tokio::time::interval(Duration::from_secs(20));
     keepalive.tick().await;
 
     loop {
         tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
             msg = rx.recv() => {
                 match msg {
                     Ok(payload) => {
@@ -1574,6 +1635,37 @@ async fn handle_tools_call(
     };
 
     let read_only = spec.descriptor.read_only;
+    // Git subprocess tools spawn `git` and must remain blocked in Restricted Mode (consistent
+    // with all `git_*` IPC commands against `.git/config` filter/hook attacks).
+    if matches!(
+        tool_name,
+        "ide_git_status" | "ide_git_diff" | "ide_git_log" | "ide_git_blame"
+    ) {
+        let trusted = host
+            .active_workspace_root()
+            .is_some_and(|ws| host.is_workspace_trusted(&ws));
+        if !trusted {
+            let msg = format!(
+                "Tool '{tool_name}' blocked: git subprocess execution is disabled in Restricted Mode."
+            );
+            record_call_log(
+                shared,
+                &sid,
+                &client_name,
+                tool_name,
+                true,
+                started,
+                IdeMcpCallStatus::Denied,
+                Some(msg.clone()),
+            )
+            .await;
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32001, "message": msg }
+            });
+        }
+    }
     if !read_only {
         // 1. Write-tools opt-in check
         if !shared.allow_write_tools.load(Ordering::SeqCst) {
@@ -1810,6 +1902,7 @@ fn http_reason(code: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
+        408 => "Request Timeout",
         413 => "Payload Too Large",
         414 => "URI Too Long",
         431 => "Request Header Fields Too Large",

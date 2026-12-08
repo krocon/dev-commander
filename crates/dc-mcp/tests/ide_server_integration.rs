@@ -305,7 +305,7 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
     .await
     .expect("client must receive live notifications/tools/list_changed over GET SSE");
 
-    // In Restricted Mode (`trusted == false`), write tool MUST still be blocked!
+    // In Restricted Mode (`trusted == false`), write tool AND git subprocess tools MUST be blocked!
     host.trusted.store(false, Ordering::SeqCst);
     let restricted_err = authed_client
         .call_tool(
@@ -316,6 +316,18 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
         .await
         .expect_err("write tool must fail in Restricted Mode");
     assert!(restricted_err.message.contains("Restricted Mode"));
+
+    let git_status_restricted = authed_client
+        .call_tool("ide-self", "ide_git_status", json!({}))
+        .await
+        .expect_err("ide_git_status must fail in Restricted Mode");
+    assert!(git_status_restricted.message.contains("Restricted Mode"));
+
+    let git_diff_restricted = authed_client
+        .call_tool("ide-self", "ide_git_diff", json!({}))
+        .await
+        .expect_err("ide_git_diff must fail in Restricted Mode");
+    assert!(git_diff_restricted.message.contains("Restricted Mode"));
 
     // Restore trust -> approval gate fires -> test Approve flow!
     host.trusted.store(true, Ordering::SeqCst);
@@ -418,7 +430,80 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
     drop(client_write);
     bridge_task.await.expect("bridge join").expect("bridge ok");
 
-    // 4. Clean shutdown removes lockfile
+    // 4. Hardened HTTP parser: oversized request line / header line without '\n' must be rejected
+    //    immediately with 414 / 431 without unbounded allocation.
+    {
+        let mut raw_req_stream = tokio::net::TcpStream::connect(("127.0.0.1", lock.port))
+            .await
+            .expect("connect raw tcp for oversized request line");
+        let huge_req_line = format!("POST /{} HTTP/1.1", "A".repeat(10_000));
+        raw_req_stream
+            .write_all(huge_req_line.as_bytes())
+            .await
+            .expect("write huge request line");
+        let _ = raw_req_stream.flush().await;
+        let mut resp_line = String::new();
+        let mut br = BufReader::new(raw_req_stream);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            br.read_line(&mut resp_line),
+        )
+        .await
+        .expect("oversized request line must respond promptly")
+        .expect("read status");
+        assert!(
+            resp_line.contains("414"),
+            "expected HTTP 414 for oversized request line without newline, got: {resp_line}"
+        );
+    }
+    {
+        let mut raw_hdr_stream = tokio::net::TcpStream::connect(("127.0.0.1", lock.port))
+            .await
+            .expect("connect raw tcp for oversized header line");
+        let mut payload = String::from("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Overflow: ");
+        payload.push_str(&"B".repeat(20_000));
+        raw_hdr_stream
+            .write_all(payload.as_bytes())
+            .await
+            .expect("write huge header line");
+        let _ = raw_hdr_stream.flush().await;
+        let mut resp_line = String::new();
+        let mut br = BufReader::new(raw_hdr_stream);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            br.read_line(&mut resp_line),
+        )
+        .await
+        .expect("oversized header line must respond promptly")
+        .expect("read status");
+        assert!(
+            resp_line.contains("431"),
+            "expected HTTP 431 for oversized header line without newline, got: {resp_line}"
+        );
+    }
+
+    // 5. Open a raw GET /mcp SSE stream and verify `server.stop()` closes it immediately (< 2s)
+    //    rather than hanging until the 20s keepalive interval.
+    let mut sse_stream = tokio::net::TcpStream::connect(("127.0.0.1", lock.port))
+        .await
+        .expect("connect raw sse");
+    let sse_req = format!(
+        "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: text/event-stream\r\nAuthorization: Bearer {}\r\n\r\n",
+        lock.port, lock.token
+    );
+    sse_stream
+        .write_all(sse_req.as_bytes())
+        .await
+        .expect("write sse req");
+    let mut sse_reader = BufReader::new(sse_stream);
+    let mut sse_first = String::new();
+    sse_reader
+        .read_line(&mut sse_first)
+        .await
+        .expect("read sse status");
+    assert!(sse_first.contains("200"), "SSE must connect with 200 OK");
+
+    // 6. Clean shutdown removes lockfile AND terminates open SSE immediately
     let _ = authed_client.stop_server("ide-self").await;
     let stopped = server.stop().await;
     assert!(!stopped.running);
@@ -426,4 +511,17 @@ async fn ide_server_auth_origin_live_tools_approval_and_stdio_bridge() {
         !lock_path.exists(),
         "lockfile must be removed on server stop"
     );
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = sse_reader.read_line(&mut line).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("open GET /mcp SSE stream must terminate promptly on server.stop()");
 }

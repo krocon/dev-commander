@@ -624,3 +624,39 @@ async fn project_mcp_server_requires_approval_and_blocks_restricted_mode() {
         .expect_err("unapproved project MCP server must be blocked");
     assert!(unapproved_err.message.contains("approval"));
 }
+
+#[tokio::test]
+async fn oauth_outcome_notifications_emit_status_on_success_and_error() {
+    let mgr = McpClientManager::new();
+    let mut events = mgr.subscribe_events();
+
+    mgr.notify_oauth_outcome("oauth-srv", Ok(())).await;
+    let ok_ev = events.recv().await.expect("ok oauth event");
+    match ok_ev {
+        McpClientEvent::ServerStatusChanged { status } => {
+            assert_eq!(status.server_id, "oauth-srv");
+            assert!(status.oauth_authenticated);
+            assert!(status.last_error.is_none());
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    mgr.notify_oauth_outcome(
+        "oauth-srv",
+        Err(dc_core::DcError::new(
+            dc_core::DcErrorCode::PermissionDenied,
+            "OAuth state mismatch",
+        )),
+    )
+    .await;
+    let err_ev = events.recv().await.expect("err oauth event");
+    match err_ev {
+        McpClientEvent::ServerStatusChanged { status } => {
+            assert_eq!(status.server_id, "oauth-srv");
+            assert!(!status.oauth_authenticated);
+            assert_eq!(status.health, dc_mcp::McpServerHealth::Error);
+            assert_eq!(status.last_error.as_deref(), Some("OAuth state mismatch"));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}

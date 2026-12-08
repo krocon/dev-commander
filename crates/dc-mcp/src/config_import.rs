@@ -368,16 +368,16 @@ pub fn scan_external_mcp_imports_from_paths(
 }
 
 /// Minimal JSONC cleaner (strips `//` and `/* */` comments outside strings and trailing commas)
-/// so `.vscode/mcp.json` files with comments parse reliably.
+/// so `.vscode/mcp.json` files with comments and full UTF-8 characters parse reliably.
 fn strip_jsonc_comments_and_trailing_commas(input: &str) -> String {
-    let bytes = input.as_bytes();
+    let input_chars: Vec<char> = input.chars().collect();
     let mut no_comments = String::with_capacity(input.len());
     let mut i = 0usize;
     let mut in_string = false;
     let mut escaped = false;
 
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
+    while i < input_chars.len() {
+        let ch = input_chars[i];
         if in_string {
             no_comments.push(ch);
             if escaped {
@@ -396,19 +396,20 @@ fn strip_jsonc_comments_and_trailing_commas(input: &str) -> String {
             i += 1;
             continue;
         }
-        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        if ch == '/' && i + 1 < input_chars.len() && input_chars[i + 1] == '/' {
             i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < input_chars.len() && input_chars[i] != '\n' {
                 i += 1;
             }
             continue;
         }
-        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if ch == '/' && i + 1 < input_chars.len() && input_chars[i + 1] == '*' {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            while i + 1 < input_chars.len() && !(input_chars[i] == '*' && input_chars[i + 1] == '/')
+            {
                 i += 1;
             }
-            i = (i + 2).min(bytes.len());
+            i = (i + 2).min(input_chars.len());
             continue;
         }
         no_comments.push(ch);
@@ -607,6 +608,68 @@ mod tests {
                 .headers
                 .get("Authorization")
                 .is_some_and(|v| v.contains("${") && !v.contains("raw-secret-token"))
+        );
+    }
+
+    #[test]
+    fn jsonc_parser_preserves_utf8_umlauts_and_unicode_punctuation() {
+        let cfg_dir = TempDir::new().expect("cfg");
+        let ws = TempDir::new().expect("ws");
+        std::fs::create_dir_all(ws.path().join(".vscode")).expect("mkdir .vscode");
+
+        // `.vscode/mcp.json` with German umlauts & em-dash in comments, server names, and paths
+        std::fs::write(
+            ws.path().join(".vscode/mcp.json"),
+            r#"{
+              // Überprüfung — Konfiguration für äöüß-Werkzeuge
+              /* Mehrzeiliger Kommentar: Straße, Öl, Übung — gültig */
+              "servers": {
+                "Überprüfung-äöüß": {
+                  "type": "stdio",
+                  "command": "node",
+                  "args": ["./werkzeuge/prüfer-äöüß—v1.mjs"],
+                },
+              },
+            }"#,
+        )
+        .expect("write .vscode/mcp.json");
+
+        // `.mcp.json` with UTF-8 server name & path
+        std::fs::write(
+            ws.path().join(".mcp.json"),
+            r#"{
+              "mcpServers": {
+                "Büro-Suche — äöüß": {
+                  "command": "python3",
+                  "args": ["./skripte/überprüfung_ß.py"]
+                }
+              }
+            }"#,
+        )
+        .expect("write .mcp.json");
+
+        let entries = discover_project_mcp_servers(cfg_dir.path(), ws.path(), true)
+            .expect("discover utf-8 project mcp configs");
+        assert_eq!(entries.len(), 2);
+
+        let vscode_entry = entries
+            .iter()
+            .find(|e| e.source_file == ".vscode/mcp.json")
+            .expect("vscode entry");
+        assert_eq!(vscode_entry.config.name, "Überprüfung-äöüß");
+        assert_eq!(
+            vscode_entry.config.args,
+            vec!["./werkzeuge/prüfer-äöüß—v1.mjs".to_string()]
+        );
+
+        let root_entry = entries
+            .iter()
+            .find(|e| e.source_file == ".mcp.json")
+            .expect("root entry");
+        assert_eq!(root_entry.config.name, "Büro-Suche — äöüß");
+        assert_eq!(
+            root_entry.config.args,
+            vec!["./skripte/überprüfung_ß.py".to_string()]
         );
     }
 }

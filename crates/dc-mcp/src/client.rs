@@ -170,6 +170,123 @@ impl McpClientManager {
         delete_oauth_token_record(self.secret_store.as_ref(), &config.id, url)
     }
 
+    /// Updates cached session/error state after a background OAuth 2.1 flow finishes and emits
+    /// `McpClientEvent::ServerStatusChanged` to the UI on both success and failure.
+    pub async fn notify_oauth_outcome(&self, server_id: &str, outcome: DcResult<()>) {
+        let maybe_session = self.sessions.lock().await.get(server_id).cloned();
+        match outcome {
+            Ok(()) => {
+                self.last_errors.lock().await.remove(server_id);
+                if let Some(session) = maybe_session {
+                    {
+                        let mut meta = session.meta.write().await;
+                        meta.oauth_authenticated = true;
+                        meta.last_error = None;
+                    }
+                    let status = self.snapshot_session(&session).await;
+                    let _ = self
+                        .event_tx
+                        .send(McpClientEvent::ServerStatusChanged { status });
+                } else {
+                    let status = McpServerStatus {
+                        server_id: server_id.to_string(),
+                        transport: McpTransportKind::StreamableHttp,
+                        health: McpServerHealth::Stopped,
+                        server_name: None,
+                        server_version: None,
+                        protocol_version: None,
+                        tool_count: 0,
+                        resource_count: 0,
+                        prompt_count: 0,
+                        oauth_authenticated: true,
+                        last_error: None,
+                        recent_stderr: Vec::new(),
+                    };
+                    let _ = self
+                        .event_tx
+                        .send(McpClientEvent::ServerStatusChanged { status });
+                }
+            }
+            Err(err) => {
+                let clean_err = redact_secrets_in_text(&err.message);
+                self.last_errors
+                    .lock()
+                    .await
+                    .insert(server_id.to_string(), clean_err.clone());
+                if let Some(session) = maybe_session {
+                    {
+                        let mut meta = session.meta.write().await;
+                        meta.oauth_authenticated = false;
+                        meta.last_error = Some(clean_err);
+                    }
+                    let status = self.snapshot_session(&session).await;
+                    let _ = self
+                        .event_tx
+                        .send(McpClientEvent::ServerStatusChanged { status });
+                } else {
+                    let status = McpServerStatus {
+                        server_id: server_id.to_string(),
+                        transport: McpTransportKind::StreamableHttp,
+                        health: McpServerHealth::Error,
+                        server_name: None,
+                        server_version: None,
+                        protocol_version: None,
+                        tool_count: 0,
+                        resource_count: 0,
+                        prompt_count: 0,
+                        oauth_authenticated: false,
+                        last_error: Some(clean_err),
+                        recent_stderr: Vec::new(),
+                    };
+                    let _ = self
+                        .event_tx
+                        .send(McpClientEvent::ServerStatusChanged { status });
+                }
+            }
+        }
+    }
+
+    /// Updates cached session state after OAuth logout and emits `ServerStatusChanged`.
+    pub async fn notify_oauth_logged_out(&self, server_id: &str) {
+        let maybe_session = self.sessions.lock().await.get(server_id).cloned();
+        if let Some(session) = maybe_session {
+            session.meta.write().await.oauth_authenticated = false;
+            let status = self.snapshot_session(&session).await;
+            let _ = self
+                .event_tx
+                .send(McpClientEvent::ServerStatusChanged { status });
+        } else {
+            let status = self.server_status(server_id).await;
+            let _ = self
+                .event_tx
+                .send(McpClientEvent::ServerStatusChanged { status });
+        }
+    }
+
+    /// Best-effort synchronous teardown for Tauri `RunEvent::Exit` and `Drop`,
+    /// terminating spawned stdio child processes and aborting background SSE/reader tasks.
+    pub fn stop_all_sync(&self) {
+        if let Ok(mut guard) = self.sessions.try_lock() {
+            for (_, session) in guard.drain() {
+                match &session.runtime {
+                    TransportRuntime::Stdio(stdio) => {
+                        stdio.reader_task.abort();
+                        if let Ok(mut child) = stdio.child.try_lock() {
+                            let _ = child.start_kill();
+                        }
+                    }
+                    TransportRuntime::Http(http) => {
+                        if let Ok(mut task_guard) = http.sse_task.try_lock()
+                            && let Some(task) = task_guard.take()
+                        {
+                            task.abort();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Resolves a pending `elicitation/create` prompt from the UI.
     pub async fn respond_elicitation(
         &self,
@@ -1165,6 +1282,12 @@ impl McpClientManager {
                     format!("MCP server '{server_id}' is not running; start it first"),
                 )
             })
+    }
+}
+
+impl Drop for McpClientManager {
+    fn drop(&mut self) {
+        self.stop_all_sync();
     }
 }
 
