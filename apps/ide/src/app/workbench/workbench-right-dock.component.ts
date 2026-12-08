@@ -59,8 +59,10 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           [initialTab]="wb.aiAgentInitialTab()"
           [workspaceName]="wb.activeProjectName()"
           [workspaceRoot]="wb.activeProjectRoot()"
+          [activeFilePath]="wb.activeFileDisplayPath()"
           (openLocation)="wb.onAiAgentOpenLocation($event)"
           (openDiffReview)="wb.onAiAgentDiffReview($event)"
+          (filesModified)="wb.onAiAgentFilesModified($event)"
           (openAiSetupRequested)="wb.ensureRightTool('ai')"
         />
       } @placeholder {

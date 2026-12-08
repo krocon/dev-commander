@@ -25,6 +25,7 @@ import {
   AiAssistantService,
   AiCodeApplyRequest,
   AiDiffReviewRequest,
+  AiDiskFileSyncEvent,
   AnalysisLocationEvent,
   AnalysisPanelTab,
   ArchOpenLocationEvent,
@@ -6523,7 +6524,56 @@ export class IdeWorkbenchController {
   }
 
   onAiAgentOpenLocation(loc: AiAgentLocationEvent): void {
-    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1);
+    void this.openFileInEditor(loc.filePath, loc.line, loc.column ?? 1).then(async () => {
+      await this.refreshOpenEditorBuffersForPaths([{ filePath: loc.filePath }]);
+    });
+  }
+
+  onAiAgentFilesModified(events: readonly AiDiskFileSyncEvent[]): void {
+    void this.refreshOpenEditorBuffersForPaths(events);
+  }
+
+  private async refreshOpenEditorBuffersForPaths(
+    events: readonly AiDiskFileSyncEvent[],
+  ): Promise<void> {
+    const editor = this.editorRef();
+    if (!editor || events.length === 0) {
+      return;
+    }
+    const openBuffers = editor.buffers();
+    if (openBuffers.length === 0) {
+      return;
+    }
+    for (const ev of events) {
+      const targetNorm = ev.filePath.replace(/\\/g, '/');
+      const relNorm = ev.relPath ? ev.relPath.replace(/\\/g, '/') : '';
+      const matching = openBuffers.filter((b) => {
+        const bp = (b.path ?? '').replace(/\\/g, '/');
+        if (!bp) return false;
+        return (
+          bp === targetNorm ||
+          (relNorm.length > 0 && (bp.endsWith(`/${relNorm}`) || bp === relNorm)) ||
+          targetNorm.endsWith(`/${bp}`)
+        );
+      });
+      if (matching.length === 0) {
+        continue;
+      }
+      let nextText = ev.content;
+      if (nextText === undefined) {
+        try {
+          nextText = await this.backend.readTextFile(matching[0].path ?? ev.filePath);
+        } catch {
+          continue;
+        }
+      }
+      for (const buf of matching) {
+        await editor.reloadBufferContent(buf.id, nextText);
+        if (this.activeEditorBuffer()?.id === buf.id) {
+          this.activeBufferText.set(nextText);
+        }
+      }
+    }
   }
 
   onAiAgentDiffReview(req: AiDiffReviewRequest): void {

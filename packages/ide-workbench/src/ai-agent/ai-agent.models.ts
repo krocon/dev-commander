@@ -201,6 +201,15 @@ export interface AiChangeSetFile {
   readonly originalContent: string;
   readonly proposedContent: string;
   readonly hunks: readonly AiChangeSetHunk[];
+  /** `true` when an external ACP agent already wrote `proposedContent` to disk before review. */
+  readonly preAppliedOnDisk?: boolean;
+  readonly existedBefore?: boolean;
+}
+
+export interface AiDiskFileSyncEvent {
+  readonly filePath: string;
+  readonly relPath?: string;
+  readonly content?: string;
 }
 
 export type AiReviewCategory =
@@ -321,6 +330,8 @@ export interface BackendAiFilePatch {
   readonly removedLines: number;
   readonly hunks: readonly BackendAiPatchHunk[];
   readonly status: 'pending' | 'accepted' | 'rejected' | 'edited';
+  readonly preAppliedOnDisk?: boolean;
+  readonly existedBefore?: boolean | null;
 }
 
 /** Rust `dc_ai::AiChangeSet` wire contract. */
@@ -569,6 +580,16 @@ export interface AcpToolLocationDto {
   readonly line?: number | null;
 }
 
+export interface AcpDiffHunkDto {
+  readonly id: string;
+  readonly oldStart: number;
+  readonly oldLines: number;
+  readonly newStart: number;
+  readonly newLines: number;
+  readonly oldText: string;
+  readonly newText: string;
+}
+
 export interface AcpDiffItem {
   readonly path: string;
   readonly relPath: string;
@@ -576,6 +597,9 @@ export interface AcpDiffItem {
   readonly newText: string;
   readonly addedLines: number;
   readonly removedLines: number;
+  readonly hunks?: readonly AcpDiffHunkDto[];
+  readonly existedBefore?: boolean;
+  readonly appliedToDisk?: boolean;
   readonly toolCallId?: string | null;
 }
 

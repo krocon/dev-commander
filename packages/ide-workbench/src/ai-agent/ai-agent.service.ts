@@ -31,9 +31,11 @@ import {
   AgentTranscriptEntry,
   AiAgentLocationEvent,
   AiChangeSetFile,
+  AiChangeSetHunk,
   AiChangeSetStatus,
   AiCheckpointItem,
   AiDiffReviewRequest,
+  AiDiskFileSyncEvent,
   AiReviewFindingItem,
   AiReviewScope,
   AiReviewSeverity,
@@ -581,6 +583,7 @@ export class AiAgentService {
   readonly pendingAcpPermission = signal<AcpPermissionRequestDto | null>(null);
   readonly followAgent = signal<boolean>(true);
   readonly followLocationEvent = signal<AiAgentLocationEvent | null>(null);
+  readonly diskFilesModified = signal<readonly AiDiskFileSyncEvent[]>([]);
   readonly acpAttachments = signal<readonly AcpPromptAttachment[]>([]);
   private activeAcpSessionId: string | null = null;
   private acpTurnCounter = 0;
@@ -1426,7 +1429,13 @@ export class AiAgentService {
   }
 
   rejectFile(fileId: string): void {
+    const target = this.changeSetFiles().find((f) => f.id === fileId);
     this.updateFileStatus(fileId, 'rejected');
+    if (target?.preAppliedOnDisk && this.backend) {
+      this.statusMessage.set(`Reverting ACP edit on ${target.relPath}...`);
+      void this.applyAcceptedChanges();
+      return;
+    }
     this.statusMessage.set('Rejected proposed file edits.');
   }
 
@@ -1450,6 +1459,7 @@ export class AiAgentService {
   }
 
   revertAll(): void {
+    const hasPreApplied = this.changeSetFiles().some((f) => f.preAppliedOnDisk);
     this.changeSetFiles.update((files) =>
       files.map((file) => ({
         ...file,
@@ -1457,6 +1467,11 @@ export class AiAgentService {
         hunks: file.hunks.map((hunk) => ({ ...hunk, status: 'rejected' })),
       })),
     );
+    if (hasPreApplied && this.backend) {
+      this.statusMessage.set('Reverting pre-applied ACP edits on disk...');
+      void this.applyAcceptedChanges();
+      return;
+    }
     this.statusMessage.set('Reverted all proposed multi-file AI changes.');
   }
 
@@ -1545,6 +1560,14 @@ export class AiAgentService {
       this.statusMessage.set(
         `Applied accepted edits atomically to ${cp.files.length} file(s) (checkpoint ${cp.id}).`,
       );
+      if (cp.files.length > 0) {
+        this.diskFilesModified.set(
+          cp.files.map((f) => ({
+            filePath: this.resolveWorkspaceFilePath(ws, f.relativePath),
+            relPath: f.relativePath,
+          })),
+        );
+      }
       void this.refreshSessions();
       return true;
     } catch (err) {
@@ -1580,6 +1603,13 @@ export class AiAgentService {
         this.statusMessage.set(
           `Rolled back to checkpoint ${checkpointId} (${res.restoredFiles} file(s) restored on disk).`,
         );
+        const restoredFiles = this.changeSetFiles().map((f) => ({
+          filePath: f.filePath,
+          relPath: f.relPath,
+        }));
+        if (restoredFiles.length > 0) {
+          this.diskFilesModified.set(restoredFiles);
+        }
         void this.refreshSessions();
         return true;
       } catch (err) {
@@ -2552,6 +2582,14 @@ export class AiAgentService {
     });
   }
 
+  async adoptRemoteAcpAgent(desc: AcpAgentDescriptor): Promise<boolean> {
+    const ok = await this.addCustomAcpAgent(desc.name, desc.command, desc.args, desc.description);
+    if (ok) {
+      this.statusMessage.set(`Added "${desc.name}" from ACP Registry to your user acp.json.`);
+    }
+    return ok;
+  }
+
   async fetchAcpPublicRegistry(customUrl?: string | null): Promise<readonly AcpAgentDescriptor[]> {
     if (!this.backend?.fetchAcpPublicRegistry) {
       return [];
@@ -2779,6 +2817,7 @@ export class AiAgentService {
       const attachments = this.acpAttachments();
       this.statusMessage.set('ACP agent is processing prompt...');
       const result = await this.backend.sendAcpPrompt(sid, goal, attachments);
+      this.acpAttachments.set([]);
       this.acpTurnCounter += 1;
 
       // Flush any remaining streamed thinking/assistant text into transcript
@@ -3013,6 +3052,33 @@ export class AiAgentService {
   private ingestAcpDiff(diff: AcpDiffItem, workspaceRoot: string): void {
     const absPath = this.resolveWorkspaceFilePath(workspaceRoot, diff.path);
     const relPath = diff.relPath || diff.path;
+    const preAppliedOnDisk = diff.appliedToDisk === true;
+    const existedBefore = diff.existedBefore ?? diff.oldText.length > 0;
+    const rawHunks =
+      diff.hunks && diff.hunks.length > 0
+        ? diff.hunks
+        : [
+            {
+              id: `acp-hunk-${relPath}-1`,
+              oldStart: 1,
+              oldLines: diff.removedLines,
+              newStart: 1,
+              newLines: diff.addedLines,
+              oldText: diff.oldText,
+              newText: diff.newText,
+            },
+          ];
+
+    const uiHunks: AiChangeSetHunk[] = rawHunks.map((h) => ({
+      id: h.id,
+      header: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@ ${relPath}`,
+      oldStart: h.oldStart,
+      newStart: h.newStart,
+      linesAdded: h.newLines,
+      linesRemoved: h.oldLines,
+      status: 'pending',
+    }));
+
     const entry: AiChangeSetFile = {
       id: `acp-diff-${relPath}`,
       filePath: absPath,
@@ -3021,20 +3087,14 @@ export class AiAgentService {
       linesAdded: diff.addedLines,
       linesRemoved: diff.removedLines,
       status: 'pending',
-      summary: `ACP agent change (${relPath})`,
+      summary: preAppliedOnDisk
+        ? `ACP written to disk (${relPath}) - Accept/Reject or Hunk Review`
+        : `ACP proposed change (${relPath})`,
       originalContent: diff.oldText,
       proposedContent: diff.newText,
-      hunks: [
-        {
-          id: `acp-hunk-${relPath}-1`,
-          header: `@@ -1,${diff.removedLines} +1,${diff.addedLines} @@ ${relPath}`,
-          oldStart: 1,
-          newStart: 1,
-          linesAdded: diff.addedLines,
-          linesRemoved: diff.removedLines,
-          status: 'pending',
-        },
-      ],
+      hunks: uiHunks,
+      preAppliedOnDisk,
+      existedBefore,
     };
 
     this.changeSetFiles.update((prev) => {
@@ -3045,26 +3105,37 @@ export class AiAgentService {
       return [entry, ...prev];
     });
 
-    // Keep `lastBackendChangeSet` synchronized so Apply Accepted / Checkpoint works seamlessly.
+    if (preAppliedOnDisk) {
+      this.diskFilesModified.set([
+        {
+          filePath: absPath,
+          relPath,
+          content: diff.newText,
+        },
+      ]);
+    }
+
+    // Keep `lastBackendChangeSet` synchronized with real granular hunks + pre-write metadata
+    // so Accept, Reject, Revert All, Partial Hunk Apply, and Checkpoint Restore all work honestly.
     const backendPatch = {
       filePath: relPath,
       originalContent: diff.oldText,
       proposedContent: diff.newText,
       addedLines: diff.addedLines,
       removedLines: diff.removedLines,
-      hunks: [
-        {
-          id: entry.hunks[0].id,
-          oldStart: 1,
-          oldLines: diff.removedLines,
-          newStart: 1,
-          newLines: diff.addedLines,
-          oldText: diff.oldText,
-          newText: diff.newText,
-          status: 'pending' as const,
-        },
-      ],
+      hunks: rawHunks.map((h) => ({
+        id: h.id,
+        oldStart: h.oldStart,
+        oldLines: h.oldLines,
+        newStart: h.newStart,
+        newLines: h.newLines,
+        oldText: h.oldText,
+        newText: h.newText,
+        status: 'pending' as const,
+      })),
       status: 'pending' as const,
+      preAppliedOnDisk,
+      existedBefore,
     };
     const prevCs = this.lastBackendChangeSet;
     const existingFiles = prevCs ? prevCs.files.filter((f) => f.filePath !== relPath) : [];

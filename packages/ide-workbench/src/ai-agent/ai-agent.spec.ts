@@ -737,4 +737,246 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
     expect(modeChanges).toEqual(['ask']);
     expect(service.acpSessionInfo()?.currentModeId).toBe('ask');
   });
+
+  it('Prompt 013 Audit Fixes: granular ACP hunks, Reject/Revert disk write, slash commands, boolean config, attachments auto-clear, custom/remote registry CRUD & honest npx labels', async () => {
+    let acpListener: ((ev: import('./ai-agent.models').AcpEvent) => void) | null = null;
+    const appliedChangeSets: import('./ai-agent.models').BackendAiChangeSet[] = [];
+    const savedSettings: import('./ai-agent.models').AcpRegistrySettings[] = [];
+    const boolToggles: { configId: string; value: string; isBool: boolean | null | undefined }[] =
+      [];
+
+    const baseSession: import('./ai-agent.models').AcpSessionInfo = {
+      sessionId: 'acp-audit-1',
+      acpSessionId: 'proto-audit-1',
+      agentId: 'codex',
+      agentName: 'Codex CLI (ACP)',
+      agentVersion: '1.0.0',
+      workspaceRoot: '/tmp/ws-audit',
+      status: 'ready',
+      modes: [{ id: 'code', name: 'Code' }],
+      currentModeId: 'code',
+      configOptions: [
+        {
+          id: 'auto_lint',
+          name: 'Auto Lint',
+          kind: 'boolean',
+          currentValue: 'false',
+          choices: [],
+        },
+      ],
+      availableCommands: [{ name: 'review', description: 'Review current diff' }],
+      supportsLoadSession: true,
+      supportsEmbeddedContext: true,
+      supportsImage: false,
+      forwardedMcpServers: [],
+      stderrTail: [],
+    };
+
+    const { backend } = createFakeAiAgentBackend({
+      applyChangeSet: async (_ws, cs) => {
+        appliedChangeSets.push(cs);
+        return {
+          id: 'cp-acp-1',
+          label: 'ACP Review',
+          createdAtMs: Date.now(),
+          files: cs.files.map((f) => ({
+            relativePath: f.filePath,
+            existedBefore: f.existedBefore ?? true,
+            snapshotId: 'snap-1',
+          })),
+        };
+      },
+      listAcpAgents: async () => [
+        {
+          id: 'codex',
+          name: 'Codex CLI (ACP)',
+          description: 'Codex via npx',
+          version: null,
+          source: 'builtin',
+          command: '/usr/local/bin/npx',
+          args: ['-y', '@agentclientprotocol/codex-acp'],
+          env: {},
+          installed: false,
+          available: true,
+          resolvedBinary: '/usr/local/bin/npx',
+          installHint: 'npm i -g @agentclientprotocol/codex-acp',
+          homepage: null,
+          requiresRuntime: 'npx',
+          runtimeAvailable: true,
+          requiresWorkspaceTrust: true,
+        },
+      ],
+      saveAcpRegistrySettings: async (settings) => {
+        savedSettings.push(settings);
+        return settings;
+      },
+      fetchAcpPublicRegistry: async () => [
+        {
+          id: 'registry:acme',
+          name: 'Acme Remote Agent',
+          description: 'Remote agent from registry',
+          version: '2.0.0',
+          source: 'remoteRegistry',
+          command: 'npx',
+          args: ['-y', '@acme/acp'],
+          env: {},
+          installed: false,
+          available: true,
+          resolvedBinary: '/usr/local/bin/npx',
+          installHint: 'npx -y @acme/acp',
+          homepage: null,
+          requiresRuntime: 'npx',
+          runtimeAvailable: true,
+          requiresWorkspaceTrust: true,
+        },
+      ],
+      startAcpSession: async (sessionId, _req, onEvent) => {
+        acpListener = onEvent;
+        return { ...baseSession, sessionId };
+      },
+      sendAcpPrompt: async (sessionId) => {
+        acpListener?.({
+          kind: 'diffReported',
+          sessionId,
+          diff: {
+            path: '/tmp/ws-audit/src/app.ts',
+            relPath: 'src/app.ts',
+            oldText: 'line1\nline2\nline3\nline4\nline5\nline6\n',
+            newText: 'line1_mod\nline2\nline3\nline4\nline5\nline6_mod\n',
+            addedLines: 2,
+            removedLines: 2,
+            appliedToDisk: true,
+            existedBefore: true,
+            hunks: [
+              {
+                id: 'hunk-1',
+                oldStart: 1,
+                oldLines: 1,
+                newStart: 1,
+                newLines: 1,
+                oldText: 'line1\n',
+                newText: 'line1_mod\n',
+              },
+              {
+                id: 'hunk-2',
+                oldStart: 6,
+                oldLines: 1,
+                newStart: 6,
+                newLines: 1,
+                oldText: 'line6\n',
+                newText: 'line6_mod\n',
+              },
+            ],
+          },
+        });
+        return { sessionId, stopReason: 'end_turn', usage: null };
+      },
+      setAcpConfigOption: async (_sid, configId, value, isBool) => {
+        boolToggles.push({ configId, value, isBool });
+        return [
+          {
+            id: configId,
+            name: 'Auto Lint',
+            kind: 'boolean',
+            currentValue: value,
+            choices: [],
+          },
+        ];
+      },
+    });
+
+    TestBed.configureTestingModule({
+      imports: [AiAgentPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-audit');
+    await service.refreshAcpAgents();
+
+    const fixture = TestBed.createComponent(AiAgentPanelComponent);
+    fixture.componentRef.setInput('activeFilePath', '/tmp/ws-audit/src/app.ts');
+    const diskSyncs: unknown[] = [];
+    fixture.componentInstance.filesModified.subscribe((ev) => diskSyncs.push(ev));
+    fixture.detectChanges();
+
+    // 1. Honest `(via npx)` label when installed=false but available=true
+    const optText =
+      fixture.nativeElement.querySelector('#dc-ag-agent-select option[value="codex"]')
+        ?.textContent ?? '';
+    expect(optText).toContain('(via npx)');
+
+    service.selectAgentBackend('codex');
+    fixture.detectChanges();
+
+    // 2. Attach Active File button adds attachment; sending prompt auto-clears attachments!
+    const attachBtn = fixture.nativeElement.querySelector(
+      '#dc-ag-acp-attach-active',
+    ) as HTMLButtonElement | null;
+    expect(attachBtn).not.toBeNull();
+    attachBtn?.click();
+    fixture.detectChanges();
+    expect(service.acpAttachments().length).toBe(1);
+
+    service.runGoal('Update src/app.ts');
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(service.acpAttachments().length).toBe(0);
+    expect(service.changeSetFiles()[0]?.hunks.length).toBe(2);
+    expect(service.changeSetFiles()[0]?.preAppliedOnDisk).toBe(true);
+    expect(diskSyncs.length).toBeGreaterThan(0);
+
+    // 3. Slash command chip & boolean config option checkbox rendered and wired
+    const cmdBtn = fixture.nativeElement.querySelector(
+      '[data-acp-command="review"]',
+    ) as HTMLButtonElement | null;
+    expect(cmdBtn).not.toBeNull();
+    cmdBtn?.click();
+    expect(fixture.componentInstance.goalDraft()).toContain('/review ');
+
+    const boolCb = fixture.nativeElement.querySelector(
+      '#dc-ag-acp-bool-auto_lint',
+    ) as HTMLInputElement | null;
+    expect(boolCb).not.toBeNull();
+    if (boolCb) {
+      boolCb.checked = true;
+      boolCb.dispatchEvent(new Event('change'));
+    }
+    await flushMicrotasks();
+    expect(boolToggles).toEqual([{ configId: 'auto_lint', value: 'true', isBool: true }]);
+
+    // 4. Rejecting a pre-applied ACP diff triggers real backend applyChangeSet with preAppliedOnDisk=true
+    service.rejectFile(service.changeSetFiles()[0]!.id);
+    await flushMicrotasks();
+    expect(appliedChangeSets.length).toBe(1);
+    expect(appliedChangeSets[0]?.files[0]?.preAppliedOnDisk).toBe(true);
+    expect(appliedChangeSets[0]?.files[0]?.status).toBe('rejected');
+
+    // 5. ACP Settings drawer: MCP toggles + adopting remote registry agent + deleting custom agent
+    fixture.componentInstance.showAcpSettings.set(true);
+    await service.fetchAcpPublicRegistry();
+    fixture.detectChanges();
+
+    const adoptBtn = fixture.nativeElement.querySelector(
+      '[data-adopt-remote-id="registry:acme"]',
+    ) as HTMLButtonElement | null;
+    expect(adoptBtn).not.toBeNull();
+    adoptBtn?.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    expect(savedSettings.some((s) => 'Acme Remote Agent' in s.agentServers)).toBe(true);
+
+    const removeBtn = fixture.nativeElement.querySelector(
+      'button[aria-label="Remove custom ACP agent Acme Remote Agent"]',
+    ) as HTMLButtonElement | null;
+    expect(removeBtn).not.toBeNull();
+    removeBtn?.click();
+    await flushMicrotasks();
+    expect('Acme Remote Agent' in service.acpRegistrySettings().agentServers).toBe(false);
+  });
 });

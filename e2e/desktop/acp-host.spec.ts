@@ -69,6 +69,39 @@ test.describe('Real Desktop E2E: ACP-Host for External Agents (Prompt 013)', () 
         trusted: true,
       });
 
+      // 0. Open `src/math.ts` in the real Super-Editor BEFORE running the ACP agent
+      //    so we prove HOCH-1 (already-open buffer synchronizes immediately after ACP fs/write_text_file)!
+      await app.waitFor(
+        `
+          const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+          const srcRow = rows.find((el) => (el.textContent || '').trim() === 'src' || (el.textContent || '').includes('src'));
+          if (!srcRow) return false;
+          if (!document.querySelector('dc-project-explorer')?.textContent?.includes('math.ts')) {
+            srcRow.click();
+          }
+          return (document.querySelector('dc-project-explorer')?.textContent || '').includes('math.ts');
+        `,
+        {},
+        15_000,
+      );
+      await app.evalAsync(
+        `
+          const rows = Array.from(document.querySelectorAll('dc-project-explorer .tree-row, dc-project-explorer [role="treeitem"]'));
+          const mathRow = rows.find((el) => (el.textContent || '').includes('math.ts'));
+          if (!mathRow) throw new Error('math.ts row not found in project explorer');
+          mathRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          mathRow.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          const editorText = document.querySelector('dc-super-editor')?.textContent || '';
+          return editorText.includes('DC_FIXTURE_UNIQUE_MARKER') && !editorText.includes('acpMultiply');
+        `,
+        {},
+        15_000,
+      );
+
       // 1. Open AI Agent panel on Right Stripe
       await app.evalAsync(
         `
@@ -172,11 +205,11 @@ test.describe('Real Desktop E2E: ACP-Host for External Agents (Prompt 013)', () 
       const updatedMath = fixture.readFile('src/math.ts');
       expect(updatedMath).toContain('export function acpMultiply(a: number, b: number): number');
 
-      // 7. Verify Follow Agent opened `src/math.ts` in the real Super-Editor!
+      // 7. Verify ALREADY-OPEN `src/math.ts` tab in real Super-Editor immediately shows `acpMultiply`! (HOCH-1)
       await app.waitFor(
         `
           const editorText = document.querySelector('dc-super-editor')?.textContent || '';
-          return editorText.includes('DC_FIXTURE_UNIQUE_MARKER') || editorText.includes('acpMultiply');
+          return editorText.includes('acpMultiply');
         `,
         {},
         10_000,
@@ -202,7 +235,8 @@ test.describe('Real Desktop E2E: ACP-Host for External Agents (Prompt 013)', () 
         200,
       );
 
-      // 9. Switch to Diff Review tab -> verify `src/math.ts` diff landed in Multi-File Review Queue
+      // 9. Switch to Diff Review tab -> verify `src/math.ts` granular hunk -> click Revert All ->
+      //    verify `src/math.ts` on disk AND in the open Super-Editor is reverted back to `originalMath`! (HOCH-3)
       await app.evalAsync(
         `
           const diffTab = document.querySelector('#dc-ag-tab-diffReview');
@@ -213,7 +247,32 @@ test.describe('Real Desktop E2E: ACP-Host for External Agents (Prompt 013)', () 
       await app.waitFor(
         `
           const panelText = document.querySelector('dc-ai-agent-panel')?.textContent || '';
-          return panelText.includes('src/math.ts');
+          return panelText.includes('src/math.ts') && panelText.includes('@@');
+        `,
+        {},
+        10_000,
+        200,
+      );
+      await app.evalAsync(
+        `
+          const panel = document.querySelector('dc-ai-agent-panel');
+          const revertBtn = Array.from(panel.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Revert All'));
+          if (!revertBtn) throw new Error('Revert All button not found');
+          revertBtn.click();
+        `,
+      );
+      const revertDeadline = Date.now() + 10_000;
+      while (
+        Date.now() < revertDeadline &&
+        fixture.readFile('src/math.ts').includes('acpMultiply')
+      ) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      expect(fixture.readFile('src/math.ts')).toBe(originalMath);
+      await app.waitFor(
+        `
+          const editorText = document.querySelector('dc-super-editor')?.textContent || '';
+          return editorText.includes('DC_FIXTURE_UNIQUE_MARKER') && !editorText.includes('acpMultiply');
         `,
         {},
         10_000,

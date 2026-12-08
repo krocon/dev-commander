@@ -20,12 +20,14 @@ import {
   px80,
 } from '@guiexpert/table';
 import {
+  AcpAgentDescriptor,
   AgentApprovalPolicy,
   AgentStepStatus,
   AiAgentLocationEvent,
   AiAgentPanelTab,
   AiChangeSetFile,
   AiDiffReviewRequest,
+  AiDiskFileSyncEvent,
   AiReviewFindingItem,
   AiReviewScope,
   AiReviewSeverity,
@@ -101,7 +103,7 @@ const QUICK_GOALS: readonly string[] = [
                 <optgroup label="External ACP Agents">
                   @for (acp of agent.allAcpAgents(); track acp.id) {
                     <option [value]="acp.id">
-                      {{ acp.name }}{{ acp.available ? '' : ' (not installed)' }}
+                      {{ acpAgentOptionLabel(acp) }}
                     </option>
                   }
                 </optgroup>
@@ -287,6 +289,20 @@ const QUICK_GOALS: readonly string[] = [
                       <option [value]="choice.value">{{ choice.name }}</option>
                     }
                   </select>
+                } @else if (opt.kind === 'boolean') {
+                  <label
+                    class="dc-ag-chip"
+                    [for]="'dc-ag-acp-bool-' + opt.id"
+                    [title]="opt.description ?? opt.name"
+                  >
+                    <input
+                      [id]="'dc-ag-acp-bool-' + opt.id"
+                      type="checkbox"
+                      [checked]="opt.currentValue === 'true'"
+                      (change)="onAcpBooleanOptionChange(opt.id, $event)"
+                    />
+                    <span>{{ opt.name }}</span>
+                  </label>
                 }
               }
 
@@ -470,6 +486,26 @@ const QUICK_GOALS: readonly string[] = [
               <span>Refresh Local</span>
             </button>
           </div>
+          <div class="dc-ag-budget-config" role="group" aria-label="ACP MCP Bridge Defaults">
+            <label class="dc-ag-budget-field" for="dc-ag-acp-mcp-custom">
+              <input
+                id="dc-ag-acp-mcp-custom"
+                type="checkbox"
+                [checked]="agent.acpRegistrySettings().defaultMcpSettings.useCustomMcp"
+                (change)="onAcpMcpSettingToggle('useCustomMcp', $event)"
+              />
+              <span>Bridge Custom MCP Servers</span>
+            </label>
+            <label class="dc-ag-budget-field" for="dc-ag-acp-mcp-ide">
+              <input
+                id="dc-ag-acp-mcp-ide"
+                type="checkbox"
+                [checked]="agent.acpRegistrySettings().defaultMcpSettings.useIdeMcp"
+                (change)="onAcpMcpSettingToggle('useIdeMcp', $event)"
+              />
+              <span>Bridge IDE MCP Server</span>
+            </label>
+          </div>
           <div class="dc-ag-budget-config" role="group" aria-label="Add custom ACP agent">
             <label class="dc-ag-sr" for="dc-ag-custom-name">Custom ACP agent name</label>
             <input
@@ -508,6 +544,41 @@ const QUICK_GOALS: readonly string[] = [
               <span>Add to acp.json</span>
             </button>
           </div>
+          @if (customAcpAgentEntries().length > 0) {
+            <div class="dc-ag-budget-config" role="list" aria-label="Configured custom ACP agents">
+              @for (entry of customAcpAgentEntries(); track entry.name) {
+                <span class="dc-ag-chip" role="listitem">
+                  <span>{{ entry.name }} ({{ entry.command }})</span>
+                  <button
+                    type="button"
+                    class="dc-ag-btn dc-ag-btn-danger"
+                    [attr.aria-label]="'Remove custom ACP agent ' + entry.name"
+                    (click)="agent.removeCustomAcpAgent(entry.name)"
+                  >
+                    <dc-icon name="trash" [size]="10" />
+                  </button>
+                </span>
+              }
+            </div>
+          }
+          @if (agent.acpRemoteAgents().length > 0) {
+            <div class="dc-ag-budget-config" role="list" aria-label="Remote ACP Registry agents">
+              @for (remote of agent.acpRemoteAgents(); track remote.id) {
+                <span class="dc-ag-chip" role="listitem">
+                  <span>{{ remote.name }}</span>
+                  <button
+                    type="button"
+                    class="dc-ag-btn"
+                    [attr.data-adopt-remote-id]="remote.id"
+                    (click)="agent.adoptRemoteAcpAgent(remote)"
+                  >
+                    <dc-icon name="plus" [size]="10" />
+                    <span>Save to acp.json</span>
+                  </button>
+                </span>
+              }
+            </div>
+          }
         }
       </header>
 
@@ -748,6 +819,53 @@ const QUICK_GOALS: readonly string[] = [
       <div class="dc-ag-body" role="tabpanel" [attr.aria-labelledby]="'dc-ag-tab-' + activeTab()">
         @switch (activeTab()) {
           @case ('agent') {
+            @if (agent.isAcpAgentSelected()) {
+              @if (agent.acpSessionInfo()?.availableCommands; as cmds) {
+                @if (cmds.length > 0) {
+                  <div class="dc-ag-presets" role="group" aria-label="ACP agent slash commands">
+                    @for (cmd of cmds; track cmd.name) {
+                      <button
+                        type="button"
+                        class="dc-ag-chip"
+                        [attr.data-acp-command]="cmd.name"
+                        [title]="cmd.description"
+                        (click)="insertAcpCommand(cmd.name)"
+                      >
+                        /{{ cmd.name }}
+                      </button>
+                    }
+                  </div>
+                }
+              }
+              <div class="dc-ag-presets" role="group" aria-label="ACP prompt context attachments">
+                @if (activeFilePath().trim()) {
+                  <button
+                    type="button"
+                    id="dc-ag-acp-attach-active"
+                    class="dc-ag-chip"
+                    title="Attach currently open editor file as ACP context block"
+                    (click)="attachActiveFile()"
+                  >
+                    <dc-icon name="plus" [size]="10" />
+                    <span>Attach {{ activeFileBasename() }}</span>
+                  </button>
+                }
+                @for (att of agent.acpAttachments(); track $index) {
+                  <span class="dc-ag-chip active">
+                    <span>{{ att.name || att.path || att.uri || att.kind }}</span>
+                    <button
+                      type="button"
+                      class="dc-ag-btn"
+                      [attr.aria-label]="'Remove attachment ' + (att.name || att.path || att.kind)"
+                      (click)="agent.removeAcpAttachment($index)"
+                    >
+                      <dc-icon name="close" [size]="10" />
+                    </button>
+                  </span>
+                }
+              </div>
+            }
+
             <form class="dc-ag-goal-bar" (submit)="submitGoal($event)">
               <div class="dc-ag-mode-toggle" role="radiogroup" aria-label="Agent execution mode">
                 <button
@@ -1932,9 +2050,11 @@ export class AiAgentPanelComponent {
   readonly initialTab = input<AiAgentPanelTab>('agent');
   readonly workspaceName = input<string>('dev-commander');
   readonly workspaceRoot = input<string>('');
+  readonly activeFilePath = input<string>('');
 
   readonly openLocation = output<AiAgentLocationEvent>();
   readonly openDiffReview = output<AiDiffReviewRequest>();
+  readonly filesModified = output<readonly AiDiskFileSyncEvent[]>();
   readonly openAiSetupRequested = output<void>();
 
   readonly tabs = AGENT_TABS;
@@ -1956,6 +2076,20 @@ export class AiAgentPanelComponent {
   readonly selectedReviewIndex = signal<number>(0);
 
   readonly latestCheckpoint = computed(() => this.agent.checkpoints()[0] ?? null);
+
+  readonly customAcpAgentEntries = computed(() =>
+    Object.entries(this.agent.acpRegistrySettings().agentServers).map(([name, spec]) => ({
+      name,
+      command: spec.command,
+      args: spec.args,
+    })),
+  );
+
+  readonly activeFileBasename = computed(() => {
+    const raw = this.activeFilePath().trim().replace(/\\/g, '/');
+    const idx = raw.lastIndexOf('/');
+    return idx >= 0 ? raw.slice(idx + 1) : raw;
+  });
 
   readonly streamingToolArgsList = computed(() =>
     Object.entries(this.agent.streamingToolArgsByCallId()).map(([callId, entry]) => ({
@@ -2068,6 +2202,12 @@ export class AiAgentPanelComponent {
         this.openLocation.emit(followLoc);
       }
     });
+    effect(() => {
+      const modified = this.agent.diskFilesModified();
+      if (modified.length > 0) {
+        this.filesModified.emit(modified);
+      }
+    });
   }
 
   tabBadgeCount(tab: AiAgentPanelTab): number {
@@ -2104,11 +2244,63 @@ export class AiAgentPanelComponent {
     }
   }
 
+  acpAgentOptionLabel(acp: AcpAgentDescriptor): string {
+    if (acp.installed) {
+      return acp.name;
+    }
+    if (acp.available) {
+      return `${acp.name} (via ${acp.requiresRuntime ?? 'runtime'})`;
+    }
+    return `${acp.name} (not installed)`;
+  }
+
   onAcpConfigOptionChange(configId: string, event: Event): void {
     const select = event.target as HTMLSelectElement;
     if (select.value) {
       void this.agent.setAcpConfigOption(configId, select.value, false);
     }
+  }
+
+  onAcpBooleanOptionChange(configId: string, event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    void this.agent.setAcpConfigOption(configId, checked ? 'true' : 'false', true);
+  }
+
+  onAcpMcpSettingToggle(key: 'useCustomMcp' | 'useIdeMcp', event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    const prev = this.agent.acpRegistrySettings();
+    void this.agent.saveAcpRegistrySettings({
+      ...prev,
+      defaultMcpSettings: {
+        ...prev.defaultMcpSettings,
+        [key]: checked,
+      },
+    });
+  }
+
+  insertAcpCommand(cmdName: string): void {
+    const clean = cmdName.trim().replace(/^\/+/, '');
+    if (!clean) {
+      return;
+    }
+    const cur = this.goalDraft().trim();
+    this.goalDraft.set(cur ? `/${clean} ${cur}` : `/${clean} `);
+  }
+
+  attachActiveFile(): void {
+    const path = this.activeFilePath().trim();
+    if (!path) {
+      return;
+    }
+    const already = this.agent.acpAttachments().some((a) => a.path === path);
+    if (already) {
+      return;
+    }
+    this.agent.addAcpAttachment({
+      kind: 'file',
+      path,
+      name: this.activeFileBasename(),
+    });
   }
 
   onAcpRegistryToggle(event: Event): void {
