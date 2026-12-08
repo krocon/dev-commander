@@ -1,5 +1,7 @@
 //! JSON-RPC 2.0 `Content-Length` stdio framing codec and typed LSP models.
 
+use crate::position::{DocumentRopeStore, PositionEncoding, WirePosition, WireRange};
+use crate::workspace_edit::LspResourceOperation;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -246,17 +248,26 @@ pub fn read_rpc_message_sync<R: BufRead>(reader: &mut R) -> DcResult<Option<Valu
     Ok(Some(value))
 }
 
-/// Zero-based line and UTF-16 character offset in an LSP document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+/// 1-based Editor coordinates (1-based line, 1-based Unicode scalar column).
+///
+/// All LSP wire encoding conversions (`utf-8` bytes / `utf-16` code units <-> Unicode scalars)
+/// happen strictly inside `crates/dc-lsp` against the live `ropey::Rope`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspPosition {
     pub line: u32,
-    pub character: u32,
+    pub column: u32,
+}
+
+impl Default for LspPosition {
+    fn default() -> Self {
+        Self { line: 1, column: 1 }
+    }
 }
 
 impl LspPosition {
-    pub const fn new(line: u32, character: u32) -> Self {
-        Self { line, character }
+    pub const fn new(line: u32, column: u32) -> Self {
+        Self { line, column }
     }
 }
 
@@ -325,13 +336,16 @@ pub struct LspDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_kind: Option<LspServerKind>,
     pub message: String,
     #[serde(default)]
     pub tags: Vec<String>,
 }
 
 /// Completion item kind aligned with LSP 3.17 specification codes 1..=25.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CompletionItemKind {
     Text,
@@ -424,33 +438,38 @@ impl CompletionItemKind {
     }
 }
 
-/// A single text replacement edit in a document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A single text replacement edit in a document (1-based Unicode scalar Editor coordinates).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspTextEdit {
     pub range: LspRange,
     pub new_text: String,
 }
 
-/// A workspace-wide set of edits grouped by document URI.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// A workspace-wide set of edits grouped by document URI plus optional file resource operations.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspWorkspaceEdit {
+    #[serde(default)]
     pub changes: BTreeMap<String, Vec<LspTextEdit>>,
+    #[serde(default)]
+    pub resource_operations: Vec<LspResourceOperation>,
 }
 
 /// Additional label details returned on LSP 3.17 completion items (`CompletionItemLabelDetails`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCompletionLabelDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
 }
 
 /// Primary text edit associated with an LSP 3.17 completion item (`TextEdit | InsertReplaceEdit`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LspCompletionTextEdit {
     #[serde(rename_all = "camelCase")]
@@ -466,16 +485,17 @@ pub enum LspCompletionTextEdit {
 /// Trigger context passed to `textDocument/completion` (`CompletionContext`).
 ///
 /// `trigger_kind`: `1` = Invoked, `2` = TriggerCharacter, `3` = TriggerForIncompleteCompletions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCompletionContext {
     pub trigger_kind: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub trigger_character: Option<String>,
 }
 
 /// Completion list response returned by `textDocument/completion` (`CompletionList`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCompletionList {
     #[serde(default)]
@@ -485,9 +505,11 @@ pub struct LspCompletionList {
 }
 
 /// Summary of server capabilities advertised during `initialize`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspServerCapabilitiesSummary {
+    #[serde(default)]
+    pub position_encoding: PositionEncoding,
     #[serde(default)]
     pub completion_trigger_characters: Vec<String>,
     #[serde(default)]
@@ -500,71 +522,125 @@ pub struct LspServerCapabilitiesSummary {
     pub signature_help_retrigger_characters: Vec<String>,
     #[serde(default)]
     pub incremental_sync: bool,
+    #[serde(default)]
+    pub save_include_text: bool,
+    #[serde(default)]
+    pub supports_pull_diagnostics: bool,
+    #[serde(default)]
+    pub supports_workspace_pull_diagnostics: bool,
+    #[serde(default)]
+    pub supports_formatting: bool,
+    #[serde(default)]
+    pub supports_semantic_tokens_delta: bool,
+    #[serde(default)]
+    pub supports_implementation: bool,
+    #[serde(default)]
+    pub supports_type_definition: bool,
+    #[serde(default)]
+    pub supports_document_highlight: bool,
+    #[serde(default)]
+    pub supports_folding_range: bool,
+    #[serde(default)]
+    pub supports_selection_range: bool,
+    #[serde(default)]
+    pub supports_document_link: bool,
+    #[serde(default)]
+    pub supports_linked_editing: bool,
+    #[serde(default)]
+    pub supports_call_hierarchy: bool,
+    #[serde(default)]
+    pub supports_type_hierarchy: bool,
+    #[serde(default)]
+    pub supports_prepare_rename: bool,
+    #[serde(default)]
+    pub supports_workspace_folders_change: bool,
 }
 
 /// A code completion item returned by `textDocument/completion`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCompletionItem {
     pub label: String,
     pub kind: CompletionItemKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub label_details: Option<LspCompletionLabelDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub documentation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub sort_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub filter_text: Option<String>,
     #[serde(default)]
     pub preselect: bool,
     #[serde(default)]
     pub deprecated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub insert_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub insert_text_format: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub text_edit: Option<LspCompletionTextEdit>,
     #[serde(default)]
     pub additional_text_edits: Vec<LspTextEdit>,
     #[serde(default)]
     pub commit_characters: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_kind: Option<LspServerKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub data: Option<Value>,
 }
 
 /// Hover documentation returned by `textDocument/hover`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspHover {
     pub contents: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub range: Option<LspRange>,
 }
 
 /// A code action or quick fix returned by `textDocument/codeAction`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCodeAction {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub kind: Option<String>,
     #[serde(default)]
     pub is_preferred: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub edit: Option<LspWorkspaceEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub server_kind: Option<LspServerKind>,
 }
 
 /// Type or parameter inlay hint returned by `textDocument/inlayHint`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspInlayHint {
     pub position: LspPosition,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub kind: Option<String>,
     #[serde(default)]
     pub padding_left: bool,
@@ -587,13 +663,14 @@ pub struct LspProgressStatus {
     pub done: bool,
 }
 
-/// Language servers managed by `dc-lsp` (JS/TS, Angular, Vue, Rust, Java, Web, SQL).
+/// Language servers managed by `dc-lsp` (JS/TS, ESLint, Angular, Vue, Rust, Java, Web, SQL, Python).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
 )]
 #[serde(rename_all = "camelCase")]
 pub enum LspServerKind {
     TypeScript,
+    Eslint,
     Angular,
     Vue,
     RustAnalyzer,
@@ -612,6 +689,7 @@ impl LspServerKind {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::TypeScript => "TypeScript / JS (vtsls)",
+            Self::Eslint => "ESLint Language Server",
             Self::Angular => "Angular Language Server",
             Self::Vue => "Vue Language Server (Volar)",
             Self::RustAnalyzer => "rust-analyzer",
@@ -630,6 +708,7 @@ impl LspServerKind {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::TypeScript => "TS",
+            Self::Eslint => "ESLint",
             Self::Angular => "Angular",
             Self::Vue => "Vue",
             Self::RustAnalyzer => "Rust",
@@ -648,6 +727,7 @@ impl LspServerKind {
     pub const fn install_hint(self) -> &'static str {
         match self {
             Self::TypeScript => "npm i -g @vtsls/language-server typescript",
+            Self::Eslint => "npm i -g vscode-langservers-extracted",
             Self::Angular => "npm i -g @angular/language-server",
             Self::Vue => "npm i -g @vue/language-server",
             Self::RustAnalyzer => "rustup component add rust-analyzer",
@@ -662,28 +742,145 @@ impl LspServerKind {
     }
 }
 
+/// Unique multi-root server instance key (`kind` + canonicalized project root).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspServerInstanceKey {
+    pub kind: LspServerKind,
+    pub root: String,
+}
+
+impl LspServerInstanceKey {
+    pub fn new(kind: LspServerKind, root: impl Into<String>) -> Self {
+        Self {
+            kind,
+            root: root.into(),
+        }
+    }
+}
+
+/// Document highlight occurrence kind (`textDocument/documentHighlight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LspDocumentHighlightKind {
+    Text,
+    Read,
+    Write,
+}
+
+impl LspDocumentHighlightKind {
+    pub const fn from_lsp_code(code: u64) -> Self {
+        match code {
+            2 => Self::Read,
+            3 => Self::Write,
+            _ => Self::Text,
+        }
+    }
+}
+
+/// Highlighted symbol occurrence returned by `textDocument/documentHighlight`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspDocumentHighlight {
+    pub range: LspRange,
+    pub kind: LspDocumentHighlightKind,
+}
+
+/// Folding range category (`textDocument/foldingRange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LspFoldingRangeKind {
+    Comment,
+    Imports,
+    Region,
+}
+
+/// Server-computed folding range (`textDocument/foldingRange`, 1-based line numbers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspFoldingRange {
+    pub start_line: u32,
+    pub end_line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub kind: Option<LspFoldingRangeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub collapsed_text: Option<String>,
+}
+
+/// Hierarchical smart selection range (`textDocument/selectionRange`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSelectionRange {
+    pub range: LspRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub parent: Option<Box<LspSelectionRange>>,
+}
+
+/// Clickable link inside a document (`textDocument/documentLink`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspDocumentLink {
+    pub range: LspRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tooltip: Option<String>,
+}
+
+/// Result of pulling diagnostics for a single document (`textDocument/diagnostic`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspPullDiagnosticsResult {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub result_id: Option<String>,
+    pub unchanged: bool,
+    pub used_pull_protocol: bool,
+    #[serde(default)]
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+
+/// Result of pulling diagnostics across the workspace (`workspace/diagnostic`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LspWorkspaceDiagnosticsResult {
+    pub used_pull_protocol: bool,
+    #[serde(default)]
+    pub documents: Vec<LspPullDiagnosticsResult>,
+    #[serde(default)]
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+
 /// Parameter descriptor inside an [`LspSignatureInfo`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspParameterInfo {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub documentation: Option<String>,
 }
 
 /// Single callable overload signature returned by `textDocument/signatureHelp`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspSignatureInfo {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub documentation: Option<String>,
     #[serde(default)]
     pub parameters: Vec<LspParameterInfo>,
 }
 
 /// Signature help payload returned by `textDocument/signatureHelp`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspSignatureHelp {
     pub signatures: Vec<LspSignatureInfo>,
@@ -692,32 +889,35 @@ pub struct LspSignatureHelp {
 }
 
 /// Prepare-rename validation result returned by `textDocument/prepareRename`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspPrepareRenameResult {
     pub range: LspRange,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub placeholder: Option<String>,
 }
 
 /// Actionable CodeLens returned by `textDocument/codeLens`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCodeLens {
     pub range: LspRange,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub command: Option<String>,
     #[serde(default)]
     pub arguments: Vec<Value>,
 }
 
 /// Hierarchical document symbol returned by `textDocument/documentSymbol`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspDocumentSymbol {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
     pub kind: u32,
     pub range: LspRange,
@@ -727,18 +927,19 @@ pub struct LspDocumentSymbol {
 }
 
 /// Flat workspace symbol returned by `workspace/symbol`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspSymbolInformation {
     pub name: String,
     pub kind: u32,
     pub location: LspLocation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub container_name: Option<String>,
 }
 
 /// Call hierarchy item (`textDocument/prepareCallHierarchy`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCallHierarchyItem {
     pub name: String,
@@ -747,13 +948,15 @@ pub struct LspCallHierarchyItem {
     pub range: LspRange,
     pub selection_range: LspRange,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub raw: Option<Value>,
 }
 
 /// Incoming or outgoing call hierarchy edge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCallHierarchyCall {
     pub item: LspCallHierarchyItem,
@@ -761,16 +964,17 @@ pub struct LspCallHierarchyCall {
 }
 
 /// Combined call hierarchy snapshot for a symbol at cursor.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspCallHierarchyResult {
+    #[ts(optional = nullable)]
     pub root: Option<LspCallHierarchyItem>,
     pub incoming: Vec<LspCallHierarchyCall>,
     pub outgoing: Vec<LspCallHierarchyCall>,
 }
 
 /// Type hierarchy item (`textDocument/prepareTypeHierarchy`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspTypeHierarchyItem {
     pub name: String,
@@ -779,26 +983,30 @@ pub struct LspTypeHierarchyItem {
     pub range: LspRange,
     pub selection_range: LspRange,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub raw: Option<Value>,
 }
 
 /// Combined type hierarchy snapshot for a type at cursor.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspTypeHierarchyResult {
+    #[ts(optional = nullable)]
     pub root: Option<LspTypeHierarchyItem>,
     pub supertypes: Vec<LspTypeHierarchyItem>,
     pub subtypes: Vec<LspTypeHierarchyItem>,
 }
 
 /// Linked editing ranges (`textDocument/linkedEditingRange`, e.g. HTML/JSX tags).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspLinkedEditingRanges {
     pub ranges: Vec<LspRange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub word_pattern: Option<String>,
 }
 
@@ -850,14 +1058,16 @@ pub struct LspServerStatus {
     #[ts(optional = nullable)]
     pub message: Option<String>,
     pub restart_count: u32,
+    #[serde(default)]
+    pub position_encoding: PositionEncoding,
 }
 
-/// Incremental or full-document change event for `textDocument/didChange`.
+/// Incremental or full-document change event for `textDocument/didChange` (wire coordinates).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextDocumentContentChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range: Option<LspRange>,
+    pub range: Option<WireRange>,
     pub text: String,
 }
 
@@ -870,8 +1080,8 @@ impl TextDocumentContentChange {
         }
     }
 
-    /// Creates an incremental range replacement change.
-    pub fn incremental(range: LspRange, text: impl Into<String>) -> Self {
+    /// Creates an incremental wire range replacement change.
+    pub fn incremental(range: WireRange, text: impl Into<String>) -> Self {
         Self {
             range: Some(range),
             text: text.into(),
@@ -880,23 +1090,48 @@ impl TextDocumentContentChange {
 }
 
 // ---------------------------------------------------------------------------
-// Raw LSP JSON-RPC Wire Parsers & Converters
+// Raw LSP JSON-RPC Wire Parsers & Converters (Wire <-> Rope Editor Coords)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn parse_position(value: &Value) -> Option<LspPosition> {
+pub(crate) fn parse_wire_position(value: &Value) -> Option<WirePosition> {
     let line = u32::try_from(value.get("line")?.as_u64()?).ok()?;
     let character = u32::try_from(value.get("character")?.as_u64()?).ok()?;
-    Some(LspPosition { line, character })
+    Some(WirePosition { line, character })
 }
 
-pub(crate) fn parse_range(value: &Value) -> Option<LspRange> {
-    let start = parse_position(value.get("start")?)?;
-    let end = parse_position(value.get("end")?)?;
-    Some(LspRange { start, end })
+pub(crate) fn parse_wire_range(value: &Value) -> Option<WireRange> {
+    let start = parse_wire_position(value.get("start")?)?;
+    let end = parse_wire_position(value.get("end")?)?;
+    Some(WireRange { start, end })
 }
 
-fn parse_text_edit(value: &Value) -> Option<LspTextEdit> {
-    let range = parse_range(value.get("range")?)?;
+fn parse_editor_position_for_uri(
+    value: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspPosition> {
+    let wire = parse_wire_position(value)?;
+    Some(ropes.wire_to_editor(uri, wire, encoding))
+}
+
+fn parse_editor_range_for_uri(
+    value: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspRange> {
+    let wire = parse_wire_range(value)?;
+    Some(ropes.wire_range_to_editor(uri, wire, encoding))
+}
+
+fn parse_text_edit_for_uri(
+    value: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspTextEdit> {
+    let range = parse_editor_range_for_uri(value.get("range")?, uri, ropes, encoding)?;
     let new_text = value.get("newText")?.as_str()?.to_owned();
     Some(LspTextEdit { range, new_text })
 }
@@ -935,14 +1170,19 @@ fn parse_diagnostic_tags(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// Parses a `textDocument/publishDiagnostics` notification payload into `(uri, diagnostics)`.
-pub fn parse_publish_diagnostics(params: &Value) -> Option<(String, Vec<LspDiagnostic>)> {
-    let uri = params.get("uri")?.as_str()?.to_owned();
-    let raw_items = params.get("diagnostics")?.as_array()?;
+fn parse_diagnostic_list(
+    uri: &str,
+    raw_items: &[Value],
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspDiagnostic> {
     let mut diagnostics = Vec::with_capacity(raw_items.len());
-
     for item in raw_items {
-        let Some(range) = item.get("range").and_then(parse_range) else {
+        let Some(range) = item
+            .get("range")
+            .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
+        else {
             continue;
         };
         let Some(message) = item.get("message").and_then(Value::as_str) else {
@@ -957,27 +1197,182 @@ pub fn parse_publish_diagnostics(params: &Value) -> Option<(String, Vec<LspDiagn
         let source = item
             .get("source")
             .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
+            .map(ToOwned::to_owned)
+            .or_else(|| server_kind.map(|k| k.short_label().to_owned()));
         let tags = parse_diagnostic_tags(item.get("tags"));
 
         diagnostics.push(LspDiagnostic {
-            uri: uri.clone(),
+            uri: uri.to_owned(),
             range,
             severity,
             code,
             source,
+            server_kind,
             message: message.to_owned(),
             tags,
         });
     }
+    diagnostics
+}
 
+/// Parses a `textDocument/publishDiagnostics` payload converting ranges against `ropes`.
+pub fn parse_publish_diagnostics_with_ropes(
+    params: &Value,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<(String, Vec<LspDiagnostic>)> {
+    let uri = params.get("uri")?.as_str()?.to_owned();
+    let raw_items = params.get("diagnostics")?.as_array()?;
+    let diagnostics = parse_diagnostic_list(&uri, raw_items, server_kind, ropes, encoding);
     Some((uri, diagnostics))
 }
 
-/// Converts a typed `LspDiagnostic` back into standard LSP 3.17 wire JSON (e.g. for `codeAction`).
-pub fn diagnostic_to_lsp_wire(diag: &LspDiagnostic) -> Value {
+/// Parses a `textDocument/publishDiagnostics` notification payload into `(uri, diagnostics)`.
+pub fn parse_publish_diagnostics(params: &Value) -> Option<(String, Vec<LspDiagnostic>)> {
+    parse_publish_diagnostics_with_ropes(
+        params,
+        None,
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `textDocument/diagnostic` pull response (`FullDocumentDiagnosticReport | UnchangedDocumentDiagnosticReport`),
+/// returning the primary document report plus any `relatedDocuments` reports.
+pub fn parse_document_diagnostic_report(
+    uri: &str,
+    result: &Value,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspPullDiagnosticsResult> {
+    if result.is_null() {
+        return Vec::new();
+    }
+    let mut reports = Vec::new();
+    let kind = result.get("kind").and_then(Value::as_str).unwrap_or("full");
+    let result_id = result
+        .get("resultId")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if kind == "unchanged" {
+        reports.push(LspPullDiagnosticsResult {
+            uri: uri.to_owned(),
+            result_id,
+            unchanged: true,
+            used_pull_protocol: true,
+            diagnostics: Vec::new(),
+        });
+    } else {
+        let items = result
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|arr| parse_diagnostic_list(uri, arr, server_kind, ropes, encoding))
+            .unwrap_or_default();
+        reports.push(LspPullDiagnosticsResult {
+            uri: uri.to_owned(),
+            result_id,
+            unchanged: false,
+            used_pull_protocol: true,
+            diagnostics: items,
+        });
+    }
+
+    if let Some(related) = result.get("relatedDocuments").and_then(Value::as_object) {
+        for (rel_uri, rel_val) in related {
+            let rel_kind = rel_val
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("full");
+            let rel_id = rel_val
+                .get("resultId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            if rel_kind == "unchanged" {
+                reports.push(LspPullDiagnosticsResult {
+                    uri: rel_uri.clone(),
+                    result_id: rel_id,
+                    unchanged: true,
+                    used_pull_protocol: true,
+                    diagnostics: Vec::new(),
+                });
+            } else {
+                let items = rel_val
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|arr| parse_diagnostic_list(rel_uri, arr, server_kind, ropes, encoding))
+                    .unwrap_or_default();
+                reports.push(LspPullDiagnosticsResult {
+                    uri: rel_uri.clone(),
+                    result_id: rel_id,
+                    unchanged: false,
+                    used_pull_protocol: true,
+                    diagnostics: items,
+                });
+            }
+        }
+    }
+
+    reports
+}
+
+/// Parses a `workspace/diagnostic` pull response (`WorkspaceDiagnosticReport`).
+pub fn parse_workspace_diagnostic_report(
+    result: &Value,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspPullDiagnosticsResult> {
+    let Some(items) = result.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut reports = Vec::with_capacity(items.len());
+    for entry in items {
+        let Some(uri) = entry.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("full");
+        let result_id = entry
+            .get("resultId")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        if kind == "unchanged" {
+            reports.push(LspPullDiagnosticsResult {
+                uri: uri.to_owned(),
+                result_id,
+                unchanged: true,
+                used_pull_protocol: true,
+                diagnostics: Vec::new(),
+            });
+        } else {
+            let diagnostics = entry
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|arr| parse_diagnostic_list(uri, arr, server_kind, ropes, encoding))
+                .unwrap_or_default();
+            reports.push(LspPullDiagnosticsResult {
+                uri: uri.to_owned(),
+                result_id,
+                unchanged: false,
+                used_pull_protocol: true,
+                diagnostics,
+            });
+        }
+    }
+    reports
+}
+
+/// Converts a typed `LspDiagnostic` (Editor coordinates) back into standard LSP 3.17 wire JSON
+/// using `ropes` and `encoding` (e.g. for `textDocument/codeAction`).
+pub fn diagnostic_to_lsp_wire_with_ropes(
+    diag: &LspDiagnostic,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Value {
+    let wire_range = ropes.editor_range_to_wire(&diag.uri, diag.range, encoding);
     let mut obj = json!({
-        "range": diag.range,
+        "range": wire_range,
         "severity": diag.severity.to_lsp_code(),
         "message": diag.message,
     });
@@ -990,6 +1385,11 @@ pub fn diagnostic_to_lsp_wire(diag: &LspDiagnostic) -> Value {
         }
     }
     obj
+}
+
+/// Converts a typed `LspDiagnostic` back into wire JSON using default UTF-16 fallback.
+pub fn diagnostic_to_lsp_wire(diag: &LspDiagnostic) -> Value {
+    diagnostic_to_lsp_wire_with_ropes(diag, &DocumentRopeStore::new(), PositionEncoding::Utf16)
 }
 
 fn parse_completion_label_details(val: Option<&Value>) -> Option<LspCompletionLabelDetails> {
@@ -1011,12 +1411,19 @@ fn parse_completion_label_details(val: Option<&Value>) -> Option<LspCompletionLa
     })
 }
 
-fn parse_completion_text_edit(val: Option<&Value>) -> Option<LspCompletionTextEdit> {
+fn parse_completion_text_edit_for_uri(
+    val: Option<&Value>,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspCompletionTextEdit> {
     let obj = val?.as_object()?;
     let new_text = obj.get("newText")?.as_str()?.to_owned();
     if let (Some(insert), Some(replace)) = (
-        obj.get("insert").and_then(parse_range),
-        obj.get("replace").and_then(parse_range),
+        obj.get("insert")
+            .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding)),
+        obj.get("replace")
+            .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding)),
     ) {
         return Some(LspCompletionTextEdit::InsertReplace {
             new_text,
@@ -1024,7 +1431,9 @@ fn parse_completion_text_edit(val: Option<&Value>) -> Option<LspCompletionTextEd
             replace,
         });
     }
-    let range = obj.get("range").and_then(parse_range)?;
+    let range = obj
+        .get("range")
+        .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))?;
     Some(LspCompletionTextEdit::TextEdit { range, new_text })
 }
 
@@ -1039,8 +1448,14 @@ fn parse_string_array(val: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Parses a single LSP 3.17 `CompletionItem`.
-pub fn parse_completion_item(item: &Value) -> Option<LspCompletionItem> {
+/// Parses a single LSP 3.17 `CompletionItem`, converting ranges against `ropes` + `encoding`.
+pub fn parse_completion_item_with_ropes(
+    item: &Value,
+    uri: &str,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspCompletionItem> {
     let label = item.get("label")?.as_str()?.to_owned();
     let kind = item
         .get("kind")
@@ -1082,14 +1497,20 @@ pub fn parse_completion_item(item: &Value) -> Option<LspCompletionItem> {
         .get("insertTextFormat")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok());
-    let text_edit = parse_completion_text_edit(item.get("textEdit"));
+    let text_edit = parse_completion_text_edit_for_uri(item.get("textEdit"), uri, ropes, encoding);
     let additional_text_edits = item
         .get("additionalTextEdits")
         .and_then(Value::as_array)
-        .map(|edits| edits.iter().filter_map(parse_text_edit).collect())
+        .map(|edits| {
+            edits
+                .iter()
+                .filter_map(|e| parse_text_edit_for_uri(e, uri, ropes, encoding))
+                .collect()
+        })
         .unwrap_or_default();
     let commit_characters = parse_string_array(item.get("commitCharacters"));
     let data = item.get("data").filter(|v| !v.is_null()).cloned();
+    let source_label = server_kind.map(|k| k.short_label().to_owned());
 
     Some(LspCompletionItem {
         label,
@@ -1106,12 +1527,31 @@ pub fn parse_completion_item(item: &Value) -> Option<LspCompletionItem> {
         text_edit,
         additional_text_edits,
         commit_characters,
+        server_kind,
+        source_label,
         data,
     })
 }
 
-/// Converts an [`LspCompletionItem`] back into LSP 3.17 JSON wire format for `completionItem/resolve`.
-pub fn completion_item_to_lsp_wire(item: &LspCompletionItem) -> Value {
+/// Parses a single LSP 3.17 `CompletionItem`.
+pub fn parse_completion_item(item: &Value) -> Option<LspCompletionItem> {
+    parse_completion_item_with_ropes(
+        item,
+        "",
+        None,
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Converts an [`LspCompletionItem`] (Editor coords) back into LSP 3.17 wire format for
+/// `completionItem/resolve`, projecting ranges into `encoding` against `ropes`.
+pub fn completion_item_to_lsp_wire_with_ropes(
+    item: &LspCompletionItem,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("label".to_owned(), Value::String(item.label.clone()));
     obj.insert("kind".to_owned(), json!(item.kind.to_lsp_code()));
@@ -1158,23 +1598,31 @@ pub fn completion_item_to_lsp_wire(item: &LspCompletionItem) -> Value {
     if let Some(edit) = &item.text_edit {
         let wire_edit = match edit {
             LspCompletionTextEdit::TextEdit { range, new_text } => {
-                json!({ "range": range, "newText": new_text })
+                let wr = ropes.editor_range_to_wire(uri, *range, encoding);
+                json!({ "range": wr, "newText": new_text })
             }
             LspCompletionTextEdit::InsertReplace {
                 new_text,
                 insert,
                 replace,
             } => {
-                json!({ "newText": new_text, "insert": insert, "replace": replace })
+                let wi = ropes.editor_range_to_wire(uri, *insert, encoding);
+                let wr = ropes.editor_range_to_wire(uri, *replace, encoding);
+                json!({ "newText": new_text, "insert": wi, "replace": wr })
             }
         };
         obj.insert("textEdit".to_owned(), wire_edit);
     }
     if !item.additional_text_edits.is_empty() {
-        obj.insert(
-            "additionalTextEdits".to_owned(),
-            json!(item.additional_text_edits),
-        );
+        let wire_edits: Vec<Value> = item
+            .additional_text_edits
+            .iter()
+            .map(|e| {
+                let wr = ropes.editor_range_to_wire(uri, e.range, encoding);
+                json!({ "range": wr, "newText": e.new_text })
+            })
+            .collect();
+        obj.insert("additionalTextEdits".to_owned(), Value::Array(wire_edits));
     }
     if !item.commit_characters.is_empty() {
         obj.insert("commitCharacters".to_owned(), json!(item.commit_characters));
@@ -1185,13 +1633,34 @@ pub fn completion_item_to_lsp_wire(item: &LspCompletionItem) -> Value {
     Value::Object(obj)
 }
 
+/// Converts an [`LspCompletionItem`] back into LSP 3.17 JSON wire format.
+pub fn completion_item_to_lsp_wire(item: &LspCompletionItem) -> Value {
+    completion_item_to_lsp_wire_with_ropes(
+        item,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
 /// Parses a `textDocument/completion` response (`CompletionList | CompletionItem[] | null`)
-/// preserving the `isIncomplete` flag.
-pub fn parse_completion_list(result: &Value) -> LspCompletionList {
+/// with Rope-backed coordinate conversion and server attribution.
+pub fn parse_completion_list_with_ropes(
+    result: &Value,
+    uri: &str,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> LspCompletionList {
     if let Some(arr) = result.as_array() {
         return LspCompletionList {
             is_incomplete: false,
-            items: arr.iter().filter_map(parse_completion_item).collect(),
+            items: arr
+                .iter()
+                .filter_map(|it| {
+                    parse_completion_item_with_ropes(it, uri, server_kind, ropes, encoding)
+                })
+                .collect(),
         };
     }
     if let Some(arr) = result.get("items").and_then(Value::as_array) {
@@ -1201,10 +1670,27 @@ pub fn parse_completion_list(result: &Value) -> LspCompletionList {
             .unwrap_or(false);
         return LspCompletionList {
             is_incomplete,
-            items: arr.iter().filter_map(parse_completion_item).collect(),
+            items: arr
+                .iter()
+                .filter_map(|it| {
+                    parse_completion_item_with_ropes(it, uri, server_kind, ropes, encoding)
+                })
+                .collect(),
         };
     }
     LspCompletionList::default()
+}
+
+/// Parses a `textDocument/completion` response (`CompletionList | CompletionItem[] | null`)
+/// preserving the `isIncomplete` flag.
+pub fn parse_completion_list(result: &Value) -> LspCompletionList {
+    parse_completion_list_with_ropes(
+        result,
+        "",
+        None,
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
 }
 
 /// Parses a `textDocument/completion` response (`CompletionList | CompletionItem[] | null`).
@@ -1212,8 +1698,19 @@ pub fn parse_completion_response(result: &Value) -> Vec<LspCompletionItem> {
     parse_completion_list(result).items
 }
 
-/// Extracts completion, signature-help, and document-sync capabilities from `initialize.result.capabilities`.
+fn capability_enabled(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+/// Extracts negotiated encoding and server capabilities from `initialize.result.capabilities`.
 pub fn parse_server_capabilities_summary(caps: &Value) -> LspServerCapabilitiesSummary {
+    let position_encoding =
+        PositionEncoding::from_lsp_str(caps.get("positionEncoding").and_then(Value::as_str));
+
     let comp = caps.get("completionProvider");
     let completion_trigger_characters =
         parse_string_array(comp.and_then(|c| c.get("triggerCharacters")));
@@ -1236,13 +1733,77 @@ pub fn parse_server_capabilities_summary(caps: &Value) -> LspServerCapabilitiesS
         _ => false,
     };
 
+    let save_include_text = match caps.get("textDocumentSync").and_then(|s| s.get("save")) {
+        Some(Value::Object(map)) => map
+            .get("includeText")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => false,
+    };
+
+    let diag_provider = caps.get("diagnosticProvider");
+    let supports_pull_diagnostics = capability_enabled(diag_provider);
+    let supports_workspace_pull_diagnostics = diag_provider
+        .and_then(|d| d.get("workspaceDiagnostics"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let supports_formatting = capability_enabled(caps.get("documentFormattingProvider"));
+    let supports_semantic_tokens_delta = caps
+        .get("semanticTokensProvider")
+        .and_then(|st| st.get("full"))
+        .and_then(|f| f.get("delta"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let supports_implementation = capability_enabled(caps.get("implementationProvider"));
+    let supports_type_definition = capability_enabled(caps.get("typeDefinitionProvider"));
+    let supports_document_highlight = capability_enabled(caps.get("documentHighlightProvider"));
+    let supports_folding_range = capability_enabled(caps.get("foldingRangeProvider"));
+    let supports_selection_range = capability_enabled(caps.get("selectionRangeProvider"));
+    let supports_document_link = capability_enabled(caps.get("documentLinkProvider"));
+    let supports_linked_editing = capability_enabled(caps.get("linkedEditingRangeProvider"));
+    let supports_call_hierarchy = capability_enabled(caps.get("callHierarchyProvider"));
+    let supports_type_hierarchy = capability_enabled(caps.get("typeHierarchyProvider"));
+    let supports_prepare_rename = caps
+        .get("renameProvider")
+        .and_then(|r| r.get("prepareProvider"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let supports_workspace_folders_change = caps
+        .get("workspace")
+        .and_then(|w| w.get("workspaceFolders"))
+        .and_then(|wf| wf.get("changeNotifications"))
+        .map(|v| match v {
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.is_empty(),
+            _ => false,
+        })
+        .unwrap_or(false);
+
     LspServerCapabilitiesSummary {
+        position_encoding,
         completion_trigger_characters,
         completion_commit_characters,
         completion_resolve_provider,
         signature_help_trigger_characters,
         signature_help_retrigger_characters,
         incremental_sync,
+        save_include_text,
+        supports_pull_diagnostics,
+        supports_workspace_pull_diagnostics,
+        supports_formatting,
+        supports_semantic_tokens_delta,
+        supports_implementation,
+        supports_type_definition,
+        supports_document_highlight,
+        supports_folding_range,
+        supports_selection_range,
+        supports_document_link,
+        supports_linked_editing,
+        supports_call_hierarchy,
+        supports_type_hierarchy,
+        supports_prepare_rename,
+        supports_workspace_folders_change,
     }
 }
 
@@ -1266,8 +1827,13 @@ fn extract_hover_contents(contents: &Value) -> String {
     String::new()
 }
 
-/// Parses a `textDocument/hover` response (`Hover | null`).
-pub fn parse_hover_response(result: &Value) -> Option<LspHover> {
+/// Parses a `textDocument/hover` response (`Hover | null`) with Rope coordinate conversion.
+pub fn parse_hover_response_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspHover> {
     if result.is_null() {
         return None;
     }
@@ -1275,15 +1841,31 @@ pub fn parse_hover_response(result: &Value) -> Option<LspHover> {
     if contents.is_empty() {
         return None;
     }
-    let range = result.get("range").and_then(parse_range);
+    let range = result
+        .get("range")
+        .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding));
     Some(LspHover { contents, range })
 }
 
-fn parse_single_location(item: &Value) -> Option<LspLocation> {
-    if let (Some(uri), Some(range)) = (
-        item.get("uri").and_then(Value::as_str),
-        item.get("range").and_then(parse_range),
-    ) {
+/// Parses a `textDocument/hover` response (`Hover | null`).
+pub fn parse_hover_response(result: &Value) -> Option<LspHover> {
+    parse_hover_response_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+fn parse_single_location_with_ropes(
+    item: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspLocation> {
+    if let (Some(uri), Some(raw_range)) =
+        (item.get("uri").and_then(Value::as_str), item.get("range"))
+    {
+        let range = parse_editor_range_for_uri(raw_range, uri, ropes, encoding)?;
         return Some(LspLocation {
             uri: uri.to_owned(),
             range,
@@ -1294,35 +1876,118 @@ fn parse_single_location(item: &Value) -> Option<LspLocation> {
     let target_range = item
         .get("targetSelectionRange")
         .or_else(|| item.get("targetRange"))
-        .and_then(parse_range)?;
+        .and_then(|v| parse_editor_range_for_uri(v, target_uri, ropes, encoding))?;
     Some(LspLocation {
         uri: target_uri.to_owned(),
         range: target_range,
     })
 }
 
-/// Parses `textDocument/definition` or `textDocument/references` responses.
-pub fn parse_location_response(result: &Value) -> Vec<LspLocation> {
+/// Parses `definition`/`declaration`/`typeDefinition`/`implementation`/`references` responses
+/// converting each location's range against its target URI Rope.
+pub fn parse_location_response_with_ropes(
+    result: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspLocation> {
     if result.is_null() {
         return Vec::new();
     }
     if let Some(arr) = result.as_array() {
-        return arr.iter().filter_map(parse_single_location).collect();
+        return arr
+            .iter()
+            .filter_map(|item| parse_single_location_with_ropes(item, ropes, encoding))
+            .collect();
     }
-    parse_single_location(result).into_iter().collect()
+    parse_single_location_with_ropes(result, ropes, encoding)
+        .into_iter()
+        .collect()
 }
 
-/// Parses a `WorkspaceEdit` supporting both `changes` and `documentChanges`.
-pub fn parse_workspace_edit(result: &Value) -> Option<LspWorkspaceEdit> {
+/// Parses `textDocument/definition` or `textDocument/references` responses.
+pub fn parse_location_response(result: &Value) -> Vec<LspLocation> {
+    parse_location_response_with_ropes(result, &DocumentRopeStore::new(), PositionEncoding::Utf16)
+}
+
+fn parse_resource_operation(entry: &Value) -> Option<LspResourceOperation> {
+    let kind = entry.get("kind")?.as_str()?;
+    let opts = entry.get("options");
+    match kind {
+        "create" => {
+            let uri = entry.get("uri")?.as_str()?.to_owned();
+            let overwrite = opts
+                .and_then(|o| o.get("overwrite"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ignore_if_exists = opts
+                .and_then(|o| o.get("ignoreIfExists"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(LspResourceOperation::CreateFile {
+                uri,
+                overwrite,
+                ignore_if_exists,
+            })
+        }
+        "rename" => {
+            let old_uri = entry.get("oldUri")?.as_str()?.to_owned();
+            let new_uri = entry.get("newUri")?.as_str()?.to_owned();
+            let overwrite = opts
+                .and_then(|o| o.get("overwrite"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ignore_if_exists = opts
+                .and_then(|o| o.get("ignoreIfExists"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(LspResourceOperation::RenameFile {
+                old_uri,
+                new_uri,
+                overwrite,
+                ignore_if_exists,
+            })
+        }
+        "delete" => {
+            let uri = entry.get("uri")?.as_str()?.to_owned();
+            let recursive = opts
+                .and_then(|o| o.get("recursive"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ignore_if_not_exists = opts
+                .and_then(|o| o.get("ignoreIfNotExists"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(LspResourceOperation::DeleteFile {
+                uri,
+                recursive,
+                ignore_if_not_exists,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Parses a `WorkspaceEdit` supporting `changes`, `documentChanges` (`TextDocumentEdit`),
+/// and `CreateFile` / `RenameFile` / `DeleteFile` resource operations, converting every edit
+/// range against its document URI Rope.
+pub fn parse_workspace_edit_with_ropes(
+    result: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspWorkspaceEdit> {
     if result.is_null() {
         return None;
     }
     let mut changes: BTreeMap<String, Vec<LspTextEdit>> = BTreeMap::new();
+    let mut resource_operations: Vec<LspResourceOperation> = Vec::new();
 
     if let Some(map) = result.get("changes").and_then(Value::as_object) {
         for (uri, raw_edits) in map {
             if let Some(arr) = raw_edits.as_array() {
-                let edits: Vec<LspTextEdit> = arr.iter().filter_map(parse_text_edit).collect();
+                let edits: Vec<LspTextEdit> = arr
+                    .iter()
+                    .filter_map(|e| parse_text_edit_for_uri(e, uri, ropes, encoding))
+                    .collect();
                 if !edits.is_empty() {
                     changes.entry(uri.clone()).or_default().extend(edits);
                 }
@@ -1332,6 +1997,10 @@ pub fn parse_workspace_edit(result: &Value) -> Option<LspWorkspaceEdit> {
 
     if let Some(doc_changes) = result.get("documentChanges").and_then(Value::as_array) {
         for entry in doc_changes {
+            if let Some(op) = parse_resource_operation(entry) {
+                resource_operations.push(op);
+                continue;
+            }
             let Some(uri) = entry
                 .get("textDocument")
                 .and_then(|td| td.get("uri"))
@@ -1342,22 +2011,38 @@ pub fn parse_workspace_edit(result: &Value) -> Option<LspWorkspaceEdit> {
             let Some(arr) = entry.get("edits").and_then(Value::as_array) else {
                 continue;
             };
-            let edits: Vec<LspTextEdit> = arr.iter().filter_map(parse_text_edit).collect();
+            let edits: Vec<LspTextEdit> = arr
+                .iter()
+                .filter_map(|e| parse_text_edit_for_uri(e, uri, ropes, encoding))
+                .collect();
             if !edits.is_empty() {
                 changes.entry(uri.to_owned()).or_default().extend(edits);
             }
         }
     }
 
-    if changes.is_empty() {
+    if changes.is_empty() && resource_operations.is_empty() {
         None
     } else {
-        Some(LspWorkspaceEdit { changes })
+        Some(LspWorkspaceEdit {
+            changes,
+            resource_operations,
+        })
     }
 }
 
-/// Parses a `textDocument/codeAction` response.
-pub fn parse_code_actions(result: &Value) -> Vec<LspCodeAction> {
+/// Parses a `WorkspaceEdit` supporting both `changes` and `documentChanges`.
+pub fn parse_workspace_edit(result: &Value) -> Option<LspWorkspaceEdit> {
+    parse_workspace_edit_with_ropes(result, &DocumentRopeStore::new(), PositionEncoding::Utf16)
+}
+
+/// Parses a `textDocument/codeAction` response with Rope coordinate conversion and server tag.
+pub fn parse_code_actions_with_ropes(
+    result: &Value,
+    server_kind: Option<LspServerKind>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspCodeAction> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
@@ -1372,25 +2057,44 @@ pub fn parse_code_actions(result: &Value) -> Vec<LspCodeAction> {
                 .get("isPreferred")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let edit = item.get("edit").and_then(parse_workspace_edit);
+            let edit = item
+                .get("edit")
+                .and_then(|e| parse_workspace_edit_with_ropes(e, ropes, encoding));
             Some(LspCodeAction {
                 title,
                 kind,
                 is_preferred,
                 edit,
+                server_kind,
             })
         })
         .collect()
 }
 
-/// Parses a `textDocument/inlayHint` response.
-pub fn parse_inlay_hints(result: &Value) -> Vec<LspInlayHint> {
+/// Parses a `textDocument/codeAction` response.
+pub fn parse_code_actions(result: &Value) -> Vec<LspCodeAction> {
+    parse_code_actions_with_ropes(
+        result,
+        None,
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `textDocument/inlayHint` response with Rope coordinate conversion.
+pub fn parse_inlay_hints_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspInlayHint> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
     arr.iter()
         .filter_map(|item| {
-            let position = parse_position(item.get("position")?)?;
+            let position =
+                parse_editor_position_for_uri(item.get("position")?, uri, ropes, encoding)?;
             let label = match item.get("label")? {
                 Value::String(s) => s.clone(),
                 Value::Array(parts) => parts
@@ -1424,12 +2128,39 @@ pub fn parse_inlay_hints(result: &Value) -> Vec<LspInlayHint> {
         .collect()
 }
 
-/// Parses a `textDocument/formatting` response (`TextEdit[] | null`).
-pub fn parse_text_edits(result: &Value) -> Vec<LspTextEdit> {
+/// Parses a `textDocument/inlayHint` response.
+pub fn parse_inlay_hints(result: &Value) -> Vec<LspInlayHint> {
+    parse_inlay_hints_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `textDocument/formatting` response (`TextEdit[] | null`) with Rope conversion.
+pub fn parse_text_edits_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspTextEdit> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
-    arr.iter().filter_map(parse_text_edit).collect()
+    arr.iter()
+        .filter_map(|e| parse_text_edit_for_uri(e, uri, ropes, encoding))
+        .collect()
+}
+
+/// Parses a `textDocument/formatting` response (`TextEdit[] | null`).
+pub fn parse_text_edits(result: &Value) -> Vec<LspTextEdit> {
+    parse_text_edits_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
 }
 
 /// Parses a `$/progress` notification payload into `LspProgressStatus`.
@@ -1465,8 +2196,58 @@ pub fn parse_progress_params(params: &Value) -> Option<LspProgressStatus> {
     })
 }
 
-/// Parses a `textDocument/signatureHelp` response.
-pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
+fn slice_str_by_encoding(
+    text: &str,
+    start: usize,
+    end: usize,
+    encoding: PositionEncoding,
+) -> String {
+    if start >= end {
+        return String::new();
+    }
+    match encoding {
+        PositionEncoding::Utf8 => {
+            let s = start.min(text.len());
+            let e = end.clamp(s, text.len());
+            let mut s_char = s;
+            while s_char > 0 && !text.is_char_boundary(s_char) {
+                s_char -= 1;
+            }
+            let mut e_char = e;
+            while e_char < text.len() && !text.is_char_boundary(e_char) {
+                e_char += 1;
+            }
+            text.get(s_char..e_char).unwrap_or_default().to_owned()
+        }
+        PositionEncoding::Utf16 => {
+            let mut u16_pos = 0_usize;
+            let mut out = String::new();
+            for ch in text.chars() {
+                let next = u16_pos + ch.len_utf16();
+                if next > start && u16_pos < end {
+                    out.push(ch);
+                }
+                u16_pos = next;
+                if u16_pos >= end {
+                    break;
+                }
+            }
+            out
+        }
+        PositionEncoding::Utf32 => text
+            .chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect(),
+    }
+}
+
+/// Parses a `textDocument/signatureHelp` response respecting negotiated `PositionEncoding`
+/// for `[start, end]` parameter label offsets.
+pub fn parse_signature_help_with_encoding(
+    result: &Value,
+    encoding: PositionEncoding,
+) -> Option<LspSignatureHelp> {
     if result.is_null() {
         return None;
     }
@@ -1489,11 +2270,7 @@ pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
                             Value::Array(pair) if pair.len() == 2 => {
                                 let start = pair[0].as_u64()? as usize;
                                 let end = pair[1].as_u64()? as usize;
-                                label
-                                    .chars()
-                                    .skip(start)
-                                    .take(end.saturating_sub(start))
-                                    .collect()
+                                slice_str_by_encoding(label, start, end, encoding)
                             }
                             _ => return None,
                         };
@@ -1531,33 +2308,62 @@ pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
     })
 }
 
-/// Parses a `textDocument/prepareRename` response (`Range | { range, placeholder } | null`).
-pub fn parse_prepare_rename(result: &Value) -> Option<LspPrepareRenameResult> {
+/// Parses a `textDocument/signatureHelp` response.
+pub fn parse_signature_help(result: &Value) -> Option<LspSignatureHelp> {
+    parse_signature_help_with_encoding(result, PositionEncoding::Utf16)
+}
+
+/// Parses a `textDocument/prepareRename` response (`Range | { range, placeholder } | null`)
+/// with Rope coordinate conversion.
+pub fn parse_prepare_rename_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspPrepareRenameResult> {
     if result.is_null() {
         return None;
     }
-    if let Some(range) = result.get("range").and_then(parse_range) {
+    if let Some(range) = result
+        .get("range")
+        .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
+    {
         let placeholder = result
             .get("placeholder")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         return Some(LspPrepareRenameResult { range, placeholder });
     }
-    let range = parse_range(result)?;
+    let range = parse_editor_range_for_uri(result, uri, ropes, encoding)?;
     Some(LspPrepareRenameResult {
         range,
         placeholder: None,
     })
 }
 
-/// Parses a `textDocument/codeLens` response.
-pub fn parse_code_lenses(result: &Value) -> Vec<LspCodeLens> {
+/// Parses a `textDocument/prepareRename` response (`Range | { range, placeholder } | null`).
+pub fn parse_prepare_rename(result: &Value) -> Option<LspPrepareRenameResult> {
+    parse_prepare_rename_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `textDocument/codeLens` response with Rope coordinate conversion.
+pub fn parse_code_lenses_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspCodeLens> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
     arr.iter()
         .filter_map(|item| {
-            let range = parse_range(item.get("range")?)?;
+            let range = parse_editor_range_for_uri(item.get("range")?, uri, ropes, encoding)?;
             let cmd = item.get("command");
             let title = cmd
                 .and_then(|c| c.get("title"))
@@ -1583,7 +2389,22 @@ pub fn parse_code_lenses(result: &Value) -> Vec<LspCodeLens> {
         .collect()
 }
 
-fn parse_single_document_symbol(item: &Value) -> Option<LspDocumentSymbol> {
+/// Parses a `textDocument/codeLens` response.
+pub fn parse_code_lenses(result: &Value) -> Vec<LspCodeLens> {
+    parse_code_lenses_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+fn parse_single_document_symbol_with_ropes(
+    item: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspDocumentSymbol> {
     let name = item.get("name")?.as_str()?.to_owned();
     let kind = item
         .get("kind")
@@ -1594,15 +2415,24 @@ fn parse_single_document_symbol(item: &Value) -> Option<LspDocumentSymbol> {
         .get("detail")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    if let Some(range) = item.get("range").and_then(parse_range) {
+    if let Some(range) = item
+        .get("range")
+        .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
+    {
         let selection_range = item
             .get("selectionRange")
-            .and_then(parse_range)
+            .and_then(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
             .unwrap_or(range);
         let children = item
             .get("children")
             .and_then(Value::as_array)
-            .map(|c| c.iter().filter_map(parse_single_document_symbol).collect())
+            .map(|c| {
+                c.iter()
+                    .filter_map(|child| {
+                        parse_single_document_symbol_with_ropes(child, uri, ropes, encoding)
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         return Some(LspDocumentSymbol {
             name,
@@ -1614,10 +2444,15 @@ fn parse_single_document_symbol(item: &Value) -> Option<LspDocumentSymbol> {
         });
     }
     // SymbolInformation fallback
+    let sym_uri = item
+        .get("location")
+        .and_then(|l| l.get("uri"))
+        .and_then(Value::as_str)
+        .unwrap_or(uri);
     let range = item
         .get("location")
         .and_then(|l| l.get("range"))
-        .and_then(parse_range)?;
+        .and_then(|v| parse_editor_range_for_uri(v, sym_uri, ropes, encoding))?;
     Some(LspDocumentSymbol {
         name,
         detail,
@@ -1628,18 +2463,37 @@ fn parse_single_document_symbol(item: &Value) -> Option<LspDocumentSymbol> {
     })
 }
 
-/// Parses a `textDocument/documentSymbol` response (`DocumentSymbol[] | SymbolInformation[]`).
-pub fn parse_document_symbols(result: &Value) -> Vec<LspDocumentSymbol> {
+/// Parses a `textDocument/documentSymbol` response with Rope coordinate conversion.
+pub fn parse_document_symbols_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspDocumentSymbol> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
     arr.iter()
-        .filter_map(parse_single_document_symbol)
+        .filter_map(|it| parse_single_document_symbol_with_ropes(it, uri, ropes, encoding))
         .collect()
 }
 
-/// Parses a `workspace/symbol` response (`SymbolInformation[] | WorkspaceSymbol[]`).
-pub fn parse_workspace_symbols(result: &Value) -> Vec<LspSymbolInformation> {
+/// Parses a `textDocument/documentSymbol` response (`DocumentSymbol[] | SymbolInformation[]`).
+pub fn parse_document_symbols(result: &Value) -> Vec<LspDocumentSymbol> {
+    parse_document_symbols_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `workspace/symbol` response converting each symbol's location against its URI Rope.
+pub fn parse_workspace_symbols_with_ropes(
+    result: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspSymbolInformation> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
@@ -1653,7 +2507,10 @@ pub fn parse_workspace_symbols(result: &Value) -> Vec<LspSymbolInformation> {
                 .unwrap_or(13);
             let loc = item.get("location")?;
             let uri = loc.get("uri")?.as_str()?.to_owned();
-            let range = loc.get("range").and_then(parse_range).unwrap_or_default();
+            let range = loc
+                .get("range")
+                .and_then(|v| parse_editor_range_for_uri(v, &uri, ropes, encoding))
+                .unwrap_or_default();
             let container_name = item
                 .get("containerName")
                 .and_then(Value::as_str)
@@ -1668,7 +2525,22 @@ pub fn parse_workspace_symbols(result: &Value) -> Vec<LspSymbolInformation> {
         .collect()
 }
 
-pub fn parse_call_hierarchy_item(item: &Value) -> Option<LspCallHierarchyItem> {
+/// Parses a `workspace/symbol` response (`SymbolInformation[] | WorkspaceSymbol[]`).
+pub fn parse_workspace_symbols(result: &Value) -> Vec<LspSymbolInformation> {
+    parse_workspace_symbols_with_ropes(result, &DocumentRopeStore::new(), PositionEncoding::Utf16)
+}
+
+pub fn parse_call_hierarchy_item_with_ropes(
+    item: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspCallHierarchyItem> {
+    let uri = item.get("uri")?.as_str()?.to_owned();
+    let range = parse_editor_range_for_uri(item.get("range")?, &uri, ropes, encoding)?;
+    let selection_range = item
+        .get("selectionRange")
+        .and_then(|v| parse_editor_range_for_uri(v, &uri, ropes, encoding))
+        .unwrap_or(range);
     Some(LspCallHierarchyItem {
         name: item.get("name")?.as_str()?.to_owned(),
         kind: item
@@ -1676,12 +2548,9 @@ pub fn parse_call_hierarchy_item(item: &Value) -> Option<LspCallHierarchyItem> {
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(12),
-        uri: item.get("uri")?.as_str()?.to_owned(),
-        range: parse_range(item.get("range")?)?,
-        selection_range: item
-            .get("selectionRange")
-            .and_then(parse_range)
-            .or_else(|| parse_range(item.get("range")?))?,
+        uri,
+        range,
+        selection_range,
         detail: item
             .get("detail")
             .and_then(Value::as_str)
@@ -1690,24 +2559,60 @@ pub fn parse_call_hierarchy_item(item: &Value) -> Option<LspCallHierarchyItem> {
     })
 }
 
-pub fn parse_call_hierarchy_calls(result: &Value, item_field: &str) -> Vec<LspCallHierarchyCall> {
+pub fn parse_call_hierarchy_item(item: &Value) -> Option<LspCallHierarchyItem> {
+    parse_call_hierarchy_item_with_ropes(item, &DocumentRopeStore::new(), PositionEncoding::Utf16)
+}
+
+pub fn parse_call_hierarchy_calls_with_ropes(
+    result: &Value,
+    item_field: &str,
+    from_ranges_uri: Option<&str>,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspCallHierarchyCall> {
     let Some(arr) = result.as_array() else {
         return Vec::new();
     };
     arr.iter()
         .filter_map(|entry| {
-            let item = parse_call_hierarchy_item(entry.get(item_field)?)?;
+            let item =
+                parse_call_hierarchy_item_with_ropes(entry.get(item_field)?, ropes, encoding)?;
+            let range_uri = from_ranges_uri.unwrap_or(item.uri.as_str());
             let from_ranges = entry
                 .get("fromRanges")
                 .and_then(Value::as_array)
-                .map(|rs| rs.iter().filter_map(parse_range).collect())
+                .map(|rs| {
+                    rs.iter()
+                        .filter_map(|v| parse_editor_range_for_uri(v, range_uri, ropes, encoding))
+                        .collect()
+                })
                 .unwrap_or_default();
             Some(LspCallHierarchyCall { item, from_ranges })
         })
         .collect()
 }
 
-pub fn parse_type_hierarchy_item(item: &Value) -> Option<LspTypeHierarchyItem> {
+pub fn parse_call_hierarchy_calls(result: &Value, item_field: &str) -> Vec<LspCallHierarchyCall> {
+    parse_call_hierarchy_calls_with_ropes(
+        result,
+        item_field,
+        None,
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+pub fn parse_type_hierarchy_item_with_ropes(
+    item: &Value,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspTypeHierarchyItem> {
+    let uri = item.get("uri")?.as_str()?.to_owned();
+    let range = parse_editor_range_for_uri(item.get("range")?, &uri, ropes, encoding)?;
+    let selection_range = item
+        .get("selectionRange")
+        .and_then(|v| parse_editor_range_for_uri(v, &uri, ropes, encoding))
+        .unwrap_or(range);
     Some(LspTypeHierarchyItem {
         name: item.get("name")?.as_str()?.to_owned(),
         kind: item
@@ -1715,12 +2620,9 @@ pub fn parse_type_hierarchy_item(item: &Value) -> Option<LspTypeHierarchyItem> {
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(5),
-        uri: item.get("uri")?.as_str()?.to_owned(),
-        range: parse_range(item.get("range")?)?,
-        selection_range: item
-            .get("selectionRange")
-            .and_then(parse_range)
-            .or_else(|| parse_range(item.get("range")?))?,
+        uri,
+        range,
+        selection_range,
         detail: item
             .get("detail")
             .and_then(Value::as_str)
@@ -1729,8 +2631,17 @@ pub fn parse_type_hierarchy_item(item: &Value) -> Option<LspTypeHierarchyItem> {
     })
 }
 
-/// Parses a `textDocument/linkedEditingRange` response.
-pub fn parse_linked_editing_ranges(result: &Value) -> Option<LspLinkedEditingRanges> {
+pub fn parse_type_hierarchy_item(item: &Value) -> Option<LspTypeHierarchyItem> {
+    parse_type_hierarchy_item_with_ropes(item, &DocumentRopeStore::new(), PositionEncoding::Utf16)
+}
+
+/// Parses a `textDocument/linkedEditingRange` response with Rope coordinate conversion.
+pub fn parse_linked_editing_ranges_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Option<LspLinkedEditingRanges> {
     if result.is_null() {
         return None;
     }
@@ -1738,7 +2649,7 @@ pub fn parse_linked_editing_ranges(result: &Value) -> Option<LspLinkedEditingRan
         .get("ranges")?
         .as_array()?
         .iter()
-        .filter_map(parse_range)
+        .filter_map(|v| parse_editor_range_for_uri(v, uri, ropes, encoding))
         .collect();
     if ranges.is_empty() {
         return None;
@@ -1751,6 +2662,138 @@ pub fn parse_linked_editing_ranges(result: &Value) -> Option<LspLinkedEditingRan
         ranges,
         word_pattern,
     })
+}
+
+/// Parses a `textDocument/linkedEditingRange` response.
+pub fn parse_linked_editing_ranges(result: &Value) -> Option<LspLinkedEditingRanges> {
+    parse_linked_editing_ranges_with_ropes(
+        result,
+        "",
+        &DocumentRopeStore::new(),
+        PositionEncoding::Utf16,
+    )
+}
+
+/// Parses a `textDocument/documentHighlight` response with Rope coordinate conversion.
+pub fn parse_document_highlights_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspDocumentHighlight> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let range = parse_editor_range_for_uri(item.get("range")?, uri, ropes, encoding)?;
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_u64)
+                .map(LspDocumentHighlightKind::from_lsp_code)
+                .unwrap_or(LspDocumentHighlightKind::Text);
+            Some(LspDocumentHighlight { range, kind })
+        })
+        .collect()
+}
+
+/// Parses a `textDocument/foldingRange` response, converting 0-based LSP lines to 1-based Editor lines.
+pub fn parse_folding_ranges(result: &Value) -> Vec<LspFoldingRange> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let start_line_0 = u32::try_from(item.get("startLine")?.as_u64()?).ok()?;
+            let end_line_0 = u32::try_from(item.get("endLine")?.as_u64()?).ok()?;
+            if end_line_0 <= start_line_0 {
+                return None;
+            }
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(|k| match k {
+                    "comment" => Some(LspFoldingRangeKind::Comment),
+                    "imports" => Some(LspFoldingRangeKind::Imports),
+                    "region" => Some(LspFoldingRangeKind::Region),
+                    _ => None,
+                });
+            let collapsed_text = item
+                .get("collapsedText")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(LspFoldingRange {
+                start_line: start_line_0.saturating_add(1),
+                end_line: end_line_0.saturating_add(1),
+                kind,
+                collapsed_text,
+            })
+        })
+        .collect()
+}
+
+fn parse_single_selection_range_with_ropes(
+    item: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+    depth: usize,
+) -> Option<LspSelectionRange> {
+    if depth > 64 {
+        return None;
+    }
+    let range = parse_editor_range_for_uri(item.get("range")?, uri, ropes, encoding)?;
+    let parent = item
+        .get("parent")
+        .filter(|p| !p.is_null())
+        .and_then(|p| parse_single_selection_range_with_ropes(p, uri, ropes, encoding, depth + 1))
+        .map(Box::new);
+    Some(LspSelectionRange { range, parent })
+}
+
+/// Parses a `textDocument/selectionRange` response with Rope coordinate conversion.
+pub fn parse_selection_ranges_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspSelectionRange> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| parse_single_selection_range_with_ropes(item, uri, ropes, encoding, 0))
+        .collect()
+}
+
+/// Parses a `textDocument/documentLink` response with Rope coordinate conversion.
+pub fn parse_document_links_with_ropes(
+    result: &Value,
+    uri: &str,
+    ropes: &DocumentRopeStore,
+    encoding: PositionEncoding,
+) -> Vec<LspDocumentLink> {
+    let Some(arr) = result.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let range = parse_editor_range_for_uri(item.get("range")?, uri, ropes, encoding)?;
+            let target = item
+                .get("target")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let tooltip = item
+                .get("tooltip")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(LspDocumentLink {
+                range,
+                target,
+                tooltip,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1922,8 +2965,8 @@ mod tests {
             first.text_edit,
             Some(LspCompletionTextEdit::InsertReplace {
                 new_text: "useEffect".to_owned(),
-                insert: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 3)),
-                replace: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 9)),
+                insert: LspRange::new(LspPosition::new(5, 1), LspPosition::new(5, 4)),
+                replace: LspRange::new(LspPosition::new(5, 1), LspPosition::new(5, 10)),
             })
         );
 
@@ -1936,7 +2979,7 @@ mod tests {
         assert_eq!(
             second.text_edit,
             Some(LspCompletionTextEdit::TextEdit {
-                range: LspRange::new(LspPosition::new(4, 0), LspPosition::new(4, 6)),
+                range: LspRange::new(LspPosition::new(5, 1), LspPosition::new(5, 7)),
                 new_text: "legacyFn()".to_owned(),
             })
         );

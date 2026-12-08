@@ -1,28 +1,50 @@
-//! Generic async LSP client and multi-server workspace orchestrator.
+//! Generic async LSP client and multi-server / multi-root workspace orchestrator.
+//!
+//! All coordinate conversions between Editor coordinates (1-based line, 1-based Unicode scalar
+//! column) and LSP wire coordinates (0-based line, negotiated `utf-8` / `utf-16` / `utf-32`)
+//! happen exclusively here against [`DocumentRopeStore`].
 
-use crate::discovery::DetectedServer;
+use crate::discovery::{
+    DetectedServer, detect_project_root_for_file, server_kinds_for_language_id,
+    server_kinds_for_path,
+};
+use crate::position::{
+    DocumentRopeStore, LspSyncMutation, PositionEncoding, apply_wire_change_to_rope,
+    normalize_uri_key,
+};
 use crate::protocol::{
     LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext, LspCompletionItem,
-    LspCompletionList, LspDiagnostic, LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint,
-    LspLinkedEditingRanges, LspLocation, LspPosition, LspPrepareRenameResult, LspProgressStatus,
-    LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus,
-    LspSignatureHelp, LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceEdit,
-    TextDocumentContentChange, completion_item_to_lsp_wire, diagnostic_to_lsp_wire,
-    encode_rpc_message, parse_call_hierarchy_calls, parse_call_hierarchy_item, parse_code_actions,
-    parse_code_lenses, parse_completion_item, parse_completion_list, parse_document_symbols,
-    parse_hover_response, parse_inlay_hints, parse_linked_editing_ranges, parse_location_response,
-    parse_prepare_rename, parse_progress_params, parse_publish_diagnostics,
-    parse_server_capabilities_summary, parse_signature_help, parse_text_edits,
-    parse_type_hierarchy_item, parse_workspace_edit, parse_workspace_symbols, read_rpc_message,
+    LspCompletionList, LspDiagnostic, LspDocumentHighlight, LspDocumentLink, LspDocumentSymbol,
+    LspFileEvent, LspFoldingRange, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation,
+    LspPosition, LspPrepareRenameResult, LspProgressStatus, LspPullDiagnosticsResult, LspRange,
+    LspSelectionRange, LspServerCapabilitiesSummary, LspServerInstanceKey, LspServerKind,
+    LspServerState, LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit,
+    LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult, LspWorkspaceEdit,
+    TextDocumentContentChange, completion_item_to_lsp_wire_with_ropes,
+    diagnostic_to_lsp_wire_with_ropes, encode_rpc_message, parse_call_hierarchy_calls_with_ropes,
+    parse_call_hierarchy_item_with_ropes, parse_code_actions_with_ropes,
+    parse_code_lenses_with_ropes, parse_completion_item_with_ropes,
+    parse_completion_list_with_ropes, parse_document_diagnostic_report,
+    parse_document_highlights_with_ropes, parse_document_links_with_ropes,
+    parse_document_symbols_with_ropes, parse_folding_ranges, parse_hover_response_with_ropes,
+    parse_inlay_hints_with_ropes, parse_linked_editing_ranges_with_ropes,
+    parse_location_response_with_ropes, parse_prepare_rename_with_ropes, parse_progress_params,
+    parse_publish_diagnostics_with_ropes, parse_selection_ranges_with_ropes,
+    parse_server_capabilities_summary, parse_signature_help_with_encoding,
+    parse_text_edits_with_ropes, parse_type_hierarchy_item_with_ropes,
+    parse_workspace_diagnostic_report, parse_workspace_edit_with_ropes,
+    parse_workspace_symbols_with_ropes, read_rpc_message,
 };
 use crate::semantic_tokens::{
-    LspSemanticTokenLegend, LspSemanticTokensDeltaResponse, parse_semantic_token_legend,
+    LspDecodedSemanticToken, LspSemanticTokenLegend, LspSemanticTokensDeltaResponse,
+    apply_lsp_semantic_delta, decode_lsp_semantic_tokens_with_rope, parse_semantic_token_legend,
     parse_semantic_tokens_response,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
+use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,12 +56,14 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const APPLY_EDIT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 const MAX_RECENT_LOGS: usize = 200;
 const MAX_AUTO_CRASH_RESTARTS: u32 = 3;
 const SHUTDOWN_EXIT_GRACE: Duration = Duration::from_millis(300);
 
-/// Live events emitted by an [`LspClient`] for streaming to the editor and Problems panel.
+/// Live events emitted by an [`LspClient`] for streaming to the editor, Problems panel,
+/// status bar progress indicator, and `workspace/applyEdit` confirmation dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LspEvent {
@@ -59,7 +83,9 @@ pub enum LspEvent {
         kind: LspServerKind,
         message: String,
     },
+    #[serde(rename_all = "camelCase")]
     ApplyEdit {
+        edit_id: String,
         kind: LspServerKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -148,55 +174,36 @@ pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(decoded))
 }
 
-/// Maps an editor language ID (e.g. `"typescript"`, `"rust"`, `"html"`, `"sql"`) to its server kind.
+/// Maps an editor language ID (e.g. `"typescript"`, `"rust"`, `"html"`, `"sql"`) to its primary server kind.
 pub fn server_kind_for_language_id(language_id: &str) -> Option<LspServerKind> {
-    match language_id.trim().to_ascii_lowercase().as_str() {
-        "typescript" | "typescriptreact" | "javascript" | "javascriptreact" | "ts" | "tsx"
-        | "js" | "jsx" | "mjs" | "cjs" => Some(LspServerKind::TypeScript),
-        "angular" | "angular-html" => Some(LspServerKind::Angular),
-        "vue" => Some(LspServerKind::Vue),
-        "rust" | "rs" => Some(LspServerKind::RustAnalyzer),
-        "java" => Some(LspServerKind::Java),
-        "html" | "htm" => Some(LspServerKind::Html),
-        "css" | "scss" | "less" => Some(LspServerKind::Css),
-        "json" | "jsonc" => Some(LspServerKind::Json),
-        "svelte" => Some(LspServerKind::Svelte),
-        "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
-        "python" | "py" | "pyi" | "pyw" => Some(LspServerKind::Python),
-        _ => None,
-    }
+    server_kinds_for_language_id(language_id).map(|plan| plan.primary)
 }
 
-/// Maps a file path extension to its language server kind.
+/// Maps a file path extension to its primary language server kind.
 pub fn server_kind_for_path(path: &Path) -> Option<LspServerKind> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => {
-            Some(LspServerKind::TypeScript)
-        }
-        "vue" => Some(LspServerKind::Vue),
-        "rs" => Some(LspServerKind::RustAnalyzer),
-        "java" => Some(LspServerKind::Java),
-        "html" | "htm" => Some(LspServerKind::Html),
-        "css" | "scss" | "less" => Some(LspServerKind::Css),
-        "json" | "jsonc" => Some(LspServerKind::Json),
-        "svelte" => Some(LspServerKind::Svelte),
-        "sql" | "ddl" | "dml" => Some(LspServerKind::Sql),
-        "py" | "pyi" | "pyw" => Some(LspServerKind::Python),
-        _ => None,
-    }
+    server_kinds_for_path(path).map(|plan| plan.primary)
 }
 
 type PendingMap = Arc<AsyncMutex<HashMap<u64, oneshot::Sender<DcResult<Value>>>>>;
+type PendingApplyEditMap =
+    Arc<AsyncMutex<HashMap<String, oneshot::Sender<(bool, Option<String>)>>>>;
+type SemanticCacheMap = Arc<RwLock<HashMap<String, (Option<String>, Vec<u32>)>>>;
 
 /// Asynchronous JSON-RPC 2.0 Language Server Protocol client over stdio or in-memory streams.
 pub struct LspClient {
     kind: LspServerKind,
     workspace_trusted: bool,
+    ropes: Arc<DocumentRopeStore>,
+    position_encoding: Arc<RwLock<PositionEncoding>>,
     next_id: AtomicU64,
     write_tx: mpsc::UnboundedSender<Vec<u8>>,
     pending: PendingMap,
+    pending_apply_edits: PendingApplyEditMap,
     diagnostics: Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
+    diagnostic_result_ids: Arc<RwLock<HashMap<String, String>>>,
+    semantic_cache: SemanticCacheMap,
+    opened_docs: Arc<RwLock<HashMap<String, i32>>>,
+    active_progress: Arc<RwLock<BTreeMap<String, LspProgressStatus>>>,
     status: Arc<RwLock<LspServerStatus>>,
     semantic_legend: Arc<RwLock<Option<LspSemanticTokenLegend>>>,
     capabilities_summary: Arc<RwLock<LspServerCapabilitiesSummary>>,
@@ -212,9 +219,6 @@ pub struct LspClient {
 
 impl LspClient {
     /// Creates an [`LspClient`] attached to any async `reader`/`writer` transport.
-    ///
-    /// Used both for spawned child process stdio pipes and deterministic in-memory
-    /// `tokio::io::duplex` integration tests.
     pub fn from_io<R, W>(
         kind: LspServerKind,
         name: impl Into<String>,
@@ -228,7 +232,7 @@ impl LspClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_trust(
+        Self::from_io_with_ropes(
             kind,
             name,
             reader,
@@ -237,17 +241,17 @@ impl LspClient {
             binary_path,
             restart_count,
             true,
+            Arc::new(DocumentRopeStore::new()),
         )
     }
 
-    /// Creates an [`LspClient`] with explicit Workspace Trust enforcement for `workspace/configuration`
-    /// and `initialize` options (notably Eclipse `jdtls` Maven/Gradle import gating).
+    /// Creates an [`LspClient`] with explicit Workspace Trust enforcement.
     #[allow(clippy::too_many_arguments)]
     pub fn from_io_with_trust<R, W>(
         kind: LspServerKind,
         name: impl Into<String>,
         reader: R,
-        mut writer: W,
+        writer: W,
         workspace_root: Option<String>,
         binary_path: Option<String>,
         restart_count: u32,
@@ -257,16 +261,54 @@ impl LspClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::from_io_with_ropes(
+            kind,
+            name,
+            reader,
+            writer,
+            workspace_root,
+            binary_path,
+            restart_count,
+            workspace_trusted,
+            Arc::new(DocumentRopeStore::new()),
+        )
+    }
+
+    /// Creates an [`LspClient`] wired to a shared [`DocumentRopeStore`] for Rope-backed coordinate conversion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_io_with_ropes<R, W>(
+        kind: LspServerKind,
+        name: impl Into<String>,
+        reader: R,
+        mut writer: W,
+        workspace_root: Option<String>,
+        binary_path: Option<String>,
+        restart_count: u32,
+        workspace_trusted: bool,
+        ropes: Arc<DocumentRopeStore>,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let pending: PendingMap = Arc::new(AsyncMutex::new(HashMap::new()));
+        let pending_apply_edits: PendingApplyEditMap = Arc::new(AsyncMutex::new(HashMap::new()));
+        let next_apply_edit_id = Arc::new(AtomicU64::new(1));
         let diagnostics = Arc::new(RwLock::new(BTreeMap::new()));
+        let diagnostic_result_ids = Arc::new(RwLock::new(HashMap::new()));
+        let semantic_cache = Arc::new(RwLock::new(HashMap::new()));
+        let opened_docs = Arc::new(RwLock::new(HashMap::new()));
+        let active_progress = Arc::new(RwLock::new(BTreeMap::new()));
+        let position_encoding = Arc::new(RwLock::new(PositionEncoding::Utf16));
         let initial_status = LspServerStatus {
             kind,
             name: name.into(),
             state: LspServerState::Starting,
             binary_path,
             workspace_root,
+            position_encoding: PositionEncoding::Utf16,
             progress: None,
             message: Some("Starting language server...".to_owned()),
             restart_count,
@@ -293,50 +335,45 @@ impl LspClient {
         });
 
         // Reader pump: dispatches responses, diagnostics, $/progress, and server-initiated requests.
-        let reader_pending = Arc::clone(&pending);
-        let reader_diags = Arc::clone(&diagnostics);
-        let reader_status = Arc::clone(&status);
-        let reader_logs = Arc::clone(&logs);
-        let reader_python_path = Arc::clone(&python_path);
-        let reader_events = events.clone();
-        let reader_write_tx = write_tx.clone();
+        let reader_ctx = ReaderContext {
+            kind,
+            workspace_trusted,
+            ropes: Arc::clone(&ropes),
+            position_encoding: Arc::clone(&position_encoding),
+            pending: Arc::clone(&pending),
+            pending_apply_edits: Arc::clone(&pending_apply_edits),
+            next_apply_edit_id,
+            diagnostics: Arc::clone(&diagnostics),
+            active_progress: Arc::clone(&active_progress),
+            status: Arc::clone(&status),
+            logs: Arc::clone(&logs),
+            python_path: Arc::clone(&python_path),
+            events: events.clone(),
+            write_tx: write_tx.clone(),
+        };
 
         let reader_handle = tokio::spawn(async move {
             let mut buf_reader = BufReader::new(reader);
             loop {
                 match read_rpc_message(&mut buf_reader).await {
                     Ok(Some(msg)) => {
-                        dispatch_incoming_message(
-                            kind,
-                            workspace_trusted,
-                            msg,
-                            &reader_pending,
-                            &reader_diags,
-                            &reader_status,
-                            &reader_logs,
-                            &reader_python_path,
-                            &reader_events,
-                            &reader_write_tx,
-                        )
-                        .await;
+                        dispatch_incoming_message(&reader_ctx, msg).await;
                     }
                     Ok(None) => {
                         mark_transport_closed(
-                            kind,
-                            &reader_pending,
-                            &reader_status,
-                            &reader_events,
+                            &reader_ctx.pending,
+                            &reader_ctx.status,
+                            &reader_ctx.events,
                         )
                         .await;
                         break;
                     }
                     Err(err) => {
                         mark_transport_error(
-                            kind,
                             &err.message,
-                            &reader_pending,
-                            &reader_status,
-                            &reader_events,
+                            &reader_ctx.pending,
+                            &reader_ctx.status,
+                            &reader_ctx.events,
                         )
                         .await;
                         break;
@@ -348,10 +385,17 @@ impl LspClient {
         Self {
             kind,
             workspace_trusted,
+            ropes,
+            position_encoding,
             next_id: AtomicU64::new(1),
             write_tx,
             pending,
+            pending_apply_edits,
             diagnostics,
+            diagnostic_result_ids,
+            semantic_cache,
+            opened_docs,
+            active_progress,
             status,
             semantic_legend,
             capabilities_summary,
@@ -372,7 +416,13 @@ impl LspClient {
         workspace_root: &Path,
         restart_count: u32,
     ) -> DcResult<Self> {
-        Self::spawn_with_trust(server, workspace_root, restart_count, true)
+        Self::spawn_with_ropes(
+            server,
+            workspace_root,
+            restart_count,
+            true,
+            Arc::new(DocumentRopeStore::new()),
+        )
     }
 
     /// Spawns a discovered language server child process with explicit Workspace Trust status.
@@ -381,6 +431,23 @@ impl LspClient {
         workspace_root: &Path,
         restart_count: u32,
         workspace_trusted: bool,
+    ) -> DcResult<Self> {
+        Self::spawn_with_ropes(
+            server,
+            workspace_root,
+            restart_count,
+            workspace_trusted,
+            Arc::new(DocumentRopeStore::new()),
+        )
+    }
+
+    /// Spawns a discovered language server child process connected to a shared [`DocumentRopeStore`].
+    pub fn spawn_with_ropes(
+        server: &DetectedServer,
+        workspace_root: &Path,
+        restart_count: u32,
+        workspace_trusted: bool,
+        ropes: Arc<DocumentRopeStore>,
     ) -> DcResult<Self> {
         if server.kind == LspServerKind::Java
             && let Some(idx) = server.args.iter().position(|a| a == "-data")
@@ -431,7 +498,7 @@ impl LspClient {
         })?;
         let stderr = child.stderr.take();
 
-        let client = Self::from_io_with_trust(
+        let client = Self::from_io_with_ropes(
             server.kind,
             server.name.clone(),
             stdout,
@@ -440,6 +507,7 @@ impl LspClient {
             Some(server.command.to_string_lossy().into_owned()),
             restart_count,
             workspace_trusted,
+            ropes,
         );
 
         if let Some(err_stream) = stderr {
@@ -475,14 +543,38 @@ impl LspClient {
         Ok(client)
     }
 
-    /// Configures the resolved Python interpreter path returned in `workspace/configuration`
-    /// responses for `basedpyright`, `pyright`, and `pylsp`.
+    /// Configures the resolved Python interpreter path returned in `workspace/configuration`.
     pub fn set_python_path(&self, path: Option<String>) {
         let mut guard = match self.python_path.write() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         *guard = path;
+    }
+
+    /// Returns the negotiated LSP 3.17 [`PositionEncoding`] (`utf-8`, `utf-16`, or `utf-32`).
+    #[must_use]
+    pub fn position_encoding(&self) -> PositionEncoding {
+        match self.position_encoding.read() {
+            Ok(g) => *g,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    /// Returns a reference to the shared [`DocumentRopeStore`].
+    #[must_use]
+    pub fn ropes(&self) -> &Arc<DocumentRopeStore> {
+        &self.ropes
+    }
+
+    /// Returns whether `uri` currently has an active `textDocument/didOpen` session on this server.
+    #[must_use]
+    pub fn is_document_open(&self, uri: &str) -> bool {
+        let key = normalize_uri_key(uri);
+        match self.opened_docs.read() {
+            Ok(g) => g.contains_key(&key),
+            Err(poisoned) => poisoned.into_inner().contains_key(&key),
+        }
     }
 
     /// Returns recent stderr / window/logMessage lines captured from this server.
@@ -501,7 +593,7 @@ impl LspClient {
         }
     }
 
-    /// Returns the completion, signature-help, and sync capabilities advertised by the server.
+    /// Returns the negotiated capabilities summary advertised by the server.
     pub fn capabilities_summary(&self) -> LspServerCapabilitiesSummary {
         match self.capabilities_summary.read() {
             Ok(guard) => guard.clone(),
@@ -513,7 +605,7 @@ impl LspClient {
         self.shutting_down.load(Ordering::SeqCst)
     }
 
-    /// Returns a new receiver for live LSP diagnostics, progress, and status events.
+    /// Returns a new receiver for live LSP diagnostics, progress, status, and applyEdit events.
     pub fn subscribe(&self) -> broadcast::Receiver<LspEvent> {
         self.events.subscribe()
     }
@@ -531,11 +623,30 @@ impl LspClient {
         }
     }
 
-    /// Returns the latest diagnostics published for a single document URI.
+    /// Returns all currently active (in-flight) `$/progress` tokens on this server.
+    pub fn active_progress(&self) -> Vec<LspProgressStatus> {
+        match self.active_progress.read() {
+            Ok(guard) => guard.values().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().values().cloned().collect(),
+        }
+    }
+
+    /// Returns the latest diagnostics stored for a single document URI.
     pub fn diagnostics_for_uri(&self, uri: &str) -> Vec<LspDiagnostic> {
+        let key = normalize_uri_key(uri);
         match self.diagnostics.read() {
-            Ok(guard) => guard.get(uri).cloned().unwrap_or_default(),
-            Err(poisoned) => poisoned.into_inner().get(uri).cloned().unwrap_or_default(),
+            Ok(guard) => guard
+                .get(&key)
+                .or_else(|| guard.get(uri))
+                .cloned()
+                .unwrap_or_default(),
+            Err(poisoned) => {
+                let g = poisoned.into_inner();
+                g.get(&key)
+                    .or_else(|| g.get(uri))
+                    .cloned()
+                    .unwrap_or_default()
+            }
         }
     }
 
@@ -546,6 +657,26 @@ impl LspClient {
             Err(poisoned) => poisoned.into_inner(),
         };
         map.values().flatten().cloned().collect()
+    }
+
+    /// Delivers the user's confirmation or rejection for a pending server-initiated
+    /// `workspace/applyEdit` request identified by `edit_id`.
+    pub async fn respond_apply_edit(
+        &self,
+        edit_id: &str,
+        applied: bool,
+        failure_reason: Option<String>,
+    ) -> bool {
+        let sender = {
+            let mut guard = self.pending_apply_edits.lock().await;
+            guard.remove(edit_id)
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send((applied, failure_reason));
+            true
+        } else {
+            false
+        }
     }
 
     /// Sends a raw JSON-RPC 2.0 request and awaits the correlated response.
@@ -624,14 +755,43 @@ impl LspClient {
         })
     }
 
-    /// Performs the LSP `initialize` handshake followed by the `initialized` notification.
+    /// Performs the LSP `initialize` handshake with a single workspace root.
     pub async fn initialize(&self, workspace_root: &Path) -> DcResult<Value> {
-        let root_uri = path_to_file_uri(workspace_root);
-        let root_name = workspace_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("workspace");
+        self.initialize_with_folders(workspace_root, &[workspace_root.to_path_buf()])
+            .await
+    }
 
+    /// Performs the LSP `initialize` handshake negotiating `positionEncodings: ["utf-8", "utf-16"]`
+    /// and advertising multi-root `workspaceFolders` and full LSP 3.17 client capabilities.
+    pub async fn initialize_with_folders(
+        &self,
+        workspace_root: &Path,
+        workspace_folders: &[PathBuf],
+    ) -> DcResult<Value> {
+        let root_uri = path_to_file_uri(workspace_root);
+        let folders_wire: Vec<Value> = if workspace_folders.is_empty() {
+            let root_name = workspace_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace");
+            vec![json!({ "uri": root_uri, "name": root_name })]
+        } else {
+            workspace_folders
+                .iter()
+                .map(|folder| {
+                    let name = folder
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("workspace");
+                    json!({
+                        "uri": path_to_file_uri(folder),
+                        "name": name,
+                    })
+                })
+                .collect()
+        };
+
+        let text_doc_caps = build_text_document_capabilities();
         let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": {
@@ -639,96 +799,27 @@ impl LspClient {
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "rootUri": root_uri,
-            "workspaceFolders": [
-                {
-                    "uri": root_uri,
-                    "name": root_name,
-                }
-            ],
+            "workspaceFolders": folders_wire,
             "capabilities": {
+                "general": {
+                    "positionEncodings": ["utf-8", "utf-16"]
+                },
                 "workspace": {
                     "applyEdit": true,
                     "configuration": true,
-                    "workspaceEdit": { "documentChanges": true },
+                    "workspaceEdit": {
+                        "documentChanges": true,
+                        "resourceOperations": ["create", "rename", "delete"]
+                    },
                     "workspaceFolders": true,
                     "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "symbol": { "dynamicRegistration": false }
+                    "symbol": { "dynamicRegistration": false },
+                    "diagnostics": { "refreshSupport": false }
                 },
                 "window": {
                     "workDoneProgress": true
                 },
-                "textDocument": {
-                    "synchronization": {
-                        "didSave": true,
-                        "willSave": false,
-                        "dynamicRegistration": false
-                    },
-                    "completion": {
-                        "completionItem": {
-                            "snippetSupport": true,
-                            "commitCharactersSupport": true,
-                            "documentationFormat": ["markdown", "plaintext"],
-                            "deprecatedSupport": true,
-                            "preselectSupport": true,
-                            "tagSupport": { "valueSet": [1] },
-                            "insertReplaceSupport": true,
-                            "labelDetailsSupport": true,
-                            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
-                        }
-                    },
-                    "hover": {
-                        "contentFormat": ["markdown", "plaintext"]
-                    },
-                    "signatureHelp": {
-                        "signatureInformation": {
-                            "documentationFormat": ["markdown", "plaintext"],
-                            "parameterInformation": { "labelOffsetSupport": true },
-                            "activeParameterSupport": true
-                        }
-                    },
-                    "declaration": { "linkSupport": true },
-                    "definition": { "linkSupport": true },
-                    "typeDefinition": { "linkSupport": true },
-                    "references": {},
-                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
-                    "codeLens": {},
-                    "linkedEditingRange": {},
-                    "callHierarchy": {},
-                    "typeHierarchy": {},
-                    "rename": { "prepareSupport": true },
-                    "codeAction": {
-                        "codeActionLiteralSupport": {
-                            "codeActionKind": {
-                                "valueSet": ["quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"]
-                            }
-                        }
-                    },
-                    "inlayHint": {},
-                    "formatting": {},
-                    "semanticTokens": {
-                        "requests": {
-                            "range": true,
-                            "full": { "delta": true }
-                        },
-                        "tokenTypes": [
-                            "namespace", "type", "class", "enum", "interface", "struct",
-                            "typeParameter", "parameter", "variable", "property", "enumMember",
-                            "event", "function", "method", "macro", "keyword", "modifier",
-                            "comment", "string", "number", "regexp", "operator", "decorator"
-                        ],
-                        "tokenModifiers": [
-                            "declaration", "definition", "readonly", "static", "deprecated",
-                            "abstract", "async", "modification", "documentation", "defaultLibrary"
-                        ],
-                        "formats": ["relative"],
-                        "multilineTokenSupport": false,
-                        "overlappingTokenSupport": false
-                    },
-                    "publishDiagnostics": {
-                        "tagSupport": { "valueSet": [1, 2] },
-                        "relatedInformation": true
-                    }
-                }
+                "textDocument": text_doc_caps
             }
         });
 
@@ -749,8 +840,17 @@ impl LspClient {
         }
 
         let result = self.send_request("initialize", params).await?;
+        let mut negotiated_encoding = PositionEncoding::Utf16;
         if let Some(caps) = result.get("capabilities") {
             let summary = parse_server_capabilities_summary(caps);
+            negotiated_encoding = summary.position_encoding;
+            {
+                let mut enc_guard = match self.position_encoding.write() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *enc_guard = negotiated_encoding;
+            }
             {
                 let mut guard = match self.capabilities_summary.write() {
                     Ok(g) => g,
@@ -770,13 +870,56 @@ impl LspClient {
         self.update_status(|st| {
             st.state = LspServerState::Ready;
             st.workspace_root = Some(workspace_root.to_string_lossy().into_owned());
+            st.position_encoding = negotiated_encoding;
             st.message = Some("Ready".to_owned());
         });
         Ok(result)
     }
 
+    /// Notifies the server of added/removed workspace folders via `workspace/didChangeWorkspaceFolders`.
+    pub fn did_change_workspace_folders(
+        &self,
+        added: &[PathBuf],
+        removed: &[PathBuf],
+    ) -> DcResult<()> {
+        if added.is_empty() && removed.is_empty() {
+            return Ok(());
+        }
+        let to_wire = |paths: &[PathBuf]| -> Vec<Value> {
+            paths
+                .iter()
+                .map(|p| {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("workspace");
+                    json!({ "uri": path_to_file_uri(p), "name": name })
+                })
+                .collect()
+        };
+        self.send_notification(
+            "workspace/didChangeWorkspaceFolders",
+            json!({
+                "event": {
+                    "added": to_wire(added),
+                    "removed": to_wire(removed),
+                }
+            }),
+        )
+    }
+
     /// Notifies the language server that a document has been opened in the editor.
     pub fn did_open(&self, uri: &str, language_id: &str, version: i32, text: &str) -> DcResult<()> {
+        if self.ropes.get_open(uri).is_none() {
+            self.ropes.upsert(uri, Rope::from_str(text));
+        }
+        {
+            let mut opened = match self.opened_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            opened.insert(normalize_uri_key(uri), version);
+        }
         self.send_notification(
             "textDocument/didOpen",
             json!({
@@ -790,13 +933,36 @@ impl LspClient {
         )
     }
 
-    /// Sends incremental or full-document edits via `textDocument/didChange`.
+    /// Low-level wire `textDocument/didChange` sender (updates standalone Rope store when invoked directly).
     pub fn did_change(
         &self,
         uri: &str,
         version: i32,
         changes: Vec<TextDocumentContentChange>,
     ) -> DcResult<()> {
+        let enc = self.position_encoding();
+        if let Some(mut rope) = self.ropes.get_open(uri) {
+            for change in &changes {
+                apply_wire_change_to_rope(&mut rope, change.range, &change.text, enc);
+            }
+            self.ropes.upsert(uri, rope);
+        }
+        self.send_did_change_wire(uri, version, changes)
+    }
+
+    fn send_did_change_wire(
+        &self,
+        uri: &str,
+        version: i32,
+        changes: Vec<TextDocumentContentChange>,
+    ) -> DcResult<()> {
+        {
+            let mut opened = match self.opened_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            opened.insert(normalize_uri_key(uri), version);
+        }
         let wire_changes: Vec<Value> = changes
             .into_iter()
             .map(|change| match change.range {
@@ -814,6 +980,49 @@ impl LspClient {
         )
     }
 
+    /// Sends Rust-internal Rope mutation events to this server using its negotiated
+    /// `PositionEncoding` and `textDocumentSync` capability (incremental when supported, full fallback).
+    pub fn send_sync_mutations(
+        &self,
+        uri: &str,
+        version: i32,
+        post_edit_rope: &Rope,
+        mutations: &[LspSyncMutation],
+    ) -> DcResult<()> {
+        if mutations.is_empty() {
+            return Ok(());
+        }
+        let incremental_supported = self.capabilities_summary().incremental_sync;
+        let has_full_reset = mutations
+            .iter()
+            .any(|m| matches!(m, LspSyncMutation::FullReset));
+
+        if !incremental_supported || has_full_reset {
+            return self.send_did_change_wire(
+                uri,
+                version,
+                vec![TextDocumentContentChange::full(post_edit_rope.to_string())],
+            );
+        }
+
+        let encoding = self.position_encoding();
+        let mut wire_changes = Vec::new();
+        for mutation in mutations {
+            if let LspSyncMutation::Incremental(records) = mutation {
+                for rec in records {
+                    wire_changes.push(TextDocumentContentChange::incremental(
+                        rec.to_wire_range(encoding),
+                        rec.new_text.clone(),
+                    ));
+                }
+            }
+        }
+        if wire_changes.is_empty() {
+            return Ok(());
+        }
+        self.send_did_change_wire(uri, version, wire_changes)
+    }
+
     /// Notifies the language server that a document was saved.
     pub fn did_save(&self, uri: &str, text: Option<&str>) -> DcResult<()> {
         let params = match text {
@@ -823,14 +1032,37 @@ impl LspClient {
         self.send_notification("textDocument/didSave", params)
     }
 
-    /// Notifies the language server that a document was closed and clears cached diagnostics.
+    /// Notifies the language server that a document was closed and clears per-document caches.
     pub fn did_close(&self, uri: &str) -> DcResult<()> {
+        let key = normalize_uri_key(uri);
+        {
+            let mut guard = match self.opened_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.remove(&key);
+        }
         {
             let mut guard = match self.diagnostics.write() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            guard.remove(&key);
             guard.remove(uri);
+        }
+        {
+            let mut guard = match self.diagnostic_result_ids.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.remove(&key);
+        }
+        {
+            let mut guard = match self.semantic_cache.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.remove(&key);
         }
         self.send_notification(
             "textDocument/didClose",
@@ -838,10 +1070,7 @@ impl LspClient {
         )
     }
 
-    /// Requests completion items at `position` with optional LSP 3.17 [`LspCompletionContext`].
-    ///
-    /// Automatically sends `$/cancelRequest` for any earlier in-flight completion request on the
-    /// same `uri`.
+    /// Requests completion items at Editor `position` (1-based scalar) with optional LSP 3.17 context.
     pub async fn request_completion_with_context(
         &self,
         uri: &str,
@@ -866,9 +1095,11 @@ impl LspClient {
             let _ = self.send_notification("$/cancelRequest", json!({ "id": prev_id }));
         }
 
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let mut params = json!({
             "textDocument": { "uri": uri },
-            "position": position,
+            "position": wire_pos,
         });
         if let Some(ctx) = context
             && let Some(map) = params.as_object_mut()
@@ -892,10 +1123,16 @@ impl LspClient {
             }
         }
 
-        Ok(parse_completion_list(&res?))
+        Ok(parse_completion_list_with_ropes(
+            &res?,
+            uri,
+            Some(self.kind),
+            &self.ropes,
+            enc,
+        ))
     }
 
-    /// Requests completion items at `position`.
+    /// Requests completion items at Editor `position`.
     pub async fn request_completion(
         &self,
         uri: &str,
@@ -906,15 +1143,19 @@ impl LspClient {
             .map(|list| list.items)
     }
 
-    /// Resolves additional metadata (`documentation`, `detail`, `additionalTextEdits`, `textEdit`)
-    /// for a completion item via `completionItem/resolve`.
-    pub async fn resolve_completion_item(
+    /// Resolves additional metadata for a completion item via `completionItem/resolve`
+    /// converting edit ranges against `uri`'s Rope.
+    pub async fn resolve_completion_item_for_uri(
         &self,
+        uri: &str,
         item: &LspCompletionItem,
     ) -> DcResult<LspCompletionItem> {
-        let wire = completion_item_to_lsp_wire(item);
+        let enc = self.position_encoding();
+        let wire = completion_item_to_lsp_wire_with_ropes(item, uri, &self.ropes, enc);
         let res = self.send_request("completionItem/resolve", wire).await?;
-        let Some(mut resolved) = parse_completion_item(&res) else {
+        let Some(mut resolved) =
+            parse_completion_item_with_ropes(&res, uri, Some(self.kind), &self.ropes, enc)
+        else {
             return Ok(item.clone());
         };
         if resolved.label_details.is_none() {
@@ -954,45 +1195,63 @@ impl LspClient {
         if resolved.data.is_none() {
             resolved.data.clone_from(&item.data);
         }
+        if resolved.server_kind.is_none() {
+            resolved.server_kind = item.server_kind.or(Some(self.kind));
+        }
+        if resolved.source_label.is_none() {
+            resolved.source_label.clone_from(&item.source_label);
+        }
         resolved.preselect |= item.preselect;
         resolved.deprecated |= item.deprecated;
         Ok(resolved)
     }
 
-    /// Requests hover documentation at `position`.
+    /// Resolves additional metadata for a completion item via `completionItem/resolve`.
+    pub async fn resolve_completion_item(
+        &self,
+        item: &LspCompletionItem,
+    ) -> DcResult<LspCompletionItem> {
+        self.resolve_completion_item_for_uri("", item).await
+    }
+
+    /// Requests hover documentation at Editor `position`.
     pub async fn request_hover(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Option<LspHover>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/hover",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_hover_response(&res))
+        Ok(parse_hover_response_with_ropes(&res, uri, &self.ropes, enc))
     }
 
-    /// Requests symbol definition location(s) at `position`.
+    /// Requests symbol definition location(s) at Editor `position`.
     pub async fn request_definition(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Vec<LspLocation>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/definition",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_location_response(&res))
+        Ok(parse_location_response_with_ropes(&res, &self.ropes, enc))
     }
 
     /// Requests symbol declaration location(s) via `textDocument/declaration`.
@@ -1001,16 +1260,18 @@ impl LspClient {
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Vec<LspLocation>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/declaration",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_location_response(&res))
+        Ok(parse_location_response_with_ropes(&res, &self.ropes, enc))
     }
 
     /// Requests symbol type definition location(s) via `textDocument/typeDefinition`.
@@ -1019,16 +1280,38 @@ impl LspClient {
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Vec<LspLocation>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/typeDefinition",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_location_response(&res))
+        Ok(parse_location_response_with_ropes(&res, &self.ropes, enc))
+    }
+
+    /// Requests symbol implementation location(s) via `textDocument/implementation`.
+    pub async fn request_implementation(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspLocation>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
+        let res = self
+            .send_request(
+                "textDocument/implementation",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": wire_pos,
+                }),
+            )
+            .await?;
+        Ok(parse_location_response_with_ropes(&res, &self.ropes, enc))
     }
 
     /// Requests full semantic tokens for `uri` via `textDocument/semanticTokens/full`.
@@ -1065,101 +1348,172 @@ impl LspClient {
         Ok(parse_semantic_tokens_response(&res))
     }
 
-    /// Requests semantic tokens for a specific viewport `range` via `textDocument/semanticTokens/range`.
+    /// Requests semantic tokens for a specific Editor `range` via `textDocument/semanticTokens/range`.
     pub async fn request_semantic_tokens_range(
         &self,
         uri: &str,
         range: LspRange,
     ) -> DcResult<Option<LspSemanticTokensDeltaResponse>> {
+        let enc = self.position_encoding();
+        let wire_range = self.ropes.editor_range_to_wire(uri, range, enc);
         let res = self
             .send_request(
                 "textDocument/semanticTokens/range",
                 json!({
                     "textDocument": { "uri": uri },
-                    "range": range,
+                    "range": wire_range,
                 }),
             )
             .await?;
         Ok(parse_semantic_tokens_response(&res))
     }
 
-    /// Requests all references to the symbol at `position`.
+    /// Fetches semantic tokens for `uri` using `full/delta` when cached and supported (falling
+    /// back to `full`), updates the per-URI delta cache, and decodes directly into 0-based
+    /// Unicode scalar coordinates against `self.ropes`.
+    pub async fn request_semantic_tokens_decoded(
+        &self,
+        uri: &str,
+    ) -> DcResult<Vec<LspDecodedSemanticToken>> {
+        let Some(legend) = self.semantic_token_legend() else {
+            return Ok(Vec::new());
+        };
+        let caps = self.capabilities_summary();
+        let key = normalize_uri_key(uri);
+        let cached = {
+            let guard = match self.semantic_cache.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.get(&key).cloned()
+        };
+
+        let (prev_data, response) = if caps.supports_semantic_tokens_delta
+            && let Some((Some(prev_id), prev_vec)) = cached
+        {
+            match self.request_semantic_tokens_delta(uri, &prev_id).await {
+                Ok(Some(resp)) => (prev_vec, Some(resp)),
+                _ => (Vec::new(), self.request_semantic_tokens_full(uri).await?),
+            }
+        } else {
+            (Vec::new(), self.request_semantic_tokens_full(uri).await?)
+        };
+
+        let Some(resp) = response else {
+            return Ok(Vec::new());
+        };
+        let next_data = apply_lsp_semantic_delta(&prev_data, &resp);
+        {
+            let mut guard = match self.semantic_cache.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.insert(key, (resp.result_id.clone(), next_data.clone()));
+        }
+
+        let rope = self.ropes.resolve_rope(uri);
+        let enc = self.position_encoding();
+        Ok(decode_lsp_semantic_tokens_with_rope(
+            &next_data,
+            &legend,
+            rope.as_ref(),
+            enc,
+        ))
+    }
+
+    /// Requests all references to the symbol at Editor `position`.
     pub async fn request_references(
         &self,
         uri: &str,
         position: LspPosition,
         include_declaration: bool,
     ) -> DcResult<Vec<LspLocation>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/references",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                     "context": { "includeDeclaration": include_declaration },
                 }),
             )
             .await?;
-        Ok(parse_location_response(&res))
+        Ok(parse_location_response_with_ropes(&res, &self.ropes, enc))
     }
 
-    /// Requests workspace-wide symbol rename edits at `position`.
+    /// Requests workspace-wide symbol rename edits at Editor `position`.
     pub async fn request_rename(
         &self,
         uri: &str,
         position: LspPosition,
         new_name: &str,
     ) -> DcResult<Option<LspWorkspaceEdit>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/rename",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                     "newName": new_name,
                 }),
             )
             .await?;
-        Ok(parse_workspace_edit(&res))
+        Ok(parse_workspace_edit_with_ropes(&res, &self.ropes, enc))
     }
 
-    /// Requests quick fixes and refactorings for `range` and matching diagnostics.
+    /// Requests quick fixes and refactorings for Editor `range` and matching diagnostics.
     pub async fn request_code_actions(
         &self,
         uri: &str,
         range: LspRange,
         diagnostics: &[LspDiagnostic],
     ) -> DcResult<Vec<LspCodeAction>> {
-        let wire_diags: Vec<Value> = diagnostics.iter().map(diagnostic_to_lsp_wire).collect();
+        let enc = self.position_encoding();
+        let wire_range = self.ropes.editor_range_to_wire(uri, range, enc);
+        let wire_diags: Vec<Value> = diagnostics
+            .iter()
+            .map(|d| diagnostic_to_lsp_wire_with_ropes(d, &self.ropes, enc))
+            .collect();
         let res = self
             .send_request(
                 "textDocument/codeAction",
                 json!({
                     "textDocument": { "uri": uri },
-                    "range": range,
+                    "range": wire_range,
                     "context": { "diagnostics": wire_diags },
                 }),
             )
             .await?;
-        Ok(parse_code_actions(&res))
+        Ok(parse_code_actions_with_ropes(
+            &res,
+            Some(self.kind),
+            &self.ropes,
+            enc,
+        ))
     }
 
-    /// Requests type and parameter inlay hints for `range`.
+    /// Requests type and parameter inlay hints for Editor `range`.
     pub async fn request_inlay_hints(
         &self,
         uri: &str,
         range: LspRange,
     ) -> DcResult<Vec<LspInlayHint>> {
+        let enc = self.position_encoding();
+        let wire_range = self.ropes.editor_range_to_wire(uri, range, enc);
         let res = self
             .send_request(
                 "textDocument/inlayHint",
                 json!({
                     "textDocument": { "uri": uri },
-                    "range": range,
+                    "range": wire_range,
                 }),
             )
             .await?;
-        Ok(parse_inlay_hints(&res))
+        Ok(parse_inlay_hints_with_ropes(&res, uri, &self.ropes, enc))
     }
 
     /// Requests document formatting edits via `textDocument/formatting`.
@@ -1169,6 +1523,7 @@ impl LspClient {
         tab_size: u32,
         insert_spaces: bool,
     ) -> DcResult<Vec<LspTextEdit>> {
+        let enc = self.position_encoding();
         let res = self
             .send_request(
                 "textDocument/formatting",
@@ -1181,47 +1536,52 @@ impl LspClient {
                 }),
             )
             .await?;
-        Ok(parse_text_edits(&res))
+        Ok(parse_text_edits_with_ropes(&res, uri, &self.ropes, enc))
     }
 
-    /// Requests signature help at `position` via `textDocument/signatureHelp`.
+    /// Requests signature help at Editor `position` via `textDocument/signatureHelp`.
     pub async fn request_signature_help(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Option<LspSignatureHelp>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/signatureHelp",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_signature_help(&res))
+        Ok(parse_signature_help_with_encoding(&res, enc))
     }
 
-    /// Validates whether the symbol at `position` can be renamed via `textDocument/prepareRename`.
+    /// Validates whether the symbol at Editor `position` can be renamed via `textDocument/prepareRename`.
     pub async fn request_prepare_rename(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Option<LspPrepareRenameResult>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/prepareRename",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_prepare_rename(&res))
+        Ok(parse_prepare_rename_with_ropes(&res, uri, &self.ropes, enc))
     }
 
     /// Requests actionable CodeLenses via `textDocument/codeLens`.
     pub async fn request_code_lens(&self, uri: &str) -> DcResult<Vec<LspCodeLens>> {
+        let enc = self.position_encoding();
         let res = self
             .send_request(
                 "textDocument/codeLens",
@@ -1230,11 +1590,12 @@ impl LspClient {
                 }),
             )
             .await?;
-        Ok(parse_code_lenses(&res))
+        Ok(parse_code_lenses_with_ropes(&res, uri, &self.ropes, enc))
     }
 
     /// Requests hierarchical document symbols via `textDocument/documentSymbol`.
     pub async fn request_document_symbol(&self, uri: &str) -> DcResult<Vec<LspDocumentSymbol>> {
+        let enc = self.position_encoding();
         let res = self
             .send_request(
                 "textDocument/documentSymbol",
@@ -1243,7 +1604,12 @@ impl LspClient {
                 }),
             )
             .await?;
-        Ok(parse_document_symbols(&res))
+        Ok(parse_document_symbols_with_ropes(
+            &res,
+            uri,
+            &self.ropes,
+            enc,
+        ))
     }
 
     /// Queries workspace symbols via `workspace/symbol`.
@@ -1251,6 +1617,7 @@ impl LspClient {
         &self,
         query: &str,
     ) -> DcResult<Vec<LspSymbolInformation>> {
+        let enc = self.position_encoding();
         let res = self
             .send_request(
                 "workspace/symbol",
@@ -1259,28 +1626,30 @@ impl LspClient {
                 }),
             )
             .await?;
-        Ok(parse_workspace_symbols(&res))
+        Ok(parse_workspace_symbols_with_ropes(&res, &self.ropes, enc))
     }
 
-    /// Prepares call hierarchy at `position` and fetches incoming + outgoing calls.
+    /// Prepares call hierarchy at Editor `position` and fetches incoming + outgoing calls.
     pub async fn request_call_hierarchy(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<LspCallHierarchyResult> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let prepared = self
             .send_request(
                 "textDocument/prepareCallHierarchy",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
         let Some(first_raw) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
             return Ok(LspCallHierarchyResult::default());
         };
-        let Some(root) = parse_call_hierarchy_item(&first_raw) else {
+        let Some(root) = parse_call_hierarchy_item_with_ropes(&first_raw, &self.ropes, enc) else {
             return Ok(LspCallHierarchyResult::default());
         };
         let incoming_raw = self
@@ -1291,32 +1660,43 @@ impl LspClient {
             .send_request("callHierarchy/outgoingCalls", json!({ "item": first_raw }))
             .await
             .unwrap_or(Value::Null);
+        let incoming =
+            parse_call_hierarchy_calls_with_ropes(&incoming_raw, "from", None, &self.ropes, enc);
+        let outgoing = parse_call_hierarchy_calls_with_ropes(
+            &outgoing_raw,
+            "to",
+            Some(&root.uri),
+            &self.ropes,
+            enc,
+        );
         Ok(LspCallHierarchyResult {
             root: Some(root),
-            incoming: parse_call_hierarchy_calls(&incoming_raw, "from"),
-            outgoing: parse_call_hierarchy_calls(&outgoing_raw, "to"),
+            incoming,
+            outgoing,
         })
     }
 
-    /// Prepares type hierarchy at `position` and fetches supertypes + subtypes.
+    /// Prepares type hierarchy at Editor `position` and fetches supertypes + subtypes.
     pub async fn request_type_hierarchy(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<LspTypeHierarchyResult> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let prepared = self
             .send_request(
                 "textDocument/prepareTypeHierarchy",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
         let Some(first_raw) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
             return Ok(LspTypeHierarchyResult::default());
         };
-        let Some(root) = parse_type_hierarchy_item(&first_raw) else {
+        let Some(root) = parse_type_hierarchy_item_with_ropes(&first_raw, &self.ropes, enc) else {
             return Ok(LspTypeHierarchyResult::default());
         };
         let super_raw = self
@@ -1329,11 +1709,19 @@ impl LspClient {
             .unwrap_or(Value::Null);
         let supertypes = super_raw
             .as_array()
-            .map(|a| a.iter().filter_map(parse_type_hierarchy_item).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|it| parse_type_hierarchy_item_with_ropes(it, &self.ropes, enc))
+                    .collect()
+            })
             .unwrap_or_default();
         let subtypes = sub_raw
             .as_array()
-            .map(|a| a.iter().filter_map(parse_type_hierarchy_item).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|it| parse_type_hierarchy_item_with_ropes(it, &self.ropes, enc))
+                    .collect()
+            })
             .unwrap_or_default();
         Ok(LspTypeHierarchyResult {
             root: Some(root),
@@ -1342,26 +1730,270 @@ impl LspClient {
         })
     }
 
-    /// Requests linked editing ranges via `textDocument/linkedEditingRange`.
+    /// Requests linked editing ranges at Editor `position` via `textDocument/linkedEditingRange`.
     pub async fn request_linked_editing_range(
         &self,
         uri: &str,
         position: LspPosition,
     ) -> DcResult<Option<LspLinkedEditingRanges>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
         let res = self
             .send_request(
                 "textDocument/linkedEditingRange",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": position,
+                    "position": wire_pos,
                 }),
             )
             .await?;
-        Ok(parse_linked_editing_ranges(&res))
+        Ok(parse_linked_editing_ranges_with_ropes(
+            &res,
+            uri,
+            &self.ropes,
+            enc,
+        ))
+    }
+
+    /// Requests symbol occurrences in the current document via `textDocument/documentHighlight`.
+    pub async fn request_document_highlight(
+        &self,
+        uri: &str,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspDocumentHighlight>> {
+        let enc = self.position_encoding();
+        let wire_pos = self.ropes.editor_to_wire(uri, position, enc);
+        let res = self
+            .send_request(
+                "textDocument/documentHighlight",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": wire_pos,
+                }),
+            )
+            .await?;
+        Ok(parse_document_highlights_with_ropes(
+            &res,
+            uri,
+            &self.ropes,
+            enc,
+        ))
+    }
+
+    /// Requests server-computed code folding ranges via `textDocument/foldingRange`.
+    pub async fn request_folding_ranges(&self, uri: &str) -> DcResult<Vec<LspFoldingRange>> {
+        let res = self
+            .send_request(
+                "textDocument/foldingRange",
+                json!({
+                    "textDocument": { "uri": uri },
+                }),
+            )
+            .await?;
+        Ok(parse_folding_ranges(&res))
+    }
+
+    /// Requests semantic selection hierarchy via `textDocument/selectionRange` (Expand/Shrink Selection).
+    pub async fn request_selection_ranges(
+        &self,
+        uri: &str,
+        positions: &[LspPosition],
+    ) -> DcResult<Vec<LspSelectionRange>> {
+        let enc = self.position_encoding();
+        let wire_positions: Vec<_> = positions
+            .iter()
+            .map(|&p| self.ropes.editor_to_wire(uri, p, enc))
+            .collect();
+        let res = self
+            .send_request(
+                "textDocument/selectionRange",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "positions": wire_positions,
+                }),
+            )
+            .await?;
+        Ok(parse_selection_ranges_with_ropes(
+            &res,
+            uri,
+            &self.ropes,
+            enc,
+        ))
+    }
+
+    /// Requests clickable document links via `textDocument/documentLink`.
+    pub async fn request_document_links(&self, uri: &str) -> DcResult<Vec<LspDocumentLink>> {
+        let enc = self.position_encoding();
+        let res = self
+            .send_request(
+                "textDocument/documentLink",
+                json!({
+                    "textDocument": { "uri": uri },
+                }),
+            )
+            .await?;
+        Ok(parse_document_links_with_ropes(&res, uri, &self.ropes, enc))
+    }
+
+    /// Pulls document diagnostics via LSP 3.17 `textDocument/diagnostic` (using `previousResultId`
+    /// and respecting `unchanged` responses), falling back to cached push diagnostics when the
+    /// server does not advertise `diagnosticProvider`.
+    pub async fn request_document_diagnostics(
+        &self,
+        uri: &str,
+    ) -> DcResult<LspPullDiagnosticsResult> {
+        let caps = self.capabilities_summary();
+        if !caps.supports_pull_diagnostics {
+            return Ok(LspPullDiagnosticsResult {
+                uri: uri.to_owned(),
+                result_id: None,
+                unchanged: false,
+                used_pull_protocol: false,
+                diagnostics: self.diagnostics_for_uri(uri),
+            });
+        }
+
+        let key = normalize_uri_key(uri);
+        let prev_id = {
+            let guard = match self.diagnostic_result_ids.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.get(&key).cloned()
+        };
+
+        let mut params = json!({ "textDocument": { "uri": uri } });
+        if let Some(id) = prev_id
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert("previousResultId".to_owned(), Value::String(id));
+        }
+
+        let enc = self.position_encoding();
+        let res = self.send_request("textDocument/diagnostic", params).await?;
+        let reports =
+            parse_document_diagnostic_report(uri, &res, Some(self.kind), &self.ropes, enc);
+
+        let mut primary_report: Option<LspPullDiagnosticsResult> = None;
+        for mut report in reports {
+            let r_key = normalize_uri_key(&report.uri);
+            if let Some(ref next_id) = report.result_id {
+                let mut ids = match self.diagnostic_result_ids.write() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                ids.insert(r_key.clone(), next_id.clone());
+            }
+            if report.unchanged {
+                report.diagnostics = self.diagnostics_for_uri(&report.uri);
+            } else {
+                {
+                    let mut diags = match self.diagnostics.write() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if report.diagnostics.is_empty() {
+                        diags.remove(&r_key);
+                    } else {
+                        diags.insert(r_key, report.diagnostics.clone());
+                    }
+                }
+                let _ = self.events.send(LspEvent::Diagnostics {
+                    kind: self.kind,
+                    uri: report.uri.clone(),
+                    diagnostics: report.diagnostics.clone(),
+                });
+            }
+            if primary_report.is_none() {
+                primary_report = Some(report);
+            }
+        }
+
+        Ok(primary_report.unwrap_or(LspPullDiagnosticsResult {
+            uri: uri.to_owned(),
+            result_id: None,
+            unchanged: false,
+            used_pull_protocol: true,
+            diagnostics: Vec::new(),
+        }))
+    }
+
+    /// Pulls workspace diagnostics via LSP 3.17 `workspace/diagnostic`, falling back to cached
+    /// push diagnostics when the server does not advertise `workspaceDiagnostics`.
+    pub async fn request_workspace_diagnostics(&self) -> DcResult<LspWorkspaceDiagnosticsResult> {
+        let caps = self.capabilities_summary();
+        if !caps.supports_workspace_pull_diagnostics {
+            return Ok(LspWorkspaceDiagnosticsResult {
+                used_pull_protocol: false,
+                documents: Vec::new(),
+                diagnostics: self.all_diagnostics(),
+            });
+        }
+
+        let prev_entries: Vec<Value> = {
+            let guard = match self.diagnostic_result_ids.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard
+                .iter()
+                .map(|(uri, id)| json!({ "uri": uri, "value": id }))
+                .collect()
+        };
+
+        let enc = self.position_encoding();
+        let res = self
+            .send_request(
+                "workspace/diagnostic",
+                json!({ "previousResultIds": prev_entries }),
+            )
+            .await?;
+        let mut reports =
+            parse_workspace_diagnostic_report(&res, Some(self.kind), &self.ropes, enc);
+
+        for report in &mut reports {
+            let r_key = normalize_uri_key(&report.uri);
+            if let Some(ref next_id) = report.result_id {
+                let mut ids = match self.diagnostic_result_ids.write() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                ids.insert(r_key.clone(), next_id.clone());
+            }
+            if report.unchanged {
+                report.diagnostics = self.diagnostics_for_uri(&report.uri);
+            } else {
+                {
+                    let mut diags = match self.diagnostics.write() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if report.diagnostics.is_empty() {
+                        diags.remove(&r_key);
+                    } else {
+                        diags.insert(r_key, report.diagnostics.clone());
+                    }
+                }
+                let _ = self.events.send(LspEvent::Diagnostics {
+                    kind: self.kind,
+                    uri: report.uri.clone(),
+                    diagnostics: report.diagnostics.clone(),
+                });
+            }
+        }
+
+        Ok(LspWorkspaceDiagnosticsResult {
+            used_pull_protocol: true,
+            documents: reports,
+            diagnostics: self.all_diagnostics(),
+        })
     }
 
     /// Sends a `workspace/didChangeWatchedFiles` notification.
     pub fn did_change_watched_files(&self, changes: &[LspFileEvent]) -> DcResult<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         let wire: Vec<Value> = changes
             .iter()
             .map(|ev| {
@@ -1378,8 +2010,6 @@ impl LspClient {
     }
 
     /// Sends Eclipse `jdtls` custom `java/classFileContents` request for a read-only `jdt://` URI.
-    ///
-    /// Never writes decompiled class contents to disk; returns `Ok(None)` if the server returns null.
     pub async fn request_java_classfile_contents(&self, uri: &str) -> DcResult<Option<String>> {
         let trimmed = uri.trim();
         if !trimmed.starts_with("jdt://") {
@@ -1394,8 +2024,7 @@ impl LspClient {
         Ok(result.as_str().map(ToOwned::to_owned))
     }
 
-    /// Performs an orderly LSP `shutdown` request followed by a flushed `exit` notification,
-    /// giving the child process a short grace window before forcing termination.
+    /// Performs an orderly LSP `shutdown` request followed by a flushed `exit` notification.
     pub async fn shutdown(&self) -> DcResult<()> {
         self.shutting_down.store(true, Ordering::SeqCst);
         let shutdown_result = self.send_request("shutdown", Value::Null).await;
@@ -1406,6 +2035,14 @@ impl LspClient {
             st.progress = None;
             st.message = Some("Stopped".to_owned());
         });
+
+        // Cancel any pending applyEdit waiters so spawned tasks exit immediately.
+        {
+            let mut apply_guard = self.pending_apply_edits.lock().await;
+            for (_, tx) in apply_guard.drain() {
+                let _ = tx.send((false, Some("LSP client shut down".to_owned())));
+            }
+        }
 
         // Allow writer pump to flush the `exit` notification before stopping child/tasks.
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1447,6 +2084,100 @@ impl LspClient {
     }
 }
 
+fn build_semantic_tokens_capabilities() -> Value {
+    json!({
+        "requests": {
+            "range": true,
+            "full": { "delta": true }
+        },
+        "tokenTypes": [
+            "namespace", "type", "class", "enum", "interface", "struct",
+            "typeParameter", "parameter", "variable", "property", "enumMember",
+            "event", "function", "method", "macro", "keyword", "modifier",
+            "comment", "string", "number", "regexp", "operator", "decorator"
+        ],
+        "tokenModifiers": [
+            "declaration", "definition", "readonly", "static", "deprecated",
+            "abstract", "async", "modification", "documentation", "defaultLibrary"
+        ],
+        "formats": ["relative"],
+        "multilineTokenSupport": false,
+        "overlappingTokenSupport": false
+    })
+}
+
+fn build_text_document_capabilities() -> Value {
+    let completion = json!({
+        "completionItem": {
+            "snippetSupport": true,
+            "commitCharactersSupport": true,
+            "documentationFormat": ["markdown", "plaintext"],
+            "deprecatedSupport": true,
+            "preselectSupport": true,
+            "tagSupport": { "valueSet": [1] },
+            "insertReplaceSupport": true,
+            "labelDetailsSupport": true,
+            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
+        }
+    });
+    let signature_help = json!({
+        "signatureInformation": {
+            "documentationFormat": ["markdown", "plaintext"],
+            "parameterInformation": { "labelOffsetSupport": true },
+            "activeParameterSupport": true
+        }
+    });
+    let code_action = json!({
+        "codeActionLiteralSupport": {
+            "codeActionKind": {
+                "valueSet": [
+                    "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"
+                ]
+            }
+        }
+    });
+    let semantic_tokens = build_semantic_tokens_capabilities();
+
+    json!({
+        "synchronization": {
+            "didSave": true,
+            "willSave": false,
+            "dynamicRegistration": false
+        },
+        "completion": completion,
+        "hover": { "contentFormat": ["markdown", "plaintext"] },
+        "signatureHelp": signature_help,
+        "declaration": { "linkSupport": true },
+        "definition": { "linkSupport": true },
+        "typeDefinition": { "linkSupport": true },
+        "implementation": { "linkSupport": true },
+        "references": {},
+        "documentHighlight": {},
+        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+        "foldingRange": { "lineFoldingOnly": true },
+        "selectionRange": {},
+        "documentLink": { "tooltipSupport": true },
+        "codeLens": {},
+        "linkedEditingRange": {},
+        "callHierarchy": {},
+        "typeHierarchy": {},
+        "rename": { "prepareSupport": true },
+        "codeAction": code_action,
+        "inlayHint": {},
+        "formatting": {},
+        "diagnostic": {
+            "dynamicRegistration": false,
+            "relatedDocumentSupport": true
+        },
+        "semanticTokens": semantic_tokens,
+        "publishDiagnostics": {
+            "tagSupport": { "valueSet": [1, 2] },
+            "relatedInformation": true
+        }
+    })
+}
+
 /// Builds a 1:1 `workspace/configuration` JSON array tailored to each [`LspServerKind`].
 pub fn build_workspace_configuration_response(kind: LspServerKind, params: &Value) -> Value {
     build_workspace_configuration_response_full(kind, params, None, true)
@@ -1471,7 +2202,8 @@ pub fn build_workspace_configuration_response_with_trust(
     build_workspace_configuration_response_full(kind, params, None, workspace_trusted)
 }
 
-/// Builds a 1:1 `workspace/configuration` JSON array with both Python path and Workspace Trust.
+/// Builds a 1:1 `workspace/configuration` JSON array for all 14 [`LspServerKind`] variants
+/// with both Python path and Workspace Trust enforcement.
 pub fn build_workspace_configuration_response_full(
     kind: LspServerKind,
     params: &Value,
@@ -1574,6 +2306,82 @@ fn workspace_configuration_value(
             }),
             _ => Value::Null,
         },
+        LspServerKind::Eslint => match section {
+            "" | "eslint" => json!({
+                "validate": ["javascript", "javascriptreact", "typescript", "typescriptreact", "vue", "svelte"],
+                "format": { "enable": false },
+                "codeAction": {
+                    "disableRuleComment": { "enable": true, "location": "separateLine" },
+                    "showDocumentation": { "enable": true }
+                },
+                "workingDirectory": { "mode": "auto" },
+                "run": "onType"
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Angular => match section {
+            "" | "angular" => json!({
+                "strictTemplates": true,
+                "suggestFromAngular": true
+            }),
+            "typescript" => typescript_language_config(),
+            _ => Value::Null,
+        },
+        LspServerKind::Vue => match section {
+            "" | "vue" | "volar" => json!({
+                "autoInsert": { "dotValue": true },
+                "inlayHints": { "missingProps": true }
+            }),
+            "typescript" => typescript_language_config(),
+            _ => Value::Null,
+        },
+        LspServerKind::Svelte => match section {
+            "" | "svelte" => json!({
+                "plugin": {
+                    "typescript": { "enable": true, "diagnostics": { "enable": true } },
+                    "css": { "enable": true },
+                    "html": { "enable": true }
+                }
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Html => match section {
+            "" | "html" => json!({
+                "format": { "enable": true },
+                "suggest": { "html5": true },
+                "autoClosingTags": true
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Css => match section {
+            "" | "css" | "scss" | "less" => json!({
+                "validate": true,
+                "lint": { "unknownAtRules": "warning" },
+                "completion": { "triggerPropertyValueCompletion": true }
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Json => match section {
+            "" | "json" => json!({
+                "format": { "enable": true },
+                "validate": { "enable": true }
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Tailwind => match section {
+            "" | "tailwindCSS" => json!({
+                "validate": true,
+                "lint": { "cssConflict": "warning" },
+                "emmetCompletions": false
+            }),
+            _ => Value::Null,
+        },
+        LspServerKind::Sql => match section {
+            "" | "sqls" | "sql" => json!({
+                "lowercaseKeywords": false
+            }),
+            _ => Value::Null,
+        },
         LspServerKind::RustAnalyzer => match section {
             "" | "rust-analyzer" => json!({
                 "completion": rust_analyzer_completion_config()
@@ -1629,7 +2437,6 @@ fn workspace_configuration_value(
                 _ => Value::Null,
             }
         }
-        _ => Value::Null,
     }
 }
 
@@ -1644,19 +2451,24 @@ fn push_bounded_log(logs: &Arc<RwLock<VecDeque<String>>>, line: String) {
     guard.push_back(line);
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_incoming_message(
+struct ReaderContext {
     kind: LspServerKind,
     workspace_trusted: bool,
-    msg: Value,
-    pending: &PendingMap,
-    diagnostics: &Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
-    status: &Arc<RwLock<LspServerStatus>>,
-    logs: &Arc<RwLock<VecDeque<String>>>,
-    python_path: &Arc<RwLock<Option<String>>>,
-    events: &broadcast::Sender<LspEvent>,
-    write_tx: &mpsc::UnboundedSender<Vec<u8>>,
-) {
+    ropes: Arc<DocumentRopeStore>,
+    position_encoding: Arc<RwLock<PositionEncoding>>,
+    pending: PendingMap,
+    pending_apply_edits: PendingApplyEditMap,
+    next_apply_edit_id: Arc<AtomicU64>,
+    diagnostics: Arc<RwLock<BTreeMap<String, Vec<LspDiagnostic>>>>,
+    active_progress: Arc<RwLock<BTreeMap<String, LspProgressStatus>>>,
+    status: Arc<RwLock<LspServerStatus>>,
+    logs: Arc<RwLock<VecDeque<String>>>,
+    python_path: Arc<RwLock<Option<String>>>,
+    events: broadcast::Sender<LspEvent>,
+    write_tx: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+async fn dispatch_incoming_message(ctx: &ReaderContext, msg: Value) {
     let has_id = msg.get("id").is_some();
     let method = msg.get("method").and_then(Value::as_str);
 
@@ -1664,7 +2476,7 @@ async fn dispatch_incoming_message(
     if has_id && method.is_none() {
         if let Some(id) = msg.get("id").and_then(Value::as_u64) {
             let sender = {
-                let mut guard = pending.lock().await;
+                let mut guard = ctx.pending.lock().await;
                 guard.remove(&id)
             };
             if let Some(tx) = sender {
@@ -1683,44 +2495,109 @@ async fn dispatch_incoming_message(
         return;
     }
 
+    let encoding = match ctx.position_encoding.read() {
+        Ok(g) => *g,
+        Err(poisoned) => *poisoned.into_inner(),
+    };
+
     // 2. Server-initiated request (has both `id` and `method`).
     if has_id && let Some(req_method) = method {
+        let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
         let params = msg.get("params").unwrap_or(&Value::Null);
+
+        if req_method == "workspace/applyEdit" {
+            let label = params
+                .get("label")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let parsed_edit = params
+                .get("edit")
+                .and_then(|e| parse_workspace_edit_with_ropes(e, &ctx.ropes, encoding));
+            let Some(edit) = parsed_edit else {
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": { "applied": false, "failureReason": "empty workspace edit" }
+                });
+                if let Ok(framed) = encode_rpc_message(&reply) {
+                    let _ = ctx.write_tx.send(framed);
+                }
+                return;
+            };
+
+            let seq = ctx.next_apply_edit_id.fetch_add(1, Ordering::Relaxed);
+            let edit_id = format!("{:?}-{seq}", ctx.kind);
+            let (tx, rx) = oneshot::channel::<(bool, Option<String>)>();
+            {
+                let mut guard = ctx.pending_apply_edits.lock().await;
+                guard.insert(edit_id.clone(), tx);
+            }
+            let _ = ctx.events.send(LspEvent::ApplyEdit {
+                edit_id: edit_id.clone(),
+                kind: ctx.kind,
+                label,
+                edit,
+            });
+
+            // Wait asynchronously for user preview decision without blocking the reader pump!
+            let write_tx = ctx.write_tx.clone();
+            let pending_map = Arc::clone(&ctx.pending_apply_edits);
+            tokio::spawn(async move {
+                let (applied, failure_reason) =
+                    match tokio::time::timeout(APPLY_EDIT_CONFIRM_TIMEOUT, rx).await {
+                        Ok(Ok(decision)) => decision,
+                        Ok(Err(_)) => (false, Some("workspace edit cancelled".to_owned())),
+                        Err(_) => {
+                            let mut guard = pending_map.lock().await;
+                            guard.remove(&edit_id);
+                            (
+                                false,
+                                Some("workspace edit preview confirmation timed out".to_owned()),
+                            )
+                        }
+                    };
+                let mut result_obj = json!({ "applied": applied });
+                if let (Some(reason), Some(map)) = (failure_reason, result_obj.as_object_mut()) {
+                    map.insert("failureReason".to_owned(), Value::String(reason));
+                }
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": result_obj,
+                });
+                if let Ok(framed) = encode_rpc_message(&reply) {
+                    let _ = write_tx.send(framed);
+                }
+            });
+            return;
+        }
+
         let response_result = match req_method {
             // LSP 3.17 requires the returned array to match `params.items.len()` 1:1.
             "workspace/configuration" => {
-                let resolved_py = match python_path.read() {
+                let resolved_py = match ctx.python_path.read() {
                     Ok(g) => g.clone(),
                     Err(poisoned) => poisoned.into_inner().clone(),
                 };
                 build_workspace_configuration_response_full(
-                    kind,
+                    ctx.kind,
                     params,
                     resolved_py.as_deref(),
-                    workspace_trusted,
+                    ctx.workspace_trusted,
                 )
             }
-            "workspace/applyEdit" => {
-                let label = params
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                if let Some(edit) = params.get("edit").and_then(parse_workspace_edit) {
-                    let _ = events.send(LspEvent::ApplyEdit { kind, label, edit });
-                    json!({ "applied": true })
-                } else {
-                    json!({ "applied": false, "failureReason": "empty workspace edit" })
-                }
-            }
+            "window/workDoneProgress/create"
+            | "client/registerCapability"
+            | "client/unregisterCapability" => Value::Null,
             _ => Value::Null,
         };
         let reply = json!({
             "jsonrpc": "2.0",
-            "id": msg.get("id").cloned().unwrap_or(Value::Null),
+            "id": req_id,
             "result": response_result,
         });
         if let Ok(framed) = encode_rpc_message(&reply) {
-            let _ = write_tx.send(framed);
+            let _ = ctx.write_tx.send(framed);
         }
         return;
     }
@@ -1733,20 +2610,24 @@ async fn dispatch_incoming_message(
 
     match notif_method {
         "textDocument/publishDiagnostics" => {
-            if let Some((uri, items)) = parse_publish_diagnostics(params) {
+            if let Some((uri, items)) =
+                parse_publish_diagnostics_with_ropes(params, Some(ctx.kind), &ctx.ropes, encoding)
+            {
+                let key = normalize_uri_key(&uri);
                 {
-                    let mut guard = match diagnostics.write() {
+                    let mut guard = match ctx.diagnostics.write() {
                         Ok(g) => g,
                         Err(poisoned) => poisoned.into_inner(),
                     };
                     if items.is_empty() {
+                        guard.remove(&key);
                         guard.remove(&uri);
                     } else {
-                        guard.insert(uri.clone(), items.clone());
+                        guard.insert(key, items.clone());
                     }
                 }
-                let _ = events.send(LspEvent::Diagnostics {
-                    kind,
+                let _ = ctx.events.send(LspEvent::Diagnostics {
+                    kind: ctx.kind,
                     uri,
                     diagnostics: items,
                 });
@@ -1754,34 +2635,52 @@ async fn dispatch_incoming_message(
         }
         "$/progress" => {
             if let Some(progress) = parse_progress_params(params) {
-                let snapshot = {
-                    let mut guard = match status.write() {
+                let active_snapshot = {
+                    let mut active = match ctx.active_progress.write() {
                         Ok(g) => g,
                         Err(poisoned) => poisoned.into_inner(),
                     };
                     if progress.done {
+                        active.remove(&progress.token);
+                    } else {
+                        active.insert(progress.token.clone(), progress.clone());
+                    }
+                    active.values().next_back().cloned()
+                };
+
+                let snapshot = {
+                    let mut guard = match ctx.status.write() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if let Some(current) = active_snapshot {
+                        guard.state = LspServerState::Indexing;
+                        guard.message = current
+                            .message
+                            .clone()
+                            .or_else(|| Some(current.title.clone()));
+                        guard.progress = Some(current);
+                    } else {
                         guard.state = LspServerState::Ready;
                         guard.progress = None;
                         guard.message = Some("Ready".to_owned());
-                    } else {
-                        guard.state = LspServerState::Indexing;
-                        guard.message = progress
-                            .message
-                            .clone()
-                            .or_else(|| Some(progress.title.clone()));
-                        guard.progress = Some(progress.clone());
                     }
                     guard.clone()
                 };
-                let _ = events.send(LspEvent::Progress { kind, progress });
-                let _ = events.send(LspEvent::StatusChanged { status: snapshot });
+                let _ = ctx.events.send(LspEvent::Progress {
+                    kind: ctx.kind,
+                    progress,
+                });
+                let _ = ctx
+                    .events
+                    .send(LspEvent::StatusChanged { status: snapshot });
             }
         }
         "window/logMessage" | "window/showMessage" => {
             if let Some(message) = params.get("message").and_then(Value::as_str) {
-                push_bounded_log(logs, message.to_owned());
-                let _ = events.send(LspEvent::LogMessage {
-                    kind,
+                push_bounded_log(&ctx.logs, message.to_owned());
+                let _ = ctx.events.send(LspEvent::LogMessage {
+                    kind: ctx.kind,
                     message: message.to_owned(),
                 });
             }
@@ -1791,7 +2690,6 @@ async fn dispatch_incoming_message(
 }
 
 async fn mark_transport_closed(
-    _kind: LspServerKind,
     pending: &PendingMap,
     status: &Arc<RwLock<LspServerStatus>>,
     events: &broadcast::Sender<LspEvent>,
@@ -1821,7 +2719,6 @@ async fn mark_transport_closed(
 }
 
 async fn mark_transport_error(
-    _kind: LspServerKind,
     error_message: &str,
     pending: &PendingMap,
     status: &Arc<RwLock<LspServerStatus>>,
@@ -1846,13 +2743,33 @@ async fn mark_transport_error(
     let _ = events.send(LspEvent::StatusChanged { status: snapshot });
 }
 
-/// Manages multiple active language servers across a workspace (`TypeScript`, `Angular`,
-/// `Vue`, `RustAnalyzer`, `Html`, `Css`, `Json`, `Tailwind`, `Svelte`, `Sql`),
-/// handling discovery, backoff crash restarts, event aggregation, and logs.
+#[derive(Debug, Clone)]
+struct TrackedDocumentState {
+    uri: String,
+    language_id: String,
+    version: i32,
+}
+
+fn normalize_root_key(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Manages multiple active language servers across single- and multi-root workspaces
+/// (multiple servers per document + per-project-root monorepo instances), owning the
+/// shared [`DocumentRopeStore`] and monotonic document sync versions.
 pub struct LspOrchestrator {
-    clients: RwLock<BTreeMap<LspServerKind, Arc<LspClient>>>,
-    restart_counts: RwLock<BTreeMap<LspServerKind, u32>>,
-    launch_configs: RwLock<BTreeMap<LspServerKind, (PathBuf, bool)>>,
+    clients: RwLock<BTreeMap<LspServerInstanceKey, Arc<LspClient>>>,
+    restart_counts: RwLock<BTreeMap<LspServerInstanceKey, u32>>,
+    launch_configs: RwLock<BTreeMap<LspServerInstanceKey, (PathBuf, bool)>>,
+    ropes: Arc<DocumentRopeStore>,
+    tracked_docs: RwLock<HashMap<String, TrackedDocumentState>>,
+    workspace_folders: RwLock<Vec<PathBuf>>,
+    formatting_priority: RwLock<HashMap<String, Vec<LspServerKind>>>,
     events: broadcast::Sender<LspEvent>,
 }
 
@@ -1863,6 +2780,10 @@ impl Default for LspOrchestrator {
             clients: RwLock::new(BTreeMap::new()),
             restart_counts: RwLock::new(BTreeMap::new()),
             launch_configs: RwLock::new(BTreeMap::new()),
+            ropes: Arc::new(DocumentRopeStore::new()),
+            tracked_docs: RwLock::new(HashMap::new()),
+            workspace_folders: RwLock::new(Vec::new()),
+            formatting_priority: RwLock::new(HashMap::new()),
             events,
         }
     }
@@ -1873,13 +2794,29 @@ impl LspOrchestrator {
         Self::default()
     }
 
+    /// Returns the shared [`DocumentRopeStore`] used by all managed clients.
+    #[must_use]
+    pub fn ropes(&self) -> Arc<DocumentRopeStore> {
+        Arc::clone(&self.ropes)
+    }
+
     /// Subscribes to aggregated live LSP events across all managed servers.
     pub fn subscribe(&self) -> broadcast::Receiver<LspEvent> {
         self.events.subscribe()
     }
 
-    /// Attaches an already-constructed [`LspClient`] and relays its events into the orchestrator bus.
+    /// Registers a client keyed by `(kind, workspace_root)`.
     pub fn register_client(&self, kind: LspServerKind, client: Arc<LspClient>) {
+        let root_str = client
+            .status()
+            .workspace_root
+            .map(|r| normalize_root_key(Path::new(&r)))
+            .unwrap_or_default();
+        self.register_client_for_root(LspServerInstanceKey::new(kind, root_str), client);
+    }
+
+    /// Registers a client under an explicit `(kind, root_path)` instance key and relays its events.
+    pub fn register_client_for_root(&self, key: LspServerInstanceKey, client: Arc<LspClient>) {
         let mut rx = client.subscribe();
         let bus = self.events.clone();
         tokio::spawn(async move {
@@ -1891,23 +2828,300 @@ impl LspOrchestrator {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.insert(kind, client);
+        guard.insert(key, client);
     }
 
-    /// Returns recent stderr / log lines captured for `kind`.
-    pub fn recent_logs(&self, kind: LspServerKind) -> Vec<String> {
-        self.client(kind)
-            .map(|c| c.recent_logs())
+    /// Replaces the active workspace folder list and notifies all running language servers via
+    /// `workspace/didChangeWorkspaceFolders`.
+    pub fn update_workspace_folders(&self, folders: Vec<PathBuf>) {
+        let (added, removed) = {
+            let mut guard = match self.workspace_folders.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let prev_set: HashSet<String> = guard.iter().map(|p| normalize_root_key(p)).collect();
+            let next_set: HashSet<String> = folders.iter().map(|p| normalize_root_key(p)).collect();
+            let added: Vec<PathBuf> = folders
+                .iter()
+                .filter(|p| !prev_set.contains(&normalize_root_key(p)))
+                .cloned()
+                .collect();
+            let removed: Vec<PathBuf> = guard
+                .iter()
+                .filter(|p| !next_set.contains(&normalize_root_key(p)))
+                .cloned()
+                .collect();
+            *guard = folders;
+            (added, removed)
+        };
+
+        if added.is_empty() && removed.is_empty() {
+            return;
+        }
+        let active = self.all_clients();
+        for client in active {
+            let _ = client.did_change_workspace_folders(&added, &removed);
+        }
+    }
+
+    /// Returns the currently registered workspace folders.
+    #[must_use]
+    pub fn workspace_folders(&self) -> Vec<PathBuf> {
+        match self.workspace_folders.read() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Configures formatting server priority order for a language ID (e.g. `"python": [PythonRuff, Python]`).
+    pub fn set_formatting_priority(
+        &self,
+        language_id: impl Into<String>,
+        order: Vec<LspServerKind>,
+    ) {
+        let mut guard = match self.formatting_priority.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.insert(language_id.into().trim().to_ascii_lowercase(), order);
+    }
+
+    /// Returns configured formatting server priority order for `language_id`, if any.
+    #[must_use]
+    pub fn formatting_priority_for(&self, language_id: &str) -> Vec<LspServerKind> {
+        let guard = match self.formatting_priority.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .get(&language_id.trim().to_ascii_lowercase())
+            .cloned()
             .unwrap_or_default()
     }
 
-    /// Returns the active client for `kind`, if started.
+    /// Returns all currently registered active clients.
+    #[must_use]
+    pub fn all_clients(&self) -> Vec<Arc<LspClient>> {
+        let guard = match self.clients.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.values().cloned().collect()
+    }
+
+    /// Returns recent stderr / log lines captured for `kind` (merged across roots).
+    pub fn recent_logs(&self, kind: LspServerKind) -> Vec<String> {
+        let guard = match self.clients.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .iter()
+            .filter(|(k, _)| k.kind == kind)
+            .flat_map(|(_, c)| c.recent_logs())
+            .collect()
+    }
+
+    /// Returns the first active client matching `kind`, if started.
     pub fn client(&self, kind: LspServerKind) -> Option<Arc<LspClient>> {
         let guard = match self.clients.read() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        guard.get(&kind).cloned()
+        guard
+            .iter()
+            .find(|(k, _)| k.kind == kind)
+            .map(|(_, c)| Arc::clone(c))
+    }
+
+    /// Returns the active client matching exact `(kind, root)`.
+    pub fn client_for_root(&self, kind: LspServerKind, root: &Path) -> Option<Arc<LspClient>> {
+        let key = LspServerInstanceKey::new(kind, normalize_root_key(root));
+        let guard = match self.clients.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.get(&key).cloned()
+    }
+
+    /// Resolves all active clients applicable to `uri` (primary first, then supplementary),
+    /// routing each server kind to its nearest monorepo project root!
+    #[must_use]
+    pub fn clients_for_uri(&self, uri: &str, language_id: Option<&str>) -> Vec<Arc<LspClient>> {
+        let file_path = file_uri_to_path(uri);
+        let plan = language_id
+            .and_then(server_kinds_for_language_id)
+            .or_else(|| file_path.as_deref().and_then(server_kinds_for_path));
+
+        let Some(plan) = plan else {
+            return Vec::new();
+        };
+        let folders = self.workspace_folders();
+        let guard = match self.clients.read() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        let mut matched = Vec::new();
+        for kind in plan.all_kinds() {
+            if let Some(client) =
+                select_best_client_for_kind(&guard, kind, file_path.as_deref(), &folders)
+            {
+                matched.push(client);
+            }
+        }
+        matched
+    }
+
+    /// Synchronizes a newly opened document directly from Rust (`dc-editor-core` Rope) to all
+    /// matching running language servers without traversing IPC.
+    pub fn sync_open_document(&self, uri: &str, language_id: &str, rope: Rope) -> i32 {
+        let key = normalize_uri_key(uri);
+        self.ropes.upsert(uri, rope.clone());
+
+        let version = {
+            let mut docs = match self.tracked_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let entry = docs.entry(key).or_insert_with(|| TrackedDocumentState {
+                uri: uri.to_owned(),
+                language_id: language_id.to_owned(),
+                version: 0,
+            });
+            entry.uri = uri.to_owned();
+            entry.language_id = language_id.to_owned();
+            entry.version = entry.version.saturating_add(1);
+            entry.version
+        };
+
+        let text = rope.to_string();
+        for client in self.clients_for_uri(uri, Some(language_id)) {
+            if client.is_document_open(uri) {
+                let _ = client.send_did_change_wire(
+                    uri,
+                    version,
+                    vec![TextDocumentContentChange::full(text.clone())],
+                );
+            } else {
+                let _ = client.did_open(uri, language_id, version, &text);
+            }
+        }
+        version
+    }
+
+    /// Synchronizes incremental `dc-editor-core` Rope mutations directly in Rust to all matching
+    /// language servers with monotonic versioning.
+    pub fn sync_document_mutations(
+        &self,
+        uri: &str,
+        language_id: &str,
+        post_edit_rope: Rope,
+        mutations: &[LspSyncMutation],
+    ) -> i32 {
+        let key = normalize_uri_key(uri);
+        self.ropes.upsert(uri, post_edit_rope.clone());
+
+        let version = {
+            let mut docs = match self.tracked_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let entry = docs.entry(key).or_insert_with(|| TrackedDocumentState {
+                uri: uri.to_owned(),
+                language_id: language_id.to_owned(),
+                version: 0,
+            });
+            entry.uri = uri.to_owned();
+            if !language_id.is_empty() {
+                entry.language_id = language_id.to_owned();
+            }
+            entry.version = entry.version.saturating_add(1);
+            entry.version
+        };
+
+        let effective_lang = if language_id.is_empty() {
+            None
+        } else {
+            Some(language_id)
+        };
+        let clients = self.clients_for_uri(uri, effective_lang);
+        let mut full_text_cache: Option<String> = None;
+
+        for client in clients {
+            if !client.is_document_open(uri) {
+                let text = full_text_cache.get_or_insert_with(|| post_edit_rope.to_string());
+                let _ = client.did_open(uri, language_id, version, text);
+            } else if !mutations.is_empty() {
+                let _ = client.send_sync_mutations(uri, version, &post_edit_rope, mutations);
+            }
+        }
+        version
+    }
+
+    /// Ensures every applicable running server has received `didOpen` for a tracked document
+    /// before executing any LSP query.
+    pub fn ensure_document_synced(&self, uri: &str, language_id: Option<&str>) {
+        let key = normalize_uri_key(uri);
+        let tracked = {
+            let docs = match self.tracked_docs.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            docs.get(&key).cloned()
+        };
+        let Some(state) = tracked else {
+            return;
+        };
+        let Some(rope) = self.ropes.get_open(uri) else {
+            return;
+        };
+        let lang = language_id.unwrap_or(state.language_id.as_str());
+        let clients = self.clients_for_uri(uri, Some(lang));
+        let mut text_cache: Option<String> = None;
+        for client in clients {
+            if !client.is_document_open(uri) {
+                let text = text_cache.get_or_insert_with(|| rope.to_string());
+                let _ = client.did_open(&state.uri, lang, state.version, text);
+            }
+        }
+    }
+
+    /// Notifies all matching servers that a document was saved.
+    pub fn sync_save_document(&self, uri: &str, language_id: Option<&str>, text: Option<&str>) {
+        for client in self.clients_for_uri(uri, language_id) {
+            if client.is_document_open(uri) {
+                let _ = client.did_save(uri, text);
+            }
+        }
+    }
+
+    /// Closes a document across every language server that had it open and evicts its live Rope.
+    pub fn sync_close_document(&self, uri: &str) {
+        let key = normalize_uri_key(uri);
+        {
+            let mut docs = match self.tracked_docs.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            docs.remove(&key);
+        }
+        self.ropes.remove(uri);
+        for client in self.all_clients() {
+            if client.is_document_open(uri) {
+                let _ = client.did_close(uri);
+            }
+        }
+    }
+
+    /// Broadcasts `workspace/didChangeWatchedFiles` to every running language server.
+    pub fn did_change_watched_files_all(&self, changes: &[LspFileEvent]) {
+        if changes.is_empty() {
+            return;
+        }
+        for client in self.all_clients() {
+            let _ = client.did_change_watched_files(changes);
+        }
     }
 
     /// Discovers, spawns, and initializes the requested language server for `workspace_root`
@@ -1921,28 +3135,58 @@ impl LspOrchestrator {
             .await
     }
 
-    /// Discovers, spawns, and initializes the requested language server while enforcing
-    /// Workspace Trust for workspace-local binaries (`node_modules/.bin`).
+    /// Discovers, spawns, and initializes the requested language server for `project_root`
+    /// while enforcing Workspace Trust for workspace-local binaries (`node_modules/.bin`, `.venv`).
     pub async fn start_server_with_trust(
         &self,
-        workspace_root: &Path,
+        project_root: &Path,
         kind: LspServerKind,
         workspace_trusted: bool,
     ) -> DcResult<LspServerStatus> {
-        let detected =
-            crate::discovery::detect_language_servers_for_trust(workspace_root, workspace_trusted)
+        let root_key = normalize_root_key(project_root);
+        let instance_key = LspServerInstanceKey::new(kind, root_key);
+
+        if let Some(existing) = self.client_for_root(kind, project_root) {
+            let st = existing.status();
+            if matches!(
+                st.state,
+                LspServerState::Ready | LspServerState::Indexing | LspServerState::Starting
+            ) {
+                return Ok(st);
+            }
+        }
+
+        // Check project_root first, then registered workspace folders for local node_modules/.venv
+        let mut detected =
+            crate::discovery::detect_language_servers_for_trust(project_root, workspace_trusted)
                 .into_iter()
-                .find(|s| s.kind == kind)
-                .ok_or_else(|| {
-                    DcError::new(
-                        DcErrorCode::NotFound,
-                        format!(
-                            "language server '{}' not found (install: {})",
-                            kind.display_name(),
-                            kind.install_hint()
-                        ),
+                .find(|s| s.kind == kind);
+        if detected.is_none() {
+            for folder in self.workspace_folders() {
+                if folder != project_root {
+                    detected = crate::discovery::detect_language_servers_for_trust(
+                        &folder,
+                        workspace_trusted,
                     )
-                })?;
+                    .into_iter()
+                    .find(|s| s.kind == kind);
+                    if detected.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let detected = detected.ok_or_else(|| {
+            DcError::new(
+                DcErrorCode::NotFound,
+                format!(
+                    "language server '{}' not found (install: {})",
+                    kind.display_name(),
+                    kind.install_hint()
+                ),
+            )
+        })?;
 
         if !workspace_trusted
             && matches!(
@@ -1963,7 +3207,7 @@ impl LspOrchestrator {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            *guard.get(&kind).unwrap_or(&0)
+            *guard.get(&instance_key).unwrap_or(&0)
         };
 
         {
@@ -1971,49 +3215,146 @@ impl LspOrchestrator {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            cfgs.insert(kind, (workspace_root.to_path_buf(), workspace_trusted));
+            cfgs.insert(
+                instance_key.clone(),
+                (project_root.to_path_buf(), workspace_trusted),
+            );
         }
 
-        let client = Arc::new(LspClient::spawn_with_trust(
+        let client = Arc::new(LspClient::spawn_with_ropes(
             &detected,
-            workspace_root,
+            project_root,
             restart_count,
             workspace_trusted,
+            Arc::clone(&self.ropes),
         )?);
         if kind == LspServerKind::Python {
-            let py_env = crate::python_env::detect_python_environment(
-                workspace_root,
-                None,
-                workspace_trusted,
-            );
+            let py_env =
+                crate::python_env::detect_python_environment(project_root, None, workspace_trusted);
             client.set_python_path(py_env.selected.map(|env| env.python_path));
         }
-        client.initialize(workspace_root).await?;
+        let mut init_folders = self.workspace_folders();
+        if !init_folders
+            .iter()
+            .any(|f| normalize_root_key(f) == instance_key.root)
+        {
+            init_folders.insert(0, project_root.to_path_buf());
+        }
+        client
+            .initialize_with_folders(project_root, &init_folders)
+            .await?;
         let status = client.status();
-        self.register_client(kind, client);
+        self.register_client_for_root(instance_key, Arc::clone(&client));
         let _ = self.events.send(LspEvent::StatusChanged {
             status: status.clone(),
         });
+
+        // Sync any already-open tracked documents belonging to this server/root immediately!
+        self.sync_tracked_docs_to_client(&client, project_root);
+
         Ok(status)
+    }
+
+    /// Starts all detected primary + supplementary servers for `file_path` at their nearest
+    /// monorepo project roots (silently skipping uninstalled optional servers).
+    pub async fn ensure_servers_for_document(
+        &self,
+        file_path: &Path,
+        language_id: &str,
+        workspace_trusted: bool,
+    ) -> Vec<LspServerStatus> {
+        let plan =
+            server_kinds_for_language_id(language_id).or_else(|| server_kinds_for_path(file_path));
+        let Some(plan) = plan else {
+            return Vec::new();
+        };
+        let folders = self.workspace_folders();
+        let mut started = Vec::new();
+        for kind in plan.all_kinds() {
+            let project_root = detect_project_root_for_file(file_path, kind, &folders);
+            if let Some(existing) = self.client_for_root(kind, &project_root) {
+                let st = existing.status();
+                if matches!(
+                    st.state,
+                    LspServerState::Ready | LspServerState::Indexing | LspServerState::Starting
+                ) {
+                    started.push(st);
+                    continue;
+                }
+            }
+            if let Ok(st) = self
+                .start_server_with_trust(&project_root, kind, workspace_trusted)
+                .await
+            {
+                started.push(st);
+            }
+        }
+        started
+    }
+
+    fn sync_tracked_docs_to_client(&self, client: &LspClient, project_root: &Path) {
+        let tracked: Vec<TrackedDocumentState> = {
+            let guard = match self.tracked_docs.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.values().cloned().collect()
+        };
+        let root_norm = normalize_root_key(project_root);
+        let folders = self.workspace_folders();
+        for doc in tracked {
+            let plan = server_kinds_for_language_id(&doc.language_id).or_else(|| {
+                file_uri_to_path(&doc.uri)
+                    .as_deref()
+                    .and_then(server_kinds_for_path)
+            });
+            let Some(plan) = plan else {
+                continue;
+            };
+            if !plan.all_kinds().contains(&client.kind()) {
+                continue;
+            }
+            if let Some(path) = file_uri_to_path(&doc.uri) {
+                let doc_root = detect_project_root_for_file(&path, client.kind(), &folders);
+                if normalize_root_key(&doc_root) != root_norm {
+                    continue;
+                }
+            }
+            if !client.is_document_open(&doc.uri)
+                && let Some(rope) = self.ropes.get_open(&doc.uri)
+            {
+                let _ = client.did_open(&doc.uri, &doc.language_id, doc.version, &rope.to_string());
+            }
+        }
     }
 
     /// Checks whether the client for `kind` crashed unexpectedly and performs an exponential
     /// backoff restart (`1s -> 2s -> 4s`, up to 3 attempts).
     pub async fn ensure_client_alive(&self, kind: LspServerKind) -> DcResult<Arc<LspClient>> {
-        if let Some(existing) = self.client(kind) {
+        let matched = {
+            let guard = match self.clients.read() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard
+                .iter()
+                .find(|(k, _)| k.kind == kind)
+                .map(|(k, c)| (k.clone(), Arc::clone(c)))
+        };
+
+        if let Some((instance_key, existing)) = matched {
             let st = existing.status();
             if !matches!(st.state, LspServerState::Error | LspServerState::Stopped)
                 || existing.is_shutting_down()
             {
                 return Ok(existing);
             }
-            // Crashed unexpectedly -> backoff restart if within cap
             let attempts = {
                 let guard = match self.restart_counts.read() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                *guard.get(&kind).unwrap_or(&0)
+                *guard.get(&instance_key).unwrap_or(&0)
             };
             if attempts < MAX_AUTO_CRASH_RESTARTS
                 && let Some((root, trusted)) = {
@@ -2021,13 +3362,13 @@ impl LspOrchestrator {
                         Ok(g) => g,
                         Err(poisoned) => poisoned.into_inner(),
                     };
-                    guard.get(&kind).cloned()
+                    guard.get(&instance_key).cloned()
                 }
             {
                 let backoff_secs = 1_u64 << attempts.min(2);
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                 let _ = self.restart_server_with_trust(&root, kind, trusted).await?;
-                if let Some(revived) = self.client(kind) {
+                if let Some(revived) = self.client_for_root(kind, &root) {
                     return Ok(revived);
                 }
             }
@@ -2049,37 +3390,60 @@ impl LspOrchestrator {
             .await
     }
 
-    /// Restarts the language server for `kind` with explicit Workspace Trust status.
+    /// Restarts the language server for `(kind, workspace_root)` with explicit Workspace Trust.
     pub async fn restart_server_with_trust(
         &self,
         workspace_root: &Path,
         kind: LspServerKind,
         workspace_trusted: bool,
     ) -> DcResult<LspServerStatus> {
-        let _ = self.stop_server(kind).await;
+        let instance_key = LspServerInstanceKey::new(kind, normalize_root_key(workspace_root));
+        let _ = self.stop_server_for_root(kind, workspace_root).await;
         {
             let mut guard = match self.restart_counts.write() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let entry = guard.entry(kind).or_insert(0);
+            let entry = guard.entry(instance_key).or_insert(0);
             *entry = entry.saturating_add(1);
         }
         self.start_server_with_trust(workspace_root, kind, workspace_trusted)
             .await
     }
 
-    /// Stops and removes the active language server for `kind`.
-    pub async fn stop_server(&self, kind: LspServerKind) -> DcResult<()> {
+    /// Stops and removes the active language server for `(kind, workspace_root)`.
+    pub async fn stop_server_for_root(
+        &self,
+        kind: LspServerKind,
+        workspace_root: &Path,
+    ) -> DcResult<()> {
+        let key = LspServerInstanceKey::new(kind, normalize_root_key(workspace_root));
         let client = {
             let mut guard = match self.clients.write() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            guard.remove(&kind)
+            guard.remove(&key)
         };
         if let Some(client) = client {
             client.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    /// Stops and removes all active language servers of `kind`.
+    pub async fn stop_server(&self, kind: LspServerKind) -> DcResult<()> {
+        let matched: Vec<Arc<LspClient>> = {
+            let mut guard = match self.clients.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let keys: Vec<LspServerInstanceKey> =
+                guard.keys().filter(|k| k.kind == kind).cloned().collect();
+            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        };
+        for client in matched {
+            let _ = client.shutdown().await;
         }
         Ok(())
     }
@@ -2108,7 +3472,7 @@ impl LspOrchestrator {
         guard.values().map(|c| c.status()).collect()
     }
 
-    /// Returns aggregated diagnostics for a single document URI across all servers.
+    /// Returns merged diagnostics for a single document URI across all active servers.
     pub fn diagnostics_for_uri(&self, uri: &str) -> Vec<LspDiagnostic> {
         let guard = match self.clients.read() {
             Ok(g) => g,
@@ -2120,7 +3484,7 @@ impl LspOrchestrator {
             .collect()
     }
 
-    /// Returns all diagnostics across every active language server.
+    /// Returns all merged diagnostics across every active language server.
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
         let guard = match self.clients.read() {
             Ok(g) => g,
@@ -2128,4 +3492,609 @@ impl LspOrchestrator {
         };
         guard.values().flat_map(|c| c.all_diagnostics()).collect()
     }
+
+    /// Delivers a `workspace/applyEdit` confirmation or rejection to the server owning `edit_id`.
+    pub async fn respond_apply_edit(
+        &self,
+        edit_id: &str,
+        applied: bool,
+        failure_reason: Option<String>,
+    ) -> bool {
+        for client in self.all_clients() {
+            if client
+                .respond_apply_edit(edit_id, applied, failure_reason.clone())
+                .await
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-server merged intelligence operations
+    // -----------------------------------------------------------------------
+
+    /// Pulls and merges document diagnostics across all matching servers for `uri`
+    /// (falling back to cached push diagnostics per server when pull is unsupported).
+    pub async fn pull_document_diagnostics(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<LspPullDiagnosticsResult> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        let mut merged_diags = Vec::new();
+        let mut any_pull = false;
+        let mut all_unchanged = !clients.is_empty();
+        let mut last_result_id = None;
+
+        for client in clients {
+            if let Ok(report) = client.request_document_diagnostics(uri).await {
+                any_pull |= report.used_pull_protocol;
+                all_unchanged &= report.unchanged;
+                if report.result_id.is_some() {
+                    last_result_id = report.result_id;
+                }
+                merged_diags.extend(report.diagnostics);
+            }
+        }
+
+        Ok(LspPullDiagnosticsResult {
+            uri: uri.to_owned(),
+            result_id: last_result_id,
+            unchanged: all_unchanged && any_pull,
+            used_pull_protocol: any_pull,
+            diagnostics: merged_diags,
+        })
+    }
+
+    /// Pulls and merges workspace diagnostics across all running language servers.
+    pub async fn pull_workspace_diagnostics(&self) -> DcResult<LspWorkspaceDiagnosticsResult> {
+        let clients = self.all_clients();
+        let mut merged_items = Vec::new();
+        let mut merged_diags = Vec::new();
+        let mut any_pull = false;
+
+        for client in clients {
+            if let Ok(res) = client.request_workspace_diagnostics().await {
+                any_pull |= res.used_pull_protocol;
+                merged_items.extend(res.documents);
+                merged_diags.extend(res.diagnostics);
+            }
+        }
+
+        Ok(LspWorkspaceDiagnosticsResult {
+            used_pull_protocol: any_pull,
+            documents: merged_items,
+            diagnostics: merged_diags,
+        })
+    }
+
+    /// Queries all matching servers for `uri` and merges completions with server source attribution.
+    pub async fn merged_completion(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+        context: Option<LspCompletionContext>,
+    ) -> DcResult<LspCompletionList> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        if clients.is_empty() {
+            return Ok(LspCompletionList::default());
+        }
+
+        let mut is_incomplete = false;
+        let mut merged: Vec<(usize, LspCompletionItem)> = Vec::new();
+        let mut seen: HashSet<(String, Option<LspServerKind>)> = HashSet::new();
+
+        for (priority_idx, client) in clients.into_iter().enumerate() {
+            if let Ok(list) = client
+                .request_completion_with_context(uri, position, context.clone())
+                .await
+            {
+                is_incomplete |= list.is_incomplete;
+                for item in list.items {
+                    let key = (item.label.clone(), item.server_kind);
+                    if seen.insert(key) {
+                        merged.push((priority_idx, item));
+                    }
+                }
+            }
+        }
+
+        merged.sort_by(|(p_a, a), (p_b, b)| {
+            b.preselect
+                .cmp(&a.preselect)
+                .then_with(|| p_a.cmp(p_b))
+                .then_with(|| {
+                    a.sort_text
+                        .as_deref()
+                        .unwrap_or(&a.label)
+                        .cmp(b.sort_text.as_deref().unwrap_or(&b.label))
+                })
+        });
+
+        Ok(LspCompletionList {
+            is_incomplete,
+            items: merged.into_iter().map(|(_, it)| it).collect(),
+        })
+    }
+
+    /// Resolves a completion item against the originating server (`item.server_kind`), falling back
+    /// to the primary matching server.
+    pub async fn resolve_completion_item(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        item: &LspCompletionItem,
+    ) -> DcResult<LspCompletionItem> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        let target = item
+            .server_kind
+            .and_then(|k| clients.iter().find(|c| c.kind() == k).cloned())
+            .or_else(|| clients.into_iter().next());
+        let Some(client) = target else {
+            return Ok(item.clone());
+        };
+        client.resolve_completion_item_for_uri(uri, item).await
+    }
+
+    /// Queries all matching servers for hover at `position` and merges non-empty documentation blocks.
+    pub async fn merged_hover(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<Option<LspHover>> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        let mut blocks = Vec::new();
+        let mut range = None;
+        for client in clients {
+            if let Ok(Some(hover)) = client.request_hover(uri, position).await {
+                if range.is_none() {
+                    range = hover.range;
+                }
+                if !hover.contents.trim().is_empty() {
+                    blocks.push(hover.contents);
+                }
+            }
+        }
+        if blocks.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(LspHover {
+                contents: blocks.join("\n\n---\n\n"),
+                range,
+            }))
+        }
+    }
+
+    /// Queries all matching servers for `textDocument/codeAction` (routing diagnostics by `server_kind`)
+    /// and merges preferred/quickfix actions.
+    pub async fn merged_code_actions(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        range: LspRange,
+        diagnostics: &[LspDiagnostic],
+    ) -> DcResult<Vec<LspCodeAction>> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        let mut actions = Vec::new();
+        for client in clients {
+            let matching_diags: Vec<LspDiagnostic> = diagnostics
+                .iter()
+                .filter(|d| d.server_kind.is_none() || d.server_kind == Some(client.kind()))
+                .cloned()
+                .collect();
+            if let Ok(items) = client
+                .request_code_actions(uri, range, &matching_diags)
+                .await
+            {
+                actions.extend(items);
+            }
+        }
+        actions.sort_by_key(|a| std::cmp::Reverse(a.is_preferred));
+        Ok(actions)
+    }
+
+    /// Requests document formatting honoring configured per-language server priority
+    /// (`set_formatting_priority`), falling back to document server plan order.
+    pub async fn formatted_edits(
+        &self,
+        uri: &str,
+        language_id: &str,
+        tab_size: u32,
+        insert_spaces: bool,
+    ) -> DcResult<Vec<LspTextEdit>> {
+        self.ensure_document_synced(uri, Some(language_id));
+        let mut clients = self.clients_for_uri(uri, Some(language_id));
+        if clients.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let priority = self.formatting_priority_for(language_id);
+        if !priority.is_empty() {
+            clients.sort_by_key(|c| {
+                priority
+                    .iter()
+                    .position(|&k| k == c.kind())
+                    .unwrap_or(usize::MAX)
+            });
+        }
+
+        for client in clients {
+            if !client.capabilities_summary().supports_formatting {
+                continue;
+            }
+            if let Ok(edits) = client
+                .request_formatting(uri, tab_size, insert_spaces)
+                .await
+            {
+                return Ok(edits);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Merges navigation locations across matching servers (`definition`, `declaration`,
+    /// `typeDefinition`, `implementation`, `references`).
+    pub async fn merged_locations(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        query: LocationQueryKind,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspLocation>> {
+        self.ensure_document_synced(uri, language_id);
+        let clients = self.clients_for_uri(uri, language_id);
+        let mut out = Vec::new();
+        for client in clients {
+            let res = match query {
+                LocationQueryKind::Definition => client.request_definition(uri, position).await,
+                LocationQueryKind::Declaration => client.request_declaration(uri, position).await,
+                LocationQueryKind::TypeDefinition => {
+                    client.request_type_definition(uri, position).await
+                }
+                LocationQueryKind::Implementation => {
+                    client.request_implementation(uri, position).await
+                }
+                LocationQueryKind::References {
+                    include_declaration,
+                } => {
+                    client
+                        .request_references(uri, position, include_declaration)
+                        .await
+                }
+            };
+            if let Ok(locs) = res {
+                for loc in locs {
+                    if !out.contains(&loc) {
+                        out.push(loc);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Refreshes and decodes semantic tokens (in 0-based Unicode scalar coordinates) from the
+    /// highest-priority matching server supporting semantic tokens.
+    pub async fn refresh_semantic_tokens(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<Vec<LspDecodedSemanticToken>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if client.semantic_token_legend().is_some()
+                && let Ok(tokens) = client.request_semantic_tokens_decoded(uri).await
+                && !tokens.is_empty()
+            {
+                return Ok(tokens);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Queries all active servers for `workspace/symbol` and merges results.
+    pub async fn merged_workspace_symbols(
+        &self,
+        query: &str,
+    ) -> DcResult<Vec<LspSymbolInformation>> {
+        let mut symbols = Vec::new();
+        for client in self.all_clients() {
+            if let Ok(items) = client.request_workspace_symbol(query).await {
+                symbols.extend(items);
+            }
+        }
+        Ok(symbols)
+    }
+
+    /// Queries matching servers for `textDocument/documentSymbol`, returning the first non-empty hierarchy.
+    pub async fn document_symbols(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<Vec<LspDocumentSymbol>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(syms) = client.request_document_symbol(uri).await
+                && !syms.is_empty()
+            {
+                return Ok(syms);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Queries matching servers for `textDocument/signatureHelp`.
+    pub async fn signature_help(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<Option<LspSignatureHelp>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(Some(help)) = client.request_signature_help(uri, position).await {
+                return Ok(Some(help));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queries matching servers for `textDocument/prepareRename`.
+    pub async fn prepare_rename(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<Option<LspPrepareRenameResult>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(Some(prep)) = client.request_prepare_rename(uri, position).await {
+                return Ok(Some(prep));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queries matching servers for `textDocument/rename`.
+    pub async fn rename(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+        new_name: &str,
+    ) -> DcResult<Option<LspWorkspaceEdit>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(Some(edit)) = client.request_rename(uri, position, new_name).await {
+                return Ok(Some(edit));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queries matching servers for `textDocument/inlayHint` and merges hints.
+    pub async fn merged_inlay_hints(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        range: LspRange,
+    ) -> DcResult<Vec<LspInlayHint>> {
+        self.ensure_document_synced(uri, language_id);
+        let mut hints = Vec::new();
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(items) = client.request_inlay_hints(uri, range).await {
+                hints.extend(items);
+            }
+        }
+        Ok(hints)
+    }
+
+    /// Queries matching servers for `textDocument/codeLens` and merges lenses.
+    pub async fn merged_code_lenses(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<Vec<LspCodeLens>> {
+        self.ensure_document_synced(uri, language_id);
+        let mut lenses = Vec::new();
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(items) = client.request_code_lens(uri).await {
+                lenses.extend(items);
+            }
+        }
+        Ok(lenses)
+    }
+
+    /// Queries matching servers for `textDocument/callHierarchy`.
+    pub async fn call_hierarchy(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<LspCallHierarchyResult> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(res) = client.request_call_hierarchy(uri, position).await
+                && res.root.is_some()
+            {
+                return Ok(res);
+            }
+        }
+        Ok(LspCallHierarchyResult::default())
+    }
+
+    /// Queries matching servers for `textDocument/typeHierarchy`.
+    pub async fn type_hierarchy(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<LspTypeHierarchyResult> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(res) = client.request_type_hierarchy(uri, position).await
+                && res.root.is_some()
+            {
+                return Ok(res);
+            }
+        }
+        Ok(LspTypeHierarchyResult::default())
+    }
+
+    /// Queries matching servers for `textDocument/linkedEditingRange`.
+    pub async fn linked_editing_range(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<Option<LspLinkedEditingRanges>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(Some(res)) = client.request_linked_editing_range(uri, position).await {
+                return Ok(Some(res));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queries matching servers for `textDocument/documentHighlight` and merges occurrences.
+    pub async fn merged_document_highlights(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        position: LspPosition,
+    ) -> DcResult<Vec<LspDocumentHighlight>> {
+        self.ensure_document_synced(uri, language_id);
+        let mut out = Vec::new();
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(items) = client.request_document_highlight(uri, position).await {
+                for item in items {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Queries matching servers for `textDocument/foldingRange` and merges unique fold ranges.
+    pub async fn merged_folding_ranges(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<Vec<LspFoldingRange>> {
+        self.ensure_document_synced(uri, language_id);
+        let mut out = Vec::new();
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(items) = client.request_folding_ranges(uri).await {
+                for item in items {
+                    if !out.iter().any(|e: &LspFoldingRange| {
+                        e.start_line == item.start_line && e.end_line == item.end_line
+                    }) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|r| (r.start_line, r.end_line));
+        Ok(out)
+    }
+
+    /// Queries matching servers for `textDocument/selectionRange`.
+    pub async fn selection_ranges(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+        positions: &[LspPosition],
+    ) -> DcResult<Vec<LspSelectionRange>> {
+        self.ensure_document_synced(uri, language_id);
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(ranges) = client.request_selection_ranges(uri, positions).await
+                && !ranges.is_empty()
+            {
+                return Ok(ranges);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Queries matching servers for `textDocument/documentLink` and merges unique links.
+    pub async fn merged_document_links(
+        &self,
+        uri: &str,
+        language_id: Option<&str>,
+    ) -> DcResult<Vec<LspDocumentLink>> {
+        self.ensure_document_synced(uri, language_id);
+        let mut out = Vec::new();
+        for client in self.clients_for_uri(uri, language_id) {
+            if let Ok(items) = client.request_document_links(uri).await {
+                for item in items {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Selector for location-based LSP queries handled by [`LspOrchestrator::merged_locations`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationQueryKind {
+    Definition,
+    Declaration,
+    TypeDefinition,
+    Implementation,
+    References { include_declaration: bool },
+}
+
+fn select_best_client_for_kind(
+    clients: &BTreeMap<LspServerInstanceKey, Arc<LspClient>>,
+    kind: LspServerKind,
+    file_path: Option<&Path>,
+    workspace_folders: &[PathBuf],
+) -> Option<Arc<LspClient>> {
+    let candidates: Vec<(&LspServerInstanceKey, &Arc<LspClient>)> =
+        clients.iter().filter(|(k, _)| k.kind == kind).collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(Arc::clone(candidates[0].1));
+    }
+
+    if let Some(path) = file_path {
+        let expected_root =
+            normalize_root_key(&detect_project_root_for_file(path, kind, workspace_folders));
+        if let Some((_, exact)) = candidates.iter().find(|(k, _)| k.root == expected_root) {
+            return Some(Arc::clone(exact));
+        }
+        let path_norm = normalize_root_key(path);
+        if let Some((_, best_prefix)) = candidates
+            .iter()
+            .filter(|(k, _)| {
+                !k.root.is_empty()
+                    && (path_norm == k.root
+                        || path_norm
+                            .strip_prefix(&k.root)
+                            .is_some_and(|rest| rest.starts_with('/')))
+            })
+            .max_by_key(|(k, _)| k.root.len())
+        {
+            return Some(Arc::clone(best_prefix));
+        }
+    }
+
+    Some(Arc::clone(candidates[0].1))
 }

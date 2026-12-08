@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 dc-core.workspace = true
+ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true
@@ -17,4 +18,5 @@ sha2.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+dc-editor-core.workspace = true
 tempfile.workspace = true

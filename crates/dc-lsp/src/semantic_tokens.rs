@@ -2,6 +2,8 @@
 //! and Workspace-Trust-aware Web Language Server discovery (Prompts 037 & 039).
 
 use crate::discovery::ServerDiscoverySource;
+use crate::position::{PositionEncoding, wire_semantic_span_to_scalar};
+use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 // ---------------------------------------------------------------------------
 
 /// Legend advertised by an LSP server inside `capabilities.semanticTokensProvider.legend`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspSemanticTokenLegend {
     #[serde(default)]
@@ -22,8 +24,9 @@ pub struct LspSemanticTokenLegend {
     pub token_modifiers: Vec<String>,
 }
 
-/// Decoded semantic token with absolute 0-based LSP line/character coordinates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Decoded semantic token with absolute 0-based line and Unicode scalar coordinates
+/// (after Rope conversion via [`decode_lsp_semantic_tokens_with_rope`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspDecodedSemanticToken {
     pub line: u32,
@@ -158,6 +161,18 @@ pub fn decode_lsp_semantic_tokens(
     data: &[u32],
     legend: &LspSemanticTokenLegend,
 ) -> Vec<LspDecodedSemanticToken> {
+    decode_lsp_semantic_tokens_with_rope(data, legend, None, PositionEncoding::Utf16)
+}
+
+/// Decodes LSP 5-tuple semantic tokens `data` using `legend` and converts every token's wire
+/// `(line, start, length)` in `encoding` into exact 0-based Unicode scalar offsets against `rope`.
+#[must_use]
+pub fn decode_lsp_semantic_tokens_with_rope(
+    data: &[u32],
+    legend: &LspSemanticTokenLegend,
+    rope: Option<&Rope>,
+    encoding: PositionEncoding,
+) -> Vec<LspDecodedSemanticToken> {
     let mut decoded = Vec::with_capacity(data.len() / 5);
     let mut line = 0_u32;
     let mut start_char = 0_u32;
@@ -180,6 +195,15 @@ pub fn decode_lsp_semantic_tokens(
             continue;
         }
 
+        let (out_line, out_start, out_len) = if let Some(doc_rope) = rope {
+            wire_semantic_span_to_scalar(doc_rope, line, start_char, length, encoding)
+        } else {
+            (line, start_char, length)
+        };
+        if out_len == 0 {
+            continue;
+        }
+
         let token_type = legend
             .token_types
             .get(type_idx)
@@ -197,9 +221,9 @@ pub fn decode_lsp_semantic_tokens(
         }
 
         decoded.push(LspDecodedSemanticToken {
-            line,
-            start_char,
-            length,
+            line: out_line,
+            start_char: out_start,
+            length: out_len,
             token_type,
             modifiers,
         });

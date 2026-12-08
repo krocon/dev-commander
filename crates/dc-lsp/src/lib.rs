@@ -8,22 +8,25 @@
 pub mod client;
 pub mod discovery;
 pub mod java_env;
+pub mod position;
 pub mod protocol;
 pub mod python_env;
 pub mod semantic_tokens;
+pub mod workspace_edit;
 
 pub use client::{
-    LspClient, LspEvent, LspOrchestrator, build_workspace_configuration_response,
-    build_workspace_configuration_response_full,
+    LocationQueryKind, LspClient, LspEvent, LspOrchestrator,
+    build_workspace_configuration_response, build_workspace_configuration_response_full,
     build_workspace_configuration_response_with_python,
     build_workspace_configuration_response_with_trust, file_uri_to_path, path_to_file_uri,
     server_kind_for_language_id, server_kind_for_path,
 };
 pub use discovery::{
-    DetectedServer, RustRunnableKind, RustRunnableTarget, ServerDiscoverySource,
-    detect_cargo_workspace_root, detect_language_servers, detect_language_servers_for_trust,
-    detect_language_servers_with_env, detect_language_servers_with_env_and_trust,
-    extract_rust_runnable_targets,
+    DetectedServer, DocumentServerPlan, RustRunnableKind, RustRunnableTarget,
+    ServerDiscoverySource, detect_cargo_workspace_root, detect_language_servers,
+    detect_language_servers_for_trust, detect_language_servers_with_env,
+    detect_language_servers_with_env_and_trust, detect_project_root_for_file,
+    extract_rust_runnable_targets, server_kinds_for_language_id, server_kinds_for_path,
 };
 pub use java_env::{
     JDTLS_INSTALL_HINT, JavaBuildTool, JavaEnvProbeConfig, JavaEnvironmentInfo, JdkInstallation,
@@ -32,23 +35,43 @@ pub use java_env::{
     detect_java_build_tool, detect_java_environment, detect_java_environment_with_probe,
     java_lsp_settings_json, parse_java_major_version,
 };
+pub use position::{
+    DocumentRopeStore, LspIncrementalChange, LspSyncMutation, PositionEncoding, WirePosition,
+    WireRange, apply_editor_text_edits, apply_wire_change_to_rope, editor_pos_to_rope_char,
+    editor_pos_to_wire, editor_range_to_wire, normalize_uri_key, rope_line_content_chars,
+    wire_pos_to_editor, wire_pos_to_rope_char, wire_range_to_editor, wire_semantic_span_to_scalar,
+};
 pub use protocol::{
     CompletionItemKind, DiagnosticSeverity, FileChangeType, LspCallHierarchyCall,
     LspCallHierarchyItem, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext,
     LspCompletionItem, LspCompletionLabelDetails, LspCompletionList, LspCompletionTextEdit,
-    LspDiagnostic, LspDocumentSymbol, LspFileEvent, LspHover, LspInlayHint, LspLinkedEditingRanges,
-    LspLocation, LspParameterInfo, LspPosition, LspPrepareRenameResult, LspProgressStatus,
-    LspRange, LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus,
-    LspSignatureHelp, LspSignatureInfo, LspSymbolInformation, LspTextEdit, LspTypeHierarchyItem,
-    LspTypeHierarchyResult, LspWorkspaceEdit, MAX_HEADER_LINE_BYTES, MAX_HEADERS_PER_MESSAGE,
-    MAX_RPC_MESSAGE_BYTES, TextDocumentContentChange, completion_item_to_lsp_wire,
-    diagnostic_to_lsp_wire, encode_rpc_bytes, encode_rpc_message, parse_call_hierarchy_calls,
-    parse_call_hierarchy_item, parse_code_actions, parse_code_lenses, parse_completion_item,
-    parse_completion_list, parse_completion_response, parse_document_symbols, parse_hover_response,
-    parse_inlay_hints, parse_linked_editing_ranges, parse_location_response, parse_prepare_rename,
-    parse_progress_params, parse_publish_diagnostics, parse_server_capabilities_summary,
-    parse_signature_help, parse_text_edits, parse_type_hierarchy_item, parse_workspace_edit,
-    parse_workspace_symbols, read_rpc_message, read_rpc_message_sync,
+    LspDiagnostic, LspDocumentHighlight, LspDocumentHighlightKind, LspDocumentLink,
+    LspDocumentSymbol, LspFileEvent, LspFoldingRange, LspFoldingRangeKind, LspHover, LspInlayHint,
+    LspLinkedEditingRanges, LspLocation, LspParameterInfo, LspPosition, LspPrepareRenameResult,
+    LspProgressStatus, LspPullDiagnosticsResult, LspRange, LspSelectionRange,
+    LspServerCapabilitiesSummary, LspServerInstanceKey, LspServerKind, LspServerState,
+    LspServerStatus, LspSignatureHelp, LspSignatureInfo, LspSymbolInformation, LspTextEdit,
+    LspTypeHierarchyItem, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult, LspWorkspaceEdit,
+    MAX_HEADER_LINE_BYTES, MAX_HEADERS_PER_MESSAGE, MAX_RPC_MESSAGE_BYTES,
+    TextDocumentContentChange, completion_item_to_lsp_wire, completion_item_to_lsp_wire_with_ropes,
+    diagnostic_to_lsp_wire, diagnostic_to_lsp_wire_with_ropes, encode_rpc_bytes,
+    encode_rpc_message, parse_call_hierarchy_calls, parse_call_hierarchy_calls_with_ropes,
+    parse_call_hierarchy_item, parse_call_hierarchy_item_with_ropes, parse_code_actions,
+    parse_code_actions_with_ropes, parse_code_lenses, parse_code_lenses_with_ropes,
+    parse_completion_item, parse_completion_item_with_ropes, parse_completion_list,
+    parse_completion_list_with_ropes, parse_completion_response, parse_document_diagnostic_report,
+    parse_document_highlights_with_ropes, parse_document_links_with_ropes, parse_document_symbols,
+    parse_document_symbols_with_ropes, parse_folding_ranges, parse_hover_response,
+    parse_hover_response_with_ropes, parse_inlay_hints, parse_inlay_hints_with_ropes,
+    parse_linked_editing_ranges, parse_linked_editing_ranges_with_ropes, parse_location_response,
+    parse_location_response_with_ropes, parse_prepare_rename, parse_prepare_rename_with_ropes,
+    parse_progress_params, parse_publish_diagnostics, parse_publish_diagnostics_with_ropes,
+    parse_selection_ranges_with_ropes, parse_server_capabilities_summary, parse_signature_help,
+    parse_signature_help_with_encoding, parse_text_edits, parse_text_edits_with_ropes,
+    parse_type_hierarchy_item, parse_type_hierarchy_item_with_ropes,
+    parse_workspace_diagnostic_report, parse_workspace_edit, parse_workspace_edit_with_ropes,
+    parse_workspace_symbols, parse_workspace_symbols_with_ropes, read_rpc_message,
+    read_rpc_message_sync,
 };
 pub use python_env::{
     PythonDiscoveryEnv, PythonEnvDiscoveryResult, PythonEnvSource, PythonEnvironment,
@@ -58,9 +81,14 @@ pub use python_env::{
 pub use semantic_tokens::{
     DetectedWebLspServer, LspDecodedSemanticToken, LspSemanticTokenLegend,
     LspSemanticTokensDeltaResponse, LspSemanticTokensEdit, WebLspServerKind,
-    apply_lsp_semantic_delta, decode_lsp_semantic_tokens, detect_web_language_servers,
-    detect_web_language_servers_with_env, parse_semantic_token_legend,
+    apply_lsp_semantic_delta, decode_lsp_semantic_tokens, decode_lsp_semantic_tokens_with_rope,
+    detect_web_language_servers, detect_web_language_servers_with_env, parse_semantic_token_legend,
     parse_semantic_tokens_response,
+};
+pub use workspace_edit::{
+    LspAppliedWorkspaceEdit, LspResourceOperation, LspResourceOperationPreview,
+    LspWorkspaceEditFilePreview, LspWorkspaceEditPreview, apply_workspace_edit_confined,
+    preview_workspace_edit,
 };
 
 #[cfg(test)]
@@ -568,8 +596,8 @@ mod tests {
                 doc_uri,
                 2,
                 vec![TextDocumentContentChange::incremental(
-                    LspRange::new(LspPosition::new(2, 0), LspPosition::new(2, 0)),
-                    "BROKEN_SYMBOL();",
+                    WireRange::new(WirePosition::new(1, 20), WirePosition::new(1, 20)),
+                    "\nBROKEN_SYMBOL();",
                 )],
             )
             .expect("did_change succeeds");
@@ -591,7 +619,7 @@ mod tests {
 
         // 4. Completion with auto-import edits.
         let completions = client
-            .request_completion(doc_uri, LspPosition::new(2, 4))
+            .request_completion(doc_uri, LspPosition::new(3, 5))
             .await
             .expect("completion succeeds");
         assert_eq!(completions.len(), 2);
@@ -601,7 +629,7 @@ mod tests {
 
         // 5. Hover documentation.
         let hover = client
-            .request_hover(doc_uri, LspPosition::new(1, 10))
+            .request_hover(doc_uri, LspPosition::new(2, 11))
             .await
             .expect("hover succeeds")
             .expect("hover present");
@@ -609,22 +637,22 @@ mod tests {
 
         // 6. Go to Definition & Find References.
         let defs = client
-            .request_definition(doc_uri, LspPosition::new(2, 5))
+            .request_definition(doc_uri, LspPosition::new(3, 6))
             .await
             .expect("definition succeeds");
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].uri, doc_uri);
-        assert_eq!(defs[0].range.start, LspPosition::new(0, 9));
+        assert_eq!(defs[0].range.start, LspPosition::new(1, 10));
 
         let refs = client
-            .request_references(doc_uri, LspPosition::new(0, 10), true)
+            .request_references(doc_uri, LspPosition::new(1, 11), true)
             .await
             .expect("references succeeds");
         assert_eq!(refs.len(), 2);
 
         // 7. Rename symbol across document occurrences.
         let rename_edit = client
-            .request_rename(doc_uri, LspPosition::new(0, 10), "addNumbers")
+            .request_rename(doc_uri, LspPosition::new(1, 11), "addNumbers")
             .await
             .expect("rename succeeds")
             .expect("workspace edit present");
@@ -636,7 +664,7 @@ mod tests {
         let actions = client
             .request_code_actions(
                 doc_uri,
-                LspRange::new(LspPosition::new(2, 0), LspPosition::new(2, 13)),
+                LspRange::new(LspPosition::new(3, 1), LspPosition::new(3, 14)),
                 &second_diags,
             )
             .await
@@ -648,7 +676,7 @@ mod tests {
         let hints = client
             .request_inlay_hints(
                 doc_uri,
-                LspRange::new(LspPosition::new(0, 0), LspPosition::new(3, 0)),
+                LspRange::new(LspPosition::new(1, 1), LspPosition::new(4, 1)),
             )
             .await
             .expect("inlay hints succeed");
@@ -664,13 +692,13 @@ mod tests {
 
         // 8b. Declaration, Type Definition, and Semantic Tokens (full, delta, range).
         let decls = client
-            .request_declaration(doc_uri, LspPosition::new(2, 5))
+            .request_declaration(doc_uri, LspPosition::new(3, 6))
             .await
             .expect("declaration succeeds");
         assert_eq!(decls.len(), 1);
 
         let type_defs = client
-            .request_type_definition(doc_uri, LspPosition::new(2, 5))
+            .request_type_definition(doc_uri, LspPosition::new(3, 6))
             .await
             .expect("typeDefinition succeeds");
         assert_eq!(type_defs.len(), 1);
@@ -701,7 +729,7 @@ mod tests {
         let sem_range = client
             .request_semantic_tokens_range(
                 doc_uri,
-                LspRange::new(LspPosition::new(0, 0), LspPosition::new(1, 0)),
+                LspRange::new(LspPosition::new(1, 1), LspPosition::new(2, 1)),
             )
             .await
             .expect("semanticTokens/range")
@@ -946,7 +974,7 @@ mod tests {
             .expect("init");
 
         let sig = client
-            .request_signature_help("file:///workspace/math.ts", LspPosition::new(0, 5))
+            .request_signature_help("file:///workspace/math.ts", LspPosition::new(1, 6))
             .await
             .expect("sig")
             .expect("some");
@@ -954,7 +982,7 @@ mod tests {
         assert_eq!(sig.signatures[0].parameters.len(), 2);
 
         let prep = client
-            .request_prepare_rename("file:///workspace/math.ts", LspPosition::new(0, 1))
+            .request_prepare_rename("file:///workspace/math.ts", LspPosition::new(1, 2))
             .await
             .expect("prep")
             .expect("some");
@@ -979,7 +1007,7 @@ mod tests {
         assert_eq!(ws_syms[0].name, "add");
 
         let linked = client
-            .request_linked_editing_range("file:///workspace/index.html", LspPosition::new(0, 2))
+            .request_linked_editing_range("file:///workspace/index.html", LspPosition::new(1, 3))
             .await
             .expect("linked")
             .expect("some");
@@ -1607,8 +1635,8 @@ mod tests {
             .request_completion_with_context(
                 "file:///tmp/java-ws/src/App.java",
                 LspPosition {
-                    line: 4,
-                    character: 12,
+                    line: 5,
+                    column: 13,
                 },
                 None,
             )
