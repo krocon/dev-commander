@@ -1,5 +1,5 @@
 import { InjectionToken } from '@angular/core';
-import { ApiProviderConfig } from '../ai/ai.models';
+import { ApiProviderConfig, DiscoveredModelsResult } from '../ai/ai.models';
 
 export type AiAgentPanelTab = 'agent' | 'diffReview' | 'codeReview' | 'codebaseQa';
 
@@ -247,7 +247,11 @@ export interface LiveAgentRunResult {
     readonly inputTokens?: number;
     readonly outputTokens?: number;
     readonly totalTokens?: number;
+    readonly cacheCreationInputTokens?: number;
+    readonly cacheReadInputTokens?: number;
+    readonly thinkingTokens?: number;
     readonly estimatedCostUsd?: number;
+    readonly costKnown?: boolean;
   };
   readonly blockedTools: readonly string[];
   readonly cancelled: boolean;
@@ -257,6 +261,10 @@ export interface LiveAgentRunResult {
 /** Typed Tauri IPC facade for live AI Agent, Diff Apply, Code Review, and Codebase Q&A. */
 export interface AiAgentBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
+  discoverModels?(
+    providerId: string,
+    forceRefresh?: boolean,
+  ): Promise<DiscoveredModelsResult | null>;
   runAgent(
     request: {
       readonly sessionId: string;

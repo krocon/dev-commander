@@ -2,6 +2,76 @@ import { InjectionToken } from '@angular/core';
 
 export type AiProviderKind = 'claudeCodeCli' | 'anthropic' | 'openAi' | 'gemini' | 'localOpenAi';
 
+export interface AiProviderCapabilities {
+  readonly supportsHttpChat: boolean;
+  readonly supportsTools: boolean;
+  readonly supportsAgentLoop: boolean;
+  readonly isCli: boolean;
+}
+
+export type ThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface ThinkingConfig {
+  readonly enabled: boolean;
+  readonly effort: ThinkingEffort;
+  readonly budgetTokens?: number | null;
+}
+
+export type ModelApiMode =
+  | 'anthropicMessages'
+  | 'openAiResponses'
+  | 'openAiChatCompletions'
+  | 'geminiGenerateContent'
+  | 'cli';
+
+export type ModelThinkingMode =
+  | 'none'
+  | 'adaptiveConfigurable'
+  | 'adaptiveRequired'
+  | 'openAiReasoningRequired'
+  | 'openAiReasoningOptional'
+  | 'geminiThinkingLevel'
+  | 'geminiThinkingBudget';
+
+export interface ModelPricing {
+  readonly inputPerMillionUsd: number;
+  readonly outputPerMillionUsd: number;
+  readonly cacheWritePerMillionUsd?: number | null;
+  readonly cacheReadPerMillionUsd?: number | null;
+  readonly cachedIncludedInInput: boolean;
+  readonly thinkingSeparateFromOutput: boolean;
+}
+
+export interface ModelCatalogEntry {
+  readonly id: string;
+  readonly providerKind: AiProviderKind;
+  readonly displayName: string;
+  readonly family: string;
+  readonly contextWindow: number;
+  readonly maxOutputTokens: number;
+  readonly defaultMaxTokens: number;
+  readonly apiMode: ModelApiMode;
+  readonly supportsTemperature: boolean;
+  readonly supportsTools: boolean;
+  readonly supportsStreamingTools: boolean;
+  readonly supportsPromptCaching: boolean;
+  readonly thinkingMode: ModelThinkingMode;
+  readonly allowedThinkingEfforts: readonly ThinkingEffort[];
+  readonly pricing?: ModelPricing | null;
+  readonly discovered?: boolean;
+}
+
+export interface DiscoveredModelsResult {
+  readonly providerId: string;
+  readonly providerKind: AiProviderKind;
+  readonly defaultModel: string;
+  readonly models: readonly ModelCatalogEntry[];
+  readonly fromDiscovery: boolean;
+  readonly fromCache: boolean;
+  readonly fetchedAtMs: number;
+  readonly warning?: string | null;
+}
+
 export type ClaudeLoginMode = 'claudeAi' | 'console';
 
 export type CliAgentKind = 'claudeCode' | 'geminiCli' | 'codexCli';
@@ -50,6 +120,7 @@ export interface ApiProviderConfig {
   readonly hasCredentials?: boolean;
   readonly ready?: boolean;
   readonly credentialSource?: string;
+  readonly capabilities?: AiProviderCapabilities;
 }
 
 export type ContextItemKind =
@@ -72,21 +143,80 @@ export interface ContextBundle {
 
 export type ChatRole = 'system' | 'user' | 'assistant';
 
+export type ChatContentBlock =
+  | {
+      readonly type: 'text';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'thinking';
+      readonly thinking: string;
+      readonly signature?: string | null;
+    }
+  | {
+      readonly type: 'redactedThinking';
+      readonly data: string;
+    }
+  | {
+      readonly type: 'toolUse';
+      readonly id: string;
+      readonly name: string;
+      readonly input: Record<string, unknown>;
+      readonly thoughtSignature?: string | null;
+    }
+  | {
+      readonly type: 'toolResult';
+      readonly toolUseId: string;
+      readonly toolName?: string | null;
+      readonly content: string;
+      readonly isError?: boolean;
+    };
+
+export interface AiToolCallStreamDelta {
+  readonly index: number;
+  readonly id?: string | null;
+  readonly name?: string | null;
+  readonly argumentsDelta?: string | null;
+  readonly completedArguments?: unknown;
+}
+
+export type ChatToolEventStatus = 'running' | 'completed' | 'error';
+
+export interface ChatToolEvent {
+  readonly callId: string;
+  readonly toolName: string;
+  readonly status: ChatToolEventStatus;
+  readonly summary: string;
+}
+
 export interface ChatMessage {
   readonly id: string;
   readonly role: ChatRole;
   readonly content: string;
   readonly timestamp: string;
+  readonly blocks?: readonly ChatContentBlock[];
+  readonly thinkingText?: string;
+  readonly redactedThinkingCount?: number;
+  readonly toolEvents?: readonly ChatToolEvent[];
 }
 
 export interface AiStreamChunk {
   readonly deltaText: string;
+  readonly deltaThinking?: string | null;
+  readonly thinkingSignature?: string | null;
+  readonly redactedThinking?: string | null;
+  readonly toolCallDelta?: AiToolCallStreamDelta | null;
+  readonly toolExecutionEvent?: ChatToolEvent | null;
   readonly done: boolean;
   readonly finishReason: string | null;
   readonly usageTokens: number | null;
   readonly inputTokens?: number | null;
   readonly outputTokens?: number | null;
+  readonly cacheCreationInputTokens?: number | null;
+  readonly cacheReadInputTokens?: number | null;
+  readonly thinkingTokens?: number | null;
   readonly estimatedCostUsd?: number | null;
+  readonly costKnown?: boolean | null;
 }
 
 export type QuickAiActionKind =
@@ -176,6 +306,9 @@ export interface AiSendChatRequest {
   readonly messages: readonly ChatMessage[];
   readonly context: ContextBundle;
   readonly workspaceRoot?: string | null;
+  readonly systemPrompt?: string | null;
+  readonly thinking?: ThinkingConfig | null;
+  readonly enableReadTools?: boolean;
 }
 
 export interface InlineCodeRequest {
@@ -275,6 +408,10 @@ export type AiMarkdownSegment =
 
 export interface AiBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
+  discoverModels?(
+    providerId: string,
+    forceRefresh?: boolean,
+  ): Promise<DiscoveredModelsResult | null>;
   saveProviders?(providers: readonly ApiProviderConfig[]): Promise<readonly ApiProviderConfig[]>;
   setProviderApiKey?(providerId: string, apiKey: string): Promise<readonly ApiProviderConfig[]>;
   deleteProviderApiKey?(providerId: string): Promise<readonly ApiProviderConfig[]>;

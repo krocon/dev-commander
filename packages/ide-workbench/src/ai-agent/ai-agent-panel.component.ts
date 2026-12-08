@@ -133,7 +133,37 @@ const QUICK_GOALS: readonly string[] = [
         </div>
 
         <div class="dc-ag-budget-row" aria-label="AI context token budget">
-          <span class="dc-ag-mono">{{ agent.tokenBudget().modelName }}</span>
+          @if (agent.compatibleAgentProviders().length > 0) {
+            <label class="dc-ag-sr" for="dc-ag-provider">Agent AI provider</label>
+            <select
+              id="dc-ag-provider"
+              class="dc-ag-select"
+              [value]="agent.activeProviderId() ?? ''"
+              (change)="onProviderChange($event)"
+            >
+              @for (prov of agent.compatibleAgentProviders(); track prov.id) {
+                <option [value]="prov.id">
+                  {{ prov.label }}{{ prov.ready === false ? ' (setup required)' : '' }}
+                </option>
+              }
+            </select>
+
+            @if (agent.availableModelsForActiveProvider().length > 0) {
+              <label class="dc-ag-sr" for="dc-ag-model">Agent AI model</label>
+              <select
+                id="dc-ag-model"
+                class="dc-ag-select"
+                [value]="agent.activeModel() ?? ''"
+                (change)="onModelChange($event)"
+              >
+                @for (entry of agent.availableModelsForActiveProvider(); track entry.id) {
+                  <option [value]="entry.id">{{ entry.displayName }}</option>
+                }
+              </select>
+            }
+          } @else {
+            <span class="dc-ag-mono">{{ agent.tokenBudget().modelName }}</span>
+          }
           <div
             class="dc-ag-meter"
             role="progressbar"
@@ -159,6 +189,13 @@ const QUICK_GOALS: readonly string[] = [
           }
         </div>
       </header>
+
+      @if (agent.cliProviderNotice(); as cliNotice) {
+        <div class="dc-ag-cli-notice" role="status" aria-live="polite">
+          <dc-icon name="info" [size]="13" tone="warning" />
+          <span>{{ cliNotice }}</span>
+        </div>
+      }
 
       @if (agent.needsProviderSetup()) {
         <div class="dc-ag-setup" role="status" aria-live="polite">
@@ -1208,6 +1245,19 @@ const QUICK_GOALS: readonly string[] = [
       color: var(--dc-text);
       flex-shrink: 0;
     }
+
+    .dc-ag-cli-notice {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--dc-warning);
+      background: color-mix(in oklab, var(--dc-warning) 10%, var(--dc-bg-surface));
+      color: var(--dc-text);
+      font-size: 11px;
+      line-height: 1.4;
+      flex-shrink: 0;
+    }
   `,
 })
 export class AiAgentPanelComponent {
@@ -1354,6 +1404,20 @@ export class AiAgentPanelComponent {
   onPolicyChange(event: Event): void {
     const select = event.target as HTMLSelectElement;
     this.agent.setApprovalPolicy(select.value as AgentApprovalPolicy);
+  }
+
+  onProviderChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    if (select.value) {
+      this.agent.selectProvider(select.value);
+    }
+  }
+
+  onModelChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    if (select.value) {
+      this.agent.setActiveModel(select.value);
+    }
   }
 
   onReviewScopeChange(event: Event): void {

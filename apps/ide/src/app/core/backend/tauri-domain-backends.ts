@@ -59,6 +59,7 @@ import {
   DevToolsDomNode,
   DevToolsNetworkRow,
   DiscoveredEnvProfileBackend,
+  DiscoveredModelsResult,
   HelmReleaseRow,
   HeapDeltaEntry,
   IdeProfileItem,
@@ -1389,6 +1390,24 @@ export class TauriAiBackend implements AiBackendApi {
     }
   }
 
+  async discoverModels(
+    providerId: string,
+    forceRefresh = false,
+  ): Promise<DiscoveredModelsResult | null> {
+    try {
+      const result = await invokeCommand<DiscoveredModelsResult | null>('ai_discover_models', {
+        providerId,
+        forceRefresh,
+      });
+      if (result && typeof result === 'object' && Array.isArray(result.models)) {
+        return result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async saveProviders(
     providers: readonly ApiProviderConfig[],
   ): Promise<readonly ApiProviderConfig[]> {
@@ -1465,6 +1484,9 @@ export class TauriAiBackend implements AiBackendApi {
         messages: request.messages,
         context: request.context,
         workspaceRoot: request.workspaceRoot ?? null,
+        systemPrompt: request.systemPrompt ?? null,
+        thinking: request.thinking ?? null,
+        enableReadTools: request.enableReadTools ?? true,
         onChunk: channel,
       });
     } finally {
@@ -1639,6 +1661,24 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       return await invokeCommand<ApiProviderConfig[]>('ai_list_providers');
     } catch {
       return [];
+    }
+  }
+
+  async discoverModels(
+    providerId: string,
+    forceRefresh = false,
+  ): Promise<DiscoveredModelsResult | null> {
+    try {
+      const result = await invokeCommand<DiscoveredModelsResult | null>('ai_discover_models', {
+        providerId,
+        forceRefresh,
+      });
+      if (result && typeof result === 'object' && Array.isArray(result.models)) {
+        return result;
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 

@@ -7,11 +7,14 @@ import {
   CliAgentLaunchRequest,
   CliAgentProfile,
   ContextItem,
+  ModelCatalogEntry,
   QuickAiActionKind,
+  ThinkingEffort,
 } from './ai.models';
 import {
   AiAssistantService,
   formatContextBytes,
+  formatContextWindow,
   getProviderConsoleUrl,
   getProviderKindLabel,
   parseMarkdownSegments,
@@ -90,18 +93,102 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
             }
           </select>
 
-          <label class="dc-sr-only" for="dc-ai-model-select">AI Model</label>
-          <select
-            id="dc-ai-model-select"
-            class="dc-ai-select"
-            [value]="ai.activeModel()"
-            (change)="onModelChange($event)"
-          >
-            @for (model of ai.availableModelsForActiveProvider(); track model) {
-              <option [value]="model">{{ model }}</option>
-            }
-          </select>
+          <div class="dc-ai-model-cell">
+            <label class="dc-sr-only" for="dc-ai-model-select">AI Model</label>
+            <select
+              id="dc-ai-model-select"
+              class="dc-ai-select dc-ai-model-select"
+              [value]="ai.activeModel()"
+              (change)="onModelChange($event)"
+            >
+              @for (entry of ai.availableModelEntriesForActiveProvider(); track entry.id) {
+                <option [value]="entry.id">{{ formatModelOptionLabel(entry) }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="dc-ai-icon-btn"
+              aria-label="Refresh provider models"
+              [title]="modelsRefreshTooltip()"
+              [disabled]="ai.modelsLoading()"
+              (click)="ai.refreshModelsForActiveProvider()"
+            >
+              <dc-icon name="refresh" [size]="12" />
+            </button>
+          </div>
         </div>
+
+        <div class="dc-ai-options-row" role="group" aria-label="Chat model options">
+          @if (ai.activeModelSupportsThinking()) {
+            <label class="dc-sr-only" for="dc-ai-thinking-select">Thinking effort</label>
+            <select
+              id="dc-ai-thinking-select"
+              class="dc-ai-select dc-ai-select-compact"
+              [value]="ai.effectiveThinkingConfig()?.effort ?? 'off'"
+              [title]="
+                ai.activeModelRequiresThinking()
+                  ? 'Adaptive/reasoning thinking is always enabled on this model'
+                  : 'Configure extended / adaptive thinking effort'
+              "
+              (change)="onThinkingEffortChange($event)"
+            >
+              @if (!ai.activeModelRequiresThinking()) {
+                <option value="off">Thinking: Off</option>
+              }
+              @for (effort of selectableThinkingEfforts(); track effort) {
+                <option [value]="effort">Thinking: {{ formatThinkingEffortLabel(effort) }}</option>
+              }
+            </select>
+          }
+
+          @if (ai.activeProviderSupportsReadTools()) {
+            <label
+              class="dc-ai-check"
+              title="Allow read-only workspace tools (read_file, search_workspace, list_symbols)"
+            >
+              <input
+                type="checkbox"
+                [checked]="ai.enableReadTools()"
+                (change)="onReadToolsToggle($event)"
+              />
+              <span>Read Tools</span>
+            </label>
+          }
+
+          <button
+            type="button"
+            class="dc-ai-mini-btn"
+            [class.active]="systemPromptDrawerOpen() || ai.customSystemPrompt().trim().length > 0"
+            [attr.aria-expanded]="systemPromptDrawerOpen()"
+            aria-controls="dc-ai-system-prompt-drawer"
+            (click)="toggleSystemPromptDrawer()"
+          >
+            System Prompt{{ ai.customSystemPrompt().trim().length > 0 ? ' *' : '' }}
+          </button>
+        </div>
+
+        @if (systemPromptDrawerOpen()) {
+          <div id="dc-ai-system-prompt-drawer" class="dc-ai-system-prompt-drawer">
+            <div class="dc-ai-connect-head">
+              <label for="dc-ai-system-prompt-input" class="dc-ai-bar-label">
+                Custom System Prompt (appended to workspace rules)
+              </label>
+              @if (ai.customSystemPrompt().trim().length > 0) {
+                <button type="button" class="dc-ai-mini-btn" (click)="ai.setCustomSystemPrompt('')">
+                  Reset
+                </button>
+              }
+            </div>
+            <textarea
+              id="dc-ai-system-prompt-input"
+              class="dc-ai-textarea dc-ai-system-textarea"
+              rows="3"
+              placeholder="Optional instructions for this chat (workspace AGENTS.md / CLAUDE.md / GEMINI.md rules are loaded automatically)..."
+              [value]="ai.customSystemPrompt()"
+              (input)="onSystemPromptInput($event)"
+            ></textarea>
+          </div>
+        }
       </header>
 
       <!-- Multi-Session Tabs -->
@@ -498,6 +585,38 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
             </header>
 
             <div class="dc-ai-msg-body">
+              @if (
+                msg.role === 'assistant' &&
+                (msg.thinkingText || (msg.redactedThinkingCount ?? 0) > 0)
+              ) {
+                <details class="dc-ai-thinking">
+                  <summary class="dc-ai-thinking-summary">
+                    Thinking
+                    @if ((msg.redactedThinkingCount ?? 0) > 0) {
+                      ({{ msg.redactedThinkingCount }} redacted)
+                    }
+                  </summary>
+                  @if (msg.thinkingText) {
+                    <pre class="dc-ai-thinking-body">{{ msg.thinkingText }}</pre>
+                  } @else {
+                    <p class="dc-ai-muted">
+                      Encrypted redacted thinking blocks are preserved verbatim for follow-up turns.
+                    </p>
+                  }
+                </details>
+              }
+
+              @if (msg.role === 'assistant' && msg.toolEvents && msg.toolEvents.length > 0) {
+                <div class="dc-ai-tool-events" aria-label="Workspace tool executions">
+                  @for (toolEv of msg.toolEvents; track toolEv.callId) {
+                    <div class="dc-ai-tool-pill" [attr.data-status]="toolEv.status">
+                      <code class="dc-ai-tool-name">{{ toolEv.toolName }}</code>
+                      <span class="dc-ai-tool-summary">{{ toolEv.summary }}</span>
+                    </div>
+                  }
+                </div>
+              }
+
               @for (seg of segmentsFor(msg.content); track $index) {
                 @if (seg.kind === 'text') {
                   @if (msg.role === 'assistant') {
@@ -689,7 +808,7 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         <textarea
           id="dc-ai-prompt-input"
           class="dc-ai-textarea"
-          rows="3"
+          rows="2"
           placeholder="Ask about selected code, diagnostics, git diff, or architecture... (Cmd+Enter to send)"
           [value]="draftPrompt()"
           (input)="onPromptInput($event)"
@@ -697,13 +816,13 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         ></textarea>
 
         <div class="dc-ai-composer-footer">
-          <span class="dc-ai-muted">
-            @if (ai.statusMessage(); as status) {
-              {{ status }}
-            } @else if (copyFeedback(); as copied) {
+          <span class="dc-ai-muted dc-ai-usage-summary">
+            @if (copyFeedback(); as copied) {
               {{ copied }}
-            } @else if (ai.lastUsageTokens(); as tokens) {
-              Last turn: {{ tokens }} tokens
+            } @else if (formattedUsageSummary(); as usageText) {
+              {{ usageText }}
+            } @else if (ai.statusMessage(); as status) {
+              {{ status }}
             } @else {
               Cmd+Enter to send
             }
@@ -757,14 +876,15 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       color: var(--dc-text);
       font-family: var(--dc-font-ui);
       font-size: var(--dc-font-size-ui);
-      overflow: hidden;
+      overflow-x: hidden;
+      overflow-y: auto;
     }
 
     .dc-ai-header {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
+      gap: 5px;
+      padding: 6px 10px;
       background: var(--dc-bg-header);
       border-bottom: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -866,6 +986,150 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 6px;
+    }
+
+    .dc-ai-model-cell {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .dc-ai-model-select {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .dc-ai-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-surface);
+      color: var(--dc-text);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .dc-ai-icon-btn:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
+
+    .dc-ai-options-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dc-ai-select-compact {
+      height: 22px;
+      font-size: 11px;
+    }
+
+    .dc-ai-system-prompt-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-top: 4px;
+    }
+
+    .dc-ai-system-textarea {
+      min-height: 48px;
+      font-size: 11px;
+    }
+
+    .dc-ai-mini-btn.active {
+      border-color: var(--dc-accent);
+      color: var(--dc-accent);
+    }
+
+    .dc-ai-thinking {
+      border: 1px solid var(--dc-border-subtle);
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      padding: 4px 8px;
+    }
+
+    .dc-ai-thinking-summary {
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--dc-text-muted);
+      user-select: none;
+    }
+
+    .dc-ai-thinking-summary:focus-visible,
+    .dc-ai-icon-btn:focus-visible,
+    .dc-ai-select:focus-visible {
+      outline: 2px solid var(--dc-accent);
+      outline-offset: 1px;
+    }
+
+    .dc-ai-thinking-body {
+      margin: 6px 0 2px;
+      max-height: 180px;
+      overflow: auto;
+      white-space: pre-wrap;
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      color: var(--dc-text-muted);
+      line-height: 1.4;
+    }
+
+    .dc-ai-tool-events {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dc-ai-tool-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 7px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      font-size: 11px;
+    }
+
+    .dc-ai-tool-pill[data-status='running'] {
+      border-color: var(--dc-accent);
+    }
+
+    .dc-ai-tool-pill[data-status='completed'] {
+      border-color: var(--dc-success);
+    }
+
+    .dc-ai-tool-pill[data-status='error'] {
+      border-color: var(--dc-danger);
+    }
+
+    .dc-ai-tool-name {
+      font-family: var(--dc-font-mono);
+      font-size: 10px;
+      color: var(--dc-text);
+      flex-shrink: 0;
+    }
+
+    .dc-ai-tool-summary {
+      color: var(--dc-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dc-ai-usage-summary {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
     }
 
     .dc-ai-select,
@@ -1268,8 +1532,8 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
     .dc-ai-composer {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
+      gap: 5px;
+      padding: 6px 10px;
       background: var(--dc-bg-header);
       border-top: 1px solid var(--dc-border-subtle);
       flex-shrink: 0;
@@ -1279,8 +1543,8 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       width: 100%;
       box-sizing: border-box;
       resize: vertical;
-      min-height: 54px;
-      padding: 6px 8px;
+      min-height: 38px;
+      padding: 5px 8px;
       border-radius: var(--dc-radius-sm);
       border: 1px solid var(--dc-border);
       background: var(--dc-bg-surface);
@@ -1373,6 +1637,7 @@ export class AiAssistantPanelComponent {
   protected readonly inspectedContextId = signal<string | null>(null);
   protected readonly mcpDrawerOpen = signal<boolean>(false);
   protected readonly connectDrawerOpen = signal<boolean>(false);
+  protected readonly systemPromptDrawerOpen = signal<boolean>(false);
   protected readonly draftApiKey = signal<string>('');
   protected readonly apiKeyVisible = signal<boolean>(false);
   protected readonly addMcpFormOpen = signal<boolean>(false);
@@ -1401,6 +1666,42 @@ export class AiAssistantPanelComponent {
   protected readonly firstAvailableCliAgent = computed<CliAgentProfile | null>(
     () => this.ai.cliAgents().find((a) => a.available) ?? this.ai.cliAgents()[0] ?? null,
   );
+
+  protected readonly selectableThinkingEfforts = computed<readonly ThinkingEffort[]>(() =>
+    this.ai.activeModelAllowedEfforts().filter((effort) => effort !== 'off'),
+  );
+
+  protected readonly formattedUsageSummary = computed<string | null>(() => {
+    const tokens = this.ai.lastUsageTokens();
+    if (tokens === null) {
+      return null;
+    }
+    const parts: string[] = [`Last turn: ${tokens} tokens`];
+    const cacheRead = this.ai.lastCacheReadTokens() ?? 0;
+    const cacheWrite = this.ai.lastCacheCreationTokens() ?? 0;
+    if (cacheRead > 0 || cacheWrite > 0) {
+      const cacheBits: string[] = [];
+      if (cacheRead > 0) {
+        cacheBits.push(`read ${cacheRead}`);
+      }
+      if (cacheWrite > 0) {
+        cacheBits.push(`write ${cacheWrite}`);
+      }
+      parts.push(`cache ${cacheBits.join(', ')}`);
+    }
+    const thinkingTokens = this.ai.lastThinkingTokens() ?? 0;
+    if (thinkingTokens > 0) {
+      parts.push(`thinking ${thinkingTokens}`);
+    }
+    const costKnown = this.ai.lastCostKnown();
+    const costUsd = this.ai.lastEstimatedCostUsd();
+    if (costKnown === true && costUsd !== null) {
+      parts.push(`$${costUsd < 0.01 ? costUsd.toFixed(4) : costUsd.toFixed(3)}`);
+    } else if (costKnown === false) {
+      parts.push('Cost unknown');
+    }
+    return parts.join(' | ');
+  });
 
   constructor() {
     effect(() => {
@@ -1457,6 +1758,61 @@ export class AiAssistantPanelComponent {
   protected onModelChange(event: Event): void {
     const value = (event.target as HTMLSelectElement).value;
     this.ai.setActiveModel(value);
+  }
+
+  protected formatModelOptionLabel(entry: ModelCatalogEntry): string {
+    const ctx = entry.contextWindow > 0 ? ` (${formatContextWindow(entry.contextWindow)})` : '';
+    const name = entry.displayName && entry.displayName !== entry.id ? entry.displayName : entry.id;
+    return `${name}${ctx}`;
+  }
+
+  protected modelsRefreshTooltip(): string {
+    const discovery = this.ai.activeProviderDiscovery();
+    if (!discovery) {
+      return 'Refresh available models from provider';
+    }
+    const source = discovery.fromDiscovery
+      ? discovery.fromCache
+        ? 'live (cached)'
+        : 'live'
+      : 'offline catalog';
+    return `Models loaded from ${source} (${discovery.models.length}). Click to refresh.`;
+  }
+
+  protected formatThinkingEffortLabel(effort: ThinkingEffort): string {
+    switch (effort) {
+      case 'off':
+        return 'Off';
+      case 'minimal':
+        return 'Minimal';
+      case 'low':
+        return 'Low';
+      case 'medium':
+        return 'Medium';
+      case 'high':
+        return 'High';
+      case 'xhigh':
+        return 'Extra High';
+      case 'max':
+        return 'Max';
+    }
+  }
+
+  protected onThinkingEffortChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value as ThinkingEffort;
+    this.ai.setThinkingEffort(value);
+  }
+
+  protected onReadToolsToggle(event: Event): void {
+    this.ai.setEnableReadTools((event.target as HTMLInputElement).checked);
+  }
+
+  protected toggleSystemPromptDrawer(): void {
+    this.systemPromptDrawerOpen.update((open) => !open);
+  }
+
+  protected onSystemPromptInput(event: Event): void {
+    this.ai.setCustomSystemPrompt((event.target as HTMLTextAreaElement).value);
   }
 
   protected onLaunchCliAgent(profile: CliAgentProfile): void {

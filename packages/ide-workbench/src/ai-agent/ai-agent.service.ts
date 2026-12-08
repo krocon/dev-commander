@@ -1,4 +1,11 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { ApiProviderConfig, DiscoveredModelsResult, ModelCatalogEntry } from '../ai/ai.models';
+import {
+  findCatalogModel,
+  getCatalogModelsForProviderKind,
+  getDefaultModelForProviderKind,
+  resolveProviderCapabilities,
+} from '../ai/ai-model-catalog';
 import {
   AI_AGENT_BACKEND_API,
   AgentApprovalPolicy,
@@ -324,9 +331,9 @@ const INITIAL_QA_HISTORY: readonly CodebaseQaEntry[] = [
 ];
 
 const INITIAL_TOKEN_BUDGET: AiTokenBudget = {
-  modelName: 'claude-sonnet-4-6',
+  modelName: getDefaultModelForProviderKind('anthropic'),
   usedTokens: 28_400,
-  maxTokens: 200_000,
+  maxTokens: 1_000_000,
   contextFilesCount: 7,
   pinnedItems: ['AGENTS.md', 'crates/dc-ai/src/agent.rs', 'packages/ui-kit/src/themes.ts'],
   ignoredPatterns: ['.env*', 'secrets/**', '**/*.pem', '**/*.key', 'target/**'],
@@ -421,9 +428,75 @@ export class AiAgentService {
   readonly isLiveMode = computed<boolean>(() => this.backend !== null);
   readonly workspaceRoot = signal<string>('');
   readonly needsProviderSetup = signal<boolean>(false);
+  readonly providers = signal<readonly ApiProviderConfig[]>([]);
+  readonly discoveredModelsByProvider = signal<Readonly<Record<string, DiscoveredModelsResult>>>(
+    {},
+  );
+  readonly cliProviderNotice = signal<string | null>(null);
   readonly activeProviderId = signal<string | null>(null);
   readonly activeModel = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
+
+  /** Only providers whose capabilities explicitly support the HTTP tool-calling Agent Loop. */
+  readonly compatibleAgentProviders = computed<readonly ApiProviderConfig[]>(() =>
+    this.providers().filter((p) => p.enabled && resolveProviderCapabilities(p).supportsAgentLoop),
+  );
+
+  readonly incompatibleCliProviders = computed<readonly ApiProviderConfig[]>(() =>
+    this.providers().filter((p) => p.enabled && resolveProviderCapabilities(p).isCli),
+  );
+
+  readonly activeProvider = computed<ApiProviderConfig | null>(() => {
+    const id = this.activeProviderId();
+    return this.compatibleAgentProviders().find((p) => p.id === id) ?? null;
+  });
+
+  readonly availableModelsForActiveProvider = computed<readonly ModelCatalogEntry[]>(() => {
+    const provider = this.activeProvider();
+    if (!provider) {
+      return [];
+    }
+    const discovered = this.discoveredModelsByProvider()[provider.id]?.models;
+    const base =
+      discovered && discovered.length > 0
+        ? discovered
+        : getCatalogModelsForProviderKind(provider.kind);
+    if (base.some((m) => m.id === provider.model)) {
+      return base;
+    }
+    const known = findCatalogModel(provider.kind, provider.model);
+    if (known) {
+      return [known, ...base];
+    }
+    return [
+      {
+        id: provider.model,
+        providerKind: provider.kind,
+        displayName: provider.model,
+        family: 'custom',
+        contextWindow: 128_000,
+        maxOutputTokens: 16_384,
+        defaultMaxTokens: 8_192,
+        apiMode:
+          provider.kind === 'anthropic'
+            ? 'anthropicMessages'
+            : provider.kind === 'openAi'
+              ? 'openAiResponses'
+              : provider.kind === 'gemini'
+                ? 'geminiGenerateContent'
+                : 'openAiChatCompletions',
+        supportsTemperature: provider.kind !== 'openAi',
+        supportsTools: true,
+        supportsStreamingTools: true,
+        supportsPromptCaching: provider.kind !== 'localOpenAi',
+        thinkingMode: 'none',
+        allowedThinkingEfforts: [],
+        pricing: null,
+        discovered: false,
+      },
+      ...base,
+    ];
+  });
 
   // --- Autonomous Agent Mode ---
   // Desktop live mode starts completely clean (zero fake demo runs); browser preview keeps demos.
@@ -530,28 +603,131 @@ export class AiAgentService {
   async refreshProviderReadiness(): Promise<void> {
     if (!this.backend) {
       this.needsProviderSetup.set(false);
+      this.cliProviderNotice.set(null);
       return;
     }
     try {
       const providers = await this.backend.listProviders();
-      const cloudReady = providers.find(
-        (p) => p.enabled && p.kind !== 'localOpenAi' && p.hasCredentials === true,
+      this.providers.set(providers);
+
+      const compatible = providers.filter(
+        (p) => p.enabled && resolveProviderCapabilities(p).supportsAgentLoop,
       );
-      const localReady = providers.find(
-        (p) => p.enabled && p.kind === 'localOpenAi' && p.ready !== false,
+      const isProviderReady = (p: ApiProviderConfig): boolean =>
+        p.kind === 'localOpenAi'
+          ? p.ready !== false
+          : p.hasCredentials === true && p.ready !== false;
+
+      const existing = compatible.find(
+        (p) => p.id === this.activeProviderId() && isProviderReady(p),
       );
-      const active = cloudReady ?? localReady ?? null;
-      // Show onboarding banner if zero cloud API keys are configured (users can still switch to Local Ollama).
-      this.needsProviderSetup.set(cloudReady === undefined && localReady === undefined);
+      const cloudReady = compatible.find((p) => p.kind !== 'localOpenAi' && isProviderReady(p));
+      const localReady = compatible.find((p) => p.kind === 'localOpenAi' && isProviderReady(p));
+      const active = existing ?? cloudReady ?? localReady ?? null;
+
+      const connectedCli = providers.find(
+        (p) =>
+          p.enabled &&
+          resolveProviderCapabilities(p).isCli &&
+          (p.ready === true || p.hasCredentials === true),
+      );
+      const anyCli = providers.find((p) => p.enabled && resolveProviderCapabilities(p).isCli);
+
+      if (!active && (connectedCli || anyCli)) {
+        const cliLabel = (connectedCli ?? anyCli)?.label ?? 'Claude Code (CLI / Login)';
+        this.cliProviderNotice.set(
+          `${cliLabel} uses a CLI transport and does not support the built-in HTTP tool-calling Agent Loop. Configure an HTTP API provider (Anthropic, OpenAI, Gemini) or Local Ollama, or use external CLI agents via ACP (Prompt 013) / Terminal.`,
+        );
+      } else if (connectedCli && !cloudReady) {
+        this.cliProviderNotice.set(
+          `${connectedCli.label} is not available in the built-in Agent Loop (CLI-only transport; ACP integration is tracked in Prompt 013). Using ${active?.label ?? 'an HTTP provider'} instead.`,
+        );
+      } else {
+        this.cliProviderNotice.set(null);
+      }
+
+      this.needsProviderSetup.set(active === null);
       if (active) {
         this.activeProviderId.set(active.id);
         this.activeModel.set(active.model);
-        this.tokenBudget.update((b) => ({ ...b, modelName: active.model }));
+        const entry = findCatalogModel(active.kind, active.model);
+        this.tokenBudget.update((b) => ({
+          ...b,
+          modelName: active.model,
+          maxTokens: entry?.contextWindow ?? b.maxTokens,
+        }));
+        void this.discoverModelsForProvider(active.id, false);
       } else {
+        this.activeProviderId.set(null);
+        this.activeModel.set(null);
         this.tokenBudget.update((b) => ({ ...b, modelName: 'Setup required' }));
       }
     } catch {
       this.needsProviderSetup.set(true);
+    }
+  }
+
+  selectProvider(providerId: string): boolean {
+    const target = this.providers().find((p) => p.id === providerId);
+    if (!target) {
+      return false;
+    }
+    if (!resolveProviderCapabilities(target).supportsAgentLoop) {
+      const msg = `Provider '${target.label}' is a CLI provider and does not support the built-in Agent Loop. Choose an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama), or run external CLI agents via ACP (Prompt 013).`;
+      this.cliProviderNotice.set(msg);
+      this.errorMessage.set(msg);
+      this.statusMessage.set(msg);
+      return false;
+    }
+    this.errorMessage.set(null);
+    this.activeProviderId.set(target.id);
+    this.activeModel.set(target.model);
+    const entry = findCatalogModel(target.kind, target.model);
+    this.tokenBudget.update((b) => ({
+      ...b,
+      modelName: target.model,
+      maxTokens: entry?.contextWindow ?? b.maxTokens,
+    }));
+    if (!this.discoveredModelsByProvider()[target.id]) {
+      void this.discoverModelsForProvider(target.id, false);
+    }
+    return true;
+  }
+
+  setActiveModel(model: string): void {
+    const trimmed = model.trim();
+    if (!trimmed) {
+      return;
+    }
+    this.activeModel.set(trimmed);
+    const provider = this.activeProvider();
+    const entry = provider ? findCatalogModel(provider.kind, trimmed) : null;
+    this.tokenBudget.update((b) => ({
+      ...b,
+      modelName: trimmed,
+      maxTokens: entry?.contextWindow ?? b.maxTokens,
+    }));
+  }
+
+  async discoverModelsForProvider(
+    providerId: string,
+    forceRefresh = false,
+  ): Promise<DiscoveredModelsResult | null> {
+    if (!this.backend?.discoverModels || !providerId.trim()) {
+      return null;
+    }
+    try {
+      const result = await this.backend.discoverModels(providerId, forceRefresh);
+      if (result && Array.isArray(result.models) && result.models.length > 0) {
+        this.discoveredModelsByProvider.update((prev) => ({
+          ...prev,
+          [providerId]: result,
+        }));
+        return result;
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 
@@ -1320,6 +1496,26 @@ export class AiAgentService {
     if (!this.backend) {
       return;
     }
+    const selectedProvider = this.providers().find((p) => p.id === this.activeProviderId());
+    if (selectedProvider && !resolveProviderCapabilities(selectedProvider).supportsAgentLoop) {
+      const msg = `Provider '${selectedProvider.label}' does not support the built-in Agent Loop. Select an HTTP API provider or run external CLI agents via ACP (Prompt 013).`;
+      this.errorMessage.set(msg);
+      this.cliProviderNotice.set(msg);
+      this.statusMessage.set(msg);
+      this.runStatus.set('idle');
+      return;
+    }
+    if (this.providers().length > 0 && this.compatibleAgentProviders().length === 0) {
+      const msg =
+        'No provider compatible with the built-in Agent Loop is enabled. Configure an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama) or use ACP (Prompt 013) for CLI agents.';
+      this.errorMessage.set(msg);
+      this.cliProviderNotice.set(msg);
+      this.statusMessage.set(msg);
+      this.needsProviderSetup.set(true);
+      this.runStatus.set('idle');
+      return;
+    }
+
     const ws = this.workspaceRoot().trim() || '.';
     const sessionId = this.nextId('agent-session');
     this.activeSessionId = sessionId;

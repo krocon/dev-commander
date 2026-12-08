@@ -8,7 +8,9 @@ import {
   AiSendChatRequest,
   AiStreamChunk,
   ApiProviderConfig,
+  ChatContentBlock,
   ChatMessage,
+  ChatToolEvent,
   ClaudeLoginMode,
   CliAgentLaunchRequest,
   CliAgentMode,
@@ -17,6 +19,7 @@ import {
   ContextBundle,
   ContextItem,
   ContextItemKind,
+  DiscoveredModelsResult,
   InlineCodeProposal,
   InlineCompletionMode,
   InlineCompletionRequest,
@@ -26,15 +29,41 @@ import {
   McpServerConfig,
   McpServerStatus,
   McpToolInfo,
+  ModelCatalogEntry,
   QuickAiActionKind,
+  ThinkingConfig,
+  ThinkingEffort,
 } from './ai.models';
+import {
+  OFFLINE_MODEL_CATALOG,
+  defaultCapabilitiesForKind,
+  findCatalogModel,
+  formatContextWindow,
+  getCatalogModelsForProviderKind,
+  getDefaultModelForProviderKind,
+  resolveProviderCapabilities,
+} from './ai-model-catalog';
 
+export {
+  OFFLINE_MODEL_CATALOG,
+  defaultCapabilitiesForKind,
+  findCatalogModel,
+  formatContextWindow,
+  getCatalogModelsForProviderKind,
+  getDefaultModelForProviderKind,
+  resolveProviderCapabilities,
+} from './ai-model-catalog';
+
+/**
+ * Offline model IDs per provider kind, derived directly from the shared versioned JSON catalog
+ * (`crates/dc-ai/data/model-catalog.json`).
+ */
 export const MODELS_BY_PROVIDER_KIND: Readonly<Record<AiProviderKind, readonly string[]>> = {
-  claudeCodeCli: ['sonnet', 'opus', 'haiku', 'claude-sonnet-4-5', 'claude-opus-4-1'],
-  anthropic: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-3-5'],
-  openAi: ['gpt-5-codex', 'gpt-4.1', 'o4-mini'],
-  gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-  localOpenAi: ['qwen2.5-coder:14b', 'deepseek-coder-v2:16b', 'llama3.3:latest'],
+  claudeCodeCli: getCatalogModelsForProviderKind('claudeCodeCli').map((m) => m.id),
+  anthropic: getCatalogModelsForProviderKind('anthropic').map((m) => m.id),
+  openAi: getCatalogModelsForProviderKind('openAi').map((m) => m.id),
+  gemini: getCatalogModelsForProviderKind('gemini').map((m) => m.id),
+  localOpenAi: getCatalogModelsForProviderKind('localOpenAi').map((m) => m.id),
 };
 
 export function getProviderConsoleUrl(kind: AiProviderKind): string | null {
@@ -182,7 +211,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       id: 'claude-code-cli',
       kind: 'claudeCodeCli',
       label: 'Claude Code (CLI / Login)',
-      model: 'sonnet',
+      model: getDefaultModelForProviderKind('claudeCodeCli'),
       baseUrl: 'https://claude.ai',
       apiKeyEnvVar: null,
       enabled: true,
@@ -191,7 +220,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       id: 'anthropic-claude',
       kind: 'anthropic',
       label: 'Anthropic Claude',
-      model: 'claude-sonnet-4-5',
+      model: getDefaultModelForProviderKind('anthropic'),
       baseUrl: 'https://api.anthropic.com',
       apiKeyEnvVar: 'ANTHROPIC_API_KEY',
       enabled: true,
@@ -200,7 +229,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       id: 'openai-gpt',
       kind: 'openAi',
       label: 'OpenAI ChatGPT / Codex',
-      model: 'gpt-5-codex',
+      model: getDefaultModelForProviderKind('openAi'),
       baseUrl: 'https://api.openai.com',
       apiKeyEnvVar: 'OPENAI_API_KEY',
       enabled: true,
@@ -209,7 +238,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       id: 'google-gemini',
       kind: 'gemini',
       label: 'Google Gemini',
-      model: 'gemini-2.5-pro',
+      model: getDefaultModelForProviderKind('gemini'),
       baseUrl: 'https://generativelanguage.googleapis.com',
       apiKeyEnvVar: 'GEMINI_API_KEY',
       enabled: true,
@@ -218,7 +247,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       id: 'local-ollama',
       kind: 'localOpenAi',
       label: 'Local Ollama',
-      model: 'qwen2.5-coder:14b',
+      model: getDefaultModelForProviderKind('localOpenAi'),
       baseUrl: 'http://127.0.0.1:11434',
       apiKeyEnvVar: null,
       enabled: true,
@@ -227,10 +256,12 @@ export class BrowserAiBackendFake implements AiBackendApi {
 
   private get providers(): readonly ApiProviderConfig[] {
     return this.baseProviders.map((cfg) => {
+      const capabilities = defaultCapabilitiesForKind(cfg.kind);
       if (cfg.kind === 'claudeCodeCli') {
         const ready = cfg.enabled && this.claudeAuth.installed && this.claudeAuth.loggedIn;
         return {
           ...cfg,
+          capabilities,
           hasCredentials: ready,
           ready,
           credentialSource: ready
@@ -241,6 +272,7 @@ export class BrowserAiBackendFake implements AiBackendApi {
       if (cfg.kind === 'localOpenAi') {
         return {
           ...cfg,
+          capabilities,
           hasCredentials: true,
           ready: cfg.enabled,
           credentialSource: 'local-no-key',
@@ -249,12 +281,16 @@ export class BrowserAiBackendFake implements AiBackendApi {
       if (cfg.apiKeyEnvVar && this.storedKeys.has(cfg.apiKeyEnvVar)) {
         return {
           ...cfg,
+          capabilities,
           hasCredentials: true,
           ready: cfg.enabled,
           credentialSource: `keyring:${cfg.apiKeyEnvVar}`,
         };
       }
-      return cfg;
+      return {
+        ...cfg,
+        capabilities,
+      };
     });
   }
 
@@ -306,6 +342,26 @@ export class BrowserAiBackendFake implements AiBackendApi {
 
   async listProviders(): Promise<readonly ApiProviderConfig[]> {
     return [...this.providers];
+  }
+
+  async discoverModels(
+    providerId: string,
+    forceRefresh = false,
+  ): Promise<DiscoveredModelsResult | null> {
+    const provider = this.providers.find((p) => p.id === providerId);
+    if (!provider) {
+      return null;
+    }
+    return {
+      providerId: provider.id,
+      providerKind: provider.kind,
+      defaultModel: getDefaultModelForProviderKind(provider.kind),
+      models: getCatalogModelsForProviderKind(provider.kind),
+      fromDiscovery: false,
+      fromCache: !forceRefresh,
+      fetchedAtMs: Date.now(),
+      warning: null,
+    };
   }
 
   async setProviderApiKey(
@@ -421,11 +477,24 @@ export class BrowserAiBackendFake implements AiBackendApi {
       await Promise.resolve();
     }
 
+    const catalogModel = findCatalogModel(provider.kind, request.model);
+    const totalTokens = Math.max(48, Math.ceil(fullReply.length / 4));
+    const pricing = catalogModel?.pricing ?? null;
+    const estimatedCostUsd = pricing
+      ? (totalTokens * 0.4 * pricing.inputPerMillionUsd +
+          totalTokens * 0.6 * pricing.outputPerMillionUsd) /
+        1_000_000
+      : null;
+
     onChunk({
       deltaText: '',
       done: true,
       finishReason: 'stop',
-      usageTokens: Math.max(48, Math.ceil(fullReply.length / 4)),
+      usageTokens: totalTokens,
+      inputTokens: Math.round(totalTokens * 0.4),
+      outputTokens: Math.round(totalTokens * 0.6),
+      estimatedCostUsd,
+      costKnown: pricing !== null,
     });
   }
 
@@ -614,7 +683,15 @@ export class AiAssistantService {
 
   private readonly providersSignal = signal<readonly ApiProviderConfig[]>([]);
   private readonly activeProviderIdSignal = signal<string>('anthropic-claude');
-  private readonly activeModelSignal = signal<string>('claude-sonnet-4-5');
+  private readonly activeModelSignal = signal<string>(getDefaultModelForProviderKind('anthropic'));
+  private readonly discoveredModelsByProviderSignal = signal<
+    Readonly<Record<string, DiscoveredModelsResult>>
+  >({});
+  private readonly modelsLoadingSignal = signal<boolean>(false);
+  private readonly thinkingEnabledSignal = signal<boolean>(false);
+  private readonly thinkingEffortSignal = signal<ThinkingEffort>('medium');
+  private readonly customSystemPromptSignal = signal<string>('');
+  private readonly enableReadToolsSignal = signal<boolean>(true);
   private readonly cliAgentsSignal = signal<readonly CliAgentProfile[]>([]);
   private readonly contextItemsSignal = signal<readonly ContextItem[]>([]);
   private readonly sessionsSignal = signal<readonly AiChatSession[]>([
@@ -622,7 +699,7 @@ export class AiAssistantService {
       id: 'session-1',
       title: 'Chat 1',
       providerId: 'anthropic-claude',
-      model: 'claude-sonnet-4-5',
+      model: getDefaultModelForProviderKind('anthropic'),
       createdAt: new Date().toISOString(),
       messages: [],
     },
@@ -630,7 +707,13 @@ export class AiAssistantService {
   private readonly activeSessionIdSignal = signal<string>('session-1');
   private readonly isStreamingSignal = signal<boolean>(false);
   private readonly lastUsageTokensSignal = signal<number | null>(null);
+  private readonly lastInputTokensSignal = signal<number | null>(null);
+  private readonly lastOutputTokensSignal = signal<number | null>(null);
+  private readonly lastCacheCreationTokensSignal = signal<number | null>(null);
+  private readonly lastCacheReadTokensSignal = signal<number | null>(null);
+  private readonly lastThinkingTokensSignal = signal<number | null>(null);
   private readonly lastEstimatedCostUsdSignal = signal<number | null>(null);
+  private readonly lastCostKnownSignal = signal<boolean | null>(null);
   private readonly workspaceRootSignal = signal<string>('');
   private readonly mcpServersSignal = signal<readonly McpServerConfig[]>([]);
   private readonly mcpStatusesSignal = signal<readonly McpServerStatus[]>([]);
@@ -651,13 +734,25 @@ export class AiAssistantService {
   readonly providers = this.providersSignal.asReadonly();
   readonly activeProviderId = this.activeProviderIdSignal.asReadonly();
   readonly activeModel = this.activeModelSignal.asReadonly();
+  readonly discoveredModelsByProvider = this.discoveredModelsByProviderSignal.asReadonly();
+  readonly modelsLoading = this.modelsLoadingSignal.asReadonly();
+  readonly thinkingEnabled = this.thinkingEnabledSignal.asReadonly();
+  readonly thinkingEffort = this.thinkingEffortSignal.asReadonly();
+  readonly customSystemPrompt = this.customSystemPromptSignal.asReadonly();
+  readonly enableReadTools = this.enableReadToolsSignal.asReadonly();
   readonly cliAgents = this.cliAgentsSignal.asReadonly();
   readonly contextItems = this.contextItemsSignal.asReadonly();
   readonly sessions = this.sessionsSignal.asReadonly();
   readonly activeSessionId = this.activeSessionIdSignal.asReadonly();
   readonly isStreaming = this.isStreamingSignal.asReadonly();
   readonly lastUsageTokens = this.lastUsageTokensSignal.asReadonly();
+  readonly lastInputTokens = this.lastInputTokensSignal.asReadonly();
+  readonly lastOutputTokens = this.lastOutputTokensSignal.asReadonly();
+  readonly lastCacheCreationTokens = this.lastCacheCreationTokensSignal.asReadonly();
+  readonly lastCacheReadTokens = this.lastCacheReadTokensSignal.asReadonly();
+  readonly lastThinkingTokens = this.lastThinkingTokensSignal.asReadonly();
   readonly lastEstimatedCostUsd = this.lastEstimatedCostUsdSignal.asReadonly();
+  readonly lastCostKnown = this.lastCostKnownSignal.asReadonly();
   readonly mcpServers = this.mcpServersSignal.asReadonly();
   readonly mcpStatuses = this.mcpStatusesSignal.asReadonly();
   readonly mcpToolsByServer = this.mcpToolsByServerSignal.asReadonly();
@@ -719,13 +814,116 @@ export class AiAssistantService {
     return !this.activeProviderReady();
   });
 
-  readonly availableModelsForActiveProvider = computed<readonly string[]>(() => {
+  readonly activeProviderDiscovery = computed<DiscoveredModelsResult | null>(() => {
+    const provider = this.activeProvider();
+    if (!provider) {
+      return null;
+    }
+    return this.discoveredModelsByProviderSignal()[provider.id] ?? null;
+  });
+
+  readonly availableModelEntriesForActiveProvider = computed<readonly ModelCatalogEntry[]>(() => {
     const provider = this.activeProvider();
     if (!provider) {
       return [];
     }
-    const defaults = MODELS_BY_PROVIDER_KIND[provider.kind];
-    return defaults.includes(provider.model) ? defaults : [provider.model, ...defaults];
+    const discovered = this.discoveredModelsByProviderSignal()[provider.id]?.models;
+    const baseEntries =
+      discovered && discovered.length > 0
+        ? discovered
+        : getCatalogModelsForProviderKind(provider.kind);
+    if (baseEntries.some((entry) => entry.id === provider.model)) {
+      return baseEntries;
+    }
+    const customFallback: ModelCatalogEntry = {
+      id: provider.model,
+      providerKind: provider.kind,
+      displayName: provider.model,
+      family: 'custom',
+      contextWindow: 128_000,
+      maxOutputTokens: 16_384,
+      defaultMaxTokens: 8_192,
+      apiMode:
+        provider.kind === 'anthropic'
+          ? 'anthropicMessages'
+          : provider.kind === 'openAi'
+            ? 'openAiResponses'
+            : provider.kind === 'gemini'
+              ? 'geminiGenerateContent'
+              : provider.kind === 'claudeCodeCli'
+                ? 'cli'
+                : 'openAiChatCompletions',
+      supportsTemperature: provider.kind !== 'openAi',
+      supportsTools: !resolveProviderCapabilities(provider).isCli,
+      supportsStreamingTools: !resolveProviderCapabilities(provider).isCli,
+      supportsPromptCaching: provider.kind !== 'localOpenAi',
+      thinkingMode: 'none',
+      allowedThinkingEfforts: [],
+      pricing: null,
+      discovered: false,
+    };
+    return [customFallback, ...baseEntries];
+  });
+
+  readonly availableModelsForActiveProvider = computed<readonly string[]>(() =>
+    this.availableModelEntriesForActiveProvider().map((entry) => entry.id),
+  );
+
+  readonly activeModelEntry = computed<ModelCatalogEntry | null>(() => {
+    const modelId = this.activeModelSignal();
+    const entries = this.availableModelEntriesForActiveProvider();
+    const direct = entries.find((entry) => entry.id === modelId);
+    if (direct) {
+      return direct;
+    }
+    const provider = this.activeProvider();
+    return provider ? findCatalogModel(provider.kind, modelId) : null;
+  });
+
+  readonly activeModelSupportsThinking = computed<boolean>(() => {
+    const entry = this.activeModelEntry();
+    return Boolean(entry && entry.thinkingMode !== 'none');
+  });
+
+  readonly activeModelRequiresThinking = computed<boolean>(() => {
+    const mode = this.activeModelEntry()?.thinkingMode;
+    return mode === 'adaptiveRequired' || mode === 'openAiReasoningRequired';
+  });
+
+  readonly activeModelAllowedEfforts = computed<readonly ThinkingEffort[]>(() => {
+    const entry = this.activeModelEntry();
+    if (!entry || entry.thinkingMode === 'none') {
+      return [];
+    }
+    if (entry.allowedThinkingEfforts.length > 0) {
+      return entry.allowedThinkingEfforts;
+    }
+    return ['low', 'medium', 'high'];
+  });
+
+  readonly activeProviderSupportsReadTools = computed<boolean>(() => {
+    const provider = this.activeProvider();
+    return provider ? resolveProviderCapabilities(provider).supportsTools : false;
+  });
+
+  readonly effectiveThinkingConfig = computed<ThinkingConfig | null>(() => {
+    if (!this.activeModelSupportsThinking()) {
+      return null;
+    }
+    const effort = this.thinkingEffortSignal();
+    if (this.activeModelRequiresThinking()) {
+      return {
+        enabled: true,
+        effort: effort === 'off' ? 'medium' : effort,
+      };
+    }
+    if (!this.thinkingEnabledSignal() || effort === 'off') {
+      return null;
+    }
+    return {
+      enabled: true,
+      effort,
+    };
   });
 
   readonly activeSession = computed<AiChatSession>(() => {
@@ -788,6 +986,7 @@ export class AiAssistantService {
             providers[0];
           this.activeProviderIdSignal.set(current.id);
           this.activeModelSignal.set(current.model);
+          void this.discoverModelsForProvider(current.id, false);
         }
       }
 
@@ -1018,6 +1217,86 @@ export class AiAssistantService {
       providerId: target.id,
       model: target.model,
     }));
+    if (!this.discoveredModelsByProviderSignal()[target.id]) {
+      void this.discoverModelsForProvider(target.id, false);
+    }
+  }
+
+  async discoverModelsForProvider(
+    providerId: string,
+    forceRefresh = false,
+  ): Promise<DiscoveredModelsResult | null> {
+    if (!this.backend.discoverModels || !providerId.trim()) {
+      return null;
+    }
+    this.modelsLoadingSignal.set(true);
+    try {
+      const result = await this.backend.discoverModels(providerId, forceRefresh);
+      if (result && Array.isArray(result.models) && result.models.length > 0) {
+        this.discoveredModelsByProviderSignal.update((prev) => ({
+          ...prev,
+          [providerId]: result,
+        }));
+        return result;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      this.modelsLoadingSignal.set(false);
+    }
+  }
+
+  async refreshModelsForActiveProvider(): Promise<void> {
+    const provider = this.activeProvider();
+    if (!provider) {
+      return;
+    }
+    const result = await this.discoverModelsForProvider(provider.id, true);
+    if (result) {
+      const source = result.fromDiscovery
+        ? `live (${result.models.length} models)`
+        : `offline catalog (${result.models.length} models)`;
+      this.statusMessageSignal.set(
+        result.warning
+          ? `Refreshed ${provider.label} models via ${source}: ${result.warning}`
+          : `Refreshed ${provider.label} models via ${source}.`,
+      );
+    }
+  }
+
+  setThinkingEnabled(enabled: boolean): void {
+    if (!enabled && this.activeModelRequiresThinking()) {
+      this.thinkingEnabledSignal.set(true);
+      return;
+    }
+    this.thinkingEnabledSignal.set(enabled);
+    if (enabled && this.thinkingEffortSignal() === 'off') {
+      this.thinkingEffortSignal.set('medium');
+    }
+  }
+
+  setThinkingEffort(effort: ThinkingEffort): void {
+    if (effort === 'off') {
+      if (this.activeModelRequiresThinking()) {
+        this.thinkingEnabledSignal.set(true);
+        this.thinkingEffortSignal.set('low');
+        return;
+      }
+      this.thinkingEnabledSignal.set(false);
+      this.thinkingEffortSignal.set('off');
+      return;
+    }
+    this.thinkingEnabledSignal.set(true);
+    this.thinkingEffortSignal.set(effort);
+  }
+
+  setCustomSystemPrompt(prompt: string): void {
+    this.customSystemPromptSignal.set(prompt);
+  }
+
+  setEnableReadTools(enabled: boolean): void {
+    this.enableReadToolsSignal.set(enabled);
   }
 
   setActiveModel(model: string): void {
@@ -1150,9 +1429,15 @@ export class AiAssistantService {
       }),
     );
 
-    const requestMessages = this.activeSession().messages.filter(
-      (m) => m.id !== assistantMessageId,
-    );
+    const requestMessages: readonly ChatMessage[] = this.activeSession()
+      .messages.filter((m) => m.id !== assistantMessageId)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+        ...(m.blocks && m.blocks.length > 0 ? { blocks: m.blocks } : {}),
+      }));
     const abortController = new AbortController();
     this.activeAbortController = abortController;
     this.isStreamingSignal.set(true);
@@ -1165,16 +1450,40 @@ export class AiAssistantService {
           messages: requestMessages,
           context: this.contextBundle(),
           workspaceRoot: this.workspaceRootSignal() || null,
+          systemPrompt: this.customSystemPromptSignal().trim() || null,
+          thinking: this.effectiveThinkingConfig(),
+          enableReadTools: this.enableReadToolsSignal(),
         },
         (chunk) => {
-          if (chunk.deltaText.length > 0) {
-            this.appendAssistantDelta(sessionId, assistantMessageId, chunk.deltaText);
-          }
+          this.applyStreamChunk(sessionId, assistantMessageId, chunk);
           if (chunk.usageTokens !== null) {
             this.lastUsageTokensSignal.set(chunk.usageTokens);
           }
-          if (chunk.estimatedCostUsd !== undefined && chunk.estimatedCostUsd !== null) {
+          if (chunk.inputTokens !== undefined) {
+            this.lastInputTokensSignal.set(chunk.inputTokens ?? null);
+          }
+          if (chunk.outputTokens !== undefined) {
+            this.lastOutputTokensSignal.set(chunk.outputTokens ?? null);
+          }
+          if (chunk.cacheCreationInputTokens !== undefined) {
+            this.lastCacheCreationTokensSignal.set(chunk.cacheCreationInputTokens ?? null);
+          }
+          if (chunk.cacheReadInputTokens !== undefined) {
+            this.lastCacheReadTokensSignal.set(chunk.cacheReadInputTokens ?? null);
+          }
+          if (chunk.thinkingTokens !== undefined) {
+            this.lastThinkingTokensSignal.set(chunk.thinkingTokens ?? null);
+          }
+          if (chunk.done) {
+            this.lastEstimatedCostUsdSignal.set(chunk.estimatedCostUsd ?? null);
+            const known =
+              chunk.costKnown !== undefined && chunk.costKnown !== null
+                ? chunk.costKnown
+                : chunk.estimatedCostUsd !== undefined && chunk.estimatedCostUsd !== null;
+            this.lastCostKnownSignal.set(chunk.usageTokens !== null ? known : null);
+          } else if (chunk.estimatedCostUsd !== undefined && chunk.estimatedCostUsd !== null) {
             this.lastEstimatedCostUsdSignal.set(chunk.estimatedCostUsd);
+            this.lastCostKnownSignal.set(chunk.costKnown ?? true);
           }
         },
         abortController.signal,
@@ -1473,7 +1782,16 @@ export class AiAssistantService {
     });
   }
 
-  private appendAssistantDelta(sessionId: string, messageId: string, delta: string): void {
+  private applyStreamChunk(sessionId: string, messageId: string, chunk: AiStreamChunk): void {
+    const hasText = chunk.deltaText.length > 0;
+    const hasThinking = Boolean(chunk.deltaThinking && chunk.deltaThinking.length > 0);
+    const hasSignature = Boolean(chunk.thinkingSignature && chunk.thinkingSignature.length > 0);
+    const hasRedacted = Boolean(chunk.redactedThinking && chunk.redactedThinking.length > 0);
+    const hasToolEvent = Boolean(chunk.toolExecutionEvent);
+    if (!hasText && !hasThinking && !hasSignature && !hasRedacted && !hasToolEvent) {
+      return;
+    }
+
     this.sessionsSignal.update((sessions) =>
       sessions.map((session) => {
         if (session.id !== sessionId) {
@@ -1481,9 +1799,92 @@ export class AiAssistantService {
         }
         return {
           ...session,
-          messages: session.messages.map((msg) =>
-            msg.id === messageId ? { ...msg, content: msg.content + delta } : msg,
-          ),
+          messages: session.messages.map((msg) => {
+            if (msg.id !== messageId) {
+              return msg;
+            }
+            const blocks: ChatContentBlock[] = msg.blocks ? [...msg.blocks] : [];
+            let thinkingText = msg.thinkingText ?? '';
+            let redactedThinkingCount = msg.redactedThinkingCount ?? 0;
+            let content = msg.content;
+            let toolEvents: ChatToolEvent[] = msg.toolEvents ? [...msg.toolEvents] : [];
+
+            if (hasThinking && chunk.deltaThinking) {
+              thinkingText += chunk.deltaThinking;
+              const last = blocks[blocks.length - 1];
+              if (last && last.type === 'thinking' && !last.signature) {
+                blocks[blocks.length - 1] = {
+                  ...last,
+                  thinking: last.thinking + chunk.deltaThinking,
+                };
+              } else {
+                blocks.push({
+                  type: 'thinking',
+                  thinking: chunk.deltaThinking,
+                  signature: null,
+                });
+              }
+            }
+
+            if (hasSignature && chunk.thinkingSignature) {
+              const last = blocks[blocks.length - 1];
+              if (last && last.type === 'thinking') {
+                blocks[blocks.length - 1] = {
+                  ...last,
+                  signature: (last.signature ?? '') + chunk.thinkingSignature,
+                };
+              } else {
+                blocks.push({
+                  type: 'thinking',
+                  thinking: '',
+                  signature: chunk.thinkingSignature,
+                });
+              }
+            }
+
+            if (hasRedacted && chunk.redactedThinking) {
+              redactedThinkingCount += 1;
+              blocks.push({
+                type: 'redactedThinking',
+                data: chunk.redactedThinking,
+              });
+            }
+
+            if (hasText) {
+              content += chunk.deltaText;
+              const last = blocks[blocks.length - 1];
+              if (last && last.type === 'text') {
+                blocks[blocks.length - 1] = {
+                  type: 'text',
+                  text: last.text + chunk.deltaText,
+                };
+              } else {
+                blocks.push({
+                  type: 'text',
+                  text: chunk.deltaText,
+                });
+              }
+            }
+
+            if (hasToolEvent && chunk.toolExecutionEvent) {
+              const ev = chunk.toolExecutionEvent;
+              const existingIdx = toolEvents.findIndex((item) => item.callId === ev.callId);
+              if (existingIdx >= 0) {
+                toolEvents = toolEvents.map((item, idx) => (idx === existingIdx ? ev : item));
+              } else {
+                toolEvents = [...toolEvents, ev];
+              }
+            }
+
+            return {
+              ...msg,
+              content,
+              blocks,
+              ...(thinkingText.length > 0 ? { thinkingText } : {}),
+              ...(redactedThinkingCount > 0 ? { redactedThinkingCount } : {}),
+              ...(toolEvents.length > 0 ? { toolEvents } : {}),
+            };
+          }),
         };
       }),
     );
