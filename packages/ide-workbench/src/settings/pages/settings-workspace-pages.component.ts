@@ -417,6 +417,35 @@ export class SettingsBuildPageComponent {
 
         <div
           class="dc-row-inline"
+          [class.dc-search-hit]="matches('lsp formatter formatting priority eslint ruff')"
+        >
+          <label class="dc-label" for="dc-lt-fmt-priority">Formatter server priority:</label>
+          <select
+            id="dc-lt-fmt-priority"
+            class="dc-select"
+            [value]="draft().languagesAndTools.lspFormattingPriority ?? 'primaryFirst'"
+            (change)="onFormattingPriorityChange($event)"
+          >
+            <option
+              value="primaryFirst"
+              [selected]="
+                (draft().languagesAndTools.lspFormattingPriority ?? 'primaryFirst') ===
+                'primaryFirst'
+              "
+            >
+              Primary Language Server (TS / Pyright)
+            </option>
+            <option
+              value="linterFirst"
+              [selected]="draft().languagesAndTools.lspFormattingPriority === 'linterFirst'"
+            >
+              Linter Server First (ESLint / Ruff)
+            </option>
+          </select>
+        </div>
+
+        <div
+          class="dc-row-inline"
           [class.dc-search-hit]="matches('sql dialect postgresql sqlite mysql')"
         >
           <label class="dc-label" for="dc-lt-sql-dialect">Default SQL dialect:</label>
@@ -469,6 +498,13 @@ export class SettingsLanguagesPageComponent {
   onTsServerModeChange(event: Event): void {
     this.store.patchLanguagesAndTools({
       tsServerMode: (event.target as HTMLSelectElement).value as TsServerMode,
+    });
+  }
+
+  onFormattingPriorityChange(event: Event): void {
+    this.store.patchLanguagesAndTools({
+      lspFormattingPriority: (event.target as HTMLSelectElement).value as
+        'primaryFirst' | 'linterFirst',
     });
   }
 

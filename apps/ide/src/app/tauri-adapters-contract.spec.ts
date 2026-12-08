@@ -485,15 +485,27 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     });
 
     const lsp = new TauriLspBackend();
+    lsp.setWorkspaceRoot('/repo');
     await lsp.detectServers('/repo');
     await lsp.requestDocumentSymbols('file:///repo/a.ts');
     await lsp.requestWorkspaceSymbols('App');
-    await lsp.requestCallHierarchy('file:///repo/a.ts', { line: 0, character: 0 });
-    await lsp.requestTypeHierarchy('file:///repo/a.ts', { line: 0, character: 0 });
-    await lsp.requestLinkedEditingRange('file:///repo/a.html', { line: 0, character: 1 });
+    await lsp.requestCallHierarchy('file:///repo/a.ts', { line: 1, column: 1 });
+    await lsp.requestTypeHierarchy('file:///repo/a.ts', { line: 1, column: 1 });
+    await lsp.requestLinkedEditingRange('file:///repo/a.html', { line: 1, column: 2 });
+    await lsp.requestImplementation('file:///repo/a.ts', { line: 1, column: 2 });
+    await lsp.requestDocumentHighlights('file:///repo/a.ts', { line: 1, column: 2 });
+    await lsp.requestFoldingRanges('file:///repo/a.ts');
+    await lsp.requestSelectionRanges('file:///repo/a.ts', [{ line: 1, column: 2 }]);
+    await lsp.requestDocumentLinks('file:///repo/a.ts');
+    await lsp.pullDiagnostics('file:///repo/a.ts');
+    await lsp.pullWorkspaceDiagnostics();
+    await lsp.updateWorkspaceFolders(['/repo']);
+    await lsp.setFormattingPriority('typescript', ['eslint', 'typeScript']);
+    await lsp.previewWorkspaceEdit({ changes: {}, resourceOperations: [] }, 'Preview');
+    await lsp.respondApplyEdit('edit-1', false, null, 'Cancelled');
     await lsp.requestCompletion(
       'file:///repo/a.ts',
-      { line: 1, character: 5 },
+      { line: 2, column: 6 },
       { triggerKind: 2, triggerCharacter: '.' },
     );
     await lsp.resolveCompletionItem('file:///repo/a.ts', {
@@ -603,8 +615,61 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       'lsp_completion',
       {
         uri: 'file:///repo/a.ts',
-        position: { line: 1, character: 5 },
+        position: { line: 2, column: 6 },
         context: { triggerKind: 2, triggerCharacter: '.' },
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_implementation',
+      { uri: 'file:///repo/a.ts', position: { line: 1, column: 2 } },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_document_highlight',
+      { uri: 'file:///repo/a.ts', position: { line: 1, column: 2 } },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith('lsp_folding_ranges', { uri: 'file:///repo/a.ts' }, undefined);
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_selection_ranges',
+      { uri: 'file:///repo/a.ts', positions: [{ line: 1, column: 2 }] },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith('lsp_document_links', { uri: 'file:///repo/a.ts' }, undefined);
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_pull_diagnostics',
+      { uri: 'file:///repo/a.ts' },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith('lsp_pull_workspace_diagnostics', {}, undefined);
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_update_workspace_folders',
+      { folders: ['/repo'] },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_set_formatting_priority',
+      { languageId: 'typescript', order: ['eslint', 'typeScript'] },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_preview_workspace_edit',
+      {
+        workspaceRoot: '/repo',
+        edit: { changes: {}, resourceOperations: [] },
+        label: 'Preview',
+      },
+      undefined,
+    );
+    expect(spy).toHaveBeenCalledWith(
+      'lsp_respond_apply_edit',
+      {
+        workspaceRoot: '/repo',
+        editId: 'edit-1',
+        approved: false,
+        edit: null,
+        failureReason: 'Cancelled',
       },
       undefined,
     );

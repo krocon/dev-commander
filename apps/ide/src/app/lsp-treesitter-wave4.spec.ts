@@ -105,22 +105,22 @@ class MockLiveLspBackend implements LspBackendApi {
   async requestHover() {
     return {
       contents: '```ts\nconst answer: number\n```\nThe ultimate answer.',
-      range: { start: { line: 0, character: 6 }, end: { line: 0, character: 12 } },
+      range: { start: { line: 1, column: 7 }, end: { line: 1, column: 13 } },
     };
   }
 
-  async requestRename(_uri: string, _pos: { line: number; character: number }, newName: string) {
+  async requestRename(_uri: string, _pos: { line: number; column: number }, newName: string) {
     return {
       changes: {
         'file:///workspace/demo/src/app.ts': [
           {
-            range: { start: { line: 0, character: 6 }, end: { line: 0, character: 11 } },
+            range: { start: { line: 1, column: 7 }, end: { line: 1, column: 12 } },
             newText: newName,
           },
         ],
         'file:///workspace/demo/src/other.ts': [
           {
-            range: { start: { line: 2, character: 10 }, end: { line: 2, character: 15 } },
+            range: { start: { line: 3, column: 11 }, end: { line: 3, column: 16 } },
             newText: newName,
           },
         ],
@@ -131,7 +131,7 @@ class MockLiveLspBackend implements LspBackendApi {
   async requestFormatting() {
     return [
       {
-        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 15 } },
+        range: { start: { line: 1, column: 1 }, end: { line: 1, column: 16 } },
         newText: 'const x = 1;',
       },
     ];
@@ -209,10 +209,11 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
       diagnostics: [
         {
           uri: 'file:///workspace/demo/src/app.ts',
-          range: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } },
+          range: { start: { line: 2, column: 1 }, end: { line: 2, column: 6 } },
           severity: 'error',
           code: 'TS2322',
           source: 'ts',
+          serverKind: 'typeScript',
           message: 'Type string is not assignable to number',
           tags: [],
         },
@@ -344,8 +345,9 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
     expect(Object.keys(wsPayload.changes)).toContain('/workspace/demo/src/other.ts');
   });
 
-  it('flushes pending debounced didChange strictly before requesting LSP completions and discards stale responses', async () => {
+  it('passes 1-based scalar editor coordinates directly to LSP completions without TS didChange roundtrips and discards stale responses', async () => {
     const callOrder: string[] = [];
+    const receivedPositions: { line: number; column: number }[] = [];
     const deferred: {
       resolve: ((val: { isIncomplete: boolean; items: LspCompletionItem[] }) => void) | null;
       entered: (() => void) | null;
@@ -366,10 +368,8 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
       }),
       getDiagnostics: async () => [],
       extractRustRunnables: async () => [],
-      didChange: async (_uri, _version, text) => {
-        callOrder.push(`didChange:${text}`);
-      },
       getServerCapabilities: async () => ({
+        positionEncoding: 'utf-8',
         completionTriggerCharacters: ['.', '@'],
         completionCommitCharacters: ['('],
         completionResolveProvider: true,
@@ -377,8 +377,9 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
         signatureHelpRetriggerCharacters: [','],
         incrementalSync: true,
       }),
-      requestCompletion: async (_uri, _pos, context) => {
+      requestCompletion: async (_uri, pos, context) => {
         completionCallIndex += 1;
+        receivedPositions.push({ line: pos.line, column: pos.column });
         callOrder.push(
           `completion#${completionCallIndex}:kind=${context?.triggerKind ?? 0}:char=${context?.triggerCharacter ?? ''}`,
         );
@@ -394,6 +395,7 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
             {
               label: 'freshItem',
               kind: 'method',
+              sourceLabel: 'TS',
               additionalTextEdits: [],
             },
           ],
@@ -409,35 +411,21 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
         LspEditorIntelligenceProvider,
       ],
     });
-    const lsp = TestBed.inject(LspService);
     const provider = TestBed.inject(LspEditorIntelligenceProvider);
 
-    let debounceFired = false;
-    const pendingTimer = setTimeout(() => {
-      debounceFired = true;
-    }, 250);
-    let flushed = false;
-    lsp.registerDocumentSyncFlusher(async (filePath) => {
-      if (!flushed) {
-        clearTimeout(pendingTimer);
-        flushed = true;
-        await lsp.didChangeDocument(filePath, 'user.');
-      }
-    });
-
     const firstPromise = provider.provideCompletions(
-      'user.',
+      'const 🚀 = user.',
       'typeScript',
-      { line: 1, column: 6 },
+      { line: 1, column: 16 },
       'user.',
       '/workspace/demo/src/app.ts',
     );
     await firstEntered;
 
     const secondItems = await provider.provideCompletions(
-      'user.n',
+      'const 🚀 = user.n',
       'typeScript',
-      { line: 1, column: 7 },
+      { line: 1, column: 17 },
       'user.n',
       '/workspace/demo/src/app.ts',
     );
@@ -448,11 +436,12 @@ describe('Prompt 051: Tree-sitter, Live LSP & Super-Editor Intelligence', () => 
     });
     const firstItems = await firstPromise;
 
-    expect(debounceFired).toBe(false);
-    expect(callOrder[0]).toBe('didChange:user.');
-    expect(callOrder[1]).toBe('completion#1:kind=2:char=.');
+    expect(callOrder[0]).toBe('completion#1:kind=2:char=.');
+    expect(receivedPositions).toEqual([
+      { line: 1, column: 16 },
+      { line: 1, column: 17 },
+    ]);
     expect(firstItems).toEqual([]);
-    expect(secondItems.some((i) => i.label === 'freshItem')).toBe(true);
-    lsp.registerDocumentSyncFlusher(null);
+    expect(secondItems.some((i) => i.label === 'freshItem' && i.sourceLabel === 'TS')).toBe(true);
   });
 });

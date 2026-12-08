@@ -242,6 +242,7 @@ import {
   LocalFimModelInfo,
   LspBackendApi,
   JavaEnvironmentInfo,
+  LspCallHierarchyResult,
   LspCodeAction,
   LspCodeLens,
   LspCompletionCaseSensitivity,
@@ -251,28 +252,39 @@ import {
   LspCompletionRankCandidate,
   LspDecodedSemanticToken,
   LspDiagnostic,
+  LspDocumentHighlight,
+  LspDocumentLink,
+  LspDocumentSymbol,
   LspEditorPos1Based,
   LspEvent,
   LspExpectedTypeHint,
+  LspFoldingRange,
   LspHippieCompletionResult,
   LspHover,
   LspInlayHint,
+  LspLinkedEditingRanges,
   LspLiveTemplateEntry,
   LspLocation,
   LspParsedSnippet,
   LspPathCompletionItem,
   LspPosition,
   LspPrepareRenameResult,
+  LspPullDiagnosticsResult,
   LspRange,
   LspScoredCompletion,
+  LspSelectionRange,
   LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerStatus,
   LspSignatureHelp,
   LspSnippetContext,
   LspStatementCompletionEdit,
+  LspSymbolInformation,
   LspTextEdit,
+  LspTypeHierarchyResult,
+  LspWorkspaceDiagnosticsResult,
   LspWorkspaceEdit,
+  LspWorkspaceEditPreview,
   McpIdeToolDescriptor,
   McpResourceContent,
   McpResourceInfo,
@@ -987,39 +999,29 @@ export class TauriLspBackend implements LspBackendApi {
     return invokeCommand<string[]>('lsp_get_logs', { kind });
   }
 
-  async didOpen(uri: string, languageId: string, version: number, text: string): Promise<void> {
-    await invokeCommand<void>('lsp_did_open', {
-      uri,
+  async updateWorkspaceFolders(folders: readonly string[]): Promise<void> {
+    await invokeCommand<void>('lsp_update_workspace_folders', { folders: [...folders] });
+  }
+
+  async setFormattingPriority(languageId: string, order: readonly LspServerKind[]): Promise<void> {
+    await invokeCommand<void>('lsp_set_formatting_priority', {
       languageId,
-      version,
-      text,
-      workspaceRoot: this.workspaceRoot,
+      order: [...order],
     });
-  }
-
-  async didChange(uri: string, version: number, text: string): Promise<void> {
-    await invokeCommand<void>('lsp_did_change', {
-      uri,
-      version,
-      changes: [{ text }],
-    });
-  }
-
-  async didSave(uri: string, text?: string): Promise<void> {
-    await invokeCommand<void>('lsp_did_save', {
-      uri,
-      text: text ?? null,
-    });
-  }
-
-  async didClose(uri: string): Promise<void> {
-    await invokeCommand<void>('lsp_did_close', { uri });
   }
 
   async getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]> {
     return invokeCommand<LspDiagnostic[]>('lsp_get_diagnostics', {
       uri: uri ?? null,
     });
+  }
+
+  async pullDiagnostics(uri: string): Promise<LspPullDiagnosticsResult> {
+    return invokeCommand<LspPullDiagnosticsResult>('lsp_pull_diagnostics', { uri });
+  }
+
+  async pullWorkspaceDiagnostics(): Promise<LspWorkspaceDiagnosticsResult> {
+    return invokeCommand<LspWorkspaceDiagnosticsResult>('lsp_pull_workspace_diagnostics', {});
   }
 
   async requestCompletion(
@@ -1167,6 +1169,10 @@ export class TauriLspBackend implements LspBackendApi {
     return invokeCommand<LspLocation[]>('lsp_type_definition', { uri, position });
   }
 
+  async requestImplementation(uri: string, position: LspPosition): Promise<readonly LspLocation[]> {
+    return invokeCommand<LspLocation[]>('lsp_implementation', { uri, position });
+  }
+
   async requestReferences(
     uri: string,
     position: LspPosition,
@@ -1222,10 +1228,47 @@ export class TauriLspBackend implements LspBackendApi {
     return invokeCommand<LspCodeLens[]>('lsp_code_lens', { uri });
   }
 
+  async previewWorkspaceEdit(
+    edit: LspWorkspaceEdit,
+    label?: string | null,
+  ): Promise<LspWorkspaceEditPreview> {
+    return invokeCommand<LspWorkspaceEditPreview>('lsp_preview_workspace_edit', {
+      workspaceRoot: this.workspaceRoot,
+      edit: {
+        changes: edit.changes,
+        resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+      },
+      label: label ?? null,
+    });
+  }
+
   async applyWorkspaceEdit(edit: LspWorkspaceEdit): Promise<readonly string[]> {
     return invokeCommand<string[]>('lsp_apply_workspace_edit', {
       workspaceRoot: this.workspaceRoot,
-      edit,
+      edit: {
+        changes: edit.changes,
+        resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+      },
+    });
+  }
+
+  async respondApplyEdit(
+    editId: string,
+    approved: boolean,
+    edit?: LspWorkspaceEdit | null,
+    failureReason?: string | null,
+  ): Promise<readonly string[]> {
+    return invokeCommand<string[]>('lsp_respond_apply_edit', {
+      workspaceRoot: this.workspaceRoot,
+      editId,
+      approved,
+      edit: edit
+        ? {
+            changes: edit.changes,
+            resourceOperations: edit.resourceOperations ? [...edit.resourceOperations] : [],
+          }
+        : null,
+      failureReason: failureReason ?? null,
     });
   }
 
@@ -1239,24 +1282,61 @@ export class TauriLspBackend implements LspBackendApi {
     });
   }
 
-  async requestDocumentSymbols(uri: string): Promise<readonly unknown[]> {
-    return invokeCommand<unknown[]>('lsp_document_symbol', { uri });
+  async requestDocumentSymbols(uri: string): Promise<readonly LspDocumentSymbol[]> {
+    return invokeCommand<LspDocumentSymbol[]>('lsp_document_symbol', { uri });
   }
 
-  async requestWorkspaceSymbols(query: string, kind?: LspServerKind): Promise<readonly unknown[]> {
-    return invokeCommand<unknown[]>('lsp_workspace_symbol', { query, kind: kind ?? null });
+  async requestWorkspaceSymbols(
+    query: string,
+    kind?: LspServerKind,
+  ): Promise<readonly LspSymbolInformation[]> {
+    return invokeCommand<LspSymbolInformation[]>('lsp_workspace_symbol', {
+      query,
+      kind: kind ?? null,
+    });
   }
 
-  async requestCallHierarchy(uri: string, position: LspPosition): Promise<unknown> {
-    return invokeCommand<unknown>('lsp_call_hierarchy', { uri, position });
+  async requestCallHierarchy(uri: string, position: LspPosition): Promise<LspCallHierarchyResult> {
+    return invokeCommand<LspCallHierarchyResult>('lsp_call_hierarchy', { uri, position });
   }
 
-  async requestTypeHierarchy(uri: string, position: LspPosition): Promise<unknown> {
-    return invokeCommand<unknown>('lsp_type_hierarchy', { uri, position });
+  async requestTypeHierarchy(uri: string, position: LspPosition): Promise<LspTypeHierarchyResult> {
+    return invokeCommand<LspTypeHierarchyResult>('lsp_type_hierarchy', { uri, position });
   }
 
-  async requestLinkedEditingRange(uri: string, position: LspPosition): Promise<unknown> {
-    return invokeCommand<unknown>('lsp_linked_editing_range', { uri, position });
+  async requestLinkedEditingRange(
+    uri: string,
+    position: LspPosition,
+  ): Promise<LspLinkedEditingRanges | null> {
+    return invokeCommand<LspLinkedEditingRanges | null>('lsp_linked_editing_range', {
+      uri,
+      position,
+    });
+  }
+
+  async requestDocumentHighlights(
+    uri: string,
+    position: LspPosition,
+  ): Promise<readonly LspDocumentHighlight[]> {
+    return invokeCommand<LspDocumentHighlight[]>('lsp_document_highlight', { uri, position });
+  }
+
+  async requestFoldingRanges(uri: string): Promise<readonly LspFoldingRange[]> {
+    return invokeCommand<LspFoldingRange[]>('lsp_folding_ranges', { uri });
+  }
+
+  async requestSelectionRanges(
+    uri: string,
+    positions: readonly LspPosition[],
+  ): Promise<readonly LspSelectionRange[]> {
+    return invokeCommand<LspSelectionRange[]>('lsp_selection_ranges', {
+      uri,
+      positions: [...positions],
+    });
+  }
+
+  async requestDocumentLinks(uri: string): Promise<readonly LspDocumentLink[]> {
+    return invokeCommand<LspDocumentLink[]>('lsp_document_links', { uri });
   }
 
   async detectPythonEnvironment(

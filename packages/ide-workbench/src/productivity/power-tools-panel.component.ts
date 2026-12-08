@@ -1430,6 +1430,23 @@ export class PowerToolsPanelComponent {
         this.hierarchyQuery.set(symbol);
       }
     });
+
+    effect(() => {
+      const seq = this.productivity.requestedHierarchySeq();
+      const mode = this.productivity.requestedHierarchyMode();
+      if (seq > 0 && mode) {
+        this.activeTab.set('hierarchy');
+        this.hierarchyMode.set(mode);
+        const target =
+          mode === 'call'
+            ? this.productivity.callHierarchyTarget()
+            : this.productivity.typeHierarchyTarget();
+        if (target) {
+          this.hierarchyQuery.set(target);
+        }
+        this.collapsedNodeIds.set(new Set());
+      }
+    });
   }
 
   tabCount(tab: PowerToolsTab): number {

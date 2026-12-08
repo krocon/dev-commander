@@ -66,6 +66,7 @@ import {
   LocalHistoryRevertEvent,
   LocalHistorySelectionRange,
   LspDiagnostic,
+  LspDocumentSymbol,
   LspServerKind,
   LspService,
   LspWorkspaceEdit,
@@ -128,6 +129,7 @@ import {
   EditorBlameAnnotation,
   EditorBreakpoint,
   EditorCoverageLine,
+  EditorDocumentLink,
   EditorGitHunk,
   EditorImageMetrics,
   EditorInlineDebugValue,
@@ -136,6 +138,7 @@ import {
   EditorWorkspaceEditPayload,
   LanguageId,
   StructureSymbol,
+  SymbolKind,
   ViewportFrame,
   binaryFileCategoryLabel,
   detectLanguageFromPath,
@@ -1001,7 +1004,14 @@ export class IdeWorkbenchController {
     this.explorerService.recentProjects().slice(0, 5),
   );
 
+  private readonly lspOutlineSymbols = signal<readonly StructureSymbol[]>([]);
+  private lspOutlineSeq = 0;
+
   readonly activeOutlineSymbols = computed<readonly StructureSymbol[]>(() => {
+    const fromLsp = this.lspOutlineSymbols();
+    if (fromLsp.length > 0) {
+      return fromLsp;
+    }
     const text = this.activeBufferText();
     const lang = detectLanguageFromPath(this.activeFileDisplayPath());
     return extractOutlineClient(text, lang);
@@ -1058,7 +1068,7 @@ export class IdeWorkbenchController {
       .diagnostics()
       .filter((diag) => sameFsPath(diag.uri, current))
       .map((diag) => ({
-        lineNumber: diag.range.start.line + 1,
+        lineNumber: diag.range.start.line,
         severity: diag.severity === 'information' ? 'info' : diag.severity,
         message: diag.message,
         source: diag.source ?? undefined,
@@ -1155,9 +1165,6 @@ export class IdeWorkbenchController {
   private trustSyncGeneration = 0;
   private lastBackendTrustState: { readonly root: string; readonly trusted: boolean } | null = null;
   private hasHadWorkspaceRoot = false;
-  private readonly lspOpenedPaths = new Set<string>();
-  private lspChangeSyncTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastLspSyncedText = new Map<string, string>();
   private lastRecordedLocation: {
     readonly filePath: string;
     readonly line: number;
@@ -1167,13 +1174,7 @@ export class IdeWorkbenchController {
   private paletteFileQuerySeq = 0;
 
   constructor() {
-    this.lspService.registerDocumentSyncFlusher((filePath) => this.flushDocumentSync(filePath));
     this.destroyRef.onDestroy(() => {
-      this.lspService.registerDocumentSyncFlusher(null);
-      if (this.lspChangeSyncTimer !== null) {
-        clearTimeout(this.lspChangeSyncTimer);
-        this.lspChangeSyncTimer = null;
-      }
       if (this.paletteSearchTimer !== null) {
         clearTimeout(this.paletteSearchTimer);
         this.paletteSearchTimer = null;
@@ -1576,13 +1577,41 @@ export class IdeWorkbenchController {
     });
 
     let lastSyncedAiProvider: 'claude-code' | 'gemini-cli' | 'codex' | null = null;
+    let lastSyncedFmtPriority: 'primaryFirst' | 'linterFirst' | null = null;
     effect(() => {
       const lt = this.settingsStore.committed().languagesAndTools;
       this.lspService.setTsServerMode(lt.tsServerMode);
+      const fmtPriority = lt.lspFormattingPriority ?? 'primaryFirst';
+      if (fmtPriority !== lastSyncedFmtPriority) {
+        lastSyncedFmtPriority = fmtPriority;
+        const tsOrder: readonly LspServerKind[] =
+          fmtPriority === 'linterFirst' ? ['eslint', 'typeScript'] : ['typeScript', 'eslint'];
+        const pyOrder: readonly LspServerKind[] =
+          fmtPriority === 'linterFirst' ? ['pythonRuff', 'python'] : ['python', 'pythonRuff'];
+        void this.lspService.setFormattingPriority('typescript', tsOrder);
+        void this.lspService.setFormattingPriority('javascript', tsOrder);
+        void this.lspService.setFormattingPriority('python', pyOrder);
+      }
       if (lt.aiDefaultProvider !== lastSyncedAiProvider) {
         lastSyncedAiProvider = lt.aiDefaultProvider;
         this.aiAssistantService.applyDefaultProviderSetting(lt.aiDefaultProvider);
       }
+    });
+
+    // Multi-root LSP workspace folder synchronization.
+    let lastSyncedWorkspaceFoldersKey = '';
+    effect(() => {
+      const folders = this.explorerService.openProjects().map((p) => p.rootPath);
+      const key = folders.join('\n');
+      if (key === lastSyncedWorkspaceFoldersKey) {
+        return;
+      }
+      lastSyncedWorkspaceFoldersKey = key;
+      untracked(() => {
+        if (folders.length > 0 && this.lspService.isDesktopLive()) {
+          void this.lspService.updateWorkspaceFolders(folders);
+        }
+      });
     });
   }
 
@@ -2363,10 +2392,25 @@ export class IdeWorkbenchController {
     });
     this.actionCatalog.registerHandler('navigate.switcher', () => this.switcherOpen.set(true));
     this.actionCatalog.registerHandler('navigate.goToDeclaration', () => {
-      void this.editorRef()?.openPeekDefinition();
+      void this.editorRef()?.openPeekDefinition('definition');
     });
     this.actionCatalog.registerHandler('navigate.goToTypeDefinition', () => {
-      void this.editorRef()?.openPeekDefinition();
+      void this.editorRef()?.openPeekDefinition('typeDefinition');
+    });
+    this.actionCatalog.registerHandler('navigate.goToImplementation', () => {
+      void this.editorRef()?.openPeekDefinition('implementation');
+    });
+    this.actionCatalog.registerHandler('navigate.callHierarchy', () => {
+      const path = this.activeEditorBuffer()?.path ?? '';
+      const caret = this.activeEditorFrame()?.caret ?? { line: 1, column: 1 };
+      this.selectLeftTool('power-tools');
+      void this.productivityService.loadCallHierarchyAt(path, caret);
+    });
+    this.actionCatalog.registerHandler('navigate.typeHierarchy', () => {
+      const path = this.activeEditorBuffer()?.path ?? '';
+      const caret = this.activeEditorFrame()?.caret ?? { line: 1, column: 1 };
+      this.selectLeftTool('power-tools');
+      void this.productivityService.loadTypeHierarchyAt(path, caret);
     });
     this.actionCatalog.registerHandler('navigate.goToRelatedFile', () => {
       void this.openRelatedFile();
@@ -3360,13 +3404,8 @@ export class IdeWorkbenchController {
     this.paletteWorkspaceFiles.set([]);
     this.externalFileConflict.set(null);
     this.activeEditorWorkspacePanel.set(null);
-    this.lspOpenedPaths.clear();
-    this.lastLspSyncedText.clear();
+    this.lspOutlineSymbols.set([]);
     this.lastRecordedLocation = null;
-    if (this.lspChangeSyncTimer !== null) {
-      clearTimeout(this.lspChangeSyncTimer);
-      this.lspChangeSyncTimer = null;
-    }
     this.packagesService.reset();
     this.lspService.resetWorkspace();
     this.searchService.resetWorkspace();
@@ -3419,15 +3458,15 @@ export class IdeWorkbenchController {
       void this.editorRef()
         ?.getActiveBufferText()
         .then((text) => {
-          this.lastLspSyncedText.set(savedPath, text);
           this.recordEditorRecentLocation(buffer, this.activeEditorFrame(), true, {
             fullText: text,
           });
           if (!this.backend.isDesktop && this.workspaceBackend?.recordHistorySnapshot) {
             void this.workspaceBackend.recordHistorySnapshot(savedPath, text, 'save');
           }
-          return this.lspService.didSaveDocument(savedPath, text);
         });
+      void this.lspService.pullDiagnostics(savedPath);
+      void this.refreshLspOutlineSymbols(savedPath);
       void this.productivityService.refreshTodosFromBackend();
       void this.refreshActiveEditorVcsOverlays(
         savedPath,
@@ -4100,9 +4139,9 @@ export class IdeWorkbenchController {
 
   onDiagnosticSelected(diag: LspDiagnostic): void {
     const filePath = fileUriToPath(diag.uri);
-    void this.openFileInEditor(filePath, diag.range.start.line + 1, diag.range.start.character + 1);
+    void this.openFileInEditor(filePath, diag.range.start.line, diag.range.start.column);
     this.toastService.show(`${diag.severity.toUpperCase()}: ${diag.message}`, {
-      detail: `${basenameOf(filePath)}:${diag.range.start.line + 1}`,
+      detail: `${basenameOf(filePath)}:${diag.range.start.line}:${diag.range.start.column}`,
       severity: diag.severity === 'error' ? 'error' : 'warning',
     });
   }
@@ -4551,17 +4590,14 @@ export class IdeWorkbenchController {
             column: caretCol,
             fullText: text,
           });
-          if (buffer.path) {
-            const langId = this.mapLanguageToLspId(buffer.language, buffer.path);
-            this.lastLspSyncedText.set(buffer.path, text);
-            if (!this.lspOpenedPaths.has(buffer.path)) {
-              this.lspOpenedPaths.add(buffer.path);
-              void this.lspService.didOpenDocument(buffer.path, langId, text);
-            } else {
-              void this.lspService.didChangeDocument(buffer.path, text);
-            }
-          }
         });
+      if (buffer.path && !isRasterImagePath(buffer.path) && !isUnsupportedBinaryPath(buffer.path)) {
+        this.lspService.setActiveFileUri(pathToFileUri(buffer.path));
+        void this.lspService.pullDiagnostics(buffer.path);
+        void this.refreshLspOutlineSymbols(buffer.path);
+      } else {
+        this.lspOutlineSymbols.set([]);
+      }
     }
   }
 
@@ -4579,56 +4615,34 @@ export class IdeWorkbenchController {
     if (!prev || prev.filePath !== filePath || lineDelta >= 3 || becameChanged) {
       this.recordEditorRecentLocation(buffer, frame, frame.dirty);
     }
-    if (!buffer.path || !buffer.dirty) {
-      return;
-    }
-    const targetPath = buffer.path;
-    const targetLang = buffer.language;
-    if (this.lspChangeSyncTimer !== null) {
-      clearTimeout(this.lspChangeSyncTimer);
-    }
-    this.lspChangeSyncTimer = setTimeout(() => {
-      this.lspChangeSyncTimer = null;
-      void this.syncActiveBufferToLsp(targetPath, targetLang);
-    }, 250);
   }
 
-  /**
-   * Cancels any pending debounced `didChange` timer and immediately synchronizes the active
-   * editor buffer text to the language server before a completion or hover request runs.
-   */
-  async flushDocumentSync(filePath: string): Promise<void> {
-    if (!filePath) {
+  private async refreshLspOutlineSymbols(filePath: string): Promise<void> {
+    if (!filePath || !this.lspService.isDesktopLive()) {
+      this.lspOutlineSymbols.set([]);
       return;
     }
-    if (this.lspChangeSyncTimer !== null) {
-      clearTimeout(this.lspChangeSyncTimer);
-      this.lspChangeSyncTimer = null;
-    }
-    const buffer = this.activeEditorBuffer();
-    if (!buffer?.path || !sameFsPath(buffer.path, filePath)) {
+    const seq = ++this.lspOutlineSeq;
+    const symbols = await this.lspService.requestDocumentSymbols(filePath);
+    if (seq !== this.lspOutlineSeq || !sameFsPath(this.activeEditorBuffer()?.path, filePath)) {
       return;
     }
-    await this.syncActiveBufferToLsp(buffer.path, buffer.language);
+    this.lspOutlineSymbols.set(symbols.map(mapLspDocSymbolToStructure));
   }
 
-  private async syncActiveBufferToLsp(targetPath: string, targetLang: LanguageId): Promise<void> {
-    const editor = this.editorRef();
-    const text = editor ? await editor.getActiveBufferText() : this.activeBufferText();
-    if (this.lastLspSyncedText.get(targetPath) === text && this.lspOpenedPaths.has(targetPath)) {
+  onEditorDocumentLinkActivated(link: EditorDocumentLink): void {
+    const target = link.target?.trim();
+    if (!target) {
       return;
     }
-    this.lastLspSyncedText.set(targetPath, text);
-    if (!this.lspOpenedPaths.has(targetPath)) {
-      this.lspOpenedPaths.add(targetPath);
-      await this.lspService.didOpenDocument(
-        targetPath,
-        this.mapLanguageToLspId(targetLang, targetPath),
-        text,
-      );
-    } else {
-      await this.lspService.didChangeDocument(targetPath, text);
+    if (/^https?:\/\//i.test(target)) {
+      if (typeof window !== 'undefined') {
+        window.open(target, '_blank', 'noopener,noreferrer');
+      }
+      return;
     }
+    const localPath = target.startsWith('file://') ? fileUriToPath(target) : target;
+    void this.openFileInEditor(localPath, 1, 1);
   }
 
   onLspStatusPillClick(): void {
@@ -4672,8 +4686,8 @@ export class IdeWorkbenchController {
       string,
       {
         range: {
-          start: { line: number; character: number };
-          end: { line: number; character: number };
+          start: { line: number; column: number };
+          end: { line: number; column: number };
         };
         newText: string;
       }[]
@@ -4682,16 +4696,23 @@ export class IdeWorkbenchController {
       const uri = filePath.startsWith('file://') ? filePath : pathToFileUri(filePath);
       changes[uri] = edits.map((e) => ({
         range: {
-          start: {
-            line: Math.max(0, e.start.line - 1),
-            character: Math.max(0, e.start.column - 1),
-          },
-          end: { line: Math.max(0, e.end.line - 1), character: Math.max(0, e.end.column - 1) },
+          start: { line: e.start.line, column: e.start.column },
+          end: { line: e.end.line, column: e.end.column },
         },
         newText: e.newText,
       }));
     }
-    const wsEdit: LspWorkspaceEdit = { changes };
+    const wsEdit: LspWorkspaceEdit = {
+      changes,
+      resourceOperations: payload.resourceOperations,
+    };
+    if ((payload.resourceOperations?.length ?? 0) > 0) {
+      await this.lspService.requestWorkspaceEditWithPreview(
+        wsEdit,
+        payload.label ?? 'Apply Workspace Edit',
+      );
+      return;
+    }
     const touched = await this.lspService.applyWorkspaceEdit(wsEdit);
     if (touched.length > 0) {
       await this.syncOpenFilesWithDisk(touched);
@@ -4785,41 +4806,6 @@ export class IdeWorkbenchController {
       label: buffer.title,
       snippetLines: snippetLines.length > 0 ? snippetLines : undefined,
     });
-  }
-
-  private mapLanguageToLspId(language: LanguageId, filePath: string): string {
-    const lower = filePath.toLowerCase();
-    if (lower.endsWith('.tsx')) return 'typescriptreact';
-    if (lower.endsWith('.jsx')) return 'javascriptreact';
-    if (lower.endsWith('.vue')) return 'vue';
-    if (lower.endsWith('.svelte')) return 'svelte';
-    if (lower.endsWith('.py') || lower.endsWith('.pyi') || lower.endsWith('.pyw')) return 'python';
-    switch (language) {
-      case 'typeScript':
-        return 'typescript';
-      case 'javaScript':
-        return 'javascript';
-      case 'java':
-        return 'java';
-      case 'rust':
-        return 'rust';
-      case 'python':
-        return 'python';
-      case 'json':
-        return 'json';
-      case 'html':
-        return 'html';
-      case 'css':
-        return 'css';
-      case 'svelte':
-        return 'svelte';
-      case 'sql':
-        return 'sql';
-      case 'markdown':
-        return 'markdown';
-      default:
-        return 'plaintext';
-    }
   }
 
   readonly terminalAiGenerator: TerminalAiCommandGenerator = (goal, shellId, cwd) =>
@@ -7088,4 +7074,46 @@ export function computeZoomAdjustedDockSize(
 ): number {
   const zoomFactor = Number.isFinite(uiZoomPercent) && uiZoomPercent > 0 ? uiZoomPercent / 100 : 1;
   return Math.round(startSizePx + pointerDeltaPx / zoomFactor);
+}
+
+function mapLspDocumentSymbolKind(kind: number): SymbolKind {
+  switch (kind) {
+    case 2:
+    case 3:
+      return 'module';
+    case 5:
+      return 'class';
+    case 6:
+    case 9:
+      return 'method';
+    case 7:
+      return 'property';
+    case 8:
+      return 'field';
+    case 10:
+      return 'enum';
+    case 11:
+      return 'interface';
+    case 12:
+      return 'function';
+    case 13:
+      return 'variable';
+    case 14:
+      return 'constant';
+    case 23:
+      return 'struct';
+    default:
+      return 'function';
+  }
+}
+
+function mapLspDocSymbolToStructure(sym: LspDocumentSymbol): StructureSymbol {
+  return {
+    kind: mapLspDocumentSymbolKind(sym.kind),
+    name: sym.name,
+    signature: sym.detail ?? null,
+    startLine: sym.range.start.line,
+    endLine: sym.range.end.line,
+    children: sym.children.map(mapLspDocSymbolToStructure),
+  };
 }

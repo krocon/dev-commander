@@ -6,6 +6,7 @@ import {
   LspCompletionContext,
   LspCompletionItem,
   LspCompletionTextEdit,
+  LspSelectionRange,
   LspServerCapabilitiesSummary,
   LspService,
   LspTextEdit,
@@ -22,13 +23,20 @@ import {
   EditorCompletionListResult,
   EditorCompletionRequestOptions,
   EditorCompletionTextEdit,
+  EditorDocumentHighlight,
+  EditorDocumentLink,
+  EditorFoldingRange,
   EditorHoverCard,
   EditorInlineCompletion,
   EditorInlineCompletionRequest,
   EditorInlayHint,
   EditorIntelligenceProvider,
+  EditorLinkedEditingRanges,
   EditorPeekLocation,
+  EditorPeekMode,
   EditorPosition,
+  EditorPrepareRenameResult,
+  EditorSelectionRangeNode,
   EditorSignatureHelp,
   EditorTextEdit,
   EditorWorkspaceEditPayload,
@@ -63,19 +71,11 @@ function inferCompletionContext(
   return { triggerKind: 1 };
 }
 
-function toLspPos(pos: EditorPosition): { line: number; character: number } {
-  return {
-    line: Math.max(0, pos.line - 1),
-    character: Math.max(0, pos.column - 1),
-  };
-}
-
 function fromLspTextEdit(edit: LspTextEdit): EditorTextEdit {
   return {
-    start: { line: edit.range.start.line + 1, column: edit.range.start.character + 1 },
-    end: { line: edit.range.end.line + 1, column: edit.range.end.character + 1 },
+    start: { line: edit.range.start.line, column: edit.range.start.column },
+    end: { line: edit.range.end.line, column: edit.range.end.column },
     newText: edit.newText,
-    utf16Columns: true,
   };
 }
 
@@ -90,24 +90,22 @@ function fromLspCompletionTextEdit(
       kind: 'insertReplace',
       newText: edit.newText,
       insert: {
-        start: { line: edit.insert.start.line + 1, column: edit.insert.start.character + 1 },
-        end: { line: edit.insert.end.line + 1, column: edit.insert.end.character + 1 },
+        start: { line: edit.insert.start.line, column: edit.insert.start.column },
+        end: { line: edit.insert.end.line, column: edit.insert.end.column },
       },
       replace: {
-        start: { line: edit.replace.start.line + 1, column: edit.replace.start.character + 1 },
-        end: { line: edit.replace.end.line + 1, column: edit.replace.end.character + 1 },
+        start: { line: edit.replace.start.line, column: edit.replace.start.column },
+        end: { line: edit.replace.end.line, column: edit.replace.end.column },
       },
-      utf16Columns: true,
     };
   }
   return {
     kind: 'textEdit',
     newText: edit.newText,
     range: {
-      start: { line: edit.range.start.line + 1, column: edit.range.start.character + 1 },
-      end: { line: edit.range.end.line + 1, column: edit.range.end.character + 1 },
+      start: { line: edit.range.start.line, column: edit.range.start.column },
+      end: { line: edit.range.end.line, column: edit.range.end.column },
     },
-    utf16Columns: true,
   };
 }
 
@@ -144,27 +142,41 @@ function mapLspItemToEditorItem(
     commitCharacters:
       item.commitCharacters && item.commitCharacters.length > 0 ? item.commitCharacters : undefined,
     autoImport: item.additionalTextEdits[0]?.newText,
+    sourceLabel: item.sourceLabel ?? undefined,
     needsResolve,
     rawLspItem: item,
   };
 }
 
-function fromLspWorkspaceEdit(ws: LspWorkspaceEdit): EditorWorkspaceEditPayload {
+function fromLspWorkspaceEdit(ws: LspWorkspaceEdit, label?: string): EditorWorkspaceEditPayload {
   const changes: Record<string, readonly EditorTextEdit[]> = {};
   for (const [uri, edits] of Object.entries(ws.changes)) {
     changes[fileUriToPath(uri)] = edits.map(fromLspTextEdit);
   }
-  return { changes };
+  return {
+    changes,
+    resourceOperations: ws.resourceOperations?.length ? ws.resourceOperations : undefined,
+    label,
+  };
+}
+
+function mapSelectionRangeNode(node: LspSelectionRange): EditorSelectionRangeNode {
+  return {
+    start: { line: node.range.start.line, column: node.range.start.column },
+    end: { line: node.range.end.line, column: node.range.end.column },
+    parent: node.parent ? mapSelectionRangeNode(node.parent) : null,
+  };
 }
 
 function extractHoverSymbol(text: string, pos: EditorPosition): string {
   const line = text.split('\n')[pos.line - 1] ?? '';
-  const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, line.length - 1)));
+  const scalars = Array.from(line);
+  const idx = Math.max(0, Math.min(pos.column - 1, Math.max(0, scalars.length - 1)));
   let start = idx;
   let end = idx;
-  while (start > 0 && /[A-Za-z0-9_$]/.test(line[start - 1] ?? '')) start -= 1;
-  while (end < line.length && /[A-Za-z0-9_$]/.test(line[end] ?? '')) end += 1;
-  return line.slice(start, end) || 'symbol';
+  while (start > 0 && /[A-Za-z0-9_$]/.test(scalars[start - 1] ?? '')) start -= 1;
+  while (end < scalars.length && /[A-Za-z0-9_$]/.test(scalars[end] ?? '')) end += 1;
+  return scalars.slice(start, end).join('') || 'symbol';
 }
 
 export function hashTextContentFnv1a(text: string): string {
@@ -178,8 +190,8 @@ export function hashTextContentFnv1a(text: string): string {
 
 /**
  * Live LSP-backed `EditorIntelligenceProvider` wired to `LspService` (`dc-lsp::LspOrchestrator`
- * over Tauri IPC on desktop), merging postfix/live templates and gracefully supplementing
- * when no server binary handles the active file.
+ * over Tauri IPC on desktop). All coordinates are 1-based Unicode scalar editor coordinates;
+ * UTF-8 / UTF-16 LSP position conversion and incremental document sync run exclusively inside Rust.
  */
 @Injectable({ providedIn: 'root' })
 export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider {
@@ -357,7 +369,6 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       return { isIncomplete: false, items: jsDocTags };
     }
 
-    // Confined File-Path & Import-Alias Completion inside string literals
     const pathCtx = detectPathCompletionContext(text, language, pos);
     if (pathCtx && filePath) {
       const pathItems = await this.providePathCompletions(text, language, pos, filePath);
@@ -369,7 +380,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       }
     }
 
-    const lineBefore = (text.split('\n')[pos.line - 1] ?? '').slice(0, Math.max(0, pos.column - 1));
+    const lineScalars = Array.from(text.split('\n')[pos.line - 1] ?? '');
+    const lineBefore = lineScalars.slice(0, Math.max(0, pos.column - 1)).join('');
     const postfix = prefix.includes('.') ? buildPostfixCompletionItems(lineBefore, language) : [];
     const emmet = buildEmmetCompletionItems(text, language, pos);
     const wordPrefix = (/([A-Za-z0-9_$]*)$/.exec(prefix)?.[1] ?? '').trim();
@@ -384,13 +396,6 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
 
     if (this.isLanguageLspEnabled(language) && filePath) {
       try {
-        // Flush any pending debounced didChange BEFORE querying completions so the server
-        // always observes the exact latest buffer content at the caret (eliminating the 250 ms race).
-        await this.lsp.flushDocumentSync(filePath);
-        if (reqSeq !== this.completionRequestSeq) {
-          return { isIncomplete: false, items: [] };
-        }
-
         const caps = await this.lsp.getServerCapabilities(filePath);
         if (reqSeq !== this.completionRequestSeq) {
           return { isIncomplete: false, items: [] };
@@ -402,11 +407,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
               triggerCharacter: options.triggerCharacter ?? null,
             }
           : inferCompletionContext(lineBefore, caps?.completionTriggerCharacters);
-        const completionList = await this.lsp.requestCompletion(
-          filePath,
-          toLspPos(pos),
-          effectiveContext,
-        );
+        const completionList = await this.lsp.requestCompletion(filePath, pos, effectiveContext);
         if (reqSeq !== this.completionRequestSeq) {
           return { isIncomplete: false, items: [] };
         }
@@ -434,7 +435,6 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       combined = [...localPrefixExtras, ...dedupedLocal];
     }
 
-    // WebStorm Level 2 completion (second Ctrl+Space): merge unimported workspace index symbols.
     if (options?.secondInvocation && this.codeAnalysisBackend) {
       const wsRoot = this.lsp.workspaceRoot();
       if (wsRoot) {
@@ -465,7 +465,6 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       }
     }
 
-    // Expected-type analysis & Smart Type-Matching filter (Prompt 004)
     const smartMode = Boolean(options?.smartMode);
     let expectedTypeHint: ExpectedTypeHint | null = null;
     let smartFallbackMessage: string | undefined;
@@ -500,16 +499,13 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           ? 'bool'
           : 'boolean'
         : expectedTypeHint?.isNumericContext
-          ? language === 'rust'
-            ? 'number'
-            : 'number'
+          ? 'number'
           : null);
 
     const ccSettings = this.settingsStore?.committed().codeCompletion;
     const caseSensitivity = ccSettings?.caseSensitivity ?? 'none';
     const sortByFrecency = ccSettings?.sortByFrecency ?? true;
 
-    // Rank through Rust CompletionFrecencyScorer when available on desktop, else local scorer.
     if (combined.length > 0 && this.lsp.isDesktopLive()) {
       const candidates = combined.map((c) => ({
         label: c.label,
@@ -592,7 +588,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   ): Promise<EditorHoverCard | null> {
     if (this.lsp.isDesktopLive() && filePath) {
       try {
-        const hover = await this.lsp.requestHover(filePath, toLspPos(pos));
+        const hover = await this.lsp.requestHover(filePath, pos);
         if (hover?.contents) {
           const lines = hover.contents.split('\n');
           const sig = lines[0]?.replace(/^```[a-z]*$/, '').trim() || extractHoverSymbol(text, pos);
@@ -600,8 +596,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
             symbol: extractHoverSymbol(text, pos),
             signature: sig,
             documentation: hover.contents,
-            lineNumber: (hover.range?.start.line ?? pos.line - 1) + 1,
-            column: (hover.range?.start.character ?? pos.column - 1) + 1,
+            lineNumber: hover.range?.start.line ?? pos.line,
+            column: hover.range?.start.column ?? pos.column,
           };
         }
       } catch {
@@ -619,7 +615,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   ): Promise<EditorSignatureHelp | null> {
     if (this.lsp.isDesktopLive() && filePath) {
       try {
-        const help = await this.lsp.requestSignatureHelp(filePath, toLspPos(pos));
+        const help = await this.lsp.requestSignatureHelp(filePath, pos);
         if (help && help.signatures.length > 0) {
           return {
             signatures: help.signatures.map((s) => ({
@@ -650,10 +646,9 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     }
 
     try {
-      const lspPos = toLspPos(pos);
       const lspActions = await this.lsp.requestCodeActionsAt(filePath, {
-        start: lspPos,
-        end: lspPos,
+        start: pos,
+        end: pos,
       });
       const mapped: EditorCodeActionItem[] = lspActions.map((act, idx) => ({
         id: `lsp.action.${idx}`,
@@ -663,7 +658,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
           : act.kind?.startsWith('source')
             ? 'source'
             : 'quickfix',
-        workspaceEdit: act.edit ? fromLspWorkspaceEdit(act.edit) : undefined,
+        workspaceEdit: act.edit ? fromLspWorkspaceEdit(act.edit, act.title) : undefined,
       }));
       return [...mapped, ...base];
     } catch {
@@ -675,19 +670,28 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     text: string,
     filePath: string,
     pos: EditorPosition,
+    mode: EditorPeekMode = 'definition',
   ): Promise<readonly EditorPeekLocation[]> {
     if (this.lsp.isDesktopLive() && filePath) {
       try {
-        const lspPos = toLspPos(pos);
-        const defs = await this.lsp.requestDefinition(filePath, lspPos);
-        const refs = defs.length > 0 ? defs : await this.lsp.requestReferences(filePath, lspPos);
-        if (refs.length > 0) {
+        let locations =
+          mode === 'typeDefinition'
+            ? await this.lsp.requestTypeDefinition(filePath, pos)
+            : mode === 'implementation'
+              ? await this.lsp.requestImplementation(filePath, pos)
+              : mode === 'references'
+                ? await this.lsp.requestReferences(filePath, pos)
+                : await this.lsp.requestDefinition(filePath, pos);
+        if (mode === 'definition' && locations.length === 0) {
+          locations = await this.lsp.requestReferences(filePath, pos);
+        }
+        if (locations.length > 0) {
           const symbolName = extractHoverSymbol(text, pos);
           const activeLines = text.split('\n');
-          return refs.slice(0, 30).map((loc) => {
+          return locations.slice(0, 30).map((loc) => {
             const targetPath = fileUriToPath(loc.uri);
-            const line1 = loc.range.start.line + 1;
-            const col1 = loc.range.start.character + 1;
+            const line1 = loc.range.start.line;
+            const col1 = loc.range.start.column;
             const snippetLines = sameFsPath(loc.uri, filePath)
               ? activeLines
                   .slice(Math.max(0, line1 - 3), Math.min(activeLines.length, line1 + 3))
@@ -712,6 +716,114 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
     return this.fallback.providePeekLocations(text, filePath, pos);
   }
 
+  async prepareRename(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<EditorPrepareRenameResult | null> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return null;
+    }
+    try {
+      const prepared = await this.lsp.requestPrepareRename(filePath, pos);
+      if (!prepared) {
+        return null;
+      }
+      return {
+        range: {
+          start: { line: prepared.range.start.line, column: prepared.range.start.column },
+          end: { line: prepared.range.end.line, column: prepared.range.end.column },
+        },
+        placeholder: prepared.placeholder ?? undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async provideLinkedEditingRanges(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<EditorLinkedEditingRanges | null> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return null;
+    }
+    const res = await this.lsp.requestLinkedEditingRange(filePath, pos);
+    if (!res || res.ranges.length < 2) {
+      return null;
+    }
+    return {
+      ranges: res.ranges.map((r) => ({
+        start: { line: r.start.line, column: r.start.column },
+        end: { line: r.end.line, column: r.end.column },
+      })),
+      wordPattern: res.wordPattern ?? null,
+    };
+  }
+
+  async provideDocumentHighlights(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<readonly EditorDocumentHighlight[]> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return [];
+    }
+    const highlights = await this.lsp.requestDocumentHighlights(filePath, pos);
+    return highlights.map((h) => ({
+      start: { line: h.range.start.line, column: h.range.start.column },
+      end: { line: h.range.end.line, column: h.range.end.column },
+      kind: h.kind,
+    }));
+  }
+
+  async provideFoldingRanges(filePath: string): Promise<readonly EditorFoldingRange[]> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return [];
+    }
+    const ranges = await this.lsp.requestFoldingRanges(filePath);
+    return ranges.map((r) => ({
+      startLine: r.startLine,
+      endLine: r.endLine,
+      kind: r.kind ?? null,
+    }));
+  }
+
+  async provideSelectionRanges(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<EditorSelectionRangeNode | null> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return null;
+    }
+    const ranges = await this.lsp.requestSelectionRanges(filePath, [pos]);
+    const first = ranges[0];
+    return first ? mapSelectionRangeNode(first) : null;
+  }
+
+  async provideDocumentLinks(filePath: string): Promise<readonly EditorDocumentLink[]> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return [];
+    }
+    const links = await this.lsp.requestDocumentLinks(filePath);
+    return links.map((link) => ({
+      start: { line: link.range.start.line, column: link.range.start.column },
+      end: { line: link.range.end.line, column: link.range.end.column },
+      target: link.target ?? null,
+      tooltip: link.tooltip ?? null,
+    }));
+  }
+
+  async refreshSemanticTokens(filePath: string): Promise<boolean> {
+    if (!this.lsp.isDesktopLive() || !filePath) {
+      return false;
+    }
+    try {
+      const tokens = await this.lsp.requestSemanticTokens(filePath);
+      return tokens.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   provideInlayHints(
     text: string,
     language: LanguageId,
@@ -726,15 +838,15 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
         const lineCount = Math.max(1, text.split('\n').length);
         void this.lsp
           .requestInlayHints(filePath, {
-            start: { line: 0, character: 0 },
-            end: { line: lineCount, character: 0 },
+            start: { line: 1, column: 1 },
+            end: { line: lineCount, column: 1 },
           })
           .then((hints) => {
             this.inlayCache.set(
               filePath,
               hints.map((h) => ({
-                lineNumber: h.position.line + 1,
-                column: h.position.character + 1,
+                lineNumber: h.position.line,
+                column: h.position.column,
                 label: h.label,
                 kind: h.kind === 'parameter' ? 'parameter' : 'type',
               })),
@@ -767,7 +879,7 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
             this.lensCache.set(
               filePath,
               lenses.map((l) => ({
-                lineNumber: l.range.start.line + 1,
+                lineNumber: l.range.start.line,
                 label: l.title,
                 commandId: l.command ?? 'editor.peekReferences',
               })),
@@ -784,8 +896,6 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
   }
 
   provideGhostCompletion(): string | null {
-    // Honest desktop & browser behavior: never emit hardcoded demo strings.
-    // Live ghost text is supplied asynchronously by `provideInlineCompletionsAsync`.
     return null;
   }
 
@@ -844,8 +954,8 @@ export class LspEditorIntelligenceProvider implements EditorIntelligenceProvider
       return null;
     }
     try {
-      const edit = await this.lsp.requestRename(filePath, toLspPos(pos), newName);
-      return edit ? fromLspWorkspaceEdit(edit) : null;
+      const edit = await this.lsp.requestRename(filePath, pos, newName);
+      return edit ? fromLspWorkspaceEdit(edit, `Rename to ${newName}`) : null;
     } catch {
       return null;
     }

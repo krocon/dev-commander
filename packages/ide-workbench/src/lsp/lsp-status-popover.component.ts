@@ -24,6 +24,11 @@ const CORE_LSP_ROWS: readonly {
     defaultHint: 'pnpm add -D @vtsls/language-server typescript',
   },
   {
+    kind: 'eslint',
+    label: 'ESLint',
+    defaultHint: 'npm i -g vscode-langservers-extracted',
+  },
+  {
     kind: 'rustAnalyzer',
     label: 'Rust (rust-analyzer)',
     defaultHint: 'rustup component add rust-analyzer',
@@ -132,6 +137,9 @@ const CORE_LSP_ROWS: readonly {
                   <span class="lsp-pop-badge" [attr.data-tone]="row.badgeTone">
                     {{ row.badgeLabel }}
                   </span>
+                  @if (row.status?.positionEncoding; as encoding) {
+                    <span class="lsp-pop-badge" data-tone="muted">{{ encoding }}</span>
+                  }
                 </div>
                 @if (row.binaryOrEnv) {
                   <div class="lsp-pop-meta" [title]="row.binaryOrEnv">{{ row.binaryOrEnv }}</div>
@@ -427,6 +435,11 @@ export class LspStatusPopoverComponent {
       }
 
       let binaryOrEnv = st?.binaryPath ?? null;
+      if (st?.workspaceRoot) {
+        binaryOrEnv = binaryOrEnv
+          ? `${binaryOrEnv} | Root: ${st.workspaceRoot}`
+          : `Root: ${st.workspaceRoot}`;
+      }
       if (spec.kind === 'python' && pyEnv?.selected?.pythonPath) {
         binaryOrEnv = binaryOrEnv
           ? `${binaryOrEnv} | Python: ${pyEnv.selected.pythonPath}`

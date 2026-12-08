@@ -681,6 +681,39 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'navigate.goToImplementation',
+    title: 'Go to Implementation(s)',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Opt+Cmd+B',
+      'webstorm-win-linux': 'Ctrl+Alt+B',
+      vscode: 'Cmd+F12',
+    },
+  },
+  {
+    id: 'navigate.callHierarchy',
+    title: 'Call Hierarchy',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+Opt+H',
+      'webstorm-win-linux': 'Ctrl+Alt+H',
+      vscode: 'Shift+Alt+H',
+    },
+  },
+  {
+    id: 'navigate.typeHierarchy',
+    title: 'Type Hierarchy',
+    category: 'Navigate',
+    when: 'editor',
+    shortcuts: {
+      'webstorm-macos': 'Ctrl+H',
+      'webstorm-win-linux': 'Ctrl+H',
+      vscode: '',
+    },
+  },
+  {
     id: 'navigate.goToRelatedFile',
     title: 'Go to Related File (Test <-> Implementation)',
     category: 'Navigate',

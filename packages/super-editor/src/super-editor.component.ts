@@ -86,6 +86,8 @@ import {
   EditorCompletionItem,
   EditorCompletionRequestOptions,
   EditorCoverageLine,
+  EditorDocumentHighlight,
+  EditorDocumentLink,
   EditorGitFileStatus,
   EditorGitHunk,
   EditorHoverCard,
@@ -95,6 +97,7 @@ import {
   EditorInlineDebugValue,
   EditorInlineDiagnostic,
   EditorPeekLocation,
+  EditorPeekMode,
   EditorRemotePresence,
   EditorSignatureHelp,
   EditorTabActionEvent,
@@ -2428,6 +2431,93 @@ const IS_MAC =
       color: var(--ed-text);
     }
 
+    .syn-sem-namespace {
+      color: var(--syn-sem-namespace, var(--syn-type));
+    }
+    .syn-sem-type {
+      color: var(--syn-sem-type, var(--syn-type));
+    }
+    .syn-sem-class {
+      color: var(--syn-sem-class, var(--syn-type));
+    }
+    .syn-sem-enum {
+      color: var(--syn-sem-enum, var(--syn-type));
+    }
+    .syn-sem-interface {
+      color: var(--syn-sem-interface, var(--syn-type));
+      font-style: italic;
+    }
+    .syn-sem-struct {
+      color: var(--syn-sem-struct, var(--syn-type));
+    }
+    .syn-sem-type-parameter {
+      color: var(--syn-sem-type-parameter, var(--syn-type));
+    }
+    .syn-sem-parameter {
+      color: var(--syn-sem-parameter, var(--syn-property));
+    }
+    .syn-sem-variable {
+      color: var(--syn-sem-variable, var(--ed-text));
+    }
+    .syn-sem-property {
+      color: var(--syn-sem-property, var(--syn-property));
+    }
+    .syn-sem-enum-member {
+      color: var(--syn-sem-enum-member, var(--syn-number));
+    }
+    .syn-sem-event {
+      color: var(--syn-sem-event, var(--syn-property));
+    }
+    .syn-sem-function {
+      color: var(--syn-sem-function, var(--syn-function));
+    }
+    .syn-sem-method {
+      color: var(--syn-sem-method, var(--syn-function));
+    }
+    .syn-sem-macro {
+      color: var(--syn-sem-macro, var(--syn-keyword));
+    }
+    .syn-sem-decorator {
+      color: var(--syn-sem-decorator, var(--syn-keyword));
+    }
+    .syn-mod-deprecated {
+      text-decoration: line-through;
+      color: var(--syn-sem-deprecated, var(--syn-comment));
+      opacity: 0.78;
+    }
+    .syn-mod-readonly {
+      font-weight: 500;
+    }
+    .syn-mod-static,
+    .syn-mod-abstract {
+      font-style: italic;
+    }
+    .syn-mod-declaration {
+      font-weight: 500;
+    }
+    .se-doc-hl-text {
+      background: color-mix(in srgb, var(--dc-accent) 16%, transparent);
+      border-radius: 2px;
+    }
+    .se-doc-hl-read {
+      background: color-mix(in srgb, var(--dc-accent) 22%, transparent);
+      border-radius: 2px;
+    }
+    .se-doc-hl-write {
+      background: color-mix(in srgb, var(--dc-warning) 24%, transparent);
+      border-radius: 2px;
+    }
+    .se-linked-edit {
+      background: color-mix(in srgb, var(--dc-accent) 14%, transparent);
+      outline: 1px solid color-mix(in srgb, var(--dc-accent) 55%, transparent);
+      border-radius: 2px;
+    }
+    .se-doc-link {
+      text-decoration: underline;
+      text-decoration-color: var(--dc-accent);
+      cursor: pointer;
+    }
+
     .deco-error {
       color: var(--ed-diag-error, inherit);
       background: var(--ed-diag-error-bg, transparent);
@@ -2743,6 +2833,7 @@ export class SuperEditorComponent {
   readonly tabActionRequested = output<EditorTabActionEvent>();
   readonly resumeFollow = output<void>();
   readonly workspaceEditRequested = output<EditorWorkspaceEditPayload>();
+  readonly documentLinkActivated = output<EditorDocumentLink>();
   readonly aiCodeActionRequested = output<{
     readonly filePath: string;
     readonly line: number;
@@ -2793,6 +2884,20 @@ export class SuperEditorComponent {
   readonly secondaryBracketSpans = signal<readonly BracketColorSpan[]>([]);
   readonly minimapLinesState = signal<readonly string[]>([]);
   readonly backendFoldRanges = signal<readonly FoldRange[]>([]);
+  readonly lspFoldRanges = signal<readonly FoldRange[]>([]);
+  readonly documentHighlights = signal<readonly EditorDocumentHighlight[]>([]);
+  readonly linkedEditingRanges = signal<
+    readonly { readonly start: EditorPosition; readonly end: EditorPosition }[]
+  >([]);
+  readonly documentLinks = signal<readonly EditorDocumentLink[]>([]);
+  private caretIntelligenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private caretIntelligenceSeq = 0;
+  private semanticRefreshSeq = 0;
+  private selectionRangeHistory: {
+    readonly bufferId: string;
+    readonly anchor: EditorPosition;
+    readonly head: EditorPosition;
+  }[] = [];
   readonly hoverAnchorLeftPx = signal<number | null>(null);
   readonly hoverAnchorTopPx = signal<number | null>(null);
   readonly peekAnchorLine = signal<number | null>(null);
@@ -3135,6 +3240,8 @@ export class SuperEditorComponent {
   });
 
   readonly foldRanges = computed<readonly FoldRange[]>(() => {
+    const fromLsp = this.lspFoldRanges();
+    if (fromLsp.length > 0) return fromLsp;
     const fromBackend = this.backendFoldRanges();
     if (fromBackend.length > 0) return fromBackend;
     const frame = this.primaryFrame();
@@ -3291,6 +3398,9 @@ export class SuperEditorComponent {
       inlineDebugValues: this.inlineDebugValues(),
       inlineDiagnostics: this.inlineDiagnostics(),
       remotePresences: this.remotePresences(),
+      documentHighlights: this.largeFileMode() ? [] : this.documentHighlights(),
+      linkedEditingRanges: this.largeFileMode() ? [] : this.linkedEditingRanges(),
+      documentLinks: this.largeFileMode() ? [] : this.documentLinks(),
       activeDebugLine: this.activeDebugLine(),
       codeLenses: this.activeCodeLenses(),
       inlayHints: this.activeInlayHints(),
@@ -3644,10 +3754,24 @@ export class SuperEditorComponent {
       }
       this.scheduleCompletionItemResolve(idx);
     });
+    effect(() => {
+      const buf = this.activeBuffer();
+      const frame = this.primaryFrame();
+      if (!buf?.path || !frame || this.largeFileMode()) {
+        this.documentHighlights.set([]);
+        this.linkedEditingRanges.set([]);
+        return;
+      }
+      this.scheduleCaretIntelligenceRefresh(buf.path, frame.caret);
+    });
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.dragMode = 'none';
       this.stopDragAutoScroll();
+      if (this.caretIntelligenceTimer !== null) {
+        clearTimeout(this.caretIntelligenceTimer);
+        this.caretIntelligenceTimer = null;
+      }
       if (this.readOnlyHintTimer !== null) {
         clearTimeout(this.readOnlyHintTimer);
         this.readOnlyHintTimer = null;
@@ -3937,6 +4061,11 @@ export class SuperEditorComponent {
     this.primaryFirstCol.set(savedScroll?.firstCol ?? 0);
     this.collapsedFoldStarts.set(new Set());
     this.backendFoldRanges.set([]);
+    this.lspFoldRanges.set([]);
+    this.documentHighlights.set([]);
+    this.linkedEditingRanges.set([]);
+    this.documentLinks.set([]);
+    this.selectionRangeHistory = [];
     this.primaryBracketSpans.set([]);
     this.minimapLinesState.set([]);
     this.activeHunkPeek.set(null);
@@ -4110,6 +4239,11 @@ export class SuperEditorComponent {
     this.minimapLinesState.set([]);
     this.collapsedFoldStarts.set(new Set());
     this.backendFoldRanges.set([]);
+    this.lspFoldRanges.set([]);
+    this.documentHighlights.set([]);
+    this.linkedEditingRanges.set([]);
+    this.documentLinks.set([]);
+    this.selectionRangeHistory = [];
     this.primaryBracketSpans.set([]);
     this.searchMatches.set([]);
     this.activeHunkPeek.set(null);
@@ -4371,6 +4505,12 @@ export class SuperEditorComponent {
   async executeOperation(op: EditOperation, pane: EditorViewId = this.activePane()): Promise<void> {
     const id = this.bufferIdForPane(pane);
     if (!id) return;
+    if (op === 'expandWordSelection' && pane === 'primary') {
+      const expanded = await this.expandSelection();
+      if (expanded) {
+        return;
+      }
+    }
     if (!READ_ONLY_ALLOWED_OPS.has(op) && !this.guardWritable()) return;
     const frame = await this.backend.runOperation(id, op, this.viewIdForPane(pane));
     if (READ_ONLY_ALLOWED_OPS.has(op)) {
@@ -4574,10 +4714,63 @@ export class SuperEditorComponent {
     return this.insertTextAtCaret(replacement);
   }
 
+  async expandSelection(): Promise<boolean> {
+    const id = this.activeBufferId();
+    const frame = this.primaryFrame();
+    const filePath = this.activeBuffer()?.path ?? null;
+    if (!id || !frame) return false;
+    const primary = frame.carets[0] ?? { anchor: frame.caret, head: frame.caret };
+    if (!filePath || !this.intelligence.provideSelectionRanges) {
+      return false;
+    }
+    try {
+      const root = await this.intelligence.provideSelectionRanges(filePath, frame.caret);
+      if (!root) {
+        return false;
+      }
+      const [curStart, curEnd] =
+        compareEditorPos(primary.anchor, primary.head) <= 0
+          ? [primary.anchor, primary.head]
+          : [primary.head, primary.anchor];
+      let node: typeof root | null | undefined = root;
+      while (node) {
+        const strictlyLarger =
+          compareEditorPos(node.start, curStart) <= 0 &&
+          compareEditorPos(node.end, curEnd) >= 0 &&
+          (compareEditorPos(node.start, curStart) < 0 || compareEditorPos(node.end, curEnd) > 0);
+        if (strictlyLarger) {
+          this.selectionRangeHistory.push({
+            bufferId: id,
+            anchor: primary.anchor,
+            head: primary.head,
+          });
+          const next = await this.backend.setSelection(id, node.start, node.end, 'primary');
+          this.primaryFrame.set(next);
+          return true;
+        }
+        node = node.parent;
+      }
+    } catch {
+      // Fall back to local word expansion.
+    }
+    return false;
+  }
+
   async shrinkSelection(): Promise<boolean> {
     const id = this.activeBufferId();
     const frame = this.primaryFrame();
     if (!id || !frame) return false;
+    while (this.selectionRangeHistory.length > 0) {
+      const prev = this.selectionRangeHistory.pop()!;
+      if (prev.bufferId !== id) continue;
+      const collapsed =
+        prev.anchor.line === prev.head.line && prev.anchor.column === prev.head.column;
+      const next = collapsed
+        ? await this.backend.setCaret(id, prev.head, 'primary')
+        : await this.backend.setSelection(id, prev.anchor, prev.head, 'primary');
+      this.primaryFrame.set(next);
+      return true;
+    }
     const next = await this.backend.setCaret(id, frame.caret);
     this.primaryFrame.set(next);
     return true;
@@ -6022,7 +6215,7 @@ export class SuperEditorComponent {
     }
   }
 
-  async openPeekDefinition(): Promise<void> {
+  async openPeekDefinition(mode: EditorPeekMode = 'definition'): Promise<void> {
     const frame = this.primaryFrame();
     const buf = this.activeBuffer();
     if (!frame || !buf) return;
@@ -6031,8 +6224,17 @@ export class SuperEditorComponent {
       text,
       buf.path ?? buf.title,
       frame.caret,
+      mode,
     );
-    this.peekTitle.set(`Peek Definition / References`);
+    const title =
+      mode === 'typeDefinition'
+        ? 'Peek Type Definition'
+        : mode === 'implementation'
+          ? 'Peek Implementations'
+          : mode === 'references'
+            ? 'Peek References'
+            : 'Peek Definition / References';
+    this.peekTitle.set(title);
     this.peekAnchorLine.set(frame.caret.line);
     this.peekLocations.set(locs);
   }
@@ -6063,10 +6265,39 @@ export class SuperEditorComponent {
     if (!frame) return;
     const line = this.activeBufferFullText().split('\n')[frame.caret.line - 1] ?? '';
     const bounds = findWordBoundsAt(line, frame.caret.column);
-    const word = line.slice(bounds.startCol - 1, bounds.endCol - 1).trim();
-    if (!word) return;
-    this.inlineRenameOriginal = word;
-    this.inlineRenameDraft.set(word);
+    const fallbackWord = line.slice(bounds.startCol - 1, bounds.endCol - 1).trim();
+    const filePath = this.activeBuffer()?.path ?? null;
+
+    if (filePath && this.intelligence.prepareRename) {
+      void this.intelligence
+        .prepareRename(filePath, frame.caret)
+        .then((prepared) => {
+          if (this.destroyed) return;
+          if (prepared) {
+            const placeholder = prepared.placeholder?.trim() || fallbackWord;
+            if (!placeholder) return;
+            this.inlineRenameOriginal = placeholder;
+            this.inlineRenameDraft.set(placeholder);
+            this.inlineRenameOpen.set(true);
+          } else if (fallbackWord) {
+            this.inlineRenameOriginal = fallbackWord;
+            this.inlineRenameDraft.set(fallbackWord);
+            this.inlineRenameOpen.set(true);
+          }
+        })
+        .catch(() => {
+          if (!this.destroyed && fallbackWord) {
+            this.inlineRenameOriginal = fallbackWord;
+            this.inlineRenameDraft.set(fallbackWord);
+            this.inlineRenameOpen.set(true);
+          }
+        });
+      return;
+    }
+
+    if (!fallbackWord) return;
+    this.inlineRenameOriginal = fallbackWord;
+    this.inlineRenameDraft.set(fallbackWord);
     this.inlineRenameOpen.set(true);
   }
 
@@ -6162,11 +6393,16 @@ export class SuperEditorComponent {
       }
     }
 
+    const hasResourceOps = (payload.resourceOperations?.length ?? 0) > 0;
+    if (hasResourceOps) {
+      this.workspaceEditRequested.emit(payload);
+      return;
+    }
     if (localEdits.length > 0) {
       await this.applyTextEditsToActiveBuffer(activeBufferId, localEdits);
     }
     if (Object.keys(remoteChanges).length > 0) {
-      this.workspaceEditRequested.emit({ changes: remoteChanges });
+      this.workspaceEditRequested.emit({ changes: remoteChanges, label: payload.label });
     }
   }
 
@@ -6451,13 +6687,18 @@ export class SuperEditorComponent {
       }
     }
 
-    // Cmd/Ctrl+Click -> Go to / Peek definition
+    // Cmd/Ctrl+Click -> Document Link or Go to / Peek definition
     if (
       pane === 'primary' &&
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       !event.shiftKey
     ) {
+      const clickedLink = this.findDocumentLinkAt(pos);
+      if (clickedLink) {
+        this.documentLinkActivated.emit(clickedLink);
+        return;
+      }
       void this.backend.setCaret(id, pos, viewId).then((f) => {
         this.setFrameForPane(pane, f);
         return this.openPeekDefinition();
@@ -7871,6 +8112,12 @@ export class SuperEditorComponent {
             this.dismissSnippetSession();
           }
         }
+        if (pane === 'primary' && !this.activeSnippetSession()) {
+          const linkedApplied = await this.tryApplyLinkedEdit(id, 'deleteBackward', '', viewId);
+          if (linkedApplied) {
+            return;
+          }
+        }
         const f = await this.backend.deleteBackward(id, viewId);
         this.applyMutatedFrame(pane, id, f);
         if (pane === 'primary') {
@@ -7918,6 +8165,12 @@ export class SuperEditorComponent {
               return;
             }
             this.dismissSnippetSession();
+          }
+        }
+        if (pane === 'primary' && !this.activeSnippetSession()) {
+          const linkedApplied = await this.tryApplyLinkedEdit(id, 'deleteForward', '', viewId);
+          if (linkedApplied) {
+            return;
           }
         }
         const f = await this.backend.deleteForward(id, viewId);
@@ -8401,6 +8654,13 @@ export class SuperEditorComponent {
         }
       }
 
+      if (pane === 'primary' && !this.activeSnippetSession()) {
+        const linkedApplied = await this.tryApplyLinkedEdit(id, 'insert', text, viewId);
+        if (linkedApplied) {
+          return;
+        }
+      }
+
       // Check for 0 ms client-side ghost continuation slicing before inserting text.
       const prevGhostCandidates =
         pane === 'primary' && this.activeGhostText() ? this.ghostCandidates() : [];
@@ -8549,6 +8809,60 @@ export class SuperEditorComponent {
         // Ignore if buffer closed concurrently.
       }
     }
+    const activePath = this.activeBuffer()?.path ?? null;
+    if (activePath) {
+      if (this.intelligence.provideFoldingRanges) {
+        void this.intelligence
+          .provideFoldingRanges(activePath)
+          .then((lspFolds) => {
+            if (!this.destroyed && this.activeBufferId() === id) {
+              this.lspFoldRanges.set(
+                lspFolds.map((f) => ({
+                  startLine: f.startLine,
+                  endLine: f.endLine,
+                  kind:
+                    f.kind === 'comment'
+                      ? 'comment'
+                      : f.kind === 'imports'
+                        ? 'imports'
+                        : f.kind === 'region'
+                          ? 'region'
+                          : 'block',
+                  label: f.kind ?? 'region',
+                  collapsed: false,
+                })),
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (this.intelligence.provideDocumentLinks) {
+        void this.intelligence
+          .provideDocumentLinks(activePath)
+          .then((links) => {
+            if (!this.destroyed && this.activeBufferId() === id) {
+              this.documentLinks.set(links);
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (this.intelligence.refreshSemanticTokens) {
+        const semSeq = ++this.semanticRefreshSeq;
+        void this.intelligence
+          .refreshSemanticTokens(activePath)
+          .then((updated) => {
+            if (
+              updated &&
+              !this.destroyed &&
+              semSeq === this.semanticRefreshSeq &&
+              this.activeBufferId() === id
+            ) {
+              void this.refreshPrimaryFrame();
+            }
+          })
+          .catch(() => undefined);
+      }
+    }
     // Only materialize full text when Markdown/SVG preview or lightweight client features need it.
     const needsFullText =
       this.isMarkdownActiveBuffer() ||
@@ -8678,6 +8992,156 @@ export class SuperEditorComponent {
     } catch {
       this.searchMatches.set([]);
     }
+  }
+
+  private scheduleCaretIntelligenceRefresh(filePath: string, pos: EditorPosition): void {
+    if (
+      !this.intelligence.provideDocumentHighlights &&
+      !this.intelligence.provideLinkedEditingRanges
+    ) {
+      return;
+    }
+    if (this.caretIntelligenceTimer !== null) {
+      clearTimeout(this.caretIntelligenceTimer);
+    }
+    const seq = ++this.caretIntelligenceSeq;
+    this.caretIntelligenceTimer = setTimeout(() => {
+      this.caretIntelligenceTimer = null;
+      if (this.destroyed || seq !== this.caretIntelligenceSeq) return;
+      if (this.intelligence.provideDocumentHighlights) {
+        void this.intelligence
+          .provideDocumentHighlights(filePath, pos)
+          .then((items) => {
+            if (!this.destroyed && seq === this.caretIntelligenceSeq) {
+              this.documentHighlights.set(items);
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (this.intelligence.provideLinkedEditingRanges) {
+        void this.intelligence
+          .provideLinkedEditingRanges(filePath, pos)
+          .then((res) => {
+            if (!this.destroyed && seq === this.caretIntelligenceSeq) {
+              this.linkedEditingRanges.set(res && res.ranges.length >= 2 ? res.ranges : []);
+            }
+          })
+          .catch(() => undefined);
+      }
+    }, 140);
+  }
+
+  private findDocumentLinkAt(pos: EditorPosition): EditorDocumentLink | null {
+    for (const link of this.documentLinks()) {
+      const afterStart =
+        pos.line > link.start.line ||
+        (pos.line === link.start.line && pos.column >= link.start.column);
+      const beforeEnd =
+        pos.line < link.end.line || (pos.line === link.end.line && pos.column <= link.end.column);
+      if (afterStart && beforeEnd) {
+        return link;
+      }
+    }
+    return null;
+  }
+
+  private async tryApplyLinkedEdit(
+    bufferId: string,
+    op: 'insert' | 'deleteBackward' | 'deleteForward',
+    insertText: string,
+    viewId: EditorViewId,
+  ): Promise<boolean> {
+    const ranges = this.linkedEditingRanges();
+    if (ranges.length < 2 || !this.backend.applyBatchEdits) {
+      return false;
+    }
+    if (op === 'insert' && (!insertText || /[\r\n\s]/.test(insertText))) {
+      return false;
+    }
+    const frame = this.primaryFrame();
+    const caret = frame?.carets[0];
+    if (!frame || !caret || frame.carets.length !== 1) {
+      return false;
+    }
+    const [selStart, selEnd] =
+      compareEditorPos(caret.anchor, caret.head) <= 0
+        ? [caret.anchor, caret.head]
+        : [caret.head, caret.anchor];
+    if (selStart.line !== selEnd.line) {
+      return false;
+    }
+    const primaryIdx = ranges.findIndex(
+      (r) =>
+        r.start.line === r.end.line &&
+        r.start.line === selStart.line &&
+        selStart.column >= r.start.column &&
+        selEnd.column <= r.end.column,
+    );
+    if (primaryIdx < 0) {
+      return false;
+    }
+    const primary = ranges[primaryIdx]!;
+    const relStart = selStart.column - primary.start.column;
+    const relEnd = selEnd.column - primary.start.column;
+    const primaryLen = primary.end.column - primary.start.column;
+
+    let editRelStart = relStart;
+    let editRelEnd = relEnd;
+    let replacement = insertText;
+    if (op === 'deleteBackward') {
+      if (relStart === relEnd) {
+        if (relStart <= 0) return false;
+        editRelStart = relStart - 1;
+        editRelEnd = relStart;
+      }
+      replacement = '';
+    } else if (op === 'deleteForward') {
+      if (relStart === relEnd) {
+        if (relStart >= primaryLen) return false;
+        editRelStart = relStart;
+        editRelEnd = relStart + 1;
+      }
+      replacement = '';
+    }
+
+    const insertedCpLen = Array.from(replacement).length;
+    const delta = insertedCpLen - (editRelEnd - editRelStart);
+    const edits: BatchTextEdit[] = [];
+    for (const r of ranges) {
+      if (r.start.line !== r.end.line) return false;
+      const rLen = r.end.column - r.start.column;
+      if (editRelEnd > rLen) return false;
+      edits.push({
+        start: { line: r.start.line, column: r.start.column + editRelStart },
+        end: { line: r.start.line, column: r.start.column + editRelEnd },
+        newText: replacement,
+      });
+    }
+
+    const updatedFrame = await this.backend.applyBatchEdits(bufferId, edits, primaryIdx, viewId);
+    let sameLineShift = 0;
+    const nextRanges = ranges.map((r) => {
+      const priorShift = r.start.line === primary.start.line ? sameLineShift : 0;
+      const shiftedStart = { line: r.start.line, column: r.start.column + priorShift };
+      const shiftedEnd = {
+        line: r.end.line,
+        column: Math.max(shiftedStart.column, r.end.column + priorShift + delta),
+      };
+      if (r.start.line === primary.start.line) {
+        sameLineShift += delta;
+      }
+      return { start: shiftedStart, end: shiftedEnd };
+    });
+    const nextPrimary = nextRanges[primaryIdx]!;
+    const nextCaret: EditorPosition = {
+      line: nextPrimary.start.line,
+      column: nextPrimary.start.column + editRelStart + insertedCpLen,
+    };
+    const positioned = await this.backend.setCaret(bufferId, nextCaret, viewId);
+    this.linkedEditingRanges.set(nextRanges);
+    this.applyMutatedFrame('primary', bufferId, positioned ?? updatedFrame);
+    await this.syncActiveBufferText();
+    return true;
   }
 
   private async refreshBufferList(): Promise<void> {

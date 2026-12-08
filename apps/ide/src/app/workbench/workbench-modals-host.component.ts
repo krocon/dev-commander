@@ -2,6 +2,7 @@ import { Component, ElementRef, effect, inject, viewChild } from '@angular/core'
 import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
 import { FrameworkGeneratorComponent } from '@dev-commander/ide-workbench/frameworks';
 import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
+import { WorkspaceEditPreviewModalComponent } from '@dev-commander/ide-workbench/lsp';
 import {
   RecentLocationsComponent,
   SwitcherModalComponent,
@@ -41,6 +42,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     SettingsDialogComponent,
     SwitcherModalComponent,
     ToastHostComponent,
+    WorkspaceEditPreviewModalComponent,
     WorkspaceTrustPromptComponent,
   ],
   host: { style: 'display: contents' },
@@ -60,6 +62,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     }
 
     <dc-workspace-trust-prompt />
+    <dc-workspace-edit-preview-modal />
 
     <dc-modal-dialog
       [open]="wb.unsavedCloseModalOpen()"

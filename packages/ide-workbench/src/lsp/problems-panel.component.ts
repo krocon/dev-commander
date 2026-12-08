@@ -96,7 +96,7 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
             type="button"
             class="dc-action-btn"
             [disabled]="lsp.loading()"
-            (click)="lsp.refresh()"
+            (click)="lsp.refreshWithPullDiagnostics()"
           >
             <dc-icon name="refresh" [size]="13" [spin]="lsp.loading()" />
             <span>Refresh</span>
@@ -110,16 +110,22 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
           <span class="dc-server-empty">No active language servers detected.</span>
         } @else {
           <div class="dc-server-pills">
-            @for (server of lsp.servers(); track server.kind) {
+            @for (server of lsp.servers(); track server.kind + ':' + (server.workspaceRoot ?? '')) {
               <div
                 class="dc-server-pill"
                 [attr.data-state]="server.state"
-                [title]="server.binaryPath ?? server.message ?? server.name"
+                [title]="
+                  (server.binaryPath ?? server.message ?? server.name) +
+                  (server.positionEncoding ? ' [' + server.positionEncoding + ']' : '')
+                "
               >
                 <span class="dc-server-dot" aria-hidden="true"></span>
                 <span class="dc-server-name">{{ server.name }}</span>
                 <span class="dc-server-state">
                   {{ formatState(server.state) }}
+                  @if (server.positionEncoding) {
+                    <span>({{ server.positionEncoding }})</span>
+                  }
                   @if (server.progress; as progress) {
                     @if (
                       !progress.done &&
@@ -216,8 +222,8 @@ const SEVERITY_CHIPS: readonly SeverityChipDescriptor[] = [
         <aside class="dc-quickfix-bar" aria-label="Selected problem details and quick fixes">
           <div class="dc-selected-meta">
             <span class="dc-selected-location">
-              {{ formatFile(selected.uri) }}:{{ selected.range.start.line + 1 }}:{{
-                selected.range.start.character + 1
+              {{ formatFile(selected.uri) }}:{{ selected.range.start.line }}:{{
+                selected.range.start.column
               }}
             </span>
             <span class="dc-selected-message">{{ selected.message }}</span>
@@ -711,9 +717,9 @@ export class ProblemsPanelComponent implements OnInit {
     const rows = this.lsp.filteredDiagnostics().map((diag) => ({
       severity: formatSeverityLabel(diag.severity).toUpperCase(),
       file: formatDiagnosticFileName(diag.uri),
-      location: `${diag.range.start.line + 1}:${diag.range.start.character + 1}`,
+      location: `${diag.range.start.line}:${diag.range.start.column}`,
       message: diag.message,
-      source: diag.source ?? '-',
+      source: diag.source ?? diag.serverKind ?? '-',
       code: diag.code ?? '-',
       path: formatDiagnosticRelativePath(diag.uri, workspaceRoot),
     }));

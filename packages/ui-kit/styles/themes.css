@@ -110,6 +110,16 @@
   --syn-sem-type-parameter: var(--syn-type);
   --syn-sem-macro: var(--syn-keyword);
   --syn-sem-namespace: var(--syn-type);
+  --syn-sem-type: var(--syn-type);
+  --syn-sem-class: var(--syn-type);
+  --syn-sem-enum: var(--syn-type);
+  --syn-sem-interface: var(--syn-type);
+  --syn-sem-struct: var(--syn-type);
+  --syn-sem-variable: var(--ed-text);
+  --syn-sem-event: var(--syn-property);
+  --syn-sem-function: var(--syn-function);
+  --syn-sem-method: var(--syn-function);
+  --syn-sem-decorator: var(--syn-keyword);
   --syn-sem-readonly: var(--syn-number);
   --syn-sem-deprecated: var(--syn-comment);
 

@@ -93,6 +93,9 @@ import { renderMarkdownGfm } from './structured-modes';
               @if (secondaryLabel(item); as desc) {
                 <span class="ov-comp-detail">{{ desc }}</span>
               }
+              @if (item.sourceLabel; as src) {
+                <span class="ov-comp-source" [title]="'Source: ' + src">{{ src }}</span>
+              }
             </button>
           }
         </div>
@@ -262,6 +265,18 @@ import { renderMarkdownGfm } from './structured-modes';
       white-space: nowrap;
       flex-shrink: 1;
       max-width: 130px;
+    }
+
+    .ov-comp-source {
+      padding: 0 4px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface-alt);
+      color: var(--dc-text-muted);
+      font-family: var(--dc-font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      flex-shrink: 0;
     }
 
     .ov-comp-footer {

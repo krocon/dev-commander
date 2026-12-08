@@ -138,6 +138,7 @@ export interface ColorSchemeOverrideDocument {
 
 export type PackageManagerKind = 'pnpm' | 'npm' | 'yarn';
 export type TsServerMode = 'bundled' | 'workspace' | 'disabled';
+export type LspFormattingPriorityMode = 'primaryFirst' | 'linterFirst';
 export type SqlDialectKind = 'postgresql' | 'sqlite' | 'mysql';
 export type DefaultShellKind = 'zsh' | 'bash' | 'pwsh';
 export type TerminalCursorShape = 'block' | 'bar' | 'underline';
@@ -148,6 +149,7 @@ export interface LanguagesAndToolsSettings {
   readonly packageManagerPath: string;
   readonly nodePath: string;
   readonly tsServerMode: TsServerMode;
+  readonly lspFormattingPriority?: LspFormattingPriorityMode;
   readonly rustAnalyzerPath: string;
   readonly sqlDefaultDialect: SqlDialectKind;
   readonly dockerSocket: string;
@@ -1358,6 +1360,7 @@ export const DEFAULT_LANGUAGES_AND_TOOLS_SETTINGS: LanguagesAndToolsSettings = {
   packageManagerPath: '/usr/local/bin/pnpm',
   nodePath: '/usr/local/bin/node',
   tsServerMode: 'workspace',
+  lspFormattingPriority: 'primaryFirst',
   rustAnalyzerPath: 'rust-analyzer',
   sqlDefaultDialect: 'postgresql',
   dockerSocket: '/var/run/docker.sock',

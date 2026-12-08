@@ -1733,8 +1733,8 @@ describe('Dev Commander Post-Install Usability, Functional & Wave-5 Audit Suite'
             'file:///workspace/src/a.ts': [
               {
                 range: {
-                  start: { line: 0, character: 0 },
-                  end: { line: 1, character: 0 },
+                  start: { line: 1, column: 1 },
+                  end: { line: 2, column: 1 },
                 },
                 newText: '',
               },

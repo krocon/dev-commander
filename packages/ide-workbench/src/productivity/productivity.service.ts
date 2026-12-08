@@ -7,11 +7,14 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { LspCallHierarchyResult, LspPosition, LspTypeHierarchyResult } from '../lsp/lsp.models';
+import { LspService, fileUriToPath, formatDiagnosticRelativePath } from '../lsp/lsp.service';
 import {
   ActionsOnSaveConfig,
   ActionsOnSaveResult,
   CallHierarchyDirection,
   EditorMacro,
+  HierarchyMode,
   HierarchyNode,
   KeystrokeHudEvent,
   MacroActionStep,
@@ -1072,7 +1075,13 @@ export class ProductivityService {
     return counts;
   });
 
-  // --- Call & Type Hierarchies (Prompt 029) ---
+  // --- Call & Type Hierarchies (Prompt 029 & Prompt 018 live LSP) ---
+  private readonly lspService = inject(LspService, { optional: true });
+  private lastLspCallHierarchy: LspCallHierarchyResult | null = null;
+  private lastLspTypeHierarchy: LspTypeHierarchyResult | null = null;
+  readonly requestedHierarchyMode = signal<HierarchyMode | null>(null);
+  readonly requestedHierarchySeq = signal<number>(0);
+
   readonly callHierarchyDirection = signal<CallHierarchyDirection>('incoming');
   readonly callHierarchyTarget = signal<string>(this.backend ? '' : 'openWorkbenchTab');
   readonly callHierarchy = signal<readonly HierarchyNode[]>(
@@ -1743,14 +1752,74 @@ export class ProductivityService {
     });
   }
 
-  // --- Call & Type Hierarchy API (Prompt 029) ---
+  // --- Call & Type Hierarchy API (Prompt 029 & Prompt 018 live LSP) ---
+  async loadCallHierarchyAt(
+    filePath: string,
+    position: LspPosition,
+    direction?: CallHierarchyDirection,
+  ): Promise<void> {
+    const nextDir = direction ?? this.callHierarchyDirection();
+    this.callHierarchyDirection.set(nextDir);
+    this.requestedHierarchyMode.set('call');
+    this.requestedHierarchySeq.update((v) => v + 1);
+    if (!filePath || !this.lspService?.isDesktopLive()) {
+      this.loadCallHierarchy(this.callHierarchyTarget(), nextDir);
+      return;
+    }
+    const result = await this.lspService.requestCallHierarchy(filePath, position);
+    this.lastLspCallHierarchy = result;
+    if (result.root) {
+      this.callHierarchyTarget.set(result.root.name);
+      this.callHierarchy.set(
+        projectLspCallHierarchy(result, nextDir, this.lspService.workspaceRoot()),
+      );
+    } else {
+      this.callHierarchy.set([]);
+    }
+  }
+
+  async loadTypeHierarchyAt(
+    filePath: string,
+    position: LspPosition,
+    direction?: TypeHierarchyDirection,
+  ): Promise<void> {
+    const nextDir = direction ?? this.typeHierarchyDirection();
+    this.typeHierarchyDirection.set(nextDir);
+    this.requestedHierarchyMode.set('type');
+    this.requestedHierarchySeq.update((v) => v + 1);
+    if (!filePath || !this.lspService?.isDesktopLive()) {
+      this.loadTypeHierarchy(this.typeHierarchyTarget(), nextDir);
+      return;
+    }
+    const result = await this.lspService.requestTypeHierarchy(filePath, position);
+    this.lastLspTypeHierarchy = result;
+    if (result.root) {
+      this.typeHierarchyTarget.set(result.root.name);
+      this.typeHierarchy.set(
+        projectLspTypeHierarchy(result, nextDir, this.lspService.workspaceRoot()),
+      );
+    } else {
+      this.typeHierarchy.set([]);
+    }
+  }
+
   loadCallHierarchy(symbolName: string, direction?: CallHierarchyDirection): void {
     const nextDir = direction ?? this.callHierarchyDirection();
     const cleaned = symbolName.trim() || this.callHierarchyTarget();
     this.callHierarchyTarget.set(cleaned);
     this.callHierarchyDirection.set(nextDir);
     if (this.backend) {
-      this.callHierarchy.set([]);
+      if (this.lastLspCallHierarchy?.root && this.lastLspCallHierarchy.root.name === cleaned) {
+        this.callHierarchy.set(
+          projectLspCallHierarchy(
+            this.lastLspCallHierarchy,
+            nextDir,
+            this.lspService?.workspaceRoot(),
+          ),
+        );
+      } else {
+        this.callHierarchy.set([]);
+      }
       return;
     }
     this.callHierarchy.set(buildCallHierarchyTree(cleaned, nextDir));
@@ -1766,7 +1835,17 @@ export class ProductivityService {
     this.typeHierarchyTarget.set(cleaned);
     this.typeHierarchyDirection.set(nextDir);
     if (this.backend) {
-      this.typeHierarchy.set([]);
+      if (this.lastLspTypeHierarchy?.root && this.lastLspTypeHierarchy.root.name === cleaned) {
+        this.typeHierarchy.set(
+          projectLspTypeHierarchy(
+            this.lastLspTypeHierarchy,
+            nextDir,
+            this.lspService?.workspaceRoot(),
+          ),
+        );
+      } else {
+        this.typeHierarchy.set([]);
+      }
       return;
     }
     this.typeHierarchy.set(buildTypeHierarchyTree(cleaned, nextDir));
@@ -2077,4 +2156,97 @@ export class ProductivityService {
     this.idCounter += 1;
     return `${prefix}-${this.idCounter}`;
   }
+}
+
+function mapHierarchySymbolKind(kind: number): string {
+  switch (kind) {
+    case 5:
+      return 'class';
+    case 6:
+      return 'method';
+    case 9:
+      return 'constructor';
+    case 10:
+      return 'enum';
+    case 11:
+      return 'interface';
+    case 12:
+      return 'function';
+    case 23:
+      return 'struct';
+    default:
+      return 'symbol';
+  }
+}
+
+function projectLspCallHierarchy(
+  result: LspCallHierarchyResult,
+  direction: CallHierarchyDirection,
+  workspaceRoot?: string | null,
+): readonly HierarchyNode[] {
+  const root = result.root;
+  if (!root) {
+    return [];
+  }
+  const calls = direction === 'incoming' ? result.incoming : result.outgoing;
+  const children: HierarchyNode[] = calls.map((call, idx) => ({
+    id: `lsp-call-${direction}-${idx}-${call.item.name}`,
+    name: call.item.name,
+    symbolKind: mapHierarchySymbolKind(call.item.kind),
+    filePath: fileUriToPath(call.item.uri),
+    relPath: formatDiagnosticRelativePath(call.item.uri, workspaceRoot),
+    line: call.item.selectionRange.start.line,
+    column: call.item.selectionRange.start.column,
+    detail: call.item.detail ?? undefined,
+    children: [],
+  }));
+  return [
+    {
+      id: `lsp-call-root-${root.name}`,
+      name: root.name,
+      symbolKind: mapHierarchySymbolKind(root.kind),
+      filePath: fileUriToPath(root.uri),
+      relPath: formatDiagnosticRelativePath(root.uri, workspaceRoot),
+      line: root.selectionRange.start.line,
+      column: root.selectionRange.start.column,
+      detail: root.detail ?? undefined,
+      children,
+    },
+  ];
+}
+
+function projectLspTypeHierarchy(
+  result: LspTypeHierarchyResult,
+  direction: TypeHierarchyDirection,
+  workspaceRoot?: string | null,
+): readonly HierarchyNode[] {
+  const root = result.root;
+  if (!root) {
+    return [];
+  }
+  const items = direction === 'supertypes' ? result.supertypes : result.subtypes;
+  const children: HierarchyNode[] = items.map((item, idx) => ({
+    id: `lsp-type-${direction}-${idx}-${item.name}`,
+    name: item.name,
+    symbolKind: mapHierarchySymbolKind(item.kind),
+    filePath: fileUriToPath(item.uri),
+    relPath: formatDiagnosticRelativePath(item.uri, workspaceRoot),
+    line: item.selectionRange.start.line,
+    column: item.selectionRange.start.column,
+    detail: item.detail ?? undefined,
+    children: [],
+  }));
+  return [
+    {
+      id: `lsp-type-root-${root.name}`,
+      name: root.name,
+      symbolKind: mapHierarchySymbolKind(root.kind),
+      filePath: fileUriToPath(root.uri),
+      relPath: formatDiagnosticRelativePath(root.uri, workspaceRoot),
+      line: root.selectionRange.start.line,
+      column: root.selectionRange.start.column,
+      detail: root.detail ?? undefined,
+      children,
+    },
+  ];
 }

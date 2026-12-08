@@ -22,6 +22,8 @@ import {
   EditorBreakpoint,
   EditorCodeLens,
   EditorCoverageLine,
+  EditorDocumentHighlight,
+  EditorDocumentLink,
   EditorGitHunk,
   EditorInlayHint,
   EditorInlineDebugValue,
@@ -105,6 +107,62 @@ export const TOKEN_CLASS_MAP: Record<TokenKind, string> = {
   operator: 'syn-operator',
   plain: 'syn-plain',
 };
+
+export const SEMANTIC_TOKEN_CLASS_MAP: Readonly<Record<string, string>> = {
+  namespace: 'syn-sem-namespace',
+  type: 'syn-sem-type',
+  class: 'syn-sem-class',
+  enum: 'syn-sem-enum',
+  interface: 'syn-sem-interface',
+  struct: 'syn-sem-struct',
+  typeParameter: 'syn-sem-type-parameter',
+  parameter: 'syn-sem-parameter',
+  variable: 'syn-sem-variable',
+  property: 'syn-sem-property',
+  enumMember: 'syn-sem-enum-member',
+  event: 'syn-sem-event',
+  function: 'syn-sem-function',
+  method: 'syn-sem-method',
+  macro: 'syn-sem-macro',
+  keyword: 'syn-keyword',
+  modifier: 'syn-keyword',
+  comment: 'syn-comment',
+  string: 'syn-string',
+  number: 'syn-number',
+  regexp: 'syn-string',
+  operator: 'syn-operator',
+  decorator: 'syn-sem-decorator',
+};
+
+export const SEMANTIC_MODIFIER_CLASS_MAP: Readonly<Record<string, string>> = {
+  declaration: 'syn-mod-declaration',
+  definition: 'syn-mod-definition',
+  readonly: 'syn-mod-readonly',
+  static: 'syn-mod-static',
+  deprecated: 'syn-mod-deprecated',
+  abstract: 'syn-mod-abstract',
+  async: 'syn-mod-async',
+  modification: 'syn-mod-modification',
+  documentation: 'syn-mod-documentation',
+  defaultLibrary: 'syn-mod-default-library',
+};
+
+export function resolveSpanTokenClass(span: HighlightSpan | undefined): string {
+  if (!span) {
+    return 'syn-plain';
+  }
+  const base =
+    span.semanticType && span.semanticType !== 'unknown'
+      ? (SEMANTIC_TOKEN_CLASS_MAP[span.semanticType] ?? TOKEN_CLASS_MAP[span.tokenKind])
+      : TOKEN_CLASS_MAP[span.tokenKind];
+  if (!span.semanticModifiers || span.semanticModifiers.length === 0) {
+    return base;
+  }
+  const modClasses = span.semanticModifiers
+    .map((m) => SEMANTIC_MODIFIER_CLASS_MAP[m])
+    .filter((c): c is string => Boolean(c));
+  return modClasses.length > 0 ? `${base} ${modClasses.join(' ')}` : base;
+}
 
 export const DECO_CLASS_MAP: Record<DecorationKind, string> = {
   error: 'deco-error',
@@ -201,6 +259,12 @@ export interface BuildRenderedOptions {
   readonly inlineDebugValues: readonly EditorInlineDebugValue[];
   readonly inlineDiagnostics: readonly EditorInlineDiagnostic[];
   readonly remotePresences: readonly EditorRemotePresence[];
+  readonly documentHighlights?: readonly EditorDocumentHighlight[];
+  readonly linkedEditingRanges?: readonly {
+    readonly start: { readonly line: number; readonly column: number };
+    readonly end: { readonly line: number; readonly column: number };
+  }[];
+  readonly documentLinks?: readonly EditorDocumentLink[];
   readonly activeDebugLine: number | null;
   readonly codeLenses: readonly EditorCodeLens[];
   readonly inlayHints: readonly EditorInlayHint[];
@@ -299,6 +363,13 @@ export function computeTodoCommentLines(
   return result;
 }
 
+interface LineOverlaySpan {
+  readonly startCol: number;
+  readonly endCol: number;
+  readonly cssClass: string;
+  readonly tooltip?: string | null;
+}
+
 function sliceSegmentsForRange(
   lineNumber: number,
   text: string,
@@ -306,6 +377,7 @@ function sliceSegmentsForRange(
   rangeEndCp: number,
   lineSpans: readonly HighlightSpan[],
   lineDecos: readonly FrameDecoration[],
+  lineOverlays: readonly LineOverlaySpan[],
   lineBrackets: Map<number, BracketColorInfo> | undefined,
   showWhitespace: boolean,
   isTodoCommentLine = false,
@@ -321,6 +393,12 @@ function sliceSegmentsForRange(
     if (!deco.wholeLine && deco.endCol > rangeStartCp && deco.startCol < rangeEndCp) {
       boundaries.add(Math.max(rangeStartCp, Math.min(deco.startCol, rangeEndCp)));
       boundaries.add(Math.max(rangeStartCp, Math.min(deco.endCol, rangeEndCp)));
+    }
+  }
+  for (const ov of lineOverlays) {
+    if (ov.endCol > rangeStartCp && ov.startCol < rangeEndCp) {
+      boundaries.add(Math.max(rangeStartCp, Math.min(ov.startCol, rangeEndCp)));
+      boundaries.add(Math.max(rangeStartCp, Math.min(ov.endCol, rangeEndCp)));
     }
   }
   if (lineBrackets) {
@@ -343,29 +421,41 @@ function sliceSegmentsForRange(
     }
     const spanMatch = lineSpans.find((s) => s.startCol <= start && s.endCol >= end);
     const decoMatch = lineDecos.find((d) => !d.wholeLine && d.startCol <= start && d.endCol >= end);
+    const matchedOverlays = lineOverlays.filter((o) => o.startCol <= start && o.endCol >= end);
     const brInfo = end - start === 1 ? lineBrackets?.get(start) : undefined;
     const rawSeg = sliceCodePoints(text, start, end);
     const displaySeg = showWhitespace
       ? rawSeg.replace(/ /g, '\u00b7').replace(/\t/g, '\u2192 ')
       : rawSeg;
 
-    const baseTokenClass = spanMatch ? TOKEN_CLASS_MAP[spanMatch.tokenKind] : 'syn-plain';
+    const baseTokenClass = resolveSpanTokenClass(spanMatch);
     const tokenClass =
       isTodoCommentLine && spanMatch?.tokenKind === 'comment' && rawSeg.trim() !== '*/'
         ? 'syn-todo'
         : baseTokenClass;
 
+    const decoClasses: string[] = [];
+    if (decoMatch) {
+      decoClasses.push(DECO_CLASS_MAP[decoMatch.kind]);
+    }
+    for (const ov of matchedOverlays) {
+      if (!decoClasses.includes(ov.cssClass)) {
+        decoClasses.push(ov.cssClass);
+      }
+    }
+    const overlayTooltip = matchedOverlays.find((o) => Boolean(o.tooltip))?.tooltip ?? null;
+
     segments.push({
       key: `${lineNumber}:${start}-${end}`,
       text: displaySeg,
       tokenClass,
-      decoClass: decoMatch ? DECO_CLASS_MAP[decoMatch.kind] : '',
+      decoClass: decoClasses.join(' '),
       bracketClass: brInfo
         ? brInfo.unmatched
           ? 'se-bracket-unmatched'
           : `se-bracket-d${brInfo.depth}`
         : '',
-      tooltip: decoMatch?.message ?? null,
+      tooltip: decoMatch?.message ?? overlayTooltip,
     });
   }
 
@@ -502,6 +592,57 @@ export function buildRenderedLines(
     remoteByLine.set(rp.line, list);
   }
 
+  const overlaysByLine = new Map<number, LineOverlaySpan[]>();
+  const pushRangeOverlay = (
+    startLine: number,
+    startCol1: number,
+    endLine: number,
+    endCol1: number,
+    cssClass: string,
+    tooltip?: string | null,
+  ): void => {
+    for (let ln = startLine; ln <= endLine; ln += 1) {
+      const startCol0 = ln === startLine ? Math.max(0, startCol1 - 1 - frame.firstCol) : 0;
+      const endCol0 =
+        ln === endLine
+          ? Math.max(startCol0, endCol1 - 1 - frame.firstCol)
+          : Number.MAX_SAFE_INTEGER;
+      if (endCol0 <= startCol0) continue;
+      const list = overlaysByLine.get(ln) ?? [];
+      list.push({ startCol: startCol0, endCol: endCol0, cssClass, tooltip });
+      overlaysByLine.set(ln, list);
+    }
+  };
+  for (const hl of opts.documentHighlights ?? []) {
+    const cls =
+      hl.kind === 'write'
+        ? 'se-doc-hl-write'
+        : hl.kind === 'read'
+          ? 'se-doc-hl-read'
+          : 'se-doc-hl-text';
+    pushRangeOverlay(hl.start.line, hl.start.column, hl.end.line, hl.end.column, cls);
+  }
+  for (const linked of opts.linkedEditingRanges ?? []) {
+    pushRangeOverlay(
+      linked.start.line,
+      linked.start.column,
+      linked.end.line,
+      linked.end.column,
+      'se-linked-edit',
+    );
+  }
+  for (const link of opts.documentLinks ?? []) {
+    const tip = link.tooltip ?? (link.target ? `Cmd/Ctrl+Click to open ${link.target}` : null);
+    pushRangeOverlay(
+      link.start.line,
+      link.start.column,
+      link.end.line,
+      link.end.column,
+      'se-doc-link',
+      tip,
+    );
+  }
+
   const rendered: RenderedLine[] = [];
 
   for (let idx = 0; idx < frame.lines.length; idx += 1) {
@@ -512,6 +653,7 @@ export function buildRenderedLines(
 
     const lineSpans: readonly HighlightSpan[] = frame.spans[idx] ?? [];
     const lineDecos = decosByLine.get(line.lineNumber) ?? [];
+    const lineOverlays = overlaysByLine.get(line.lineNumber) ?? [];
     const lineColors = colorsByLine.get(line.lineNumber) ?? [];
     const lineBrackets: Map<number, BracketColorInfo> | undefined = bracketMap?.get(
       line.lineNumber,
@@ -531,6 +673,7 @@ export function buildRenderedLines(
         seg.endCp,
         lineSpans,
         lineDecos,
+        lineOverlays,
         lineBrackets,
         opts.showWhitespace,
         todoHighlightedLines.has(line.lineNumber),

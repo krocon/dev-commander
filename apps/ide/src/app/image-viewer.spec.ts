@@ -278,7 +278,8 @@ describe('Image Viewer & Binary Image Protection', () => {
     const editor = app.wb.editorRef();
     await editor?.ready;
 
-    const didOpenSpy = vi.spyOn(app.wb.lspService, 'didOpenDocument');
+    const pullDiagSpy = vi.spyOn(app.wb.lspService, 'pullDiagnostics');
+    const docSymSpy = vi.spyOn(app.wb.lspService, 'requestDocumentSymbols');
     await editor?.openFileAt('/workspace/public/favicon.png');
     fixture.detectChanges();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -286,12 +287,9 @@ describe('Image Viewer & Binary Image Protection', () => {
 
     expect(app.wb.activeBufferIsImage()).toBe(true);
     expect(app.wb.activeFileDisplayLanguage()).toBe('PNG Image');
-    // Binary images must never be pushed to LSP text sync.
-    expect(didOpenSpy).not.toHaveBeenCalledWith(
-      '/workspace/public/favicon.png',
-      expect.anything(),
-      expect.anything(),
-    );
+    // Binary images must never be pushed to LSP queries.
+    expect(pullDiagSpy).not.toHaveBeenCalledWith('/workspace/public/favicon.png');
+    expect(docSymSpy).not.toHaveBeenCalledWith('/workspace/public/favicon.png');
 
     const statusBar = (fixture.nativeElement as HTMLElement).querySelector('footer.status-bar');
     expect(statusBar?.textContent).toContain('PNG Image');

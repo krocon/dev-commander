@@ -11,11 +11,35 @@ import {
   viewChild,
 } from '@angular/core';
 import { ModalDialogComponent } from '@dev-commander/ui-kit';
+import { LspService, fileUriToPath, formatDiagnosticRelativePath } from '../lsp/lsp.service';
 import {
   SearchReplaceService,
   WorkspaceFileEntry,
   WorkspaceSymbolEntry,
 } from './search-replace.service';
+
+function mapLspSymbolKind(kind: number): WorkspaceSymbolEntry['kind'] {
+  switch (kind) {
+    case 5:
+      return 'class';
+    case 6:
+    case 9:
+      return 'method';
+    case 10:
+      return 'enum';
+    case 11:
+      return 'interface';
+    case 12:
+      return 'function';
+    case 13:
+    case 14:
+      return 'const';
+    case 23:
+      return 'struct';
+    default:
+      return 'function';
+  }
+}
 
 export type QuickNavMode = 'file' | 'symbol' | 'line' | 'recent';
 
@@ -291,6 +315,7 @@ export function parseLineColumnInput(
 })
 export class QuickNavComponent {
   readonly searchService = inject(SearchReplaceService);
+  private readonly lspService = inject(LspService, { optional: true });
 
   readonly open = input<boolean>(false);
   readonly mode = model<QuickNavMode>('file');
@@ -566,10 +591,42 @@ export class QuickNavComponent {
 
   private async refreshSymbols(query: string): Promise<void> {
     const seq = ++this.symbolsRequestSeq;
-    const items = await this.searchService.listSymbols(query, 80);
+    const wsRoot = this.searchService.workspaceRoot();
+    const [lspItems, indexedItems] = await Promise.all([
+      this.lspService?.isDesktopLive()
+        ? this.lspService.requestWorkspaceSymbols(query).catch(() => [])
+        : Promise.resolve([]),
+      this.searchService.listSymbols(query, 80),
+    ]);
     if (seq !== this.symbolsRequestSeq) {
       return;
     }
-    this.symbolEntries.set(items);
+    const merged: WorkspaceSymbolEntry[] = [];
+    const seen = new Set<string>();
+    for (const sym of lspItems) {
+      const filePath = fileUriToPath(sym.location.uri);
+      const line = sym.location.range.start.line;
+      const column = sym.location.range.start.column;
+      const key = `${filePath}:${line}:${sym.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        id: `lsp:${key}`,
+        name: sym.name,
+        kind: mapLspSymbolKind(sym.kind),
+        filePath,
+        relPath: formatDiagnosticRelativePath(sym.location.uri, wsRoot),
+        line,
+        column,
+        containerName: sym.containerName ?? undefined,
+      });
+    }
+    for (const item of indexedItems) {
+      const key = `${item.filePath}:${item.line}:${item.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+    this.symbolEntries.set(merged.slice(0, 120));
   }
 }

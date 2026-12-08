@@ -5,6 +5,7 @@ import {
   JavaEnvironmentInfo,
   LSP_BACKEND_API,
   LspBackendApi,
+  LspCallHierarchyResult,
   LspCodeAction,
   LspCodeLens,
   LspCompletionCaseSensitivity,
@@ -12,20 +13,30 @@ import {
   LspCompletionItem,
   LspCompletionList,
   LspCompletionRankCandidate,
+  LspDecodedSemanticToken,
   LspDiagnostic,
+  LspDocumentHighlight,
+  LspDocumentLink,
+  LspDocumentSymbol,
   LspEditorPos1Based,
   LspEvent,
   LspExpectedTypeHint,
+  LspFoldingRange,
   LspHippieCompletionResult,
   LspHover,
   LspInlayHint,
+  LspLinkedEditingRanges,
   LspLiveTemplateEntry,
   LspLocation,
   LspParsedSnippet,
   LspPathCompletionItem,
   LspPosition,
+  LspPrepareRenameResult,
+  LspProgressStatus,
+  LspPullDiagnosticsResult,
   LspRange,
   LspScoredCompletion,
+  LspSelectionRange,
   LspServerCapabilitiesSummary,
   LspServerKind,
   LspServerState,
@@ -33,8 +44,13 @@ import {
   LspSignatureHelp,
   LspSnippetContext,
   LspStatementCompletionEdit,
+  LspSymbolInformation,
   LspTextEdit,
+  LspTypeHierarchyResult,
+  LspWorkspaceDiagnosticsResult,
   LspWorkspaceEdit,
+  LspWorkspaceEditPreview,
+  PendingApplyEditRequest,
   ProblemsScope,
   ProblemsSeverityFilter,
   PythonEnvDiscoveryResult,
@@ -109,7 +125,8 @@ export function sameFsPath(a: string | null | undefined, b: string | null | unde
 }
 
 export function diagnosticKey(diag: LspDiagnostic): string {
-  return `${diag.uri}:${diag.range.start.line}:${diag.range.start.character}:${diag.code ?? ''}:${diag.message}`;
+  const serverTag = diag.serverKind ?? diag.source ?? '';
+  return `${diag.uri}:${serverTag}:${diag.range.start.line}:${diag.range.start.column}:${diag.code ?? ''}:${diag.message}`;
 }
 
 export function formatDiagnosticFileName(uri: string): string {
@@ -158,6 +175,50 @@ export function formatServerStateLabel(state: LspServerState): string {
   }
 }
 
+function buildFallbackWorkspaceEditPreview(
+  edit: LspWorkspaceEdit,
+  label?: string | null,
+): LspWorkspaceEditPreview {
+  const fileEdits = Object.entries(edit.changes).map(([uri, edits]) => ({
+    uri,
+    path: fileUriToPath(uri),
+    editCount: edits.length,
+    beforeSnippet: '',
+    afterSnippet: edits.map((e) => e.newText).join('\n'),
+  }));
+  const resourceOperations = (edit.resourceOperations ?? []).map((op) => {
+    switch (op.kind) {
+      case 'createFile':
+        return {
+          kind: 'createFile',
+          path: fileUriToPath(op.uri),
+          targetPath: null,
+          detail: op.overwrite ? 'Create file (overwrite)' : 'Create file',
+        };
+      case 'renameFile':
+        return {
+          kind: 'renameFile',
+          path: fileUriToPath(op.oldUri),
+          targetPath: fileUriToPath(op.newUri),
+          detail: `Rename to ${fileUriToPath(op.newUri)}`,
+        };
+      case 'deleteFile':
+        return {
+          kind: 'deleteFile',
+          path: fileUriToPath(op.uri),
+          targetPath: null,
+          detail: op.recursive ? 'Delete recursively' : 'Delete file',
+        };
+    }
+  });
+  return {
+    label: label ?? null,
+    fileEdits,
+    resourceOperations,
+    warnings: [],
+  };
+}
+
 /**
  * Deterministic browser fallback backend so `pnpm start` and Vitest run without a Tauri runtime.
  */
@@ -169,6 +230,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
       state: 'ready',
       binaryPath: '/workspace/dev-commander/node_modules/.bin/vtsls',
       workspaceRoot: '/workspace/dev-commander',
+      positionEncoding: 'utf-8',
       progress: null,
       message: 'Ready',
       restartCount: 0,
@@ -179,6 +241,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
       state: 'ready',
       binaryPath: '/workspace/dev-commander/node_modules/.bin/ngserver',
       workspaceRoot: '/workspace/dev-commander',
+      positionEncoding: 'utf-16',
       progress: null,
       message: 'Ready',
       restartCount: 0,
@@ -189,6 +252,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
       state: 'indexing',
       binaryPath: '~/.cargo/bin/rust-analyzer',
       workspaceRoot: '/workspace/dev-commander',
+      positionEncoding: 'utf-8',
       progress: {
         token: 'cargo-check',
         title: 'Indexing crates',
@@ -205,48 +269,52 @@ export class BrowserLspBackendFake implements LspBackendApi {
     {
       uri: 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
       range: {
-        start: { line: 41, character: 14 },
-        end: { line: 41, character: 29 },
+        start: { line: 42, column: 15 },
+        end: { line: 42, column: 30 },
       },
       severity: 'error',
       code: 'TS2322',
       source: 'ts',
+      serverKind: 'typeScript',
       message: "Type 'string | undefined' is not assignable to type 'string'.",
       tags: [],
     },
     {
       uri: 'file:///workspace/dev-commander/apps/ide/src/app/workbench.component.ts',
       range: {
-        start: { line: 12, character: 9 },
-        end: { line: 12, character: 23 },
+        start: { line: 13, column: 10 },
+        end: { line: 13, column: 24 },
       },
       severity: 'warning',
       code: 'TS6133',
       source: 'ts',
+      serverKind: 'typeScript',
       message: "'legacyLayoutId' is declared but its value is never read.",
       tags: ['unnecessary'],
     },
     {
       uri: 'file:///workspace/dev-commander/crates/dc-lsp/src/client.rs',
       range: {
-        start: { line: 118, character: 8 },
-        end: { line: 118, character: 24 },
+        start: { line: 119, column: 9 },
+        end: { line: 119, column: 25 },
       },
       severity: 'error',
       code: 'E0382',
       source: 'rustc',
+      serverKind: 'rustAnalyzer',
       message: 'borrow of moved value: `workspace_root`',
       tags: [],
     },
     {
       uri: 'file:///workspace/dev-commander/crates/dc-lsp/src/discovery.rs',
       range: {
-        start: { line: 64, character: 4 },
-        end: { line: 64, character: 21 },
+        start: { line: 65, column: 5 },
+        end: { line: 65, column: 22 },
       },
       severity: 'warning',
       code: 'clippy::needless_borrow',
       source: 'clippy',
+      serverKind: 'rustAnalyzer',
       message:
         'this expression creates a reference which is immediately dereferenced by the compiler',
       tags: [],
@@ -254,24 +322,26 @@ export class BrowserLspBackendFake implements LspBackendApi {
     {
       uri: 'file:///workspace/dev-commander/packages/super-editor/src/editor.component.ts',
       range: {
-        start: { line: 87, character: 2 },
-        end: { line: 87, character: 18 },
+        start: { line: 88, column: 3 },
+        end: { line: 88, column: 19 },
       },
       severity: 'information',
       code: 'NG8107',
       source: 'angular',
+      serverKind: 'angular',
       message: 'The left side of this optional chain operation does not include null or undefined.',
       tags: [],
     },
     {
       uri: 'file:///workspace/dev-commander/crates/dc-editor-core/src/frame.rs',
       range: {
-        start: { line: 29, character: 12 },
-        end: { line: 29, character: 28 },
+        start: { line: 30, column: 13 },
+        end: { line: 30, column: 29 },
       },
       severity: 'hint',
       code: 'rust-analyzer',
       source: 'rust-analyzer',
+      serverKind: 'rustAnalyzer',
       message: 'Consider adding an explicit inline type annotation for clarity.',
       tags: [],
     },
@@ -297,6 +367,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
           state: 'ready',
           binaryPath: null,
           workspaceRoot: '/workspace/dev-commander',
+          positionEncoding: 'utf-8',
           progress: null,
           message: 'Started',
           restartCount: 1,
@@ -308,11 +379,38 @@ export class BrowserLspBackendFake implements LspBackendApi {
     return updated;
   }
 
+  async updateWorkspaceFolders(): Promise<void> {
+    // Browser fallback no-op.
+  }
+
+  async setFormattingPriority(): Promise<void> {
+    // Browser fallback no-op.
+  }
+
   async getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]> {
     if (!uri) {
       return [...this.diagnostics];
     }
-    return this.diagnostics.filter((d) => d.uri === uri);
+    return this.diagnostics.filter((d) => sameFsPath(d.uri, uri));
+  }
+
+  async pullDiagnostics(uri: string): Promise<LspPullDiagnosticsResult> {
+    const diagnostics = this.diagnostics.filter((d) => sameFsPath(d.uri, uri));
+    return {
+      uri,
+      resultId: 'browser-fake',
+      unchanged: false,
+      usedPullProtocol: false,
+      diagnostics,
+    };
+  }
+
+  async pullWorkspaceDiagnostics(): Promise<LspWorkspaceDiagnosticsResult> {
+    return {
+      usedPullProtocol: false,
+      documents: [],
+      diagnostics: [...this.diagnostics],
+    };
   }
 
   async requestCompletion(): Promise<LspCompletionList> {
@@ -332,6 +430,8 @@ export class BrowserLspBackendFake implements LspBackendApi {
           insertTextFormat: 2,
           additionalTextEdits: [],
           commitCharacters: ['('],
+          serverKind: 'rustAnalyzer',
+          sourceLabel: 'Rust',
         },
         {
           label: 'LspOrchestrator',
@@ -344,6 +444,8 @@ export class BrowserLspBackendFake implements LspBackendApi {
           insertText: 'LspOrchestrator',
           insertTextFormat: 1,
           additionalTextEdits: [],
+          serverKind: 'rustAnalyzer',
+          sourceLabel: 'Rust',
         },
       ],
     };
@@ -359,12 +461,29 @@ export class BrowserLspBackendFake implements LspBackendApi {
 
   async getServerCapabilities(): Promise<LspServerCapabilitiesSummary | null> {
     return {
+      positionEncoding: 'utf-8',
       completionTriggerCharacters: ['.', ':', '@', '/'],
       completionCommitCharacters: ['(', '.'],
       completionResolveProvider: true,
       signatureHelpTriggerCharacters: ['(', ','],
       signatureHelpRetriggerCharacters: [','],
       incrementalSync: true,
+      saveIncludeText: false,
+      supportsPullDiagnostics: true,
+      supportsWorkspacePullDiagnostics: true,
+      supportsFormatting: true,
+      supportsSemanticTokensDelta: true,
+      supportsImplementation: true,
+      supportsTypeDefinition: true,
+      supportsDocumentHighlight: true,
+      supportsFoldingRange: true,
+      supportsSelectionRange: true,
+      supportsDocumentLink: true,
+      supportsLinkedEditing: true,
+      supportsCallHierarchy: true,
+      supportsTypeHierarchy: true,
+      supportsPrepareRename: true,
+      supportsWorkspaceFoldersChange: true,
     };
   }
 
@@ -391,6 +510,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
           title: "Fallback to empty string (`?? ''`)",
           kind: 'quickfix',
           isPreferred: true,
+          serverKind: 'typeScript',
           edit: {
             changes: {
               [uri]: [{ range, newText: "value ?? ''" }],
@@ -401,6 +521,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
           title: 'Add non-null assertion (`!`)',
           kind: 'quickfix',
           isPreferred: false,
+          serverKind: 'typeScript',
           edit: {
             changes: {
               [uri]: [{ range, newText: 'value!' }],
@@ -416,6 +537,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
           title: 'Remove unused declaration',
           kind: 'quickfix',
           isPreferred: true,
+          serverKind: 'typeScript',
           edit: {
             changes: {
               [uri]: [{ range, newText: '' }],
@@ -431,6 +553,7 @@ export class BrowserLspBackendFake implements LspBackendApi {
           title: 'Borrow `&workspace_root` instead of moving',
           kind: 'quickfix',
           isPreferred: true,
+          serverKind: 'rustAnalyzer',
           edit: {
             changes: {
               [uri]: [{ range, newText: '&workspace_root' }],
@@ -448,6 +571,24 @@ export class BrowserLspBackendFake implements LspBackendApi {
         edit: null,
       },
     ];
+  }
+
+  async previewWorkspaceEdit(
+    edit: LspWorkspaceEdit,
+    label?: string | null,
+  ): Promise<LspWorkspaceEditPreview> {
+    return buildFallbackWorkspaceEditPreview(edit, label);
+  }
+
+  async respondApplyEdit(
+    _editId: string,
+    approved: boolean,
+    edit?: LspWorkspaceEdit | null,
+  ): Promise<readonly string[]> {
+    if (!approved || !edit) {
+      return [];
+    }
+    return Object.keys(edit.changes).map((uri) => fileUriToPath(uri));
   }
 
   async extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]> {
@@ -562,6 +703,13 @@ export class BrowserLspBackendFake implements LspBackendApi {
   }
 }
 
+function serverInstanceKey(status: {
+  readonly kind: LspServerKind;
+  readonly workspaceRoot?: string | null;
+}): string {
+  return `${status.kind}::${normalizeFsPath(status.workspaceRoot ?? '')}`;
+}
+
 @Injectable({ providedIn: 'root' })
 export class LspService {
   private readonly injectedBackend = inject(LSP_BACKEND_API, { optional: true });
@@ -594,9 +742,10 @@ export class LspService {
     {},
   );
   private readonly javaEnvironmentSignal = signal<JavaEnvironmentInfo | null>(null);
-  private readonly docVersions = new Map<string, number>();
+  private readonly pendingApplyEditSignal = signal<PendingApplyEditRequest | null>(null);
+  private readonly pendingApplyEditQueue: PendingApplyEditRequest[] = [];
+  private readonly activeProgressTokens = new Map<LspServerKind, Map<string, LspProgressStatus>>();
   private readonly capabilitiesCache = new Map<string, LspServerCapabilitiesSummary | null>();
-  private documentSyncFlusher: ((filePath: string) => Promise<void>) | null = null;
   private eventsSubscribed = false;
 
   readonly servers = this.serversSignal.asReadonly();
@@ -616,6 +765,7 @@ export class LspService {
   readonly workspaceRevision = this.workspaceRevisionSignal.asReadonly();
   readonly lastAppliedWorkspaceEditFiles = this.lastAppliedWorkspaceEditFilesSignal.asReadonly();
   readonly javaEnvironment = this.javaEnvironmentSignal.asReadonly();
+  readonly pendingApplyEdit = this.pendingApplyEditSignal.asReadonly();
 
   readonly isDesktopLive = computed(() => Boolean(this.backend.isDesktopLive));
 
@@ -630,8 +780,9 @@ export class LspService {
     if (indexing) {
       const pct = indexing.progress?.percentage;
       const pctStr = typeof pct === 'number' ? ` ${pct}%` : '';
+      const title = indexing.progress?.title?.trim();
       return {
-        label: `${shortLspLabel(indexing.kind)}: Indexing${pctStr}`,
+        label: `${shortLspLabel(indexing.kind)}: ${title || 'Indexing'}${pctStr}`,
         tooltip: indexing.message ?? `${indexing.name} indexing workspace`,
         tone: 'indexing',
         primaryKind: indexing.kind,
@@ -641,7 +792,7 @@ export class LspService {
     if (errored) {
       return {
         label: `${shortLspLabel(errored.kind)}: Error`,
-        tooltip: errored.message ?? `${errored.name} encountered an error — click to restart`,
+        tooltip: errored.message ?? `${errored.name} encountered an error - click to restart`,
         tone: 'error',
         primaryKind: errored.kind,
       };
@@ -649,10 +800,15 @@ export class LspService {
     const ready = list.filter((s) => s.state === 'ready');
     if (ready.length > 0) {
       const primary = ready[0];
-      const names = ready.map((s) => shortLspLabel(s.kind)).join('/');
+      const uniqueLabels = Array.from(new Set(ready.map((s) => shortLspLabel(s.kind))));
       return {
-        label: `${names}: Ready`,
-        tooltip: ready.map((s) => `${s.name}: ${s.message ?? 'Ready'}`).join(' | '),
+        label: `${uniqueLabels.join('/')}: Ready`,
+        tooltip: ready
+          .map((s) => {
+            const enc = s.positionEncoding ? ` [${s.positionEncoding}]` : '';
+            return `${s.name}${enc}: ${s.message ?? 'Ready'}`;
+          })
+          .join(' | '),
         tone: 'ready',
         primaryKind: primary.kind,
       };
@@ -745,7 +901,8 @@ export class LspService {
         diag.message.toLowerCase().includes(query) ||
         diag.uri.toLowerCase().includes(query) ||
         (diag.code?.toLowerCase().includes(query) ?? false) ||
-        (diag.source?.toLowerCase().includes(query) ?? false)
+        (diag.source?.toLowerCase().includes(query) ?? false) ||
+        (diag.serverKind?.toLowerCase().includes(query) ?? false)
       );
     });
   });
@@ -778,13 +935,15 @@ export class LspService {
     const changed = this.workspaceRootSignal() !== trimmed;
     this.workspaceRootSignal.set(trimmed);
     if (changed) {
-      this.docVersions.clear();
       this.capabilitiesCache.clear();
+      this.activeProgressTokens.clear();
       this.logsSignal.set({});
       this.diagnosticsSignal.set([]);
       this.selectedDiagnosticKeySignal.set(null);
       this.quickFixesSignal.set([]);
       this.activeFileUriSignal.set(null);
+      this.pendingApplyEditSignal.set(null);
+      this.pendingApplyEditQueue.length = 0;
       this.workspaceRevisionSignal.update((rev) => rev + 1);
     }
     this.backend.setWorkspaceRoot?.(trimmed);
@@ -792,89 +951,74 @@ export class LspService {
   }
 
   resetWorkspace(): void {
-    this.docVersions.clear();
     this.capabilitiesCache.clear();
+    this.activeProgressTokens.clear();
     this.logsSignal.set({});
     this.activeFileUriSignal.set(null);
     this.selectedDiagnosticKeySignal.set(null);
     this.quickFixesSignal.set([]);
     this.statusMessageSignal.set(null);
     this.errorMessageSignal.set(null);
+    this.pendingApplyEditSignal.set(null);
+    this.pendingApplyEditQueue.length = 0;
     this.workspaceRevisionSignal.update((rev) => rev + 1);
     if (this.injectedBackend !== null) {
       this.diagnosticsSignal.set([]);
     }
   }
 
-  async didOpenDocument(filePath: string, languageId: string, text: string): Promise<void> {
-    if (!filePath || !this.backend.didOpen) {
+  async updateWorkspaceFolders(folders: readonly string[]): Promise<void> {
+    if (!this.backend.updateWorkspaceFolders) {
       return;
+    }
+    try {
+      await this.backend.updateWorkspaceFolders(folders);
+    } catch {
+      // Ignore if backend is shutting down.
+    }
+  }
+
+  async setFormattingPriority(languageId: string, order: readonly LspServerKind[]): Promise<void> {
+    if (!languageId.trim() || !this.backend.setFormattingPriority) {
+      return;
+    }
+    try {
+      await this.backend.setFormattingPriority(languageId.trim(), order);
+    } catch {
+      // Ignore if backend unavailable.
+    }
+  }
+
+  async pullDiagnostics(filePath: string): Promise<LspPullDiagnosticsResult | null> {
+    if (!filePath || !this.backend.pullDiagnostics) {
+      return null;
     }
     const uri = pathToFileUri(filePath);
-    const nextVersion = (this.docVersions.get(uri) ?? 0) + 1;
-    this.docVersions.set(uri, nextVersion);
-    this.activeFileUriSignal.set(uri);
     try {
-      await this.backend.didOpen(uri, languageId, nextVersion, text);
+      const result = await this.backend.pullDiagnostics(uri);
+      if (!result.unchanged) {
+        this.diagnosticsSignal.update((current) => [
+          ...current.filter((d) => !sameFsPath(d.uri, uri)),
+          ...result.diagnostics,
+        ]);
+      }
+      return result;
     } catch {
-      // Ignore if no server handles this language.
+      return null;
     }
   }
 
-  async didChangeDocument(filePath: string, text: string): Promise<void> {
-    if (!filePath || !this.backend.didChange) {
-      return;
-    }
-    const uri = pathToFileUri(filePath);
-    const nextVersion = (this.docVersions.get(uri) ?? 0) + 1;
-    this.docVersions.set(uri, nextVersion);
-    try {
-      await this.backend.didChange(uri, nextVersion, text);
-    } catch {
-      // Ignore if no server handles this language.
-    }
-  }
-
-  async didSaveDocument(filePath: string, text?: string): Promise<void> {
-    if (!filePath || !this.backend.didSave) {
-      return;
+  async pullWorkspaceDiagnostics(): Promise<LspWorkspaceDiagnosticsResult | null> {
+    if (!this.backend.pullWorkspaceDiagnostics) {
+      return null;
     }
     try {
-      await this.backend.didSave(pathToFileUri(filePath), text);
+      const result = await this.backend.pullWorkspaceDiagnostics();
+      this.diagnosticsSignal.set(result.diagnostics);
+      return result;
     } catch {
-      // Ignore if no server handles this language.
+      return null;
     }
-  }
-
-  async didCloseDocument(filePath: string): Promise<void> {
-    if (!filePath || !this.backend.didClose) {
-      return;
-    }
-    const uri = pathToFileUri(filePath);
-    this.docVersions.delete(uri);
-    try {
-      await this.backend.didClose(uri);
-    } catch {
-      // Ignore if no server handles this language.
-    }
-  }
-
-  /**
-   * Registers the workbench document-sync flusher so completion / hover requests can
-   * synchronously flush any pending debounced `didChange` before querying the language server.
-   */
-  registerDocumentSyncFlusher(flusher: ((filePath: string) => Promise<void>) | null): void {
-    this.documentSyncFlusher = flusher;
-  }
-
-  /**
-   * Immediately flushes any pending debounced document edits for `filePath` to the language server.
-   */
-  async flushDocumentSync(filePath: string): Promise<void> {
-    if (!filePath || !this.documentSyncFlusher) {
-      return;
-    }
-    await this.documentSyncFlusher(filePath);
   }
 
   async requestCompletion(
@@ -909,7 +1053,9 @@ export class LspService {
     }
     try {
       const caps = await this.backend.getServerCapabilities(uri);
-      this.capabilitiesCache.set(uri, caps);
+      if (caps !== null) {
+        this.capabilitiesCache.set(uri, caps);
+      }
       return caps;
     } catch {
       return null;
@@ -1078,6 +1224,26 @@ export class LspService {
     return this.backend.requestDefinition(pathToFileUri(filePath), position);
   }
 
+  async requestTypeDefinition(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspLocation[]> {
+    if (!this.backend.requestTypeDefinition) {
+      return [];
+    }
+    return this.backend.requestTypeDefinition(pathToFileUri(filePath), position);
+  }
+
+  async requestImplementation(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspLocation[]> {
+    if (!this.backend.requestImplementation) {
+      return [];
+    }
+    return this.backend.requestImplementation(pathToFileUri(filePath), position);
+  }
+
   async requestReferences(
     filePath: string,
     position: LspPosition,
@@ -1087,6 +1253,16 @@ export class LspService {
       return [];
     }
     return this.backend.requestReferences(pathToFileUri(filePath), position, includeDeclaration);
+  }
+
+  async requestPrepareRename(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<LspPrepareRenameResult | null> {
+    if (!this.backend.requestPrepareRename) {
+      return null;
+    }
+    return this.backend.requestPrepareRename(pathToFileUri(filePath), position);
   }
 
   async requestRename(
@@ -1104,7 +1280,7 @@ export class LspService {
     const uri = pathToFileUri(filePath);
     const matching = this.diagnosticsSignal().filter(
       (d) =>
-        d.uri === uri &&
+        sameFsPath(d.uri, uri) &&
         d.range.start.line <= range.end.line &&
         d.range.end.line >= range.start.line,
     );
@@ -1129,6 +1305,13 @@ export class LspService {
     return this.backend.requestFormatting(pathToFileUri(filePath), tabSize, insertSpaces);
   }
 
+  async requestSemanticTokens(filePath: string): Promise<readonly LspDecodedSemanticToken[]> {
+    if (!this.backend.requestSemanticTokens) {
+      return [];
+    }
+    return this.backend.requestSemanticTokens(pathToFileUri(filePath));
+  }
+
   async requestCodeLens(filePath: string): Promise<readonly LspCodeLens[]> {
     if (!this.backend.requestCodeLens) {
       return [];
@@ -1136,11 +1319,235 @@ export class LspService {
     return this.backend.requestCodeLens(pathToFileUri(filePath));
   }
 
+  async requestDocumentSymbols(filePath: string): Promise<readonly LspDocumentSymbol[]> {
+    if (!filePath || !this.backend.requestDocumentSymbols) {
+      return [];
+    }
+    try {
+      return await this.backend.requestDocumentSymbols(pathToFileUri(filePath));
+    } catch {
+      return [];
+    }
+  }
+
+  async requestWorkspaceSymbols(
+    query: string,
+    kind?: LspServerKind,
+  ): Promise<readonly LspSymbolInformation[]> {
+    if (!this.backend.requestWorkspaceSymbols) {
+      return [];
+    }
+    try {
+      return await this.backend.requestWorkspaceSymbols(query, kind);
+    } catch {
+      return [];
+    }
+  }
+
+  async requestCallHierarchy(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<LspCallHierarchyResult> {
+    if (!filePath || !this.backend.requestCallHierarchy) {
+      return { root: null, incoming: [], outgoing: [] };
+    }
+    try {
+      return await this.backend.requestCallHierarchy(pathToFileUri(filePath), position);
+    } catch {
+      return { root: null, incoming: [], outgoing: [] };
+    }
+  }
+
+  async requestTypeHierarchy(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<LspTypeHierarchyResult> {
+    if (!filePath || !this.backend.requestTypeHierarchy) {
+      return { root: null, supertypes: [], subtypes: [] };
+    }
+    try {
+      return await this.backend.requestTypeHierarchy(pathToFileUri(filePath), position);
+    } catch {
+      return { root: null, supertypes: [], subtypes: [] };
+    }
+  }
+
+  async requestLinkedEditingRange(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<LspLinkedEditingRanges | null> {
+    if (!filePath || !this.backend.requestLinkedEditingRange) {
+      return null;
+    }
+    try {
+      return await this.backend.requestLinkedEditingRange(pathToFileUri(filePath), position);
+    } catch {
+      return null;
+    }
+  }
+
+  async requestDocumentHighlights(
+    filePath: string,
+    position: LspPosition,
+  ): Promise<readonly LspDocumentHighlight[]> {
+    if (!filePath || !this.backend.requestDocumentHighlights) {
+      return [];
+    }
+    try {
+      return await this.backend.requestDocumentHighlights(pathToFileUri(filePath), position);
+    } catch {
+      return [];
+    }
+  }
+
+  async requestFoldingRanges(filePath: string): Promise<readonly LspFoldingRange[]> {
+    if (!filePath || !this.backend.requestFoldingRanges) {
+      return [];
+    }
+    try {
+      return await this.backend.requestFoldingRanges(pathToFileUri(filePath));
+    } catch {
+      return [];
+    }
+  }
+
+  async requestSelectionRanges(
+    filePath: string,
+    positions: readonly LspPosition[],
+  ): Promise<readonly LspSelectionRange[]> {
+    if (!filePath || positions.length === 0 || !this.backend.requestSelectionRanges) {
+      return [];
+    }
+    try {
+      return await this.backend.requestSelectionRanges(pathToFileUri(filePath), positions);
+    } catch {
+      return [];
+    }
+  }
+
+  async requestDocumentLinks(filePath: string): Promise<readonly LspDocumentLink[]> {
+    if (!filePath || !this.backend.requestDocumentLinks) {
+      return [];
+    }
+    try {
+      return await this.backend.requestDocumentLinks(pathToFileUri(filePath));
+    } catch {
+      return [];
+    }
+  }
+
+  async previewWorkspaceEdit(
+    edit: LspWorkspaceEdit,
+    label?: string | null,
+  ): Promise<LspWorkspaceEditPreview> {
+    if (!this.backend.previewWorkspaceEdit) {
+      return buildFallbackWorkspaceEditPreview(edit, label);
+    }
+    try {
+      return await this.backend.previewWorkspaceEdit(edit, label);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const fallback = buildFallbackWorkspaceEditPreview(edit, label);
+      return {
+        ...fallback,
+        warnings: [...fallback.warnings, msg],
+      };
+    }
+  }
+
   async applyWorkspaceEdit(edit: LspWorkspaceEdit): Promise<readonly string[]> {
     if (!this.backend.applyWorkspaceEdit) {
       return [];
     }
     return this.backend.applyWorkspaceEdit(edit);
+  }
+
+  async respondApplyEdit(
+    editId: string,
+    approved: boolean,
+    edit?: LspWorkspaceEdit | null,
+    failureReason?: string | null,
+  ): Promise<readonly string[]> {
+    if (!this.backend.respondApplyEdit) {
+      return [];
+    }
+    return this.backend.respondApplyEdit(editId, approved, edit, failureReason);
+  }
+
+  /**
+   * Opens the interactive workspace-edit preview modal for a client- or server-initiated
+   * `LspWorkspaceEdit` (especially when `CreateFile` / `RenameFile` / `DeleteFile` resource
+   * operations are involved).
+   */
+  async requestWorkspaceEditWithPreview(
+    edit: LspWorkspaceEdit,
+    label = 'Apply Workspace Edit',
+    kind: LspServerKind | null = null,
+    editId: string | null = null,
+  ): Promise<void> {
+    const preview = await this.previewWorkspaceEdit(edit, label);
+    const req: PendingApplyEditRequest = {
+      editId,
+      kind,
+      label: preview.label ?? label,
+      edit,
+      preview,
+      applying: false,
+      error: null,
+    };
+    if (this.pendingApplyEditSignal() !== null) {
+      this.pendingApplyEditQueue.push(req);
+    } else {
+      this.pendingApplyEditSignal.set(req);
+    }
+  }
+
+  async approvePendingApplyEdit(): Promise<readonly string[]> {
+    const current = this.pendingApplyEditSignal();
+    if (!current || current.applying) {
+      return [];
+    }
+    this.pendingApplyEditSignal.set({ ...current, applying: true, error: null });
+    try {
+      const touched =
+        current.editId !== null
+          ? await this.respondApplyEdit(current.editId, true, current.edit, null)
+          : await this.applyWorkspaceEdit(current.edit);
+      const touchedPaths = touched.map((entry) => fileUriToPath(entry));
+      this.lastAppliedWorkspaceEditFilesSignal.set(touchedPaths);
+      this.statusMessageSignal.set(
+        `Applied "${current.label}" (${touchedPaths.length} file${touchedPaths.length === 1 ? '' : 's'} updated)`,
+      );
+      this.errorMessageSignal.set(null);
+      this.advancePendingApplyEditQueue();
+      return touchedPaths;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.pendingApplyEditSignal.set({ ...current, applying: false, error: msg });
+      this.errorMessageSignal.set(msg);
+      return [];
+    }
+  }
+
+  async rejectPendingApplyEdit(reason = 'Cancelled by user'): Promise<void> {
+    const current = this.pendingApplyEditSignal();
+    if (!current) {
+      return;
+    }
+    if (current.editId !== null && this.backend.respondApplyEdit) {
+      try {
+        await this.backend.respondApplyEdit(current.editId, false, null, reason);
+      } catch {
+        // Best-effort rejection reply.
+      }
+    }
+    this.statusMessageSignal.set(`Cancelled "${current.label}"`);
+    this.advancePendingApplyEditQueue();
+  }
+
+  private advancePendingApplyEditQueue(): void {
+    const next = this.pendingApplyEditQueue.shift() ?? null;
+    this.pendingApplyEditSignal.set(next);
   }
 
   async loadServerLogs(kind: LspServerKind): Promise<readonly string[]> {
@@ -1156,34 +1563,54 @@ export class LspService {
     switch (event.type) {
       case 'diagnostics':
         this.diagnosticsSignal.update((current) => [
-          ...current.filter((d) => d.uri !== event.uri),
-          ...event.diagnostics,
+          ...current.filter(
+            (d) => !(sameFsPath(d.uri, event.uri) && (d.serverKind ?? null) === event.kind),
+          ),
+          ...event.diagnostics.map((d) => ({
+            ...d,
+            serverKind: d.serverKind ?? event.kind,
+          })),
         ]);
         break;
-      case 'statusChanged':
+      case 'statusChanged': {
+        const key = serverInstanceKey(event.status);
         this.serversSignal.update((list) => {
-          const exists = list.some((s) => s.kind === event.status.kind);
+          const exists = list.some((s) => serverInstanceKey(s) === key);
           return exists
-            ? list.map((s) => (s.kind === event.status.kind ? event.status : s))
+            ? list.map((s) => (serverInstanceKey(s) === key ? event.status : s))
             : [...list, event.status];
         });
         break;
-      case 'progress':
+      }
+      case 'progress': {
+        let tokenMap = this.activeProgressTokens.get(event.kind);
+        if (!tokenMap) {
+          tokenMap = new Map<string, LspProgressStatus>();
+          this.activeProgressTokens.set(event.kind, tokenMap);
+        }
+        if (event.progress.done) {
+          tokenMap.delete(event.progress.token);
+        } else {
+          tokenMap.set(event.progress.token, event.progress);
+        }
+        const remaining = Array.from(tokenMap.values());
+        const activeProgress = remaining[remaining.length - 1] ?? null;
         this.serversSignal.update((list) =>
           list.map((s) =>
             s.kind === event.kind
               ? {
                   ...s,
-                  state: event.progress.done ? 'ready' : 'indexing',
-                  progress: event.progress.done ? null : event.progress,
-                  message: event.progress.done
-                    ? 'Ready'
-                    : (event.progress.message ?? event.progress.title),
+                  state: activeProgress ? 'indexing' : 'ready',
+                  progress: activeProgress,
+                  message: activeProgress
+                    ? (activeProgress.message ?? activeProgress.title)
+                    : 'Ready',
                 }
               : s,
           ),
         );
         break;
+      }
       case 'logMessage':
         this.logsSignal.update((prev) => {
           const existing = prev[event.kind] ?? [];
@@ -1192,9 +1619,12 @@ export class LspService {
         });
         break;
       case 'applyEdit':
-        if (this.backend.applyWorkspaceEdit) {
-          void this.backend.applyWorkspaceEdit(event.edit);
-        }
+        void this.requestWorkspaceEditWithPreview(
+          event.edit,
+          event.label ?? `${shortLspLabel(event.kind)} Workspace Edit`,
+          event.kind,
+          event.editId,
+        );
         break;
     }
   }
@@ -1209,6 +1639,35 @@ export class LspService {
       ]);
       this.serversSignal.set(servers);
       this.diagnosticsSignal.set(diagnostics);
+      const first = this.selectedDiagnostic();
+      if (first) {
+        await this.loadQuickFixes(first);
+      } else {
+        this.quickFixesSignal.set([]);
+      }
+    } catch (err) {
+      this.errorMessageSignal.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.loadingSignal.set(false);
+    }
+  }
+
+  async refreshWithPullDiagnostics(): Promise<void> {
+    this.loadingSignal.set(true);
+    this.errorMessageSignal.set(null);
+    try {
+      const [servers, pulled] = await Promise.all([
+        this.backend.listServerStatuses(),
+        this.backend.pullWorkspaceDiagnostics
+          ? this.backend.pullWorkspaceDiagnostics().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      this.serversSignal.set(servers);
+      if (pulled) {
+        this.diagnosticsSignal.set(pulled.diagnostics);
+      } else {
+        this.diagnosticsSignal.set(await this.backend.getDiagnostics());
+      }
       const first = this.selectedDiagnostic();
       if (first) {
         await this.loadQuickFixes(first);
@@ -1265,6 +1724,16 @@ export class LspService {
   async applyQuickFix(action: LspCodeAction): Promise<readonly string[]> {
     const target = this.selectedDiagnostic();
     if (action.edit) {
+      const hasResourceOps = (action.edit.resourceOperations?.length ?? 0) > 0;
+      if (hasResourceOps) {
+        await this.requestWorkspaceEditWithPreview(
+          action.edit,
+          action.title,
+          action.serverKind ?? null,
+          null,
+        );
+        return [];
+      }
       if (this.backend.applyWorkspaceEdit) {
         try {
           const modified = await this.backend.applyWorkspaceEdit(action.edit);
@@ -1340,10 +1809,12 @@ export class LspService {
     this.errorMessageSignal.set(null);
     try {
       const updated = await this.backend.restartServer(kind, workspaceRoot);
+      const key = serverInstanceKey(updated);
+      this.capabilitiesCache.clear();
       this.serversSignal.update((list) => {
-        const exists = list.some((s) => s.kind === updated.kind);
+        const exists = list.some((s) => serverInstanceKey(s) === key);
         return exists
-          ? list.map((s) => (s.kind === updated.kind ? updated : s))
+          ? list.map((s) => (serverInstanceKey(s) === key ? updated : s))
           : [...list, updated];
       });
       this.statusMessageSignal.set(`Restarted ${updated.name}`);
@@ -1400,10 +1871,12 @@ export class LspService {
   }
 }
 
-function shortLspLabel(kind: LspServerKind): string {
+export function shortLspLabel(kind: LspServerKind): string {
   switch (kind) {
     case 'typeScript':
       return 'TS';
+    case 'eslint':
+      return 'ESLint';
     case 'angular':
       return 'Angular';
     case 'vue':

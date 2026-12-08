@@ -109,6 +109,8 @@ export interface HighlightSpan {
   startCol: number;
   endCol: number;
   tokenKind: TokenKind;
+  semanticType?: string | null;
+  semanticModifiers?: readonly string[];
 }
 
 export interface FrameDecoration {

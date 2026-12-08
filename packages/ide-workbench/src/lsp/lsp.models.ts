@@ -1,8 +1,12 @@
 import { InjectionToken } from '@angular/core';
 
+/**
+ * 1-based editor coordinates (line >= 1, column >= 1 in Unicode scalar values).
+ * Wire UTF-8 / UTF-16 position encoding conversions live exclusively in Rust (`crates/dc-lsp`).
+ */
 export interface LspPosition {
   readonly line: number;
-  readonly character: number;
+  readonly column: number;
 }
 
 export interface LspRange {
@@ -15,6 +19,8 @@ export interface LspLocation {
   readonly range: LspRange;
 }
 
+export type PositionEncoding = 'utf-8' | 'utf-16' | 'utf-32';
+
 export type DiagnosticSeverity = 'error' | 'warning' | 'information' | 'hint';
 
 export interface LspDiagnostic {
@@ -23,6 +29,7 @@ export interface LspDiagnostic {
   readonly severity: DiagnosticSeverity;
   readonly code?: string | null;
   readonly source?: string | null;
+  readonly serverKind?: LspServerKind | null;
   readonly message: string;
   readonly tags: readonly string[];
 }
@@ -59,8 +66,62 @@ export interface LspTextEdit {
   readonly newText: string;
 }
 
+export type LspResourceOperation =
+  | {
+      readonly kind: 'createFile';
+      readonly uri: string;
+      readonly overwrite: boolean;
+      readonly ignoreIfExists: boolean;
+    }
+  | {
+      readonly kind: 'renameFile';
+      readonly oldUri: string;
+      readonly newUri: string;
+      readonly overwrite: boolean;
+      readonly ignoreIfExists: boolean;
+    }
+  | {
+      readonly kind: 'deleteFile';
+      readonly uri: string;
+      readonly recursive: boolean;
+      readonly ignoreIfNotExists: boolean;
+    };
+
 export interface LspWorkspaceEdit {
   readonly changes: Readonly<Record<string, readonly LspTextEdit[]>>;
+  readonly resourceOperations?: readonly LspResourceOperation[];
+}
+
+export interface LspWorkspaceEditFilePreview {
+  readonly uri: string;
+  readonly path: string;
+  readonly editCount: number;
+  readonly beforeSnippet: string;
+  readonly afterSnippet: string;
+}
+
+export interface LspResourceOperationPreview {
+  readonly kind: string;
+  readonly path: string;
+  readonly targetPath?: string | null;
+  readonly detail: string;
+}
+
+export interface LspWorkspaceEditPreview {
+  readonly label?: string | null;
+  readonly fileEdits: readonly LspWorkspaceEditFilePreview[];
+  readonly resourceOperations: readonly LspResourceOperationPreview[];
+  readonly warnings: readonly string[];
+}
+
+export interface PendingApplyEditRequest {
+  readonly editId: string | null;
+  readonly kind: LspServerKind | null;
+  readonly label: string;
+  readonly edit: LspWorkspaceEdit;
+  readonly preview: LspWorkspaceEditPreview;
+  readonly applying: boolean;
+  readonly error: string | null;
 }
 
 export interface LspCompletionLabelDetails {
@@ -95,12 +156,29 @@ export interface LspCompletionList {
 }
 
 export interface LspServerCapabilitiesSummary {
+  readonly positionEncoding?: PositionEncoding;
   readonly completionTriggerCharacters: readonly string[];
   readonly completionCommitCharacters: readonly string[];
   readonly completionResolveProvider: boolean;
   readonly signatureHelpTriggerCharacters: readonly string[];
   readonly signatureHelpRetriggerCharacters: readonly string[];
   readonly incrementalSync: boolean;
+  readonly saveIncludeText?: boolean;
+  readonly supportsPullDiagnostics?: boolean;
+  readonly supportsWorkspacePullDiagnostics?: boolean;
+  readonly supportsFormatting?: boolean;
+  readonly supportsSemanticTokensDelta?: boolean;
+  readonly supportsImplementation?: boolean;
+  readonly supportsTypeDefinition?: boolean;
+  readonly supportsDocumentHighlight?: boolean;
+  readonly supportsFoldingRange?: boolean;
+  readonly supportsSelectionRange?: boolean;
+  readonly supportsDocumentLink?: boolean;
+  readonly supportsLinkedEditing?: boolean;
+  readonly supportsCallHierarchy?: boolean;
+  readonly supportsTypeHierarchy?: boolean;
+  readonly supportsPrepareRename?: boolean;
+  readonly supportsWorkspaceFoldersChange?: boolean;
 }
 
 export interface LspCompletionItem {
@@ -118,6 +196,8 @@ export interface LspCompletionItem {
   readonly textEdit?: LspCompletionTextEdit | null;
   readonly additionalTextEdits: readonly LspTextEdit[];
   readonly commitCharacters?: readonly string[];
+  readonly serverKind?: LspServerKind | null;
+  readonly sourceLabel?: string | null;
   readonly data?: unknown;
 }
 
@@ -131,6 +211,7 @@ export interface LspCodeAction {
   readonly kind?: string | null;
   readonly isPreferred: boolean;
   readonly edit?: LspWorkspaceEdit | null;
+  readonly serverKind?: LspServerKind | null;
 }
 
 export interface LspInlayHint {
@@ -151,6 +232,7 @@ export interface LspProgressStatus {
 
 export type LspServerKind =
   | 'typeScript'
+  | 'eslint'
   | 'angular'
   | 'vue'
   | 'rustAnalyzer'
@@ -266,12 +348,95 @@ export interface LspSymbolInformation {
   readonly containerName?: string | null;
 }
 
+export interface LspCallHierarchyItem {
+  readonly name: string;
+  readonly kind: number;
+  readonly uri: string;
+  readonly range: LspRange;
+  readonly selectionRange: LspRange;
+  readonly detail?: string | null;
+  readonly raw?: unknown;
+}
+
+export interface LspCallHierarchyCall {
+  readonly item: LspCallHierarchyItem;
+  readonly fromRanges: readonly LspRange[];
+}
+
+export interface LspCallHierarchyResult {
+  readonly root?: LspCallHierarchyItem | null;
+  readonly incoming: readonly LspCallHierarchyCall[];
+  readonly outgoing: readonly LspCallHierarchyCall[];
+}
+
+export interface LspTypeHierarchyItem {
+  readonly name: string;
+  readonly kind: number;
+  readonly uri: string;
+  readonly range: LspRange;
+  readonly selectionRange: LspRange;
+  readonly detail?: string | null;
+  readonly raw?: unknown;
+}
+
+export interface LspTypeHierarchyResult {
+  readonly root?: LspTypeHierarchyItem | null;
+  readonly supertypes: readonly LspTypeHierarchyItem[];
+  readonly subtypes: readonly LspTypeHierarchyItem[];
+}
+
+export interface LspLinkedEditingRanges {
+  readonly ranges: readonly LspRange[];
+  readonly wordPattern?: string | null;
+}
+
+export type LspDocumentHighlightKind = 'text' | 'read' | 'write';
+
+export interface LspDocumentHighlight {
+  readonly range: LspRange;
+  readonly kind: LspDocumentHighlightKind;
+}
+
+export type LspFoldingRangeKind = 'comment' | 'imports' | 'region';
+
+export interface LspFoldingRange {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly kind?: LspFoldingRangeKind | null;
+  readonly collapsedText?: string | null;
+}
+
+export interface LspSelectionRange {
+  readonly range: LspRange;
+  readonly parent?: LspSelectionRange | null;
+}
+
+export interface LspDocumentLink {
+  readonly range: LspRange;
+  readonly target?: string | null;
+  readonly tooltip?: string | null;
+}
+
+export interface LspPullDiagnosticsResult {
+  readonly uri: string;
+  readonly resultId?: string | null;
+  readonly unchanged: boolean;
+  readonly usedPullProtocol: boolean;
+  readonly diagnostics: readonly LspDiagnostic[];
+}
+
+export interface LspWorkspaceDiagnosticsResult {
+  readonly usedPullProtocol: boolean;
+  readonly documents: readonly LspPullDiagnosticsResult[];
+  readonly diagnostics: readonly LspDiagnostic[];
+}
+
 export interface LspDecodedSemanticToken {
   readonly line: number;
   readonly startChar: number;
   readonly length: number;
   readonly tokenType: string;
-  readonly modifiers: readonly string[];
+  readonly modifiers?: readonly string[];
 }
 
 export type LspEvent =
@@ -297,6 +462,7 @@ export type LspEvent =
     }
   | {
       readonly type: 'applyEdit';
+      readonly editId: string;
       readonly kind: LspServerKind;
       readonly label?: string | null;
       readonly edit: LspWorkspaceEdit;
@@ -310,6 +476,7 @@ export interface LspServerStatus {
   readonly state: LspServerState;
   readonly binaryPath?: string | null;
   readonly workspaceRoot?: string | null;
+  readonly positionEncoding?: PositionEncoding;
   readonly progress?: LspProgressStatus | null;
   readonly message?: string | null;
   readonly restartCount: number;
@@ -477,11 +644,11 @@ export interface LspBackendApi {
   restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus>;
   subscribeEvents?(onEvent: (event: LspEvent) => void): Promise<void>;
   getLogs?(kind: LspServerKind): Promise<readonly string[]>;
-  didOpen?(uri: string, languageId: string, version: number, text: string): Promise<void>;
-  didChange?(uri: string, version: number, text: string): Promise<void>;
-  didSave?(uri: string, text?: string): Promise<void>;
-  didClose?(uri: string): Promise<void>;
+  updateWorkspaceFolders?(folders: readonly string[]): Promise<void>;
+  setFormattingPriority?(languageId: string, order: readonly LspServerKind[]): Promise<void>;
   getDiagnostics(uri?: string): Promise<readonly LspDiagnostic[]>;
+  pullDiagnostics?(uri: string): Promise<LspPullDiagnosticsResult>;
+  pullWorkspaceDiagnostics?(): Promise<LspWorkspaceDiagnosticsResult>;
   requestCompletion(
     uri: string,
     position: LspPosition,
@@ -534,6 +701,7 @@ export interface LspBackendApi {
   requestDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
   requestDeclaration?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
   requestTypeDefinition?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
+  requestImplementation?(uri: string, position: LspPosition): Promise<readonly LspLocation[]>;
   requestReferences?(
     uri: string,
     position: LspPosition,
@@ -558,7 +726,38 @@ export interface LspBackendApi {
   ): Promise<readonly LspTextEdit[]>;
   requestSemanticTokens?(uri: string): Promise<readonly LspDecodedSemanticToken[]>;
   requestCodeLens?(uri: string): Promise<readonly LspCodeLens[]>;
+  requestDocumentSymbols?(uri: string): Promise<readonly LspDocumentSymbol[]>;
+  requestWorkspaceSymbols?(
+    query: string,
+    kind?: LspServerKind,
+  ): Promise<readonly LspSymbolInformation[]>;
+  requestCallHierarchy?(uri: string, position: LspPosition): Promise<LspCallHierarchyResult>;
+  requestTypeHierarchy?(uri: string, position: LspPosition): Promise<LspTypeHierarchyResult>;
+  requestLinkedEditingRange?(
+    uri: string,
+    position: LspPosition,
+  ): Promise<LspLinkedEditingRanges | null>;
+  requestDocumentHighlights?(
+    uri: string,
+    position: LspPosition,
+  ): Promise<readonly LspDocumentHighlight[]>;
+  requestFoldingRanges?(uri: string): Promise<readonly LspFoldingRange[]>;
+  requestSelectionRanges?(
+    uri: string,
+    positions: readonly LspPosition[],
+  ): Promise<readonly LspSelectionRange[]>;
+  requestDocumentLinks?(uri: string): Promise<readonly LspDocumentLink[]>;
+  previewWorkspaceEdit?(
+    edit: LspWorkspaceEdit,
+    label?: string | null,
+  ): Promise<LspWorkspaceEditPreview>;
   applyWorkspaceEdit?(edit: LspWorkspaceEdit): Promise<readonly string[]>;
+  respondApplyEdit?(
+    editId: string,
+    approved: boolean,
+    edit?: LspWorkspaceEdit | null,
+    failureReason?: string | null,
+  ): Promise<readonly string[]>;
   extractRustRunnables(text: string): Promise<readonly RustRunnableTarget[]>;
   detectPythonEnvironment?(
     workspaceRoot?: string,

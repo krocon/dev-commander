@@ -168,8 +168,70 @@ export interface EditorCompletionListResult {
   readonly isPathCompletion?: boolean;
 }
 
+export type EditorResourceOperation =
+  | {
+      readonly kind: 'createFile';
+      readonly uri: string;
+      readonly overwrite: boolean;
+      readonly ignoreIfExists: boolean;
+    }
+  | {
+      readonly kind: 'renameFile';
+      readonly oldUri: string;
+      readonly newUri: string;
+      readonly overwrite: boolean;
+      readonly ignoreIfExists: boolean;
+    }
+  | {
+      readonly kind: 'deleteFile';
+      readonly uri: string;
+      readonly recursive: boolean;
+      readonly ignoreIfNotExists: boolean;
+    };
+
 export interface EditorWorkspaceEditPayload {
   readonly changes: Readonly<Record<string, readonly EditorTextEdit[]>>;
+  readonly resourceOperations?: readonly EditorResourceOperation[];
+  readonly label?: string;
+}
+
+export type EditorPeekMode = 'definition' | 'typeDefinition' | 'implementation' | 'references';
+
+export interface EditorPrepareRenameResult {
+  readonly range: { readonly start: EditorPosition; readonly end: EditorPosition };
+  readonly placeholder?: string;
+}
+
+export interface EditorLinkedEditingRanges {
+  readonly ranges: readonly { readonly start: EditorPosition; readonly end: EditorPosition }[];
+  readonly wordPattern?: string | null;
+}
+
+export type EditorDocumentHighlightKind = 'text' | 'read' | 'write';
+
+export interface EditorDocumentHighlight {
+  readonly start: EditorPosition;
+  readonly end: EditorPosition;
+  readonly kind: EditorDocumentHighlightKind;
+}
+
+export interface EditorSelectionRangeNode {
+  readonly start: EditorPosition;
+  readonly end: EditorPosition;
+  readonly parent?: EditorSelectionRangeNode | null;
+}
+
+export interface EditorDocumentLink {
+  readonly start: EditorPosition;
+  readonly end: EditorPosition;
+  readonly target?: string | null;
+  readonly tooltip?: string | null;
+}
+
+export interface EditorFoldingRange {
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly kind?: string | null;
 }
 
 export interface EditorCompletionItem {
@@ -196,6 +258,8 @@ export interface EditorCompletionItem {
   readonly matchIndices?: readonly number[];
   /** Whether the candidate matches the expected target type at the caret (used in Smart Completion). */
   readonly matchesExpectedType?: boolean;
+  /** Short source badge identifying which language server produced this item (e.g. TS, ESLint, Ruff). */
+  readonly sourceLabel?: string;
   /** Opaque LSP payload preserved for `completionItem/resolve`. */
   readonly rawLspItem?: unknown;
 }
@@ -458,7 +522,24 @@ export interface EditorIntelligenceProvider {
     text: string,
     filePath: string,
     pos: EditorPosition,
+    mode?: EditorPeekMode,
   ): Promise<readonly EditorPeekLocation[]>;
+  prepareRename?(filePath: string, pos: EditorPosition): Promise<EditorPrepareRenameResult | null>;
+  provideLinkedEditingRanges?(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<EditorLinkedEditingRanges | null>;
+  provideDocumentHighlights?(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<readonly EditorDocumentHighlight[]>;
+  provideFoldingRanges?(filePath: string): Promise<readonly EditorFoldingRange[]>;
+  provideSelectionRanges?(
+    filePath: string,
+    pos: EditorPosition,
+  ): Promise<EditorSelectionRangeNode | null>;
+  provideDocumentLinks?(filePath: string): Promise<readonly EditorDocumentLink[]>;
+  refreshSemanticTokens?(filePath: string): Promise<boolean>;
   provideInlayHints(
     text: string,
     language: LanguageId,
