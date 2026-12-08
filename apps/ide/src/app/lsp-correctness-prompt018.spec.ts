@@ -699,7 +699,16 @@ describe('Prompt 018: LSP Correctness, Multi-Server, Semantic Frames & Full 3.17
   });
 
   it('renders every multi-root server instance + framework servers in LspStatusPopoverComponent and parses file link fragments', async () => {
+    const restartSpy = vi.fn().mockResolvedValue({
+      kind: 'typeScript',
+      name: 'TypeScript',
+      state: 'ready',
+      workspaceRoot: '/repo/apps/admin',
+      positionEncoding: 'utf-8',
+      restartCount: 1,
+    });
     const backend = createBaseLspBackend({
+      restartServer: restartSpy,
       listServerStatuses: async () => [
         {
           kind: 'typeScript',
@@ -750,6 +759,13 @@ describe('Prompt 018: LSP Correctness, Multi-Server, Semantic Frames & Full 3.17
       'TypeScript / JavaScript (admin)',
     ]);
     expect(rows.some((r) => r.kind === 'angular' && r.badgeLabel === 'Ready')).toBe(true);
+
+    // Clicking Restart on a specific multi-root instance forwards its workspaceRoot!
+    await fixture.componentInstance.restartServer(
+      tsRows[1]!.kind,
+      tsRows[1]!.status?.workspaceRoot ?? undefined,
+    );
+    expect(restartSpy).toHaveBeenCalledWith('typeScript', '/repo/apps/admin');
 
     // fileUriToPath & parseFileLinkTarget strip #fragment/?query and extract target line/column
     expect(fileUriToPath('file:///repo/src/foo.ts#L12')).toBe('/repo/src/foo.ts');

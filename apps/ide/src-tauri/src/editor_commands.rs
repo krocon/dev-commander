@@ -469,23 +469,31 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                 if let Some(parent) = new_path.parent() {
                     std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
                 }
+                let old_uri = path_to_file_uri(&old_path);
+                // Match open editor sessions BEFORE `std::fs::rename` while `old_path` still exists
+                // on disk so `paths_match` can canonicalize symlinks (e.g. macOS `/var/folders` ->
+                // `/private/var/folders`).
+                let matching_sessions: Vec<(String, String)> = editors_guard
+                    .iter()
+                    .filter_map(|(id, s)| {
+                        let doc_path = s.document().path()?;
+                        if paths_match(doc_path, &old_path) {
+                            Some((id.clone(), path_to_file_uri(doc_path)))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
                 if old_path.exists() {
                     std::fs::rename(&old_path, &new_path)
                         .map_err(|err| DcError::from_io(err, &old_path))?;
                 }
-                let old_uri = path_to_file_uri(&old_path);
-                let matching_ids: Vec<String> = editors_guard
-                    .iter()
-                    .filter(|(_, s)| {
-                        s.document()
-                            .path()
-                            .is_some_and(|p| paths_match(p, &old_path))
-                    })
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in matching_ids {
+                for (id, session_old_uri) in matching_sessions {
                     if let Some(session) = editors_guard.get_mut(&id) {
-                        lsp.sync_close_document(&old_uri);
+                        lsp.sync_close_document(&session_old_uri);
+                        if session_old_uri != old_uri {
+                            lsp.sync_close_document(&old_uri);
+                        }
                         session.rename_path(new_path.clone());
                         titles_guard.insert(id, title_for_path(&new_path));
                         sync_session_open_to_lsp(session, lsp);
@@ -519,6 +527,20 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                         &path,
                     ));
                 }
+                let deleted_uri = path_to_file_uri(&path);
+                // Match open editor sessions BEFORE removing `path` from disk so `paths_match` can
+                // canonicalize symlinks while the target still exists.
+                let matching_uris: Vec<String> = editors_guard
+                    .values()
+                    .filter_map(|s| {
+                        let doc_path = s.document().path()?;
+                        if paths_match(doc_path, &path) {
+                            Some(path_to_file_uri(doc_path))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
                 if path.is_dir() {
                     if recursive {
                         std::fs::remove_dir_all(&path)
@@ -529,15 +551,11 @@ pub(crate) fn apply_workspace_edit_with_open_buffers(
                 } else {
                     std::fs::remove_file(&path).map_err(|err| DcError::from_io(err, &path))?;
                 }
-                let deleted_uri = path_to_file_uri(&path);
-                for session in editors_guard.values() {
-                    if session
-                        .document()
-                        .path()
-                        .is_some_and(|p| paths_match(p, &path))
-                    {
-                        lsp.sync_close_document(&deleted_uri);
+                if !matching_uris.is_empty() {
+                    for session_uri in matching_uris {
+                        lsp.sync_close_document(&session_uri);
                     }
+                    lsp.sync_close_document(&deleted_uri);
                 }
                 result
                     .deleted_paths

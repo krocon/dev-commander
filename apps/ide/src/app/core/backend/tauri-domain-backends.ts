@@ -983,7 +983,9 @@ export class TauriLspBackend implements LspBackendApi {
 
   async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<LspServerStatus> {
     const root = workspaceRoot?.trim() || this.workspaceRoot;
-    this.workspaceRoot = root;
+    if (!this.workspaceRoot && root) {
+      this.workspaceRoot = root;
+    }
     return invokeCommand<LspServerStatus>('lsp_restart_server', {
       workspaceRoot: root,
       kind,

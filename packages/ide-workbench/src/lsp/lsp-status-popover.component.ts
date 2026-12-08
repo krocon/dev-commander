@@ -201,7 +201,7 @@ const CORE_LSP_ROWS: readonly {
                     type="button"
                     class="lsp-pop-btn"
                     [attr.aria-label]="'Restart ' + row.label"
-                    (click)="restartServer(row.kind)"
+                    (click)="restartServer(row.kind, row.status?.workspaceRoot ?? undefined)"
                   >
                     Restart
                   </button>
@@ -210,7 +210,7 @@ const CORE_LSP_ROWS: readonly {
                     type="button"
                     class="lsp-pop-btn"
                     [attr.aria-label]="'Start ' + row.label"
-                    (click)="startServer(row.kind)"
+                    (click)="startServer(row.kind, row.status?.workspaceRoot ?? undefined)"
                   >
                     Start
                   </button>
@@ -528,12 +528,12 @@ export class LspStatusPopoverComponent {
     }
   }
 
-  async startServer(kind: LspServerKind): Promise<void> {
-    await this.lsp.restartServer(kind);
+  async startServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
+    await this.lsp.restartServer(kind, workspaceRoot);
   }
 
-  async restartServer(kind: LspServerKind): Promise<void> {
-    await this.lsp.restartServer(kind);
+  async restartServer(kind: LspServerKind, workspaceRoot?: string): Promise<void> {
+    await this.lsp.restartServer(kind, workspaceRoot);
   }
 
   async copyHint(kind: LspServerKind, hint: string): Promise<void> {

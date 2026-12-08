@@ -1017,4 +1017,150 @@ mod tests {
             "new URI must be opened in LSP after Save As"
         );
     }
+
+    #[tokio::test]
+    async fn ordered_rename_then_text_edit_on_dirty_open_buffer_handles_non_canonical_paths() {
+        use tauri::Manager;
+
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_dir = dir.path().join("cfg");
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+        std::fs::create_dir_all(&ws).expect("ws dir");
+
+        // On macOS, `TempDir` lives under `/var/folders/...` (a symlink to `/private/var/folders/...`).
+        // Also test via an explicit symlink alias on every Unix OS so non-canonical vs canonical
+        // matching is guaranteed exercised across macOS and Linux CI.
+        #[cfg(unix)]
+        let open_ws = {
+            let link = dir.path().join("ws-symlink");
+            std::os::unix::fs::symlink(&ws, &link).expect("create symlink");
+            link
+        };
+        #[cfg(not(unix))]
+        let open_ws = ws.clone();
+
+        let file_a_non_canon = open_ws.join("a.ts");
+        let file_b_non_canon = open_ws.join("b.ts");
+        let file_a_canon = ws.join("a.ts");
+        let file_b_canon = ws.join("b.ts");
+        std::fs::write(&file_a_canon, "const 🚀 = oldFn();\n").expect("write a.ts");
+
+        let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
+        dc_core::trust_folder(&cfg_dir, &ws).expect("trust ws");
+
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(ws.clone()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
+        // Open `a.ts` via the non-canonical symlink path and make an UNSAVED edit shifting line 1 -> line 2.
+        let opened = crate::editor_commands::editor_open_file(
+            file_a_non_canon.to_string_lossy().into_owned(),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("open non-canonical a.ts");
+        let _ = crate::editor_commands::editor_apply_edit(
+            opened.id.clone(),
+            crate::editor_commands::EditorEditRequest::ReplaceRange {
+                start: dc_editor_core::EditorPosition::new(1, 1),
+                end: dc_editor_core::EditorPosition::new(1, 1),
+                text: "// unsaved draft 🚀\n".to_owned(),
+            },
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("insert unsaved line");
+
+        let old_non_canon_uri = dc_lsp::path_to_file_uri(&file_a_non_canon);
+        let old_canon_uri = dc_lsp::path_to_file_uri(
+            &std::fs::canonicalize(&file_a_canon).unwrap_or_else(|_| file_a_canon.clone()),
+        );
+        let new_uri = dc_lsp::path_to_file_uri(&file_b_non_canon);
+        assert!(state.lsp.ropes().get_open(&old_non_canon_uri).is_some());
+
+        // Ordered WorkspaceEdit: [RenameFile(a -> b), TextDocumentEdit(b, line 2 cols 11..16 -> "renamedFn")]
+        let edit = LspWorkspaceEdit {
+            changes: BTreeMap::new(),
+            resource_operations: vec![dc_lsp::LspResourceOperation::RenameFile {
+                old_uri: old_non_canon_uri.clone(),
+                new_uri: new_uri.clone(),
+                overwrite: false,
+                ignore_if_exists: false,
+            }],
+            ordered_operations: vec![
+                dc_lsp::LspDocumentChangeStep::ResourceOp {
+                    operation: dc_lsp::LspResourceOperation::RenameFile {
+                        old_uri: old_non_canon_uri.clone(),
+                        new_uri: new_uri.clone(),
+                        overwrite: false,
+                        ignore_if_exists: false,
+                    },
+                },
+                dc_lsp::LspDocumentChangeStep::TextEdits {
+                    uri: new_uri.clone(),
+                    edits: vec![LspTextEdit {
+                        range: LspRange::new(LspPosition::new(2, 11), LspPosition::new(2, 16)),
+                        new_text: "renamedFn".to_owned(),
+                    }],
+                },
+            ],
+        };
+
+        let touched =
+            lsp_apply_workspace_edit(open_ws.to_string_lossy().into_owned(), edit, state.clone())
+                .await
+                .expect("ordered rename + text edit on dirty buffer succeeds");
+        assert!(!touched.is_empty());
+        assert!(
+            !file_a_canon.exists(),
+            "a.ts must have been renamed on disk"
+        );
+        assert!(file_b_canon.exists(), "b.ts must exist on disk");
+
+        // 1. Open session path was migrated to `b.ts` and preserves BOTH dirty draft + post-rename edit!
+        let canon_b = std::fs::canonicalize(&file_b_canon).unwrap_or_else(|_| file_b_canon.clone());
+        {
+            let guard = state.editors.lock().expect("lock editors");
+            let sess = guard.get(&opened.id).expect("session");
+            let sess_path = sess.document().path().expect("session has path");
+            assert_eq!(
+                std::fs::canonicalize(sess_path).unwrap_or_else(|_| sess_path.to_path_buf()),
+                canon_b,
+                "open session path must be updated to b.ts"
+            );
+            assert!(
+                sess.is_dirty(),
+                "dirty buffer must remain dirty after rename+edit"
+            );
+            assert_eq!(
+                sess.text(),
+                "// unsaved draft 🚀\nconst 🚀 = renamedFn();\n"
+            );
+        }
+
+        // 2. Old URIs closed in LSP, new canonical URI open with exact live dirty+edited Rope!
+        assert!(
+            state.lsp.ropes().get_open(&old_non_canon_uri).is_none(),
+            "old non-canonical URI must be closed in LSP"
+        );
+        assert!(
+            state.lsp.ropes().get_open(&old_canon_uri).is_none(),
+            "old canonical URI must be closed in LSP"
+        );
+        let new_canon_uri = dc_lsp::path_to_file_uri(&canon_b);
+        let open_new_rope = state
+            .lsp
+            .ropes()
+            .get_open(&new_canon_uri)
+            .expect("new b.ts URI must be open in LSP");
+        assert_eq!(
+            open_new_rope.to_string(),
+            "// unsaved draft 🚀\nconst 🚀 = renamedFn();\n"
+        );
+    }
 }
