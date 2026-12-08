@@ -987,6 +987,8 @@ name = "dc-lsp"
 version = "1.0.0"
 dependencies = [
  "dc-core",
+ "dc-editor-core",
+ "ropey",
  "serde",
  "serde_json",
  "sha2 0.10.9",

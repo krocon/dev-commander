@@ -1042,9 +1042,10 @@ impl Document {
         recorded.reverse();
 
         if !incremental_changes.is_empty() {
-            self.pending_changes.push(DocumentMutationEvent::Incremental {
-                changes: incremental_changes,
-            });
+            self.pending_changes
+                .push(DocumentMutationEvent::Incremental {
+                    changes: incremental_changes,
+                });
         }
 
         let before_state_id = self.state_id;
@@ -1096,9 +1097,10 @@ impl Document {
 
         deltas.reverse();
         if !incremental_changes.is_empty() {
-            self.pending_changes.push(DocumentMutationEvent::Incremental {
-                changes: incremental_changes,
-            });
+            self.pending_changes
+                .push(DocumentMutationEvent::Incremental {
+                    changes: incremental_changes,
+                });
         }
         self.state_id = tx.before_state_id;
         self.revision = self.revision.saturating_add(1);
@@ -1132,9 +1134,10 @@ impl Document {
 
         deltas.reverse();
         if !incremental_changes.is_empty() {
-            self.pending_changes.push(DocumentMutationEvent::Incremental {
-                changes: incremental_changes,
-            });
+            self.pending_changes
+                .push(DocumentMutationEvent::Incremental {
+                    changes: incremental_changes,
+                });
         }
         self.state_id = tx.after_state_id;
         self.revision = self.revision.saturating_add(1);

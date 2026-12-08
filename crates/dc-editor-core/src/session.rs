@@ -1371,7 +1371,11 @@ impl EditorSession {
                         ts_highlight_line(ts_tree, &full_line, line_idx, self.language());
                     let frame_spans = if has_semantics {
                         clip_merged_spans(
-                            &merge_semantic_over_syntax(&raw_ts_spans, &self.semantic_tokens, line_idx),
+                            &merge_semantic_over_syntax(
+                                &raw_ts_spans,
+                                &self.semantic_tokens,
+                                line_idx,
+                            ),
                             first_col,
                             col_end,
                         )
@@ -1380,9 +1384,12 @@ impl EditorSession {
                     };
                     (frame_spans, lex_state)
                 } else if has_semantics {
-                    let (raw_lex_spans, next_lex) = self
-                        .highlighter
-                        .highlight_line_clipped(&full_line, lex_state, 0, usize::MAX);
+                    let (raw_lex_spans, next_lex) = self.highlighter.highlight_line_clipped(
+                        &full_line,
+                        lex_state,
+                        0,
+                        usize::MAX,
+                    );
                     let merged =
                         merge_semantic_over_syntax(&raw_lex_spans, &self.semantic_tokens, line_idx);
                     (clip_merged_spans(&merged, first_col, col_end), next_lex)
@@ -1532,11 +1539,7 @@ impl EditorSession {
     }
 }
 
-fn clip_syntax_spans(
-    raw: &[HighlightSpan],
-    first_col: usize,
-    col_end: usize,
-) -> Vec<FrameSpan> {
+fn clip_syntax_spans(raw: &[HighlightSpan], first_col: usize, col_end: usize) -> Vec<FrameSpan> {
     let mut clipped = Vec::with_capacity(raw.len());
     for span in raw {
         if span.end_col <= first_col || span.start_col >= col_end {
@@ -1918,12 +1921,17 @@ mod tests {
 
     #[test]
     fn records_incremental_change_journal_with_utf8_and_utf16_columns_for_emoji_and_cjk() {
-        let mut session = EditorSession::from_text("const 🚀 = 日本語(e\u{0301});\nlet next = 1;\n");
+        let mut session =
+            EditorSession::from_text("const 🚀 = 日本語(e\u{0301});\nlet next = 1;\n");
         session.set_language(LanguageId::TypeScript);
         assert!(!session.has_pending_changes());
 
         // Replace `日本語` on line 1 (1-based scalar cols 11..14) with `sum`
-        session.replace_pos_range(EditorPosition::new(1, 11), EditorPosition::new(1, 14), "sum");
+        session.replace_pos_range(
+            EditorPosition::new(1, 11),
+            EditorPosition::new(1, 14),
+            "sum",
+        );
         let events = session.drain_pending_changes();
         assert_eq!(events.len(), 1);
         let DocumentMutationEvent::Incremental { changes } = &events[0] else {
@@ -1964,7 +1972,8 @@ mod tests {
 
     #[test]
     fn merges_semantic_tokens_into_viewport_frame_with_emoji_offsets_and_clipping() {
-        let mut session = EditorSession::from_text("const 🚀 = deprecatedFn(param);\nconst ok = 1;\n");
+        let mut session =
+            EditorSession::from_text("const 🚀 = deprecatedFn(param);\nconst ok = 1;\n");
         session.set_language(LanguageId::TypeScript);
 
         // Scalar columns on line 0: "const " (6) + "🚀" (1) + " = " (3) = 10 -> "deprecatedFn" is 10..22
