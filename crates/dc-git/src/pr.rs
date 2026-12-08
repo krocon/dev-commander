@@ -86,9 +86,9 @@ pub struct PullRequestDetail {
 
 /// Detects whether `repo`'s configured Git remotes point to GitHub or GitLab.
 pub fn detect_pr_provider(repo: &Path) -> Option<PullRequestProvider> {
-    let output = Command::new("git")
-        .args(crate::repo::SAFE_GIT_CONFIG_ARGS)
-        .args(["remote", "-v"])
+    let mut cmd = Command::new("git");
+    crate::repo::apply_hardened_git_args(&mut cmd, &["remote", "-v"]);
+    let output = cmd
         .current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")

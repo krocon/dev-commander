@@ -291,7 +291,9 @@ pub async fn git_diff_file_unified(
     cached: Option<bool>,
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
-        GitRepo::new(repo_path).diff_file_unified(&file_path, cached.unwrap_or(false))
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).diff_file_unified(&file_path, cached.unwrap_or(false))
     })
     .await
     .map_err(join_err)?
@@ -303,7 +305,9 @@ pub async fn git_conflict_versions(
     file_path: String,
 ) -> DcResult<ConflictThreeWayPayload> {
     tokio::task::spawn_blocking(move || {
-        let repo = GitRepo::new(repo_path);
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        let repo = GitRepo::new(root);
         let base = repo
             .file_content_at_revision(":1", &file_path)
             .unwrap_or_default();

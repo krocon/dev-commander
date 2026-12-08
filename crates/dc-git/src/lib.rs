@@ -35,7 +35,10 @@ pub use pr::{
     merge_pull_request, parse_gh_pr_detail_json, parse_gh_pr_list_json, parse_glab_mr_detail_json,
     parse_glab_mr_list_json,
 };
-pub use repo::{GitRepo, SAFE_GIT_CONFIG_ARGS, apply_hardened_git_args, group_branches_tree};
+pub use repo::{
+    GitRepo, SAFE_GIT_LOCAL_ARGS, SAFE_GIT_REMOTE_ARGS, apply_hardened_git_args,
+    build_hardened_git_args, group_branches_tree,
+};
 
 #[cfg(test)]
 mod tests {

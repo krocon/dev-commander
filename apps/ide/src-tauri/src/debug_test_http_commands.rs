@@ -1,5 +1,5 @@
 use crate::commands::{BackendState, app_config_dir};
-use crate::trust::require_trusted_workspace;
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_debug::{
     BreakpointSpec, DapClient, DataBreakpoint, DataBreakpointInfoResponse, DebugAdapterKind,
@@ -130,14 +130,14 @@ pub async fn debug_start_session(
     on_event: Channel<DebugEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
+
     let root = workspace_root
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| state.active_workspace_root())
         .unwrap_or_default();
-
-    require_trusted_workspace(&root)?;
 
     let adapter_kind = match config.try_adapter_kind() {
         Some(DebugAdapterKind::Mock) => {
@@ -165,6 +165,22 @@ pub async fn debug_start_session(
         fallback_process_env: true,
     };
     let expanded = expand_launch_configuration(&config, &ctx);
+    let resolved_cwd = expanded
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_absolute() {
+                candidate
+            } else {
+                root.join(candidate)
+            }
+        })
+        .unwrap_or_else(|| root.clone());
+    require_trusted_workspace(&resolved_cwd)?;
+
     let session_id = state.debug_registry.next_session_id();
     let session_name = if expanded.name.trim().is_empty() {
         format!("{adapter_kind:?}")
@@ -204,19 +220,13 @@ pub async fn debug_start_session(
                 ),
             ));
         };
-        let cwd = expanded
-            .cwd
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.clone());
         let cli = DapClient::spawn_stdio(
             &session_id,
             &session_name,
             adapter_kind,
             &adapter.command,
             &adapter.args,
-            Some(&cwd),
+            Some(&resolved_cwd),
             &expanded.env,
         )?;
         Arc::new(cli)

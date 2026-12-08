@@ -23,10 +23,31 @@ use crate::models::{
 const FIELD_SEP: char = '\x1f';
 const RECORD_SEP: char = '\x1e';
 
-/// Hardened `git -c ...` overrides prepended to every Git invocation to prevent
-/// `.git/config` code execution (`core.fsmonitor`, `diff.external`, `core.sshCommand`,
-/// `protocol.ext.allow`) when inspecting untrusted repositories.
-pub const SAFE_GIT_CONFIG_ARGS: &[&str] = &[
+/// Hardened `git -c ...` overrides prepended to remote-capable Git operations (`clone`,
+/// `fetch`, `pull`, `push`, `ls-remote`) without breaking legitimate SSH transports
+/// (`git@github.com:...` / `ssh://...`) in trusted workspaces.
+pub const SAFE_GIT_REMOTE_ARGS: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "gpg.program=false",
+    "-c",
+    "gpg.openpgp.program=false",
+    "-c",
+    "gpg.x509.program=false",
+    "-c",
+    "gpg.ssh.program=false",
+];
+
+/// Hardened `git -c ...` overrides prepended to strictly local Git operations, adding
+/// `core.sshCommand=false` on top of [`SAFE_GIT_REMOTE_ARGS`].
+pub const SAFE_GIT_LOCAL_ARGS: &[&str] = &[
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -35,24 +56,79 @@ pub const SAFE_GIT_CONFIG_ARGS: &[&str] = &[
     "core.sshCommand=false",
     "-c",
     "protocol.ext.allow=never",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "gpg.program=false",
+    "-c",
+    "gpg.openpgp.program=false",
+    "-c",
+    "gpg.x509.program=false",
+    "-c",
+    "gpg.ssh.program=false",
 ];
 
-/// Appends [`SAFE_GIT_CONFIG_ARGS`] and the subcommand `args` to `cmd`.
-/// For diff-capable subcommands (`diff`, `show`, `log`, `diff-*`), also injects
-/// `--no-ext-diff` and `--no-textconv` right after the subcommand so Git's built-in
-/// diff engine runs safely while poisoned `diff.external` / `textconv` hooks remain inert.
-pub fn apply_hardened_git_args(cmd: &mut Command, args: &[&str]) {
-    cmd.args(SAFE_GIT_CONFIG_ARGS);
-    if let Some((&sub, rest)) = args.split_first() {
-        cmd.arg(sub);
+/// Builds the full hardened argument vector for a `git` invocation.
+///
+/// - Remote transport subcommands (`clone`, `fetch`, `pull`, `push`, `ls-remote`) NEVER inject
+///   `-c core.sshCommand=false`, preserving SSH remotes in trusted workspaces.
+/// - Strictly local subcommands inject `-c core.sshCommand=false` as defense-in-depth.
+/// - Explicitly signed commits (`commit -S` / `--gpg-sign`) keep the user's configured GPG
+///   program; all other commands disable `log.showSignature` and all `gpg.*.program` hooks.
+/// - Diff-capable subcommands (`diff`, `show`, `log`, `diff-*`) inject `--no-ext-diff` and
+///   `--no-textconv` so Git's built-in diff engine runs safely while poisoned hooks remain inert.
+pub fn build_hardened_git_args(args: &[&str]) -> Vec<String> {
+    let sub = args.first().copied().unwrap_or("");
+    let is_remote_op = matches!(sub, "clone" | "fetch" | "pull" | "push" | "ls-remote");
+    let is_signed_commit = sub == "commit"
+        && args
+            .iter()
+            .any(|a| *a == "-S" || a.starts_with("--gpg-sign"));
+
+    let mut out = Vec::with_capacity(args.len() + 20);
+    for pair in [
+        "core.fsmonitor=false",
+        "diff.external=false",
+        "protocol.ext.allow=never",
+        "log.showSignature=false",
+    ] {
+        out.push("-c".to_string());
+        out.push(pair.to_string());
+    }
+    if !is_remote_op {
+        out.push("-c".to_string());
+        out.push("core.sshCommand=false".to_string());
+    }
+    if !is_signed_commit {
+        for pair in [
+            "gpg.program=false",
+            "gpg.openpgp.program=false",
+            "gpg.x509.program=false",
+            "gpg.ssh.program=false",
+        ] {
+            out.push("-c".to_string());
+            out.push(pair.to_string());
+        }
+    }
+    if let Some((&sub_cmd, rest)) = args.split_first() {
+        out.push(sub_cmd.to_string());
         if matches!(
-            sub,
+            sub_cmd,
             "diff" | "show" | "log" | "diff-tree" | "diff-index" | "diff-files"
         ) {
-            cmd.args(["--no-ext-diff", "--no-textconv"]);
+            out.push("--no-ext-diff".to_string());
+            out.push("--no-textconv".to_string());
         }
-        cmd.args(rest);
+        for arg in rest {
+            out.push((*arg).to_string());
+        }
     }
+    out
+}
+
+/// Appends the hardened `git -c ...` overrides and subcommand `args` to `cmd`.
+pub fn apply_hardened_git_args(cmd: &mut Command, args: &[&str]) {
+    cmd.args(build_hardened_git_args(args));
 }
 
 /// Tauri-free handle to a local Git repository.
@@ -596,9 +672,12 @@ impl GitRepo {
             ));
         }
 
-        let mut child = Command::new("git")
-            .args(SAFE_GIT_CONFIG_ARGS)
-            .args(["clone", "--progress", "--", trimmed_url, &dest_str])
+        let mut cmd = Command::new("git");
+        apply_hardened_git_args(
+            &mut cmd,
+            &["clone", "--progress", "--", trimmed_url, &dest_str],
+        );
+        let mut child = cmd
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .stdout(Stdio::piped())
@@ -2184,12 +2263,12 @@ index 111..222 100644
         repo.stage_file("hello.txt").expect("stage");
         repo.commit("initial", false).expect("commit");
 
-        // Inject malicious core.fsmonitor and diff.external hooks into .git/config.
+        // Inject malicious core.fsmonitor, diff.external, log.showSignature and gpg.program hooks.
         let payload = format!("sh -c 'echo PWN > \"{}\"'", pwn_marker.display());
         let cfg_path = dir.path().join(".git").join("config");
         let mut cfg = std::fs::read_to_string(&cfg_path).expect("read .git/config");
         cfg.push_str(&format!(
-            "\n[core]\n\tfsmonitor = {payload}\n[diff]\n\texternal = {payload}\n"
+            "\n[core]\n\tfsmonitor = {payload}\n[diff]\n\texternal = {payload}\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = {payload}\n"
         ));
         std::fs::write(&cfg_path, cfg).expect("write poisoned .git/config");
 
@@ -2200,9 +2279,44 @@ index 111..222 100644
             .diff_file_unified("hello.txt", false)
             .expect("diff should succeed using built-in diff engine");
         assert!(diff.contains("+hello modified"));
+        let commits = repo
+            .log_commits(&CommitFilter::default())
+            .expect("log should succeed without running gpg.program");
+        assert!(!commits.is_empty());
+        let hist = repo
+            .file_history_with_options("hello.txt", None, None, None, Some(10))
+            .expect("file history should succeed without running gpg.program");
+        assert!(!hist.is_empty());
         assert!(
             !pwn_marker.exists(),
-            "poisoned .git/config core.fsmonitor / diff.external must NEVER execute"
+            "poisoned .git/config fsmonitor / diff.external / gpg.program must NEVER execute"
         );
+    }
+
+    #[test]
+    fn remote_git_ops_preserve_ssh_while_local_ops_disable_ssh_and_gpg_hooks() {
+        for remote_sub in ["clone", "fetch", "pull", "push"] {
+            let built = build_hardened_git_args(&[remote_sub, "origin"]);
+            assert!(
+                !built.iter().any(|a| a.contains("core.sshCommand=false")),
+                "{remote_sub} must NOT inject core.sshCommand=false so SSH remotes keep working"
+            );
+            assert!(built.iter().any(|a| a == "protocol.ext.allow=never"));
+            assert!(built.iter().any(|a| a == "core.fsmonitor=false"));
+        }
+
+        for local_sub in ["status", "log", "diff"] {
+            let built = build_hardened_git_args(&[local_sub]);
+            assert!(
+                built.iter().any(|a| a == "core.sshCommand=false"),
+                "local {local_sub} must disable core.sshCommand"
+            );
+            assert!(built.iter().any(|a| a == "log.showSignature=false"));
+            assert!(built.iter().any(|a| a == "gpg.program=false"));
+        }
+
+        // Explicitly signed commits preserve GPG signing in trusted repos.
+        let signed_commit = build_hardened_git_args(&["commit", "-S", "-m", "signed"]);
+        assert!(!signed_commit.iter().any(|a| a == "gpg.program=false"));
     }
 }

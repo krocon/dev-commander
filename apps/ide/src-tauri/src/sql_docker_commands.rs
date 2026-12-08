@@ -266,8 +266,13 @@ pub async fn docker_build_image(
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
     let ctx_path = PathBuf::from(&context_dir);
-    let df_path = PathBuf::from(&dockerfile_path);
-    require_trusted_workspace(&ctx_path)?;
+    let df_raw = PathBuf::from(&dockerfile_path);
+    let df_path = if df_raw.is_absolute() {
+        df_raw
+    } else {
+        ctx_path.join(df_raw)
+    };
+    require_trusted_workspace_or_active(Some(&context_dir), &state)?;
     require_trusted_workspace(&df_path)?;
 
     let sid = stream_id.unwrap_or_else(|| format!("build-{tag}"));

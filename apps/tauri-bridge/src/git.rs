@@ -289,7 +289,9 @@ pub async fn git_diff_file_unified(
     cached: Option<bool>,
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
-        GitRepo::new(repo_path).diff_file_unified(&file_path, cached.unwrap_or(false))
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        GitRepo::new(root).diff_file_unified(&file_path, cached.unwrap_or(false))
     })
     .await
     .map_err(join_err)?
@@ -301,7 +303,9 @@ pub async fn git_conflict_versions(
     file_path: String,
 ) -> DcResult<ConflictThreeWayPayload> {
     tokio::task::spawn_blocking(move || {
-        let repo = GitRepo::new(repo_path);
+        let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
+        let repo = GitRepo::new(root);
         let base = repo
             .file_content_at_revision(":1", &file_path)
             .unwrap_or_default();
@@ -636,9 +640,12 @@ pub struct GitFileDiffPairDto {
 #[tauri::command]
 pub async fn git_status(repo_path: String) -> DcResult<GitStatusSummary> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).status())
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).status()
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -647,33 +654,45 @@ pub async fn git_log_graph(
     filter: Option<CommitFilter>,
 ) -> DcResult<Vec<CommitGraphRow>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).log_commits(&filter.unwrap_or_default()))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).log_commits(&filter.unwrap_or_default())
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
 pub async fn git_branches(repo_path: String) -> DcResult<Vec<BranchRef>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).list_branches_and_tags())
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).list_branches_and_tags()
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
 pub async fn git_commit_detail(repo_path: String, hash: String) -> DcResult<CommitDetail> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).commit_detail(&hash))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).commit_detail(&hash)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
 pub async fn git_worktrees(repo_path: String) -> DcResult<Vec<WorktreeInfo>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).list_worktrees())
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).list_worktrees()
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -781,9 +800,10 @@ pub async fn git_add_worktree(
     let path = PathBuf::from(repo_path);
     let wt = PathBuf::from(worktree_path);
     tokio::task::spawn_blocking(move || {
+        let wt_resolved = if wt.is_absolute() { wt } else { path.join(&wt) };
         require_trusted_workspace(&path)?;
-        require_trusted_workspace(&wt)?;
-        GitRepo::new(path).add_worktree(&wt, &branch, create_branch)
+        require_trusted_workspace(&wt_resolved)?;
+        GitRepo::new(path).add_worktree(&wt_resolved, &branch, create_branch)
     })
     .await
     .map_err(join_err)?
@@ -798,9 +818,10 @@ pub async fn git_remove_worktree(
     let path = PathBuf::from(repo_path);
     let wt = PathBuf::from(worktree_path);
     tokio::task::spawn_blocking(move || {
+        let wt_resolved = if wt.is_absolute() { wt } else { path.join(&wt) };
         require_trusted_workspace(&path)?;
-        require_trusted_workspace(&wt)?;
-        GitRepo::new(path).remove_worktree(&wt, force.unwrap_or(false))
+        require_trusted_workspace(&wt_resolved)?;
+        GitRepo::new(path).remove_worktree(&wt_resolved, force.unwrap_or(false))
     })
     .await
     .map_err(join_err)?
@@ -824,9 +845,12 @@ pub async fn git_stash_push(
 #[tauri::command]
 pub async fn git_stash_list(repo_path: String) -> DcResult<Vec<StashEntry>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).stash_list())
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).stash_list()
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -846,9 +870,12 @@ pub async fn git_create_patch(
     commit_or_range: Option<String>,
 ) -> DcResult<String> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).create_patch(commit_or_range.as_deref()))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).create_patch(commit_or_range.as_deref())
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -859,6 +886,7 @@ pub async fn git_blame_file(
 ) -> DcResult<Vec<BlameLine>> {
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
         GitRepo::new(path).blame_file(&file_path, revision.as_deref())
     })
     .await
@@ -876,6 +904,7 @@ pub async fn git_file_history(
 ) -> DcResult<Vec<CommitGraphRow>> {
     let path = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
         GitRepo::new(path).file_history_with_options(
             &file_path,
             branch.as_deref(),
@@ -894,17 +923,23 @@ pub async fn git_gutter_diff_hunks(
     file_path: String,
 ) -> DcResult<Vec<GutterDiffHunk>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).gutter_diff_hunks(&file_path))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).gutter_diff_hunks(&file_path)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
 pub async fn git_list_remotes(repo_path: String) -> DcResult<Vec<RemoteInfo>> {
     let path = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || GitRepo::new(path).list_remotes())
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&path)?;
+        GitRepo::new(path).list_remotes()
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -917,6 +952,7 @@ pub async fn git_file_diff_pair(
 ) -> DcResult<GitFileDiffPairDto> {
     let root = PathBuf::from(repo_path);
     tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
         let repo = GitRepo::new(&root);
         if let Some(hash) = commit_hash {
             let short: String = hash.chars().take(8).collect();

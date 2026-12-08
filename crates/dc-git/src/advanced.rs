@@ -773,9 +773,8 @@ pub fn continue_rebase(repo: &Path) -> DcResult<String> {
     let idx_path = state_dir.join("msg_idx.txt");
 
     let mut cmd = Command::new("git");
-    cmd.args(crate::repo::SAFE_GIT_CONFIG_ARGS)
-        .args(["rebase", "--continue"])
-        .current_dir(repo)
+    crate::repo::apply_hardened_git_args(&mut cmd, &["rebase", "--continue"]);
+    cmd.current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
 
@@ -899,9 +898,8 @@ fn run_rebase_in_temp_dir(
     let has_custom_messages = editor_slots.iter().any(Option::is_some);
 
     let mut cmd = Command::new("git");
-    cmd.args(crate::repo::SAFE_GIT_CONFIG_ARGS)
-        .args(["rebase", "-i", base])
-        .current_dir(repo)
+    crate::repo::apply_hardened_git_args(&mut cmd, &["rebase", "-i", base]);
+    cmd.current_dir(repo)
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
 

@@ -214,7 +214,22 @@ pub fn is_workspace_capability_allowed(
     is_capability_allowed(workspace_trust_decision(state, workspace_path), capability)
 }
 
+const MAX_TRUST_SYMLINK_HOPS: u8 = 32;
+
 fn normalize_trust_path(path: &Path) -> DcResult<String> {
+    let resolved = normalize_trust_path_depth(path, 0)?;
+    let unified = resolved.to_string_lossy().replace('\\', "/");
+    Ok(normalize_trust_path_str(&unified, cfg!(windows)))
+}
+
+fn normalize_trust_path_depth(path: &Path, depth: u8) -> DcResult<PathBuf> {
+    if depth > MAX_TRUST_SYMLINK_HOPS {
+        return Err(DcError::with_path(
+            DcErrorCode::InvalidPath,
+            "Workspace trust path exceeded maximum symlink resolution depth",
+            path,
+        ));
+    }
     if path.as_os_str().is_empty() {
         return Err(DcError::new(
             DcErrorCode::InvalidPath,
@@ -239,13 +254,11 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
             .join(path)
     };
 
-    // Walk components left-to-right: resolve symlinks/canonical ancestors as long as the
-    // prefix exists on disk, reduce `.` and `..` lexically without ever leaving unresolved
-    // `ParentDir` components, and re-probe canonicalization whenever `..` returns to an
-    // existing directory. This blocks both `<trusted>/ghost/../../../outside/pwn.txt` and
-    // `<trusted>/symlink_outside/../secret` traversal bypasses.
+    // Walk components left-to-right: inspect each segment with `symlink_metadata` so BOTH
+    // live symlinks and dangling symlinks (whose target does not yet exist) are followed
+    // recursively via `read_link`, reduce `.` and `..` lexically without ever leaving
+    // unresolved `ParentDir` segments, and canonicalize existing directories.
     let mut resolved = PathBuf::new();
-    let mut ancestor_exists = true;
     for comp in anchored.components() {
         match comp {
             Component::Prefix(prefix) => {
@@ -255,28 +268,32 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
                 resolved.push(comp.as_os_str());
                 if let Ok(canon) = std::fs::canonicalize(&resolved) {
                     resolved = canon;
-                    ancestor_exists = true;
                 }
             }
             Component::CurDir => {}
             Component::Normal(seg) => {
+                let parent = resolved.clone();
                 resolved.push(seg);
-                if ancestor_exists {
-                    match std::fs::canonicalize(&resolved) {
-                        Ok(canon) => resolved = canon,
-                        Err(_) => ancestor_exists = false,
+                if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+                    if meta.file_type().is_symlink() {
+                        let target = std::fs::read_link(&resolved)
+                            .map_err(|err| DcError::from_io(err, &resolved))?;
+                        let next_path = if target.is_absolute() {
+                            target
+                        } else {
+                            parent.join(target)
+                        };
+                        resolved = normalize_trust_path_depth(&next_path, depth + 1)?;
+                    } else if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                        resolved = canon;
                     }
                 }
             }
             Component::ParentDir => {
                 // `PathBuf::pop()` removes only normal segments and is a safe no-op at root.
                 resolved.pop();
-                match std::fs::canonicalize(&resolved) {
-                    Ok(canon) => {
-                        resolved = canon;
-                        ancestor_exists = true;
-                    }
-                    Err(_) => ancestor_exists = false,
+                if let Ok(canon) = std::fs::canonicalize(&resolved) {
+                    resolved = canon;
                 }
             }
         }
@@ -293,8 +310,7 @@ fn normalize_trust_path(path: &Path) -> DcResult<String> {
         ));
     }
 
-    let unified = resolved.to_string_lossy().replace('\\', "/");
-    Ok(normalize_trust_path_str(&unified, cfg!(windows)))
+    Ok(resolved)
 }
 
 /// Normalizes a trust path string: strips Windows verbatim UNC prefixes (`\\?\` / `//?/`),
@@ -1759,6 +1775,30 @@ mod tests {
             let err5 = require_trusted_workspace_in(cfg.path(), &via_symlink_dotdot)
                 .expect_err("symlink + dotdot escaping trusted root must be denied");
             assert_eq!(err5.code, DcErrorCode::PermissionDenied);
+
+            // Dangling symlink pointing to a non-existent file outside the trusted workspace.
+            let dangling = trusted_ws.join("dangling-escape");
+            symlink(outside_dir.join("new-pwn.txt"), &dangling).expect("create dangling symlink");
+            let err6 = require_trusted_workspace_in(cfg.path(), &dangling)
+                .expect_err("dangling symlink targeting outside workspace must be denied");
+            assert_eq!(err6.code, DcErrorCode::PermissionDenied);
+
+            // Relative dangling symlink escaping via `..`.
+            let rel_dangling = trusted_ws.join("rel-dangling");
+            symlink(Path::new("../outside/future.txt"), &rel_dangling)
+                .expect("create relative dangling symlink");
+            let err7 = require_trusted_workspace_in(cfg.path(), &rel_dangling)
+                .expect_err("relative dangling symlink escaping trusted root must be denied");
+            assert_eq!(err7.code, DcErrorCode::PermissionDenied);
+
+            // Symlink cycle must fail closed with PermissionDenied (not infinite recursion).
+            let loop_a = trusted_ws.join("loop-a");
+            let loop_b = trusted_ws.join("loop-b");
+            symlink(&loop_b, &loop_a).expect("loop a");
+            symlink(&loop_a, &loop_b).expect("loop b");
+            let err8 = require_trusted_workspace_in(cfg.path(), &loop_a)
+                .expect_err("symlink cycle must fail closed");
+            assert_eq!(err8.code, DcErrorCode::PermissionDenied);
         }
     }
 }
