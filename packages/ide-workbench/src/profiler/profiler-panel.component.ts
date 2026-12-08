@@ -86,7 +86,14 @@ const ROW_GAP = 2;
         <div class="dc-pf-title-group">
           <dc-icon name="flame" [size]="14" tone="accent" />
           <span class="dc-pf-title">Profiler</span>
-          <span class="dc-pf-tag" title="Sample profile until live capture or file load is run">
+          <span
+            class="dc-pf-tag"
+            [attr.title]="
+              profiler.isDesktopRuntime()
+                ? 'Active profiler capture or file source'
+                : 'Sample profile until live capture or file load is run'
+            "
+          >
             {{ profiler.profileSourceLabel() }}
           </span>
         </div>
@@ -111,7 +118,7 @@ const ROW_GAP = 2;
         </div>
 
         <div class="dc-pf-row">
-          @if (profiler.isDesktopBacked) {
+          @if (profiler.isDesktopRuntime()) {
             <button
               type="button"
               class="dc-pf-btn"

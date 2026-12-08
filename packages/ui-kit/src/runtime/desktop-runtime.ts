@@ -10,7 +10,8 @@ export function detectDesktopRuntime(): boolean {
     return true;
   }
   if (typeof window !== 'undefined') {
-    return '__TAURI_INTERNALS__' in window;
+    const w = window as unknown as { readonly __TAURI_INTERNALS__?: unknown };
+    return w.__TAURI_INTERNALS__ !== undefined && w.__TAURI_INTERNALS__ !== null;
   }
   return false;
 }

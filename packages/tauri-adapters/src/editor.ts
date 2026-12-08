@@ -85,7 +85,6 @@ export class TauriEditorBackend implements EditorBackendApi {
     return invokeCommand<BufferSummary>('editor_save_file', {
       bufferId,
       targetPath: targetPath ?? null,
-      configDir: null,
     });
   }
 

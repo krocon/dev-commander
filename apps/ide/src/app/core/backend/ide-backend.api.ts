@@ -435,7 +435,6 @@ export class IdeBackendApi {
       filePath,
       content,
       label,
-      configDir: null,
     });
   }
 
@@ -464,7 +463,6 @@ export class IdeBackendApi {
       projectRoot,
       targetPath,
       kind,
-      configDir: null,
     });
   }
 
@@ -480,7 +478,6 @@ export class IdeBackendApi {
       projectRoot,
       targetPath,
       kind,
-      configDir: null,
     });
   }
 
@@ -511,9 +508,7 @@ export class IdeBackendApi {
     if (!this.isDesktop) {
       return null;
     }
-    return invokeCommand<Record<string, unknown>>('editor_tabs_load_settings', {
-      configDir: null,
-    });
+    return invokeCommand<Record<string, unknown>>('editor_tabs_load_settings', {});
   }
 
   async saveEditorTabsSettings(
@@ -524,7 +519,6 @@ export class IdeBackendApi {
     }
     return invokeCommand<Record<string, unknown>>('editor_tabs_save_settings', {
       settings,
-      configDir: null,
     });
   }
 
@@ -532,9 +526,7 @@ export class IdeBackendApi {
     if (!this.isDesktop) {
       return null;
     }
-    return invokeCommand<FileTypeOverridesDto>('editor_file_type_overrides_load', {
-      configDir: null,
-    });
+    return invokeCommand<FileTypeOverridesDto>('editor_file_type_overrides_load', {});
   }
 
   async setFileTypeOverride(
@@ -547,7 +539,6 @@ export class IdeBackendApi {
     return invokeCommand<FileTypeOverridesDto>('editor_file_type_override_set', {
       filePath,
       languageId,
-      configDir: null,
     });
   }
 
@@ -568,7 +559,6 @@ export class IdeBackendApi {
     return invokeCommand<ExternalTerminalCommandSpecDto>('external_terminal_open', {
       directory,
       profileId: profileId ?? null,
-      configDir: null,
     });
   }
 

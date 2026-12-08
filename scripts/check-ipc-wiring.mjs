@@ -51,6 +51,8 @@ const DANGEROUS_COMMANDS = new Set([
   'shell_spawn_session',
   'external_terminal_open',
   'open_in_associated_app',
+  'open_external_url',
+  'reveal_in_os_file_manager',
   // Debugger & test execution
   'debug_start_session',
   'debug_save_launch_configs',
@@ -61,14 +63,38 @@ const DANGEROUS_COMMANDS = new Set([
   'lsp_restart_server',
   'lsp_apply_workspace_edit',
   'lsp_clean_java_workspace_cache',
-  // AI agent & MCP servers/tools
+  // AI CLI, network, agent & MCP servers/tools
+  'ai_claude_auth_status',
+  'ai_claude_auth_login',
+  'ai_claude_auth_logout',
+  'ai_discover_models',
+  'ai_stream_chat',
+  'ai_generate_inline_code',
+  'ai_code_review_live',
+  'ai_generate_docs_live',
+  'ai_suggest_terminal_command_live',
+  'ai_suggest_terminal_command',
+  'ai_codebase_qa_live',
+  'ai_inline_completion',
+  'ai_detect_local_fim_models',
   'ai_agent_run',
   'ai_agent_apply_changeset',
   'ai_agent_restore_checkpoint',
   'mcp_start_server',
   'mcp_call_tool',
   'mcp_read_resource',
-  // Docker & Compose actions
+  // Docker CLI, Compose & OCI Registry network calls
+  'docker_daemon_status',
+  'docker_list_containers',
+  'docker_container_logs',
+  'docker_container_stats',
+  'docker_list_images',
+  'docker_list_volumes',
+  'docker_list_networks',
+  'docker_stream_logs',
+  'docker_stream_stats',
+  'docker_registry_list_repos',
+  'docker_registry_list_tags',
   'docker_container_action',
   'docker_compose_action',
   'docker_pull_image',
@@ -79,7 +105,14 @@ const DANGEROUS_COMMANDS = new Set([
   'docker_build_image',
   'docker_build_exec_shell_args',
   'docker_run_container',
-  // Kubernetes live mutations, exec, logs & port-forward
+  // Kubernetes live CLI queries, mutations, exec, logs & port-forward
+  'k8s_list_namespaces_live',
+  'k8s_list_pods_live',
+  'k8s_list_workloads_live',
+  'k8s_list_services_live',
+  'k8s_list_secrets_live',
+  'k8s_list_helm_releases_live',
+  'k8s_get_resource_yaml_live',
   'k8s_scale_workload_live',
   'k8s_restart_workload_live',
   'k8s_apply_yaml_live',
@@ -91,7 +124,9 @@ const DANGEROUS_COMMANDS = new Set([
   'remote_build_ssh_command',
   'remote_start_ssh_tunnel',
   'remote_start_devcontainer_live',
-  // Marketplace VSIX, extensions & WASM execution
+  // Marketplace Open VSX network, VSIX, extensions & WASM execution
+  'marketplace_search_live',
+  'marketplace_get_extension_details',
   'marketplace_install_vsix',
   'marketplace_uninstall_package',
   'marketplace_run_wasm_sandbox',
@@ -107,6 +142,7 @@ const DANGEROUS_COMMANDS = new Set([
   'http_execute_request',
   'start_static_web_server',
   'devtools_start_preview_server',
+  'devtools_discover_cdp_targets',
   'devtools_cdp_connect',
   'devtools_cdp_evaluate',
   'profile_capture_v8_cpu',
@@ -134,7 +170,7 @@ const DANGEROUS_COMMANDS = new Set([
   'diff_sync_entry',
   'diff_sync_entry_with_options',
   'diff_save_text_file',
-  // Mutating, network & hook-triggering Git commands
+  // Mutating, network, PR CLI & changelist-write Git commands
   'git_checkout_branch',
   'git_create_branch',
   'git_delete_branch',
@@ -166,11 +202,17 @@ const DANGEROUS_COMMANDS = new Set([
   'git_rename_branch',
   'git_unstage_hunk_patch',
   'git_revert_hunk_patch',
+  'git_create_changelist',
+  'git_delete_changelist',
+  'git_assign_changelist_files',
   'git_shelve_changes',
   'git_unshelve_patch',
   'git_execute_interactive_rebase',
   'git_abort_rebase',
   'git_continue_rebase',
+  'git_list_pull_requests',
+  'git_pr_detail',
+  'git_pr_diff',
   'git_pr_checkout',
   'git_pr_comment',
   'git_pr_approve',
@@ -541,14 +583,19 @@ function main() {
     }
   }
 
+  // No Tauri command may accept a caller-controlled `config_dir` parameter (prevents
+  // WebView filesystem writes / trust-store redirects into arbitrary directories).
+  for (const def of allCommandDefs) {
+    if (/\b_?config_dir\b/.test(def.params)) {
+      trustViolations.push(
+        `${def.file}: command "${def.name}" must not accept caller config_dir argument (determine app config dir strictly in Rust)`,
+      );
+    }
+  }
+
   for (const trustCmd of TRUST_MANAGEMENT_COMMANDS) {
     const defs = defsByCommand.get(trustCmd) ?? [];
     for (const def of defs) {
-      if (/\bconfig_dir\b/.test(def.params)) {
-        trustViolations.push(
-          `${def.file}: trust command "${def.name}" must not accept caller config_dir argument`,
-        );
-      }
       if (
         trustCmd === 'security_trust_folder' &&
         !/\bconfirm_trust_folder_natively\s*\(/.test(def.body)
@@ -623,6 +670,14 @@ function main() {
         'allow-git-push',
         'allow-start-static-web-server',
         'allow-devtools-start-preview-server',
+        'allow-save-appearance-settings',
+        'allow-save-workspace-layout',
+        'allow-save-keymap-config',
+        'allow-save-ide-settings-doc',
+        'allow-editor-tabs-save-settings',
+        'allow-editor-file-type-override-set',
+        'allow-editor-save-live-templates',
+        'allow-editor-reset-completion-frecency',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {
@@ -636,6 +691,11 @@ function main() {
     // Verify IDE capabilities never grant IPC access to remote/preview origins
     const capsDir = path.join(REPO_ROOT, 'apps/ide/src-tauri/capabilities');
     if (fs.existsSync(capsDir)) {
+      if (fs.existsSync(path.join(capsDir, 'default.json'))) {
+        manifestViolations.push(
+          'apps/ide/src-tauri/capabilities/default.json: legacy wildcard capability must not exist',
+        );
+      }
       for (const entry of fs.readdirSync(capsDir)) {
         if (!entry.endsWith('.json')) continue;
         const capJson = JSON.parse(fs.readFileSync(path.join(capsDir, entry), 'utf8'));
@@ -644,6 +704,68 @@ function main() {
             `apps/ide/src-tauri/capabilities/${entry}: capabilities must not grant remote/preview origin IPC access`,
           );
         }
+      }
+    }
+  }
+
+  // Verify Tauri 2 AppManifest, explicit permissions, and local-only capabilities for all 4 standalone apps
+  const standaloneManifestChecks = [
+    { app: 'super-editor-app', rustFile: 'apps/super-editor-app/src-tauri/src/main.rs', slug: 'super-editor' },
+    { app: 'file-compare-app', rustFile: 'apps/file-compare-app/src-tauri/src/main.rs', slug: 'file-compare' },
+    { app: 'git-browser-app', rustFile: 'apps/git-browser-app/src-tauri/src/main.rs', slug: 'git-browser' },
+    { app: 'shell-app', rustFile: 'apps/shell-app/src-tauri/src/main.rs', slug: 'shell' },
+  ];
+  for (const sa of standaloneManifestChecks) {
+    const baseDir = `apps/${sa.app}/src-tauri`;
+    const registered = new Set(extractRegisteredCommands(sa.rustFile));
+    const saManifestPath = `${baseDir}/src/command_manifest.rs`;
+    const saManifestCmds = extractManifestCommands(saManifestPath);
+    if (saManifestCmds === null) {
+      manifestViolations.push(`${saManifestPath}: missing standalone AppManifest command list`);
+      continue;
+    }
+    const saManifestSet = new Set(saManifestCmds);
+    for (const cmd of registered) {
+      if (!saManifestSet.has(cmd)) {
+        manifestViolations.push(`${saManifestPath}: missing standalone command "${cmd}"`);
+      }
+    }
+    for (const cmd of saManifestSet) {
+      if (!registered.has(cmd)) {
+        manifestViolations.push(`${saManifestPath}: stale standalone command "${cmd}"`);
+      }
+    }
+    const buildRsPath = path.join(REPO_ROOT, `${baseDir}/build.rs`);
+    const buildRsRaw = fs.existsSync(buildRsPath) ? fs.readFileSync(buildRsPath, 'utf8') : '';
+    if (!buildRsRaw.includes('AppManifest::new().commands(APP_COMMANDS)')) {
+      manifestViolations.push(`${baseDir}/build.rs: missing AppManifest::new().commands(APP_COMMANDS)`);
+    }
+    const permPath = path.join(REPO_ROOT, `${baseDir}/permissions/main-window.toml`);
+    if (!fs.existsSync(permPath)) {
+      manifestViolations.push(`${baseDir}/permissions/main-window.toml: file missing`);
+    } else {
+      const permRaw = fs.readFileSync(permPath, 'utf8');
+      for (const cmd of registered) {
+        const allowId = `allow-${cmd.replace(/_/g, '-')}`;
+        if (!permRaw.includes(`"${allowId}"`)) {
+          manifestViolations.push(`${baseDir}/permissions/main-window.toml: missing "${allowId}"`);
+        }
+      }
+    }
+    const saCapsDir = path.join(REPO_ROOT, `${baseDir}/capabilities`);
+    if (fs.existsSync(path.join(saCapsDir, 'default.json'))) {
+      manifestViolations.push(`${baseDir}/capabilities/default.json: replace with explicit main-window.json`);
+    }
+    const mainCapPath = path.join(saCapsDir, 'main-window.json');
+    if (!fs.existsSync(mainCapPath)) {
+      manifestViolations.push(`${baseDir}/capabilities/main-window.json: file missing`);
+    } else {
+      const capJson = JSON.parse(fs.readFileSync(mainCapPath, 'utf8'));
+      if (capJson.local !== true || capJson.remote !== undefined) {
+        manifestViolations.push(`${baseDir}/capabilities/main-window.json: must set local: true without remote origins`);
+      }
+      if (!Array.isArray(capJson.permissions) || !capJson.permissions.includes(`${sa.slug}-main-all`)) {
+        manifestViolations.push(`${baseDir}/capabilities/main-window.json: missing "${sa.slug}-main-all" permission`);
       }
     }
   }

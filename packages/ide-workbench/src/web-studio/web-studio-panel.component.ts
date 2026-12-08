@@ -257,16 +257,15 @@ const API_PROTOCOLS: readonly {
                     <div class="dc-ws-mock-hero">
                       <span class="dc-ws-strong">
                         {{
-                          studio.isDesktopBacked
+                          studio.isDesktopRuntime()
                             ? 'Attach to Chrome / Dev Server or Start Live-Reload Server'
                             : 'Responsive Live Preview Surface'
                         }}
                       </span>
                       <p class="dc-ws-muted">
-                        @if (studio.isDesktopBacked) {
-                          Start the built-in loopback static server (SSE live reload) or enter a
-                          local dev-server URL (<code>http://127.0.0.1:*</code> /
-                          <code>http://localhost:*</code>). To stream live Console/Network/DOM,
+                        @if (studio.isDesktopRuntime()) {
+                          Start the built-in loopback static server (SSE live reload on
+                          <code>127.0.0.1:41730-41737</code>). To stream live Console/Network/DOM,
                           launch Chrome with <code>--remote-debugging-port=9222</code> and click
                           Attach CDP.
                         } @else {

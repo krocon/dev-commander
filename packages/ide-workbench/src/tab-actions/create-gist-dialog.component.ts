@@ -1,5 +1,9 @@
-import { Component, computed, effect, input, output, signal } from '@angular/core';
-import { DcIconComponent, ModalDialogComponent } from '@dev-commander/ui-kit';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  DcIconComponent,
+  DesktopRuntimeService,
+  ModalDialogComponent,
+} from '@dev-commander/ui-kit';
 import {
   CreateGistDraft,
   CreateGistResult,
@@ -482,6 +486,7 @@ export class CreateGistDialogComponent {
   readonly gistCreated = output<CreateGistResult>();
   readonly closed = output<void>();
 
+  private readonly runtime = inject(DesktopRuntimeService);
   private readonly instanceSeq = ++gistIdSeq;
   readonly fileNameId = `dc-gist-filename-${this.instanceSeq}`;
   readonly descriptionId = `dc-gist-desc-${this.instanceSeq}`;
@@ -626,9 +631,16 @@ export class CreateGistDialogComponent {
 
     try {
       const customSubmit = this.providerSubmit();
-      const result = customSubmit
-        ? await customSubmit(draft)
-        : await this.runDeterministicMockSubmit(draft);
+      let result: CreateGistResult;
+      if (customSubmit) {
+        result = await customSubmit(draft);
+      } else if (this.runtime.isDesktopRuntime()) {
+        throw new Error(
+          'Gist creation requires the desktop Git provider integration (gh/glab CLI); mock submission is disabled in desktop mode.',
+        );
+      } else {
+        result = await this.runDeterministicMockSubmit(draft);
+      }
 
       if (draft.copyUrlToClipboard) {
         await this.copyCreatedUrl(result.url);

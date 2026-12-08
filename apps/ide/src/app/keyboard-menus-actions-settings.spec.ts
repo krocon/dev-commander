@@ -286,7 +286,7 @@ describe('Prompt 048: Keyboard Engine, Menus, Actions, Navigation & Effective Se
     expect(debugStartSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         request: 'attach',
-        extra: expect.objectContaining({ pid: '4242', port: '9229' }),
+        extra: expect.objectContaining({ processId: 4242, pid: 4242, port: 9229 }),
       }),
     );
 

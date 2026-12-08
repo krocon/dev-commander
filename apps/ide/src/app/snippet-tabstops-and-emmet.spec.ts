@@ -287,7 +287,7 @@ describe('Prompt 003: Snippet Tabstops, Mirrored Editing, Choices, Live Template
     await backend.saveLiveTemplates(loaded);
     expect(spy).toHaveBeenCalledWith(
       'editor_save_live_templates',
-      { templates: loaded, configDir: null },
+      { templates: loaded },
       undefined,
     );
   });

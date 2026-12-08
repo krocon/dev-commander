@@ -456,7 +456,6 @@ export class TauriWorkspaceBackend implements WorkspaceBackendApi {
       filePath,
       content,
       label,
-      configDir: null,
     });
   }
 
@@ -989,14 +988,11 @@ export class TauriLspBackend implements LspBackendApi {
     await invokeCommand<void>('editor_record_completion_selection', {
       language,
       symbol,
-      configDir: null,
     });
   }
 
   async resetCompletionFrecency(): Promise<void> {
-    await invokeCommand<void>('editor_reset_completion_frecency', {
-      configDir: null,
-    });
+    await invokeCommand<void>('editor_reset_completion_frecency', {});
   }
 
   async parseSnippet(
@@ -1012,15 +1008,12 @@ export class TauriLspBackend implements LspBackendApi {
   }
 
   async loadLiveTemplates(): Promise<readonly LspLiveTemplateEntry[]> {
-    return invokeCommand<LspLiveTemplateEntry[]>('editor_load_live_templates', {
-      configDir: null,
-    });
+    return invokeCommand<LspLiveTemplateEntry[]>('editor_load_live_templates', {});
   }
 
   async saveLiveTemplates(templates: readonly LspLiveTemplateEntry[]): Promise<void> {
     await invokeCommand<void>('editor_save_live_templates', {
       templates,
-      configDir: null,
     });
   }
 
@@ -1169,7 +1162,6 @@ export class TauriLspBackend implements LspBackendApi {
   async detectServers(workspaceRoot: string): Promise<readonly LspServerStatus[]> {
     return invokeCommand<LspServerStatus[]>('lsp_detect_servers', {
       workspaceRoot,
-      configDir: null,
     });
   }
 
@@ -1201,14 +1193,12 @@ export class TauriLspBackend implements LspBackendApi {
     return invokeCommand<PythonEnvDiscoveryResult>('lsp_detect_python_env', {
       workspaceRoot: root,
       explicitPythonPath: explicitPythonPath ?? null,
-      configDir: null,
     });
   }
   async detectJavaEnvironment(workspaceRoot?: string): Promise<JavaEnvironmentInfo> {
     const root = workspaceRoot?.trim() || this.workspaceRoot;
     return invokeCommand<JavaEnvironmentInfo>('lsp_detect_java_env', {
       workspaceRoot: root,
-      configDir: null,
     });
   }
 
@@ -1822,7 +1812,6 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       providerId: request.providerId ?? null,
       model: request.model ?? null,
       workspaceRoot: request.workspaceRoot ?? null,
-      configDir: null,
     });
   }
 }
@@ -2455,18 +2444,14 @@ export class TauriHttpClientBackend implements HttpClientBackendApi {
 
   async listHistory(): Promise<readonly HttpHistoryEntry[]> {
     try {
-      return await invokeCommand<HttpHistoryEntry[]>('http_load_history', {
-        configDir: null,
-      });
+      return await invokeCommand<HttpHistoryEntry[]>('http_load_history', {});
     } catch {
       return [];
     }
   }
 
   async clearHistory(): Promise<void> {
-    await invokeCommand<void>('http_clear_history', {
-      configDir: null,
-    });
+    await invokeCommand<void>('http_clear_history', {});
   }
 }
 
@@ -2484,7 +2469,6 @@ export class TauriExtensionsBackend implements ExtensionsBackendApi {
       return await invokeCommand<InstalledExtension[]>('ext_discover_extensions', {
         workspaceRoot: this.lastWorkspaceRoot,
         profileId: profileId ?? 'default',
-        configDir: null,
       });
     } catch {
       return [];
@@ -2500,7 +2484,6 @@ export class TauriExtensionsBackend implements ExtensionsBackendApi {
       profileId: profileId ?? 'default',
       extensionId,
       enabled,
-      configDir: null,
     });
     return this.listExtensions(profileId);
   }
@@ -2524,7 +2507,6 @@ export class TauriExtensionsBackend implements ExtensionsBackendApi {
   async installFromFolder(folderPath: string): Promise<InstalledExtension> {
     return invokeCommand<InstalledExtension>('ext_install_from_folder', {
       folderPath,
-      configDir: null,
     });
   }
 
@@ -2534,7 +2516,6 @@ export class TauriExtensionsBackend implements ExtensionsBackendApi {
   ): Promise<readonly InstalledExtension[]> {
     await invokeCommand<boolean>('ext_uninstall_extension', {
       extensionId,
-      configDir: null,
     });
     return this.listExtensions(profileId);
   }
@@ -2902,7 +2883,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
   async runDependencyAudit(workspaceRoot: string): Promise<DependencyAuditBackendResult> {
     const report = await invokeCommand<RustDependencyAuditReport>('security_run_dependency_audit', {
       workspaceRoot,
-      configDir: null,
     });
     const vulnerabilities: VulnerabilityRow[] = report.vulnerabilities.map((v, idx) => {
       const src = v.source.toLowerCase();
@@ -2961,7 +2941,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
       subsystem: opts?.subsystem ?? null,
       text: opts?.text ?? null,
       limit: opts?.limit ?? 500,
-      configDir: null,
     });
     return rows.map((e, idx) => ({
       id: `log-live-${e.timestampMs}-${idx}`,
@@ -2975,7 +2954,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
   async listRecoveryBuffers(workspaceRoot: string): Promise<readonly RecoveryBufferItem[]> {
     const rows = await invokeCommand<RustRecoveryBufferEntry[]>('recovery_list_buffers', {
       workspaceRoot,
-      configDir: null,
     });
     return rows.map((b) => ({
       id: b.bufferId,
@@ -2995,14 +2973,12 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
     return invokeCommand<number>('recovery_discard', {
       workspaceRoot,
       bufferId: bufferId ?? null,
-      configDir: null,
     });
   }
 
   async listBackups(workspaceRoot: string): Promise<readonly BackupGenerationItem[]> {
     const rows = await invokeCommand<RustBackupGenerationEntry[]>('recovery_list_backups', {
       workspaceRoot,
-      configDir: null,
     });
     return rows.map((b) => ({
       id: b.id,
@@ -3023,7 +2999,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
       workspaceRoot,
       label,
       maxGenerations,
-      configDir: null,
     });
     return {
       id: b.id,
@@ -3039,7 +3014,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
     const b = await invokeCommand<RustBackupGenerationEntry>('recovery_restore_backup', {
       workspaceRoot,
       backupId,
-      configDir: null,
     });
     return {
       id: b.id,
@@ -3095,7 +3069,7 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
     return invokeCommand<{
       readonly outputPath: string;
       readonly includedFiles: readonly string[];
-    }>('diagnostics_export_bundle', { outputPath, configDir: null });
+    }>('diagnostics_export_bundle', { outputPath });
   }
 }
 
@@ -3163,7 +3137,6 @@ export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
     });
     return invokeCommand<string>('index_start_background', {
       workspaceRoot,
-      configDir: null,
       onProgress: onProgressChannel,
     });
   }
@@ -3173,20 +3146,18 @@ export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
   }
 
   async getIndexStats(workspaceRoot: string): Promise<BackendIndexStats> {
-    return invokeCommand<BackendIndexStats>('index_stats', { workspaceRoot, configDir: null });
+    return invokeCommand<BackendIndexStats>('index_stats', { workspaceRoot });
   }
 
   async reindexWorkspace(workspaceRoot: string): Promise<BackendIndexStats> {
     return invokeCommand<BackendIndexStats>('index_workspace_summary', {
       workspaceRoot,
-      configDir: null,
     });
   }
 
   async invalidateCaches(workspaceRoot: string): Promise<BackendIndexStats> {
     return invokeCommand<BackendIndexStats>('index_invalidate_caches', {
       workspaceRoot,
-      configDir: null,
     });
   }
 
@@ -3199,7 +3170,6 @@ export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
       workspaceRoot,
       query,
       limit,
-      configDir: null,
     });
   }
 
@@ -3212,7 +3182,6 @@ export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
       workspaceRoot,
       query,
       limit,
-      configDir: null,
     });
   }
 
@@ -3412,9 +3381,7 @@ function mapTodoTag(raw: string): TodoTag {
 
 export class TauriProductivityBackend implements ProductivityBackendApi {
   async listScratches(): Promise<readonly ScratchFileEntry[]> {
-    const entries = await invokeCommand<RustScratchFileEntry[]>('core_list_scratches', {
-      configDir: null,
-    });
+    const entries = await invokeCommand<RustScratchFileEntry[]>('core_list_scratches', {});
     return entries.map((s) => ({
       id: `scratch-${s.name}`,
       name: s.name,
@@ -3436,7 +3403,6 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
       name: name ?? null,
       language,
       initialContent,
-      configDir: null,
     });
     return {
       id: `scratch-${s.name}`,
@@ -3451,14 +3417,13 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
   }
 
   async readScratch(name: string): Promise<string> {
-    return invokeCommand<string>('core_read_scratch', { name, configDir: null });
+    return invokeCommand<string>('core_read_scratch', { name });
   }
 
   async saveScratch(name: string, content: string): Promise<ScratchFileEntry> {
     const s = await invokeCommand<RustScratchFileEntry>('core_save_scratch', {
       name,
       content,
-      configDir: null,
     });
     return {
       id: `scratch-${s.name}`,
@@ -3473,7 +3438,7 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
   }
 
   async deleteScratch(name: string): Promise<void> {
-    await invokeCommand<void>('core_delete_scratch', { name, configDir: null });
+    await invokeCommand<void>('core_delete_scratch', { name });
   }
 
   async scanTodos(workspaceRoot: string, tags?: readonly string[]): Promise<readonly TodoItem[]> {
@@ -3563,7 +3528,6 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
       workspaceRoot,
       oldPath,
       newPath,
-      configDir: null,
     });
     return {
       sourcePath: preview.oldPath,
@@ -3606,7 +3570,6 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
       filePath,
       content,
       label,
-      configDir: null,
     });
   }
 }
@@ -3716,9 +3679,7 @@ export class TauriWorkbenchServicesBackend implements WorkbenchServicesBackendAp
   }
 
   async loadProfiles(): Promise<BackendProfileStoreState> {
-    const raw = await invokeCommand<RustProfileStoreState>('core_load_profiles', {
-      configDir: null,
-    });
+    const raw = await invokeCommand<RustProfileStoreState>('core_load_profiles', {});
     this.lastRawProfileStore = raw;
     return this.toFrontendProfileStore(raw);
   }
@@ -3759,7 +3720,6 @@ export class TauriWorkbenchServicesBackend implements WorkbenchServicesBackendAp
     };
     const saved = await invokeCommand<RustProfileStoreState>('core_save_profiles', {
       state: payload,
-      configDir: null,
     });
     this.lastRawProfileStore = saved;
     return this.toFrontendProfileStore(saved);
@@ -4521,7 +4481,7 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
   async listInstalledLocks(): Promise<readonly InstalledExtLock[]> {
     const locks = await invokeCommand<RustInstalledPackageLock[]>(
       'marketplace_list_installed_locks',
-      { configDir: null },
+      {},
     );
     return locks.map(mapRustLockToUi);
   }
@@ -4542,7 +4502,6 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
         approvedPermissions: [],
       },
       baseUrl: null,
-      configDir: null,
     });
     return mapRustLockToUi(result.lock);
   }
@@ -4551,7 +4510,6 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
     const lock = await invokeCommand<RustInstalledPackageLock>('marketplace_pin_package', {
       packageId,
       pinned,
-      configDir: null,
     });
     return mapRustLockToUi(lock);
   }
@@ -4559,7 +4517,6 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
   async uninstallPackage(packageId: string): Promise<void> {
     await invokeCommand<RustInstalledPackageLock>('marketplace_uninstall_package', {
       packageId,
-      configDir: null,
     });
   }
 
@@ -4936,7 +4893,6 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
         sourcePath: item.configPath,
       },
       workspaceTrusted,
-      configDir: item.configDir ?? null,
       onLog: channel,
     });
     return { started: res.started, containerId: res.containerId ?? null };

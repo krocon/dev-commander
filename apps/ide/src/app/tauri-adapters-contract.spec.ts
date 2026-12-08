@@ -596,7 +596,6 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       'lsp_detect_servers',
       {
         workspaceRoot: '/repo',
-        configDir: null,
       },
       undefined,
     );
@@ -644,7 +643,6 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
       {
         language: 'typeScript',
         symbol: 'map',
-        configDir: null,
       },
       undefined,
     );
@@ -777,17 +775,13 @@ describe('Prompt 060: Full Tauri Adapter IPC Contract & Error Propagation Suite'
     await collab.sendOps('src/main.ts', [{ kind: 'insert', pos: 0, text: 'a' }]);
 
     expect(spy).toHaveBeenCalledWith('security_load_trust', {}, undefined);
-    expect(spy).toHaveBeenCalledWith(
-      'index_stats',
-      { workspaceRoot: '/repo', configDir: null },
-      undefined,
-    );
+    expect(spy).toHaveBeenCalledWith('index_stats', { workspaceRoot: '/repo' }, undefined);
     expect(spy).toHaveBeenCalledWith(
       'arch_extract_workspace_graph',
       { workspaceRoot: '/repo' },
       undefined,
     );
-    expect(spy).toHaveBeenCalledWith('core_list_scratches', { configDir: null }, undefined);
+    expect(spy).toHaveBeenCalledWith('core_list_scratches', {}, undefined);
     expect(spy).toHaveBeenCalledWith('core_load_tasks', { workspaceRoot: '/repo' }, undefined);
     expect(spy).toHaveBeenCalledWith('devtools_cdp_snapshot', {}, undefined);
     expect(spy).toHaveBeenCalledWith(

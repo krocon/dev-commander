@@ -174,7 +174,6 @@ describe('Prompt 005: Python Language Support (Detection, Icons, Postfix, Live T
     expect(spy.mock.calls[0]?.[1]).toEqual({
       workspaceRoot: '/repo',
       explicitPythonPath: null,
-      configDir: null,
     });
     expect(result.selected?.pythonPath).toBe('/repo/.venv/bin/python3');
     expect(result.workspaceTrusted).toBe(true);

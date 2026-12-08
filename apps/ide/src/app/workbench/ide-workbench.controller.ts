@@ -6550,8 +6550,11 @@ export class IdeWorkbenchController {
       port: proc.debugPort ?? undefined,
       cwd: this.activeProjectRoot(),
       extra: {
-        pid: String(proc.pid),
-        port: String(proc.debugPort ?? ''),
+        processId: proc.pid,
+        pid: proc.pid,
+        ...(proc.debugPort !== null && proc.debugPort !== undefined
+          ? { port: proc.debugPort }
+          : {}),
       },
     };
     this.profilerService.beginAttach(proc);

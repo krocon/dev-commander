@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   BackupGenerationItem,
   BuildTargetRow,
@@ -550,26 +551,30 @@ const INITIAL_BUILD_TARGETS: readonly BuildTargetRow[] = [
 
 @Injectable({ providedIn: 'root' })
 export class SecurityCenterService {
+  private readonly runtime = inject(DesktopRuntimeService);
   private readonly backend = inject(SECURITY_CENTER_BACKEND_API, { optional: true });
   private seq = 500;
 
-  /** True when a real native Tauri backend is injected (desktop mode). */
+  /** True when running in desktop runtime or a real native Tauri backend is injected. */
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
   private vulnerabilityFixRunner: ((vuln: VulnerabilityRow) => void) | null = null;
 
   setVulnerabilityFixRunner(runner: ((vuln: VulnerabilityRow) => void) | null): void {
     this.vulnerabilityFixRunner = runner;
   }
 
-  readonly isDesktopBacked = this.backend !== null;
+  readonly isDesktopBacked = this.runtime.isDesktopRuntime() || this.backend !== null;
 
   // --- Crash Recovery & Backups ---
   readonly recoverableBuffers = signal<readonly RecoveryBufferItem[]>(
-    this.backend ? [] : INITIAL_RECOVERY_BUFFERS,
+    this.isDesktopBacked ? [] : INITIAL_RECOVERY_BUFFERS,
   );
-  readonly uncleanShutdownDetected = signal<boolean>(!this.backend);
+  readonly uncleanShutdownDetected = signal<boolean>(!this.isDesktopBacked);
   readonly hotExitMode = signal<HotExitMode>('onExit');
   readonly backupGenerations = signal<readonly BackupGenerationItem[]>(
-    this.backend ? [] : INITIAL_BACKUPS,
+    this.isDesktopBacked ? [] : INITIAL_BACKUPS,
   );
   readonly maxBackupGenerations = signal<number>(10);
   readonly lastRestoredBackupId = signal<string | null>(null);
@@ -580,9 +585,11 @@ export class SecurityCenterService {
   );
 
   // --- Workspace Trust & Restricted Mode ---
-  readonly currentWorkspacePath = signal<string>(this.backend ? '' : '/workspace/dev-commander');
+  readonly currentWorkspacePath = signal<string>(
+    this.isDesktopBacked ? '' : '/workspace/dev-commander',
+  );
   readonly trustedFolders = signal<readonly string[]>(
-    this.backend ? [] : ['/workspace/dev-commander'],
+    this.isDesktopBacked ? [] : ['/workspace/dev-commander'],
   );
   readonly trustDecidedAtIso = signal<string | null>(this.backend ? null : '2026-12-04T22:20:01Z');
 

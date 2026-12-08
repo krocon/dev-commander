@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   InstalledExtLock,
   MarketplaceCategory,
@@ -456,8 +457,14 @@ const RECOMMENDED_IDS: readonly string[] = [
 
 @Injectable({ providedIn: 'root' })
 export class MarketplaceService {
+  private readonly runtime = inject(DesktopRuntimeService);
   private readonly backend = inject(MARKETPLACE_BACKEND_API, { optional: true });
   private workspaceRootPath = '.';
+
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
+  private readonly startClean = this.runtime.isDesktopRuntime() || this.backend !== null;
 
   readonly activeTab = signal<MarketplaceTabId>('discover');
   readonly searchQuery = signal<string>('');
@@ -467,14 +474,18 @@ export class MarketplaceService {
   readonly workspaceTrusted = signal<boolean>(true);
   readonly loadingLive = signal<boolean>(false);
   readonly listings = signal<readonly MarketplaceListingItem[]>(
-    this.backend ? [] : CURATED_CATALOG,
+    this.startClean ? [] : CURATED_CATALOG,
   );
-  readonly installedLocks = signal<readonly InstalledExtLock[]>(this.backend ? [] : INITIAL_LOCKS);
-  readonly recommendedIds = signal<readonly string[]>(this.backend ? [] : RECOMMENDED_IDS);
+  readonly installedLocks = signal<readonly InstalledExtLock[]>(
+    this.startClean ? [] : INITIAL_LOCKS,
+  );
+  readonly recommendedIds = signal<readonly string[]>(this.startClean ? [] : RECOMMENDED_IDS);
   readonly selectedListingId = signal<string | null>(
-    this.backend ? null : (CURATED_CATALOG[0]?.id ?? null),
+    this.startClean ? null : (CURATED_CATALOG[0]?.id ?? null),
   );
-  readonly hostLogs = signal<readonly SandboxHostLogEntry[]>(this.backend ? [] : INITIAL_HOST_LOGS);
+  readonly hostLogs = signal<readonly SandboxHostLogEntry[]>(
+    this.startClean ? [] : INITIAL_HOST_LOGS,
+  );
   readonly lastDemoResult = signal<SandboxDemoResult | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
@@ -966,13 +977,30 @@ export class MarketplaceService {
         });
       return {
         extensionId,
-        ok: true,
+        ok: false,
         registeredCommand: null,
         statusBarText: null,
         editorDecoration: null,
         fuelConsumed: 0,
         fuelLimit: 50000,
-        blockedReason: null,
+        blockedReason: 'Executing inside wasmi WebAssembly sandbox...',
+        durationMs: 0,
+      };
+    }
+
+    if (this.isDesktopRuntime()) {
+      const blockedReason = 'WASM extension host backend is unavailable in desktop runtime.';
+      this.appendHostLog('error', extensionId, blockedReason);
+      this.statusMessage.set(blockedReason);
+      return {
+        extensionId,
+        ok: false,
+        registeredCommand: null,
+        statusBarText: null,
+        editorDecoration: null,
+        fuelConsumed: 0,
+        fuelLimit: 50000,
+        blockedReason,
         durationMs: 0,
       };
     }

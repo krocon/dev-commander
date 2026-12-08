@@ -8,8 +8,11 @@ import {
   COLLAB_BACKEND_API,
   CollabPanelComponent,
   CollabService,
+  CreateGistDialogComponent,
   DEBUG_BACKEND_API,
   DebugService,
+  MARKETPLACE_BACKEND_API,
+  MarketplaceService,
   PROFILER_BACKEND_API,
   ProfilerPanelComponent,
   ProfilerService,
@@ -27,7 +30,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   TauriAiAgentBackend,
   TauriCollabBackend,
-  TauriDebugBackend,
   TauriProfilerBackend,
   TauriRemoteK8sBackend,
   TauriWebStudioBackend,
@@ -143,6 +145,10 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
     const text = fixture.nativeElement.textContent as string;
     expect(text).not.toContain('Step Instruction');
     expect(text).not.toContain('Step & Diff Bytes');
+    const tagTitle =
+      (fixture.nativeElement as HTMLElement).querySelector('.dc-pf-tag')?.getAttribute('title') ??
+      '';
+    expect(tagTitle).not.toContain('Sample profile until');
 
     // Service stepInstruction is a no-op in desktop mode
     profiler.stepInstruction();
@@ -165,15 +171,96 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
     expect(profiler.statusMessage()).toContain('connection refused');
   });
 
-  it('excludes Mock DAP presets and mock launch configs in desktop mode', () => {
+  it('excludes Mock DAP presets and mock launch configs after initialize() in desktop mode', async () => {
+    const desktopDebugBackend = {
+      isBrowserFake: false,
+      detectAdapters: vi.fn(async () => [
+        {
+          kind: 'node' as const,
+          name: 'Node.js (js-debug)',
+          command: 'node',
+          args: [],
+          source: 'systemPath' as const,
+          available: true,
+        },
+        {
+          kind: 'mock' as const,
+          name: 'Built-in Mock DAP',
+          command: 'mock',
+          args: [],
+          source: 'builtin' as const,
+          available: true,
+        },
+      ]),
+      loadLaunchConfigs: vi.fn(async () => ({
+        entries: [
+          {
+            source: 'preset' as const,
+            config: {
+              name: 'Launch Node',
+              type: 'node',
+              request: 'launch' as const,
+              program: 'index.js',
+            },
+          },
+          {
+            source: 'preset' as const,
+            config: {
+              name: 'Mock DAP Demo',
+              type: 'mock',
+              request: 'launch' as const,
+              program: 'demo.ts',
+            },
+          },
+        ],
+        compounds: [],
+      })),
+      saveLaunchConfigs: vi.fn(async () => undefined),
+      startSession: vi.fn(async () => {
+        throw new Error('Mock DAP disabled');
+      }),
+      stopSession: vi.fn(async () => undefined),
+      restartSession: vi.fn(async () => undefined),
+      continueExecution: vi.fn(async () => undefined),
+      pauseExecution: vi.fn(async () => undefined),
+      stepOver: vi.fn(async () => undefined),
+      stepInto: vi.fn(async () => undefined),
+      stepOut: vi.fn(async () => undefined),
+      stepInTargets: vi.fn(async () => []),
+      gotoTargets: vi.fn(async () => []),
+      gotoTarget: vi.fn(async () => undefined),
+      setBreakpoints: vi.fn(async () => []),
+      setExceptionBreakpoints: vi.fn(async () => undefined),
+      setFunctionBreakpoints: vi.fn(async () => []),
+      dataBreakpointInfo: vi.fn(async () => null),
+      setDataBreakpoints: vi.fn(async () => []),
+      getVariables: vi.fn(async () => []),
+      setVariable: vi.fn(async () => ''),
+      evaluateExpression: vi.fn(async () => ({
+        result: '',
+        variablesReference: 0,
+      })),
+      disassemble: vi.fn(async () => []),
+      readMemory: vi.fn(async () => ({ address: '0x0', bytes: [] })),
+      writeMemory: vi.fn(async () => 0),
+      listLoadedSources: vi.fn(async () => []),
+      onEvent: vi.fn(() => () => undefined),
+    };
+
     TestBed.configureTestingModule({
       providers: [
         { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
-        { provide: DEBUG_BACKEND_API, useValue: new TauriDebugBackend() },
+        { provide: DEBUG_BACKEND_API, useValue: desktopDebugBackend },
       ],
     });
     const debugService = TestBed.inject(DebugService);
+    await debugService.initialize('/workspace/real-app');
+
+    expect(desktopDebugBackend.detectAdapters).toHaveBeenCalledWith('/workspace/real-app');
+    expect(desktopDebugBackend.loadLaunchConfigs).toHaveBeenCalledWith('/workspace/real-app');
+    expect(debugService.adapters().map((a) => a.kind)).toEqual(['node']);
     expect(debugService.adapters().some((a) => a.kind === 'mock')).toBe(false);
+    expect(debugService.launchConfigs().map((c) => c.config.type)).toEqual(['node']);
     expect(debugService.launchConfigs().some((c) => c.config.type === 'mock')).toBe(false);
   });
 
@@ -304,7 +391,58 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
       expect(status?.available).toBe(true);
       expect(status?.backend).toBe('macOsSeatbelt');
     } finally {
-      g.__TAURI_INTERNALS__ = prev;
+      if (prev === undefined) {
+        delete g.__TAURI_INTERNALS__;
+      } else {
+        g.__TAURI_INTERNALS__ = prev;
+      }
     }
+  });
+
+  it('MarketplaceService does not return fake ok:true on desktop and CreateGistDialog refuses mock submit in desktop mode', async () => {
+    const mktBackend = {
+      searchLive: vi.fn(async () => []),
+      listInstalledLocks: vi.fn(async () => []),
+      installVsix: vi.fn(async () => {
+        throw new Error('offline');
+      }),
+      pinPackage: vi.fn(async () => {
+        throw new Error('offline');
+      }),
+      uninstallPackage: vi.fn(async () => undefined),
+      runSampleWasmSandbox: vi.fn(
+        () =>
+          new Promise<never>(() => {
+            /* pending */
+          }),
+      ),
+      runWasmSecurityProbe: vi.fn(
+        () =>
+          new Promise<never>(() => {
+            /* pending */
+          }),
+      ),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: MARKETPLACE_BACKEND_API, useValue: mktBackend },
+      ],
+    });
+    const marketplace = TestBed.inject(MarketplaceService);
+    const immediate = marketplace.runSampleExtension();
+    expect(immediate.ok).toBe(false);
+    expect(immediate.blockedReason).toContain('wasmi');
+
+    const gistFixture = TestBed.createComponent(CreateGistDialogComponent);
+    gistFixture.componentRef.setInput('open', true);
+    gistFixture.componentRef.setInput('initialContent', 'const x = 1;');
+    gistFixture.detectChanges();
+    gistFixture.componentInstance.onSubmit(new Event('submit'));
+    await vi.waitFor(() => {
+      expect(gistFixture.componentInstance.validationError()).toContain('disabled in desktop mode');
+    });
+    expect(gistFixture.componentInstance.createdResult()).toBeNull();
   });
 });

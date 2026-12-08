@@ -14,6 +14,7 @@ import {
   DcFileIconComponent,
   DcIconComponent,
   DcIconName,
+  DesktopRuntimeService,
   ModalDialogComponent,
 } from '@dev-commander/ui-kit';
 import {
@@ -700,8 +701,11 @@ function buildSimpleUnifiedPatch(
   `,
 })
 export class LocalHistoryDialogComponent {
-  private readonly backend: WorkspaceBackendApi =
-    inject(WORKSPACE_BACKEND_API, { optional: true }) ?? new BrowserWorkspaceBackendFake();
+  private readonly runtime = inject(DesktopRuntimeService);
+  private readonly injectedBackend = inject(WORKSPACE_BACKEND_API, { optional: true });
+  private readonly backend: WorkspaceBackendApi | null =
+    this.injectedBackend ??
+    (this.runtime.isDesktopRuntime() ? null : new BrowserWorkspaceBackendFake());
   private readonly destroyRef = inject(DestroyRef);
 
   readonly open = input<boolean>(false);
@@ -950,14 +954,19 @@ export class LocalHistoryDialogComponent {
     if (!label || !targetPath) {
       return;
     }
+    const backend = this.backend;
+    if (!backend) {
+      this.statusMessage.set('Local History backend is unavailable in desktop runtime.');
+      return;
+    }
     this.busy.set(true);
     try {
       const content = await this.resolveCurrentContent(targetPath);
       let snap: HistorySnapshot;
-      if (this.backend.putHistoryLabel) {
-        snap = await this.backend.putHistoryLabel(targetPath, content, label);
-      } else if (this.backend.recordHistorySnapshot) {
-        snap = await this.backend.recordHistorySnapshot(targetPath, content, 'label', label);
+      if (backend.putHistoryLabel) {
+        snap = await backend.putHistoryLabel(targetPath, content, label);
+      } else if (backend.recordHistorySnapshot) {
+        snap = await backend.recordHistorySnapshot(targetPath, content, 'label', label);
       } else {
         throw new Error('Local History label persistence is unavailable.');
       }
@@ -978,16 +987,21 @@ export class LocalHistoryDialogComponent {
     if (!snap) {
       return;
     }
+    const backend = this.backend;
+    if (!backend) {
+      this.statusMessage.set('Local History backend is unavailable in desktop runtime.');
+      return;
+    }
     this.busy.set(true);
     try {
-      const snapContent = await this.backend.readHistorySnapshotContent(snap.id);
+      const snapContent = await backend.readHistorySnapshotContent(snap.id);
       const range = this.selectionRange();
       let finalContent = snapContent;
       if (this.mode() === 'selection' && range && this.selectionOnly()) {
         const currentFull = await this.resolveCurrentContent(snap.filePath);
         finalContent = spliceLines(currentFull, range, sliceLines(snapContent, range));
-        if (this.backend.recordHistorySnapshot) {
-          await this.backend.recordHistorySnapshot(
+        if (backend.recordHistorySnapshot) {
+          await backend.recordHistorySnapshot(
             snap.filePath,
             finalContent,
             'revert',
@@ -995,7 +1009,7 @@ export class LocalHistoryDialogComponent {
           );
         }
       } else {
-        await this.backend.restoreHistorySnapshot(snap.id, snap.filePath);
+        await backend.restoreHistorySnapshot(snap.id, snap.filePath);
       }
       this.reverted.emit({
         filePath: snap.filePath,
@@ -1026,7 +1040,7 @@ export class LocalHistoryDialogComponent {
         : updatedRightSlice;
     this.busy.set(true);
     try {
-      if (this.backend.recordHistorySnapshot) {
+      if (this.backend?.recordHistorySnapshot) {
         await this.backend.recordHistorySnapshot(
           snap.filePath,
           finalContent,
@@ -1077,21 +1091,23 @@ export class LocalHistoryDialogComponent {
     query: string,
     projectScope: boolean,
   ): Promise<void> {
+    const backend = this.backend;
+    if (!backend) {
+      this.snapshots.set([]);
+      this.selectedSnapshot.set(null);
+      this.statusMessage.set('Local History backend is unavailable in desktop runtime.');
+      return;
+    }
     const seq = ++this.loadSeq;
     this.loading.set(true);
     try {
       let list: readonly HistorySnapshot[];
-      if (query.trim() && this.backend.searchHistorySnapshots) {
-        list = await this.backend.searchHistorySnapshots(
-          scopePath,
-          query.trim(),
-          projectScope,
-          500,
-        );
-      } else if (projectScope && this.backend.listProjectHistorySnapshots) {
-        list = await this.backend.listProjectHistorySnapshots(scopePath, 500);
+      if (query.trim() && backend.searchHistorySnapshots) {
+        list = await backend.searchHistorySnapshots(scopePath, query.trim(), projectScope, 500);
+      } else if (projectScope && backend.listProjectHistorySnapshots) {
+        list = await backend.listProjectHistorySnapshots(scopePath, 500);
       } else {
-        list = await this.backend.listHistorySnapshots(scopePath);
+        list = await backend.listHistorySnapshots(scopePath);
       }
 
       if (seq !== this.loadSeq) {
@@ -1099,7 +1115,7 @@ export class LocalHistoryDialogComponent {
       }
 
       const trimmedQuery = query.trim().toLowerCase();
-      if (trimmedQuery && !this.backend.searchHistorySnapshots) {
+      if (trimmedQuery && !backend.searchHistorySnapshots) {
         list = list.filter(
           (snap) =>
             (snap.label?.toLowerCase().includes(trimmedQuery) ?? false) ||
@@ -1134,6 +1150,10 @@ export class LocalHistoryDialogComponent {
     vsPrev: boolean,
     all: readonly HistorySnapshot[],
   ): Promise<void> {
+    const backend = this.backend;
+    if (!backend) {
+      return;
+    }
     const seq = ++this.diffSeq;
     this.diffLoading.set(true);
     try {
@@ -1143,8 +1163,8 @@ export class LocalHistoryDialogComponent {
             ? [primary, secondary]
             : [secondary, primary];
         const [leftText, rightText] = await Promise.all([
-          this.backend.readHistorySnapshotContent(older.id),
-          this.backend.readHistorySnapshotContent(newer.id),
+          backend.readHistorySnapshotContent(older.id),
+          backend.readHistorySnapshotContent(newer.id),
         ]);
         if (seq !== this.diffSeq) return;
         this.rawLeftHeader.set(
@@ -1163,8 +1183,8 @@ export class LocalHistoryDialogComponent {
         const idx = sameFileSnaps.findIndex((s) => s.id === primary.id);
         const older = idx >= 0 ? (sameFileSnaps[idx + 1] ?? null) : null;
         const [leftText, rightText] = await Promise.all([
-          older ? this.backend.readHistorySnapshotContent(older.id) : Promise.resolve(''),
-          this.backend.readHistorySnapshotContent(primary.id),
+          older ? backend.readHistorySnapshotContent(older.id) : Promise.resolve(''),
+          backend.readHistorySnapshotContent(primary.id),
         ]);
         if (seq !== this.diffSeq) return;
         this.rawLeftHeader.set(
@@ -1180,7 +1200,7 @@ export class LocalHistoryDialogComponent {
 
       // Default WebStorm Local History view (Image 3): selected revision on left vs Current on right.
       const [leftText, currentText] = await Promise.all([
-        this.backend.readHistorySnapshotContent(primary.id),
+        backend.readHistorySnapshotContent(primary.id),
         this.resolveCurrentContent(primary.filePath),
       ]);
       if (seq !== this.diffSeq) return;
@@ -1207,7 +1227,7 @@ export class LocalHistoryDialogComponent {
     if (live !== null && normTarget === normActive) {
       return live;
     }
-    if (this.backend.readCurrentFileContent) {
+    if (this.backend?.readCurrentFileContent) {
       const fromDisk = await this.backend.readCurrentFileContent(targetPath);
       if (fromDisk !== null) {
         return fromDisk;

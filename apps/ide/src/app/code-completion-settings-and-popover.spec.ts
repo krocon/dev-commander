@@ -216,10 +216,6 @@ describe('Prompt 008: Code-Completion Settings, Language Pages & LSP Status Popo
     const spy = installTauriInvokeSpy(() => null);
     const backend = new TauriLspBackend();
     await backend.resetCompletionFrecency();
-    expect(spy).toHaveBeenCalledWith(
-      'editor_reset_completion_frecency',
-      { configDir: null },
-      undefined,
-    );
+    expect(spy).toHaveBeenCalledWith('editor_reset_completion_frecency', {}, undefined);
   });
 });

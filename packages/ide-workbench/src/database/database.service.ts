@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import { SettingsStoreService } from '../settings/settings-store.service';
 import {
   ColumnSchema,
@@ -1204,25 +1205,33 @@ function compareCells(a: SqlCellValue | undefined, b: SqlCellValue | undefined):
 
 @Injectable({ providedIn: 'root' })
 export class DatabaseService {
+  private readonly runtime = inject(DesktopRuntimeService);
   private readonly injectedApi = inject(DATABASE_BACKEND_API, { optional: true });
   private readonly settingsStore = inject(SettingsStoreService, { optional: true });
   private readonly fallbackFake = new BrowserDatabaseBackendFake();
   private readonly api: DatabaseBackendApi = this.injectedApi ?? this.fallbackFake;
   private readonly explicitDefaultDialect = signal<SqlDialect | null>(null);
 
-  readonly usingBrowserFake = computed(() => this.api.isBrowserFake === true);
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.api.isBrowserFake !== true,
+  );
+  readonly usingBrowserFake = computed(() => !this.isDesktopRuntime());
 
   readonly connections = signal<readonly ConnectionConfig[]>([]);
   readonly selectedConnectionId = signal<string | null>(null);
   readonly schema = signal<DatabaseSchema | null>(null);
   readonly sqlText = signal<string>(
-    this.api.isBrowserFake === true ? DEFAULT_SQL_CONSOLE : DESKTOP_SQL_PLACEHOLDER,
+    !this.runtime.isDesktopRuntime() && this.api.isBrowserFake === true
+      ? DEFAULT_SQL_CONSOLE
+      : DESKTOP_SQL_PLACEHOLDER,
   );
   readonly queryResult = signal<QueryResult | null>(null);
   readonly lastExecutedSql = signal<string>('');
   readonly resultFilter = signal<string>('');
   readonly expandedTables = signal<ReadonlySet<string>>(
-    this.api.isBrowserFake === true ? new Set<string>(['projects', 'builds']) : new Set<string>(),
+    !this.runtime.isDesktopRuntime() && this.api.isBrowserFake === true
+      ? new Set<string>(['projects', 'builds'])
+      : new Set<string>(),
   );
   readonly selectedCell = signal<SelectedCellDetail | null>(null);
   readonly exportPreview = signal<ExportPreviewState | null>(null);
