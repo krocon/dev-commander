@@ -847,9 +847,9 @@ test.describe('Real Desktop E2E: Prompt 011 AI Provider Routing, Discovery, Cach
         // `#dc-ag-provider` must NEVER include `claude-code-cli`
         expect(agentUiState.providerOptions).toEqual(['anthropic-claude']);
         expect(agentUiState.providerOptions).not.toContain('claude-code-cli');
-        // `.dc-ag-cli-notice` must clearly explain ACP / Prompt 013
+        // `.dc-ag-cli-notice` must clearly explain using the ACP Agent selector
         expect(agentUiState.cliNotice).toContain('ACP');
-        expect(agentUiState.cliNotice).toContain('Prompt 013');
+        expect(agentUiState.cliNotice).toContain('Agent selector');
       }
 
       // Direct backend IPC call `ai_agent_run` with `claude-code-cli` MUST be rejected with ACP guidance & 0 HTTP hits
