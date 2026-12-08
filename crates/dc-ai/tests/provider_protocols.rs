@@ -404,7 +404,7 @@ async fn routing_regression_no_workflow_ever_sends_cli_http_method() {
         tmp.path().to_path_buf(),
         tmp.path().join(".history"),
         true,
-        AgentApprovalPolicy::AutoApproveSafeAskCommands,
+        AgentApprovalPolicy::Allowlist,
     )
     .expect("create agent engine");
     let transport = AiHttpTransport::default();
@@ -754,7 +754,7 @@ async fn anthropic_loopback_caching_thinking_streamed_tools_and_verbatim_history
         tmp.path().to_path_buf(),
         tmp.path().join(".history"),
         true,
-        AgentApprovalPolicy::AutoApproveSafeAskCommands,
+        AgentApprovalPolicy::Allowlist,
     )
     .expect("create agent engine");
     let cfg = provider_config(
@@ -929,7 +929,7 @@ async fn openai_responses_loopback_streamed_tools_reasoning_and_chat_completions
         tmp.path().to_path_buf(),
         tmp.path().join(".history"),
         true,
-        AgentApprovalPolicy::AutoApproveSafeAskCommands,
+        AgentApprovalPolicy::Allowlist,
     )
     .expect("create agent engine");
     let cfg = provider_config(
@@ -1094,7 +1094,7 @@ async fn gemini_loopback_thinking_thought_signature_and_streamed_tools() {
         tmp.path().to_path_buf(),
         tmp.path().join(".history"),
         true,
-        AgentApprovalPolicy::AutoApproveSafeAskCommands,
+        AgentApprovalPolicy::Allowlist,
     )
     .expect("create agent engine");
     let cfg = provider_config(

@@ -754,11 +754,13 @@ version = "1.0.0"
 dependencies = [
  "dc-core",
  "dc-index",
+ "libc",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

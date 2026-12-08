@@ -17,6 +17,7 @@ use crate::models::{
     HttpProviderConfig, InlineCodeResult, QuickAiActionKind, ResolvedAiRoute, ThinkingConfig,
 };
 use crate::providers::{AiChatRequest, build_quick_action_prompt, collect_project_rule_files};
+use crate::sandbox::{SandboxBackendKind, SandboxPolicy, execute_in_sandbox};
 use crate::transport::{AiHttpTransport, AiStreamResult, CancellationHandle, LlmToolSpec};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
@@ -392,8 +393,31 @@ where
                 continue;
             }
 
-            // 2. Check Approval Policy and invoke interactive approver if required.
-            let approved = match engine.authorize_tool(tool_kind, false) {
+            // 2. Check Approval Policy (including command allowlist & sandbox availability)
+            // and invoke interactive approver if required.
+            let auth_check = if call_req.name == "run_command" {
+                let program = call_req
+                    .arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let args: Vec<String> = call_req
+                    .arguments
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                engine.authorize_command(program, &args, false)
+            } else {
+                engine.authorize_tool(tool_kind, false)
+            };
+            let approved = match auth_check {
                 Ok(()) => true,
                 Err(_) => {
                     push_event(AgentEvent::ToolCallRequested {
@@ -573,7 +597,7 @@ where
                         .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS)
                         .clamp(1, MAX_COMMAND_TIMEOUT_SECS);
                     match execute_sandboxed_agent_command(
-                        engine.workspace_root(),
+                        engine,
                         program,
                         &args,
                         Duration::from_secs(timeout_secs),
@@ -2041,7 +2065,7 @@ fn list_workspace_files_sanitized(
 }
 
 async fn execute_sandboxed_agent_command(
-    workspace_root: &Path,
+    engine: &AgentSessionEngine,
     program: &str,
     args: &[String],
     timeout: Duration,
@@ -2049,6 +2073,29 @@ async fn execute_sandboxed_agent_command(
     if program.is_empty() || program.contains('\0') {
         return Err("Command program must not be empty".to_string());
     }
+    let workspace_root = engine.workspace_root();
+    let sandbox_status = engine.sandbox_status();
+
+    // When a sandbox or OS containment backend exists (macOS Seatbelt, Linux bwrap/Landlock,
+    // or Windows Job Object + Restricted Token), ALWAYS execute through it and NEVER fall back
+    // silently to an unsandboxed raw Command::new if sandbox execution fails.
+    if sandbox_status.backend != SandboxBackendKind::Unavailable {
+        let policy = SandboxPolicy::new(workspace_root, timeout);
+        let result = execute_in_sandbox(&policy, program, args).await?;
+        let combined = if result.stderr.trim().is_empty() {
+            format!("exit_code={}\n{}", result.exit_code, result.stdout)
+        } else {
+            format!(
+                "exit_code={}\nstdout:\n{}\nstderr:\n{}",
+                result.exit_code, result.stdout, result.stderr
+            )
+        };
+        let (clean, _) = redact_agent_secrets(&combined);
+        return Ok(clean);
+    }
+
+    // Reached ONLY when no OS sandbox primitive exists on the host AND the user explicitly
+    // confirmed execution under the automatically downgraded 'ask' policy.
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(workspace_root)
@@ -2065,10 +2112,11 @@ async fn execute_sandboxed_agent_command(
     let exit_code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let warning = "[WARNING: OS sandbox unavailable on this host; executed after explicit user approval under downgraded 'ask' policy]";
     let combined = if stderr.trim().is_empty() {
-        format!("exit_code={exit_code}\n{stdout}")
+        format!("{warning}\nexit_code={exit_code}\n{stdout}")
     } else {
-        format!("exit_code={exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        format!("{warning}\nexit_code={exit_code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
     };
     let (clean, _) = redact_agent_secrets(&combined);
     Ok(clean)
@@ -2435,7 +2483,7 @@ mod tests {
             ws.path(),
             hist.path(),
             false,
-            AgentApprovalPolicy::AutoApproveSafeAskCommands,
+            AgentApprovalPolicy::Allowlist,
         )
         .expect("engine");
         let cfg = ApiProviderConfig {

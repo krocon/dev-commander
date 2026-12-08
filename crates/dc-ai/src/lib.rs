@@ -9,6 +9,7 @@ pub mod live_workflows;
 pub mod mcp;
 pub mod models;
 pub mod providers;
+pub mod sandbox;
 pub mod streaming;
 pub mod transport;
 
@@ -35,11 +36,15 @@ pub use agent::{
     AIIGNORE_FILE_NAME, AgentApprovalPolicy, AgentCheckpoint, AgentCheckpointFile, AgentEvent,
     AgentPlanStep, AgentSessionEngine, AgentStepStatus, AgentToolCall, AgentToolKind, AiChangeSet,
     AiCodeReviewFinding, AiFilePatch, AiIgnoreRules, AiPatchHunk, CodeCitation, CodebaseQaAnswer,
-    CommandRiskLevel, DCAIIGNORE_FILE_NAME, MockAgentSessionResult, PatchReviewStatus,
+    CommandRiskLevel, DCAIIGNORE_FILE_NAME, DEFAULT_COMMAND_ALLOWLIST_PREFIXES, PatchReviewStatus,
     ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
-    answer_codebase_question_mock, classify_terminal_command_risk, estimate_token_budget,
+    classify_terminal_command_risk, command_matches_allowlist, estimate_token_budget,
     estimate_tokens, generate_doc_comment, redact_agent_secrets, run_ai_code_review,
     suggest_terminal_command,
+};
+pub use sandbox::{
+    SandboxBackendKind, SandboxExecutionOutput, SandboxPolicy, SandboxStatus,
+    build_macos_seatbelt_profile, detect_sandbox_status, escape_sbpl_string, execute_in_sandbox,
 };
 
 pub use live_workflows::{

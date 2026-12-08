@@ -2,11 +2,14 @@
 //! Terminal AI Agent, and Codebase Q&A with `.dcaiignore` & secret redaction (`crates/dc-ai`).
 
 use crate::models::{ContextBundle, ContextItem, redact_secrets_in_text};
+use crate::sandbox::{SandboxStatus, detect_sandbox_status};
 use dc_core::{
     DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore, atomic_write_bytes,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -20,8 +23,11 @@ pub const DCAIIGNORE_FILE_NAME: &str = ".dcaiignore";
 /// Alternate workspace AI exclusion file supported alongside `.dcaiignore`.
 pub const AIIGNORE_FILE_NAME: &str = ".aiignore";
 
+#[cfg(test)]
 const MAX_QA_FILES: usize = 500;
+#[cfg(test)]
 const MAX_QA_FILE_BYTES: usize = 256 * 1024;
+#[cfg(test)]
 const MAX_QA_CITATIONS: usize = 8;
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -39,12 +45,146 @@ fn current_epoch_ms() -> u64 {
 }
 
 /// Approval policy controlling when the autonomous IDE agent requires explicit user confirmation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// - `Ask` (default): requires explicit user approval before every edit and command.
+/// - `Allowlist`: auto-approves safe edits and shell commands matching explicit non-shell prefixes,
+///   **only when an OS sandbox is active**.
+/// - `Auto`: auto-approves edits and shell commands inside the workspace, **only when an OS sandbox
+///   is active**; automatically downgrades to `Ask` whenever the sandbox is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum AgentApprovalPolicy {
-    AskBeforeEveryEditAndCommand,
-    AutoApproveSafeAskCommands,
-    SupervisedWorkspaceOnly,
+    #[default]
+    #[serde(
+        rename = "ask",
+        alias = "askEvery",
+        alias = "askBeforeEveryEditAndCommand"
+    )]
+    Ask,
+    #[serde(
+        rename = "allowlist",
+        alias = "autoSafeAskCommands",
+        alias = "autoApproveSafeAskCommands"
+    )]
+    Allowlist,
+    #[serde(
+        rename = "auto",
+        alias = "supervisedWorkspace",
+        alias = "supervisedWorkspaceOnly"
+    )]
+    Auto,
+}
+
+/// Default read-only / test / lint command prefixes permitted under [`AgentApprovalPolicy::Allowlist`]
+/// when the host OS sandbox is active.
+pub const DEFAULT_COMMAND_ALLOWLIST_PREFIXES: &[&str] = &[
+    "cargo test",
+    "cargo check",
+    "cargo clippy",
+    "pnpm test",
+    "pnpm lint",
+    "pnpm build",
+    "git status",
+    "git diff",
+    "git log",
+];
+
+const FORBIDDEN_ALLOWLIST_INTERPRETERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "ash",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "osascript",
+    "eval",
+    "exec",
+    "env",
+    "sudo",
+    "su",
+    "doas",
+    "xargs",
+    "python",
+    "python3",
+    "node",
+    "perl",
+    "ruby",
+];
+
+fn normalize_program_basename(program: &str) -> String {
+    let base = Path::new(program.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program.trim())
+        .to_ascii_lowercase();
+    for suffix in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(stripped) = base.strip_suffix(suffix) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+fn contains_shell_metacharacters(token: &str) -> bool {
+    token.contains(';')
+        || token.contains('|')
+        || token.contains('&')
+        || token.contains('`')
+        || token.contains("$(")
+        || token.contains('>')
+        || token.contains('<')
+        || token.contains('\n')
+        || token.contains('\r')
+        || token.contains('\0')
+}
+
+/// Returns `true` iff `(program, args)` matches one of `allowlist_prefixes` on token boundaries,
+/// does not invoke a shell/script interpreter, and contains no shell chaining metacharacters.
+pub fn command_matches_allowlist(
+    program: &str,
+    args: &[String],
+    allowlist_prefixes: &[String],
+) -> bool {
+    let prog_trimmed = program.trim();
+    if prog_trimmed.is_empty() || contains_shell_metacharacters(prog_trimmed) {
+        return false;
+    }
+    let prog_base = normalize_program_basename(prog_trimmed);
+    if prog_base.is_empty() || FORBIDDEN_ALLOWLIST_INTERPRETERS.contains(&prog_base.as_str()) {
+        return false;
+    }
+    if args.iter().any(|a| contains_shell_metacharacters(a)) {
+        return false;
+    }
+
+    let mut tokens = Vec::with_capacity(1 + args.len());
+    tokens.push(prog_base);
+    for arg in args {
+        tokens.push(arg.trim().to_ascii_lowercase());
+    }
+
+    for entry in allowlist_prefixes {
+        let prefix_tokens: Vec<String> = entry
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if prefix_tokens.is_empty() {
+            continue;
+        }
+        if FORBIDDEN_ALLOWLIST_INTERPRETERS.contains(&prefix_tokens[0].as_str()) {
+            continue;
+        }
+        if tokens.len() >= prefix_tokens.len() && tokens[..prefix_tokens.len()] == prefix_tokens[..]
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Curated IDE tools available to the autonomous agent loop.
@@ -871,7 +1011,8 @@ pub fn estimate_token_budget(
     }
 }
 
-/// Deterministic result returned by [`AgentSessionEngine::run_mock_agent_session`].
+/// Deterministic result returned by [`AgentSessionEngine::run_mock_agent_session`] (tests only).
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MockAgentSessionResult {
@@ -886,12 +1027,14 @@ pub struct MockAgentSessionResult {
     pub cancelled: bool,
 }
 
-/// Stateful autonomous IDE agent session engine enforcing Workspace Trust, approval gates,
-/// `.dcaiignore`, secret redaction, cancellation, and Local History checkpoints.
+/// Stateful autonomous IDE agent session engine enforcing Workspace Trust, OS command sandbox,
+/// approval gates, `.dcaiignore`, secret redaction, cancellation, and Local History checkpoints.
 pub struct AgentSessionEngine {
     workspace_root: PathBuf,
     workspace_trusted: bool,
     approval_policy: AgentApprovalPolicy,
+    sandbox_status: SandboxStatus,
+    command_allowlist: Vec<String>,
     ignore_rules: AiIgnoreRules,
     history_store: LocalHistoryStore,
     cancelled: Arc<AtomicBool>,
@@ -912,11 +1055,32 @@ impl AgentSessionEngine {
             workspace_root,
             workspace_trusted,
             approval_policy,
+            sandbox_status: detect_sandbox_status(),
+            command_allowlist: DEFAULT_COMMAND_ALLOWLIST_PREFIXES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             ignore_rules,
             history_store: LocalHistoryStore::new(history_store_dir),
             cancelled: Arc::new(AtomicBool::new(false)),
             checkpoints: BTreeMap::new(),
         })
+    }
+
+    /// Overrides the detected [`SandboxStatus`] (primarily for deterministic policy testing).
+    pub fn with_sandbox_status(mut self, status: SandboxStatus) -> Self {
+        self.sandbox_status = status;
+        self
+    }
+
+    /// Configures custom command allowlist prefixes used by [`AgentApprovalPolicy::Allowlist`].
+    pub fn with_command_allowlist(mut self, prefixes: Vec<String>) -> Self {
+        self.command_allowlist = prefixes
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        self
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -928,6 +1092,24 @@ impl AgentSessionEngine {
     }
 
     pub fn approval_policy(&self) -> AgentApprovalPolicy {
+        self.approval_policy
+    }
+
+    pub fn sandbox_status(&self) -> &SandboxStatus {
+        &self.sandbox_status
+    }
+
+    pub fn command_allowlist(&self) -> &[String] {
+        &self.command_allowlist
+    }
+
+    /// Returns the effective approval policy after enforcing the non-negotiable rule that
+    /// [`AgentApprovalPolicy::Auto`] automatically downgrades to [`AgentApprovalPolicy::Ask`]
+    /// whenever the host OS sandbox is unavailable.
+    pub fn effective_approval_policy(&self) -> AgentApprovalPolicy {
+        if !self.sandbox_status.available && self.approval_policy == AgentApprovalPolicy::Auto {
+            return AgentApprovalPolicy::Ask;
+        }
         self.approval_policy
     }
 
@@ -959,10 +1141,12 @@ impl AgentSessionEngine {
         self.ignore_rules.is_ignored(relative_path)
     }
 
-    /// Authorizes an agent tool call against Workspace Trust and the configured [`AgentApprovalPolicy`].
+    /// Authorizes an agent tool call against Workspace Trust, sandbox availability, and
+    /// [`AgentApprovalPolicy`].
     ///
-    /// In Restricted Mode (`workspace_trusted == false`), `RunShellCommand`, `McpTool`, and `RunTests`
-    /// are unconditionally blocked regardless of `user_approved`.
+    /// - In Restricted Mode (`workspace_trusted == false`), `RunShellCommand`, `McpTool`, and
+    ///   `RunTests` are unconditionally blocked regardless of `user_approved`.
+    /// - **No policy ever auto-approves `RunShellCommand` without an active OS sandbox.**
     pub fn authorize_tool(&self, tool: AgentToolKind, user_approved: bool) -> Result<(), String> {
         if !self.workspace_trusted && tool.requires_workspace_trust() {
             return Err(format!(
@@ -975,18 +1159,32 @@ impl AgentSessionEngine {
             return Ok(());
         }
 
-        match self.approval_policy {
-            AgentApprovalPolicy::AskBeforeEveryEditAndCommand => {
+        let effective = self.effective_approval_policy();
+
+        // Non-negotiable invariant: shell execution is NEVER auto-approved without an active OS sandbox.
+        if tool == AgentToolKind::RunShellCommand && !self.sandbox_status.available {
+            return if user_approved {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Shell command requires explicit user approval because the OS sandbox is unavailable ({})",
+                    self.sandbox_status.detail
+                ))
+            };
+        }
+
+        match effective {
+            AgentApprovalPolicy::Ask => {
                 if user_approved {
                     Ok(())
                 } else {
                     Err(format!(
-                        "Tool {:?} requires explicit user approval under AskBeforeEveryEditAndCommand",
+                        "Tool {:?} requires explicit user approval under Ask policy",
                         tool
                     ))
                 }
             }
-            AgentApprovalPolicy::AutoApproveSafeAskCommands => match tool {
+            AgentApprovalPolicy::Allowlist => match tool {
                 AgentToolKind::ProposeEdit => Ok(()),
                 AgentToolKind::RunTests
                 | AgentToolKind::RunShellCommand
@@ -995,14 +1193,66 @@ impl AgentSessionEngine {
                         Ok(())
                     } else {
                         Err(format!(
-                            "Command tool {:?} requires explicit user approval under AutoApproveSafeAskCommands",
+                            "Command tool {:?} requires explicit user approval or allowlist match under Allowlist policy",
                             tool
                         ))
                     }
                 }
                 _ => Ok(()),
             },
-            AgentApprovalPolicy::SupervisedWorkspaceOnly => Ok(()),
+            AgentApprovalPolicy::Auto => Ok(()),
+        }
+    }
+
+    /// Authorizes a concrete shell command invocation `(program, args)` against Workspace Trust,
+    /// OS sandbox availability, and [`AgentApprovalPolicy`] (`ask` / `allowlist` / `auto`).
+    ///
+    /// **No policy ever auto-approves a shell command when the OS sandbox is unavailable.**
+    pub fn authorize_command(
+        &self,
+        program: &str,
+        args: &[String],
+        user_approved: bool,
+    ) -> Result<(), String> {
+        if !self.workspace_trusted {
+            return Err(
+                "Shell command is blocked in Restricted Mode because workspace is untrusted"
+                    .to_string(),
+            );
+        }
+        if !self.sandbox_status.available {
+            return if user_approved {
+                Ok(())
+            } else {
+                Err(format!(
+                    "OS sandbox unavailable ({}): policy downgraded to 'ask', explicit approval required for '{program}'",
+                    self.sandbox_status.label
+                ))
+            };
+        }
+
+        match self.effective_approval_policy() {
+            AgentApprovalPolicy::Ask => {
+                if user_approved {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Command '{program}' requires explicit user approval under 'ask' policy"
+                    ))
+                }
+            }
+            AgentApprovalPolicy::Allowlist => {
+                if user_approved
+                    || command_matches_allowlist(program, args, &self.command_allowlist)
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Command '{program}' is not on the allowlist and requires explicit user approval"
+                    ))
+                }
+            }
+            AgentApprovalPolicy::Auto => Ok(()),
         }
     }
 
@@ -1231,10 +1481,11 @@ impl AgentSessionEngine {
         Ok(restored_count)
     }
 
-    /// Runs a deterministic multi-step mock agent loop for integration tests and browser previews.
+    /// Runs a deterministic multi-step mock agent loop for unit tests.
     ///
     /// Exercises planning, `.dcaiignore` filtering, secret redaction, Workspace Trust enforcement,
     /// cooperative cancellation, multi-file patch creation, and optional checkpointed apply.
+    #[cfg(test)]
     pub fn run_mock_agent_session(
         &mut self,
         goal: &str,
@@ -1511,6 +1762,7 @@ impl AgentSessionEngine {
     }
 }
 
+#[cfg(test)]
 fn build_deterministic_agent_comment(path: &str, goal: &str) -> String {
     let ext = Path::new(path)
         .extension()
@@ -2263,8 +2515,8 @@ pub struct CodebaseQaAnswer {
     pub budget: TokenBudgetSummary,
 }
 
-/// Answers a codebase architecture question deterministically by scanning non-ignored workspace
-/// files, redacting secrets, and returning verified `file:line` citations plus token budget info.
+/// Answers a codebase architecture question deterministically in unit tests.
+#[cfg(test)]
 pub fn answer_codebase_question_mock(
     workspace_root: &Path,
     question: &str,
@@ -2380,6 +2632,7 @@ pub fn answer_codebase_question_mock(
     })
 }
 
+#[cfg(test)]
 fn collect_workspace_files_bounded(current: &Path, out: &mut Vec<PathBuf>) -> DcResult<()> {
     if out.len() >= MAX_QA_FILES {
         return Ok(());
@@ -2415,6 +2668,7 @@ fn collect_workspace_files_bounded(current: &Path, out: &mut Vec<PathBuf>) -> Dc
     Ok(())
 }
 
+#[cfg(test)]
 fn extract_question_keywords(question: &str) -> Vec<String> {
     const STOP_WORDS: &[&str] = &[
         "where", "what", "when", "which", "does", "from", "into", "with", "this", "that", "have",
@@ -2620,14 +2874,10 @@ mod tests {
         let hist = TempDir::new().expect("hist temp dir");
         fs::write(ws.path().join("app.rs"), "pub fn run() {}\n").expect("write app.rs");
 
-        // Even with SupervisedWorkspaceOnly and user_approved=true, Restricted Mode MUST block shell & MCP!
-        let mut engine = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            false,
-            AgentApprovalPolicy::SupervisedWorkspaceOnly,
-        )
-        .expect("init untrusted engine");
+        // Even with Auto and user_approved=true, Restricted Mode MUST block shell & MCP!
+        let mut engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), false, AgentApprovalPolicy::Auto)
+                .expect("init untrusted engine");
 
         assert!(
             engine
@@ -2682,13 +2932,9 @@ mod tests {
         )
         .expect("write src.rs");
 
-        let mut engine = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::AutoApproveSafeAskCommands,
-        )
-        .expect("init engine");
+        let mut engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Allowlist)
+                .expect("init engine");
 
         assert!(engine.is_path_ignored(".env"));
         assert!(engine.is_path_ignored("secrets/prod.txt"));
@@ -2738,13 +2984,9 @@ mod tests {
         fs::write(&file_a, "export const a = 1;\n").expect("write a.ts");
         fs::write(&file_b, "export const b = 2;\n").expect("write b.ts");
 
-        let mut engine = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::SupervisedWorkspaceOnly,
-        )
-        .expect("init engine");
+        let mut engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+                .expect("init engine");
 
         let mut change_set = AiChangeSet::new(
             "Refactor constants",
@@ -2809,13 +3051,9 @@ mod tests {
         let hist = TempDir::new().expect("hist temp dir");
         fs::write(ws.path().join("demo.rs"), "fn main() {}\n").expect("write demo.rs");
 
-        let mut engine = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::SupervisedWorkspaceOnly,
-        )
-        .expect("init engine");
+        let mut engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+                .expect("init engine");
 
         engine.cancel();
         let res = engine
@@ -3013,13 +3251,10 @@ mod tests {
         let ws = TempDir::new().expect("ws temp dir");
         let hist = TempDir::new().expect("hist temp dir");
 
-        let strict = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::AskBeforeEveryEditAndCommand,
-        )
-        .expect("strict engine");
+        let strict =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+                .expect("strict engine");
+        assert_eq!(AgentApprovalPolicy::default(), AgentApprovalPolicy::Ask);
         assert!(
             strict
                 .authorize_tool(AgentToolKind::ReadFile, false)
@@ -3046,22 +3281,90 @@ mod tests {
                 .is_ok()
         );
 
-        let auto_safe = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::AutoApproveSafeAskCommands,
-        )
-        .expect("auto_safe engine");
+        let sandbox_ok = SandboxStatus {
+            available: true,
+            backend: crate::sandbox::SandboxBackendKind::MacOsSeatbelt,
+            label: "Test Sandbox".to_string(),
+            isolates_filesystem: true,
+            isolates_network: true,
+            detail: "active".to_string(),
+        };
+        let sandbox_off = SandboxStatus::unavailable("no sandbox");
+
+        let allowlist_active =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Allowlist)
+                .expect("allowlist engine")
+                .with_sandbox_status(sandbox_ok.clone());
         assert!(
-            auto_safe
+            allowlist_active
                 .authorize_tool(AgentToolKind::ProposeEdit, false)
                 .is_ok()
         );
         assert!(
-            auto_safe
+            allowlist_active
                 .authorize_tool(AgentToolKind::RunShellCommand, false)
                 .is_err()
+        );
+        // Allowlisted non-shell prefix succeeds ONLY with active sandbox
+        assert!(
+            allowlist_active
+                .authorize_command("cargo", &["test".to_string()], false)
+                .is_ok()
+        );
+        // Shell interpreters and metacharacters are NEVER allowlisted
+        assert!(
+            allowlist_active
+                .authorize_command("sh", &["-c".to_string(), "cargo test".to_string()], false)
+                .is_err()
+        );
+        assert!(
+            allowlist_active
+                .authorize_command("cargo", &["test; rm -rf /".to_string()], false)
+                .is_err()
+        );
+
+        // Without active sandbox, NEITHER allowlist NOR auto may auto-approve shell commands!
+        let allowlist_no_sb =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Allowlist)
+                .expect("allowlist no sandbox")
+                .with_sandbox_status(sandbox_off.clone());
+        assert!(
+            allowlist_no_sb
+                .authorize_command("cargo", &["test".to_string()], false)
+                .is_err()
+        );
+
+        let auto_no_sb =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+                .expect("auto no sandbox")
+                .with_sandbox_status(sandbox_off);
+        assert_eq!(
+            auto_no_sb.effective_approval_policy(),
+            AgentApprovalPolicy::Ask
+        );
+        assert!(
+            auto_no_sb
+                .authorize_tool(AgentToolKind::RunShellCommand, false)
+                .is_err()
+        );
+        assert!(
+            auto_no_sb
+                .authorize_command("cargo", &["test".to_string()], false)
+                .is_err()
+        );
+
+        let auto_active =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+                .expect("auto active sandbox")
+                .with_sandbox_status(sandbox_ok);
+        assert_eq!(
+            auto_active.effective_approval_policy(),
+            AgentApprovalPolicy::Auto
+        );
+        assert!(
+            auto_active
+                .authorize_command("cargo", &["test".to_string()], false)
+                .is_ok()
         );
 
         let escape_err = strict
@@ -3093,13 +3396,9 @@ mod tests {
         let colliding_dir = src_dir.join("third_is_dir");
         fs::create_dir_all(&colliding_dir).expect("mkdir colliding_dir");
 
-        let mut engine = AgentSessionEngine::new(
-            ws.path(),
-            hist.path(),
-            true,
-            AgentApprovalPolicy::SupervisedWorkspaceOnly,
-        )
-        .expect("init engine");
+        let mut engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Auto)
+                .expect("init engine");
 
         let mut cs = AiChangeSet::new(
             "Atomic batch",
