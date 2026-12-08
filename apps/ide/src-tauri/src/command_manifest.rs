@@ -379,6 +379,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "debug_list_adapter_registry",
     "debug_install_adapter",
     "debug_uninstall_adapter",
+    "debug_build_zero_config_launch",
     "debug_list_sessions",
     "debug_get_session_snapshot",
     "debug_set_exception_breakpoints",

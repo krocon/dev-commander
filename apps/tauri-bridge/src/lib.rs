@@ -295,6 +295,7 @@ mod tests {
             cols: 80,
             rows: 24,
             env: std::collections::BTreeMap::new(),
+            env_remove: None,
         };
         let err =
             crate::shell::shell_spawn_session(req, tauri::ipc::Channel::new(|_| Ok(())), state)

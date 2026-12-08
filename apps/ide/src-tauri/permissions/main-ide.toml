@@ -381,6 +381,7 @@ permissions = [
   "allow-debug-list-adapter-registry",
   "allow-debug-install-adapter",
   "allow-debug-uninstall-adapter",
+  "allow-debug-build-zero-config-launch",
   "allow-debug-list-sessions",
   "allow-debug-get-session-snapshot",
   "allow-debug-set-exception-breakpoints",

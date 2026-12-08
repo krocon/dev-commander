@@ -191,6 +191,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_debug::DebugAdapterInstallProgress>();
     c.register::<dc_debug::DebugAdapterInstallResult>();
     c.register::<dc_debug::LaunchConfiguration>();
+    c.register::<dc_debug::ZeroConfigLaunchRequest>();
     c.register::<dc_debug::BreakpointSpec>();
     c.register::<dc_debug::DebugSessionSnapshot>();
     c.register::<dc_debug::DebugVariable>();
@@ -756,6 +757,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         cols: 120,
         rows: 32,
         env: BTreeMap::new(),
+        env_remove: None,
     };
     let req_test_run = dc_test::TestRunRequest {
         run_id: "run-1".to_string(),

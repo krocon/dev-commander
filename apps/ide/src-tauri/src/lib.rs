@@ -447,6 +447,7 @@ pub fn run() {
             debug_test_http_commands::debug_list_adapter_registry,
             debug_test_http_commands::debug_install_adapter,
             debug_test_http_commands::debug_uninstall_adapter,
+            debug_test_http_commands::debug_build_zero_config_launch,
             debug_test_http_commands::debug_list_sessions,
             debug_test_http_commands::debug_get_session_snapshot,
             debug_test_http_commands::debug_set_exception_breakpoints,

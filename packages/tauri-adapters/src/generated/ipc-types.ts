@@ -378,6 +378,7 @@ export const IDE_IPC_COMMANDS = [
   'debug_list_adapter_registry',
   'debug_install_adapter',
   'debug_uninstall_adapter',
+  'debug_build_zero_config_launch',
   'debug_list_sessions',
   'debug_get_session_snapshot',
   'debug_set_exception_breakpoints',
@@ -3284,6 +3285,7 @@ export interface SpawnShellRequest {
   cols: number;
   rows: number;
   env: Record<string, string>;
+  envRemove?: string[] | null;
 }
 
 export type SplitDirection = 'horizontal' | 'vertical';
@@ -3632,3 +3634,21 @@ export interface WorktreeInfo {
   isMain: boolean;
   isDetached: boolean;
 }
+
+export type ZeroConfigLaunchRequest =
+  | { kind: 'file'; workspaceRoot: string; filePath: string }
+  | { kind: 'npmScript'; workspaceRoot: string; scriptName: string; packageManager?: string | null }
+  | {
+      kind: 'test';
+      workspaceRoot: string;
+      filePath: string;
+      testName?: string | null;
+      runnerHint?: string | null;
+    }
+  | {
+      kind: 'cargo';
+      workspaceRoot: string;
+      mode: string;
+      packageName?: string | null;
+      testName?: string | null;
+    };

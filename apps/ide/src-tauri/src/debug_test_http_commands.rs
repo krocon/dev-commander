@@ -9,7 +9,8 @@ use dc_debug::{
     DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot, InlineDebugValue,
     LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory,
     RunInTerminalResponse, StepInTarget, TerminalRunner, TerminalRunnerFuture,
-    VariableExpansionContext, WatchEvaluationResult, default_extension_search_dirs,
+    TerminalSpawnRequest, VariableExpansionContext, WatchEvaluationResult, ZeroConfigLaunchRequest,
+    build_zero_config_launch, default_extension_search_dirs,
     detect_debug_adapters_with_adapters_dir, expand_launch_configuration, extract_inline_values,
     list_adapter_registry, resolve_cargo_launch_executable, resolve_java_debug_plugin_jar,
 };
@@ -77,46 +78,81 @@ impl DcShellTerminalRunner {
     }
 }
 
+/// Translates a DAP `runInTerminal` [`TerminalSpawnRequest`] into a [`SpawnShellRequest`],
+/// respecting `argsCanBeInterpretedByShell` and `env: null` (variable removal).
+fn build_run_in_terminal_shell_request(
+    request: TerminalSpawnRequest,
+) -> Result<SpawnShellRequest, String> {
+    if request.args.is_empty()
+        || request
+            .args
+            .first()
+            .is_none_or(|first| first.trim().is_empty())
+    {
+        return Err("runInTerminal requires a non-empty args array".to_owned());
+    }
+
+    let (command, rest_args) = if request.args_can_be_interpreted_by_shell {
+        let joined = request.args.join(" ");
+        #[cfg(windows)]
+        {
+            ("cmd.exe".to_owned(), vec!["/C".to_owned(), joined])
+        }
+        #[cfg(not(windows))]
+        {
+            ("/bin/sh".to_owned(), vec!["-c".to_owned(), joined])
+        }
+    } else {
+        let mut iter = request.args.into_iter();
+        let cmd = iter.next().unwrap_or_default();
+        (cmd, iter.collect())
+    };
+
+    let mut clean_env = BTreeMap::new();
+    let mut env_remove = Vec::new();
+    for (k, v) in request.env {
+        match v {
+            Some(val) => {
+                clean_env.insert(k, val);
+            }
+            None => {
+                env_remove.push(k);
+            }
+        }
+    }
+
+    Ok(SpawnShellRequest {
+        profile_id: None,
+        command: Some(command),
+        args: rest_args,
+        cwd: request.cwd,
+        cols: 120,
+        rows: 32,
+        env: clean_env,
+        env_remove: if env_remove.is_empty() {
+            None
+        } else {
+            Some(env_remove)
+        },
+    })
+}
+
 impl TerminalRunner for DcShellTerminalRunner {
     fn spawn_in_terminal(
         &self,
-        _session_id: String,
-        _title: Option<String>,
-        cwd: Option<String>,
-        args: Vec<String>,
-        env: BTreeMap<String, Option<String>>,
+        request: TerminalSpawnRequest,
         on_output: Arc<dyn Fn(String) + Send + Sync>,
     ) -> TerminalRunnerFuture<RunInTerminalResponse> {
         let pty = Arc::clone(&self.pty);
         Box::pin(async move {
-            let Some(command) = args.first().cloned().filter(|s| !s.trim().is_empty()) else {
-                return Err("runInTerminal requires a non-empty args array".to_owned());
-            };
-            let rest_args: Vec<String> = args.into_iter().skip(1).collect();
-
-            if let Some(ref dir) = cwd
+            if let Some(ref dir) = request.cwd
                 && !dir.trim().is_empty()
                 && let Err(err) = require_trusted_workspace(Path::new(dir))
             {
                 return Err(err.message);
             }
 
-            let mut clean_env = BTreeMap::new();
-            for (k, v) in env {
-                if let Some(val) = v {
-                    clean_env.insert(k, val);
-                }
-            }
-
-            let req = SpawnShellRequest {
-                profile_id: None,
-                command: Some(command),
-                args: rest_args,
-                cwd,
-                cols: 120,
-                rows: 32,
-                env: clean_env,
-            };
+            let req = build_run_in_terminal_shell_request(request)?;
 
             let spawned = tokio::task::spawn_blocking(move || {
                 pty.spawn_session(req, move |chunk| {
@@ -320,6 +356,7 @@ async fn wait_for_fresh_stop_event(
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(40), rx.recv()).await {
             Ok(Ok(DebugEvent::Stopped { .. } | DebugEvent::Terminated { .. })) => break,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
             _ => {}
         }
@@ -338,6 +375,7 @@ async fn wait_for_initial_stop_or_ready(client: &DapClient, timeout: Duration) {
         }
         match tokio::time::timeout(Duration::from_millis(40), rx.recv()).await {
             Ok(Ok(DebugEvent::Stopped { .. } | DebugEvent::Terminated { .. })) => break,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
             _ => {}
         }
@@ -670,7 +708,12 @@ pub async fn debug_start_session(
 
     let relay_handle = tokio::spawn(async move {
         let mut owned_ids: HashSet<String> = HashSet::from([root_id_for_relay.clone()]);
-        while let Ok(ev) = rx.recv().await {
+        loop {
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
             let belongs = match &ev {
                 DebugEvent::SessionStarted { session } => {
                     if session.session_id == root_id_for_relay
@@ -801,6 +844,30 @@ async fn get_debug_client(state: &BackendState, session_id: &str) -> DcResult<Ar
 }
 
 #[tauri::command]
+pub async fn debug_build_zero_config_launch(
+    mut request: ZeroConfigLaunchRequest,
+    state: State<'_, BackendState>,
+) -> DcResult<LaunchConfiguration> {
+    let fallback_root = state
+        .active_workspace_root()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match &mut request {
+        ZeroConfigLaunchRequest::File { workspace_root, .. }
+        | ZeroConfigLaunchRequest::NpmScript { workspace_root, .. }
+        | ZeroConfigLaunchRequest::Test { workspace_root, .. }
+        | ZeroConfigLaunchRequest::Cargo { workspace_root, .. } => {
+            if workspace_root.trim().is_empty() && !fallback_root.is_empty() {
+                *workspace_root = fallback_root;
+            }
+        }
+    }
+    tokio::task::spawn_blocking(move || build_zero_config_launch(&request))
+        .await
+        .map_err(join_err)?
+}
+
+#[tauri::command]
 pub async fn debug_list_sessions(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<DebugSessionSnapshot>> {
@@ -810,12 +877,13 @@ pub async fn debug_list_sessions(
 #[tauri::command]
 pub async fn debug_get_session_snapshot(
     session_id: String,
+    thread_id: Option<u64>,
     state: State<'_, BackendState>,
 ) -> DcResult<DebugSessionSnapshot> {
     state
         .debug_registry
         .manager
-        .refresh_session_snapshot(&session_id)
+        .refresh_session_snapshot_for_thread(&session_id, thread_id)
         .await
 }
 
@@ -1356,4 +1424,57 @@ pub async fn http_clear_history() -> DcResult<()> {
     })
     .await
     .map_err(join_err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_in_terminal_respects_shell_interpretation_and_env_unset() {
+        let shell_req = build_run_in_terminal_shell_request(TerminalSpawnRequest {
+            session_id: "sess-1".to_owned(),
+            title: Some("Debug Shell".to_owned()),
+            cwd: Some("/tmp".to_owned()),
+            args: vec!["node".to_owned(), "index.js".to_owned()],
+            env: BTreeMap::from([
+                ("NODE_ENV".to_owned(), Some("development".to_owned())),
+                ("NODE_OPTIONS".to_owned(), None),
+            ]),
+            args_can_be_interpreted_by_shell: true,
+        })
+        .expect("shell interpreted request");
+
+        #[cfg(windows)]
+        {
+            assert_eq!(shell_req.command.as_deref(), Some("cmd.exe"));
+            assert_eq!(shell_req.args, vec!["/C", "node index.js"]);
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(shell_req.command.as_deref(), Some("/bin/sh"));
+            assert_eq!(shell_req.args, vec!["-c", "node index.js"]);
+        }
+        assert_eq!(
+            shell_req.env.get("NODE_ENV").map(String::as_str),
+            Some("development")
+        );
+        assert_eq!(
+            shell_req.env_remove.as_deref(),
+            Some(&["NODE_OPTIONS".to_owned()][..])
+        );
+
+        let direct_req = build_run_in_terminal_shell_request(TerminalSpawnRequest {
+            session_id: "sess-2".to_owned(),
+            title: None,
+            cwd: None,
+            args: vec!["python3".to_owned(), "-m".to_owned(), "pytest".to_owned()],
+            env: BTreeMap::new(),
+            args_can_be_interpreted_by_shell: false,
+        })
+        .expect("direct exec request");
+        assert_eq!(direct_req.command.as_deref(), Some("python3"));
+        assert_eq!(direct_req.args, vec!["-m", "pytest"]);
+        assert!(direct_req.env_remove.is_none());
+    }
 }
