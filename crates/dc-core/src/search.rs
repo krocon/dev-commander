@@ -27,7 +27,7 @@ pub enum SearchScope {
     OpenFiles(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSearchOptions {
     pub query: String,

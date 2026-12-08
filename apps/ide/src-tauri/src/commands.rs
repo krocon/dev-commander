@@ -115,7 +115,7 @@ impl Drop for ActiveStaticServer {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StaticServerInfo {
     pub port: u16,

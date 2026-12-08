@@ -124,7 +124,7 @@ pub fn save_editor_tabs_settings(
 }
 
 /// Per-file language / file-type overrides persisted in the configuration directory.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FileTypeOverrides {
     pub overrides: BTreeMap<String, String>,
@@ -172,7 +172,7 @@ pub fn revert_file_type_override(
 }
 
 /// Supported formats in the interactive `Copy Path/Reference...` popup (`Cmd+Shift+C`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CopyReferenceFormat {
     AbsolutePath,
@@ -184,7 +184,7 @@ pub enum CopyReferenceFormat {
 }
 
 /// Single selectable option in the `Copy Path/Reference...` popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyReferenceOption {
     pub format: CopyReferenceFormat,

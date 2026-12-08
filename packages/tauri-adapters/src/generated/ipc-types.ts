@@ -853,6 +853,13 @@ export interface BufferSummaryDto {
 
 export type BuildSystemKind = 'cmake' | 'gradle' | 'maven' | 'make' | 'just';
 
+export interface CargoLaunchSpec {
+  args?: string[];
+  package?: string | null;
+  bin?: string | null;
+  test?: string | null;
+}
+
 export interface CdpEvalResult {
   valuePreview: string;
   valueType: string;
@@ -1061,7 +1068,31 @@ export interface ContainerInfo {
   composeService: string | null;
 }
 
+export interface ContainerRunRequest {
+  image: string;
+  name?: string | null;
+  ports: string[];
+  env: string[];
+  detach: boolean;
+}
+
 export type ContainerState = 'running' | 'exited' | 'paused' | 'created' | 'restarting';
+
+export type CopyReferenceFormat =
+  | 'absolutePath'
+  | 'fileName'
+  | 'fromContentRoot'
+  | 'fromRepoRoot'
+  | 'withLineColumn'
+  | 'remotePermalink';
+
+export interface CopyReferenceOption {
+  format: CopyReferenceFormat;
+  shortcutKey: number;
+  label: string;
+  value: string;
+  available: boolean;
+}
 
 export interface CouplingMetric {
   nodeId: string;
@@ -1109,6 +1140,25 @@ export type CrdtOp =
   | { kind: 'insert'; id: OpId; after: OpId | null; ch: string }
   | { kind: 'delete'; op_id: OpId; target: OpId; actor: number }
   | { kind: 'undelete'; op_id: OpId; target: OpId; actor: number };
+
+export interface CreateGistRequest {
+  provider: GistProvider;
+  fileName: string;
+  content: string;
+  description: string;
+  visibility: GistVisibility;
+  openInBrowser: boolean;
+  copyUrl: boolean;
+}
+
+export interface CreateGistResult {
+  id: string;
+  url: string;
+  provider: GistProvider;
+  visibility: GistVisibility;
+  fileName: string;
+  isMock: boolean;
+}
 
 export interface CssBoxEdges {
   top: number;
@@ -1553,6 +1603,22 @@ export interface ExtensionValidationIssue {
   field?: string | null;
 }
 
+export interface ExternalTerminalCommandSpec {
+  program: string;
+  args: string[];
+  workingDir: string;
+  profileId: string;
+}
+
+export interface ExternalTerminalProfile {
+  id: string;
+  name: string;
+  executable: string;
+  args: string[];
+  available: boolean;
+  isCustom: boolean;
+}
+
 export interface FileCoverage {
   filePath: string;
   lines: LineCoverageHit[];
@@ -1590,6 +1656,10 @@ export interface FileMetricsSummary {
 export type FileStatusKind =
   'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
 
+export interface FileTypeOverrides {
+  overrides: Record<string, string>;
+}
+
 export type FrameworkKind = 'angular' | 'nestJs' | 'vue' | 'react' | 'tauri' | 'rustCargo';
 
 export interface FullDiffResult {
@@ -1626,6 +1696,10 @@ export interface GeneratedFile {
   relPath: string;
   content: string;
 }
+
+export type GistProvider = 'gitHubGist' | 'gitLabSnippet';
+
+export type GistVisibility = 'secret' | 'public';
 
 export interface GitStatusSummary {
   branch?: string | null;
@@ -1879,6 +1953,25 @@ export interface IdeStartupPhaseMetric {
   budgetMs: number;
   withinBudget: boolean;
 }
+
+export type IgnoreFileKind =
+  'gitIgnore' | 'gitInfoExclude' | 'prettierIgnore' | 'dockerIgnore' | 'eslintIgnore';
+
+export interface IgnoreFileStatus {
+  kind: IgnoreFileKind;
+  relativeFileName: string;
+  ignoreFilePath: string;
+  fileExists: boolean;
+  relativeTarget: string;
+  state: IgnoreMatchState;
+  isIgnored: boolean;
+  matchedPattern?: string | null;
+  matchedLine?: number | null;
+  historySnapshotId?: string | null;
+}
+
+export type IgnoreMatchState =
+  'notIgnored' | 'directEntry' | 'patternMatched' | 'explicitlyUnignored';
 
 export interface ImpactAnalysisReport {
   targetNodeId: string;
@@ -2147,6 +2240,27 @@ export interface LanguageServerContribution {
   args: string[];
   initializationOptions?: JsonValue | null;
 }
+
+export interface LaunchConfiguration {
+  name: string;
+  type: string;
+  request: LaunchRequestKind;
+  program?: string | null;
+  args?: string[];
+  cwd?: string | null;
+  env?: Record<string, string>;
+  runtimeExecutable?: string | null;
+  runtimeArgs?: string[];
+  port?: number | null;
+  host?: string | null;
+  sourceMaps?: boolean | null;
+  stopOnEntry?: boolean | null;
+  preLaunchTask?: string | null;
+  console?: string | null;
+  cargo?: CargoLaunchSpec | null;
+}
+
+export type LaunchRequestKind = 'launch' | 'attach';
 
 export type LayoutMode = 'layered' | 'clustered' | 'radial';
 
@@ -2568,6 +2682,21 @@ export type ReviewCategory = 'bug' | 'security' | 'performance' | 'maintainabili
 
 export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low';
 
+export interface SafeDeleteReport {
+  targetPath: string;
+  canSafelyDelete: boolean;
+  usages: SafeDeleteUsage[];
+}
+
+export interface SafeDeleteUsage {
+  filePath: string;
+  relPath: string;
+  line: number;
+  column: number;
+  lineText: string;
+  referenceKind: string;
+}
+
 export interface SafeMovePreview {
   oldPath: string;
   newPath: string;
@@ -2622,6 +2751,11 @@ export interface SearchMatch {
   end: EditorPosition;
   matchedText: string;
 }
+
+export type SearchScope =
+  | { kind: 'project' }
+  | { kind: 'directory'; value: string }
+  | { kind: 'openFiles'; value: string[] };
 
 export interface SecretFinding {
   filePath: string;
@@ -2712,6 +2846,16 @@ export interface SnippetContribution {
   path?: string | null;
 }
 
+export interface SpawnShellRequest {
+  profileId?: string | null;
+  command?: string | null;
+  args: string[];
+  cwd?: string | null;
+  cols: number;
+  rows: number;
+  env: Record<string, string>;
+}
+
 export type SplitDirection = 'horizontal' | 'vertical';
 
 export type SplitPaneNode =
@@ -2773,6 +2917,12 @@ export interface SsrMatch {
   matchedText: string;
   replacementPreview: string;
   captures: Record<string, string>;
+}
+
+export interface StaticServerInfo {
+  port: number;
+  url: string;
+  rootDir: string;
 }
 
 export interface StatusBarItemState {
@@ -2839,6 +2989,21 @@ export interface TestNode {
 }
 
 export type TestNodeKind = 'workspace' | 'package' | 'file' | 'suite' | 'test';
+
+export interface TestRunRequest {
+  runId: string;
+  workspaceRoot: string;
+  framework: TestFramework;
+  scope: TestRunScope;
+  targetFiles?: string[];
+  testNamePattern?: string | null;
+  testIds?: string[];
+  collectCoverage: boolean;
+  watch: boolean;
+  extraArgs?: string[];
+}
+
+export type TestRunScope = 'all' | 'file' | 'suite' | 'singleTest' | 'failedOnly' | 'affected';
 
 export interface TestRunSummary {
   runId: string;
@@ -2980,6 +3145,16 @@ export interface WorkspaceSearchHit {
   endColumn: number;
   lineText: string;
   matchedText: string;
+}
+
+export interface WorkspaceSearchOptions {
+  query: string;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+  fileMasks: string[];
+  scope: SearchScope;
+  maxResults: number;
 }
 
 export interface WorkspaceSsrMatch {

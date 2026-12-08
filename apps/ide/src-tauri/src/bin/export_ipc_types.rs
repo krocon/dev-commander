@@ -8,7 +8,8 @@
 //!    against the generated TypeScript types and `Tauri*Backend` mappers.
 
 use dev_commander_ide_lib::ipc_dtos::{
-    ArchRulesCheckResult, BufferSummaryDto, WasmSecurityProbeResult, WorkspaceSsrMatch,
+    ArchRulesCheckResult, BufferSummaryDto, StaticServerInfo, WasmSecurityProbeResult,
+    WorkspaceSsrMatch,
 };
 use serde_json::{Value, json};
 use std::any::TypeId;
@@ -75,11 +76,21 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
 
     // 1. IdeBackendApi / Core / Settings / Layout / Keymap / Workspace / Search / Packages
     c.register::<dc_core::AppInfo>();
+    c.register::<StaticServerInfo>();
+    c.register::<dc_core::IgnoreFileKind>();
+    c.register::<dc_core::IgnoreFileStatus>();
+    c.register::<dc_core::CopyReferenceOption>();
+    c.register::<dc_core::ExternalTerminalProfile>();
+    c.register::<dc_core::ExternalTerminalCommandSpec>();
+    c.register::<dc_core::FileTypeOverrides>();
+    c.register::<dc_core::SafeDeleteUsage>();
+    c.register::<dc_core::SafeDeleteReport>();
     c.register::<dc_core::ThemeDescriptor>();
     c.register::<dc_core::WorkspaceLayout>();
     c.register::<dc_core::KeymapConfig>();
     c.register::<dc_core::KeymapConflict>();
     c.register::<dc_core::WorkspaceState>();
+    c.register::<dc_core::WorkspaceSearchOptions>();
     c.register::<dc_core::WorkspaceSearchHit>();
     c.register::<dc_core::ReplaceSummary>();
     c.register::<dc_core::WorkspaceFileEntry>();
@@ -103,15 +114,19 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_git::CommitGraphRow>();
     c.register::<dc_git::BranchRef>();
     c.register::<dc_git::WorktreeInfo>();
+    c.register::<dc_git::CreateGistRequest>();
+    c.register::<dc_git::CreateGistResult>();
 
     // 5. Shell Console
     c.register::<dc_shell::ShellProfile>();
+    c.register::<dc_shell::SpawnShellRequest>();
     c.register::<dc_shell::ShellSessionInfo>();
     c.register::<dc_shell::ShellOutputChunk>();
 
     // 6. Docker
     c.register::<dc_docker::DaemonStatus>();
     c.register::<dc_docker::ContainerInfo>();
+    c.register::<dc_docker::ContainerRunRequest>();
     c.register::<dc_docker::ComposeProject>();
     c.register::<dc_docker::RegistryConfig>();
 
@@ -140,12 +155,15 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
 
     // 10. Debug
     c.register::<dc_debug::DetectedDebugAdapter>();
+    c.register::<dc_debug::LaunchConfiguration>();
+    c.register::<dc_debug::BreakpointSpec>();
     c.register::<dc_debug::DebugSessionSnapshot>();
     c.register::<dc_debug::DebugVariable>();
     c.register::<dc_debug::OsProcessInfo>();
 
     // 11. Test Runner
     c.register::<dc_test::TestDiscoveryResult>();
+    c.register::<dc_test::TestRunRequest>();
     c.register::<dc_test::TestRunSummary>();
     c.register::<dc_test::CoverageReport>();
 
@@ -589,6 +607,116 @@ fn build_contract_fixtures() -> Result<Value, String> {
         source: dc_debug::AdapterDiscoverySource::SystemPath,
         available: true,
         description: Some("Node.js DAP adapter".to_string()),
+    };
+    let debug_breakpoint = dc_debug::BreakpointSpec {
+        id: "bp-1".to_string(),
+        file_path: "/workspace/scripts/debug-target.mjs".to_string(),
+        line: 2,
+        column: None,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        enabled: true,
+        group: None,
+        verified: true,
+        message: None,
+        adapter_id: Some(1),
+        hit_count: 0,
+    };
+    let debug_session_snapshot = dc_debug::DebugSessionSnapshot {
+        session_id: "dbg-1".to_string(),
+        name: "Node Debug Target".to_string(),
+        adapter_kind: dc_debug::DebugAdapterKind::Node,
+        state: dc_debug::DebugSessionState::Paused,
+        active_thread_id: Some(1),
+        active_frame_id: Some(1),
+        stop_reason: Some("breakpoint".to_string()),
+        active_file: Some("/workspace/scripts/debug-target.mjs".to_string()),
+        active_line: Some(2),
+        threads: Vec::new(),
+        stack_frames: Vec::new(),
+        scopes: Vec::new(),
+        breakpoints: vec![debug_breakpoint.clone()],
+        breakpoints_muted: false,
+        exception_filters: Vec::new(),
+        inline_values: Vec::new(),
+    };
+    let req_launch_config = dc_debug::LaunchConfiguration {
+        name: "Node Debug Target".to_string(),
+        r#type: "node".to_string(),
+        request: dc_debug::LaunchRequestKind::Launch,
+        program: Some("/workspace/scripts/debug-target.mjs".to_string()),
+        args: vec!["--flag".to_string()],
+        cwd: Some("/workspace".to_string()),
+        env: BTreeMap::from([("NODE_ENV".to_string(), "test".to_string())]),
+        stop_on_entry: Some(false),
+        ..dc_debug::LaunchConfiguration::default()
+    };
+    let req_spawn_shell = dc_shell::SpawnShellRequest {
+        profile_id: Some("zsh".to_string()),
+        command: None,
+        args: Vec::new(),
+        cwd: Some("/workspace".to_string()),
+        cols: 120,
+        rows: 32,
+        env: BTreeMap::new(),
+    };
+    let req_test_run = dc_test::TestRunRequest {
+        run_id: "run-1".to_string(),
+        workspace_root: "/workspace".to_string(),
+        framework: dc_test::TestFramework::Vitest,
+        scope: dc_test::TestRunScope::All,
+        target_files: Vec::new(),
+        test_name_pattern: None,
+        test_ids: Vec::new(),
+        collect_coverage: false,
+        watch: false,
+        extra_args: Vec::new(),
+    };
+    let req_container_run = dc_docker::ContainerRunRequest {
+        image: "alpine:3.20".to_string(),
+        name: Some("dev-alpine".to_string()),
+        ports: vec!["8080:80".to_string()],
+        env: vec!["ENV=dev".to_string()],
+        detach: true,
+    };
+    let req_workspace_search = dc_core::WorkspaceSearchOptions {
+        query: "add".to_string(),
+        case_sensitive: true,
+        whole_word: false,
+        regex: false,
+        file_masks: Vec::new(),
+        scope: dc_core::SearchScope::Project,
+        max_results: 100,
+    };
+    let req_create_gist = dc_git::CreateGistRequest {
+        provider: dc_git::GistProvider::GitHubGist,
+        file_name: "math.ts".to_string(),
+        content: "export const x = 1;\n".to_string(),
+        description: "Sample snippet".to_string(),
+        visibility: dc_git::GistVisibility::Secret,
+        open_in_browser: false,
+        copy_url: true,
+    };
+    let ide_safe_delete = dc_core::SafeDeleteReport {
+        target_path: "/workspace/src/legacy.ts".to_string(),
+        can_safely_delete: false,
+        usages: vec![dc_core::SafeDeleteUsage {
+            file_path: "/workspace/src/app.ts".to_string(),
+            rel_path: "src/app.ts".to_string(),
+            line: 2,
+            column: 10,
+            line_text: "import { legacy } from './legacy';".to_string(),
+            reference_kind: "import".to_string(),
+        }],
+    };
+    let ide_create_gist_result = dc_git::CreateGistResult {
+        id: "gist-1".to_string(),
+        url: "https://gist.github.com/user/gist-1".to_string(),
+        provider: dc_git::GistProvider::GitHubGist,
+        visibility: dc_git::GistVisibility::Secret,
+        file_name: "math.ts".to_string(),
+        is_mock: false,
     };
 
     // 15. Test Runner
@@ -1207,6 +1335,8 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "theme": ser(&theme)?,
             "layout": ser(&layout)?,
             "keymap": ser(&keymap)?,
+            "safeDeleteReport": ser(&ide_safe_delete)?,
+            "createGistResult": ser(&ide_create_gist_result)?,
         },
         "editor": {
             "bufferSummary": ser(&buffer_summary)?,
@@ -1252,6 +1382,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "debug": {
             "adapter": ser(&debug_adapter)?,
+            "sessionSnapshot": ser(&debug_session_snapshot)?,
         },
         "test": {
             "discovery": ser(&test_discovery)?,
@@ -1331,6 +1462,15 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "snapshot": ser(&collab_snapshot)?,
             "liveEvent": ser(&collab_event)?,
         },
+        "requests": {
+            "launchConfiguration": ser(&req_launch_config)?,
+            "breakpoint": ser(&debug_breakpoint)?,
+            "spawnShell": ser(&req_spawn_shell)?,
+            "testRun": ser(&req_test_run)?,
+            "containerRun": ser(&req_container_run)?,
+            "workspaceSearch": ser(&req_workspace_search)?,
+            "createGist": ser(&req_create_gist)?,
+        },
     }))
 }
 
@@ -1393,6 +1533,7 @@ fn run() -> Result<(), String> {
                AppInfo,\n\
                ArchGraphReport,\n\
                BackupGenerationEntry,\n\
+               BreakpointSpec,\n\
                BufferSummaryDto,\n\
                CdpStreamMessage,\n\
                CodeCloneGroup,\n\
@@ -1402,8 +1543,12 @@ fn run() -> Result<(), String> {
                CollabSessionSnapshot,\n\
                ConnectionTestResult,\n\
                ContainerInfo,\n\
+               ContainerRunRequest,\n\
+               CreateGistRequest,\n\
+               CreateGistResult,\n\
                DaemonStatus,\n\
                DeadCodeIssue,\n\
+               DebugSessionSnapshot,\n\
                DependencyAuditReport,\n\
                DetectedDebugAdapter,\n\
                DevContainerConfig,\n\
@@ -1427,6 +1572,7 @@ fn run() -> Result<(), String> {
                K8sWorkloadInfo,\n\
                KeymapConfig,\n\
                KubeConfigSummary,\n\
+               LaunchConfiguration,\n\
                ListeningPortInfo,\n\
                LogEntry,\n\
                LspDiagnostic,\n\
@@ -1441,6 +1587,7 @@ fn run() -> Result<(), String> {
                QueryResult,\n\
                RecoveryBufferEntry,\n\
                RemotePresence,\n\
+               SafeDeleteReport,\n\
                SafeMovePreview,\n\
                SandboxHostState,\n\
                SandboxStatus,\n\
@@ -1449,8 +1596,10 @@ fn run() -> Result<(), String> {
                SftpEntry,\n\
                ShellProfile,\n\
                ShellSessionInfo,\n\
+               SpawnShellRequest,\n\
                SshHostConfig,\n\
                TestDiscoveryResult,\n\
+               TestRunRequest,\n\
                TestRunSummary,\n\
                ThemeDescriptor,\n\
                TodoEntry,\n\
@@ -1458,13 +1607,21 @@ fn run() -> Result<(), String> {
                WorkspaceLayout,\n\
                WorkspacePackagesReport,\n\
                WorkspaceSearchHit,\n\
+               WorkspaceSearchOptions,\n\
                WorkspaceSsrMatch,\n\
                WorkspaceState,\n\
                WorkspaceTask,\n\
                WorkspaceTrustState,\n\
              }} from './ipc-types';\n\n\
              export interface RustIpcContractFixtures {{\n\
-               ideBackend: {{ appInfo: AppInfo; theme: ThemeDescriptor; layout: WorkspaceLayout; keymap: KeymapConfig }};\n\
+               ideBackend: {{\n\
+                 appInfo: AppInfo;\n\
+                 theme: ThemeDescriptor;\n\
+                 layout: WorkspaceLayout;\n\
+                 keymap: KeymapConfig;\n\
+                 safeDeleteReport: SafeDeleteReport;\n\
+                 createGistResult: CreateGistResult;\n\
+               }};\n\
                editor: {{ bufferSummary: BufferSummaryDto }};\n\
                diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
                git: {{ status: GitStatusSummary }};\n\
@@ -1477,7 +1634,7 @@ fn run() -> Result<(), String> {
                database: {{ testResult: ConnectionTestResult; queryResult: QueryResult }};\n\
                ai: {{ providerStatus: ProviderCredentialStatus }};\n\
                aiAgent: {{ reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus }};\n\
-               debug: {{ adapter: DetectedDebugAdapter }};\n\
+               debug: {{ adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot }};\n\
                test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\
                httpClient: {{ document: HttpDocument }};\n\
                extensions: {{ installed: InstalledExtension }};\n\
@@ -1539,6 +1696,15 @@ fn run() -> Result<(), String> {
                  chat: CollabChatMessage;\n\
                  snapshot: CollabSessionSnapshot;\n\
                  liveEvent: CollabLiveEvent;\n\
+               }};\n\
+               requests: {{\n\
+                 launchConfiguration: LaunchConfiguration;\n\
+                 breakpoint: BreakpointSpec;\n\
+                 spawnShell: SpawnShellRequest;\n\
+                 testRun: TestRunRequest;\n\
+                 containerRun: ContainerRunRequest;\n\
+                 workspaceSearch: WorkspaceSearchOptions;\n\
+                 createGist: CreateGistRequest;\n\
                }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

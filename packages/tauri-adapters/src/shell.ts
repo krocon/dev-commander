@@ -8,6 +8,7 @@ import {
   ShellSignal,
   SpawnShellRequest,
 } from '@dev-commander/shell-console/backend';
+import type { SpawnShellRequest as RustSpawnShellRequest } from './generated/ipc-types';
 import { createIpcChannel, invokeCommand, isDesktopRuntime } from './ipc';
 
 export class TauriShellBackend implements ShellBackendApi {
@@ -28,8 +29,17 @@ export class TauriShellBackend implements ShellBackendApi {
     onChunk: (chunk: ShellOutputChunk) => void,
   ): Promise<ShellSessionInfo> {
     const channel = createIpcChannel<ShellOutputChunk>(onChunk);
+    const wireRequest: RustSpawnShellRequest = {
+      profileId: request.profileId ?? null,
+      command: request.command ?? null,
+      args: request.args ? [...request.args] : [],
+      cwd: request.cwd ?? null,
+      cols: request.cols ?? 120,
+      rows: request.rows ?? 32,
+      env: request.env ? { ...request.env } : {},
+    };
     return invokeCommand<ShellSessionInfo>('shell_spawn_session', {
-      request,
+      request: wireRequest,
       onChunk: channel,
     });
   }

@@ -3,6 +3,22 @@ import {
   TerminalAiSuggestion,
   synthesizeTerminalCommand,
 } from '@dev-commander/shell-console/ai-agent';
+import type {
+  AppInfo,
+  CopyReferenceOption,
+  CreateGistRequest,
+  CreateGistResult,
+  ExternalTerminalCommandSpec,
+  ExternalTerminalProfile,
+  FileTypeOverrides,
+  HistorySnapshot,
+  IgnoreFileKind,
+  IgnoreFileStatus,
+  SafeDeleteReport,
+  SafeDeleteUsage,
+  ShellProfile,
+  StaticServerInfo,
+} from '@dev-commander/tauri-adapters/ipc-types';
 import {
   AppearancePreferences,
   DEFAULT_APPEARANCE_PREFERENCES,
@@ -12,113 +28,18 @@ import {
 } from '@dev-commander/ui-kit';
 import { invokeCommand, isDesktopRuntime } from './ipc';
 
-export interface AppInfo {
-  name: string;
-  version: string;
-  os: string;
-  arch: string;
-  tauriVersion: string;
-}
-
-export interface ShellProfile {
-  id: string;
-  label: string;
-  command: string;
-  args: string[];
-  kind: 'shell' | 'aiAgent';
-  available: boolean;
-}
-
-export interface StaticServerInfo {
-  readonly port: number;
-  readonly url: string;
-  readonly rootDir: string;
-}
-
-export type IgnoreFileKindDto =
-  'gitIgnore' | 'gitInfoExclude' | 'prettierIgnore' | 'dockerIgnore' | 'eslintIgnore';
-
-export interface IgnoreFileStatusDto {
-  readonly kind: IgnoreFileKindDto;
-  readonly relativeFileName: string;
-  readonly ignoreFilePath: string;
-  readonly fileExists: boolean;
-  readonly relativeTarget: string;
-  readonly state?: 'notIgnored' | 'directEntry' | 'patternMatched' | 'explicitlyUnignored';
-  readonly isIgnored: boolean;
-  readonly matchedPattern?: string;
-}
-
-export interface BackendCopyReferenceOption {
-  readonly format:
-    | 'absolutePath'
-    | 'fileName'
-    | 'fromContentRoot'
-    | 'fromRepoRoot'
-    | 'withLineColumn'
-    | 'remotePermalink';
-  readonly shortcutKey: number;
-  readonly label: string;
-  readonly value: string;
-  readonly available: boolean;
-}
-
-export interface ExternalTerminalProfileDto {
-  readonly id: string;
-  readonly name: string;
-  readonly executable: string;
-  readonly args: readonly string[];
-  readonly available: boolean;
-  readonly isCustom: boolean;
-}
-
-export interface ExternalTerminalCommandSpecDto {
-  readonly program: string;
-  readonly args: readonly string[];
-  readonly workingDir: string;
-  readonly profileId: string;
-}
-
-export interface FileTypeOverridesDto {
-  readonly overrides: Readonly<Record<string, string>>;
-}
-
-export interface HistorySnapshotDto {
-  readonly id: string;
-  readonly filePath: string;
-  readonly label?: string;
-}
-
-export interface SafeDeleteUsageDto {
-  readonly filePath: string;
-  readonly lineNumber: number;
-  readonly preview: string;
-}
-
-export interface SafeDeleteReportDto {
-  readonly targetPath: string;
-  readonly canSafelyDelete: boolean;
-  readonly usages: readonly SafeDeleteUsageDto[];
-}
-
-export interface CreateGistApiRequest {
-  readonly provider: 'gitHubGist' | 'gitLabSnippet';
-  readonly fileName: string;
-  readonly content: string;
-  readonly description: string;
-  readonly visibility: 'secret' | 'public';
-  readonly openInBrowser: boolean;
-  readonly copyUrl: boolean;
-}
-
-export interface CreateGistApiResult {
-  readonly id: string;
-  readonly url: string;
-  readonly provider: 'gitHubGist' | 'gitLabSnippet';
-  readonly visibility: 'secret' | 'public';
-  readonly fileName: string;
-  readonly isMock: boolean;
-}
+export type { AppInfo, ShellProfile, StaticServerInfo };
+export type IgnoreFileKindDto = IgnoreFileKind;
+export type IgnoreFileStatusDto = IgnoreFileStatus;
+export type BackendCopyReferenceOption = CopyReferenceOption;
+export type ExternalTerminalProfileDto = ExternalTerminalProfile;
+export type ExternalTerminalCommandSpecDto = ExternalTerminalCommandSpec;
+export type FileTypeOverridesDto = FileTypeOverrides;
+export type HistorySnapshotDto = HistorySnapshot;
+export type SafeDeleteUsageDto = SafeDeleteUsage;
+export type SafeDeleteReportDto = SafeDeleteReport;
+export type CreateGistApiRequest = CreateGistRequest;
+export type CreateGistApiResult = CreateGistResult;
 
 const BROWSER_FALLBACK_INFO: AppInfo = {
   name: 'Dev Commander',
@@ -136,8 +57,17 @@ const BROWSER_FALLBACK_SHELLS: ShellProfile[] = [
     args: ['-l'],
     kind: 'shell',
     available: true,
+    custom: false,
   },
-  { id: 'bash', label: 'Bash', command: '/bin/bash', args: ['-l'], kind: 'shell', available: true },
+  {
+    id: 'bash',
+    label: 'Bash',
+    command: '/bin/bash',
+    args: ['-l'],
+    kind: 'shell',
+    available: true,
+    custom: false,
+  },
   {
     id: 'claude-code',
     label: 'Claude Code',
@@ -145,6 +75,7 @@ const BROWSER_FALLBACK_SHELLS: ShellProfile[] = [
     args: [],
     kind: 'aiAgent',
     available: true,
+    custom: false,
   },
   {
     id: 'gemini-cli',
@@ -153,6 +84,7 @@ const BROWSER_FALLBACK_SHELLS: ShellProfile[] = [
     args: [],
     kind: 'aiAgent',
     available: true,
+    custom: false,
   },
   {
     id: 'codex-cli',
@@ -161,6 +93,7 @@ const BROWSER_FALLBACK_SHELLS: ShellProfile[] = [
     args: [],
     kind: 'aiAgent',
     available: true,
+    custom: false,
   },
 ];
 

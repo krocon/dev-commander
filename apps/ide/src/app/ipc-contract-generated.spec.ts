@@ -11,6 +11,7 @@ import {
   type AppInfo,
   type ArchGraphReport,
   type BackupGenerationEntry,
+  type BreakpointSpec,
   type BufferSummaryDto,
   type CdpStreamMessage,
   type CodeCloneGroup,
@@ -20,8 +21,12 @@ import {
   type CollabSessionSnapshot,
   type ConnectionTestResult,
   type ContainerInfo,
+  type ContainerRunRequest,
+  type CreateGistRequest,
+  type CreateGistResult,
   type DaemonStatus,
   type DeadCodeIssue,
+  type DebugSessionSnapshot,
   type DependencyAuditReport,
   type DetectedDebugAdapter,
   type DevContainerConfig,
@@ -46,6 +51,7 @@ import {
   type K8sWorkloadInfo,
   type KeymapConfig,
   type KubeConfigSummary,
+  type LaunchConfiguration,
   type ListeningPortInfo,
   type LogEntry,
   type LspDiagnostic,
@@ -60,6 +66,7 @@ import {
   type QueryResult,
   type RecoveryBufferEntry,
   type RemotePresence,
+  type SafeDeleteReport,
   type SafeMovePreview,
   type SandboxHostState,
   type SandboxStatus,
@@ -68,14 +75,17 @@ import {
   type SftpEntry,
   type ShellProfile,
   type ShellSessionInfo,
+  type SpawnShellRequest,
   type SshHostConfig,
   type TestDiscoveryResult,
+  type TestRunRequest,
   type ThemeDescriptor,
   type TodoEntry,
   type WasmSecurityProbeResult,
   type WorkspaceLayout,
   type WorkspacePackagesReport,
   type WorkspaceSearchHit,
+  type WorkspaceSearchOptions,
   type WorkspaceSsrMatch,
   type WorkspaceState,
   type WorkspaceTask,
@@ -187,17 +197,29 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     return invokeSpy;
   }
 
-  it('1. IdeBackendApi deserializes real Rust AppInfo, ThemeDescriptor, WorkspaceLayout, and KeymapConfig', async () => {
+  it('1. IdeBackendApi deserializes real Rust AppInfo, ThemeDescriptor, WorkspaceLayout, KeymapConfig, SafeDeleteReport, and serializes CreateGistRequest', async () => {
     const appInfo = RUST_IPC_CONTRACT_FIXTURES.ideBackend.appInfo satisfies AppInfo;
     const theme = RUST_IPC_CONTRACT_FIXTURES.ideBackend.theme satisfies ThemeDescriptor;
     const layout = RUST_IPC_CONTRACT_FIXTURES.ideBackend.layout satisfies WorkspaceLayout;
     const keymap = RUST_IPC_CONTRACT_FIXTURES.ideBackend.keymap satisfies KeymapConfig;
+    const safeDelete = RUST_IPC_CONTRACT_FIXTURES.ideBackend
+      .safeDeleteReport satisfies SafeDeleteReport;
+    const gistResult = RUST_IPC_CONTRACT_FIXTURES.ideBackend
+      .createGistResult satisfies CreateGistResult;
+    const gistReqFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .createGist satisfies CreateGistRequest;
 
-    mockTauri((cmd) => {
+    let capturedGistRequest: CreateGistRequest | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'get_app_info') return appInfo;
       if (cmd === 'list_themes') return [theme];
       if (cmd === 'load_workspace_layout') return layout;
       if (cmd === 'load_keymap_config') return keymap;
+      if (cmd === 'core_check_safe_delete') return safeDelete;
+      if (cmd === 'git_create_gist') {
+        capturedGistRequest = args?.['request'] as CreateGistRequest;
+        return gistResult;
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -208,6 +230,14 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       layout.leftDock.primaryToolId,
     );
     expect((await api.loadKeymapConfig())?.activeProfile).toBe(keymap.activeProfile);
+    const deleteReport = await api.checkSafeDelete('/workspace', '/workspace/src/legacy.ts');
+    expect(deleteReport?.canSafelyDelete).toBe(false);
+    expect(deleteReport?.usages[0]?.relPath).toBe('src/app.ts');
+    expect(deleteReport?.usages[0]?.line).toBe(2);
+    expect(deleteReport?.usages[0]?.referenceKind).toBe('import');
+    const gist = await api.createGist(gistReqFixture);
+    expect(gist.id).toBe('gist-1');
+    expect(capturedGistRequest).toEqual(gistReqFixture);
   });
 
   it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto', async () => {
@@ -255,12 +285,18 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(res.files[0]?.staged).toBe(true);
   });
 
-  it('5. TauriShellBackend deserializes real Rust ShellProfile and ShellSessionInfo', async () => {
+  it('5. TauriShellBackend serializes SpawnShellRequest and deserializes real Rust ShellProfile and ShellSessionInfo', async () => {
     const profile = RUST_IPC_CONTRACT_FIXTURES.shell.profile satisfies ShellProfile;
     const sessionInfo = RUST_IPC_CONTRACT_FIXTURES.shell.sessionInfo satisfies ShellSessionInfo;
-    mockTauri((cmd) => {
+    const spawnReqFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .spawnShell satisfies SpawnShellRequest;
+    let capturedSpawnReq: SpawnShellRequest | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'detect_shell_profiles') return [profile];
-      if (cmd === 'shell_spawn_session') return sessionInfo;
+      if (cmd === 'shell_spawn_session') {
+        capturedSpawnReq = args?.['request'] as SpawnShellRequest;
+        return sessionInfo;
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -268,11 +304,18 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const profiles = await backend.detectProfiles();
     expect(profiles[0]?.command).toBe('/bin/zsh');
     const chunks: unknown[] = [];
-    const sess = await backend.spawnSession({ cwd: '/workspace', cols: 120, rows: 32 }, (chunk) => {
-      chunks.push(chunk);
-    });
+    const sess = await backend.spawnSession(
+      { profileId: 'zsh', cwd: '/workspace', cols: 120, rows: 32 },
+      (chunk) => {
+        chunks.push(chunk);
+      },
+    );
     expect(sess.sessionId).toBe('sess-1');
     expect(chunks).toEqual([]);
+    expect(capturedSpawnReq).toEqual({
+      ...spawnReqFixture,
+      command: null,
+    });
   });
 
   it('6. TauriWorkspaceBackend deserializes real Rust WorkspaceState', async () => {
@@ -287,10 +330,14 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(state.openProjects[0]?.rootPath).toBe('/workspace/sample');
   });
 
-  it('7. TauriWorkspaceSearchBackend deserializes streamed real Rust WorkspaceSearchHit', async () => {
+  it('7. TauriWorkspaceSearchBackend serializes WorkspaceSearchOptions and deserializes streamed real Rust WorkspaceSearchHit', async () => {
     const hit = RUST_IPC_CONTRACT_FIXTURES.workspaceSearch.hit satisfies WorkspaceSearchHit;
-    mockTauri((cmd, _args, emitChannel) => {
+    const searchOptsFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .workspaceSearch satisfies WorkspaceSearchOptions;
+    let capturedOptions: WorkspaceSearchOptions | undefined;
+    mockTauri((cmd, args, emitChannel) => {
       if (cmd === 'workspace_search') {
+        capturedOptions = args?.['options'] as WorkspaceSearchOptions;
         emitChannel(1, hit);
         return 1;
       }
@@ -299,21 +346,12 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
 
     const backend = new TauriWorkspaceSearchBackend();
     const received: WorkspaceSearchHit[] = [];
-    const stats = await backend.searchWorkspace(
-      '/workspace',
-      {
-        query: 'add',
-        regex: false,
-        caseSensitive: true,
-        wholeWord: false,
-        fileMasks: [],
-        scope: { kind: 'project' },
-        maxResults: 100,
-      },
-      (h) => received.push(h),
+    const stats = await backend.searchWorkspace('/workspace', searchOptsFixture, (h) =>
+      received.push(h),
     );
     expect(stats.totalHits).toBe(1);
     expect(received[0]?.matchedText).toBe('add');
+    expect(capturedOptions).toEqual(searchOptsFixture);
   });
 
   it('8. TauriWorkspacePackagesBackend deserializes real Rust WorkspacePackagesReport', async () => {
@@ -330,18 +368,27 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(res.isMonorepo).toBe(true);
   });
 
-  it('9. TauriDockerBackend deserializes real Rust DaemonStatus and ContainerInfo', async () => {
+  it('9. TauriDockerBackend serializes ContainerRunRequest and deserializes real Rust DaemonStatus and ContainerInfo', async () => {
     const daemon = RUST_IPC_CONTRACT_FIXTURES.docker.daemonStatus satisfies DaemonStatus;
     const container = RUST_IPC_CONTRACT_FIXTURES.docker.container satisfies ContainerInfo;
-    mockTauri((cmd) => {
+    const runReqFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .containerRun satisfies ContainerRunRequest;
+    let capturedRunReq: ContainerRunRequest | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'docker_daemon_status') return daemon;
       if (cmd === 'docker_list_containers') return [container];
+      if (cmd === 'docker_run_container') {
+        capturedRunReq = args?.['request'] as ContainerRunRequest;
+        return 'container-123';
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
     const backend = new TauriDockerBackend();
     expect((await backend.getDaemonStatus()).runtime).toBe('dockerDesktop');
     expect((await backend.listContainers())[0]?.name).toBe('pg-dev');
+    expect(await backend.runContainer(runReqFixture)).toBe('container-123');
+    expect(capturedRunReq).toEqual(runReqFixture);
   });
 
   it('10. TauriLspBackend deserializes real Rust LspServerStatus and LspDiagnostic', async () => {
@@ -417,10 +464,24 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(findings[0]?.status).toBe('open');
   });
 
-  it('14. TauriDebugBackend deserializes real Rust DetectedDebugAdapter', async () => {
+  it('14. TauriDebugBackend serializes LaunchConfiguration (type/request, never adapterKind) + BreakpointSpec[] and deserializes DetectedDebugAdapter + DebugSessionSnapshot', async () => {
     const adapter = RUST_IPC_CONTRACT_FIXTURES.debug.adapter satisfies DetectedDebugAdapter;
-    mockTauri((cmd) => {
+    const snapshot = RUST_IPC_CONTRACT_FIXTURES.debug
+      .sessionSnapshot satisfies DebugSessionSnapshot;
+    const launchFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .launchConfiguration satisfies LaunchConfiguration;
+    const breakpointFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .breakpoint satisfies BreakpointSpec;
+
+    let capturedConfig: Record<string, unknown> | undefined;
+    let capturedBreakpoints: BreakpointSpec[] | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'debug_detect_adapters') return [adapter];
+      if (cmd === 'debug_start_session') {
+        capturedConfig = args?.['config'] as Record<string, unknown>;
+        capturedBreakpoints = args?.['breakpoints'] as BreakpointSpec[];
+        return snapshot;
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -428,12 +489,32 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const adapters = await backend.detectAdapters('/workspace');
     expect(adapters[0]?.kind).toBe('node');
     expect(adapters[0]?.available).toBe(true);
+
+    const started = await backend.startSession(launchFixture, [breakpointFixture], '/workspace');
+    expect(started.state).toBe('paused');
+    expect(started.stopReason).toBe('breakpoint');
+    expect(capturedConfig?.['type']).toBe('node');
+    expect(capturedConfig?.['request']).toBe('launch');
+    expect('adapterKind' in (capturedConfig ?? {})).toBe(false);
+    expect(capturedBreakpoints?.[0]?.filePath).toBe(breakpointFixture.filePath);
+    expect(capturedBreakpoints?.[0]?.line).toBe(2);
   });
 
-  it('15. TauriTestBackend deserializes real Rust TestDiscoveryResult', async () => {
+  it('15. TauriTestBackend serializes TestRunRequest and deserializes real Rust TestDiscoveryResult', async () => {
     const discovery = RUST_IPC_CONTRACT_FIXTURES.test.discovery satisfies TestDiscoveryResult;
-    mockTauri((cmd) => {
+    const testRunFixture = RUST_IPC_CONTRACT_FIXTURES.requests.testRun satisfies TestRunRequest;
+    const testSummary = RUST_IPC_CONTRACT_FIXTURES.test.summary;
+    let capturedRunRequest: TestRunRequest | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'test_discover_workspace') return discovery;
+      if (cmd === 'test_run_suite') {
+        capturedRunRequest = args?.['request'] as TestRunRequest;
+        return {
+          summary: testSummary,
+          results: [],
+          outputLines: ['passed'],
+        };
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -441,6 +522,19 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const res = await backend.discoverTests('/workspace');
     expect(res.frameworks[0]?.framework).toBe('vitest');
     expect(res.totalTests).toBe(2);
+
+    const runResult = await backend.runTests({
+      runId: testRunFixture.runId,
+      workspaceRoot: testRunFixture.workspaceRoot,
+      framework: null,
+      scope: testRunFixture.scope,
+      collectCoverage: false,
+      watch: false,
+    });
+    expect(runResult.summary.passed).toBe(2);
+    expect(capturedRunRequest?.framework).toBe('vitest');
+    expect(capturedRunRequest?.runId).toBe('run-1');
+    expect(capturedRunRequest?.scope).toBe('all');
   });
 
   it('16. TauriHttpClientBackend deserializes real Rust HttpDocument', async () => {

@@ -8,6 +8,7 @@ import type {
   AppInfo,
   ArchGraphReport,
   BackupGenerationEntry,
+  BreakpointSpec,
   BufferSummaryDto,
   CdpStreamMessage,
   CodeCloneGroup,
@@ -17,8 +18,12 @@ import type {
   CollabSessionSnapshot,
   ConnectionTestResult,
   ContainerInfo,
+  ContainerRunRequest,
+  CreateGistRequest,
+  CreateGistResult,
   DaemonStatus,
   DeadCodeIssue,
+  DebugSessionSnapshot,
   DependencyAuditReport,
   DetectedDebugAdapter,
   DevContainerConfig,
@@ -42,6 +47,7 @@ import type {
   K8sWorkloadInfo,
   KeymapConfig,
   KubeConfigSummary,
+  LaunchConfiguration,
   ListeningPortInfo,
   LogEntry,
   LspDiagnostic,
@@ -56,6 +62,7 @@ import type {
   QueryResult,
   RecoveryBufferEntry,
   RemotePresence,
+  SafeDeleteReport,
   SafeMovePreview,
   SandboxHostState,
   SandboxStatus,
@@ -64,8 +71,10 @@ import type {
   SftpEntry,
   ShellProfile,
   ShellSessionInfo,
+  SpawnShellRequest,
   SshHostConfig,
   TestDiscoveryResult,
+  TestRunRequest,
   TestRunSummary,
   ThemeDescriptor,
   TodoEntry,
@@ -73,6 +82,7 @@ import type {
   WorkspaceLayout,
   WorkspacePackagesReport,
   WorkspaceSearchHit,
+  WorkspaceSearchOptions,
   WorkspaceSsrMatch,
   WorkspaceState,
   WorkspaceTask,
@@ -85,6 +95,8 @@ export interface RustIpcContractFixtures {
     theme: ThemeDescriptor;
     layout: WorkspaceLayout;
     keymap: KeymapConfig;
+    safeDeleteReport: SafeDeleteReport;
+    createGistResult: CreateGistResult;
   };
   editor: { bufferSummary: BufferSummaryDto };
   diff: { fullDiffResult: FullDiffResult; mergeResult: MergeResult };
@@ -98,7 +110,7 @@ export interface RustIpcContractFixtures {
   database: { testResult: ConnectionTestResult; queryResult: QueryResult };
   ai: { providerStatus: ProviderCredentialStatus };
   aiAgent: { reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus };
-  debug: { adapter: DetectedDebugAdapter };
+  debug: { adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot };
   test: { discovery: TestDiscoveryResult; summary: TestRunSummary };
   httpClient: { document: HttpDocument };
   extensions: { installed: InstalledExtension };
@@ -164,6 +176,15 @@ export interface RustIpcContractFixtures {
     chat: CollabChatMessage;
     snapshot: CollabSessionSnapshot;
     liveEvent: CollabLiveEvent;
+  };
+  requests: {
+    launchConfiguration: LaunchConfiguration;
+    breakpoint: BreakpointSpec;
+    spawnShell: SpawnShellRequest;
+    testRun: TestRunRequest;
+    containerRun: ContainerRunRequest;
+    workspaceSearch: WorkspaceSearchOptions;
+    createGist: CreateGistRequest;
   };
 }
 
@@ -459,6 +480,34 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       name: 'js-debug',
       source: 'systemPath',
     },
+    sessionSnapshot: {
+      activeFile: '/workspace/scripts/debug-target.mjs',
+      activeFrameId: 1,
+      activeLine: 2,
+      activeThreadId: 1,
+      adapterKind: 'node',
+      breakpoints: [
+        {
+          adapterId: 1,
+          enabled: true,
+          filePath: '/workspace/scripts/debug-target.mjs',
+          hitCount: 0,
+          id: 'bp-1',
+          line: 2,
+          verified: true,
+        },
+      ],
+      breakpointsMuted: false,
+      exceptionFilters: [],
+      inlineValues: [],
+      name: 'Node Debug Target',
+      scopes: [],
+      sessionId: 'dbg-1',
+      stackFrames: [],
+      state: 'paused',
+      stopReason: 'breakpoint',
+      threads: [],
+    },
   },
   diff: {
     fullDiffResult: {
@@ -699,6 +748,14 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       tauriVersion: '2.13.0',
       version: '1.0.0',
     },
+    createGistResult: {
+      fileName: 'math.ts',
+      id: 'gist-1',
+      isMock: false,
+      provider: 'gitHubGist',
+      url: 'https://gist.github.com/user/gist-1',
+      visibility: 'secret',
+    },
     keymap: {
       activeProfile: 'webstorm-macos',
       overrides: {},
@@ -730,6 +787,20 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
         sizePx: 300,
         splitRatio: 0.550000011920929,
       },
+    },
+    safeDeleteReport: {
+      canSafelyDelete: false,
+      targetPath: '/workspace/src/legacy.ts',
+      usages: [
+        {
+          column: 10,
+          filePath: '/workspace/src/app.ts',
+          line: 2,
+          lineText: "import { legacy } from './legacy';",
+          referenceKind: 'import',
+          relPath: 'src/app.ts',
+        },
+      ],
     },
     theme: {
       accent: '#2563eb',
@@ -1059,6 +1130,72 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       ports: [8080],
       readyReplicas: 2,
       rolloutRevision: 1,
+    },
+  },
+  requests: {
+    breakpoint: {
+      adapterId: 1,
+      enabled: true,
+      filePath: '/workspace/scripts/debug-target.mjs',
+      hitCount: 0,
+      id: 'bp-1',
+      line: 2,
+      verified: true,
+    },
+    containerRun: {
+      detach: true,
+      env: ['ENV=dev'],
+      image: 'alpine:3.20',
+      name: 'dev-alpine',
+      ports: ['8080:80'],
+    },
+    createGist: {
+      content: 'export const x = 1;\n',
+      copyUrl: true,
+      description: 'Sample snippet',
+      fileName: 'math.ts',
+      openInBrowser: false,
+      provider: 'gitHubGist',
+      visibility: 'secret',
+    },
+    launchConfiguration: {
+      args: ['--flag'],
+      cwd: '/workspace',
+      env: {
+        NODE_ENV: 'test',
+      },
+      name: 'Node Debug Target',
+      program: '/workspace/scripts/debug-target.mjs',
+      request: 'launch',
+      stopOnEntry: false,
+      type: 'node',
+    },
+    spawnShell: {
+      args: [],
+      cols: 120,
+      cwd: '/workspace',
+      env: {},
+      profileId: 'zsh',
+      rows: 32,
+    },
+    testRun: {
+      collectCoverage: false,
+      framework: 'vitest',
+      runId: 'run-1',
+      scope: 'all',
+      watch: false,
+      workspaceRoot: '/workspace',
+    },
+    workspaceSearch: {
+      caseSensitive: true,
+      fileMasks: [],
+      maxResults: 100,
+      query: 'add',
+      regex: false,
+      scope: {
+        kind: 'project',
+      },
+      wholeWord: false,
     },
   },
   securityCenter: {

@@ -39,7 +39,7 @@ pub struct SafeMovePreview {
 }
 
 /// A reference to a file discovered before deleting it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeDeleteUsage {
     pub file_path: String,
@@ -51,7 +51,7 @@ pub struct SafeDeleteUsage {
 }
 
 /// Report returned by `check_safe_delete` listing all detected workspace references.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeDeleteReport {
     pub target_path: String,

@@ -12,7 +12,7 @@ const MAX_GIST_CONTENT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_GIST_DESCRIPTION_LEN: usize = 500;
 
 /// Supported snippet/gist hosting providers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum GistProvider {
     #[default]
@@ -21,7 +21,7 @@ pub enum GistProvider {
 }
 
 /// Visibility for newly created gists/snippets; defaults safely to `Secret`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum GistVisibility {
     #[default]
@@ -30,7 +30,7 @@ pub enum GistVisibility {
 }
 
 /// User request payload for `Create Gist...`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateGistRequest {
     #[serde(default)]
@@ -48,7 +48,7 @@ pub struct CreateGistRequest {
 }
 
 /// Result metadata returned after creating a gist or snippet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateGistResult {
     pub id: String,

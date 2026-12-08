@@ -205,7 +205,7 @@ pub struct TestDiscoveryResult {
 }
 
 /// Execution scope requested by the UI or Live Unit Testing engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TestRunScope {
     All,
@@ -217,7 +217,7 @@ pub enum TestRunScope {
 }
 
 /// Parameters for launching a test run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TestRunRequest {
     pub run_id: String,
@@ -227,6 +227,7 @@ pub struct TestRunRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub test_name_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_ids: Vec<String>,

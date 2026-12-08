@@ -242,11 +242,12 @@ impl ContainerAction {
 }
 
 /// Request payload for launching a container from an image (`docker run`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerRunRequest {
     pub image: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub name: Option<String>,
     #[serde(default)]
     pub ports: Vec<String>,

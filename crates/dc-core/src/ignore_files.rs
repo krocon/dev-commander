@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 /// Supported project ignore files managed by Dev Commander.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum IgnoreFileKind {
     GitIgnore,
@@ -89,7 +89,7 @@ fn resolve_git_common_dir(project_root: &Path) -> PathBuf {
 }
 
 /// How a target path is matched inside a specific ignore file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum IgnoreMatchState {
     NotIgnored,
@@ -99,7 +99,7 @@ pub enum IgnoreMatchState {
 }
 
 /// Inspection or mutation result for a single ignore file relative to a target path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IgnoreFileStatus {
     pub kind: IgnoreFileKind,
@@ -110,10 +110,13 @@ pub struct IgnoreFileStatus {
     pub state: IgnoreMatchState,
     pub is_ignored: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub matched_pattern: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub matched_line: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub history_snapshot_id: Option<String>,
 }
 

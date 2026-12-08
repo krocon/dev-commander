@@ -7,7 +7,7 @@ use std::path::Path;
 pub const EXTERNAL_TERMINAL_CONFIG_FILE_NAME: &str = "external-terminal.json";
 
 /// Detected or custom external OS terminal emulator profile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalTerminalProfile {
     pub id: String,
@@ -34,7 +34,7 @@ pub struct ExternalTerminalConfig {
 }
 
 /// Pure, testable command specification to spawn an external OS terminal in `working_dir`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalTerminalCommandSpec {
     pub program: String,

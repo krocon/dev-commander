@@ -26,6 +26,7 @@ mod webview_windows;
 
 /// Public re-exports of command-layer IPC DTO structs for `export_ipc_types` (`ts-rs`).
 pub mod ipc_dtos {
+    pub use crate::commands::StaticServerInfo;
     pub use crate::editor_commands::BufferSummaryDto;
     pub use crate::indexer_arch_commands::{ArchRulesCheckResult, WorkspaceSsrMatch};
     pub use crate::platform_wave4_commands::WasmSecurityProbeResult;

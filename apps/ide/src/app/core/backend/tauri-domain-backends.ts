@@ -7,12 +7,14 @@ import type {
   AiCodeReviewFinding as RawCodeReviewFinding,
   ApiExplorerTree as RustApiExplorerTree,
   BackupGenerationEntry as RustBackupGenerationEntry,
+  BreakpointSpec as RustBreakpointSpec,
   CdpStreamMessage as RustCdpStreamMessage,
   CodeCloneGroup as RustCodeCloneGroup,
   CollabChatMessage as RustCollabChatMessage,
   CollabLiveEvent as RustCollabLiveEvent,
   CollabParticipant as RustCollabParticipant,
   CollabSessionSnapshot as RustCollabSnapshot,
+  ContainerRunRequest as RustContainerRunRequest,
   DeadCodeIssue as RustDeadCodeIssue,
   DependencyAuditReport as RustDependencyAuditReport,
   DevContainerConfig as RustDevContainerConfig,
@@ -31,6 +33,7 @@ import type {
   K8sServiceInfo as RustK8sServiceInfo,
   K8sWorkloadInfo as RustK8sWorkloadInfo,
   KubeConfigSummary as RustKubeConfigSummary,
+  LaunchConfiguration as RustLaunchConfiguration,
   ListeningPortInfo as RustListeningPortInfo,
   LogEntry as RustLogEntry,
   MarketplaceListing as RustMarketplaceListing,
@@ -46,8 +49,10 @@ import type {
   SecretFinding as RustSecretFinding,
   SftpEntry as RustSftpEntry,
   SshHostConfig as RustSshHostConfig,
+  TestRunRequest as RustTestRunRequest,
   TodoEntry as RustTodoEntry,
   WasmSecurityProbeResult as RustWasmSecurityProbeResult,
+  WorkspaceSearchOptions as RustWorkspaceSearchOptions,
   WorkspaceSsrMatch as RustWorkspaceSsrMatch,
   WorkspaceTask as RustWorkspaceTask,
   WorkspaceTrustState as RustWorkspaceTrustState,
@@ -545,9 +550,21 @@ export class TauriWorkspaceSearchBackend implements WorkspaceSearchApi {
       files.add(hit.filePath);
       onHit?.(hit);
     });
+    const wireOptions: RustWorkspaceSearchOptions = {
+      query: options.query,
+      caseSensitive: options.caseSensitive,
+      wholeWord: options.wholeWord,
+      regex: options.regex,
+      fileMasks: [...options.fileMasks],
+      scope:
+        options.scope.kind === 'openFiles'
+          ? { kind: 'openFiles', value: [...options.scope.value] }
+          : options.scope,
+      maxResults: options.maxResults,
+    };
     const total = await invokeCommand<number>('workspace_search', {
       root: rootPath,
-      options,
+      options: wireOptions,
       onHit: channel,
     });
     return {
@@ -781,7 +798,14 @@ export class TauriDockerBackend implements DockerBackendApi {
   }
 
   async runContainer(request: ContainerRunRequest): Promise<string> {
-    return invokeCommand<string>('docker_run_container', { request });
+    const wireRequest: RustContainerRunRequest = {
+      image: request.image,
+      name: request.name ?? null,
+      ports: request.ports ? [...request.ports] : [],
+      env: request.env ? [...request.env] : [],
+      detach: request.detach ?? true,
+    };
+    return invokeCommand<string>('docker_run_container', { request: wireRequest });
   }
 
   async listImages(): Promise<readonly ImageInfo[]> {
@@ -1919,9 +1943,35 @@ export class TauriDebugBackend implements DebugBackendApi {
     const onEventChannel = createIpcChannel<DebugEvent>((ev) => {
       onEvent?.(ev);
     });
+    const wireConfig: RustLaunchConfiguration = {
+      name: config.name,
+      type: config.type,
+      request: config.request,
+      program: config.program ?? null,
+      args: config.args ? [...config.args] : [],
+      cwd: config.cwd ?? null,
+      env: config.env ? { ...config.env } : {},
+      runtimeExecutable: config.runtimeExecutable ?? null,
+      runtimeArgs: config.runtimeArgs ? [...config.runtimeArgs] : [],
+      port: config.port ?? null,
+      host: config.host ?? null,
+      sourceMaps: config.sourceMaps ?? null,
+      stopOnEntry: config.stopOnEntry ?? null,
+      preLaunchTask: config.preLaunchTask ?? null,
+      console: config.console ?? null,
+      cargo: config.cargo
+        ? {
+            args: config.cargo.args ? [...config.cargo.args] : [],
+            package: config.cargo.package ?? null,
+            bin: config.cargo.bin ?? null,
+            test: config.cargo.test ?? null,
+          }
+        : null,
+    };
+    const wireBreakpoints: RustBreakpointSpec[] = breakpoints.map((bp) => ({ ...bp }));
     return invokeCommand<DebugSessionSnapshot>('debug_start_session', {
-      config,
-      breakpoints: [...breakpoints],
+      config: wireConfig,
+      breakpoints: wireBreakpoints,
       workspaceRoot: workspaceRoot ?? null,
       onEvent: onEventChannel,
     });
@@ -2205,11 +2255,20 @@ export class TauriTestBackend implements TestBackendApi {
     const onEventChannel = createIpcChannel<TestRunStreamEvent>((ev) => {
       onEvent?.(ev);
     });
+    const wireRequest: RustTestRunRequest = {
+      runId: request.runId,
+      workspaceRoot: request.workspaceRoot,
+      framework: request.framework ?? 'vitest',
+      scope: request.scope,
+      targetFiles: request.targetFiles ? [...request.targetFiles] : [],
+      testNamePattern: request.testNamePattern ?? null,
+      testIds: request.testIds ? [...request.testIds] : [],
+      collectCoverage: request.collectCoverage,
+      watch: request.watch,
+      extraArgs: request.extraArgs ? [...request.extraArgs] : [],
+    };
     return invokeCommand<TestRunExecutionResult>('test_run_suite', {
-      request: {
-        ...request,
-        framework: request.framework ?? 'vitest',
-      },
+      request: wireRequest,
       onEvent: onEventChannel,
     });
   }
