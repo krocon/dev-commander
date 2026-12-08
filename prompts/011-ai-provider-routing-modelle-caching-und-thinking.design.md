@@ -2,7 +2,7 @@
 
 > Bezug: `prompts/011-ai-provider-routing-modelle-caching-und-thinking.md`, `prompts/ANALYSE-2026-12.md` (B1, B5, B6)
 > Datum: 2026-12-08
-> Status: Entwurf vor Implementierung
+> Status: In Abnahme (Real-Tauri-Desktop-E2E & generierte IPC-Vertraege gruen)
 
 ---
 
@@ -142,16 +142,32 @@ Hinweis zu `pnpm ipc:check`: `ai_discover_models` wird in `apps/ide/src-tauri/sr
 
 ---
 
-## 6. Verifikationsprotokoll (2026-12-08)
+## 7. Verifikationsprotokoll (2026-12-08)
 
+- **Generierte Rust->TS IPC-Vertraege (`ts-rs` / Prompt `010`):**
+  - `ThinkingConfig` in `crates/dc-ai/src/models.rs` mit `#[derive(ts_rs::TS)]` ergaenzt; `DiscoveredModelsResult`, `ThinkingConfig` und `ai_discover_models` in `apps/ide/src-tauri/src/bin/export_ipc_types.rs` inkl. echter Rust-`serde_json`-Fixtures (`RUST_IPC_CONTRACT_FIXTURES.ai.discoveredModels`, `RUST_IPC_CONTRACT_FIXTURES.requests.thinkingConfig`) verankert.
+  - `pnpm ipc:types:generate` + `pnpm ipc:types:check` bestanden (`322` generierte Rust->TS-Typen, `477` IDE-Commands, `27` Domain-Fixtures ohne Drift).
+  - `apps/ide/src/app/ipc-contract-generated.spec.ts` erweitert: prueft echte Rust-Deserialisierung von `DiscoveredModelsResult` (`ai_discover_models`) fuer `TauriAiBackend` + `TauriAiAgentBackend` sowie Serialisierung von `ThinkingConfig` (`ai_stream_chat`).
 - **Rust Unit- & Loopback-Protokolltests (`crates/dc-ai`):**
   - `cargo test -p dc-ai`: 44 Unit-Tests + 7 Loopback-Protokolltests (`crates/dc-ai/tests/provider_protocols.rs`) bestanden; 1 optionaler Live-Smoke-Test (`live_api_smoke_test_optional`) korrekt `#[ignore]` und hinter `DC_AI_LIVE_SMOKE=1` gegated.
 - **Tauri-Command-Layer-Tests (`apps/ide/src-tauri`):**
-  - `cargo test -p dev-commander-ide`: 13 Tests bestanden, inkl. `ai_commands::tests::tauri_resolve_provider_blocks_cli_for_agent_loop_and_auto_picks_http_only` und `tauri_registry_model_discovery_returns_offline_catalog_for_cli_and_unauthenticated_http`.
+  - `cargo test -p dev-commander-ide`: 19 Tests bestanden, inkl. `ai_commands::tests::tauri_resolve_provider_blocks_cli_for_agent_loop_and_auto_picks_http_only` und `tauri_registry_model_discovery_returns_offline_catalog_for_cli_and_unauthenticated_http`.
 - **Frontend-Vitest-Tests (`apps/ide`):**
-  - `apps/ide/src/app/ai-provider-routing-catalog.spec.ts` (3 Tests) + gesamte Suite (48 Dateien, 317 Tests) bestanden.
-- **Gesamt-Gate:** `pnpm check` nach finalen Aenderungen gruen.
-- **Echter Tauri-Desktop-Build (`pnpm tauri:dev` / `cargo build -p dev-commander-ide`):**
-  - Native Binary `target/debug/dev-commander-ide` erfolgreich kompiliert und ueber `pnpm tauri:dev` gestartet (PID beobachtet, 0 Fehler/Panics in `dc-ai`/`ai_commands`).
-  - Browser-Rendering-Check gegen den laufenden Dev-Server (`http://localhost:1460`, Browser-Fallback) pruefte visuelle Darstellung von AI Assistant (aktuelle Katalog-Modelle, Refresh-Button, Thinking-Selector, Read-Tools-Checkbox, System-Prompt-Drawer) und AI Agent Panel.
-  - **Noch nicht automatisiert / offen fuer Abschluss-Sign-off:** Interaktiver Click-Through direkt im nativen macOS-WKWebView-Fenster (kein WebDriver vor Prompt `010`) sowie optionaler Live-API-Smoke-Test mit echten kostenpflichtigen Provider-Keys (`DC_AI_LIVE_SMOKE=1`).
+  - `apps/ide/src/app/ai-provider-routing-catalog.spec.ts`, `apps/ide/src/app/ipc-contract-generated.spec.ts` + gesamte Suite (`50` Testdateien, `364/364` Tests) bestanden.
+- **Gesamt-Gate:** `pnpm check` nach allen finalen Aenderungen vollstaendig gruen (Boundaries, IPC-Wiring, IPC-Typ-Drift, Icons, Version, Notices, Prettier, ESLint, Vitest, alle 5 App-Builds, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`).
+- **Echter Real-Tauri-Desktop-E2E-Nachweis (`pnpm test:e2e:desktop` gegen kompiliertes `target/debug/dev-commander-ide` mit `--features desktop-e2e`):**
+  - `e2e/desktop/desktop-driver.ts` um isoliertes `extraEnv`-Merging (inkl. explizitem Unset via `undefined`) erweitert, sodass Test-API-Keys niemals den echten OS-Keychain oder Host-Env beruehren.
+  - **`e2e/desktop/ai-provider-routing.spec.ts` (2/2 bestanden):**
+    1. **Test 1 (`5.9s`, echtes WKWebView <-> Rust IPC + isolierter Temp-Workspace + Loopback-Fake-Anthropic-HTTP/SSE-Server):**
+       - Refresh-Models-Button (`button[aria-label="Refresh provider models"]`) loest echten `GET /v1/models`-Call (`x-api-key`, `anthropic-version: 2023-06-01`) aus; sowohl Katalog-Modell `claude-sonnet-5-5` als auch neu entdecktes unbekanntes Modell `claude-e2e-unknown-9` erscheinen in `#dc-ai-model-select` (plus direkter Cache-Hit-Nachweis via `ai_discover_models`).
+       - `#dc-ai-thinking-select = high`, System-Prompt-Drawer mit Custom-Systemprompt (`E2E_CUSTOM_SYS_PROMPT`), Workspace-`AGENTS.md` (`E2E_AGENTS_RULE`) und Read-Tools aktiv -> Turn-1-Request am Loopback-Server verifiziert (`cache_control: ephemeral` auf Systemprompt + letztem Tool, `thinking: { type: "adaptive" }`, `output_config: { effort: "high" }`, kein `temperature`, `max_tokens: 16384 != 4096`, exakt die 3 Read-Only-Tools `read_file`/`search_workspace`/`list_symbols`).
+       - Gestreamtes `thinking` + zweigeteiltes `signature_delta` + `redacted_thinking` + `tool_use` (`read_file` auf `src/math.ts`) -> Turn-2-Request verifiziert unveraenderte Thinking-/Signature-/`redacted_thinking`-Bloecke und echtes Disk-`tool_result` (`DC_FIXTURE_UNIQUE_MARKER`, `export function add`).
+       - WKWebView-DOM verifiziert `<details class="dc-ai-thinking">` (inkl. `1 redacted`), `.dc-ai-tool-pill` (`read_file`, `completed`), Cache-Metriken (`cache read 2800, write 1200`) und exakte Katalog-Kosten (`$0.0062`).
+       - Wechsel auf `claude-e2e-unknown-9` + Turn 3: Loopback-Server verifiziert unveraenderten Roundtrip von `thinking`+`signature`+`redacted_thinking` ueber Angular -> Tauri-IPC -> Rust -> Anthropic-HTTP; WKWebView-Footer zeigt explizit `"Cost unknown"` (ohne geschaetzten `$`-Betrag).
+    2. **Test 2 (`2.3s`, Agent-UI Capability-Routing & ACP-Hinweis im echten Tauri-Desktop):**
+       - Gegen isolierte Temp-Config mit `claude-code-cli` + unkonfiguriertem `anthropic-claude` und Loopback-Trap-Server gestartet.
+       - `ai_list_providers` liefert exakte Capabilities (`isCli: true, supportsAgentLoop: false` vs. `supportsAgentLoop: true`).
+       - `#dc-ag-provider` im echten `<dc-ai-agent-panel>` enthaelt nur `anthropic-claude`, niemals `claude-code-cli`; `.dc-ag-cli-notice` rendert klaren Hinweis auf `ACP` und `Prompt 013`.
+       - Direkter `ai_agent_run`-IPC-Aufruf mit `providerId: "claude-code-cli"` wird im Rust-Backend sauber mit `CLI`/`ACP`/`013`-Fehlermeldung abgewiesen und erzeugt `0` HTTP-Requests am Trap-Server.
+  - **Gesamt-Desktop-E2E-Lauf (`pnpm test:e2e:desktop`):** `10 passed, 1 skipped` (Workflow 3 LSP mangels installiertem Sprachserver-Binary auf dem Host sauber uebersprungen; Workflow 7 Node-Debug erwarteter Fehlschlag bis Prompt `020`), `0 failed` (`37.9s`).
+  - Optionaler Live-API-Smoke-Test gegen echte kostenpflichtige Provider-Endpunkte bleibt bewusst hinter `DC_AI_LIVE_SMOKE=1` gegated.

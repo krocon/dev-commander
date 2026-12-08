@@ -772,7 +772,7 @@ pub enum ThinkingEffort {
 }
 
 /// Provider-agnostic extended / adaptive thinking configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ThinkingConfig {
     #[serde(default)]
@@ -780,6 +780,7 @@ pub struct ThinkingConfig {
     #[serde(default)]
     pub effort: ThinkingEffort,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub budget_tokens: Option<u32>,
 }
 

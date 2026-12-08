@@ -32,6 +32,7 @@ import {
   type DevContainerConfig,
   type DevToolsSnapshot,
   type DiscoveredBuildTarget,
+  type DiscoveredModelsResult,
   type DomNodeSnapshot,
   type EnvProfile,
   type FileMetricsSummary,
@@ -80,6 +81,7 @@ import {
   type TestDiscoveryResult,
   type TestRunRequest,
   type ThemeDescriptor,
+  type ThinkingConfig,
   type TodoEntry,
   type WasmSecurityProbeResult,
   type WorkspaceLayout,
@@ -428,11 +430,22 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect((await backend.executeQuery('c1', 'SELECT 1')).columns).toEqual(['id', 'name']);
   });
 
-  it('12. TauriAiBackend deserializes real Rust ProviderCredentialStatus', async () => {
+  it('12. TauriAiBackend deserializes real Rust ProviderCredentialStatus and DiscoveredModelsResult, and serializes ThinkingConfig', async () => {
     const provider = RUST_IPC_CONTRACT_FIXTURES.ai
       .providerStatus satisfies ProviderCredentialStatus;
-    mockTauri((cmd) => {
+    const discovered = RUST_IPC_CONTRACT_FIXTURES.ai
+      .discoveredModels satisfies DiscoveredModelsResult;
+    const thinkingFixture = RUST_IPC_CONTRACT_FIXTURES.requests
+      .thinkingConfig satisfies ThinkingConfig;
+
+    let capturedThinking: ThinkingConfig | undefined;
+    mockTauri((cmd, args) => {
       if (cmd === 'ai_list_providers') return [provider];
+      if (cmd === 'ai_discover_models') return discovered;
+      if (cmd === 'ai_stream_chat') {
+        capturedThinking = args?.['thinking'] as ThinkingConfig;
+        return { text: 'ok', cancelled: false };
+      }
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -440,14 +453,39 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const list = await backend.listProviders();
     expect(list[0]?.kind).toBe('localOpenAi');
     expect(list[0]?.capabilities?.supportsAgentLoop).toBe(true);
+
+    const models = await backend.discoverModels('anthropic-claude', true);
+    expect(models?.providerId).toBe('anthropic-claude');
+    expect(models?.defaultModel).toBe('claude-sonnet-5-5');
+    expect(models?.models[0]?.id).toBe('claude-sonnet-5-5');
+    expect(models?.fromDiscovery).toBe(true);
+
+    const receivedChunks: unknown[] = [];
+    await backend.streamChat(
+      {
+        providerId: 'anthropic-claude',
+        model: 'claude-sonnet-5-5',
+        messages: [],
+        context: { items: [], totalBytes: 0 },
+        thinking: thinkingFixture,
+      },
+      (chunk) => {
+        receivedChunks.push(chunk);
+      },
+    );
+    expect(receivedChunks).toEqual([]);
+    expect(capturedThinking).toEqual(thinkingFixture);
   });
 
-  it('13. TauriAiAgentBackend maps real Rust AiCodeReviewFinding and SandboxStatus', async () => {
+  it('13. TauriAiAgentBackend maps real Rust AiCodeReviewFinding, SandboxStatus, and DiscoveredModelsResult', async () => {
     const finding = RUST_IPC_CONTRACT_FIXTURES.aiAgent.reviewFinding satisfies AiCodeReviewFinding;
     const sandbox = RUST_IPC_CONTRACT_FIXTURES.aiAgent.sandboxStatus satisfies SandboxStatus;
+    const discovered = RUST_IPC_CONTRACT_FIXTURES.ai
+      .discoveredModels satisfies DiscoveredModelsResult;
     mockTauri((cmd) => {
       if (cmd === 'ai_code_review_live') return [finding];
       if (cmd === 'ai_sandbox_status') return sandbox;
+      if (cmd === 'ai_discover_models') return discovered;
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -455,6 +493,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const status = await backend.getSandboxStatus();
     expect(status?.available).toBe(true);
     expect(status?.isolatesNetwork).toBe(true);
+    const models = await backend.discoverModels('anthropic-claude', false);
+    expect(models?.defaultModel).toBe('claude-sonnet-5-5');
     const findings = await backend.runCodeReview({
       workspaceRoot: '/workspace',
       scope: 'uncommitted',

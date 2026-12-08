@@ -66,7 +66,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 |---|---|---|---|---|---|---|
 | 009 | `done/009-ehrliche-desktop-ui-und-security-haertung.md` | Simulations-Controls raus aus dem Desktop, lueckenloser Workspace-Trust, Command-Scoping, echte Sandbox fuer Agent-Kommandos | P0 | - | M-L | Erledigt |
 | 010 | `done/010-real-tauri-e2e-und-test-wahrheit.md` | E2E gegen den echten Tauri-Build, generierte IPC-Typen, Bereinigung von Demo-Daten-Tests, Bundle-Smoke-Test | P0 | - | L | Erledigt |
-| 011 | `011-ai-provider-routing-modelle-caching-und-thinking.md` | Claude-CLI-Routing-Bug, Modellkatalog mit Discovery, korrekte OpenAI-Anfragen, Prompt-Caching, Thinking, gestreamtes Tool-Use, Tools im Chat | P0 | - | M-L | Teilweise (Code/Tests/Check/Tauri-Start gruen; interaktiver WKWebView-Click-Through / Real-E2E aus 010 offen) |
+| 011 | `011-ai-provider-routing-modelle-caching-und-thinking.md` | Claude-CLI-Routing-Bug, Modellkatalog mit Discovery, korrekte OpenAI-Anfragen, Prompt-Caching, Thinking, gestreamtes Tool-Use, Tools im Chat | P0 | - | M-L | In Abnahme |
 | 012 | `012-agent-loop-v2.md` | Protokolltreuer gestreamter Loop, String-Ersatz-Edits, IDE-Tools (Diagnostics, Tests, Git), Plan-Modus, persistente Sitzungen/Checkpoints, Subagenten | P0 | 009, 011 | L | Offen |
 | 013 | `013-acp-host-fuer-externe-agenten.md` | `crates/dc-acp`: Claude Code, Codex, Gemini CLI u. a. nativ im Agent-Panel, Registry, Diffs in die Review-Queue | P0 | 009, 011 | L | Offen |
 | 014 | `014-ide-mcp-server-und-mcp-client-upgrade.md` | Erreichbarer IDE-MCP-Server (Editor, LSP, Tests, Git, Debug) + MCP-Client mit OAuth, aktueller Protokollversion, Resources/Prompts | P0 | 009 | M-L | Offen |

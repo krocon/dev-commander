@@ -145,6 +145,7 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::ProviderCredentialStatus>();
     c.register::<dc_ai::CliAgentProfile>();
     c.register::<dc_ai::DiscoveredModelsResult>();
+    c.register::<dc_ai::ThinkingConfig>();
     c.register::<dc_ai::InlineCodeResult>();
     c.register::<dc_ai::SandboxStatus>();
     c.register::<dc_ai::AiCodeReviewFinding>();
@@ -575,6 +576,27 @@ fn build_contract_fixtures() -> Result<Value, String> {
         ready: true,
         credential_source: "local".to_string(),
         capabilities: dc_ai::AiProviderKind::LocalOpenAi.capabilities(),
+    };
+    let ai_discovered_models = dc_ai::DiscoveredModelsResult {
+        provider_id: "anthropic-claude".to_string(),
+        provider_kind: dc_ai::AiProviderKind::Anthropic,
+        default_model: dc_ai::embedded_model_catalog()
+            .default_model_for(dc_ai::AiProviderKind::Anthropic)
+            .to_string(),
+        models: dc_ai::embedded_model_catalog()
+            .models_for_provider(dc_ai::AiProviderKind::Anthropic)
+            .into_iter()
+            .take(1)
+            .collect(),
+        from_discovery: true,
+        from_cache: false,
+        fetched_at_ms: 1_733_500_000_000,
+        warning: None,
+    };
+    let req_thinking_config = dc_ai::ThinkingConfig {
+        enabled: true,
+        effort: dc_ai::ThinkingEffort::High,
+        budget_tokens: None,
     };
 
     // 13. AI Agent
@@ -1375,6 +1397,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         },
         "ai": {
             "providerStatus": ser(&ai_provider)?,
+            "discoveredModels": ser(&ai_discovered_models)?,
         },
         "aiAgent": {
             "reviewFinding": ser(&ai_review_finding)?,
@@ -1470,6 +1493,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "containerRun": ser(&req_container_run)?,
             "workspaceSearch": ser(&req_workspace_search)?,
             "createGist": ser(&req_create_gist)?,
+            "thinkingConfig": ser(&req_thinking_config)?,
         },
     }))
 }
@@ -1554,6 +1578,7 @@ fn run() -> Result<(), String> {
                DevContainerConfig,\n\
                DevToolsSnapshot,\n\
                DiscoveredBuildTarget,\n\
+               DiscoveredModelsResult,\n\
                DomNodeSnapshot,\n\
                EnvProfile,\n\
                FileMetricsSummary,\n\
@@ -1602,6 +1627,7 @@ fn run() -> Result<(), String> {
                TestRunRequest,\n\
                TestRunSummary,\n\
                ThemeDescriptor,\n\
+               ThinkingConfig,\n\
                TodoEntry,\n\
                WasmSecurityProbeResult,\n\
                WorkspaceLayout,\n\
@@ -1632,7 +1658,7 @@ fn run() -> Result<(), String> {
                docker: {{ daemonStatus: DaemonStatus; container: ContainerInfo }};\n\
                lsp: {{ status: LspServerStatus; diagnostic: LspDiagnostic }};\n\
                database: {{ testResult: ConnectionTestResult; queryResult: QueryResult }};\n\
-               ai: {{ providerStatus: ProviderCredentialStatus }};\n\
+               ai: {{ providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult }};\n\
                aiAgent: {{ reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus }};\n\
                debug: {{ adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot }};\n\
                test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\
@@ -1705,6 +1731,7 @@ fn run() -> Result<(), String> {
                  containerRun: ContainerRunRequest;\n\
                  workspaceSearch: WorkspaceSearchOptions;\n\
                  createGist: CreateGistRequest;\n\
+                 thinkingConfig: ThinkingConfig;\n\
                }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

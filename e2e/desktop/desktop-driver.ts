@@ -17,6 +17,8 @@ export interface LaunchDesktopAppOptions {
   readonly transport?: DesktopDriverTransport;
   /** Optional config files written into the isolated temp `configDir` before launching the app. */
   readonly initialConfigFiles?: Readonly<Record<string, string>>;
+  /** Optional extra environment variables passed to the launched desktop process (undefined removes a key). */
+  readonly extraEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface DesktopAppSession {
@@ -111,6 +113,23 @@ async function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promi
   });
 }
 
+function mergeProcessEnv(
+  base: NodeJS.ProcessEnv,
+  extra?: Readonly<Record<string, string | undefined>>,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (extra) {
+    for (const [key, val] of Object.entries(extra)) {
+      if (val === undefined) {
+        delete merged[key];
+      } else {
+        merged[key] = val;
+      }
+    }
+  }
+  return merged;
+}
+
 async function launchViaDebugBridge(
   binaryPath: string,
   configDir: string,
@@ -118,7 +137,7 @@ async function launchViaDebugBridge(
 ): Promise<DesktopAppSession> {
   const token = crypto.randomBytes(24).toString('hex');
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_TOKEN: token,
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
   };
@@ -250,7 +269,7 @@ async function launchViaTauriDriver(
   const driverPort = await allocateFreePort();
   const nativePort = await allocateFreePort();
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...mergeProcessEnv(process.env, opts.extraEnv),
     DC_DESKTOP_E2E_CONFIG_DIR: configDir,
   };
   if (opts.trusted !== false) {

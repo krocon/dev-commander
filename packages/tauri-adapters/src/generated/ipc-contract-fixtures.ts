@@ -29,6 +29,7 @@ import type {
   DevContainerConfig,
   DevToolsSnapshot,
   DiscoveredBuildTarget,
+  DiscoveredModelsResult,
   DomNodeSnapshot,
   EnvProfile,
   FileMetricsSummary,
@@ -77,6 +78,7 @@ import type {
   TestRunRequest,
   TestRunSummary,
   ThemeDescriptor,
+  ThinkingConfig,
   TodoEntry,
   WasmSecurityProbeResult,
   WorkspaceLayout,
@@ -108,7 +110,7 @@ export interface RustIpcContractFixtures {
   docker: { daemonStatus: DaemonStatus; container: ContainerInfo };
   lsp: { status: LspServerStatus; diagnostic: LspDiagnostic };
   database: { testResult: ConnectionTestResult; queryResult: QueryResult };
-  ai: { providerStatus: ProviderCredentialStatus };
+  ai: { providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult };
   aiAgent: { reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus };
   debug: { adapter: DetectedDebugAdapter; sessionSnapshot: DebugSessionSnapshot };
   test: { discovery: TestDiscoveryResult; summary: TestRunSummary };
@@ -185,11 +187,47 @@ export interface RustIpcContractFixtures {
     containerRun: ContainerRunRequest;
     workspaceSearch: WorkspaceSearchOptions;
     createGist: CreateGistRequest;
+    thinkingConfig: ThinkingConfig;
   };
 }
 
 export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
   ai: {
+    discoveredModels: {
+      defaultModel: 'claude-sonnet-5-5',
+      fetchedAtMs: 1733500000000,
+      fromCache: false,
+      fromDiscovery: true,
+      models: [
+        {
+          allowedThinkingEfforts: ['low', 'medium', 'high', 'max'],
+          apiMode: 'anthropicMessages',
+          contextWindow: 1000000,
+          defaultMaxTokens: 16384,
+          discovered: false,
+          displayName: 'Claude Sonnet 5.5',
+          family: 'claude-5.5',
+          id: 'claude-sonnet-5-5',
+          maxOutputTokens: 128000,
+          pricing: {
+            cacheReadPerMillionUsd: 0.1,
+            cacheWritePerMillionUsd: 2.5,
+            cachedIncludedInInput: false,
+            inputPerMillionUsd: 2.0,
+            outputPerMillionUsd: 10.0,
+            thinkingSeparateFromOutput: false,
+          },
+          providerKind: 'anthropic',
+          supportsPromptCaching: true,
+          supportsStreamingTools: true,
+          supportsTemperature: true,
+          supportsTools: true,
+          thinkingMode: 'adaptiveConfigurable',
+        },
+      ],
+      providerId: 'anthropic-claude',
+      providerKind: 'anthropic',
+    },
     providerStatus: {
       apiKeyEnvVar: null,
       baseUrl: 'http://127.0.0.1:11434',
@@ -1185,6 +1223,10 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       scope: 'all',
       watch: false,
       workspaceRoot: '/workspace',
+    },
+    thinkingConfig: {
+      effort: 'high',
+      enabled: true,
     },
     workspaceSearch: {
       caseSensitive: true,

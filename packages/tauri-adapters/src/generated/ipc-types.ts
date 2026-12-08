@@ -3053,6 +3053,12 @@ export interface ThemeDescriptor {
 
 export type ThemeMode = 'light' | 'dark';
 
+export interface ThinkingConfig {
+  enabled: boolean;
+  effort: ThinkingEffort;
+  budgetTokens?: number | null;
+}
+
 export type ThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export type ThreadState = 'running' | 'stopped' | 'exited';
