@@ -75,7 +75,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 | 017 | `017-next-edit-inline-edit-und-ki-git-workflows.md` | Next-Edit-Vorhersage, gestreamtes Inline-Diff, echte KI-Commit-Message/PR-Text/Review, Terminal-Hilfe | P1 | 011, 016 | L | Offen |
 | 018 | `done/018-lsp-korrektheit-und-vollstaendige-verdrahtung.md` | UTF-16-Positionen in Rust, inkrementeller Sync ohne Volltext-IPC, mehrere Server pro Datei, Multi-Root, Semantic Tokens, Pull-Diagnostics | P0 | - | L | Erledigt |
 | 019 | `019-sprachbreite-grammatiken-und-lsp-registry-mit-auto-install.md` | Sprachpakete mit WASM-Grammatiken (Go, C/C++, C#, PHP, Ruby, Kotlin, Swift, Shell, Vue ...), LSP-Registry mit Auto-Install und eigenen Servern | P1 | 018 | L | Offen |
-| 020 | `020-debugger-js-ts-reparieren-und-adapter-registry.md` | DAP ueber TCP, Child-Sessions, js-debug/debugpy/delve/lldb per Registry, Null-Konfig-Debugging | P0 | 009, 010 | L | In Abnahme |
+| 020 | `done/020-debugger-js-ts-reparieren-und-adapter-registry.md` | DAP ueber TCP, Child-Sessions, js-debug/debugpy/delve/lldb per Registry, Null-Konfig-Debugging | P0 | 009, 010 | L | Erledigt |
 | 021 | `021-editor-performance-latenz-budget-und-grosse-dateien.md` | Gemessenes Tastendruck-Budget als CI-Gate, ein IPC pro Taste, Sperre pro Buffer, abgestufter Large-File-Modus, eine Engine statt zwei | P1 | 010, 018 | L | Offen |
 | 022 | `022-editor-barrierefreiheit-bidi-und-vim-modus.md` | Screenreader-faehiger Editor, Tab-Breite, Bidi/unsichtbare Zeichen, Vim-Modus | P1 | 021 | L | Offen |
 | 023 | `023-release-vertrauen-signierung-updater-und-crash-reports.md` | macOS-Notarisierung, Windows-Signierung, Auto-Updater, Opt-in-Crash-Reports, arm64, ehrliche Versionierung | P1 | 009, 010 | M-L | Offen |
