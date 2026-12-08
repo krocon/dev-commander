@@ -383,13 +383,32 @@ pub struct MarketplaceClient {
 
 impl Default for MarketplaceClient {
     fn default() -> Self {
-        Self::new_offline_mock()
+        Self::new()
     }
 }
 
 impl MarketplaceClient {
-    /// Creates an offline/mock [`MarketplaceClient`] preloaded with curated packages across
-    /// themes, icons, languages, LSP, linters, Git, AI/MCP, snippets, keymaps, and tools.
+    /// Creates an honest empty [`MarketplaceClient`] configured only with the real Open VSX
+    /// registry source and no fictitious catalog entries.
+    pub fn new() -> Self {
+        Self {
+            sources: vec![RegistrySourceConfig {
+                id: "open-vsx".to_string(),
+                name: "Open VSX Registry".to_string(),
+                kind: RegistryKind::OpenVsx,
+                base_url: "https://open-vsx.org/api".to_string(),
+                enabled: true,
+                auth_keyring_key: None,
+            }],
+            catalog: BTreeMap::new(),
+            installed: BTreeMap::new(),
+            storage_dir: None,
+            host_engine_version: CURRENT_ENGINE_VERSION.to_string(),
+        }
+    }
+
+    /// Creates an offline/mock [`MarketplaceClient`] preloaded with curated packages for unit tests.
+    #[cfg(test)]
     pub fn new_offline_mock() -> Self {
         let sources = vec![
             RegistrySourceConfig {
@@ -897,6 +916,7 @@ impl MarketplaceClient {
         atomic_write_json(&dir.join(MARKETPLACE_LOCK_FILE_NAME), &doc)
     }
 
+    #[cfg(test)]
     fn seed_mock_catalog(&mut self) {
         let make_ver = |pkg_id: &str, ver: &str, engine: &str, released: &str, log: &str| {
             let payload = format!("dc-ext-pkg:{pkg_id}:{ver}:verified").into_bytes();
@@ -1431,6 +1451,26 @@ mod tests {
                 .get_installed_lock(pkg_id)
                 .map(|l| l.version.as_str()),
             Some("1.1.0")
+        );
+    }
+
+    #[test]
+    fn default_marketplace_client_is_empty_and_has_no_fictitious_registries() {
+        let client = MarketplaceClient::default();
+        assert!(
+            client
+                .search(&MarketplaceSearchQuery::default())
+                .items
+                .is_empty(),
+            "default MarketplaceClient must not preload fictitious catalog entries"
+        );
+        assert!(
+            client
+                .sources()
+                .iter()
+                .all(|s| !s.base_url.contains("devcommander.dev")
+                    && !s.base_url.contains("internal.example")),
+            "default MarketplaceClient must not reference fictitious registry hosts"
         );
     }
 

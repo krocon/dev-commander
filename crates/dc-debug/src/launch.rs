@@ -556,10 +556,6 @@ pub fn default_launch_presets(workspace_root: &Path) -> Vec<LaunchConfiguration>
         ));
     }
 
-    presets.push(generate_launch_preset(
-        LaunchPresetKind::Mock,
-        Some(workspace_root),
-    ));
     presets
 }
 
@@ -845,17 +841,6 @@ pub fn detect_debug_adapters_with_env(
         });
     }
 
-    // 5. Built-in deterministic Mock DAP adapter (always available)
-    adapters.push(DetectedDebugAdapter {
-        kind: DebugAdapterKind::Mock,
-        name: "Mock DAP Adapter".to_owned(),
-        command: PathBuf::from("builtin://mock-dap"),
-        args: Vec::new(),
-        source: AdapterDiscoverySource::Builtin,
-        available: true,
-        description: Some("In-process deterministic DAP server for tests and preview".to_owned()),
-    });
-
     adapters
 }
 
@@ -998,7 +983,10 @@ mod tests {
         assert!(names.iter().any(|n| n.contains("Attach")));
         assert!(names.iter().any(|n| n.contains("Cargo Binary (my-cli)")));
         assert!(names.iter().any(|n| n.contains("Cargo Tests (my-cli)")));
-        assert!(names.iter().any(|n| n.contains("Mock")));
+        assert!(
+            !names.iter().any(|n| n.contains("Mock")),
+            "desktop presets must not advertise Mock DAP"
+        );
     }
 
     #[test]
@@ -1056,7 +1044,10 @@ mod tests {
         assert!(kinds.contains(&DebugAdapterKind::CodeLldb));
         assert!(kinds.contains(&DebugAdapterKind::LldbDap));
         assert!(kinds.contains(&DebugAdapterKind::Gdb));
-        assert!(kinds.contains(&DebugAdapterKind::Mock));
+        assert!(
+            !kinds.contains(&DebugAdapterKind::Mock),
+            "desktop adapter discovery must not advertise Mock DAP"
+        );
 
         // Node without js-debug-dap MUST NOT fall back to broken `node --inspect-brk=0`
         let node_adapter = detected

@@ -168,6 +168,43 @@ pub const fn is_capability_allowed(decision: TrustDecision, capability: TrustCap
     }
 }
 
+/// Returns the authoritative OS application configuration directory where the Workspace Trust
+/// store (`workspace-trust.json`) is persisted. Callers from untrusted boundaries (such as
+/// WebView IPC) must never override this directory.
+pub fn app_trust_config_dir() -> std::path::PathBuf {
+    crate::fs::default_config_dir()
+}
+
+/// Returns a clean canonical display representation of `path` for native confirmation dialogs.
+pub fn canonical_display_path(path: &Path) -> String {
+    normalize_trust_path(path).unwrap_or_else(|_| path.to_string_lossy().into_owned())
+}
+
+/// Enforces that `target` is inside a trusted workspace according to the trust store at
+/// `config_dir`. Returns `DcErrorCode::PermissionDenied` if `target` is empty or restricted.
+pub fn require_trusted_workspace_in(config_dir: &Path, target: &Path) -> DcResult<()> {
+    if target.as_os_str().is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::PermissionDenied,
+            "No trusted workspace is active. Open and trust a workspace folder in Security Center before modifying files or running commands.",
+        ));
+    }
+    let state = load_workspace_trust(config_dir)?;
+    if is_path_trusted(&state, target) {
+        return Ok(());
+    }
+    Err(DcError::with_path(
+        DcErrorCode::PermissionDenied,
+        "Workspace is in Restricted Mode. Trust this folder in Security Center before modifying files or running commands.",
+        target,
+    ))
+}
+
+/// Enforces that `target` is trusted according to the authoritative OS app configuration store.
+pub fn require_trusted_workspace(target: &Path) -> DcResult<()> {
+    require_trusted_workspace_in(&app_trust_config_dir(), target)
+}
+
 /// Convenience helper checking whether `capability` is allowed for `workspace_path`.
 pub fn is_workspace_capability_allowed(
     state: &WorkspaceTrustState,
@@ -1578,5 +1615,36 @@ mod tests {
 
         let mocks = mock_dependency_vulnerabilities();
         assert_eq!(mocks.len(), 4);
+    }
+
+    #[test]
+    fn require_trusted_workspace_in_rejects_empty_untrusted_and_revoked_paths() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let nested = ws.path().join("src").join("main.rs");
+
+        // Empty path fails closed.
+        let empty_err = require_trusted_workspace_in(cfg.path(), Path::new(""))
+            .expect_err("empty target must fail closed");
+        assert_eq!(empty_err.code, DcErrorCode::PermissionDenied);
+
+        // Untrusted workspace and nested file both fail closed.
+        let untrusted_err = require_trusted_workspace_in(cfg.path(), ws.path())
+            .expect_err("untrusted workspace must fail");
+        assert_eq!(untrusted_err.code, DcErrorCode::PermissionDenied);
+        let nested_err = require_trusted_workspace_in(cfg.path(), &nested)
+            .expect_err("untrusted nested file must fail");
+        assert_eq!(nested_err.code, DcErrorCode::PermissionDenied);
+
+        // Trusting the workspace allows both root and nested files.
+        trust_folder(cfg.path(), ws.path()).expect("trust folder");
+        require_trusted_workspace_in(cfg.path(), ws.path()).expect("trusted root allowed");
+        require_trusted_workspace_in(cfg.path(), &nested).expect("trusted nested allowed");
+
+        // Revoking trust blocks access again.
+        revoke_trust(cfg.path(), ws.path()).expect("revoke trust");
+        let revoked_err = require_trusted_workspace_in(cfg.path(), &nested)
+            .expect_err("revoked workspace must fail again");
+        assert_eq!(revoked_err.code, DcErrorCode::PermissionDenied);
     }
 }

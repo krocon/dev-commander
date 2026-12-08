@@ -145,6 +145,12 @@ pub struct LaunchConfiguration {
 }
 
 impl LaunchConfiguration {
+    /// Resolves the [`DebugAdapterKind`] implied by this configuration's `"type"` field,
+    /// returning `None` for unrecognized adapter types instead of falling back to `Mock`.
+    pub fn try_adapter_kind(&self) -> Option<DebugAdapterKind> {
+        DebugAdapterKind::from_launch_type(&self.r#type)
+    }
+
     /// Resolves the [`DebugAdapterKind`] implied by this configuration's `"type"` field.
     pub fn adapter_kind(&self) -> DebugAdapterKind {
         DebugAdapterKind::from_launch_type(&self.r#type).unwrap_or(DebugAdapterKind::Mock)
