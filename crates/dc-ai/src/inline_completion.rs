@@ -17,8 +17,8 @@
 
 use crate::agent::{AiIgnoreRules, redact_agent_secrets};
 use crate::models::{
-    ApiProviderConfig, ChatMessage, ChatRole, ContextBundle, is_loopback_host,
-    redact_secrets_in_text,
+    AiWorkflow, ApiProviderConfig, ChatMessage, ChatRole, ContextBundle, HttpProviderConfig,
+    is_loopback_host, redact_secrets_in_text,
 };
 use crate::providers::AiChatRequest;
 use crate::transport::{AiHttpTransport, CancellationHandle};
@@ -836,12 +836,12 @@ pub fn build_cloud_fim_chat_request(
     AiChatRequest {
         model: model.to_string(),
         system_prompt: Some(system_prompt),
-        messages: vec![ChatMessage {
-            id: "fim-user".to_string(),
-            role: ChatRole::User,
-            content: user_prompt,
-            timestamp: String::new(),
-        }],
+        messages: vec![ChatMessage::text(
+            "fim-user",
+            ChatRole::User,
+            user_prompt,
+            "",
+        )],
         context: ContextBundle::default(),
         max_tokens: Some(if multiline {
             CLOUD_FIM_MAX_TOKENS_MULTI
@@ -849,7 +849,9 @@ pub fn build_cloud_fim_chat_request(
             FIM_MAX_TOKENS_SINGLE
         }),
         temperature: Some(0.0),
+        enable_prompt_caching: false,
         stream: false,
+        ..AiChatRequest::default()
     }
 }
 
@@ -1263,12 +1265,14 @@ impl InlineCompletionCoordinator {
         transport: &AiHttpTransport,
         cancel: &CancellationHandle,
     ) -> DcResult<Vec<(String, String, String)>> {
+        let http_cfg =
+            HttpProviderConfig::try_from_for_workflow(provider_cfg, AiWorkflow::InlineFim)?;
         let model = request
             .model
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&provider_cfg.model);
+            .unwrap_or_else(|| http_cfg.model());
         let chat_req = build_cloud_fim_chat_request(
             model,
             &request.file_path,
@@ -1278,7 +1282,7 @@ impl InlineCompletionCoordinator {
             request.multiline,
         );
         let result = transport
-            .complete_chat(provider_cfg, &chat_req, api_key, ignore_rules, cancel)
+            .complete_chat(&http_cfg, &chat_req, api_key, ignore_rules, cancel)
             .await?;
         if result.cancelled || result.text.trim().is_empty() {
             return Ok(Vec::new());

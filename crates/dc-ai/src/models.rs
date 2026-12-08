@@ -4,6 +4,48 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// Static capability profile for an [`AiProviderKind`].
+///
+/// Every workflow checks these capabilities before dispatching so CLI providers
+/// can never accidentally enter the HTTP transport layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderCapabilities {
+    pub supports_http_chat: bool,
+    pub supports_tools: bool,
+    pub supports_agent_loop: bool,
+    pub is_cli: bool,
+}
+
+/// High-level AI workflow routed by provider capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiWorkflow {
+    Chat,
+    InlineCode,
+    InlineFim,
+    AgentLoop,
+    CodeReview,
+    DocGeneration,
+    TerminalSuggest,
+    CodebaseQa,
+}
+
+impl AiWorkflow {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Chat => "AI Chat",
+            Self::InlineCode => "Inline Code Generation",
+            Self::InlineFim => "Inline FIM Completion",
+            Self::AgentLoop => "AI Agent Loop",
+            Self::CodeReview => "AI Code Review",
+            Self::DocGeneration => "Documentation Generation",
+            Self::TerminalSuggest => "Terminal Command Suggestion",
+            Self::CodebaseQa => "Codebase Q&A",
+        }
+    }
+}
+
 /// Supported LLM provider protocols (direct HTTP APIs and official local CLI login bridges).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +66,253 @@ impl AiProviderKind {
             Self::Gemini => "Google Gemini",
             Self::LocalOpenAi => "Local OpenAI-Compatible (Ollama)",
         }
+    }
+
+    pub const fn capabilities(self) -> AiProviderCapabilities {
+        match self {
+            Self::ClaudeCodeCli => AiProviderCapabilities {
+                supports_http_chat: false,
+                supports_tools: false,
+                supports_agent_loop: false,
+                is_cli: true,
+            },
+            Self::Anthropic | Self::OpenAi | Self::Gemini | Self::LocalOpenAi => {
+                AiProviderCapabilities {
+                    supports_http_chat: true,
+                    supports_tools: true,
+                    supports_agent_loop: true,
+                    is_cli: false,
+                }
+            }
+        }
+    }
+
+    pub const fn supports_workflow(self, workflow: AiWorkflow) -> bool {
+        let caps = self.capabilities();
+        match workflow {
+            AiWorkflow::AgentLoop => caps.supports_agent_loop && caps.supports_tools,
+            AiWorkflow::InlineFim => caps.supports_http_chat,
+            AiWorkflow::Chat
+            | AiWorkflow::InlineCode
+            | AiWorkflow::CodeReview
+            | AiWorkflow::DocGeneration
+            | AiWorkflow::TerminalSuggest
+            | AiWorkflow::CodebaseQa => caps.supports_http_chat || caps.is_cli,
+        }
+    }
+}
+
+/// Strict subset of [`AiProviderKind`] that speaks HTTP APIs.
+///
+/// `ClaudeCodeCli` is intentionally excluded at the type level so a CLI provider
+/// cannot reach [`crate::transport::AiHttpTransport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HttpProviderKind {
+    Anthropic,
+    OpenAi,
+    Gemini,
+    LocalOpenAi,
+}
+
+impl HttpProviderKind {
+    pub const fn as_provider_kind(self) -> AiProviderKind {
+        match self {
+            Self::Anthropic => AiProviderKind::Anthropic,
+            Self::OpenAi => AiProviderKind::OpenAi,
+            Self::Gemini => AiProviderKind::Gemini,
+            Self::LocalOpenAi => AiProviderKind::LocalOpenAi,
+        }
+    }
+}
+
+impl From<HttpProviderKind> for AiProviderKind {
+    fn from(value: HttpProviderKind) -> Self {
+        value.as_provider_kind()
+    }
+}
+
+impl TryFrom<AiProviderKind> for HttpProviderKind {
+    type Error = DcError;
+
+    fn try_from(value: AiProviderKind) -> DcResult<Self> {
+        match value {
+            AiProviderKind::Anthropic => Ok(Self::Anthropic),
+            AiProviderKind::OpenAi => Ok(Self::OpenAi),
+            AiProviderKind::Gemini => Ok(Self::Gemini),
+            AiProviderKind::LocalOpenAi => Ok(Self::LocalOpenAi),
+            AiProviderKind::ClaudeCodeCli => Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Claude Code (CLI / Login) is a CLI provider and cannot use the HTTP API transport. Select an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama) or run external CLI agents via ACP (Prompt 013).",
+            )),
+        }
+    }
+}
+
+/// Validated HTTP-capable provider configuration.
+///
+/// Only constructible for [`HttpProviderKind`] variants; guarantees at the Rust type
+/// level that CLI providers cannot reach HTTP transport or HTTP request builders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpProviderConfig {
+    kind: HttpProviderKind,
+    raw: ApiProviderConfig,
+}
+
+impl HttpProviderConfig {
+    pub fn try_from_config(config: &ApiProviderConfig) -> DcResult<Self> {
+        config.validate()?;
+        let kind = HttpProviderKind::try_from(config.kind)?;
+        Ok(Self {
+            kind,
+            raw: config.clone(),
+        })
+    }
+
+    pub fn try_from_for_workflow(
+        config: &ApiProviderConfig,
+        workflow: AiWorkflow,
+    ) -> DcResult<Self> {
+        config.validate()?;
+        if !config.kind.supports_workflow(workflow) {
+            return Err(unsupported_workflow_error(config, workflow));
+        }
+        let kind = HttpProviderKind::try_from(config.kind)?;
+        Ok(Self {
+            kind,
+            raw: config.clone(),
+        })
+    }
+
+    pub const fn http_kind(&self) -> HttpProviderKind {
+        self.kind
+    }
+
+    pub fn raw(&self) -> &ApiProviderConfig {
+        &self.raw
+    }
+
+    pub fn id(&self) -> &str {
+        &self.raw.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.raw.label
+    }
+
+    pub fn model(&self) -> &str {
+        &self.raw.model
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.raw.base_url
+    }
+
+    pub fn api_key_env_var(&self) -> Option<&str> {
+        self.raw.api_key_env_var.as_deref()
+    }
+}
+
+impl TryFrom<&ApiProviderConfig> for HttpProviderConfig {
+    type Error = DcError;
+
+    fn try_from(value: &ApiProviderConfig) -> DcResult<Self> {
+        Self::try_from_config(value)
+    }
+}
+
+/// Validated CLI-backed provider configuration (currently Claude Code CLI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliProviderConfig {
+    raw: ApiProviderConfig,
+}
+
+impl CliProviderConfig {
+    pub fn try_from_config(config: &ApiProviderConfig) -> DcResult<Self> {
+        config.validate()?;
+        if !config.kind.capabilities().is_cli {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!("Provider '{}' is not a CLI provider", config.label),
+            ));
+        }
+        Ok(Self {
+            raw: config.clone(),
+        })
+    }
+
+    pub fn raw(&self) -> &ApiProviderConfig {
+        &self.raw
+    }
+
+    pub fn label(&self) -> &str {
+        &self.raw.label
+    }
+
+    pub fn model(&self) -> &str {
+        &self.raw.model
+    }
+}
+
+/// Type-safe route selected for an AI workflow based on provider capabilities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedAiRoute {
+    Http(HttpProviderConfig),
+    Cli(CliProviderConfig),
+}
+
+impl ResolvedAiRoute {
+    pub fn for_workflow(config: &ApiProviderConfig, workflow: AiWorkflow) -> DcResult<Self> {
+        config.validate()?;
+        if !config.kind.supports_workflow(workflow) {
+            return Err(unsupported_workflow_error(config, workflow));
+        }
+        let caps = config.kind.capabilities();
+        if caps.supports_http_chat {
+            Ok(Self::Http(HttpProviderConfig::try_from_config(config)?))
+        } else if caps.is_cli {
+            Ok(Self::Cli(CliProviderConfig::try_from_config(config)?))
+        } else {
+            Err(unsupported_workflow_error(config, workflow))
+        }
+    }
+}
+
+pub fn unsupported_workflow_error(config: &ApiProviderConfig, workflow: AiWorkflow) -> DcError {
+    if config.kind.capabilities().is_cli {
+        match workflow {
+            AiWorkflow::AgentLoop => DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Provider '{}' is a CLI provider and does not support the built-in HTTP tool-calling Agent Loop. Choose an HTTP API provider (Anthropic, OpenAI, Gemini, or Local Ollama), or run Claude Code via ACP (Prompt 013) / Terminal.",
+                    config.label
+                ),
+            ),
+            AiWorkflow::InlineFim => DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Provider '{}' is a CLI provider and does not support low-latency HTTP Inline FIM completion. Choose Local Ollama or an HTTP API provider.",
+                    config.label
+                ),
+            ),
+            _ => DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Provider '{}' does not support workflow '{}'. External CLI agent workflows are routed via ACP (Prompt 013).",
+                    config.label,
+                    workflow.display_name()
+                ),
+            ),
+        }
+    } else {
+        DcError::new(
+            DcErrorCode::InvalidInput,
+            format!(
+                "Provider '{}' does not support workflow '{}'.",
+                config.label,
+                workflow.display_name()
+            ),
+        )
     }
 }
 
@@ -207,6 +496,8 @@ pub struct ProviderCredentialStatus {
     pub has_credentials: bool,
     pub ready: bool,
     pub credential_source: String,
+    #[serde(default)]
+    pub capabilities: AiProviderCapabilities,
 }
 
 /// Aggregated token & estimated cost usage returned after a completed LLM request.
@@ -220,7 +511,15 @@ pub struct AiUsageMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_known: bool,
 }
 
 /// Redacts a secret string so zero raw characters ever appear in logs or diagnostics.
@@ -450,6 +749,66 @@ pub enum ChatRole {
     Assistant,
 }
 
+/// Thinking / reasoning effort level configurable per request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThinkingEffort {
+    Off,
+    Minimal,
+    Low,
+    #[default]
+    Medium,
+    High,
+    #[serde(rename = "xhigh", alias = "xHigh")]
+    XHigh,
+    Max,
+}
+
+/// Provider-agnostic extended / adaptive thinking configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub effort: ThinkingEffort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u32>,
+}
+
+/// Structured content block inside a [`ChatMessage`] enabling verbatim round-tripping
+/// of thinking blocks, cryptographic signatures, redacted thinking, and tool calls/results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ChatContentBlock {
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    RedactedThinking {
+        data: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<String>,
+    },
+    ToolResult {
+        tool_use_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
+        content: String,
+        #[serde(default)]
+        is_error: bool,
+    },
+}
+
 /// Single chat turn exchanged with an AI provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,13 +817,76 @@ pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ChatContentBlock>,
+}
+
+impl ChatMessage {
+    pub fn text(
+        id: impl Into<String>,
+        role: ChatRole,
+        content: impl Into<String>,
+        timestamp: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            role,
+            content: content.into(),
+            timestamp: timestamp.into(),
+            blocks: Vec::new(),
+        }
+    }
+}
+
+/// Incremental tool-call delta surfaced while streaming tool-calling responses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolCallStreamDelta {
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_arguments: Option<Value>,
+}
+
+/// Status of a read-only workspace tool executed during an AI Chat turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatToolEventStatus {
+    Running,
+    Completed,
+    Error,
+}
+
+/// Live notification emitted when AI Chat invokes a read-only workspace inspection tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatToolEvent {
+    pub call_id: String,
+    pub tool_name: String,
+    pub status: ChatToolEventStatus,
+    pub summary: String,
 }
 
 /// Incremental SSE stream chunk delivered over IPC channels to the frontend.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStreamChunk {
     pub delta_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted_thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_delta: Option<AiToolCallStreamDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_execution_event: Option<ChatToolEvent>,
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
@@ -475,7 +897,15 @@ pub struct AiStreamChunk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_known: Option<bool>,
 }
 
 /// Structured result of an inline code generation request (`Cmd+#`).
@@ -604,6 +1034,26 @@ pub struct McpResourceContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     pub text: String,
+}
+
+/// Provider-agnostic tool schema passed to an LLM during chat or agent turns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Structured tool invocation emitted by an LLM provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmToolCallRequest {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 /// Descriptor for an IDE context tool optionally exposed to opted-in MCP servers.

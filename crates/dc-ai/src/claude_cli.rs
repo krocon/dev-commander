@@ -812,15 +812,10 @@ where
                                         text
                                     };
                                     assembled.push_str(&out);
-                                    on_chunk(AiStreamChunk {
-                                        delta_text: out,
-                                        done: false,
-                                        finish_reason: None,
-                                        usage_tokens: None,
-                                        input_tokens: None,
-                                        output_tokens: None,
-                                        estimated_cost_usd: None,
-                                    });
+        on_chunk(AiStreamChunk {
+            delta_text: out,
+            ..AiStreamChunk::default()
+        });
                                 }
                                 ClaudeStreamEvent::AssistantMessage {
                                     text,
@@ -848,12 +843,7 @@ where
                                         assembled.push_str(&out);
                                         on_chunk(AiStreamChunk {
                                             delta_text: out,
-                                            done: false,
-                                            finish_reason: None,
-                                            usage_tokens: None,
-                                            input_tokens: None,
-                                            output_tokens: None,
-                                            estimated_cost_usd: None,
+                                            ..AiStreamChunk::default()
                                         });
                                     }
                                 }
@@ -888,12 +878,7 @@ where
                                         assembled.push_str(&full);
                                         on_chunk(AiStreamChunk {
                                             delta_text: full,
-                                            done: false,
-                                            finish_reason: None,
-                                            usage_tokens: None,
-                                            input_tokens: None,
-                                            output_tokens: None,
-                                            estimated_cost_usd: None,
+                                            ..AiStreamChunk::default()
                                         });
                                     }
                                 }
@@ -918,16 +903,14 @@ where
 
     if cancelled {
         on_chunk(AiStreamChunk {
-            delta_text: String::new(),
             done: true,
             finish_reason: Some("cancelled".to_string()),
-            usage_tokens: None,
-            input_tokens: None,
-            output_tokens: None,
-            estimated_cost_usd: None,
+            ..AiStreamChunk::default()
         });
         return Ok(AiStreamResult {
             text: assembled,
+            thinking_text: String::new(),
+            content_blocks: Vec::new(),
             finish_reason: Some("cancelled".to_string()),
             usage,
             excluded_by_ignore: sanitization.excluded_by_ignore,
@@ -965,19 +948,26 @@ where
         usage.estimated_cost_usd =
             estimate_cost_usd(model, usage.input_tokens, usage.output_tokens);
     }
+    usage.cost_known = usage.estimated_cost_usd.is_some();
     let final_reason = finish_reason.or_else(|| Some("stop".to_string()));
     on_chunk(AiStreamChunk {
-        delta_text: String::new(),
         done: true,
         finish_reason: final_reason.clone(),
         usage_tokens: usage.total_tokens,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
+        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        cache_read_input_tokens: usage.cache_read_input_tokens,
+        thinking_tokens: usage.thinking_tokens,
         estimated_cost_usd: usage.estimated_cost_usd,
+        cost_known: Some(usage.cost_known),
+        ..AiStreamChunk::default()
     });
 
     Ok(AiStreamResult {
         text: assembled,
+        thinking_text: String::new(),
+        content_blocks: Vec::new(),
         finish_reason: final_reason,
         usage,
         excluded_by_ignore: sanitization.excluded_by_ignore,
@@ -1092,29 +1082,15 @@ mod tests {
             model: "sonnet".to_string(),
             system_prompt: Some("You are Dev Commander AI.".to_string()),
             messages: vec![
-                ChatMessage {
-                    id: "m1".to_string(),
-                    role: ChatRole::User,
-                    content: "Explain x".to_string(),
-                    timestamp: String::new(),
-                },
-                ChatMessage {
-                    id: "m2".to_string(),
-                    role: ChatRole::Assistant,
-                    content: "x is 1.".to_string(),
-                    timestamp: String::new(),
-                },
-                ChatMessage {
-                    id: "m3".to_string(),
-                    role: ChatRole::User,
-                    content: "Make it typed.".to_string(),
-                    timestamp: String::new(),
-                },
+                ChatMessage::text("m1", ChatRole::User, "Explain x", ""),
+                ChatMessage::text("m2", ChatRole::Assistant, "x is 1.", ""),
+                ChatMessage::text("m3", ChatRole::User, "Make it typed.", ""),
             ],
             context: ctx,
             max_tokens: Some(2048),
             temperature: Some(0.2),
             stream: true,
+            ..AiChatRequest::default()
         };
 
         let (sys, prompt) = build_claude_cli_prompts(&req);

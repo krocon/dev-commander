@@ -1,21 +1,21 @@
-//! Live streaming HTTP LLM transport (`reqwest` + `rustls`) with cooperative cancellation,
-//! `Retry-After` handling, `.dcaiignore`/`.aiignore` enforcement, secret redaction, usage/cost
-//! tracking, and provider-native tool-calling turns (`crates/dc-ai`).
+//! Live streaming HTTP LLM transport (`reqwest` + `rustls`) with type-level HTTP-only
+//! provider routing, cooperative cancellation, `Retry-After` handling, `.dcaiignore`/`.aiignore`
+//! enforcement, secret redaction, prompt caching & thinking metrics, and streamed tool-calling
+//! (`crates/dc-ai`).
 
 use crate::agent::{AiIgnoreRules, redact_agent_secrets};
 use crate::models::{
-    AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ContextBundle,
-    redact_secrets_in_text,
+    AiStreamChunk, AiUsageMetrics, ChatContentBlock, ChatMessage, ContextBundle,
+    HttpProviderConfig, redact_secrets_in_text,
 };
-use crate::providers::{
-    AiChatRequest, SseStreamAssembler, estimate_cost_usd, parse_non_stream_response,
-    provider_for_kind,
-};
+pub use crate::models::{LlmToolCallRequest, LlmToolSpec};
+use crate::providers::{AiChatRequest, HttpMethod, SseStreamAssembler, http_provider_for_kind};
+use crate::streaming::parse_non_stream_turn_response;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -101,6 +101,10 @@ impl Default for AiTransportConfig {
 #[serde(rename_all = "camelCase")]
 pub struct AiStreamResult {
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_blocks: Vec<ChatContentBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
     pub usage: AiUsageMetrics,
@@ -116,39 +120,30 @@ pub struct SanitizationStats {
     pub redacted_secrets: usize,
 }
 
-/// Provider-agnostic tool schema passed to an LLM during agent turns.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmToolSpec {
-    pub name: String,
-    pub description: String,
-    pub input_schema: Value,
-}
-
-/// Structured tool invocation emitted by an LLM provider.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmToolCallRequest {
-    pub id: String,
-    pub name: String,
-    pub arguments: Value,
-}
-
-/// Result of a single provider-native tool-calling LLM turn.
+/// Result of a single provider-native tool-calling LLM turn (streamed or non-streamed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmTurnOutput {
     pub assistant_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_blocks: Vec<ChatContentBlock>,
     pub tool_calls: Vec<LlmToolCallRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
     pub usage: AiUsageMetrics,
+    #[serde(default)]
+    pub cancelled: bool,
     pub excluded_by_ignore: usize,
     pub redacted_secrets: usize,
 }
 
 /// Enforces `.dcaiignore`/`.aiignore` exclusions and scrubs secrets from all outbound chat fields
 /// prior to HTTP serialization so ignored files and credentials never leave the machine.
+///
+/// Cryptographically signed assistant `Thinking` and `RedactedThinking` blocks are preserved
+/// verbatim so provider signature verification never fails on multi-turn continuations.
 pub fn sanitize_chat_request(
     request: &AiChatRequest,
     ignore_rules: Option<&AiIgnoreRules>,
@@ -167,11 +162,42 @@ pub fn sanitize_chat_request(
         .map(|msg| {
             let (clean, count) = redact_agent_secrets(&msg.content);
             stats.redacted_secrets = stats.redacted_secrets.saturating_add(count);
+            let blocks = msg
+                .blocks
+                .iter()
+                .map(|blk| match blk {
+                    ChatContentBlock::Text { text } => {
+                        let (clean_t, c) = redact_agent_secrets(text);
+                        stats.redacted_secrets = stats.redacted_secrets.saturating_add(c);
+                        ChatContentBlock::Text { text: clean_t }
+                    }
+                    ChatContentBlock::ToolResult {
+                        tool_use_id,
+                        tool_name,
+                        content,
+                        is_error,
+                    } => {
+                        let (clean_c, c) = redact_agent_secrets(content);
+                        stats.redacted_secrets = stats.redacted_secrets.saturating_add(c);
+                        ChatContentBlock::ToolResult {
+                            tool_use_id: tool_use_id.clone(),
+                            tool_name: tool_name.clone(),
+                            content: clean_c,
+                            is_error: *is_error,
+                        }
+                    }
+                    // Preserve signed thinking / redacted thinking / tool_use blocks verbatim.
+                    ChatContentBlock::Thinking { .. }
+                    | ChatContentBlock::RedactedThinking { .. }
+                    | ChatContentBlock::ToolUse { .. } => blk.clone(),
+                })
+                .collect();
             ChatMessage {
                 id: msg.id.clone(),
                 role: msg.role,
                 content: clean,
                 timestamp: msg.timestamp.clone(),
+                blocks,
             }
         })
         .collect();
@@ -200,8 +226,12 @@ pub fn sanitize_chat_request(
         system_prompt,
         messages,
         context: ContextBundle::new(clean_items),
+        tools: request.tools.clone(),
         max_tokens: request.max_tokens,
         temperature: request.temperature,
+        thinking: request.thinking.clone(),
+        enable_prompt_caching: request.enable_prompt_caching,
+        gemini_cached_content: request.gemini_cached_content.clone(),
         stream: request.stream,
     };
 
@@ -210,6 +240,9 @@ pub fn sanitize_chat_request(
 
 /// Real async HTTP transport executing streaming and tool-calling requests against
 /// Anthropic, OpenAI, Gemini, and Local OpenAI-compatible (Ollama/LM Studio/vLLM) APIs.
+///
+/// Every method accepts [`HttpProviderConfig`] so CLI providers (`ClaudeCodeCli`) cannot
+/// reach HTTP transport at compile time.
 #[derive(Clone)]
 pub struct AiHttpTransport {
     client: Client,
@@ -245,218 +278,45 @@ impl AiHttpTransport {
         &self.client
     }
 
-    /// Streams a chat completion from the configured provider, invoking `on_chunk` as tokens arrive.
+    /// Streams a chat completion from a validated HTTP provider, invoking `on_chunk` as tokens arrive.
     pub async fn stream_chat<F>(
         &self,
-        provider_config: &ApiProviderConfig,
+        provider_config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
         ignore_rules: Option<&AiIgnoreRules>,
         cancel: &CancellationHandle,
-        mut on_chunk: F,
+        on_chunk: F,
     ) -> DcResult<AiStreamResult>
     where
         F: FnMut(AiStreamChunk),
     {
-        if cancel.is_cancelled() {
-            return Ok(AiStreamResult {
-                text: String::new(),
-                finish_reason: Some("cancelled".to_string()),
-                usage: AiUsageMetrics::default(),
-                cancelled: true,
-                excluded_by_ignore: 0,
-                redacted_secrets: 0,
-            });
-        }
-
-        let (sanitized_req, stats) = sanitize_chat_request(request, ignore_rules);
-        let provider = provider_for_kind(provider_config.kind);
-        let http_req = provider.build_request(provider_config, &sanitized_req, api_key)?;
-        let model = if sanitized_req.model.trim().is_empty() {
-            provider_config.model.as_str()
-        } else {
-            sanitized_req.model.as_str()
-        };
-
-        let response = self
-            .send_with_retry(
-                &http_req.method,
-                &http_req.url,
-                &http_req.headers,
-                &http_req.body,
+        let turn = self
+            .execute_turn(
+                provider_config,
+                request,
+                api_key,
+                ignore_rules,
                 cancel,
+                on_chunk,
             )
             .await?;
-
-        let Some(mut response) = response else {
-            on_chunk(AiStreamChunk {
-                delta_text: String::new(),
-                done: true,
-                finish_reason: Some("cancelled".to_string()),
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: None,
-            });
-            return Ok(AiStreamResult {
-                text: String::new(),
-                finish_reason: Some("cancelled".to_string()),
-                usage: AiUsageMetrics::default(),
-                cancelled: true,
-                excluded_by_ignore: stats.excluded_by_ignore,
-                redacted_secrets: stats.redacted_secrets,
-            });
-        };
-
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        // Handle non-streaming JSON responses cleanly (e.g., stream=false or providers returning JSON).
-        if !sanitized_req.stream
-            || (content_type.contains("application/json")
-                && !content_type.contains("event-stream")
-                && !content_type.contains("ndjson"))
-        {
-            let body_bytes = tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Ok(AiStreamResult {
-                        text: String::new(),
-                        finish_reason: Some("cancelled".to_string()),
-                        usage: AiUsageMetrics::default(),
-                        cancelled: true,
-                        excluded_by_ignore: stats.excluded_by_ignore,
-                        redacted_secrets: stats.redacted_secrets,
-                    });
-                }
-                bytes = response.bytes() => bytes.map_err(|err| map_reqwest_err("AI response read", err))?,
-            };
-            let val: Value = serde_json::from_slice(&body_bytes).map_err(|err| {
-                DcError::new(
-                    DcErrorCode::Internal,
-                    format!("Invalid JSON response from AI provider: {err}"),
-                )
-            })?;
-            let mut chunk = parse_non_stream_response(provider_config.kind, &val)?;
-            let cost = estimate_cost_usd(model, chunk.input_tokens, chunk.output_tokens);
-            chunk.estimated_cost_usd = cost;
-            let text = chunk.delta_text.clone();
-            let finish_reason = chunk.finish_reason.clone();
-            let usage = AiUsageMetrics {
-                input_tokens: chunk.input_tokens,
-                output_tokens: chunk.output_tokens,
-                total_tokens: chunk.usage_tokens,
-                estimated_cost_usd: cost,
-            };
-            on_chunk(chunk);
-            return Ok(AiStreamResult {
-                text,
-                finish_reason,
-                usage,
-                cancelled: false,
-                excluded_by_ignore: stats.excluded_by_ignore,
-                redacted_secrets: stats.redacted_secrets,
-            });
-        }
-
-        let mut assembler = SseStreamAssembler::new(provider_config.kind);
-        let mut saw_done = false;
-
-        loop {
-            let next_chunk = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    on_chunk(AiStreamChunk {
-                        delta_text: String::new(),
-                        done: true,
-                        finish_reason: Some("cancelled".to_string()),
-                        usage_tokens: assembler.usage_tokens(),
-                        input_tokens: assembler.input_tokens(),
-                        output_tokens: assembler.output_tokens(),
-                        estimated_cost_usd: estimate_cost_usd(model, assembler.input_tokens(), assembler.output_tokens()),
-                    });
-                    return Ok(AiStreamResult {
-                        text: assembler.assembled_text().to_string(),
-                        finish_reason: Some("cancelled".to_string()),
-                        usage: assembler.usage_metrics(model),
-                        cancelled: true,
-                        excluded_by_ignore: stats.excluded_by_ignore,
-                        redacted_secrets: stats.redacted_secrets,
-                    });
-                }
-                chunk = response.chunk() => {
-                    chunk.map_err(|err| map_reqwest_err("AI stream read", err))?
-                }
-            };
-
-            let Some(bytes) = next_chunk else {
-                break;
-            };
-
-            for mut chunk in assembler.push_bytes(&bytes)? {
-                if chunk.done {
-                    saw_done = true;
-                    let usage = assembler.usage_metrics(model);
-                    if chunk.usage_tokens.is_none() {
-                        chunk.usage_tokens = usage.total_tokens;
-                    }
-                    if chunk.input_tokens.is_none() {
-                        chunk.input_tokens = usage.input_tokens;
-                    }
-                    if chunk.output_tokens.is_none() {
-                        chunk.output_tokens = usage.output_tokens;
-                    }
-                    chunk.estimated_cost_usd = usage.estimated_cost_usd;
-                }
-                on_chunk(chunk);
-            }
-        }
-
-        for mut chunk in assembler.finish()? {
-            if chunk.done {
-                saw_done = true;
-                let usage = assembler.usage_metrics(model);
-                if chunk.usage_tokens.is_none() {
-                    chunk.usage_tokens = usage.total_tokens;
-                }
-                chunk.estimated_cost_usd = usage.estimated_cost_usd;
-            }
-            on_chunk(chunk);
-        }
-
-        let usage = assembler.usage_metrics(model);
-        if !saw_done {
-            on_chunk(AiStreamChunk {
-                delta_text: String::new(),
-                done: true,
-                finish_reason: assembler
-                    .finish_reason()
-                    .map(ToOwned::to_owned)
-                    .or_else(|| Some("stop".to_string())),
-                usage_tokens: usage.total_tokens,
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                estimated_cost_usd: usage.estimated_cost_usd,
-            });
-        }
-
         Ok(AiStreamResult {
-            text: assembler.assembled_text().to_string(),
-            finish_reason: assembler.finish_reason().map(ToOwned::to_owned),
-            usage,
-            cancelled: false,
-            excluded_by_ignore: stats.excluded_by_ignore,
-            redacted_secrets: stats.redacted_secrets,
+            text: turn.assistant_text,
+            thinking_text: turn.thinking_text,
+            content_blocks: turn.content_blocks,
+            finish_reason: turn.finish_reason,
+            usage: turn.usage,
+            cancelled: turn.cancelled,
+            excluded_by_ignore: turn.excluded_by_ignore,
+            redacted_secrets: turn.redacted_secrets,
         })
     }
 
-    /// Executes a non-streaming completion and collects the full response + usage metrics.
+    /// Executes a non-streaming completion against an HTTP provider and collects response + usage.
     pub async fn complete_chat(
         &self,
-        provider_config: &ApiProviderConfig,
+        provider_config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
         ignore_rules: Option<&AiIgnoreRules>,
@@ -475,39 +335,117 @@ impl AiHttpTransport {
         .await
     }
 
-    /// Executes a single provider-native tool-calling turn for the autonomous agent loop.
+    /// Executes a streamed provider-native tool-calling turn (Anthropic, OpenAI Responses, Gemini,
+    /// Local OpenAI/Ollama), emitting live text/thinking/tool deltas via `on_chunk` and returning
+    /// finalized tool calls, verbatim content blocks, and full usage/cache metrics.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_chat_with_tools<F>(
+        &self,
+        provider_config: &HttpProviderConfig,
+        request: &AiChatRequest,
+        tools: &[LlmToolSpec],
+        api_key: Option<&str>,
+        ignore_rules: Option<&AiIgnoreRules>,
+        cancel: &CancellationHandle,
+        on_chunk: F,
+    ) -> DcResult<LlmTurnOutput>
+    where
+        F: FnMut(AiStreamChunk),
+    {
+        let mut req_with_tools = request.clone();
+        req_with_tools.stream = true;
+        if !tools.is_empty() {
+            req_with_tools.tools = tools.to_vec();
+        }
+        let turn = self
+            .execute_turn(
+                provider_config,
+                &req_with_tools,
+                api_key,
+                ignore_rules,
+                cancel,
+                on_chunk,
+            )
+            .await?;
+        if turn.cancelled {
+            return Err(DcError::new(
+                DcErrorCode::Cancelled,
+                "Streaming tool turn cancelled",
+            ));
+        }
+        Ok(turn)
+    }
+
+    /// Executes a non-streaming provider-native tool-calling turn.
     pub async fn chat_with_tools(
         &self,
-        provider_config: &ApiProviderConfig,
+        provider_config: &HttpProviderConfig,
         request: &AiChatRequest,
         tools: &[LlmToolSpec],
         api_key: Option<&str>,
         ignore_rules: Option<&AiIgnoreRules>,
         cancel: &CancellationHandle,
     ) -> DcResult<LlmTurnOutput> {
+        let mut req_with_tools = request.clone();
+        req_with_tools.stream = false;
+        if !tools.is_empty() {
+            req_with_tools.tools = tools.to_vec();
+        }
+        let turn = self
+            .execute_turn(
+                provider_config,
+                &req_with_tools,
+                api_key,
+                ignore_rules,
+                cancel,
+                |_| {},
+            )
+            .await?;
+        if turn.cancelled {
+            return Err(DcError::new(DcErrorCode::Cancelled, "Agent turn cancelled"));
+        }
+        Ok(turn)
+    }
+
+    async fn execute_turn<F>(
+        &self,
+        provider_config: &HttpProviderConfig,
+        request: &AiChatRequest,
+        api_key: Option<&str>,
+        ignore_rules: Option<&AiIgnoreRules>,
+        cancel: &CancellationHandle,
+        mut on_chunk: F,
+    ) -> DcResult<LlmTurnOutput>
+    where
+        F: FnMut(AiStreamChunk),
+    {
         if cancel.is_cancelled() {
-            return Err(DcError::new(
-                DcErrorCode::Cancelled,
-                "Agent turn cancelled before sending request",
-            ));
+            return Ok(LlmTurnOutput {
+                assistant_text: String::new(),
+                thinking_text: String::new(),
+                content_blocks: Vec::new(),
+                tool_calls: Vec::new(),
+                finish_reason: Some("cancelled".to_string()),
+                usage: AiUsageMetrics::default(),
+                cancelled: true,
+                excluded_by_ignore: 0,
+                redacted_secrets: 0,
+            });
         }
 
-        let mut non_stream = request.clone();
-        non_stream.stream = false;
-        let (sanitized_req, stats) = sanitize_chat_request(&non_stream, ignore_rules);
-        let provider = provider_for_kind(provider_config.kind);
-        let mut http_req = provider.build_request(provider_config, &sanitized_req, api_key)?;
-        attach_tools_to_body(provider_config.kind, &mut http_req.body, tools);
-
+        let (sanitized_req, stats) = sanitize_chat_request(request, ignore_rules);
+        let http_kind = provider_config.http_kind();
+        let provider = http_provider_for_kind(http_kind);
+        let http_req = provider.build_request(provider_config, &sanitized_req, api_key)?;
         let model = if sanitized_req.model.trim().is_empty() {
-            provider_config.model.as_str()
+            provider_config.model()
         } else {
             sanitized_req.model.as_str()
         };
 
         let response = self
             .send_with_retry(
-                &http_req.method,
+                http_req.method,
                 &http_req.url,
                 &http_req.headers,
                 &http_req.body,
@@ -515,49 +453,187 @@ impl AiHttpTransport {
             )
             .await?;
 
-        let Some(response) = response else {
-            return Err(DcError::new(
-                DcErrorCode::Cancelled,
-                "Agent turn cancelled while waiting for LLM response",
-            ));
+        let Some(mut response) = response else {
+            on_chunk(AiStreamChunk {
+                done: true,
+                finish_reason: Some("cancelled".to_string()),
+                ..AiStreamChunk::default()
+            });
+            return Ok(LlmTurnOutput {
+                assistant_text: String::new(),
+                thinking_text: String::new(),
+                content_blocks: Vec::new(),
+                tool_calls: Vec::new(),
+                finish_reason: Some("cancelled".to_string()),
+                usage: AiUsageMetrics::default(),
+                cancelled: true,
+                excluded_by_ignore: stats.excluded_by_ignore,
+                redacted_secrets: stats.redacted_secrets,
+            });
         };
 
-        let body_bytes = tokio::select! {
-            _ = cancel.cancelled() => {
-                return Err(DcError::new(DcErrorCode::Cancelled, "Agent turn cancelled"));
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        // Handle non-streaming JSON responses cleanly (e.g., stream=false or JSON-returning server).
+        if !sanitized_req.stream
+            || (content_type.contains("application/json")
+                && !content_type.contains("event-stream")
+                && !content_type.contains("ndjson"))
+        {
+            let body_bytes = tokio::select! {
+                _ = cancel.cancelled() => {
+                    return Ok(LlmTurnOutput {
+                        assistant_text: String::new(),
+                        thinking_text: String::new(),
+                        content_blocks: Vec::new(),
+                        tool_calls: Vec::new(),
+                        finish_reason: Some("cancelled".to_string()),
+                        usage: AiUsageMetrics::default(),
+                        cancelled: true,
+                        excluded_by_ignore: stats.excluded_by_ignore,
+                        redacted_secrets: stats.redacted_secrets,
+                    });
+                }
+                bytes = response.bytes() => bytes.map_err(|err| map_reqwest_err("AI response read", err))?,
+            };
+            let val: Value = serde_json::from_slice(&body_bytes).map_err(|err| {
+                DcError::new(
+                    DcErrorCode::Internal,
+                    format!("Invalid JSON response from AI provider: {err}"),
+                )
+            })?;
+            let parsed = parse_non_stream_turn_response(http_kind, model, &val)?;
+            on_chunk(AiStreamChunk {
+                delta_text: parsed.assistant_text.clone(),
+                delta_thinking: (!parsed.thinking_text.is_empty())
+                    .then(|| parsed.thinking_text.clone()),
+                done: true,
+                finish_reason: parsed.finish_reason.clone(),
+                usage_tokens: parsed.usage.total_tokens,
+                input_tokens: parsed.usage.input_tokens,
+                output_tokens: parsed.usage.output_tokens,
+                cache_creation_input_tokens: parsed.usage.cache_creation_input_tokens,
+                cache_read_input_tokens: parsed.usage.cache_read_input_tokens,
+                thinking_tokens: parsed.usage.thinking_tokens,
+                estimated_cost_usd: parsed.usage.estimated_cost_usd,
+                cost_known: Some(parsed.usage.cost_known),
+                ..AiStreamChunk::default()
+            });
+            return Ok(LlmTurnOutput {
+                assistant_text: parsed.assistant_text,
+                thinking_text: parsed.thinking_text,
+                content_blocks: parsed.content_blocks,
+                tool_calls: parsed.tool_calls,
+                finish_reason: parsed.finish_reason,
+                usage: parsed.usage,
+                cancelled: false,
+                excluded_by_ignore: stats.excluded_by_ignore,
+                redacted_secrets: stats.redacted_secrets,
+            });
+        }
+
+        let mut assembler = SseStreamAssembler::new(http_kind);
+        let mut saw_done = false;
+
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let usage = assembler.usage_metrics(model);
+                    on_chunk(AiStreamChunk {
+                        done: true,
+                        finish_reason: Some("cancelled".to_string()),
+                        usage_tokens: usage.total_tokens,
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                        cache_read_input_tokens: usage.cache_read_input_tokens,
+                        thinking_tokens: usage.thinking_tokens,
+                        estimated_cost_usd: usage.estimated_cost_usd,
+                        cost_known: Some(usage.cost_known),
+                        ..AiStreamChunk::default()
+                    });
+                    return Ok(LlmTurnOutput {
+                        assistant_text: assembler.assembled_text().to_string(),
+                        thinking_text: assembler.assembled_thinking().to_string(),
+                        content_blocks: assembler.content_blocks().to_vec(),
+                        tool_calls: assembler.tool_calls().to_vec(),
+                        finish_reason: Some("cancelled".to_string()),
+                        usage,
+                        cancelled: true,
+                        excluded_by_ignore: stats.excluded_by_ignore,
+                        redacted_secrets: stats.redacted_secrets,
+                    });
+                }
+                chunk = response.chunk() => {
+                    chunk.map_err(|err| map_reqwest_err("AI stream read", err))?
+                }
+            };
+
+            let Some(bytes) = next_chunk else {
+                break;
+            };
+
+            for mut chunk in assembler.push_bytes(&bytes)? {
+                if chunk.done {
+                    saw_done = true;
+                    let usage = assembler.usage_metrics(model);
+                    apply_final_usage_to_chunk(&mut chunk, &usage);
+                }
+                on_chunk(chunk);
             }
-            bytes = response.bytes() => bytes.map_err(|err| map_reqwest_err("AI tool-turn read", err))?,
-        };
-        let val: Value = serde_json::from_slice(&body_bytes).map_err(|err| {
-            DcError::new(
-                DcErrorCode::Internal,
-                format!("Invalid JSON tool-calling response from AI provider: {err}"),
-            )
-        })?;
+        }
 
-        parse_tool_turn_response(
-            provider_config.kind,
-            model,
-            &val,
-            stats.excluded_by_ignore,
-            stats.redacted_secrets,
-        )
+        for mut chunk in assembler.finish()? {
+            if chunk.done {
+                saw_done = true;
+                let usage = assembler.usage_metrics(model);
+                apply_final_usage_to_chunk(&mut chunk, &usage);
+            }
+            on_chunk(chunk);
+        }
+
+        let usage = assembler.usage_metrics(model);
+        if !saw_done {
+            let mut final_chunk = AiStreamChunk {
+                done: true,
+                finish_reason: assembler
+                    .finish_reason()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| Some("stop".to_string())),
+                ..AiStreamChunk::default()
+            };
+            apply_final_usage_to_chunk(&mut final_chunk, &usage);
+            on_chunk(final_chunk);
+        }
+
+        Ok(LlmTurnOutput {
+            assistant_text: assembler.assembled_text().to_string(),
+            thinking_text: assembler.assembled_thinking().to_string(),
+            content_blocks: assembler.content_blocks().to_vec(),
+            tool_calls: assembler.tool_calls().to_vec(),
+            finish_reason: assembler.finish_reason().map(ToOwned::to_owned),
+            usage,
+            cancelled: false,
+            excluded_by_ignore: stats.excluded_by_ignore,
+            redacted_secrets: stats.redacted_secrets,
+        })
     }
 
     async fn send_with_retry(
         &self,
-        method: &str,
+        method: HttpMethod,
         url: &str,
         headers: &[(String, String)],
         body: &Value,
         cancel: &CancellationHandle,
     ) -> DcResult<Option<reqwest::Response>> {
-        let http_method = Method::from_bytes(method.as_bytes()).map_err(|err| {
-            DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("Invalid HTTP method '{method}': {err}"),
-            )
-        })?;
+        let http_method = method.to_reqwest();
 
         let mut header_map = HeaderMap::new();
         for (k, v) in headers {
@@ -654,258 +730,27 @@ impl AiHttpTransport {
     }
 }
 
-fn attach_tools_to_body(kind: AiProviderKind, body: &mut Value, tools: &[LlmToolSpec]) {
-    if tools.is_empty() {
-        return;
+fn apply_final_usage_to_chunk(chunk: &mut AiStreamChunk, usage: &AiUsageMetrics) {
+    if chunk.usage_tokens.is_none() {
+        chunk.usage_tokens = usage.total_tokens;
     }
-    let Some(obj) = body.as_object_mut() else {
-        return;
-    };
-    match kind {
-        AiProviderKind::ClaudeCodeCli => {}
-        AiProviderKind::Anthropic => {
-            let anthropic_tools: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "input_schema": t.input_schema,
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(anthropic_tools));
-        }
-        AiProviderKind::OpenAi | AiProviderKind::LocalOpenAi => {
-            let openai_tools: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": t.name,
-                            "description": t.description,
-                            "parameters": t.input_schema,
-                        }
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(openai_tools));
-        }
-        AiProviderKind::Gemini => {
-            let decls: Vec<Value> = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.input_schema,
-                    })
-                })
-                .collect();
-            obj.insert(
-                "tools".to_string(),
-                json!([{ "functionDeclarations": decls }]),
-            );
-        }
+    if chunk.input_tokens.is_none() {
+        chunk.input_tokens = usage.input_tokens;
     }
-}
-
-fn parse_tool_turn_response(
-    kind: AiProviderKind,
-    model: &str,
-    val: &Value,
-    excluded_by_ignore: usize,
-    redacted_secrets: usize,
-) -> DcResult<LlmTurnOutput> {
-    if let Some(err_msg) = val
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-    {
-        return Err(DcError::new(
-            DcErrorCode::Internal,
-            redact_secrets_in_text(err_msg),
-        ));
+    if chunk.output_tokens.is_none() {
+        chunk.output_tokens = usage.output_tokens;
     }
-
-    let mut assistant_text = String::new();
-    let mut tool_calls = Vec::new();
-    let finish_reason;
-    let input_tokens;
-    let output_tokens;
-    let mut total_tokens = None;
-
-    match kind {
-        AiProviderKind::ClaudeCodeCli => {
-            return Err(DcError::new(
-                DcErrorCode::InvalidInput,
-                "Claude Code CLI provider uses CLI streaming rather than raw HTTP tool-turn JSON",
-            ));
-        }
-        AiProviderKind::Anthropic => {
-            if let Some(blocks) = val.get("content").and_then(Value::as_array) {
-                for block in blocks {
-                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                        "text" => {
-                            if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                assistant_text.push_str(text);
-                            }
-                        }
-                        "tool_use" => {
-                            let id = block
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("tool-call")
-                                .to_string();
-                            if let Some(name) = block.get("name").and_then(Value::as_str) {
-                                let arguments =
-                                    block.get("input").cloned().unwrap_or_else(|| json!({}));
-                                tool_calls.push(LlmToolCallRequest {
-                                    id,
-                                    name: name.to_string(),
-                                    arguments,
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            finish_reason = val
-                .get("stop_reason")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            input_tokens = val
-                .get("usage")
-                .and_then(|u| u.get("input_tokens"))
-                .and_then(Value::as_u64);
-            output_tokens = val
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64);
-        }
-        AiProviderKind::OpenAi | AiProviderKind::LocalOpenAi => {
-            let choice = val
-                .get("choices")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first());
-            if let Some(msg) = choice.and_then(|c| c.get("message")) {
-                if let Some(text) = msg.get("content").and_then(Value::as_str) {
-                    assistant_text.push_str(text);
-                }
-                if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-                    for (idx, tc) in calls.iter().enumerate() {
-                        let id = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| format!("call-{idx}"));
-                        if let Some(func) = tc.get("function")
-                            && let Some(name) = func.get("name").and_then(Value::as_str)
-                        {
-                            let arguments = match func.get("arguments") {
-                                Some(Value::String(raw)) => serde_json::from_str(raw)
-                                    .unwrap_or_else(|_| json!({ "raw": raw })),
-                                Some(other) => other.clone(),
-                                None => json!({}),
-                            };
-                            tool_calls.push(LlmToolCallRequest {
-                                id,
-                                name: name.to_string(),
-                                arguments,
-                            });
-                        }
-                    }
-                }
-            } else if let Some(text) = val
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
-            {
-                // Native Ollama response
-                assistant_text.push_str(text);
-            }
-            finish_reason = choice
-                .and_then(|c| c.get("finish_reason"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let usage = val.get("usage");
-            input_tokens = usage
-                .and_then(|u| u.get("prompt_tokens"))
-                .and_then(Value::as_u64)
-                .or_else(|| val.get("prompt_eval_count").and_then(Value::as_u64));
-            output_tokens = usage
-                .and_then(|u| u.get("completion_tokens"))
-                .and_then(Value::as_u64)
-                .or_else(|| val.get("eval_count").and_then(Value::as_u64));
-            total_tokens = usage
-                .and_then(|u| u.get("total_tokens"))
-                .and_then(Value::as_u64);
-        }
-        AiProviderKind::Gemini => {
-            let candidate = val
-                .get("candidates")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first());
-            if let Some(parts) = candidate
-                .and_then(|c| c.get("content"))
-                .and_then(|c| c.get("parts"))
-                .and_then(Value::as_array)
-            {
-                for (idx, part) in parts.iter().enumerate() {
-                    if let Some(text) = part.get("text").and_then(Value::as_str) {
-                        assistant_text.push_str(text);
-                    }
-                    if let Some(fc) = part.get("functionCall")
-                        && let Some(name) = fc.get("name").and_then(Value::as_str)
-                    {
-                        let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                        tool_calls.push(LlmToolCallRequest {
-                            id: format!("gemini-call-{idx}"),
-                            name: name.to_string(),
-                            arguments,
-                        });
-                    }
-                }
-            }
-            finish_reason = candidate
-                .and_then(|c| c.get("finishReason"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let meta = val.get("usageMetadata");
-            input_tokens = meta
-                .and_then(|m| m.get("promptTokenCount"))
-                .and_then(Value::as_u64);
-            output_tokens = meta
-                .and_then(|m| m.get("candidatesTokenCount"))
-                .and_then(Value::as_u64);
-            total_tokens = meta
-                .and_then(|m| m.get("totalTokenCount"))
-                .and_then(Value::as_u64);
-        }
+    if chunk.cache_creation_input_tokens.is_none() {
+        chunk.cache_creation_input_tokens = usage.cache_creation_input_tokens;
     }
-
-    let total = total_tokens.or_else(|| match (input_tokens, output_tokens) {
-        (Some(i), Some(o)) => Some(i.saturating_add(o)),
-        (_, Some(o)) => Some(o),
-        (Some(i), None) => Some(i),
-        _ => None,
-    });
-
-    Ok(LlmTurnOutput {
-        assistant_text,
-        tool_calls,
-        finish_reason,
-        usage: AiUsageMetrics {
-            input_tokens,
-            output_tokens,
-            total_tokens: total,
-            estimated_cost_usd: estimate_cost_usd(model, input_tokens, output_tokens),
-        },
-        excluded_by_ignore,
-        redacted_secrets,
-    })
+    if chunk.cache_read_input_tokens.is_none() {
+        chunk.cache_read_input_tokens = usage.cache_read_input_tokens;
+    }
+    if chunk.thinking_tokens.is_none() {
+        chunk.thinking_tokens = usage.thinking_tokens;
+    }
+    chunk.estimated_cost_usd = usage.estimated_cost_usd;
+    chunk.cost_known = Some(usage.cost_known);
 }
 
 fn parse_retry_after_header(headers: &HeaderMap) -> Option<Duration> {
@@ -937,7 +782,9 @@ fn map_reqwest_err(context: &str, err: reqwest::Error) -> DcError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ChatRole, ContextItem, ContextItemKind};
+    use crate::models::{
+        AiProviderKind, ApiProviderConfig, ChatRole, ContextItem, ContextItemKind,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -980,16 +827,17 @@ mod tests {
         AiChatRequest {
             model: String::new(),
             system_prompt: Some("You are Dev Commander AI.".to_string()),
-            messages: vec![ChatMessage {
-                id: "m1".to_string(),
-                role: ChatRole::User,
-                content: prompt.to_string(),
-                timestamp: "2026-12-05T18:00:00Z".to_string(),
-            }],
+            messages: vec![ChatMessage::text(
+                "m1",
+                ChatRole::User,
+                prompt,
+                "2026-12-08T10:00:00Z",
+            )],
             context: ContextBundle::default(),
             max_tokens: Some(256),
             temperature: Some(0.1),
             stream: true,
+            ..AiChatRequest::default()
         }
     }
 
@@ -1016,12 +864,11 @@ mod tests {
                         .write_all(header.as_bytes())
                         .await
                         .expect("write hdr");
-                    // Split a 4-byte emoji (🚀 = F0 9F 9A 80) and 2-byte ü (C3 BC) right across chunk writes!
                     let full_sse = concat!(
                         "event: message_start\n",
-                        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\n",
+                        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5}}}\n\n",
                         "event: content_block_delta\n",
-                        "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Grüezi 🚀 Claude\"}}\n\n",
+                        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Grüezi 🚀 Claude\"}}\n\n",
                         "event: message_delta\n",
                         "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n",
                         "event: message_stop\n",
@@ -1032,7 +879,7 @@ mod tests {
                         .windows(4)
                         .position(|w| w == "🚀".as_bytes())
                         .expect("rocket bytes");
-                    let split_at = rocket_pos + 2; // Split right in the middle of the 4-byte UTF-8 sequence!
+                    let split_at = rocket_pos + 2;
                     socket.write_all(&bytes[..split_at]).await.expect("part 1");
                     socket.flush().await.expect("flush 1");
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1053,14 +900,16 @@ mod tests {
                         body
                     );
                     socket.write_all(resp.as_bytes()).await.expect("write gem");
-                } else if raw_req
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer test-oai-key")
-                {
+                } else if first_line.contains("/v1/responses") {
+                    assert!(
+                        raw_req
+                            .to_ascii_lowercase()
+                            .contains("authorization: bearer test-oai-key")
+                    );
                     let body = concat!(
-                        "data: {\"choices\":[{\"delta\":{\"content\":\"OpenAI \"}}]}\n\n",
-                        "data: {\"choices\":[{\"delta\":{\"content\":\"GPT-5\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":10,\"total_tokens\":25}}\n\n",
-                        "data: [DONE]\n\n"
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OpenAI \"}\n\n",
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"GPT-6.2\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":15,\"output_tokens\":10,\"total_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":5}}}}\n\n"
                     );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1069,7 +918,6 @@ mod tests {
                     );
                     socket.write_all(resp.as_bytes()).await.expect("write oai");
                 } else {
-                    // Local OpenAI / Ollama (no auth header)
                     let body = concat!(
                         "data: {\"choices\":[{\"delta\":{\"content\":\"Local \"}}]}\n\n",
                         "data: {\"choices\":[{\"delta\":{\"content\":\"Ollama\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -1093,15 +941,16 @@ mod tests {
         let cancel = CancellationHandle::new();
 
         // 1. Anthropic + multi-byte UTF-8 boundary check
-        let ant_cfg = ApiProviderConfig {
+        let ant_cfg = HttpProviderConfig::try_from_config(&ApiProviderConfig {
             id: "ant".to_string(),
             kind: AiProviderKind::Anthropic,
             label: "Anthropic".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
             base_url: base_url.clone(),
             api_key_env_var: Some("anthropic_key_lower".to_string()),
             enabled: true,
-        };
+        })
+        .expect("http ant");
         let mut ant_chunks = Vec::new();
         let ant_res = transport
             .stream_chat(
@@ -1118,18 +967,21 @@ mod tests {
         assert!(!ant_res.text.contains('\u{FFFD}'));
         assert_eq!(ant_res.usage.input_tokens, Some(10));
         assert_eq!(ant_res.usage.output_tokens, Some(25));
+        assert_eq!(ant_res.usage.cache_read_input_tokens, Some(5));
+        assert!(ant_res.usage.cost_known);
         assert!(ant_res.usage.estimated_cost_usd.is_some());
 
-        // 2. OpenAI
-        let oai_cfg = ApiProviderConfig {
+        // 2. OpenAI Responses API
+        let oai_cfg = HttpProviderConfig::try_from_config(&ApiProviderConfig {
             id: "oai".to_string(),
             kind: AiProviderKind::OpenAi,
             label: "OpenAI".to_string(),
-            model: "gpt-5-codex".to_string(),
+            model: "gpt-6.2-sol".to_string(),
             base_url: base_url.clone(),
             api_key_env_var: Some("OPENAI_API_KEY".to_string()),
             enabled: true,
-        };
+        })
+        .expect("http oai");
         let oai_res = transport
             .stream_chat(
                 &oai_cfg,
@@ -1141,19 +993,22 @@ mod tests {
             )
             .await
             .expect("openai stream");
-        assert_eq!(oai_res.text, "OpenAI GPT-5");
+        assert_eq!(oai_res.text, "OpenAI GPT-6.2");
         assert_eq!(oai_res.usage.total_tokens, Some(25));
+        assert_eq!(oai_res.usage.cache_read_input_tokens, Some(5));
+        assert!(oai_res.usage.cost_known);
 
         // 3. Gemini
-        let gem_cfg = ApiProviderConfig {
+        let gem_cfg = HttpProviderConfig::try_from_config(&ApiProviderConfig {
             id: "gem".to_string(),
             kind: AiProviderKind::Gemini,
             label: "Gemini".to_string(),
-            model: "gemini-2.5-pro".to_string(),
+            model: "gemini-4-neon".to_string(),
             base_url: base_url.clone(),
             api_key_env_var: Some("GEMINI_API_KEY".to_string()),
             enabled: true,
-        };
+        })
+        .expect("http gem");
         let gem_res = transport
             .stream_chat(
                 &gem_cfg,
@@ -1167,9 +1022,10 @@ mod tests {
             .expect("gemini stream");
         assert_eq!(gem_res.text, "Hallo Gemini ✓");
         assert_eq!(gem_res.usage.total_tokens, Some(20));
+        assert!(gem_res.usage.cost_known);
 
         // 4. Local OpenAI (Ollama)
-        let loc_cfg = ApiProviderConfig {
+        let loc_cfg = HttpProviderConfig::try_from_config(&ApiProviderConfig {
             id: "loc".to_string(),
             kind: AiProviderKind::LocalOpenAi,
             label: "Ollama".to_string(),
@@ -1177,7 +1033,8 @@ mod tests {
             base_url: base_url.clone(),
             api_key_env_var: None,
             enabled: true,
-        };
+        })
+        .expect("http loc");
         let loc_res = transport
             .stream_chat(
                 &loc_cfg,
@@ -1204,7 +1061,6 @@ mod tests {
         let captured_clone = Arc::clone(&captured);
 
         let server = tokio::spawn(async move {
-            // Request 1: verify sanitized outbound body
             {
                 let (mut socket, _) = listener.accept().await.expect("accept 1");
                 let raw_req = read_http_request(&mut socket).await;
@@ -1218,7 +1074,6 @@ mod tests {
                 socket.write_all(resp.as_bytes()).await.expect("write 1");
                 let _ = socket.shutdown().await;
             }
-            // Request 2: slow stream that gets cancelled mid-flight
             {
                 let (mut socket, _) = listener.accept().await.expect("accept 2");
                 let _ = read_http_request(&mut socket).await;
@@ -1233,7 +1088,7 @@ mod tests {
         });
 
         let transport = AiHttpTransport::default();
-        let cfg = ApiProviderConfig {
+        let cfg = HttpProviderConfig::try_from_config(&ApiProviderConfig {
             id: "loc".to_string(),
             kind: AiProviderKind::LocalOpenAi,
             label: "Local".to_string(),
@@ -1241,7 +1096,8 @@ mod tests {
             base_url,
             api_key_env_var: None,
             enabled: true,
-        };
+        })
+        .expect("http local");
 
         let mut req = base_chat_request("Inspect token sk-proj-SecretValue987654321");
         req.context.add_item(ContextItem::new(
@@ -1276,7 +1132,6 @@ mod tests {
         assert!(!sent_http.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(sent_http.contains("pub fn ok() {}"));
 
-        // Request 2: mid-flight cancellation returns promptly with cancelled == true
         let cancel2 = CancellationHandle::new();
         let cancel2_trigger = cancel2.clone();
         let started = std::time::Instant::now();
@@ -1312,7 +1167,7 @@ mod tests {
             id: "p1".to_string(),
             kind: AiProviderKind::OpenAi,
             label: "Custom".to_string(),
-            model: "gpt-5-codex".to_string(),
+            model: "gpt-6.2-sol".to_string(),
             base_url: "https://api.openai.com".to_string(),
             api_key_env_var: Some("my_openai_key_1".to_string()),
             enabled: true,
@@ -1323,7 +1178,7 @@ mod tests {
             id: "p2".to_string(),
             kind: AiProviderKind::OpenAi,
             label: "Insecure".to_string(),
-            model: "gpt-5-codex".to_string(),
+            model: "gpt-6.2-sol".to_string(),
             base_url: "http://api.example.com".to_string(),
             api_key_env_var: Some("OPENAI_API_KEY".to_string()),
             enabled: true,

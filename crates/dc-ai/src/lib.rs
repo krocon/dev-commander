@@ -1,6 +1,7 @@
 //! Multi-provider AI, CLI agent runner, transparent context collector, and MCP registry (`crates/dc-ai`).
 
 pub mod agent;
+pub mod catalog;
 pub mod claude_cli;
 pub mod credentials;
 pub mod inline_completion;
@@ -8,7 +9,15 @@ pub mod live_workflows;
 pub mod mcp;
 pub mod models;
 pub mod providers;
+pub mod streaming;
 pub mod transport;
+
+pub use catalog::{
+    DiscoveredModelsResult, ModelApiMode, ModelCatalog, ModelCatalogEntry, ModelCatalogFile,
+    ModelDiscoveryCache, ModelPricing, ModelThinkingMode, embedded_model_catalog,
+    parse_anthropic_models_response, parse_gemini_models_response, parse_ollama_tags_response,
+    parse_openai_models_response,
+};
 
 pub use inline_completion::{
     DEFAULT_LOCAL_FIM_BASE_URL, DEFAULT_LOCAL_FIM_MODEL, FimTokenTemplate,
@@ -34,9 +43,10 @@ pub use agent::{
 };
 
 pub use live_workflows::{
-    AsyncToolApprover, LiveAgentSessionResult, answer_codebase_question_live,
-    generate_doc_comment_live, generate_inline_code_live, run_ai_code_review_live,
-    run_live_agent_session, suggest_terminal_command_live,
+    AsyncToolApprover, DEFAULT_CHAT_SYSTEM_PROMPT, LiveAgentSessionResult,
+    answer_codebase_question_live, builtin_chat_read_tool_specs, generate_doc_comment_live,
+    generate_inline_code_live, run_ai_code_review_live, run_live_agent_session,
+    run_streaming_chat_with_read_tools, suggest_terminal_command_live,
 };
 
 pub use claude_cli::{
@@ -56,23 +66,28 @@ pub use mcp::{
     validate_mcp_server,
 };
 pub use models::{
-    AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole,
-    CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, InlineCodeResult,
+    AiProviderCapabilities, AiProviderKind, AiStreamChunk, AiToolCallStreamDelta, AiUsageMetrics,
+    AiWorkflow, ApiProviderConfig, ChatContentBlock, ChatMessage, ChatRole, ChatToolEvent,
+    ChatToolEventStatus, CliAgentKind, CliAgentProfile, CliProviderConfig, ContextBundle,
+    ContextItem, ContextItemKind, HttpProviderConfig, HttpProviderKind, InlineCodeResult,
     McpIdeToolDescriptor, McpResourceContent, McpResourceInfo, McpServerConfig, McpServerHealth,
     McpServerStatus, McpToolCallResult, McpToolInfo, McpTransportKind, ProviderCredentialStatus,
-    QuickAiActionKind, is_loopback_host, is_valid_env_var_name, looks_like_raw_secret,
-    redact_secret, redact_secrets_in_text, validate_provider_base_url,
+    QuickAiActionKind, ResolvedAiRoute, ThinkingConfig, ThinkingEffort, is_loopback_host,
+    is_valid_env_var_name, looks_like_raw_secret, redact_secret, redact_secrets_in_text,
+    unsupported_workflow_error, validate_provider_base_url,
 };
 pub use providers::{
-    AI_PROVIDERS_FILE_NAME, AiChatRequest, AiHttpRequest, AiProvider, AnthropicProvider,
-    ClaudeCodeCliProvider, CliAgentCommand, CliAgentMode, GeminiProvider, LocalOpenAiProvider,
-    OpenAiProvider, PROJECT_RULE_FILES, SseStreamAssembler, build_cli_agent_command,
-    build_quick_action_prompt, collect_project_rule_files, default_api_providers,
-    default_claude_code_cli_provider, default_cli_agent_profiles, detect_cli_agents,
-    detect_cli_agents_in_path, estimate_cost_usd, load_api_providers, parse_non_stream_response,
-    provider_credential_statuses, provider_credential_statuses_with_store, provider_for_kind,
-    resolve_provider_api_key, resolve_provider_api_key_with_store, save_api_providers,
+    AI_PROVIDERS_FILE_NAME, AiChatRequest, AiHttpRequest, AnthropicProvider, CliAgentCommand,
+    CliAgentMode, GeminiProvider, HttpAiProvider, HttpMethod, LocalOpenAiProvider, OpenAiProvider,
+    PROJECT_RULE_FILES, SseStreamAssembler, build_cli_agent_command, build_quick_action_prompt,
+    collect_project_rule_files, default_api_providers, default_claude_code_cli_provider,
+    default_cli_agent_profiles, detect_cli_agents, detect_cli_agents_in_path,
+    estimate_cost_for_usage, estimate_cost_usd, http_provider_for_kind, load_api_providers,
+    parse_non_stream_response, provider_credential_statuses,
+    provider_credential_statuses_with_store, resolve_provider_api_key,
+    resolve_provider_api_key_with_store, save_api_providers,
 };
+pub use streaming::{ParsedTurnOutput, parse_non_stream_turn_response, parse_provider_sse_data};
 pub use transport::{
     AiHttpTransport, AiStreamResult, AiTransportConfig, CancellationHandle, LlmToolCallRequest,
     LlmToolSpec, LlmTurnOutput, SanitizationStats, sanitize_chat_request,
@@ -106,16 +121,17 @@ mod tests {
         AiChatRequest {
             model: String::new(),
             system_prompt: Some("You are Dev Commander AI.".to_string()),
-            messages: vec![ChatMessage {
-                id: "m1".to_string(),
-                role: ChatRole::User,
-                content: "Explain this function.".to_string(),
-                timestamp: "2026-12-04T20:00:00Z".to_string(),
-            }],
+            messages: vec![ChatMessage::text(
+                "m1",
+                ChatRole::User,
+                "Explain this function.",
+                "2026-12-04T20:00:00Z",
+            )],
             context,
             max_tokens: Some(1024),
             temperature: Some(0.2),
             stream: true,
+            ..AiChatRequest::default()
         }
     }
 
@@ -137,7 +153,7 @@ mod tests {
             "data: {\"type\":\"message_stop\"}\n\n"
         );
 
-        let mut assembler = SseStreamAssembler::new(AiProviderKind::Anthropic);
+        let mut assembler = SseStreamAssembler::new(HttpProviderKind::Anthropic);
         let mut chunks = Vec::new();
         for slice in sse_fixture.as_bytes().chunks(29) {
             chunks.extend(assembler.push_bytes(slice).expect("parse anthropic chunk"));
@@ -161,7 +177,7 @@ mod tests {
             "data: [DONE]\r\n\r\n"
         );
 
-        let mut assembler = SseStreamAssembler::new(AiProviderKind::OpenAi);
+        let mut assembler = SseStreamAssembler::new(HttpProviderKind::OpenAi);
         for slice in sse_fixture.as_bytes().chunks(23) {
             assembler.push_bytes(slice).expect("parse openai sse chunk");
         }
@@ -177,17 +193,17 @@ mod tests {
     fn assembles_gemini_mock_sse_stream() {
         let sse_fixture = concat!(
             "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Gemini \"}]}}]}\n\n",
-            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"2.5 Pro\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"4 Neon\"}]}}]}\n\n",
             "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" ready.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"totalTokenCount\":128}}\n\n"
         );
 
-        let mut assembler = SseStreamAssembler::new(AiProviderKind::Gemini);
+        let mut assembler = SseStreamAssembler::new(HttpProviderKind::Gemini);
         for slice in sse_fixture.as_bytes().chunks(31) {
             assembler.push_bytes(slice).expect("parse gemini sse chunk");
         }
         assembler.finish().expect("finish gemini stream");
 
-        assert_eq!(assembler.assembled_text(), "Gemini 2.5 Pro ready.");
+        assert_eq!(assembler.assembled_text(), "Gemini 4 Neon ready.");
         assert!(assembler.is_done());
         assert_eq!(assembler.finish_reason(), Some("STOP"));
         assert_eq!(assembler.usage_tokens(), Some(128));
@@ -201,7 +217,7 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"qwen2.5\"},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n"
         );
-        let mut assembler = SseStreamAssembler::new(AiProviderKind::LocalOpenAi);
+        let mut assembler = SseStreamAssembler::new(HttpProviderKind::LocalOpenAi);
         assembler
             .push_str(openai_sse)
             .expect("parse local openai sse");
@@ -213,7 +229,7 @@ mod tests {
             "{\"message\":{\"role\":\"assistant\",\"content\":\"hello \"},\"done\":false}\n\n",
             "{\"message\":{\"role\":\"assistant\",\"content\":\"ollama\"},\"done\":true,\"done_reason\":\"stop\",\"eval_count\":19}\n\n"
         );
-        let mut native_assembler = SseStreamAssembler::new(AiProviderKind::LocalOpenAi);
+        let mut native_assembler = SseStreamAssembler::new(HttpProviderKind::LocalOpenAi);
         native_assembler
             .push_str(ollama_native)
             .expect("parse native ollama");
@@ -223,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn request_builders_and_debug_never_leak_api_keys() {
+    fn request_builders_and_debug_never_leak_api_keys_and_reject_cli_from_http() {
         let providers = default_api_providers();
         let req = sample_chat_request();
         let fake_secret = "sk-ant-api03-supersecretvalue999999";
@@ -234,14 +250,26 @@ mod tests {
             assert!(!serialized.contains("sk-"));
             cfg.validate().expect("default provider config valid");
 
-            let provider = provider_for_kind(cfg.kind);
-            let key = match cfg.kind {
-                AiProviderKind::LocalOpenAi => None,
+            if cfg.kind.capabilities().is_cli {
+                assert!(
+                    HttpProviderConfig::try_from_config(cfg).is_err(),
+                    "CLI provider must be rejected from HttpProviderConfig"
+                );
+                continue;
+            }
+
+            let http_cfg = HttpProviderConfig::try_from_config(cfg).expect("http provider cfg");
+            let provider = http_provider_for_kind(http_cfg.http_kind());
+            let key = match http_cfg.http_kind() {
+                HttpProviderKind::LocalOpenAi => None,
                 _ => Some(fake_secret),
             };
             let http = provider
-                .build_request(cfg, &req, key)
+                .build_request(&http_cfg, &req, key)
                 .expect("build http request");
+
+            assert_eq!(http.method, HttpMethod::Post);
+            assert_ne!(http.method.as_str(), "CLI");
 
             let debug_output = format!("{http:?}");
             assert!(
@@ -273,7 +301,7 @@ mod tests {
             id: "bad".to_string(),
             kind: AiProviderKind::Anthropic,
             label: "Bad".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
             base_url: "https://api.anthropic.com".to_string(),
             api_key_env_var: Some("sk-ant-api03-raw-key".to_string()),
             enabled: true,
@@ -484,7 +512,7 @@ mod tests {
             id: "anthropic-claude".to_string(),
             kind: AiProviderKind::Anthropic,
             label: "Anthropic Claude".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
+            model: "claude-sonnet-5-5".to_string(),
             base_url: "https://api.anthropic.com".to_string(),
             api_key_env_var: Some("DC_TEST_KEYRING_ANTHROPIC_KEY".to_string()),
             enabled: true,

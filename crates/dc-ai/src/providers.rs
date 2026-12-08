@@ -1,13 +1,16 @@
-use crate::claude_cli::{
-    ClaudeStreamEvent, CliAuthStatus, build_claude_cli_prompts, parse_claude_stream_json_line,
-    resolve_cli_binary,
-};
+//! Type-safe HTTP AI provider request builders, credential resolution, CLI agent discovery,
+//! and workspace rule file loading (`crates/dc-ai`).
+
+use crate::catalog::{ModelApiMode, ModelThinkingMode, embedded_model_catalog};
+use crate::claude_cli::{CliAuthStatus, resolve_cli_binary};
 use crate::credentials::SecretStore;
 use crate::models::{
-    AiProviderKind, AiStreamChunk, AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole,
-    CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind,
-    ProviderCredentialStatus, QuickAiActionKind, redact_secret, redact_secrets_in_text,
+    AiProviderKind, AiUsageMetrics, ApiProviderConfig, ChatContentBlock, ChatMessage, ChatRole,
+    CliAgentKind, CliAgentProfile, ContextBundle, ContextItem, ContextItemKind, HttpProviderConfig,
+    HttpProviderKind, LlmToolSpec, ProviderCredentialStatus, QuickAiActionKind, ThinkingConfig,
+    ThinkingEffort, redact_secret, redact_secrets_in_text,
 };
+pub use crate::streaming::{SseStreamAssembler, parse_non_stream_response};
 use dc_core::{
     DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional, read_text_preview,
 };
@@ -24,15 +27,43 @@ pub const AI_PROVIDERS_FILE_NAME: &str = "ai_providers.json";
 pub const PROJECT_RULE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 
 const MAX_RULE_FILE_BYTES: usize = 64 * 1024;
-const DEFAULT_MAX_TOKENS: u32 = 4096;
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1024;
 
-/// Outbound HTTP request descriptor produced by an `AiProvider`.
+/// Strictly typed HTTP methods permitted for outbound AI API requests.
+///
+/// Using an enum instead of a raw `String` makes invalid pseudo-methods like `"CLI"`
+/// structurally impossible at compile time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+}
+
+impl HttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+        }
+    }
+
+    pub fn to_reqwest(self) -> reqwest::Method {
+        match self {
+            Self::Get => reqwest::Method::GET,
+            Self::Post => reqwest::Method::POST,
+        }
+    }
+}
+
+/// Outbound HTTP request descriptor produced by an [`HttpAiProvider`].
 ///
 /// Implements a secret-redacting `Debug` representation so authorization and
 /// API key headers never leak into logs.
 #[derive(Clone, PartialEq)]
 pub struct AiHttpRequest {
-    pub method: String,
+    pub method: HttpMethod,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Value,
@@ -62,16 +93,38 @@ impl fmt::Debug for AiHttpRequest {
     }
 }
 
-/// Provider-agnostic chat request input.
+/// Provider-agnostic chat/agent request input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiChatRequest {
     pub model: String,
     pub system_prompt: Option<String>,
     pub messages: Vec<ChatMessage>,
     pub context: ContextBundle,
+    pub tools: Vec<LlmToolSpec>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
+    pub thinking: Option<ThinkingConfig>,
+    pub enable_prompt_caching: bool,
+    pub gemini_cached_content: Option<String>,
     pub stream: bool,
+}
+
+impl Default for AiChatRequest {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            system_prompt: None,
+            messages: Vec::new(),
+            context: ContextBundle::default(),
+            tools: Vec::new(),
+            max_tokens: None,
+            temperature: None,
+            thinking: None,
+            enable_prompt_caching: true,
+            gemini_cached_content: None,
+            stream: true,
+        }
+    }
 }
 
 impl AiChatRequest {
@@ -87,233 +140,636 @@ impl AiChatRequest {
             _ => None,
         }
     }
+
+    /// Splits included context into stable cacheable context (`ProjectRules`, `OpenFile`)
+    /// and dynamic per-turn context (`Selection`, `Diagnostics`, `GitDiff`, `TerminalError`).
+    pub fn split_context_sections(&self) -> (String, String) {
+        let mut stable = ContextBundle::default();
+        let mut dynamic = ContextBundle::default();
+        for item in self.context.included_items() {
+            match item.kind {
+                ContextItemKind::ProjectRules | ContextItemKind::OpenFile => {
+                    stable.add_item(item.clone());
+                }
+                ContextItemKind::Selection
+                | ContextItemKind::Diagnostics
+                | ContextItemKind::GitDiff
+                | ContextItemKind::TerminalError => {
+                    dynamic.add_item(item.clone());
+                }
+            }
+        }
+        (
+            stable.render_prompt_section(),
+            dynamic.render_prompt_section(),
+        )
+    }
 }
 
-/// Unified abstraction implemented by all direct AI API providers.
-pub trait AiProvider: Send + Sync {
-    fn kind(&self) -> AiProviderKind;
+/// Unified abstraction implemented strictly by HTTP API providers.
+///
+/// `ClaudeCodeCli` cannot implement this trait because it is excluded from [`HttpProviderKind`]
+/// and [`HttpProviderConfig`].
+pub trait HttpAiProvider: Send + Sync {
+    fn http_kind(&self) -> HttpProviderKind;
 
     fn build_request(
         &self,
-        config: &ApiProviderConfig,
+        config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
     ) -> DcResult<AiHttpRequest>;
-
-    /// Parses the JSON/control payload of a single SSE `data:` frame.
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>>;
 }
 
-/// Anthropic Claude Messages API provider.
+/// Anthropic Claude Messages API provider (`POST /v1/messages`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AnthropicProvider;
 
-impl AiProvider for AnthropicProvider {
-    fn kind(&self) -> AiProviderKind {
-        AiProviderKind::Anthropic
+impl HttpAiProvider for AnthropicProvider {
+    fn http_kind(&self) -> HttpProviderKind {
+        HttpProviderKind::Anthropic
     }
 
     fn build_request(
         &self,
-        config: &ApiProviderConfig,
+        config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
     ) -> DcResult<AiHttpRequest> {
-        config.validate()?;
         let key = require_api_key("Anthropic", api_key)?;
         let model = resolve_model(config, request);
-        let url = format!("{}/v1/messages", config.base_url.trim_end_matches('/'));
+        let catalog = embedded_model_catalog();
+        let entry = catalog.find_model(AiProviderKind::Anthropic, model);
+        let mut max_tokens =
+            catalog.resolve_max_tokens_for(AiProviderKind::Anthropic, model, request.max_tokens);
+        let url = format!("{}/v1/messages", config.base_url().trim_end_matches('/'));
 
         let mut messages = Vec::with_capacity(request.messages.len());
         let mut inline_system = Vec::new();
         for msg in &request.messages {
             match msg.role {
-                ChatRole::System => inline_system.push(msg.content.as_str()),
-                ChatRole::User => messages.push(json!({
-                    "role": "user",
-                    "content": msg.content,
-                })),
-                ChatRole::Assistant => messages.push(json!({
-                    "role": "assistant",
-                    "content": msg.content,
-                })),
+                ChatRole::System => {
+                    if !msg.content.trim().is_empty() {
+                        inline_system.push(msg.content.as_str());
+                    }
+                }
+                ChatRole::User => {
+                    messages.push(serialize_anthropic_message("user", msg));
+                }
+                ChatRole::Assistant => {
+                    messages.push(serialize_anthropic_message("assistant", msg));
+                }
             }
         }
 
-        let mut system_parts = Vec::new();
-        if let Some(sys) = request.composed_system_prompt() {
-            system_parts.push(sys);
+        let caching_enabled =
+            request.enable_prompt_caching && entry.is_none_or(|e| e.supports_prompt_caching);
+
+        // Build structured `system` blocks with `cache_control` on static base prompt & stable context.
+        let mut system_blocks: Vec<Value> = Vec::new();
+        let mut base_sys_parts = Vec::new();
+        if let Some(sys) = request
+            .system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            base_sys_parts.push(sys.to_string());
         }
         if !inline_system.is_empty() {
-            system_parts.push(inline_system.join("\n\n"));
+            base_sys_parts.push(inline_system.join("\n\n"));
+        }
+        if !base_sys_parts.is_empty() {
+            let mut blk = json!({
+                "type": "text",
+                "text": base_sys_parts.join("\n\n"),
+            });
+            if caching_enabled && let Some(obj) = blk.as_object_mut() {
+                obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            }
+            system_blocks.push(blk);
+        }
+
+        let (stable_ctx, dynamic_ctx) = request.split_context_sections();
+        if !stable_ctx.is_empty() {
+            let mut blk = json!({
+                "type": "text",
+                "text": format!("## Attached IDE Context\n{stable_ctx}"),
+            });
+            if caching_enabled && let Some(obj) = blk.as_object_mut() {
+                obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            }
+            system_blocks.push(blk);
+        }
+        if !dynamic_ctx.is_empty() {
+            system_blocks.push(json!({
+                "type": "text",
+                "text": format!("## Active Turn Context\n{dynamic_ctx}"),
+            }));
+        }
+
+        // Configure Extended / Adaptive Thinking per catalog model family.
+        let thinking_mode = entry
+            .map(|e| e.thinking_mode)
+            .unwrap_or(ModelThinkingMode::AdaptiveConfigurable);
+        let mut thinking_payload: Option<Value> = None;
+        let mut output_config_payload: Option<Value> = None;
+        let mut thinking_active = false;
+
+        match thinking_mode {
+            ModelThinkingMode::AdaptiveRequired => {
+                // Opus 5.5 / Fable 5.2: adaptive thinking is always active; never send `disabled` or `temperature`.
+                thinking_payload = Some(json!({ "type": "adaptive" }));
+                thinking_active = true;
+                if let Some(cfg) = request.thinking.as_ref()
+                    && cfg.effort != ThinkingEffort::Off
+                {
+                    output_config_payload = Some(json!({
+                        "effort": map_anthropic_effort(cfg.effort),
+                    }));
+                }
+            }
+            ModelThinkingMode::AdaptiveConfigurable => {
+                if let Some(cfg) = request.thinking.as_ref()
+                    && cfg.enabled
+                {
+                    if let Some(budget) = cfg.budget_tokens {
+                        let clamped_budget = budget.max(MIN_ANTHROPIC_THINKING_BUDGET);
+                        let cap = entry.map(|e| e.max_output_tokens).unwrap_or(128_000);
+                        if max_tokens <= clamped_budget {
+                            max_tokens = clamped_budget.saturating_add(1024).min(cap);
+                        }
+                        thinking_payload = Some(json!({
+                            "type": "enabled",
+                            "budget_tokens": clamped_budget,
+                        }));
+                        thinking_active = true;
+                    } else if cfg.effort != ThinkingEffort::Off {
+                        thinking_payload = Some(json!({ "type": "adaptive" }));
+                        output_config_payload = Some(json!({
+                            "effort": map_anthropic_effort(cfg.effort),
+                        }));
+                        thinking_active = true;
+                    }
+                }
+            }
+            _ => {}
         }
 
         let mut body = json!({
             "model": model,
-            "max_tokens": request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            "max_tokens": max_tokens,
             "stream": request.stream,
             "messages": messages,
         });
-        if !system_parts.is_empty()
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert(
-                "system".to_string(),
-                Value::String(system_parts.join("\n\n")),
-            );
-        }
-        if let Some(temp) = request.temperature
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert("temperature".to_string(), json!(temp));
+
+        if let Some(obj) = body.as_object_mut() {
+            if !system_blocks.is_empty() {
+                obj.insert("system".to_string(), Value::Array(system_blocks));
+            }
+            if let Some(thinking_val) = thinking_payload {
+                obj.insert("thinking".to_string(), thinking_val);
+            }
+            if let Some(out_cfg) = output_config_payload {
+                obj.insert("output_config".to_string(), out_cfg);
+            }
+            let allow_temperature =
+                !thinking_active && entry.is_none_or(|e| e.supports_temperature);
+            if allow_temperature && let Some(temp) = request.temperature {
+                obj.insert("temperature".to_string(), json!(temp));
+            }
+            if !request.tools.is_empty() {
+                let mut tool_defs: Vec<Value> = request
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name,
+                            "description": t.description,
+                            "input_schema": t.input_schema,
+                        })
+                    })
+                    .collect();
+                if caching_enabled
+                    && let Some(last) = tool_defs.last_mut()
+                    && let Some(last_obj) = last.as_object_mut()
+                {
+                    last_obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                }
+                obj.insert("tools".to_string(), Value::Array(tool_defs));
+            }
         }
 
         Ok(AiHttpRequest {
-            method: "POST".to_string(),
+            method: HttpMethod::Post,
             url,
             headers: vec![
                 ("content-type".to_string(), "application/json".to_string()),
-                ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                (
+                    "anthropic-version".to_string(),
+                    ANTHROPIC_API_VERSION.to_string(),
+                ),
                 ("x-api-key".to_string(), key.to_string()),
             ],
             body,
         })
     }
+}
 
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
-        let trimmed = data.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let val: Value = parse_json_payload("Anthropic", trimmed)?;
-        let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-        match event_type {
-            "message_start" => {
-                let input_tokens = val
-                    .get("message")
-                    .and_then(|m| m.get("usage"))
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(Value::as_u64);
-                if input_tokens.is_none() {
-                    return Ok(None);
+fn serialize_anthropic_message(role: &str, msg: &ChatMessage) -> Value {
+    if msg.blocks.is_empty() {
+        return json!({
+            "role": role,
+            "content": msg.content,
+        });
+    }
+
+    let mut content_blocks = Vec::with_capacity(msg.blocks.len());
+    for block in &msg.blocks {
+        match block {
+            ChatContentBlock::Text { text } => {
+                if !text.is_empty() {
+                    content_blocks.push(json!({
+                        "type": "text",
+                        "text": text,
+                    }));
                 }
-                Ok(Some(AiStreamChunk {
-                    delta_text: String::new(),
-                    done: false,
-                    finish_reason: None,
-                    usage_tokens: None,
-                    input_tokens,
-                    output_tokens: None,
-                    estimated_cost_usd: None,
-                }))
             }
-            "content_block_delta" => {
-                let text = val
-                    .get("delta")
-                    .and_then(|d| d.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if text.is_empty() {
-                    return Ok(None);
+            ChatContentBlock::Thinking {
+                thinking,
+                signature,
+            } => {
+                let mut obj = json!({
+                    "type": "thinking",
+                    "thinking": thinking,
+                });
+                if let Some(sig) = signature.as_deref()
+                    && let Some(map) = obj.as_object_mut()
+                {
+                    map.insert("signature".to_string(), Value::String(sig.to_string()));
                 }
-                Ok(Some(AiStreamChunk {
-                    delta_text: text.to_string(),
-                    done: false,
-                    finish_reason: None,
-                    usage_tokens: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    estimated_cost_usd: None,
-                }))
+                content_blocks.push(obj);
             }
-            "message_delta" => {
-                let stop_reason = val
-                    .get("delta")
-                    .and_then(|d| d.get("stop_reason"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let output_tokens = val
-                    .get("usage")
-                    .and_then(|u| u.get("output_tokens"))
-                    .and_then(Value::as_u64);
-                Ok(Some(AiStreamChunk {
-                    delta_text: String::new(),
-                    done: false,
-                    finish_reason: stop_reason,
-                    usage_tokens: output_tokens,
-                    input_tokens: None,
-                    output_tokens,
-                    estimated_cost_usd: None,
-                }))
+            ChatContentBlock::RedactedThinking { data } => {
+                content_blocks.push(json!({
+                    "type": "redacted_thinking",
+                    "data": data,
+                }));
             }
-            "message_stop" => Ok(Some(AiStreamChunk {
-                delta_text: String::new(),
-                done: true,
-                finish_reason: None,
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: None,
-            })),
-            "error" => {
-                let msg = val
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Anthropic stream error");
-                Err(DcError::new(
-                    DcErrorCode::Internal,
-                    redact_secrets_in_text(msg),
-                ))
+            ChatContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
+                content_blocks.push(json!({
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": input,
+                }));
             }
-            _ => Ok(None),
+            ChatContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                ..
+            } => {
+                let mut obj = json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                });
+                if *is_error && let Some(map) = obj.as_object_mut() {
+                    map.insert("is_error".to_string(), Value::Bool(true));
+                }
+                content_blocks.push(obj);
+            }
         }
+    }
+
+    if content_blocks.is_empty() {
+        json!({
+            "role": role,
+            "content": msg.content,
+        })
+    } else {
+        json!({
+            "role": role,
+            "content": content_blocks,
+        })
     }
 }
 
-/// OpenAI ChatGPT / Codex Chat Completions API provider.
+fn map_anthropic_effort(effort: ThinkingEffort) -> &'static str {
+    match effort {
+        ThinkingEffort::Off | ThinkingEffort::Minimal | ThinkingEffort::Low => "low",
+        ThinkingEffort::Medium => "medium",
+        ThinkingEffort::High => "high",
+        ThinkingEffort::XHigh | ThinkingEffort::Max => "max",
+    }
+}
+
+/// OpenAI Responses API & Chat Completions API provider.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OpenAiProvider;
 
-impl AiProvider for OpenAiProvider {
-    fn kind(&self) -> AiProviderKind {
-        AiProviderKind::OpenAi
+impl HttpAiProvider for OpenAiProvider {
+    fn http_kind(&self) -> HttpProviderKind {
+        HttpProviderKind::OpenAi
     }
 
     fn build_request(
         &self,
-        config: &ApiProviderConfig,
+        config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
     ) -> DcResult<AiHttpRequest> {
-        config.validate()?;
         let key = require_api_key("OpenAI", api_key)?;
-        build_openai_compatible_request(config, request, Some(key))
-    }
+        let model = resolve_model(config, request);
+        let catalog = embedded_model_catalog();
+        let entry = catalog.find_model(AiProviderKind::OpenAi, model);
+        let api_mode = entry
+            .map(|e| e.api_mode)
+            .unwrap_or(ModelApiMode::OpenAiResponses);
 
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
-        parse_openai_sse_data("OpenAI", data)
+        match api_mode {
+            ModelApiMode::OpenAiChatCompletions => {
+                build_openai_chat_completions_request(config, request, Some(key), true)
+            }
+            _ => build_openai_responses_request(config, request, key),
+        }
     }
 }
 
-/// Google Gemini `streamGenerateContent` API provider.
+fn build_openai_responses_request(
+    config: &HttpProviderConfig,
+    request: &AiChatRequest,
+    api_key: &str,
+) -> DcResult<AiHttpRequest> {
+    let model = resolve_model(config, request);
+    let catalog = embedded_model_catalog();
+    let entry = catalog.find_model(AiProviderKind::OpenAi, model);
+    let max_output_tokens =
+        catalog.resolve_max_tokens_for(AiProviderKind::OpenAi, model, request.max_tokens);
+
+    let trimmed_base = config.base_url().trim_end_matches('/');
+    let url = if trimmed_base.ends_with("/v1") {
+        format!("{trimmed_base}/responses")
+    } else {
+        format!("{trimmed_base}/v1/responses")
+    };
+
+    let mut instructions_parts = Vec::new();
+    if let Some(sys) = request.composed_system_prompt() {
+        instructions_parts.push(sys);
+    }
+
+    let mut input_items: Vec<Value> = Vec::with_capacity(request.messages.len());
+    for msg in &request.messages {
+        match msg.role {
+            ChatRole::System => {
+                if !msg.content.trim().is_empty() {
+                    instructions_parts.push(msg.content.clone());
+                }
+            }
+            ChatRole::User => {
+                if msg.blocks.is_empty() {
+                    input_items.push(json!({
+                        "role": "user",
+                        "content": msg.content,
+                    }));
+                } else {
+                    for block in &msg.blocks {
+                        match block {
+                            ChatContentBlock::Text { text } if !text.is_empty() => {
+                                input_items.push(json!({
+                                    "role": "user",
+                                    "content": text,
+                                }));
+                            }
+                            ChatContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                ..
+                            } => {
+                                input_items.push(json!({
+                                    "type": "function_call_output",
+                                    "call_id": tool_use_id,
+                                    "output": content,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            ChatRole::Assistant => {
+                if msg.blocks.is_empty() {
+                    input_items.push(json!({
+                        "role": "assistant",
+                        "content": msg.content,
+                    }));
+                } else {
+                    for block in &msg.blocks {
+                        match block {
+                            ChatContentBlock::Thinking {
+                                thinking,
+                                signature: Some(encrypted),
+                            } if !encrypted.is_empty() => {
+                                input_items.push(json!({
+                                    "type": "reasoning",
+                                    "encrypted_content": encrypted,
+                                    "summary": if thinking.is_empty() {
+                                        json!([])
+                                    } else {
+                                        json!([{ "type": "summary_text", "text": thinking }])
+                                    },
+                                }));
+                            }
+                            ChatContentBlock::Text { text } if !text.is_empty() => {
+                                input_items.push(json!({
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "content": [{ "type": "output_text", "text": text }],
+                                }));
+                            }
+                            ChatContentBlock::ToolUse {
+                                id, name, input, ..
+                            } => {
+                                input_items.push(json!({
+                                    "type": "function_call",
+                                    "call_id": id,
+                                    "name": name,
+                                    "arguments": input.to_string(),
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let thinking_mode = entry
+        .map(|e| e.thinking_mode)
+        .unwrap_or(ModelThinkingMode::OpenAiReasoningOptional);
+    let allowed = entry.map(|e| e.allowed_thinking_efforts.as_slice());
+
+    let mut reasoning_payload: Option<Value> = None;
+    let mut reasoning_active = false;
+    match thinking_mode {
+        ModelThinkingMode::OpenAiReasoningRequired => {
+            reasoning_active = true;
+            let requested_effort = request
+                .thinking
+                .as_ref()
+                .map(|t| t.effort)
+                .filter(|&e| e != ThinkingEffort::Off)
+                .unwrap_or(ThinkingEffort::Medium);
+            let eff_str = map_openai_effort(requested_effort, allowed, false);
+            let want_summary = request.thinking.as_ref().is_some_and(|t| t.enabled);
+            reasoning_payload = Some(if want_summary {
+                json!({ "effort": eff_str, "summary": "auto" })
+            } else {
+                json!({ "effort": eff_str })
+            });
+        }
+        ModelThinkingMode::OpenAiReasoningOptional => {
+            if let Some(cfg) = request.thinking.as_ref()
+                && cfg.enabled
+                && cfg.effort != ThinkingEffort::Off
+            {
+                reasoning_active = true;
+                let eff_str = map_openai_effort(cfg.effort, allowed, true);
+                reasoning_payload = Some(json!({
+                    "effort": eff_str,
+                    "summary": "auto",
+                }));
+            }
+        }
+        _ => {}
+    }
+
+    let mut body = json!({
+        "model": model,
+        "stream": request.stream,
+        "input": input_items,
+        "max_output_tokens": max_output_tokens,
+    });
+
+    if let Some(obj) = body.as_object_mut() {
+        if !instructions_parts.is_empty() {
+            obj.insert(
+                "instructions".to_string(),
+                Value::String(instructions_parts.join("\n\n")),
+            );
+        }
+        if let Some(reasoning) = reasoning_payload {
+            obj.insert("reasoning".to_string(), reasoning);
+        }
+        let allow_temperature = !reasoning_active && entry.is_some_and(|e| e.supports_temperature);
+        if allow_temperature && let Some(temp) = request.temperature {
+            obj.insert("temperature".to_string(), json!(temp));
+        }
+        if !request.tools.is_empty() {
+            // Responses API uses a flat function tool definition (no nested `function` wrapper).
+            let tools: Vec<Value> = request
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema,
+                    })
+                })
+                .collect();
+            obj.insert("tools".to_string(), Value::Array(tools));
+        }
+    }
+
+    Ok(AiHttpRequest {
+        method: HttpMethod::Post,
+        url,
+        headers: vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("authorization".to_string(), format!("Bearer {api_key}")),
+        ],
+        body,
+    })
+}
+
+fn map_openai_effort(
+    effort: ThinkingEffort,
+    allowed: Option<&[ThinkingEffort]>,
+    allow_none: bool,
+) -> &'static str {
+    let clamped = if let Some(list) = allowed
+        && !list.is_empty()
+        && !list.contains(&effort)
+    {
+        match effort {
+            ThinkingEffort::Off if allow_none && list.contains(&ThinkingEffort::Off) => {
+                ThinkingEffort::Off
+            }
+            ThinkingEffort::Off | ThinkingEffort::Minimal | ThinkingEffort::Low => {
+                if list.contains(&ThinkingEffort::Low) {
+                    ThinkingEffort::Low
+                } else {
+                    list[0]
+                }
+            }
+            ThinkingEffort::XHigh | ThinkingEffort::Max => {
+                if list.contains(&ThinkingEffort::High) {
+                    ThinkingEffort::High
+                } else {
+                    *list.last().unwrap_or(&ThinkingEffort::Medium)
+                }
+            }
+            ThinkingEffort::Medium | ThinkingEffort::High => {
+                if list.contains(&ThinkingEffort::Medium) {
+                    ThinkingEffort::Medium
+                } else {
+                    list[0]
+                }
+            }
+        }
+    } else {
+        effort
+    };
+
+    match clamped {
+        ThinkingEffort::Off if allow_none => "none",
+        ThinkingEffort::Off | ThinkingEffort::Minimal | ThinkingEffort::Low => "low",
+        ThinkingEffort::Medium => "medium",
+        ThinkingEffort::High => "high",
+        ThinkingEffort::XHigh => "xhigh",
+        ThinkingEffort::Max => "max",
+    }
+}
+
+/// Google Gemini `streamGenerateContent` / `generateContent` API provider.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GeminiProvider;
 
-impl AiProvider for GeminiProvider {
-    fn kind(&self) -> AiProviderKind {
-        AiProviderKind::Gemini
+impl HttpAiProvider for GeminiProvider {
+    fn http_kind(&self) -> HttpProviderKind {
+        HttpProviderKind::Gemini
     }
 
     fn build_request(
         &self,
-        config: &ApiProviderConfig,
+        config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
     ) -> DcResult<AiHttpRequest> {
-        config.validate()?;
         let key = require_api_key("Gemini", api_key)?;
         let model = resolve_model(config, request);
+        let catalog = embedded_model_catalog();
+        let entry = catalog.find_model(AiProviderKind::Gemini, model);
+        let max_output_tokens =
+            catalog.resolve_max_tokens_for(AiProviderKind::Gemini, model, request.max_tokens);
+
         let action = if request.stream {
             "streamGenerateContent?alt=sse"
         } else {
@@ -321,22 +777,24 @@ impl AiProvider for GeminiProvider {
         };
         let url = format!(
             "{}/v1beta/models/{model}:{action}",
-            config.base_url.trim_end_matches('/')
+            config.base_url().trim_end_matches('/')
         );
 
         let mut contents = Vec::with_capacity(request.messages.len());
         let mut inline_system = Vec::new();
         for msg in &request.messages {
             match msg.role {
-                ChatRole::System => inline_system.push(msg.content.as_str()),
-                ChatRole::User => contents.push(json!({
-                    "role": "user",
-                    "parts": [{ "text": msg.content }],
-                })),
-                ChatRole::Assistant => contents.push(json!({
-                    "role": "model",
-                    "parts": [{ "text": msg.content }],
-                })),
+                ChatRole::System => {
+                    if !msg.content.trim().is_empty() {
+                        inline_system.push(msg.content.as_str());
+                    }
+                }
+                ChatRole::User => {
+                    contents.push(serialize_gemini_message("user", msg));
+                }
+                ChatRole::Assistant => {
+                    contents.push(serialize_gemini_message("model", msg));
+                }
             }
         }
 
@@ -351,32 +809,98 @@ impl AiProvider for GeminiProvider {
         let mut body = json!({
             "contents": contents,
         });
-        if !system_parts.is_empty()
-            && let Some(obj) = body.as_object_mut()
-        {
-            obj.insert(
-                "systemInstruction".to_string(),
-                json!({
-                    "parts": [{ "text": system_parts.join("\n\n") }]
-                }),
-            );
-        }
 
-        let mut gen_cfg = serde_json::Map::new();
-        if let Some(max_tokens) = request.max_tokens {
-            gen_cfg.insert("maxOutputTokens".to_string(), json!(max_tokens));
-        }
-        if let Some(temp) = request.temperature {
-            gen_cfg.insert("temperature".to_string(), json!(temp));
-        }
-        if !gen_cfg.is_empty()
-            && let Some(obj) = body.as_object_mut()
-        {
+        if let Some(obj) = body.as_object_mut() {
+            if let Some(cached_name) = request
+                .gemini_cached_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(
+                    "cachedContent".to_string(),
+                    Value::String(cached_name.to_string()),
+                );
+            }
+            if !system_parts.is_empty() {
+                obj.insert(
+                    "systemInstruction".to_string(),
+                    json!({
+                        "parts": [{ "text": system_parts.join("\n\n") }]
+                    }),
+                );
+            }
+
+            let mut gen_cfg = serde_json::Map::new();
+            gen_cfg.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
+            if entry.is_none_or(|e| e.supports_temperature)
+                && let Some(temp) = request.temperature
+            {
+                gen_cfg.insert("temperature".to_string(), json!(temp));
+            }
+
+            let thinking_mode = entry
+                .map(|e| e.thinking_mode)
+                .unwrap_or(ModelThinkingMode::GeminiThinkingLevel);
+            if let Some(cfg) = request.thinking.as_ref()
+                && cfg.enabled
+                && cfg.effort != ThinkingEffort::Off
+            {
+                match thinking_mode {
+                    ModelThinkingMode::GeminiThinkingLevel => {
+                        let level = map_gemini_thinking_level(cfg.effort);
+                        gen_cfg.insert(
+                            "thinkingConfig".to_string(),
+                            json!({
+                                "thinkingLevel": level,
+                                "includeThoughts": true,
+                            }),
+                        );
+                    }
+                    ModelThinkingMode::GeminiThinkingBudget => {
+                        let budget = cfg.budget_tokens.unwrap_or(match cfg.effort {
+                            ThinkingEffort::Minimal | ThinkingEffort::Low => 1024,
+                            ThinkingEffort::Medium => 4096,
+                            ThinkingEffort::High | ThinkingEffort::XHigh | ThinkingEffort::Max => {
+                                8192
+                            }
+                            ThinkingEffort::Off => 0,
+                        });
+                        gen_cfg.insert(
+                            "thinkingConfig".to_string(),
+                            json!({
+                                "thinkingBudget": budget,
+                                "includeThoughts": true,
+                            }),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
             obj.insert("generationConfig".to_string(), Value::Object(gen_cfg));
+
+            if !request.tools.is_empty() {
+                let decls: Vec<Value> = request
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema,
+                        })
+                    })
+                    .collect();
+                obj.insert(
+                    "tools".to_string(),
+                    json!([{ "functionDeclarations": decls }]),
+                );
+            }
         }
 
         Ok(AiHttpRequest {
-            method: "POST".to_string(),
+            method: HttpMethod::Post,
             url,
             headers: vec![
                 ("content-type".to_string(), "application/json".to_string()),
@@ -385,84 +909,102 @@ impl AiProvider for GeminiProvider {
             body,
         })
     }
+}
 
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
-        let trimmed = data.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        if trimmed == "[DONE]" {
-            return Ok(Some(AiStreamChunk {
-                delta_text: String::new(),
-                done: true,
-                finish_reason: Some("STOP".to_string()),
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: None,
-            }));
-        }
-        let val: Value = parse_json_payload("Gemini", trimmed)?;
-        if let Some(err_msg) = val
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-        {
-            return Err(DcError::new(
-                DcErrorCode::Internal,
-                redact_secrets_in_text(err_msg),
-            ));
-        }
+fn serialize_gemini_message(role: &str, msg: &ChatMessage) -> Value {
+    if msg.blocks.is_empty() {
+        return json!({
+            "role": role,
+            "parts": [{ "text": msg.content }],
+        });
+    }
 
-        let candidate = val
-            .get("candidates")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first());
-
-        let mut delta_text = String::new();
-        if let Some(parts) = candidate
-            .and_then(|c| c.get("content"))
-            .and_then(|c| c.get("parts"))
-            .and_then(Value::as_array)
-        {
-            for part in parts {
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    delta_text.push_str(text);
+    let mut parts = Vec::with_capacity(msg.blocks.len());
+    for block in &msg.blocks {
+        match block {
+            ChatContentBlock::Text { text } => {
+                if !text.is_empty() {
+                    parts.push(json!({ "text": text }));
                 }
             }
+            ChatContentBlock::Thinking {
+                thinking,
+                signature,
+            } => {
+                let mut part = json!({
+                    "thought": true,
+                    "text": thinking,
+                });
+                if let Some(sig) = signature.as_deref()
+                    && let Some(map) = part.as_object_mut()
+                {
+                    map.insert(
+                        "thoughtSignature".to_string(),
+                        Value::String(sig.to_string()),
+                    );
+                }
+                parts.push(part);
+            }
+            ChatContentBlock::ToolUse {
+                name,
+                input,
+                thought_signature,
+                ..
+            } => {
+                let mut part = json!({
+                    "functionCall": {
+                        "name": name,
+                        "args": input,
+                    }
+                });
+                if let Some(sig) = thought_signature.as_deref()
+                    && let Some(map) = part.as_object_mut()
+                {
+                    map.insert(
+                        "thoughtSignature".to_string(),
+                        Value::String(sig.to_string()),
+                    );
+                }
+                parts.push(part);
+            }
+            ChatContentBlock::ToolResult {
+                tool_use_id,
+                tool_name,
+                content,
+                ..
+            } => {
+                let fn_name = tool_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(tool_use_id.as_str());
+                parts.push(json!({
+                    "functionResponse": {
+                        "name": fn_name,
+                        "response": { "result": content },
+                    }
+                }));
+            }
+            ChatContentBlock::RedactedThinking { .. } => {}
         }
+    }
 
-        let finish_reason = candidate
-            .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str)
-            .filter(|reason| !reason.is_empty())
-            .map(ToOwned::to_owned);
+    if parts.is_empty() {
+        parts.push(json!({ "text": msg.content }));
+    }
 
-        let usage_meta = val.get("usageMetadata");
-        let input_tokens = usage_meta
-            .and_then(|u| u.get("promptTokenCount"))
-            .and_then(Value::as_u64);
-        let output_tokens = usage_meta
-            .and_then(|u| u.get("candidatesTokenCount"))
-            .and_then(Value::as_u64);
-        let usage_tokens = usage_meta
-            .and_then(|u| u.get("totalTokenCount"))
-            .and_then(Value::as_u64);
+    json!({
+        "role": role,
+        "parts": parts,
+    })
+}
 
-        let done = finish_reason.is_some();
-        if delta_text.is_empty() && !done && usage_tokens.is_none() {
-            return Ok(None);
-        }
-
-        Ok(Some(AiStreamChunk {
-            delta_text,
-            done,
-            finish_reason,
-            usage_tokens,
-            input_tokens,
-            output_tokens,
-            estimated_cost_usd: None,
-        }))
+fn map_gemini_thinking_level(effort: ThinkingEffort) -> &'static str {
+    match effort {
+        ThinkingEffort::Off | ThinkingEffort::Minimal => "MINIMAL",
+        ThinkingEffort::Low => "LOW",
+        ThinkingEffort::Medium => "MEDIUM",
+        ThinkingEffort::High => "HIGH",
+        ThinkingEffort::XHigh | ThinkingEffort::Max => "XHIGH",
     }
 }
 
@@ -470,194 +1012,37 @@ impl AiProvider for GeminiProvider {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalOpenAiProvider;
 
-impl AiProvider for LocalOpenAiProvider {
-    fn kind(&self) -> AiProviderKind {
-        AiProviderKind::LocalOpenAi
+impl HttpAiProvider for LocalOpenAiProvider {
+    fn http_kind(&self) -> HttpProviderKind {
+        HttpProviderKind::LocalOpenAi
     }
 
     fn build_request(
         &self,
-        config: &ApiProviderConfig,
+        config: &HttpProviderConfig,
         request: &AiChatRequest,
         api_key: Option<&str>,
     ) -> DcResult<AiHttpRequest> {
-        config.validate()?;
         let optional_key = api_key.filter(|k| !k.trim().is_empty());
-        build_openai_compatible_request(config, request, optional_key)
-    }
-
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
-        let trimmed = data.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        if trimmed == "[DONE]" {
-            return Ok(Some(AiStreamChunk {
-                delta_text: String::new(),
-                done: true,
-                finish_reason: Some("stop".to_string()),
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: None,
-            }));
-        }
-        let val: Value = parse_json_payload("LocalOpenAi", trimmed)?;
-        // Support OpenAI SSE shape first (`choices[0].delta.content`).
-        if val.get("choices").is_some() {
-            return parse_openai_value(&val);
-        }
-        // Fallback for native Ollama JSON-line shape (`message.content` + `done`).
-        let delta_text = val
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let done = val.get("done").and_then(Value::as_bool).unwrap_or(false);
-        let finish_reason = val
-            .get("done_reason")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| if done { Some("stop".to_string()) } else { None });
-        let input_tokens = val.get("prompt_eval_count").and_then(Value::as_u64);
-        let output_tokens = val.get("eval_count").and_then(Value::as_u64);
-        let usage_tokens = match (input_tokens, output_tokens) {
-            (Some(i), Some(o)) => Some(i.saturating_add(o)),
-            (None, Some(o)) => Some(o),
-            (Some(i), None) => Some(i),
-            (None, None) => None,
-        };
-
-        if delta_text.is_empty() && !done && usage_tokens.is_none() {
-            return Ok(None);
-        }
-
-        Ok(Some(AiStreamChunk {
-            delta_text,
-            done,
-            finish_reason,
-            usage_tokens,
-            input_tokens,
-            output_tokens,
-            estimated_cost_usd: None,
-        }))
+        build_openai_chat_completions_request(config, request, optional_key, false)
     }
 }
 
-/// Local Claude Code CLI provider authenticated via `claude auth login` (browser OAuth).
+/// Instantiates the concrete [`HttpAiProvider`] implementation for a given [`HttpProviderKind`].
 ///
-/// Chat streaming runs through [`crate::claude_cli::stream_claude_cli_chat`] rather than raw HTTP;
-/// this `AiProvider` implementation exposes the sanitized descriptor and NDJSON parser uniformly.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ClaudeCodeCliProvider;
-
-impl AiProvider for ClaudeCodeCliProvider {
-    fn kind(&self) -> AiProviderKind {
-        AiProviderKind::ClaudeCodeCli
-    }
-
-    fn build_request(
-        &self,
-        config: &ApiProviderConfig,
-        request: &AiChatRequest,
-        _api_key: Option<&str>,
-    ) -> DcResult<AiHttpRequest> {
-        config.validate()?;
-        let model = resolve_model(config, request);
-        let (system_prompt, user_prompt) = build_claude_cli_prompts(request);
-        Ok(AiHttpRequest {
-            method: "CLI".to_string(),
-            url: config.base_url.clone(),
-            headers: Vec::new(),
-            body: json!({
-                "model": model,
-                "system": system_prompt,
-                "prompt": user_prompt,
-                "stream": request.stream,
-            }),
-        })
-    }
-
-    fn parse_sse_data(&self, data: &str) -> DcResult<Option<AiStreamChunk>> {
-        let Some(event) = parse_claude_stream_json_line(data) else {
-            return Ok(None);
-        };
-        match event {
-            ClaudeStreamEvent::MessageStart => Ok(None),
-            ClaudeStreamEvent::Delta { text } => Ok(Some(AiStreamChunk {
-                delta_text: text,
-                done: false,
-                finish_reason: None,
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: None,
-            })),
-            ClaudeStreamEvent::AssistantMessage {
-                text,
-                input_tokens,
-                output_tokens,
-            } => Ok(Some(AiStreamChunk {
-                delta_text: text,
-                done: false,
-                finish_reason: None,
-                usage_tokens: None,
-                input_tokens,
-                output_tokens,
-                estimated_cost_usd: None,
-            })),
-            ClaudeStreamEvent::Result {
-                text,
-                is_error,
-                input_tokens,
-                output_tokens,
-                total_cost_usd,
-                stop_reason,
-            } => {
-                if is_error {
-                    return Err(DcError::new(
-                        DcErrorCode::PermissionDenied,
-                        redact_secrets_in_text(
-                            text.as_deref()
-                                .unwrap_or("Claude Code CLI returned an error"),
-                        ),
-                    ));
-                }
-                let usage_tokens = match (input_tokens, output_tokens) {
-                    (Some(i), Some(o)) => Some(i.saturating_add(o)),
-                    (Some(i), None) => Some(i),
-                    (None, Some(o)) => Some(o),
-                    (None, None) => None,
-                };
-                Ok(Some(AiStreamChunk {
-                    delta_text: text.unwrap_or_default(),
-                    done: true,
-                    finish_reason: stop_reason.or_else(|| Some("stop".to_string())),
-                    usage_tokens,
-                    input_tokens,
-                    output_tokens,
-                    estimated_cost_usd: total_cost_usd,
-                }))
-            }
-        }
-    }
-}
-
-/// Instantiates the concrete `AiProvider` implementation for a given `AiProviderKind`.
-pub fn provider_for_kind(kind: AiProviderKind) -> Box<dyn AiProvider> {
+/// Exhaustive over HTTP kinds only; CLI providers cannot be passed here at compile time.
+pub fn http_provider_for_kind(kind: HttpProviderKind) -> Box<dyn HttpAiProvider> {
     match kind {
-        AiProviderKind::ClaudeCodeCli => Box::new(ClaudeCodeCliProvider),
-        AiProviderKind::Anthropic => Box::new(AnthropicProvider),
-        AiProviderKind::OpenAi => Box::new(OpenAiProvider),
-        AiProviderKind::Gemini => Box::new(GeminiProvider),
-        AiProviderKind::LocalOpenAi => Box::new(LocalOpenAiProvider),
+        HttpProviderKind::Anthropic => Box::new(AnthropicProvider),
+        HttpProviderKind::OpenAi => Box::new(OpenAiProvider),
+        HttpProviderKind::Gemini => Box::new(GeminiProvider),
+        HttpProviderKind::LocalOpenAi => Box::new(LocalOpenAiProvider),
     }
 }
 
-fn resolve_model<'a>(config: &'a ApiProviderConfig, request: &'a AiChatRequest) -> &'a str {
+fn resolve_model<'a>(config: &'a HttpProviderConfig, request: &'a AiChatRequest) -> &'a str {
     if request.model.trim().is_empty() {
-        config.model.as_str()
+        config.model()
     } else {
         request.model.as_str()
     }
@@ -670,18 +1055,26 @@ fn require_api_key<'a>(provider_name: &str, api_key: Option<&'a str>) -> DcResul
         .ok_or_else(|| {
             DcError::new(
                 DcErrorCode::PermissionDenied,
-                format!("Missing API key for {provider_name}; configure its environment variable or OS keyring entry"),
+                format!(
+                    "Missing API key for {provider_name}; configure its environment variable or OS keyring entry"
+                ),
             )
         })
 }
 
-fn build_openai_compatible_request(
-    config: &ApiProviderConfig,
+fn build_openai_chat_completions_request(
+    config: &HttpProviderConfig,
     request: &AiChatRequest,
     api_key: Option<&str>,
+    is_openai_cloud: bool,
 ) -> DcResult<AiHttpRequest> {
     let model = resolve_model(config, request);
-    let trimmed_base = config.base_url.trim_end_matches('/');
+    let catalog = embedded_model_catalog();
+    let provider_kind = config.http_kind().as_provider_kind();
+    let entry = catalog.find_model(provider_kind, model);
+    let max_tokens = catalog.resolve_max_tokens_for(provider_kind, model, request.max_tokens);
+
+    let trimmed_base = config.base_url().trim_end_matches('/');
     let url = if trimmed_base.ends_with("/v1") {
         format!("{trimmed_base}/chat/completions")
     } else {
@@ -696,15 +1089,83 @@ fn build_openai_compatible_request(
         }));
     }
     for msg in &request.messages {
-        let role = match msg.role {
-            ChatRole::System => "system",
-            ChatRole::User => "user",
-            ChatRole::Assistant => "assistant",
-        };
-        messages.push(json!({
-            "role": role,
-            "content": msg.content,
-        }));
+        match msg.role {
+            ChatRole::System => {
+                messages.push(json!({
+                    "role": "system",
+                    "content": msg.content,
+                }));
+            }
+            ChatRole::User => {
+                if msg.blocks.is_empty() {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": msg.content,
+                    }));
+                } else {
+                    for block in &msg.blocks {
+                        match block {
+                            ChatContentBlock::Text { text } if !text.is_empty() => {
+                                messages.push(json!({ "role": "user", "content": text }));
+                            }
+                            ChatContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                ..
+                            } => {
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": tool_use_id,
+                                    "content": content,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            ChatRole::Assistant => {
+                if msg.blocks.is_empty() {
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": msg.content,
+                    }));
+                } else {
+                    let mut text_parts = Vec::new();
+                    let mut tool_calls = Vec::new();
+                    for block in &msg.blocks {
+                        match block {
+                            ChatContentBlock::Text { text } if !text.is_empty() => {
+                                text_parts.push(text.as_str());
+                            }
+                            ChatContentBlock::ToolUse {
+                                id, name, input, ..
+                            } => {
+                                tool_calls.push(json!({
+                                    "id": id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": input.to_string(),
+                                    }
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut obj = json!({
+                        "role": "assistant",
+                        "content": if text_parts.is_empty() { Value::Null } else { Value::String(text_parts.join("")) },
+                    });
+                    if !tool_calls.is_empty()
+                        && let Some(map) = obj.as_object_mut()
+                    {
+                        map.insert("tool_calls".to_string(), Value::Array(tool_calls));
+                    }
+                    messages.push(obj);
+                }
+            }
+        }
     }
 
     let mut body = json!({
@@ -712,24 +1173,44 @@ fn build_openai_compatible_request(
         "stream": request.stream,
         "messages": messages,
     });
-    if request.stream
-        && config.kind == AiProviderKind::OpenAi
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert(
-            "stream_options".to_string(),
-            json!({ "include_usage": true }),
-        );
-    }
-    if let Some(max_tokens) = request.max_tokens
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert("max_tokens".to_string(), json!(max_tokens));
-    }
-    if let Some(temp) = request.temperature
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert("temperature".to_string(), json!(temp));
+    if let Some(obj) = body.as_object_mut() {
+        if request.stream && is_openai_cloud {
+            obj.insert(
+                "stream_options".to_string(),
+                json!({ "include_usage": true }),
+            );
+        }
+        // OpenAI cloud Chat Completions uses `max_completion_tokens`; local Ollama/vLLM uses `max_tokens`.
+        let limit_key = if is_openai_cloud {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        obj.insert(limit_key.to_string(), json!(max_tokens));
+
+        if entry.is_none_or(|e| e.supports_temperature)
+            && let Some(temp) = request.temperature
+        {
+            obj.insert("temperature".to_string(), json!(temp));
+        }
+
+        if !request.tools.is_empty() {
+            let openai_tools: Vec<Value> = request
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.input_schema,
+                        }
+                    })
+                })
+                .collect();
+            obj.insert("tools".to_string(), Value::Array(openai_tools));
+        }
     }
 
     let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
@@ -738,481 +1219,49 @@ fn build_openai_compatible_request(
     }
 
     Ok(AiHttpRequest {
-        method: "POST".to_string(),
+        method: HttpMethod::Post,
         url,
         headers,
         body,
     })
 }
 
-fn parse_json_payload(provider: &str, trimmed: &str) -> DcResult<Value> {
-    serde_json::from_str(trimmed).map_err(|err| {
-        DcError::new(
-            DcErrorCode::InvalidInput,
-            format!("Invalid {provider} SSE JSON payload: {err}"),
-        )
-    })
-}
-
-fn parse_openai_sse_data(provider: &str, data: &str) -> DcResult<Option<AiStreamChunk>> {
-    let trimmed = data.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed == "[DONE]" {
-        return Ok(Some(AiStreamChunk {
-            delta_text: String::new(),
-            done: true,
-            finish_reason: Some("stop".to_string()),
-            usage_tokens: None,
-            input_tokens: None,
-            output_tokens: None,
-            estimated_cost_usd: None,
-        }));
-    }
-    let val: Value = parse_json_payload(provider, trimmed)?;
-    parse_openai_value(&val)
-}
-
-fn parse_openai_value(val: &Value) -> DcResult<Option<AiStreamChunk>> {
-    if let Some(err_msg) = val
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-    {
-        return Err(DcError::new(
-            DcErrorCode::Internal,
-            redact_secrets_in_text(err_msg),
-        ));
-    }
-
-    let choice = val
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first());
-
-    let delta_text = choice
-        .and_then(|c| c.get("delta"))
-        .and_then(|d| d.get("content"))
-        .and_then(Value::as_str)
-        .or_else(|| {
-            choice
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("")
-        .to_string();
-
-    let finish_reason = choice
-        .and_then(|c| c.get("finish_reason"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
-    let usage = val.get("usage");
-    let input_tokens = usage
-        .and_then(|u| u.get("prompt_tokens"))
-        .and_then(Value::as_u64);
-    let output_tokens = usage
-        .and_then(|u| u.get("completion_tokens"))
-        .and_then(Value::as_u64);
-    let usage_tokens = usage
-        .and_then(|u| u.get("total_tokens"))
-        .and_then(Value::as_u64)
-        .or_else(|| match (input_tokens, output_tokens) {
-            (Some(i), Some(o)) => Some(i.saturating_add(o)),
-            _ => None,
-        });
-
-    if delta_text.is_empty() && finish_reason.is_none() && usage_tokens.is_none() {
-        return Ok(None);
-    }
-
-    Ok(Some(AiStreamChunk {
-        delta_text,
-        done: false,
-        finish_reason,
-        usage_tokens,
-        input_tokens,
-        output_tokens,
-        estimated_cost_usd: None,
-    }))
-}
-
-/// Parses a complete non-streaming JSON response from any supported provider into a final [`AiStreamChunk`].
-pub fn parse_non_stream_response(kind: AiProviderKind, val: &Value) -> DcResult<AiStreamChunk> {
-    if let Some(err_msg) = val
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-    {
-        return Err(DcError::new(
-            DcErrorCode::Internal,
-            redact_secrets_in_text(err_msg),
-        ));
-    }
-
-    match kind {
-        AiProviderKind::ClaudeCodeCli => {
-            let text = val
-                .get("result")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            Ok(AiStreamChunk {
-                delta_text: text,
-                done: true,
-                finish_reason: Some("stop".to_string()),
-                usage_tokens: None,
-                input_tokens: None,
-                output_tokens: None,
-                estimated_cost_usd: val.get("total_cost_usd").and_then(Value::as_f64),
-            })
-        }
-        AiProviderKind::Anthropic => {
-            let mut text = String::new();
-            if let Some(blocks) = val.get("content").and_then(Value::as_array) {
-                for block in blocks {
-                    if let Some(t) = block.get("text").and_then(Value::as_str) {
-                        text.push_str(t);
-                    }
-                }
-            }
-            let input_tokens = val
-                .get("usage")
-                .and_then(|u| u.get("input_tokens"))
-                .and_then(Value::as_u64);
-            let output_tokens = val
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64);
-            let usage_tokens = match (input_tokens, output_tokens) {
-                (Some(i), Some(o)) => Some(i.saturating_add(o)),
-                (_, Some(o)) => Some(o),
-                (Some(i), None) => Some(i),
-                _ => None,
-            };
-            let finish_reason = val
-                .get("stop_reason")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            Ok(AiStreamChunk {
-                delta_text: text,
-                done: true,
-                finish_reason,
-                usage_tokens,
-                input_tokens,
-                output_tokens,
-                estimated_cost_usd: None,
-            })
-        }
-        AiProviderKind::OpenAi | AiProviderKind::LocalOpenAi => {
-            if let Some(chunk) = parse_openai_value(val)? {
-                return Ok(AiStreamChunk {
-                    done: true,
-                    ..chunk
-                });
-            }
-            // Fallback for native Ollama JSON response (`message.content`)
-            let text = val
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let input_tokens = val.get("prompt_eval_count").and_then(Value::as_u64);
-            let output_tokens = val.get("eval_count").and_then(Value::as_u64);
-            let usage_tokens = match (input_tokens, output_tokens) {
-                (Some(i), Some(o)) => Some(i.saturating_add(o)),
-                (_, Some(o)) => Some(o),
-                (Some(i), None) => Some(i),
-                _ => None,
-            };
-            Ok(AiStreamChunk {
-                delta_text: text,
-                done: true,
-                finish_reason: val
-                    .get("done_reason")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .or_else(|| Some("stop".to_string())),
-                usage_tokens,
-                input_tokens,
-                output_tokens,
-                estimated_cost_usd: None,
-            })
-        }
-        AiProviderKind::Gemini => {
-            let serialized = val.to_string();
-            let provider = GeminiProvider;
-            let mut chunk = provider
-                .parse_sse_data(&serialized)?
-                .unwrap_or(AiStreamChunk {
-                    delta_text: String::new(),
-                    done: true,
-                    finish_reason: Some("STOP".to_string()),
-                    usage_tokens: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    estimated_cost_usd: None,
-                });
-            chunk.done = true;
-            Ok(chunk)
-        }
-    }
-}
-
-/// Estimates USD cost for common provider models from input/output token counts.
+/// Estimates USD cost strictly from the versioned model catalog (zero substring guessing).
+///
+/// Returns `None` for any model not present in `crates/dc-ai/data/model-catalog.json`.
 pub fn estimate_cost_usd(
     model: &str,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
 ) -> Option<f64> {
-    let lower = model.trim().to_ascii_lowercase();
-    let (in_per_m, out_per_m) = if lower.contains("claude-opus") {
-        (15.0, 75.0)
-    } else if lower.contains("claude-sonnet") {
-        (3.0, 15.0)
-    } else if lower.contains("claude-haiku") {
-        (0.8, 4.0)
-    } else if lower.contains("gpt-5") || lower.contains("gpt-4.1") || lower.contains("gpt-4o") {
-        (2.5, 10.0)
-    } else if lower.contains("o4-mini") || lower.contains("mini") {
-        (1.1, 4.4)
-    } else if lower.contains("gemini-2.5-pro") {
-        (1.25, 10.0)
-    } else if lower.contains("gemini-2.5-flash") || lower.contains("flash") {
-        (0.15, 0.6)
-    } else {
-        // Local / unknown pricing models report 0.0 for local or None for unknown
-        return None;
+    let usage = AiUsageMetrics {
+        input_tokens,
+        output_tokens,
+        ..AiUsageMetrics::default()
     };
-
-    let i = input_tokens.unwrap_or(0) as f64;
-    let o = output_tokens.unwrap_or(0) as f64;
-    if i == 0.0 && o == 0.0 {
-        return None;
-    }
-    Some(((i * in_per_m) + (o * out_per_m)) / 1_000_000.0)
+    embedded_model_catalog().estimate_cost_for_usage(None, model, &usage)
 }
 
-/// Incremental SSE frame assembler shared across all direct API providers.
-///
-/// Properly buffers incomplete multi-byte UTF-8 sequences across TCP chunk boundaries so
-/// characters split mid-codepoint are never corrupted into U+FFFD replacement characters.
-pub struct SseStreamAssembler {
-    provider: Box<dyn AiProvider>,
-    utf8_pending: Vec<u8>,
-    buffer: String,
-    assembled_text: String,
-    done: bool,
-    finish_reason: Option<String>,
-    usage_tokens: Option<u64>,
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-}
-
-impl SseStreamAssembler {
-    pub fn new(kind: AiProviderKind) -> Self {
-        Self {
-            provider: provider_for_kind(kind),
-            utf8_pending: Vec::new(),
-            buffer: String::new(),
-            assembled_text: String::new(),
-            done: false,
-            finish_reason: None,
-            usage_tokens: None,
-            input_tokens: None,
-            output_tokens: None,
-        }
-    }
-
-    /// Feeds raw TCP/HTTP bytes while preserving incomplete trailing multi-byte UTF-8 sequences
-    /// until the remaining continuation bytes arrive in the next chunk.
-    pub fn push_bytes(&mut self, bytes: &[u8]) -> DcResult<Vec<AiStreamChunk>> {
-        if bytes.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.utf8_pending.extend_from_slice(bytes);
-        let mut decoded = String::new();
-
-        loop {
-            match std::str::from_utf8(&self.utf8_pending) {
-                Ok(valid) => {
-                    decoded.push_str(valid);
-                    self.utf8_pending.clear();
-                    break;
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        // Safe because `valid_up_to` is guaranteed to be a valid UTF-8 boundary.
-                        if let Ok(prefix) = std::str::from_utf8(&self.utf8_pending[..valid_up_to]) {
-                            decoded.push_str(prefix);
-                        }
-                        self.utf8_pending.drain(..valid_up_to);
-                    }
-                    match err.error_len() {
-                        Some(invalid_len) => {
-                            // Truly invalid byte sequence in stream: replace only the invalid bytes.
-                            decoded.push('\u{FFFD}');
-                            let drop_len = invalid_len.min(self.utf8_pending.len());
-                            self.utf8_pending.drain(..drop_len);
-                        }
-                        None => {
-                            // Incomplete trailing multi-byte UTF-8 codepoint: keep bytes for next chunk!
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if decoded.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.push_str(&decoded)
-    }
-
-    pub fn push_str(&mut self, chunk: &str) -> DcResult<Vec<AiStreamChunk>> {
-        let normalized = chunk.replace("\r\n", "\n");
-        self.buffer.push_str(&normalized);
-
-        let mut emitted = Vec::new();
-        while let Some(boundary) = self.buffer.find("\n\n") {
-            let frame = self.buffer[..boundary].to_string();
-            self.buffer.drain(..boundary + 2);
-            if let Some(parsed) = self.process_frame(&frame)? {
-                emitted.push(parsed);
-            }
-        }
-        Ok(emitted)
-    }
-
-    /// Flushes any trailing buffered bytes or frames (e.g., NDJSON or SSE frame without trailing blank line).
-    pub fn finish(&mut self) -> DcResult<Vec<AiStreamChunk>> {
-        let mut emitted = Vec::new();
-        if !self.utf8_pending.is_empty() {
-            let trailing_bytes = std::mem::take(&mut self.utf8_pending);
-            let lossy = String::from_utf8_lossy(&trailing_bytes).into_owned();
-            emitted.extend(self.push_str(&lossy)?);
-        }
-        let remaining = std::mem::take(&mut self.buffer);
-        let trimmed = remaining.trim();
-        if trimmed.is_empty() {
-            return Ok(emitted);
-        }
-        if let Some(parsed) = self.process_frame(trimmed)? {
-            emitted.push(parsed);
-        }
-        Ok(emitted)
-    }
-
-    pub fn assembled_text(&self) -> &str {
-        &self.assembled_text
-    }
-
-    pub fn is_done(&self) -> bool {
-        self.done
-    }
-
-    pub fn finish_reason(&self) -> Option<&str> {
-        self.finish_reason.as_deref()
-    }
-
-    pub fn usage_tokens(&self) -> Option<u64> {
-        self.usage_tokens
-    }
-
-    pub fn input_tokens(&self) -> Option<u64> {
-        self.input_tokens
-    }
-
-    pub fn output_tokens(&self) -> Option<u64> {
-        self.output_tokens
-    }
-
-    pub fn usage_metrics(&self, model: &str) -> AiUsageMetrics {
-        let total = self
-            .usage_tokens
-            .or_else(|| match (self.input_tokens, self.output_tokens) {
-                (Some(i), Some(o)) => Some(i.saturating_add(o)),
-                (_, Some(o)) => Some(o),
-                (Some(i), None) => Some(i),
-                _ => None,
-            });
-        AiUsageMetrics {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-            total_tokens: total,
-            estimated_cost_usd: estimate_cost_usd(model, self.input_tokens, self.output_tokens),
-        }
-    }
-
-    fn process_frame(&mut self, frame: &str) -> DcResult<Option<AiStreamChunk>> {
-        let mut data_lines = Vec::new();
-        let mut raw_json_lines = Vec::new();
-
-        for line in frame.lines() {
-            let trimmed_line = line.trim();
-            if trimmed_line.is_empty() || trimmed_line.starts_with(':') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("data:") {
-                data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
-            } else if line.starts_with("event:")
-                || line.starts_with("id:")
-                || line.starts_with("retry:")
-            {
-                continue;
-            } else if trimmed_line.starts_with('{') {
-                raw_json_lines.push(trimmed_line);
-            }
-        }
-
-        let payload = if !data_lines.is_empty() {
-            data_lines.join("\n")
-        } else if !raw_json_lines.is_empty() {
-            raw_json_lines.join("\n")
-        } else {
-            return Ok(None);
-        };
-
-        let Some(chunk) = self.provider.parse_sse_data(&payload)? else {
-            return Ok(None);
-        };
-
-        if !chunk.delta_text.is_empty() {
-            self.assembled_text.push_str(&chunk.delta_text);
-        }
-        if chunk.done {
-            self.done = true;
-        }
-        if let Some(reason) = &chunk.finish_reason {
-            self.finish_reason = Some(reason.clone());
-        }
-        if let Some(tokens) = chunk.input_tokens {
-            self.input_tokens = Some(tokens);
-        }
-        if let Some(tokens) = chunk.output_tokens {
-            self.output_tokens = Some(tokens);
-        }
-        if let Some(tokens) = chunk.usage_tokens {
-            self.usage_tokens = Some(tokens);
-        }
-
-        Ok(Some(chunk))
-    }
+/// Estimates USD cost from full usage metrics (including cache read/write & thinking tokens)
+/// strictly via the versioned model catalog.
+pub fn estimate_cost_for_usage(
+    kind: Option<AiProviderKind>,
+    model: &str,
+    usage: &AiUsageMetrics,
+) -> Option<f64> {
+    embedded_model_catalog().estimate_cost_for_usage(kind, model, usage)
 }
 
 /// Built-in provider descriptor for locally authenticated Claude Code CLI (`claude auth login`).
 pub fn default_claude_code_cli_provider() -> ApiProviderConfig {
+    let catalog = embedded_model_catalog();
     ApiProviderConfig {
         id: "claude-code-cli".to_string(),
         kind: AiProviderKind::ClaudeCodeCli,
         label: "Claude Code (CLI / Login)".to_string(),
-        model: "sonnet".to_string(),
+        model: catalog
+            .default_model_for(AiProviderKind::ClaudeCodeCli)
+            .to_string(),
         base_url: "https://claude.ai".to_string(),
         api_key_env_var: None,
         enabled: true,
@@ -1326,6 +1375,7 @@ pub fn provider_credential_statuses(
                 has_credentials,
                 ready,
                 credential_source,
+                capabilities: cfg.kind.capabilities(),
             }
         })
         .collect()
@@ -1378,20 +1428,25 @@ pub fn provider_credential_statuses_with_store(
                 has_credentials,
                 ready,
                 credential_source,
+                capabilities: cfg.kind.capabilities(),
             }
         })
         .collect()
 }
 
-/// Built-in default API provider configurations (zero raw API keys).
+/// Built-in default API provider configurations (zero raw API keys; model IDs come exclusively
+/// from `crates/dc-ai/data/model-catalog.json`).
 pub fn default_api_providers() -> Vec<ApiProviderConfig> {
+    let catalog = embedded_model_catalog();
     vec![
         default_claude_code_cli_provider(),
         ApiProviderConfig {
             id: "anthropic-claude".to_string(),
             kind: AiProviderKind::Anthropic,
             label: "Anthropic Claude".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
+            model: catalog
+                .default_model_for(AiProviderKind::Anthropic)
+                .to_string(),
             base_url: "https://api.anthropic.com".to_string(),
             api_key_env_var: Some("ANTHROPIC_API_KEY".to_string()),
             enabled: true,
@@ -1400,7 +1455,9 @@ pub fn default_api_providers() -> Vec<ApiProviderConfig> {
             id: "openai-gpt".to_string(),
             kind: AiProviderKind::OpenAi,
             label: "OpenAI ChatGPT / Codex".to_string(),
-            model: "gpt-5-codex".to_string(),
+            model: catalog
+                .default_model_for(AiProviderKind::OpenAi)
+                .to_string(),
             base_url: "https://api.openai.com".to_string(),
             api_key_env_var: Some("OPENAI_API_KEY".to_string()),
             enabled: true,
@@ -1409,7 +1466,9 @@ pub fn default_api_providers() -> Vec<ApiProviderConfig> {
             id: "google-gemini".to_string(),
             kind: AiProviderKind::Gemini,
             label: "Google Gemini".to_string(),
-            model: "gemini-2.5-pro".to_string(),
+            model: catalog
+                .default_model_for(AiProviderKind::Gemini)
+                .to_string(),
             base_url: "https://generativelanguage.googleapis.com".to_string(),
             api_key_env_var: Some("GEMINI_API_KEY".to_string()),
             enabled: true,
@@ -1418,7 +1477,9 @@ pub fn default_api_providers() -> Vec<ApiProviderConfig> {
             id: "local-ollama".to_string(),
             kind: AiProviderKind::LocalOpenAi,
             label: "Local Ollama".to_string(),
-            model: "qwen2.5-coder:14b".to_string(),
+            model: catalog
+                .default_model_for(AiProviderKind::LocalOpenAi)
+                .to_string(),
             base_url: "http://127.0.0.1:11434".to_string(),
             api_key_env_var: None,
             enabled: true,

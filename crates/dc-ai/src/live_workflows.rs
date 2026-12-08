@@ -8,13 +8,16 @@ use crate::agent::{
     ReviewCategory, ReviewSeverity, TerminalAiSuggestion, TokenBudgetSummary,
     classify_terminal_command_risk, estimate_tokens, redact_agent_secrets,
 };
+use crate::catalog::embedded_model_catalog;
+use crate::claude_cli::{stream_claude_cli_chat, stream_claude_cli_chat_with_options};
 use crate::mcp::McpClientManager;
 use crate::models::{
-    AiUsageMetrics, ApiProviderConfig, ChatMessage, ChatRole, ContextBundle, ContextItem,
-    ContextItemKind, InlineCodeResult, QuickAiActionKind,
+    AiStreamChunk, AiUsageMetrics, AiWorkflow, ApiProviderConfig, ChatContentBlock, ChatMessage,
+    ChatRole, ChatToolEvent, ChatToolEventStatus, ContextBundle, ContextItem, ContextItemKind,
+    HttpProviderConfig, InlineCodeResult, QuickAiActionKind, ResolvedAiRoute, ThinkingConfig,
 };
-use crate::providers::{AiChatRequest, build_quick_action_prompt};
-use crate::transport::{AiHttpTransport, CancellationHandle, LlmToolSpec};
+use crate::providers::{AiChatRequest, build_quick_action_prompt, collect_project_rule_files};
+use crate::transport::{AiHttpTransport, AiStreamResult, CancellationHandle, LlmToolSpec};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_index::WorkspaceIndexStore;
 use serde::{Deserialize, Serialize};
@@ -29,12 +32,19 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const MAX_AGENT_TURNS: usize = 8;
+const MAX_CHAT_TOOL_ROUNDS: usize = 6;
 const MAX_TOOL_OUTPUT_CHARS: usize = 12_000;
 const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 30;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 120;
 const MAX_LIST_FILES: usize = 200;
 const MAX_QA_CITATIONS: usize = 8;
 const MAX_SNIPPET_CHARS: usize = 200;
+
+/// Default system prompt used for AI Chat when the user has not provided a custom prompt.
+pub const DEFAULT_CHAT_SYSTEM_PROMPT: &str = "You are Dev Commander AI, a precise, grounded software engineering assistant embedded in the Dev Commander IDE. \
+Prefer concrete, accurate answers grounded in the workspace files and symbols. \
+When read-only workspace tools are available (`read_file`, `search_workspace`, `list_symbols`), inspect relevant code before making claims about symbols or behavior. \
+Never fabricate file contents you have not read.";
 
 /// Async approval callback invoked whenever the agent requests a non-auto-approved tool.
 pub type AsyncToolApprover =
@@ -85,13 +95,21 @@ where
         ));
     }
 
+    // Type-safe capability gate: CLI providers (e.g. ClaudeCodeCli) can never enter the HTTP agent loop.
+    let http_cfg =
+        HttpProviderConfig::try_from_for_workflow(provider_config, AiWorkflow::AgentLoop)?;
+
     let mut events: Vec<AgentEvent> = Vec::new();
     let mut blocked_tools: Vec<AgentToolKind> = Vec::new();
     let mut patches: Vec<AiFilePatch> = Vec::new();
     let mut total_input: u64 = 0;
     let mut total_output: u64 = 0;
+    let mut total_cache_create: u64 = 0;
+    let mut total_cache_read: u64 = 0;
+    let mut total_thinking: u64 = 0;
     let mut total_cost: f64 = 0.0;
     let mut has_cost = false;
+    let mut all_costs_known = true;
     let mut excluded_by_ignore: usize = 0;
     let mut redacted_secrets: usize = goal_redactions;
     let mut estimated_used_tokens: usize = estimate_tokens(&clean_goal);
@@ -155,12 +173,24 @@ where
         engine.workspace_trusted()
     );
 
-    let mut messages = vec![ChatMessage {
-        id: "agent-user-0".to_string(),
-        role: ChatRole::User,
-        content: clean_goal.clone(),
-        timestamp: String::new(),
-    }];
+    let mut messages = vec![ChatMessage::text(
+        "agent-user-0",
+        ChatRole::User,
+        clean_goal.clone(),
+        "",
+    )];
+
+    let catalog_entry = embedded_model_catalog()
+        .find_model(http_cfg.http_kind().as_provider_kind(), http_cfg.model());
+    let catalog_max_tokens = embedded_model_catalog()
+        .default_max_tokens_for(http_cfg.http_kind().as_provider_kind(), http_cfg.model());
+    let agent_thinking = catalog_entry
+        .filter(|e| e.thinking_mode != crate::catalog::ModelThinkingMode::None)
+        .map(|_| ThinkingConfig {
+            enabled: true,
+            effort: crate::models::ThinkingEffort::Medium,
+            budget_tokens: None,
+        });
 
     let mut final_summary = String::new();
     let mut turn_counter: usize = 0;
@@ -190,7 +220,14 @@ where
                     excluded_by_ignore,
                     redacted_secrets,
                 },
-                usage: finalize_usage(total_input, total_output, has_cost.then_some(total_cost)),
+                usage: finalize_usage_detailed(
+                    total_input,
+                    total_output,
+                    total_cache_create,
+                    total_cache_read,
+                    total_thinking,
+                    (has_cost && all_costs_known).then_some(total_cost),
+                ),
                 blocked_tools,
                 cancelled: true,
                 assistant_summary: "Cancelled by user.".to_string(),
@@ -202,19 +239,32 @@ where
             system_prompt: Some(system_prompt.clone()),
             messages: messages.clone(),
             context: ContextBundle::default(),
-            max_tokens: Some(4096),
+            tools: tools.clone(),
+            max_tokens: Some(catalog_max_tokens),
             temperature: Some(0.1),
-            stream: false,
+            thinking: agent_thinking.clone(),
+            enable_prompt_caching: true,
+            gemini_cached_content: None,
+            stream: true,
         };
 
+        let mut streamed_any_delta = false;
         let turn_output = match transport
-            .chat_with_tools(
-                provider_config,
+            .stream_chat_with_tools(
+                &http_cfg,
                 &chat_req,
                 &tools,
                 api_key,
                 Some(engine.ignore_rules()),
                 cancel,
+                |chunk| {
+                    if !chunk.delta_text.is_empty() {
+                        streamed_any_delta = true;
+                        push_event(AgentEvent::MessageDelta {
+                            text: chunk.delta_text,
+                        });
+                    }
+                },
             )
             .await
         {
@@ -235,10 +285,13 @@ where
                         excluded_by_ignore,
                         redacted_secrets,
                     },
-                    usage: finalize_usage(
+                    usage: finalize_usage_detailed(
                         total_input,
                         total_output,
-                        has_cost.then_some(total_cost),
+                        total_cache_create,
+                        total_cache_read,
+                        total_thinking,
+                        (has_cost && all_costs_known).then_some(total_cost),
                     ),
                     blocked_tools,
                     cancelled: true,
@@ -261,23 +314,40 @@ where
         if let Some(o) = turn_output.usage.output_tokens {
             total_output = total_output.saturating_add(o);
         }
+        if let Some(cc) = turn_output.usage.cache_creation_input_tokens {
+            total_cache_create = total_cache_create.saturating_add(cc);
+        }
+        if let Some(cr) = turn_output.usage.cache_read_input_tokens {
+            total_cache_read = total_cache_read.saturating_add(cr);
+        }
+        if let Some(th) = turn_output.usage.thinking_tokens {
+            total_thinking = total_thinking.saturating_add(th);
+        }
         if let Some(c) = turn_output.usage.estimated_cost_usd {
             total_cost += c;
             has_cost = true;
+        } else if turn_output.usage.total_tokens.unwrap_or(0) > 0 && !turn_output.usage.cost_known {
+            all_costs_known = false;
         }
 
         if !turn_output.assistant_text.trim().is_empty() {
             final_summary = turn_output.assistant_text.clone();
             estimated_used_tokens =
                 estimated_used_tokens.saturating_add(estimate_tokens(&turn_output.assistant_text));
-            push_event(AgentEvent::MessageDelta {
-                text: turn_output.assistant_text.clone(),
-            });
+            if !streamed_any_delta {
+                push_event(AgentEvent::MessageDelta {
+                    text: turn_output.assistant_text.clone(),
+                });
+            }
+        }
+
+        if !turn_output.assistant_text.is_empty() || !turn_output.content_blocks.is_empty() {
             messages.push(ChatMessage {
                 id: format!("agent-asst-{turn}"),
                 role: ChatRole::Assistant,
                 content: turn_output.assistant_text.clone(),
                 timestamp: String::new(),
+                blocks: turn_output.content_blocks.clone(),
             });
         }
 
@@ -286,6 +356,7 @@ where
         }
 
         let mut tool_results_summary = Vec::new();
+        let mut tool_result_blocks = Vec::new();
 
         for call_req in turn_output.tool_calls {
             let tool_kind = map_tool_name_to_kind(&call_req.name);
@@ -310,7 +381,14 @@ where
                     tool: tool_kind,
                     reason: reason.clone(),
                 });
-                tool_results_summary.push(format!("Tool `{}` BLOCKED: {reason}", call_req.name));
+                let msg = format!("Tool `{}` BLOCKED: {reason}", call_req.name);
+                tool_results_summary.push(msg.clone());
+                tool_result_blocks.push(ChatContentBlock::ToolResult {
+                    tool_use_id: call_req.id.clone(),
+                    tool_name: Some(call_req.name.clone()),
+                    content: msg,
+                    is_error: true,
+                });
                 continue;
             }
 
@@ -337,7 +415,14 @@ where
                     tool: tool_kind,
                     reason: reason.clone(),
                 });
-                tool_results_summary.push(format!("Tool `{}` REJECTED: {reason}", call_req.name));
+                let msg = format!("Tool `{}` REJECTED: {reason}", call_req.name);
+                tool_results_summary.push(msg.clone());
+                tool_result_blocks.push(ChatContentBlock::ToolResult {
+                    tool_use_id: call_req.id.clone(),
+                    tool_name: Some(call_req.name.clone()),
+                    content: msg,
+                    is_error: true,
+                });
                 continue;
             }
 
@@ -531,6 +616,12 @@ where
                     estimated_used_tokens =
                         estimated_used_tokens.saturating_add(estimate_tokens(&out));
                     tool_results_summary.push(format!("Tool `{}` result:\n{out}", call_req.name));
+                    tool_result_blocks.push(ChatContentBlock::ToolResult {
+                        tool_use_id: call_req.id.clone(),
+                        tool_name: Some(call_req.name.clone()),
+                        content: out,
+                        is_error: false,
+                    });
                 }
                 Err(err_msg) => {
                     call_record.blocked_reason = Some(err_msg.clone());
@@ -540,6 +631,12 @@ where
                         reason: err_msg.clone(),
                     });
                     tool_results_summary.push(format!("Tool `{}` error: {err_msg}", call_req.name));
+                    tool_result_blocks.push(ChatContentBlock::ToolResult {
+                        tool_use_id: call_req.id.clone(),
+                        tool_name: Some(call_req.name.clone()),
+                        content: err_msg,
+                        is_error: true,
+                    });
                 }
             }
         }
@@ -553,6 +650,7 @@ where
                 tool_results_summary.join("\n\n---\n\n")
             ),
             timestamp: String::new(),
+            blocks: tool_result_blocks,
         });
     }
 
@@ -612,11 +710,476 @@ where
             excluded_by_ignore,
             redacted_secrets,
         },
-        usage: finalize_usage(total_input, total_output, has_cost.then_some(total_cost)),
+        usage: finalize_usage_detailed(
+            total_input,
+            total_output,
+            total_cache_create,
+            total_cache_read,
+            total_thinking,
+            (has_cost && all_costs_known).then_some(total_cost),
+        ),
         blocked_tools,
         cancelled: false,
         assistant_summary: final_summary,
     })
+}
+
+/// Executes a streaming AI Chat turn with configurable system prompt, automatic workspace
+/// project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), catalog-driven output token limit,
+/// optional extended/adaptive thinking, and bounded read-only workspace tools
+/// (`read_file`, `search_workspace`, `list_symbols`).
+///
+/// Routes via [`ResolvedAiRoute`] so CLI providers use `stream_claude_cli_chat` and HTTP
+/// providers use `AiHttpTransport`.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_streaming_chat_with_read_tools<F>(
+    provider_config: &ApiProviderConfig,
+    model_override: &str,
+    api_key: Option<&str>,
+    messages: Vec<ChatMessage>,
+    mut context: ContextBundle,
+    custom_system_prompt: Option<&str>,
+    thinking: Option<ThinkingConfig>,
+    enable_read_tools: bool,
+    workspace_root: Option<&Path>,
+    index_db_path: Option<&Path>,
+    ignore_rules: Option<&AiIgnoreRules>,
+    transport: &AiHttpTransport,
+    cancel: &CancellationHandle,
+    mut on_chunk: F,
+) -> DcResult<AiStreamResult>
+where
+    F: FnMut(AiStreamChunk),
+{
+    let route = ResolvedAiRoute::for_workflow(provider_config, AiWorkflow::Chat)?;
+
+    // Merge workspace project rules (AGENTS.md / CLAUDE.md / GEMINI.md) when not already attached.
+    let has_rules = context
+        .items
+        .iter()
+        .any(|item| item.kind == ContextItemKind::ProjectRules);
+    if !has_rules
+        && let Some(ws) = workspace_root
+        && ws.is_dir()
+        && let Ok(rules_bundle) = collect_project_rule_files(ws)
+    {
+        for rule_item in rules_bundle.items {
+            context.add_item(rule_item);
+        }
+    }
+
+    let system_prompt = custom_system_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| DEFAULT_CHAT_SYSTEM_PROMPT.to_string());
+
+    let effective_model = if model_override.trim().is_empty() {
+        provider_config.model.as_str()
+    } else {
+        model_override.trim()
+    };
+    let catalog_max_tokens =
+        embedded_model_catalog().default_max_tokens_for(provider_config.kind, effective_model);
+
+    match route {
+        ResolvedAiRoute::Cli(cli_cfg) => {
+            let req = AiChatRequest {
+                model: model_override.to_string(),
+                system_prompt: Some(system_prompt),
+                messages,
+                context,
+                max_tokens: Some(catalog_max_tokens),
+                temperature: Some(0.2),
+                thinking,
+                enable_prompt_caching: true,
+                stream: true,
+                ..AiChatRequest::default()
+            };
+            if enable_read_tools {
+                stream_claude_cli_chat(
+                    cli_cfg.raw(),
+                    &req,
+                    workspace_root,
+                    ignore_rules,
+                    cancel,
+                    on_chunk,
+                )
+                .await
+            } else {
+                stream_claude_cli_chat_with_options(
+                    cli_cfg.raw(),
+                    &req,
+                    workspace_root,
+                    ignore_rules,
+                    false,
+                    cancel,
+                    on_chunk,
+                )
+                .await
+            }
+        }
+        ResolvedAiRoute::Http(http_cfg) => {
+            let tools_enabled = enable_read_tools && workspace_root.is_some_and(Path::is_dir);
+            if !tools_enabled {
+                let req = AiChatRequest {
+                    model: model_override.to_string(),
+                    system_prompt: Some(system_prompt),
+                    messages,
+                    context,
+                    max_tokens: Some(catalog_max_tokens),
+                    temperature: Some(0.2),
+                    thinking,
+                    enable_prompt_caching: true,
+                    stream: true,
+                    ..AiChatRequest::default()
+                };
+                return transport
+                    .stream_chat(&http_cfg, &req, api_key, ignore_rules, cancel, on_chunk)
+                    .await;
+            }
+
+            let ws_root = workspace_root.ok_or_else(|| {
+                DcError::new(
+                    DcErrorCode::InvalidPath,
+                    "Workspace root required for read-only chat tools",
+                )
+            })?;
+            let owned_ignore = match ignore_rules {
+                Some(rules) => rules.clone(),
+                None => AiIgnoreRules::load_from_workspace(ws_root).unwrap_or_default(),
+            };
+            let chat_tools = builtin_chat_read_tool_specs();
+
+            let mut history = messages;
+            let mut assembled_text = String::new();
+            let mut assembled_thinking = String::new();
+            let mut all_blocks = Vec::new();
+            let mut finish_reason: Option<String> = None;
+            let mut total_input: u64 = 0;
+            let mut total_output: u64 = 0;
+            let mut total_cache_create: u64 = 0;
+            let mut total_cache_read: u64 = 0;
+            let mut total_thinking: u64 = 0;
+            let mut total_cost: f64 = 0.0;
+            let mut has_cost = false;
+            let mut all_costs_known = true;
+            let mut excluded_by_ignore: usize = 0;
+            let mut redacted_secrets: usize = 0;
+
+            for round in 0..MAX_CHAT_TOOL_ROUNDS {
+                if cancel.is_cancelled() {
+                    let usage = finalize_usage_detailed(
+                        total_input,
+                        total_output,
+                        total_cache_create,
+                        total_cache_read,
+                        total_thinking,
+                        (has_cost && all_costs_known).then_some(total_cost),
+                    );
+                    on_chunk(AiStreamChunk {
+                        done: true,
+                        finish_reason: Some("cancelled".to_string()),
+                        usage_tokens: usage.total_tokens,
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                        cache_read_input_tokens: usage.cache_read_input_tokens,
+                        thinking_tokens: usage.thinking_tokens,
+                        estimated_cost_usd: usage.estimated_cost_usd,
+                        cost_known: Some(usage.cost_known),
+                        ..AiStreamChunk::default()
+                    });
+                    return Ok(AiStreamResult {
+                        text: assembled_text,
+                        thinking_text: assembled_thinking,
+                        content_blocks: all_blocks,
+                        finish_reason: Some("cancelled".to_string()),
+                        usage,
+                        cancelled: true,
+                        excluded_by_ignore,
+                        redacted_secrets,
+                    });
+                }
+
+                let req = AiChatRequest {
+                    model: model_override.to_string(),
+                    system_prompt: Some(system_prompt.clone()),
+                    messages: history.clone(),
+                    context: context.clone(),
+                    tools: chat_tools.clone(),
+                    max_tokens: Some(catalog_max_tokens),
+                    temperature: Some(0.2),
+                    thinking: thinking.clone(),
+                    enable_prompt_caching: true,
+                    stream: true,
+                    ..AiChatRequest::default()
+                };
+
+                let turn = match transport
+                    .stream_chat_with_tools(
+                        &http_cfg,
+                        &req,
+                        &chat_tools,
+                        api_key,
+                        Some(&owned_ignore),
+                        cancel,
+                        |mut chunk| {
+                            // Suppress intermediate `done = true` frames until the read-tool loop finishes.
+                            if chunk.done {
+                                chunk.done = false;
+                            }
+                            if !chunk.delta_text.is_empty()
+                                || chunk.delta_thinking.is_some()
+                                || chunk.thinking_signature.is_some()
+                                || chunk.redacted_thinking.is_some()
+                                || chunk.tool_call_delta.is_some()
+                            {
+                                on_chunk(chunk);
+                            }
+                        },
+                    )
+                    .await
+                {
+                    Ok(t) => t,
+                    Err(err) if err.code == DcErrorCode::Cancelled => {
+                        let usage = finalize_usage_detailed(
+                            total_input,
+                            total_output,
+                            total_cache_create,
+                            total_cache_read,
+                            total_thinking,
+                            (has_cost && all_costs_known).then_some(total_cost),
+                        );
+                        on_chunk(AiStreamChunk {
+                            done: true,
+                            finish_reason: Some("cancelled".to_string()),
+                            usage_tokens: usage.total_tokens,
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                            cache_read_input_tokens: usage.cache_read_input_tokens,
+                            thinking_tokens: usage.thinking_tokens,
+                            estimated_cost_usd: usage.estimated_cost_usd,
+                            cost_known: Some(usage.cost_known),
+                            ..AiStreamChunk::default()
+                        });
+                        return Ok(AiStreamResult {
+                            text: assembled_text,
+                            thinking_text: assembled_thinking,
+                            content_blocks: all_blocks,
+                            finish_reason: Some("cancelled".to_string()),
+                            usage,
+                            cancelled: true,
+                            excluded_by_ignore,
+                            redacted_secrets,
+                        });
+                    }
+                    Err(err) => return Err(err),
+                };
+
+                excluded_by_ignore = excluded_by_ignore.saturating_add(turn.excluded_by_ignore);
+                redacted_secrets = redacted_secrets.saturating_add(turn.redacted_secrets);
+                if let Some(i) = turn.usage.input_tokens {
+                    total_input = total_input.saturating_add(i);
+                }
+                if let Some(o) = turn.usage.output_tokens {
+                    total_output = total_output.saturating_add(o);
+                }
+                if let Some(cc) = turn.usage.cache_creation_input_tokens {
+                    total_cache_create = total_cache_create.saturating_add(cc);
+                }
+                if let Some(cr) = turn.usage.cache_read_input_tokens {
+                    total_cache_read = total_cache_read.saturating_add(cr);
+                }
+                if let Some(th) = turn.usage.thinking_tokens {
+                    total_thinking = total_thinking.saturating_add(th);
+                }
+                if let Some(c) = turn.usage.estimated_cost_usd {
+                    total_cost += c;
+                    has_cost = true;
+                } else if turn.usage.total_tokens.unwrap_or(0) > 0 && !turn.usage.cost_known {
+                    all_costs_known = false;
+                }
+
+                if !turn.assistant_text.is_empty() {
+                    if !assembled_text.is_empty() && !assembled_text.ends_with('\n') {
+                        assembled_text.push_str("\n\n");
+                        on_chunk(AiStreamChunk {
+                            delta_text: "\n\n".to_string(),
+                            ..AiStreamChunk::default()
+                        });
+                    }
+                    assembled_text.push_str(&turn.assistant_text);
+                }
+                if !turn.thinking_text.is_empty() {
+                    if !assembled_thinking.is_empty() {
+                        assembled_thinking.push('\n');
+                    }
+                    assembled_thinking.push_str(&turn.thinking_text);
+                }
+                all_blocks.extend(turn.content_blocks.clone());
+                finish_reason = turn.finish_reason.clone();
+
+                if turn.tool_calls.is_empty() {
+                    break;
+                }
+
+                history.push(ChatMessage {
+                    id: format!("chat-asst-{round}"),
+                    role: ChatRole::Assistant,
+                    content: turn.assistant_text.clone(),
+                    timestamp: String::new(),
+                    blocks: turn.content_blocks.clone(),
+                });
+
+                let mut result_blocks = Vec::with_capacity(turn.tool_calls.len());
+                let mut text_summaries = Vec::with_capacity(turn.tool_calls.len());
+
+                for call in &turn.tool_calls {
+                    on_chunk(AiStreamChunk {
+                        tool_execution_event: Some(ChatToolEvent {
+                            call_id: call.id.clone(),
+                            tool_name: call.name.clone(),
+                            status: ChatToolEventStatus::Running,
+                            summary: summarize_chat_tool_invocation(&call.name, &call.arguments),
+                        }),
+                        ..AiStreamChunk::default()
+                    });
+
+                    let exec_res = execute_chat_read_tool(
+                        ws_root,
+                        &owned_ignore,
+                        index_db_path,
+                        &call.name,
+                        &call.arguments,
+                        &mut excluded_by_ignore,
+                        &mut redacted_secrets,
+                    );
+
+                    match exec_res {
+                        Ok(out) => {
+                            let preview: String = out.chars().take(120).collect();
+                            on_chunk(AiStreamChunk {
+                                tool_execution_event: Some(ChatToolEvent {
+                                    call_id: call.id.clone(),
+                                    tool_name: call.name.clone(),
+                                    status: ChatToolEventStatus::Completed,
+                                    summary: format!(
+                                        "{} ({} chars)",
+                                        summarize_chat_tool_invocation(&call.name, &call.arguments),
+                                        out.chars().count()
+                                    ),
+                                }),
+                                ..AiStreamChunk::default()
+                            });
+                            text_summaries.push(format!("`{}`: {preview}", call.name));
+                            result_blocks.push(ChatContentBlock::ToolResult {
+                                tool_use_id: call.id.clone(),
+                                tool_name: Some(call.name.clone()),
+                                content: out,
+                                is_error: false,
+                            });
+                        }
+                        Err(err_msg) => {
+                            on_chunk(AiStreamChunk {
+                                tool_execution_event: Some(ChatToolEvent {
+                                    call_id: call.id.clone(),
+                                    tool_name: call.name.clone(),
+                                    status: ChatToolEventStatus::Error,
+                                    summary: err_msg.clone(),
+                                }),
+                                ..AiStreamChunk::default()
+                            });
+                            text_summaries.push(format!("`{}` error: {err_msg}", call.name));
+                            result_blocks.push(ChatContentBlock::ToolResult {
+                                tool_use_id: call.id.clone(),
+                                tool_name: Some(call.name.clone()),
+                                content: err_msg,
+                                is_error: true,
+                            });
+                        }
+                    }
+                }
+
+                history.push(ChatMessage {
+                    id: format!("chat-tool-results-{round}"),
+                    role: ChatRole::User,
+                    content: text_summaries.join("\n"),
+                    timestamp: String::new(),
+                    blocks: result_blocks,
+                });
+            }
+
+            let usage = finalize_usage_detailed(
+                total_input,
+                total_output,
+                total_cache_create,
+                total_cache_read,
+                total_thinking,
+                (has_cost && all_costs_known).then_some(total_cost),
+            );
+            let final_reason = finish_reason.or_else(|| Some("stop".to_string()));
+            on_chunk(AiStreamChunk {
+                done: true,
+                finish_reason: final_reason.clone(),
+                usage_tokens: usage.total_tokens,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                cache_read_input_tokens: usage.cache_read_input_tokens,
+                thinking_tokens: usage.thinking_tokens,
+                estimated_cost_usd: usage.estimated_cost_usd,
+                cost_known: Some(usage.cost_known),
+                ..AiStreamChunk::default()
+            });
+
+            Ok(AiStreamResult {
+                text: assembled_text,
+                thinking_text: assembled_thinking,
+                content_blocks: all_blocks,
+                finish_reason: final_reason,
+                usage,
+                cancelled: false,
+                excluded_by_ignore,
+                redacted_secrets,
+            })
+        }
+    }
+}
+
+/// Type-safe workflow dispatch helper: routes HTTP providers to `AiHttpTransport` and CLI
+/// providers to `stream_claude_cli_chat_with_options`, ensuring no CLI provider ever touches HTTP.
+#[allow(clippy::too_many_arguments)]
+async fn complete_workflow_prompt(
+    provider_config: &ApiProviderConfig,
+    workflow: AiWorkflow,
+    request: &AiChatRequest,
+    api_key: Option<&str>,
+    workspace_root: Option<&Path>,
+    ignore_rules: Option<&AiIgnoreRules>,
+    transport: &AiHttpTransport,
+    cancel: &CancellationHandle,
+) -> DcResult<AiStreamResult> {
+    match ResolvedAiRoute::for_workflow(provider_config, workflow)? {
+        ResolvedAiRoute::Http(http_cfg) => {
+            transport
+                .complete_chat(&http_cfg, request, api_key, ignore_rules, cancel)
+                .await
+        }
+        ResolvedAiRoute::Cli(cli_cfg) => {
+            stream_claude_cli_chat_with_options(
+                cli_cfg.raw(),
+                request,
+                workspace_root,
+                ignore_rules,
+                false,
+                cancel,
+                |_| {},
+            )
+            .await
+        }
+    }
 }
 
 /// Generates inline code edits (`Cmd+#`) using the configured live LLM provider.
@@ -657,21 +1220,30 @@ pub async fn generate_inline_code_live(
             "You are Dev Commander's inline code editor for file `{file_path}` ({language}). \
              Return ONLY the updated code block without extra prose."
         )),
-        messages: vec![ChatMessage {
-            id: "inline-1".to_string(),
-            role: ChatRole::User,
-            content: user_prompt,
-            timestamp: String::new(),
-        }],
+        messages: vec![ChatMessage::text(
+            "inline-1",
+            ChatRole::User,
+            user_prompt,
+            "",
+        )],
         context: ContextBundle::default(),
-        max_tokens: Some(4096),
+        max_tokens: None,
         temperature: Some(0.1),
         stream: false,
+        ..AiChatRequest::default()
     };
 
-    let result = transport
-        .complete_chat(provider_config, &req, api_key, ignore_rules, cancel)
-        .await?;
+    let result = complete_workflow_prompt(
+        provider_config,
+        AiWorkflow::InlineCode,
+        &req,
+        api_key,
+        None,
+        ignore_rules,
+        transport,
+        cancel,
+    )
+    .await?;
     let proposed_code = extract_code_from_markdown(&result.text);
     let effective_model = if model_override.trim().is_empty() {
         provider_config.model.clone()
@@ -729,21 +1301,30 @@ pub async fn run_ai_code_review_live(
              severity (\"critical\"|\"high\"|\"medium\"|\"low\"), title (string), message (string), suggestedFix (string or null)."
                 .to_string(),
         ),
-        messages: vec![ChatMessage {
-            id: "review-1".to_string(),
-            role: ChatRole::User,
-            content: format!("File / scope: {file_path}\n\n```diff\n{diff_or_code}\n```"),
-            timestamp: String::new(),
-        }],
+        messages: vec![ChatMessage::text(
+            "review-1",
+            ChatRole::User,
+            format!("File / scope: {file_path}\n\n```diff\n{diff_or_code}\n```"),
+            "",
+        )],
         context: ContextBundle::default(),
-        max_tokens: Some(4096),
+        max_tokens: None,
         temperature: Some(0.1),
         stream: false,
+        ..AiChatRequest::default()
     };
 
-    let res = transport
-        .complete_chat(provider_config, &req, api_key, ignore_rules, cancel)
-        .await?;
+    let res = complete_workflow_prompt(
+        provider_config,
+        AiWorkflow::CodeReview,
+        &req,
+        api_key,
+        None,
+        ignore_rules,
+        transport,
+        cancel,
+    )
+    .await?;
 
     let mut llm_findings = parse_llm_review_findings(&res.text, file_path);
     guaranteed_secret_findings.append(&mut llm_findings);
@@ -775,21 +1356,30 @@ pub async fn generate_doc_comment_live(
             "Write a concise, accurate {style} doc comment for `{symbol_name}`. \
              Return ONLY the doc comment block without repeating the function body."
         )),
-        messages: vec![ChatMessage {
-            id: "doc-1".to_string(),
-            role: ChatRole::User,
-            content: format!("```{language}\n{code}\n```"),
-            timestamp: String::new(),
-        }],
+        messages: vec![ChatMessage::text(
+            "doc-1",
+            ChatRole::User,
+            format!("```{language}\n{code}\n```"),
+            "",
+        )],
         context: ContextBundle::default(),
-        max_tokens: Some(1024),
+        max_tokens: Some(2048),
         temperature: Some(0.1),
         stream: false,
+        ..AiChatRequest::default()
     };
 
-    let res = transport
-        .complete_chat(provider_config, &req, api_key, ignore_rules, cancel)
-        .await?;
+    let res = complete_workflow_prompt(
+        provider_config,
+        AiWorkflow::DocGeneration,
+        &req,
+        api_key,
+        None,
+        ignore_rules,
+        transport,
+        cancel,
+    )
+    .await?;
     Ok(extract_code_from_markdown(&res.text))
 }
 
@@ -816,21 +1406,30 @@ pub async fn suggest_terminal_command_live(
             "You translate developer goals into a single precise shell command for shell `{shell}` on OS `{os}` (cwd `{cwd_hint}`). \
              Respond ONLY with a JSON object: {{\"command\": \"...\", \"explanation\": \"...\"}}."
         )),
-        messages: vec![ChatMessage {
-            id: "term-1".to_string(),
-            role: ChatRole::User,
-            content: goal.trim().to_string(),
-            timestamp: String::new(),
-        }],
+        messages: vec![ChatMessage::text(
+            "term-1",
+            ChatRole::User,
+            goal.trim().to_string(),
+            "",
+        )],
         context: ContextBundle::default(),
-        max_tokens: Some(512),
+        max_tokens: Some(1024),
         temperature: Some(0.1),
         stream: false,
+        ..AiChatRequest::default()
     };
 
-    let res = transport
-        .complete_chat(provider_config, &req, api_key, None, cancel)
-        .await?;
+    let res = complete_workflow_prompt(
+        provider_config,
+        AiWorkflow::TerminalSuggest,
+        &req,
+        api_key,
+        cwd.map(Path::new),
+        None,
+        transport,
+        cancel,
+    )
+    .await?;
 
     let (command, explanation) = parse_terminal_command_json(&res.text, goal);
     let risk = classify_terminal_command_risk(&command);
@@ -908,23 +1507,32 @@ pub async fn answer_codebase_question_live(
              `file:line` references from the excerpts."
                 .to_string(),
         ),
-        messages: vec![ChatMessage {
-            id: "qa-1".to_string(),
-            role: ChatRole::User,
-            content: format!(
+        messages: vec![ChatMessage::text(
+            "qa-1",
+            ChatRole::User,
+            format!(
                 "Question: {clean_question}\n\nVerified indexed excerpts:\n{citations_summary}"
             ),
-            timestamp: String::new(),
-        }],
+            "",
+        )],
         context: context_bundle,
-        max_tokens: Some(2048),
+        max_tokens: None,
         temperature: Some(0.1),
         stream: false,
+        ..AiChatRequest::default()
     };
 
-    let res = transport
-        .complete_chat(provider_config, &req, api_key, Some(&ignore_rules), cancel)
-        .await?;
+    let res = complete_workflow_prompt(
+        provider_config,
+        AiWorkflow::CodebaseQa,
+        &req,
+        api_key,
+        Some(workspace_root),
+        Some(&ignore_rules),
+        transport,
+        cancel,
+    )
+    .await?;
 
     excluded_by_ignore = excluded_by_ignore.saturating_add(res.excluded_by_ignore);
     redacted_secrets = redacted_secrets.saturating_add(res.redacted_secrets);
@@ -951,6 +1559,218 @@ pub async fn answer_codebase_question_live(
 // ---------------------------------------------------------------------------
 // Internal Tool & Retrieval Helpers
 // ---------------------------------------------------------------------------
+
+/// Read-only workspace inspection tools exposed to AI Chat (strictly zero file writes or shell execution).
+pub fn builtin_chat_read_tool_specs() -> Vec<LlmToolSpec> {
+    vec![
+        LlmToolSpec {
+            name: "read_file".to_string(),
+            description: "Reads a workspace-relative file (respects .dcaiignore/.aiignore and redacts secrets). Supports optional 1-based start_line and end_line.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["path"]
+            }),
+        },
+        LlmToolSpec {
+            name: "search_workspace".to_string(),
+            description: "Searches workspace files and code symbols via dc-index FTS5 & symbol index.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query text or symbol name" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["query"]
+            }),
+        },
+        LlmToolSpec {
+            name: "list_symbols".to_string(),
+            description: "Lists indexed code symbols (functions, structs, classes, interfaces) matching an optional query or workspace-relative file_path.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional symbol name filter" },
+                    "file_path": { "type": "string", "description": "Optional workspace-relative file path filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }),
+        },
+    ]
+}
+
+fn summarize_chat_tool_invocation(name: &str, args: &Value) -> String {
+    match name {
+        "read_file" => {
+            let p = args.get("path").and_then(Value::as_str).unwrap_or("");
+            format!("read_file({p})")
+        }
+        "search_workspace" => {
+            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+            format!("search_workspace(\"{q}\")")
+        }
+        "list_symbols" => {
+            let q = args
+                .get("query")
+                .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("filePath"))
+                .and_then(Value::as_str)
+                .unwrap_or("*");
+            format!("list_symbols({q})")
+        }
+        other => other.to_string(),
+    }
+}
+
+fn execute_chat_read_tool(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    index_db_path: Option<&Path>,
+    name: &str,
+    args: &Value,
+    excluded_by_ignore: &mut usize,
+    redacted_secrets: &mut usize,
+) -> Result<String, String> {
+    match name {
+        "read_file" => {
+            let rel_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if rel_path.is_empty() {
+                return Err("read_file requires a non-empty path".to_string());
+            }
+            if ignore_rules.is_ignored(rel_path) {
+                *excluded_by_ignore = excluded_by_ignore.saturating_add(1);
+                return Err("File excluded by .dcaiignore / .aiignore".to_string());
+            }
+            let abs = dc_core::resolve_confined_relative_path(workspace_root, Path::new(rel_path))
+                .map_err(|e| e.message)?;
+            let raw = fs::read_to_string(&abs)
+                .map_err(|err| format!("Failed to read '{rel_path}': {err}"))?;
+            let start_line = args
+                .get("start_line")
+                .or_else(|| args.get("startLine"))
+                .and_then(Value::as_u64)
+                .map(|v| v.max(1) as usize);
+            let end_line = args
+                .get("end_line")
+                .or_else(|| args.get("endLine"))
+                .and_then(Value::as_u64)
+                .map(|v| v.max(1) as usize);
+
+            let sliced = if start_line.is_some() || end_line.is_some() {
+                let start = start_line.unwrap_or(1);
+                let end = end_line.unwrap_or(usize::MAX);
+                raw.lines()
+                    .enumerate()
+                    .filter_map(|(idx, line)| {
+                        let line_no = idx + 1;
+                        (line_no >= start && line_no <= end).then(|| format!("{line_no}: {line}"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                raw
+            };
+            let (clean, red) = redact_agent_secrets(&sliced);
+            *redacted_secrets = redacted_secrets.saturating_add(red);
+            Ok(truncate_tool_output(&clean))
+        }
+        "search_workspace" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(15) as usize;
+            match search_workspace_with_index(
+                workspace_root,
+                ignore_rules,
+                index_db_path,
+                query,
+                limit.clamp(1, 50),
+            ) {
+                Ok((hits_text, ignored_cnt, red)) => {
+                    *excluded_by_ignore = excluded_by_ignore.saturating_add(ignored_cnt);
+                    *redacted_secrets = redacted_secrets.saturating_add(red);
+                    Ok(truncate_tool_output(&hits_text))
+                }
+                Err(e) => Err(e.message),
+            }
+        }
+        "list_symbols" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let file_filter = args
+                .get("file_path")
+                .or_else(|| args.get("filePath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+            match list_workspace_symbols(
+                workspace_root,
+                ignore_rules,
+                index_db_path,
+                query,
+                file_filter,
+                limit.clamp(1, 100),
+            ) {
+                Ok((sym_text, ignored_cnt)) => {
+                    *excluded_by_ignore = excluded_by_ignore.saturating_add(ignored_cnt);
+                    Ok(truncate_tool_output(&sym_text))
+                }
+                Err(e) => Err(e.message),
+            }
+        }
+        other => Err(format!(
+            "Tool '{other}' is not allowed in read-only AI Chat mode (only read_file, search_workspace, list_symbols are permitted)."
+        )),
+    }
+}
+
+fn list_workspace_symbols(
+    workspace_root: &Path,
+    ignore_rules: &AiIgnoreRules,
+    index_db_path: Option<&Path>,
+    query: &str,
+    file_filter: Option<&str>,
+    limit: usize,
+) -> DcResult<(String, usize)> {
+    let store = open_or_build_index(workspace_root, index_db_path)?;
+    let normalized_filter = file_filter.map(|f| f.replace('\\', "/"));
+    let syms = store.search_symbols(query, limit.saturating_mul(2).max(limit))?;
+    let mut excluded = 0usize;
+    let mut lines = Vec::new();
+    for sym in syms {
+        if ignore_rules.is_ignored(&sym.rel_path) {
+            excluded = excluded.saturating_add(1);
+            continue;
+        }
+        if let Some(ref f) = normalized_filter
+            && !sym.rel_path.replace('\\', "/").ends_with(f.as_str())
+        {
+            continue;
+        }
+        lines.push(format!(
+            "{}:{} {} ({:?})",
+            sym.rel_path, sym.line, sym.name, sym.kind
+        ));
+        if lines.len() >= limit {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        Ok(("No matching workspace symbols found.".to_string(), excluded))
+    } else {
+        Ok((lines.join("\n"), excluded))
+    }
+}
 
 fn builtin_agent_tool_specs() -> Vec<LlmToolSpec> {
     vec![
@@ -1456,13 +2276,27 @@ fn truncate_tool_output(text: &str) -> String {
     }
 }
 
-fn finalize_usage(input: u64, output: u64, cost: Option<f64>) -> AiUsageMetrics {
-    let total = input.saturating_add(output);
+fn finalize_usage_detailed(
+    input: u64,
+    output: u64,
+    cache_create: u64,
+    cache_read: u64,
+    thinking: u64,
+    cost: Option<f64>,
+) -> AiUsageMetrics {
+    let total = input
+        .saturating_add(output)
+        .saturating_add(cache_create)
+        .saturating_add(cache_read);
     AiUsageMetrics {
         input_tokens: (input > 0).then_some(input),
         output_tokens: (output > 0).then_some(output),
         total_tokens: (total > 0).then_some(total),
+        cache_creation_input_tokens: (cache_create > 0).then_some(cache_create),
+        cache_read_input_tokens: (cache_read > 0).then_some(cache_read),
+        thinking_tokens: (thinking > 0).then_some(thinking),
         estimated_cost_usd: cost,
+        cost_known: cost.is_some(),
     }
 }
 
