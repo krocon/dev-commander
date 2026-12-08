@@ -2417,6 +2417,10 @@ export interface LspDiagnostic {
   tags: string[];
 }
 
+export type LspDocumentChangeStep =
+  | { stepKind: 'textEdits'; uri: string; edits: LspTextEdit[] }
+  | { stepKind: 'resourceOp'; operation: LspResourceOperation };
+
 export interface LspDocumentHighlight {
   range: LspRange;
   kind: LspDocumentHighlightKind;
@@ -2484,6 +2488,10 @@ export interface LspPosition {
 export interface LspPrepareRenameResult {
   range: LspRange;
   placeholder?: string | null;
+  /**
+   * Set when the server responded with `{ "defaultBehavior": true }` (LSP 3.17).
+   */
+  defaultBehavior: boolean;
 }
 
 export interface LspProgressStatus {
@@ -2518,8 +2526,10 @@ export type LspResourceOperation =
     }
   | { kind: 'deleteFile'; uri: string; recursive: boolean; ignoreIfNotExists: boolean };
 
+export type LspResourceOperationKind = 'createFile' | 'renameFile' | 'deleteFile';
+
 export interface LspResourceOperationPreview {
-  kind: string;
+  kind: LspResourceOperationKind;
   path: string;
   targetPath?: string | null;
   detail: string;
@@ -2635,6 +2645,10 @@ export interface LspWorkspaceDiagnosticsResult {
 export interface LspWorkspaceEdit {
   changes: Record<string, LspTextEdit[]>;
   resourceOperations: LspResourceOperation[];
+  /**
+   * Exact ordered execution sequence when parsed from `WorkspaceEdit.documentChanges`.
+   */
+  orderedOperations?: LspDocumentChangeStep[];
 }
 
 export interface LspWorkspaceEditFilePreview {

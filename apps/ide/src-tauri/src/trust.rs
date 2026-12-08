@@ -308,6 +308,56 @@ mod tests {
         .expect_err("lsp_restart_server must fail in Restricted Mode");
         assert_eq!(lsp_restart_err.code, DcErrorCode::PermissionDenied);
 
+        let lsp_clean_java_err =
+            crate::lsp_commands::lsp_clean_java_workspace_cache(ws_str.clone(), state.clone())
+                .await
+                .expect_err("lsp_clean_java_workspace_cache must fail in Restricted Mode");
+        assert_eq!(lsp_clean_java_err.code, DcErrorCode::PermissionDenied);
+
+        let lsp_preview_err = crate::lsp_commands::lsp_preview_workspace_edit(
+            ws_str.clone(),
+            dc_lsp::LspWorkspaceEdit::default(),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_preview_workspace_edit must fail in Restricted Mode");
+        assert_eq!(lsp_preview_err.code, DcErrorCode::PermissionDenied);
+
+        let lsp_apply_err = crate::lsp_commands::lsp_apply_workspace_edit(
+            ws_str.clone(),
+            dc_lsp::LspWorkspaceEdit::default(),
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_apply_workspace_edit must fail in Restricted Mode");
+        assert_eq!(lsp_apply_err.code, DcErrorCode::PermissionDenied);
+
+        let lsp_respond_approve_err = crate::lsp_commands::lsp_respond_apply_edit(
+            ws_str.clone(),
+            "edit-1".to_string(),
+            true,
+            Some(dc_lsp::LspWorkspaceEdit::default()),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_respond_apply_edit(approved=true) must fail in Restricted Mode");
+        assert_eq!(lsp_respond_approve_err.code, DcErrorCode::PermissionDenied);
+
+        // Rejecting a pending applyEdit (`approved=false`) must still reply cleanly without blocking.
+        let lsp_respond_reject = crate::lsp_commands::lsp_respond_apply_edit(
+            ws_str.clone(),
+            "edit-1".to_string(),
+            false,
+            None,
+            Some("User declined".to_string()),
+            state.clone(),
+        )
+        .await
+        .expect("lsp_respond_apply_edit(approved=false) replies cleanly even when restricted");
+        assert!(lsp_respond_reject.is_empty());
+
         // 4. AI Agent, CLI/Network AI & MCP
         let agent_err = crate::ai_commands::ai_agent_run(
             "sess-1".to_string(),

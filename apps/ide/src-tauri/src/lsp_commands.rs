@@ -7,9 +7,10 @@
 
 use crate::commands::BackendState;
 use crate::editor_commands::{
-    ensure_uri_synced_from_editors, install_semantic_tokens_for_uri, reload_open_editors_for_paths,
+    apply_workspace_edit_with_open_buffers, ensure_uri_synced_from_editors,
+    install_folding_ranges_for_uri, install_semantic_tokens_for_uri,
 };
-use crate::trust::{is_workspace_trusted, require_trusted_workspace};
+use crate::trust::{is_workspace_trusted, require_trusted_workspace_or_active};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_lsp::{
     JavaEnvironmentInfo, LocationQueryKind, LspCallHierarchyResult, LspCodeAction, LspCodeLens,
@@ -20,9 +21,8 @@ use dc_lsp::{
     LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp,
     LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult,
     LspWorkspaceEdit, LspWorkspaceEditPreview, PositionEncoding, PythonEnvDiscoveryResult,
-    apply_workspace_edit_confined, clean_java_workspace_cache, detect_java_environment,
-    detect_language_servers_for_trust, detect_python_environment, file_uri_to_path,
-    preview_workspace_edit,
+    clean_java_workspace_cache, detect_java_environment, detect_language_servers_for_trust,
+    detect_python_environment, file_uri_to_path, preview_workspace_edit,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,8 +139,8 @@ pub async fn lsp_start_server(
     kind: LspServerKind,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&root_path)?;
     state
         .lsp
         .start_server_with_trust(&root_path, kind, true)
@@ -158,8 +158,8 @@ pub async fn lsp_restart_server(
     kind: LspServerKind,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
     let root_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&root_path)?;
     state
         .lsp
         .restart_server_with_trust(&root_path, kind, true)
@@ -533,7 +533,9 @@ pub async fn lsp_folding_ranges(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspFoldingRange>> {
     let lang = ensure_uri_synced_from_editors(&state, &uri);
-    state.lsp.merged_folding_ranges(&uri, lang).await
+    let ranges = state.lsp.merged_folding_ranges(&uri, lang).await?;
+    install_folding_ranges_for_uri(&state, &uri, &ranges);
+    Ok(ranges)
 }
 
 #[tauri::command]
@@ -590,14 +592,15 @@ pub async fn lsp_detect_java_env(workspace_root: String) -> DcResult<JavaEnviron
 }
 
 #[tauri::command]
-pub async fn lsp_clean_java_workspace_cache(workspace_root: String) -> DcResult<bool> {
-    tokio::task::spawn_blocking(move || {
-        let root_path = Path::new(&workspace_root);
-        require_trusted_workspace(root_path)?;
-        clean_java_workspace_cache(root_path, None)
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+pub async fn lsp_clean_java_workspace_cache(
+    workspace_root: String,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let root_path = PathBuf::from(&workspace_root);
+    tokio::task::spawn_blocking(move || clean_java_workspace_cache(&root_path, None))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 #[tauri::command]
@@ -626,35 +629,37 @@ pub async fn lsp_preview_workspace_edit(
     label: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspWorkspaceEditPreview> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let root_path = PathBuf::from(&workspace_root);
     let ropes = state.lsp.ropes();
-    tokio::task::spawn_blocking(move || {
-        let root_path = Path::new(&workspace_root);
-        require_trusted_workspace(root_path)?;
-        preview_workspace_edit(root_path, &edit, label, &ropes)
-    })
-    .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    tokio::task::spawn_blocking(move || preview_workspace_edit(&root_path, &edit, label, &ropes))
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
 /// Applies an LSP [`LspWorkspaceEdit`] (including `CreateFile` / `RenameFile` / `DeleteFile`
-/// resource operations and 1-based Unicode scalar text edits) atomically inside a trusted,
-/// confined workspace, reloads affected open editor buffers, and broadcasts `didChangeWatchedFiles`.
+/// resource operations and 1-based Unicode scalar text edits) in exact `documentChanges` order
+/// inside a trusted, confined workspace. Open dirty buffers are edited strictly in-memory via
+/// `EditorSession::apply_batch_edits` without losing unsaved edits; closed files are written
+/// atomically to disk.
 #[tauri::command]
 pub async fn lsp_apply_workspace_edit(
     workspace_root: String,
     edit: LspWorkspaceEdit,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let root_path = PathBuf::from(&workspace_root);
+    let editors = Arc::clone(&state.editors);
+    let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     let applied = tokio::task::spawn_blocking(move || {
-        let root_path = Path::new(&workspace_root);
-        require_trusted_workspace(root_path)?;
-        apply_workspace_edit_confined(root_path, &edit)
+        apply_workspace_edit_with_open_buffers(&root_path, &edit, &editors, &titles, &lsp)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
 
     let touched = applied.all_touched_paths();
-    reload_open_editors_for_paths(&state, &touched);
     state
         .lsp
         .did_change_watched_files_all(&applied.watched_file_events);
@@ -662,8 +667,8 @@ pub async fn lsp_apply_workspace_edit(
 }
 
 /// Completes a pending server-initiated `workspace/applyEdit` request after the user reviews
-/// the preview dialog, enforcing Workspace Trust and confinement before applying disk edits
-/// and replying to the waiting LSP server.
+/// the preview dialog, replying `{ applied: false }` immediately on rejection and enforcing
+/// Workspace Trust and confinement before applying approved edits.
 #[tauri::command]
 pub async fn lsp_respond_apply_edit(
     workspace_root: String,
@@ -673,9 +678,6 @@ pub async fn lsp_respond_apply_edit(
     failure_reason: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
-    let root_path = PathBuf::from(&workspace_root);
-    require_trusted_workspace(&root_path)?;
-
     if !approved {
         let reason = failure_reason.unwrap_or_else(|| "Rejected by user".to_owned());
         let _ = state
@@ -684,6 +686,15 @@ pub async fn lsp_respond_apply_edit(
             .await;
         return Ok(Vec::new());
     }
+
+    if let Err(err) = require_trusted_workspace_or_active(Some(&workspace_root), &state) {
+        let _ = state
+            .lsp
+            .respond_apply_edit(&edit_id, false, Some(err.message.clone()))
+            .await;
+        return Err(err);
+    }
+    let root_path = PathBuf::from(&workspace_root);
 
     let Some(ws_edit) = edit else {
         let _ = state
@@ -700,9 +711,11 @@ pub async fn lsp_respond_apply_edit(
         ));
     };
 
+    let editors = Arc::clone(&state.editors);
+    let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     let apply_res = tokio::task::spawn_blocking(move || {
-        require_trusted_workspace(&root_path)?;
-        apply_workspace_edit_confined(&root_path, &ws_edit)
+        apply_workspace_edit_with_open_buffers(&root_path, &ws_edit, &editors, &titles, &lsp)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?;
@@ -710,7 +723,6 @@ pub async fn lsp_respond_apply_edit(
     match apply_res {
         Ok(applied) => {
             let touched = applied.all_touched_paths();
-            reload_open_editors_for_paths(&state, &touched);
             state
                 .lsp
                 .did_change_watched_files_all(&applied.watched_file_events);
@@ -732,8 +744,8 @@ pub(crate) fn apply_workspace_edit_to_disk(
     workspace_root: &Path,
     edit: &LspWorkspaceEdit,
 ) -> DcResult<Vec<String>> {
-    require_trusted_workspace(workspace_root)?;
-    let applied = apply_workspace_edit_confined(workspace_root, edit)?;
+    crate::trust::require_trusted_workspace(workspace_root)?;
+    let applied = dc_lsp::apply_workspace_edit_confined(workspace_root, edit)?;
     Ok(applied.all_touched_paths())
 }
 
@@ -787,6 +799,7 @@ mod tests {
                 overwrite: false,
                 ignore_if_exists: false,
             }],
+            ordered_operations: Vec::new(),
         };
         let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
 
@@ -810,6 +823,198 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&file_b).expect("read b"),
             "export function newName() {}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn dirty_open_buffer_workspace_edit_preserves_unsaved_edits_without_offset_corruption() {
+        use tauri::Manager;
+
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_dir = dir.path().join("cfg");
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+        std::fs::create_dir_all(&ws).expect("ws dir");
+
+        let file_a = ws.join("a.ts");
+        let file_b = ws.join("b.ts");
+        let orig_disk_a = "const 🚀 = oldFn();\n";
+        std::fs::write(&file_a, orig_disk_a).expect("write a.ts");
+        std::fs::write(&file_b, "export function oldFn() {}\n").expect("write b.ts");
+
+        let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
+        dc_core::trust_folder(&cfg_dir, &ws).expect("trust ws");
+
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(ws.clone()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
+        // Open `a.ts` in EditorSession and make an UNSAVED edit that shifts line 1 down to line 2!
+        let opened = crate::editor_commands::editor_open_file(
+            file_a.to_string_lossy().into_owned(),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("open a.ts");
+        let _ = crate::editor_commands::editor_apply_edit(
+            opened.id.clone(),
+            crate::editor_commands::EditorEditRequest::ReplaceRange {
+                start: dc_editor_core::EditorPosition::new(1, 1),
+                end: dc_editor_core::EditorPosition::new(1, 1),
+                text: "// unsaved draft 🚀\n".to_owned(),
+            },
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("insert unsaved line");
+
+        // Verify `a.ts` is dirty in memory while disk still has original 1-line content.
+        {
+            let guard = state.editors.lock().expect("lock editors");
+            let sess = guard.get(&opened.id).expect("session");
+            assert!(
+                sess.is_dirty(),
+                "buffer must be dirty before workspace edit"
+            );
+            assert_eq!(sess.text(), "// unsaved draft 🚀\nconst 🚀 = oldFn();\n");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file_a).expect("disk a"),
+            orig_disk_a
+        );
+
+        // LSP computes workspace edit against the LIVE dirty Rope (where `oldFn` is on LINE 2, cols 11..16).
+        let mut changes = BTreeMap::new();
+        changes.insert(
+            dc_lsp::path_to_file_uri(&file_a),
+            vec![LspTextEdit {
+                range: LspRange::new(LspPosition::new(2, 11), LspPosition::new(2, 16)),
+                new_text: "renamedFn".to_owned(),
+            }],
+        );
+        changes.insert(
+            dc_lsp::path_to_file_uri(&file_b),
+            vec![LspTextEdit {
+                range: LspRange::new(LspPosition::new(1, 17), LspPosition::new(1, 22)),
+                new_text: "renamedFn".to_owned(),
+            }],
+        );
+        let edit = LspWorkspaceEdit {
+            changes,
+            resource_operations: Vec::new(),
+            ordered_operations: Vec::new(),
+        };
+
+        // Preview MUST read live dirty Rope (line 2) cleanly.
+        let preview = lsp_preview_workspace_edit(
+            ws.to_string_lossy().into_owned(),
+            edit.clone(),
+            Some("Rename oldFn".to_owned()),
+            state.clone(),
+        )
+        .await
+        .expect("preview on dirty buffer");
+        assert_eq!(preview.file_edits.len(), 2);
+        let preview_a = preview
+            .file_edits
+            .iter()
+            .find(|f| f.path.ends_with("a.ts"))
+            .expect("preview for a.ts");
+        assert!(preview_a.after_snippet.contains("// unsaved draft 🚀"));
+        assert!(preview_a.after_snippet.contains("const 🚀 = renamedFn();"));
+
+        // Apply workspace edit: MUST edit open dirty buffer IN-MEMORY without data loss or offset corruption!
+        let touched =
+            lsp_apply_workspace_edit(ws.to_string_lossy().into_owned(), edit, state.clone())
+                .await
+                .expect("apply on dirty buffer");
+        assert_eq!(touched.len(), 2);
+
+        // 1. Open dirty buffer preserves BOTH unsaved edit and workspace edit at exact offsets!
+        {
+            let guard = state.editors.lock().expect("lock editors");
+            let sess = guard.get(&opened.id).expect("session");
+            assert!(sess.is_dirty(), "dirty buffer must remain dirty");
+            assert_eq!(
+                sess.text(),
+                "// unsaved draft 🚀\nconst 🚀 = renamedFn();\n"
+            );
+        }
+        // 2. Disk for dirty `a.ts` was NOT overwritten with unconfirmed unsaved changes!
+        assert_eq!(
+            std::fs::read_to_string(&file_a).expect("disk a"),
+            orig_disk_a
+        );
+        // 3. Closed file `b.ts` WAS atomically written to disk!
+        assert_eq!(
+            std::fs::read_to_string(&file_b).expect("disk b"),
+            "export function renamedFn() {}\n"
+        );
+        // 4. Undo reverts ONLY the workspace edit while keeping the user's unsaved draft!
+        let _ = crate::editor_commands::editor_undo(opened.id.clone(), None, state.clone())
+            .await
+            .expect("undo workspace edit");
+        {
+            let guard = state.editors.lock().expect("lock editors");
+            let sess = guard.get(&opened.id).expect("session");
+            assert_eq!(sess.text(), "// unsaved draft 🚀\nconst 🚀 = oldFn();\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn save_as_switches_lsp_rope_from_old_uri_to_new_uri() {
+        use tauri::Manager;
+
+        let dir = TempDir::new().expect("tempdir");
+        let cfg_dir = dir.path().join("cfg");
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&cfg_dir).expect("cfg dir");
+        std::fs::create_dir_all(&ws).expect("ws dir");
+
+        let old_file = ws.join("old.ts");
+        let new_file = ws.join("new.ts");
+        std::fs::write(&old_file, "export const v = 1;\n").expect("write old.ts");
+
+        let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
+        dc_core::trust_folder(&cfg_dir, &ws).expect("trust ws");
+
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(ws.clone()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
+        let opened = crate::editor_commands::editor_open_file(
+            old_file.to_string_lossy().into_owned(),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect("open old.ts");
+        let old_uri = dc_lsp::path_to_file_uri(&old_file);
+        let new_uri = dc_lsp::path_to_file_uri(&new_file);
+        assert!(state.lsp.ropes().get_open(&old_uri).is_some());
+
+        // Save As to `new.ts` -> must close `old_uri` and open `new_uri` in `state.lsp`.
+        let saved = crate::editor_commands::editor_save_file(
+            opened.id,
+            Some(new_file.to_string_lossy().into_owned()),
+            state.clone(),
+        )
+        .await
+        .expect("save as new.ts");
+        assert!(saved.path.as_deref().unwrap_or("").ends_with("new.ts"));
+        assert!(
+            state.lsp.ropes().get_open(&old_uri).is_none(),
+            "old URI must be closed in LSP after Save As"
+        );
+        assert!(
+            state.lsp.ropes().get_open(&new_uri).is_some(),
+            "new URI must be opened in LSP after Save As"
         );
     }
 }

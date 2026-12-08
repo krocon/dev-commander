@@ -6,27 +6,32 @@
 
 use crate::commands::{BackendState, app_config_dir};
 use crate::trust::{is_workspace_trusted, require_trusted_workspace};
-use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
+use dc_core::{
+    DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore, atomic_write_bytes,
+};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
     DecorationKind, Document, DocumentMutationEvent, EditorPosition, EditorSession, EncodingKind,
-    ExpectedTypeHint, FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LineEnding,
-    LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem,
-    ScoredCompletion, SearchMatch, SearchOptions, SemanticTokenModifier, SemanticTokenSpan,
-    SemanticTokenType, SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode,
-    ViewportFrame, analyze_expected_type, collect_hippie_candidates, complete_current_statement,
-    complete_words, compute_sticky_lines, extract_structure_outline, load_user_live_templates,
-    parse_snippet, parse_syntax_tree, resolve_path_completions, save_user_live_templates,
-    search_document,
+    ExpectedTypeHint, FoldKind, FoldRange, HippieCompletionResult, IndentStyle, LanguageId,
+    LineEnding, LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet,
+    PathCompletionItem, ScoredCompletion, SearchMatch, SearchOptions, SemanticTokenModifier,
+    SemanticTokenSpan, SemanticTokenType, SnippetContext, StatementCompletionEdit, StickyLine,
+    SymbolNode, ViewportFrame, analyze_expected_type, collect_hippie_candidates,
+    complete_current_statement, complete_words, compute_sticky_lines, extract_structure_outline,
+    load_user_live_templates, parse_snippet, parse_syntax_tree, resolve_path_completions,
+    save_user_live_templates, search_document,
 };
 use dc_lsp::{
-    LspDecodedSemanticToken, LspIncrementalChange, LspOrchestrator, LspSyncMutation,
-    file_uri_to_path, path_to_file_uri,
+    FileChangeType, LspAppliedWorkspaceEdit, LspDecodedSemanticToken, LspFileEvent,
+    LspFoldingRange, LspFoldingRangeKind, LspIncrementalChange, LspOrchestrator, LspSyncMutation,
+    LspWorkspaceEdit, ValidatedEditStep, apply_editor_text_edits, file_uri_to_path,
+    path_to_file_uri, validate_workspace_edit_steps,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
@@ -222,26 +227,330 @@ pub(crate) fn install_semantic_tokens_for_uri(
     }
 }
 
-/// Reloads any open editor sessions whose backing files were modified on disk by a workspace edit,
-/// and syncs the updated Rope state back to `state.lsp`.
-pub(crate) fn reload_open_editors_for_paths(state: &BackendState, paths: &[String]) {
-    if paths.is_empty() {
+/// Installs server-provided LSP folding ranges onto every open `EditorSession` matching `uri` so
+/// `editor_toggle_fold`, `hidden_line_set`, and rendered `ViewportFrame` snapshots honor LSP-specific
+/// folds (such as `#region` markers and custom `end_line` spans).
+pub(crate) fn install_folding_ranges_for_uri(
+    state: &BackendState,
+    uri: &str,
+    ranges: &[LspFoldingRange],
+) {
+    let Some(target) = file_uri_to_path(uri) else {
         return;
-    }
-    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    };
+    let converted: Vec<FoldRange> = ranges
+        .iter()
+        .filter(|r| r.end_line > r.start_line)
+        .map(|r| {
+            let kind = match r.kind {
+                Some(LspFoldingRangeKind::Comment) => FoldKind::Comment,
+                Some(LspFoldingRangeKind::Imports) => FoldKind::Imports,
+                Some(LspFoldingRangeKind::Region) => FoldKind::Region,
+                None => FoldKind::Block,
+            };
+            let span_lines = r.end_line.saturating_sub(r.start_line);
+            let label = r
+                .collapsed_text
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| match kind {
+                    FoldKind::Comment => format!("/* ... ({span_lines} lines) */"),
+                    FoldKind::Imports => format!("imports ({span_lines} lines)"),
+                    FoldKind::Region => format!("region ({span_lines} lines)"),
+                    _ => format!("... ({span_lines} lines)"),
+                });
+            FoldRange {
+                start_line: r.start_line as usize,
+                end_line: r.end_line as usize,
+                kind,
+                label,
+                collapsed: false,
+            }
+        })
+        .collect();
+
     if let Ok(mut guard) = state.editors.lock() {
         for session in guard.values_mut() {
-            let Some(doc_path) = session.document().path().map(Path::to_path_buf) else {
-                continue;
-            };
-            if path_bufs.iter().any(|p| paths_match(p, &doc_path)) && doc_path.is_file() {
-                let enc = session.encoding();
-                if session.reopen_with_encoding(enc).is_ok() {
-                    sync_session_open_to_lsp(session, &state.lsp);
+            if session
+                .document()
+                .path()
+                .is_some_and(|p| paths_match(p, &target))
+            {
+                session.set_lsp_fold_ranges(converted.clone());
+            }
+        }
+    }
+}
+
+/// Applies an LSP [`LspWorkspaceEdit`] in exact `documentChanges` execution order while protecting
+/// open dirty `EditorSession` buffers from stale-disk corruption and data loss.
+///
+/// - **Open dirty buffers (`dirty == true`):** text edits are applied strictly in-memory via
+///   `EditorSession::apply_batch_edits` (atomic undo entry + immediate incremental LSP sync),
+///   preserving unsaved user edits without overwriting disk or reloading from stale disk content.
+/// - **Open clean buffers (`dirty == false`):** text edits are applied via
+///   `EditorSession::apply_batch_edits` (undoable + immediate incremental LSP sync) and atomically
+///   saved to disk so cross-file refactors remain synchronized on disk.
+/// - **Closed files & resource operations (`CreateFile` / `RenameFile` / `DeleteFile`):** executed
+///   with strict symlink-safe path confinement, keeping open session paths/LSP sync coherent across
+///   renames and deletions.
+pub(crate) fn apply_workspace_edit_with_open_buffers(
+    workspace_root: &Path,
+    edit: &LspWorkspaceEdit,
+    editors: &Arc<Mutex<HashMap<String, EditorSession>>>,
+    editor_titles: &Arc<Mutex<HashMap<String, String>>>,
+    lsp: &Arc<LspOrchestrator>,
+) -> DcResult<LspAppliedWorkspaceEdit> {
+    let mut editors_guard = editors.lock().map_err(|_| lock_err())?;
+    let mut titles_guard = editor_titles.lock().map_err(|_| lock_err())?;
+
+    // Collect open buffer paths (both raw and canonicalized) so Phase-1 validation sees open files.
+    let mut open_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    for session in editors_guard.values() {
+        if let Some(p) = session.document().path() {
+            open_paths.insert(p.to_path_buf());
+            if let Ok(canon) = std::fs::canonicalize(p) {
+                open_paths.insert(canon);
+            }
+        }
+    }
+
+    // Phase 1: Validate confinement + virtual preconditions BEFORE mutating any buffer or file!
+    let steps = validate_workspace_edit_steps(workspace_root, edit, &open_paths)?;
+
+    // Also pre-check writability of any open buffer targeted by text edits.
+    for step in &steps {
+        if let ValidatedEditStep::TextEdits { path, .. } = step {
+            for session in editors_guard.values() {
+                if session
+                    .document()
+                    .path()
+                    .is_some_and(|p| paths_match(p, path))
+                {
+                    session.enforce_writable()?;
                 }
             }
         }
     }
+
+    let mut result = LspAppliedWorkspaceEdit::default();
+
+    // Phase 2: Execute every validated step in exact LSP order.
+    for step in steps {
+        match step {
+            ValidatedEditStep::Create {
+                path,
+                overwrite,
+                ignore_if_exists,
+            } => {
+                if path.exists() {
+                    if ignore_if_exists && !overwrite {
+                        continue;
+                    }
+                    if !overwrite {
+                        continue;
+                    }
+                }
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+                }
+                atomic_write_bytes(&path, b"")?;
+                if overwrite {
+                    for session in editors_guard.values_mut() {
+                        if !session.is_dirty()
+                            && session
+                                .document()
+                                .path()
+                                .is_some_and(|p| paths_match(p, &path))
+                        {
+                            let enc = session.encoding();
+                            if session.reopen_with_encoding(enc).is_ok() {
+                                sync_session_open_to_lsp(session, lsp);
+                            }
+                        }
+                    }
+                }
+                result
+                    .created_paths
+                    .push(path.to_string_lossy().into_owned());
+                result.watched_file_events.push(LspFileEvent {
+                    uri: path_to_file_uri(&path),
+                    change_type: FileChangeType::Created,
+                });
+            }
+            ValidatedEditStep::TextEdits { path, edits, .. } => {
+                let matching_ids: Vec<String> = editors_guard
+                    .iter()
+                    .filter(|(_, s)| s.document().path().is_some_and(|p| paths_match(p, &path)))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+
+                if !matching_ids.is_empty() {
+                    let batch: Vec<BatchTextEdit> = edits
+                        .iter()
+                        .map(|e| BatchTextEdit {
+                            start: EditorPosition::new(
+                                e.range.start.line.max(1) as usize,
+                                e.range.start.column.max(1) as usize,
+                            ),
+                            end: EditorPosition::new(
+                                e.range.end.line.max(1) as usize,
+                                e.range.end.column.max(1) as usize,
+                            ),
+                            new_text: e.new_text.clone(),
+                            utf16_columns: false,
+                        })
+                        .collect();
+
+                    let mut any_saved_to_disk = false;
+                    for id in matching_ids {
+                        if let Some(session) = editors_guard.get_mut(&id) {
+                            let was_dirty = session.is_dirty();
+                            session.apply_batch_edits(&batch, None);
+                            sync_session_mutations_to_lsp(session, lsp);
+                            if !was_dirty {
+                                session.atomic_save(None)?;
+                                sync_session_save_to_lsp(session, lsp);
+                                any_saved_to_disk = true;
+                            }
+                        }
+                    }
+                    result
+                        .modified_paths
+                        .push(path.to_string_lossy().into_owned());
+                    if any_saved_to_disk {
+                        result.watched_file_events.push(LspFileEvent {
+                            uri: path_to_file_uri(&path),
+                            change_type: FileChangeType::Changed,
+                        });
+                    }
+                } else {
+                    let original = if path.is_file() {
+                        std::fs::read_to_string(&path)
+                            .map_err(|err| DcError::from_io(err, &path))?
+                    } else {
+                        return Err(DcError::with_path(
+                            DcErrorCode::NotFound,
+                            "Target file for LSP text edit does not exist",
+                            &path,
+                        ));
+                    };
+                    let updated = apply_editor_text_edits(&original, &edits);
+                    atomic_write_bytes(&path, updated.as_bytes())?;
+                    result
+                        .modified_paths
+                        .push(path.to_string_lossy().into_owned());
+                    result.watched_file_events.push(LspFileEvent {
+                        uri: path_to_file_uri(&path),
+                        change_type: FileChangeType::Changed,
+                    });
+                }
+            }
+            ValidatedEditStep::Rename {
+                old_path,
+                new_path,
+                overwrite,
+                ignore_if_exists,
+            } => {
+                if new_path.exists() {
+                    if ignore_if_exists && !overwrite {
+                        continue;
+                    }
+                    if overwrite {
+                        if new_path.is_dir() {
+                            std::fs::remove_dir_all(&new_path)
+                                .map_err(|err| DcError::from_io(err, &new_path))?;
+                        } else {
+                            std::fs::remove_file(&new_path)
+                                .map_err(|err| DcError::from_io(err, &new_path))?;
+                        }
+                    }
+                }
+                if let Some(parent) = new_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| DcError::from_io(err, parent))?;
+                }
+                if old_path.exists() {
+                    std::fs::rename(&old_path, &new_path)
+                        .map_err(|err| DcError::from_io(err, &old_path))?;
+                }
+                let old_uri = path_to_file_uri(&old_path);
+                let matching_ids: Vec<String> = editors_guard
+                    .iter()
+                    .filter(|(_, s)| {
+                        s.document()
+                            .path()
+                            .is_some_and(|p| paths_match(p, &old_path))
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in matching_ids {
+                    if let Some(session) = editors_guard.get_mut(&id) {
+                        lsp.sync_close_document(&old_uri);
+                        session.rename_path(new_path.clone());
+                        titles_guard.insert(id, title_for_path(&new_path));
+                        sync_session_open_to_lsp(session, lsp);
+                    }
+                }
+                result.renamed_paths.push((
+                    old_path.to_string_lossy().into_owned(),
+                    new_path.to_string_lossy().into_owned(),
+                ));
+                result.watched_file_events.push(LspFileEvent {
+                    uri: old_uri,
+                    change_type: FileChangeType::Deleted,
+                });
+                result.watched_file_events.push(LspFileEvent {
+                    uri: path_to_file_uri(&new_path),
+                    change_type: FileChangeType::Created,
+                });
+            }
+            ValidatedEditStep::Delete {
+                path,
+                recursive,
+                ignore_if_not_exists,
+            } => {
+                if !path.exists() {
+                    if ignore_if_not_exists {
+                        continue;
+                    }
+                    return Err(DcError::with_path(
+                        DcErrorCode::NotFound,
+                        "Target path for LSP DeleteFile does not exist",
+                        &path,
+                    ));
+                }
+                if path.is_dir() {
+                    if recursive {
+                        std::fs::remove_dir_all(&path)
+                            .map_err(|err| DcError::from_io(err, &path))?;
+                    } else {
+                        std::fs::remove_dir(&path).map_err(|err| DcError::from_io(err, &path))?;
+                    }
+                } else {
+                    std::fs::remove_file(&path).map_err(|err| DcError::from_io(err, &path))?;
+                }
+                let deleted_uri = path_to_file_uri(&path);
+                for session in editors_guard.values() {
+                    if session
+                        .document()
+                        .path()
+                        .is_some_and(|p| paths_match(p, &path))
+                    {
+                        lsp.sync_close_document(&deleted_uri);
+                    }
+                }
+                result
+                    .deleted_paths
+                    .push(path.to_string_lossy().into_owned());
+                result.watched_file_events.push(LspFileEvent {
+                    uri: deleted_uri,
+                    change_type: FileChangeType::Deleted,
+                });
+            }
+        }
+    }
+
+    Ok(result)
 }
 
 /// Summary DTO matching frontend `BufferSummary`.
@@ -733,8 +1042,22 @@ pub async fn editor_save_file(
             None
         };
 
+        let old_path = session.document().path().map(Path::to_path_buf);
         session.atomic_save(resolved_target.as_deref())?;
-        sync_session_save_to_lsp(session, &lsp);
+        let new_path = session.document().path().map(Path::to_path_buf);
+        let path_changed = match (&old_path, &new_path) {
+            (Some(old_p), Some(new_p)) => !paths_match(old_p, new_p),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if path_changed {
+            if let Some(old_p) = old_path.as_deref() {
+                lsp.sync_close_document(&path_to_file_uri(old_p));
+            }
+            sync_session_open_to_lsp(session, &lsp);
+        } else {
+            sync_session_save_to_lsp(session, &lsp);
+        }
 
         let store = LocalHistoryStore::new(&history_dir);
         if let Some(before) = pre_save_bytes {

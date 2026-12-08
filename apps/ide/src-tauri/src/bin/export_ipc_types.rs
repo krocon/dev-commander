@@ -155,6 +155,8 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_lsp::LspFoldingRange>();
     c.register::<dc_lsp::LspSelectionRange>();
     c.register::<dc_lsp::LspDocumentLink>();
+    c.register::<dc_lsp::LspDocumentChangeStep>();
+    c.register::<dc_lsp::LspResourceOperationKind>();
     c.register::<dc_lsp::LspWorkspaceEdit>();
     c.register::<dc_lsp::LspWorkspaceEditPreview>();
     c.register::<dc_lsp::LspDecodedSemanticToken>();
