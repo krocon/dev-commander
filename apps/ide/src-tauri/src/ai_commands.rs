@@ -2,30 +2,45 @@
 //! autonomous multi-step AI Agent, Code Review, Doc Gen, Terminal AI, and Codebase Q&A.
 
 use crate::commands::{BackendState, app_config_dir};
+use crate::editor_commands::{lsp_language_id_for, sync_session_mutations_to_lsp};
 use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_ai::{
-    AgentApprovalPolicy, AgentCheckpoint, AgentEvent, AgentSessionEngine, AiChangeSet,
-    AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind, AiStreamChunk,
-    AiStreamResult, AiWorkflow, ApiProviderConfig, AsyncToolApprover, CachedSecretStore,
-    CancellationHandle, ChatMessage, ClaudeLoginMode, CliAgentKind, CliAuthStatus,
-    CodebaseQaAnswer, ContextBundle, DiscoveredModelsResult, InlineCodeResult,
+    AgentApprovalPolicy, AgentBudgetConfig, AgentBudgetDecision, AgentCheckpoint, AgentEvent,
+    AgentLoopV2Context, AgentLoopV2Request, AgentMode, AgentPlanDecision, AgentPlanStep,
+    AgentRollbackResult, AgentSessionEngine, AgentSessionStore, AgentSessionSummary, AgentToolHost,
+    AiChangeSet, AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind,
+    AiStreamChunk, AiStreamResult, AiWorkflow, ApiProviderConfig, AsyncBudgetApprover,
+    AsyncPlanApprover, AsyncToolApprover, CachedSecretStore, CancellationHandle, ChatMessage,
+    ClaudeLoginMode, CliAgentKind, CliAuthStatus, CodebaseQaAnswer, ContextBundle,
+    DiscoveredModelsResult, HostFileEdit, HostFuture, InlineCodeResult,
     InlineCompletionCoordinator, InlineCompletionMode, InlineCompletionRequest,
     InlineCompletionResponse, LiveAgentSessionResult, LocalFimModelInfo, McpClientManager,
     McpResourceContent, McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo,
-    ModelDiscoveryCache, OsKeyringStore, ProviderCredentialStatus, SandboxStatus, SecretStore,
-    TerminalAiSuggestion, ThinkingConfig, answer_codebase_question_live, check_claude_auth_status,
-    detect_local_fim_models, detect_sandbox_status, generate_doc_comment_live,
-    generate_inline_code_live, load_api_providers, load_mcp_servers,
-    provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
-    run_ai_code_review_live, run_claude_auth_login, run_claude_auth_logout, run_live_agent_session,
-    run_streaming_chat_with_read_tools, save_api_providers, suggest_terminal_command_live,
-    unsupported_workflow_error,
+    ModelDiscoveryCache, OsKeyringStore, PersistedAgentSession, ProviderCredentialStatus,
+    SandboxStatus, SecretStore, TerminalAiSuggestion, ThinkingConfig,
+    answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
+    detect_sandbox_status, generate_doc_comment_live, generate_inline_code_live,
+    load_api_providers, load_mcp_servers, provider_credential_statuses_with_store,
+    resolve_provider_api_key_with_store, run_agent_loop_v2, run_ai_code_review_live,
+    run_claude_auth_login, run_claude_auth_logout, run_streaming_chat_with_read_tools,
+    save_api_providers, suggest_terminal_command_live, unsupported_workflow_error,
 };
-use dc_core::{DcError, DcErrorCode, DcResult};
+use dc_core::{DcError, DcErrorCode, DcResult, resolve_confined_path};
+use dc_editor_core::EditorSession;
+use dc_git::GitRepo;
 use dc_index::WorkspaceIndexStore;
+use dc_lsp::{
+    LocationQueryKind, LspDocumentChangeStep, LspOrchestrator, LspPosition,
+    apply_editor_text_edits, effective_ordered_steps, file_uri_to_path, path_to_file_uri,
+};
+use dc_test::{
+    TestFramework, TestRunEvent, TestRunRequest, TestRunScope, TestStatus,
+    discover_workspace_tests, run_tests_streaming,
+};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -34,6 +49,8 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 struct ActiveAgentControl {
     cancel: CancellationHandle,
     pending_approvals: Arc<AsyncMutex<HashMap<String, oneshot::Sender<bool>>>>,
+    pending_plan: Arc<AsyncMutex<Option<oneshot::Sender<AgentPlanDecision>>>>,
+    pending_budget: Arc<AsyncMutex<Option<oneshot::Sender<AgentBudgetDecision>>>>,
 }
 
 /// Shared native AI, Agent, and MCP runtime owned by [`BackendState`].
@@ -69,6 +86,546 @@ impl Default for AiRuntimeRegistry {
 
 fn history_dir_for_workspace(config_dir: &Path) -> PathBuf {
     config_dir.join("local-history")
+}
+
+fn agent_sessions_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("agent-sessions")
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn paths_match_host(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    false
+}
+
+/// Real IDE subsystem host bridging `dc-ai` Agent-Loop v2 tools to live LSP (`dc-lsp`),
+/// native test runner (`dc-test`), and Git (`dc-git`) inside `apps/ide/src-tauri`.
+struct IdeAgentToolHost {
+    lsp: Arc<LspOrchestrator>,
+    editors: Arc<StdMutex<HashMap<String, EditorSession>>>,
+}
+
+impl IdeAgentToolHost {
+    fn from_state(state: &BackendState) -> Self {
+        Self {
+            lsp: Arc::clone(&state.lsp),
+            editors: Arc::clone(&state.editors),
+        }
+    }
+
+    fn sync_abs_path_to_lsp(&self, abs_path: &Path) -> (String, Option<&'static str>) {
+        let uri = path_to_file_uri(abs_path);
+        let mut detected_lang: Option<&'static str> = None;
+
+        if let Ok(mut guard) = self.editors.lock() {
+            for session in guard.values_mut() {
+                if session
+                    .document()
+                    .path()
+                    .is_some_and(|p| paths_match_host(p, abs_path))
+                {
+                    let lang = lsp_language_id_for(session.language(), Some(abs_path));
+                    detected_lang = Some(lang);
+                    sync_session_mutations_to_lsp(session, &self.lsp);
+                    if self.lsp.ropes().get_open(&uri).is_none() {
+                        let _ = self.lsp.sync_open_document(
+                            &uri,
+                            lang,
+                            session.document().rope().clone(),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+
+        self.lsp.ensure_document_synced(&uri, detected_lang);
+        (uri, detected_lang)
+    }
+
+    fn rel_display_path(workspace_root: &Path, target: &Path) -> String {
+        let root_canon =
+            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let target_canon = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        target_canon
+            .strip_prefix(&root_canon)
+            .unwrap_or(&target_canon)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+}
+
+fn parse_test_framework_hint(raw: &str) -> Option<TestFramework> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vitest" => Some(TestFramework::Vitest),
+        "jest" => Some(TestFramework::Jest),
+        "playwright" => Some(TestFramework::Playwright),
+        "node" | "node-test" => Some(TestFramework::Node),
+        "cargo" | "rust" => Some(TestFramework::Cargo),
+        "nextest" => Some(TestFramework::Nextest),
+        _ => None,
+    }
+}
+
+impl AgentToolHost for IdeAgentToolHost {
+    fn get_diagnostics<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        rel_path: Option<&'a str>,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let mut diagnostics =
+                if let Some(rel) = rel_path.map(str::trim).filter(|s| !s.is_empty()) {
+                    let confined = resolve_confined_path(workspace_root, Path::new(rel))
+                        .map_err(|e| e.message)?;
+                    let (uri, lang) = self.sync_abs_path_to_lsp(&confined);
+                    let mut diags = self.lsp.diagnostics_for_uri(&uri);
+                    if diags.is_empty()
+                        && let Ok(pulled) = self.lsp.pull_document_diagnostics(&uri, lang).await
+                    {
+                        diags = pulled.diagnostics;
+                    }
+                    diags
+                } else {
+                    let root_canon = std::fs::canonicalize(workspace_root)
+                        .unwrap_or_else(|_| workspace_root.to_path_buf());
+                    self.lsp
+                        .all_diagnostics()
+                        .into_iter()
+                        .filter(|d| {
+                            file_uri_to_path(&d.uri).is_some_and(|p| {
+                                let canon = std::fs::canonicalize(&p).unwrap_or(p);
+                                canon.starts_with(&root_canon)
+                            })
+                        })
+                        .collect()
+                };
+
+            if diagnostics.is_empty() {
+                return Ok("No LSP diagnostics reported.".to_string());
+            }
+
+            diagnostics.sort_by(|a, b| {
+                a.uri
+                    .cmp(&b.uri)
+                    .then_with(|| a.range.start.line.cmp(&b.range.start.line))
+                    .then_with(|| a.range.start.column.cmp(&b.range.start.column))
+            });
+
+            let mut lines = Vec::new();
+            for d in diagnostics.iter().take(200) {
+                let path_str = file_uri_to_path(&d.uri)
+                    .map(|p| Self::rel_display_path(workspace_root, &p))
+                    .unwrap_or_else(|| d.uri.clone());
+                let code = d
+                    .code
+                    .as_deref()
+                    .map(|c| format!(" ({c})"))
+                    .unwrap_or_default();
+                let source = d
+                    .source
+                    .as_deref()
+                    .map(|s| format!("[{s}] "))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{}:{}:{} [{:?}]{} {}{}",
+                    path_str,
+                    d.range.start.line,
+                    d.range.start.column,
+                    d.severity,
+                    code,
+                    source,
+                    d.message.replace('\n', " ")
+                ));
+            }
+            if diagnostics.len() > 200 {
+                lines.push(format!("... ({} total diagnostics)", diagnostics.len()));
+            }
+            Ok(lines.join("\n"))
+        })
+    }
+
+    fn find_references<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        rel_path: &'a str,
+        line: u32,
+        column: u32,
+        include_declaration: bool,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
+                .map_err(|e| e.message)?;
+            let (uri, lang) = self.sync_abs_path_to_lsp(&confined);
+            let locations = self
+                .lsp
+                .merged_locations(
+                    &uri,
+                    lang,
+                    LocationQueryKind::References {
+                        include_declaration,
+                    },
+                    LspPosition {
+                        line: line.max(1),
+                        column: column.max(1),
+                    },
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+            if locations.is_empty() {
+                return Ok("No references found.".to_string());
+            }
+            let lines: Vec<String> = locations
+                .iter()
+                .take(200)
+                .map(|loc| {
+                    let display = file_uri_to_path(&loc.uri)
+                        .map(|p| Self::rel_display_path(workspace_root, &p))
+                        .unwrap_or_else(|| loc.uri.clone());
+                    format!(
+                        "{}:{}:{}",
+                        display, loc.range.start.line, loc.range.start.column
+                    )
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        })
+    }
+
+    fn go_to_definition<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        rel_path: &'a str,
+        line: u32,
+        column: u32,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
+                .map_err(|e| e.message)?;
+            let (uri, lang) = self.sync_abs_path_to_lsp(&confined);
+            let locations = self
+                .lsp
+                .merged_locations(
+                    &uri,
+                    lang,
+                    LocationQueryKind::Definition,
+                    LspPosition {
+                        line: line.max(1),
+                        column: column.max(1),
+                    },
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+            if locations.is_empty() {
+                return Ok("No definition found.".to_string());
+            }
+            let lines: Vec<String> = locations
+                .iter()
+                .take(100)
+                .map(|loc| {
+                    let display = file_uri_to_path(&loc.uri)
+                        .map(|p| Self::rel_display_path(workspace_root, &p))
+                        .unwrap_or_else(|| loc.uri.clone());
+                    format!(
+                        "{}:{}:{}",
+                        display, loc.range.start.line, loc.range.start.column
+                    )
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        })
+    }
+
+    fn rename_symbol<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        rel_path: &'a str,
+        line: u32,
+        column: u32,
+        new_name: &'a str,
+    ) -> HostFuture<'a, Result<Vec<HostFileEdit>, String>> {
+        Box::pin(async move {
+            let confined = resolve_confined_path(workspace_root, Path::new(rel_path))
+                .map_err(|e| e.message)?;
+            let (uri, lang) = self.sync_abs_path_to_lsp(&confined);
+            let Some(ws_edit) = self
+                .lsp
+                .rename(
+                    &uri,
+                    lang,
+                    LspPosition {
+                        line: line.max(1),
+                        column: column.max(1),
+                    },
+                    new_name,
+                )
+                .await
+                .map_err(|e| e.message)?
+            else {
+                return Ok(Vec::new());
+            };
+
+            let steps = effective_ordered_steps(&ws_edit);
+            let mut per_file: BTreeMap<String, (String, String)> = BTreeMap::new();
+            for step in steps {
+                if let LspDocumentChangeStep::TextEdits {
+                    uri: edit_uri,
+                    edits,
+                } = step
+                {
+                    let Some(target) = file_uri_to_path(&edit_uri) else {
+                        continue;
+                    };
+                    let confined_target =
+                        resolve_confined_path(workspace_root, &target).map_err(|e| e.message)?;
+                    let rel_key = Self::rel_display_path(workspace_root, &confined_target);
+                    let (original, current) = if let Some((orig, cur)) = per_file.get(&rel_key) {
+                        (orig.clone(), cur.clone())
+                    } else {
+                        let initial = self
+                            .lsp
+                            .ropes()
+                            .get_open(&edit_uri)
+                            .map(|r| r.to_string())
+                            .or_else(|| std::fs::read_to_string(&confined_target).ok())
+                            .unwrap_or_default();
+                        (initial.clone(), initial)
+                    };
+                    let updated = apply_editor_text_edits(&current, &edits);
+                    per_file.insert(rel_key, (original, updated));
+                }
+            }
+
+            let out = per_file
+                .into_iter()
+                .filter(|(_, (orig, proposed))| orig != proposed)
+                .map(
+                    |(file_path, (original_content, proposed_content))| HostFileEdit {
+                        file_path,
+                        original_content,
+                        proposed_content,
+                    },
+                )
+                .collect();
+            Ok(out)
+        })
+    }
+
+    fn run_tests<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        filter: Option<&'a str>,
+        file_path: Option<&'a str>,
+        framework: Option<&'a str>,
+        cancel: &'a CancellationHandle,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let ws_owned = workspace_root.to_path_buf();
+            let chosen_framework = if let Some(hint) = framework.and_then(parse_test_framework_hint)
+            {
+                hint
+            } else {
+                let ws_for_disc = ws_owned.clone();
+                let discovery =
+                    tokio::task::spawn_blocking(move || discover_workspace_tests(&ws_for_disc))
+                        .await
+                        .map_err(|e| format!("Test discovery join error: {e}"))?
+                        .map_err(|e| e.message)?;
+                discovery
+                    .frameworks
+                    .first()
+                    .map(|f| f.framework)
+                    .ok_or_else(|| {
+                        "No supported test framework (Vitest, Jest, Playwright, Node, Cargo, Nextest) detected in workspace."
+                            .to_string()
+                    })?
+            };
+
+            let target_files = if let Some(fp) = file_path.map(str::trim).filter(|s| !s.is_empty())
+            {
+                let confined =
+                    resolve_confined_path(workspace_root, Path::new(fp)).map_err(|e| e.message)?;
+                vec![Self::rel_display_path(workspace_root, &confined)]
+            } else {
+                Vec::new()
+            };
+
+            let scope = if !target_files.is_empty() {
+                TestRunScope::File
+            } else if filter.map(str::trim).is_some_and(|s| !s.is_empty()) {
+                TestRunScope::SingleTest
+            } else {
+                TestRunScope::All
+            };
+
+            let request = TestRunRequest {
+                run_id: format!("agent-test-{}", current_epoch_ms()),
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                framework: chosen_framework,
+                scope,
+                target_files,
+                test_name_pattern: filter
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                test_ids: Vec::new(),
+                collect_coverage: false,
+                watch: false,
+                extra_args: Vec::new(),
+            };
+
+            let atomic_cancel = Arc::new(AtomicBool::new(cancel.is_cancelled()));
+            let bridge_flag = Arc::clone(&atomic_cancel);
+            let bridge_handle = cancel.clone();
+            let cancel_bridge = tokio::spawn(async move {
+                bridge_handle.cancelled().await;
+                bridge_flag.store(true, Ordering::Relaxed);
+            });
+
+            let mut failures = Vec::new();
+            let mut output_tail = Vec::new();
+            let run_res =
+                run_tests_streaming(&request, Arc::clone(&atomic_cancel), |ev| match ev {
+                    TestRunEvent::TestFinished {
+                        full_name,
+                        status,
+                        failure,
+                        ..
+                    } => {
+                        if matches!(status, TestStatus::Failed | TestStatus::Error) {
+                            let msg = failure
+                                .map(|f| f.message)
+                                .unwrap_or_else(|| "failed".to_string());
+                            failures.push(format!("FAIL {full_name}: {msg}"));
+                        }
+                    }
+                    TestRunEvent::Output { line, .. } => {
+                        if output_tail.len() >= 120 {
+                            output_tail.remove(0);
+                        }
+                        output_tail.push(line);
+                    }
+                    _ => {}
+                })
+                .await;
+
+            cancel_bridge.abort();
+            let summary = run_res.map_err(|e| e.message)?;
+
+            let mut report = format!(
+                "Test run ({:?}): total={}, passed={}, failed={}, skipped={}, errors={}, duration={}ms, cancelled={}",
+                chosen_framework,
+                summary.total,
+                summary.passed,
+                summary.failed,
+                summary.skipped,
+                summary.errors,
+                summary.duration_ms,
+                summary.cancelled
+            );
+            if !failures.is_empty() {
+                report.push_str("\n\nFailures:\n");
+                report.push_str(&failures.join("\n"));
+            }
+            if !output_tail.is_empty() {
+                report.push_str("\n\nOutput:\n");
+                report.push_str(&output_tail.join("\n"));
+            }
+            Ok(report)
+        })
+    }
+
+    fn git_status<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let ws = workspace_root.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let status = GitRepo::new(ws).status().map_err(|e| e.message)?;
+                let branch = status.branch.as_deref().unwrap_or("(detached)");
+                let mut lines = vec![format!(
+                    "Branch: {branch} (ahead {}, behind {}, conflicts={})",
+                    status.ahead, status.behind, status.has_conflicts
+                )];
+                if status.files.is_empty() {
+                    lines.push("Working tree clean.".to_string());
+                } else {
+                    for f in status.files.iter().take(200) {
+                        lines.push(format!(
+                            "{:?} [staged={}, unstaged={}] {}",
+                            f.status, f.staged, f.unstaged, f.path
+                        ));
+                    }
+                }
+                Ok(lines.join("\n"))
+            })
+            .await
+            .map_err(|e| format!("git_status task join error: {e}"))?
+        })
+    }
+
+    fn git_diff<'a>(
+        &'a self,
+        workspace_root: &'a Path,
+        rel_path: Option<&'a str>,
+        staged: bool,
+    ) -> HostFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let ws = workspace_root.to_path_buf();
+            let confined_rel = if let Some(rp) = rel_path.map(str::trim).filter(|s| !s.is_empty()) {
+                let confined =
+                    resolve_confined_path(workspace_root, Path::new(rp)).map_err(|e| e.message)?;
+                Some(Self::rel_display_path(workspace_root, &confined))
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || {
+                let mut args: Vec<String> = vec!["diff".to_string()];
+                if staged {
+                    args.push("--cached".to_string());
+                }
+                if let Some(rel) = confined_rel {
+                    args.push("--".to_string());
+                    args.push(rel);
+                }
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                let mut cmd = std::process::Command::new("git");
+                dc_git::apply_hardened_git_args(&mut cmd, &arg_refs);
+                let out = cmd
+                    .current_dir(&ws)
+                    .env("LC_ALL", "C")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .output()
+                    .map_err(|e| format!("Failed to invoke git diff: {e}"))?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    return Err(format!("git diff failed: {}", stderr.trim()));
+                }
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                if text.trim().is_empty() {
+                    Ok("No diff output.".to_string())
+                } else {
+                    Ok(text)
+                }
+            })
+            .await
+            .map_err(|e| format!("git_diff task join error: {e}"))?
+        })
+    }
 }
 
 fn resolve_provider_and_key(
@@ -585,6 +1142,10 @@ pub async fn ai_agent_run(
     approval_policy: String,
     command_allowlist: Option<Vec<String>>,
     max_tokens: Option<usize>,
+    mode: Option<String>,
+    resume_session_id: Option<String>,
+    budget: Option<AgentBudgetConfig>,
+    thinking: Option<ThinkingConfig>,
     on_event: Channel<AgentEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
@@ -619,12 +1180,18 @@ pub async fn ai_agent_run(
     let cancel = CancellationHandle::new();
     let pending_approvals: Arc<AsyncMutex<HashMap<String, oneshot::Sender<bool>>>> =
         Arc::new(AsyncMutex::new(HashMap::new()));
+    let pending_plan: Arc<AsyncMutex<Option<oneshot::Sender<AgentPlanDecision>>>> =
+        Arc::new(AsyncMutex::new(None));
+    let pending_budget: Arc<AsyncMutex<Option<oneshot::Sender<AgentBudgetDecision>>>> =
+        Arc::new(AsyncMutex::new(None));
 
     state.ai_registry.active_agents.lock().await.insert(
         session_id.clone(),
         ActiveAgentControl {
             cancel: cancel.clone(),
             pending_approvals: Arc::clone(&pending_approvals),
+            pending_plan: Arc::clone(&pending_plan),
+            pending_budget: Arc::clone(&pending_budget),
         },
     );
 
@@ -645,23 +1212,93 @@ pub async fn ai_agent_run(
         })
     });
 
-    let index_db = WorkspaceIndexStore::default_cache_db_path(&dir.join("cache"), &ws_path);
+    let plan_slot_for_cb = Arc::clone(&pending_plan);
+    let cancel_for_plan = cancel.clone();
+    let plan_approver: AsyncPlanApprover = Box::new(move |_summary, _steps| {
+        let slot = Arc::clone(&plan_slot_for_cb);
+        let cancel_handle = cancel_for_plan.clone();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            *slot.lock().await = Some(tx);
+            let decision = tokio::select! {
+                _ = cancel_handle.cancelled() => AgentPlanDecision::Reject,
+                res = rx => res.unwrap_or(AgentPlanDecision::Reject),
+            };
+            *slot.lock().await = None;
+            decision
+        })
+    });
 
-    let res = run_live_agent_session(
-        &engine,
-        &goal,
-        &provider_cfg,
-        api_key.as_deref(),
-        &state.ai_registry.transport,
-        Some(&state.ai_registry.mcp_manager),
-        Some(&index_db),
-        max_tokens.unwrap_or(128_000),
-        &cancel,
-        Some(&approver),
-        |ev| {
-            let _ = on_event.send(ev);
-        },
-    )
+    let budget_slot_for_cb = Arc::clone(&pending_budget);
+    let cancel_for_budget = cancel.clone();
+    let budget_approver: AsyncBudgetApprover = Box::new(move |_reason, _status| {
+        let slot = Arc::clone(&budget_slot_for_cb);
+        let cancel_handle = cancel_for_budget.clone();
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            *slot.lock().await = Some(tx);
+            let decision = tokio::select! {
+                _ = cancel_handle.cancelled() => AgentBudgetDecision::Abort,
+                res = rx => res.unwrap_or(AgentBudgetDecision::Abort),
+            };
+            *slot.lock().await = None;
+            decision
+        })
+    });
+
+    let index_db = WorkspaceIndexStore::default_cache_db_path(&dir.join("cache"), &ws_path);
+    let session_store = AgentSessionStore::new(agent_sessions_dir(&dir));
+    let tool_host = IdeAgentToolHost::from_state(&state);
+
+    let parsed_mode = match mode.as_deref().map(str::trim) {
+        Some("plan") => AgentMode::Plan,
+        _ => AgentMode::Execute,
+    };
+
+    let mut effective_budget = budget.unwrap_or_default();
+    if let Some(limit) = max_tokens {
+        effective_budget.max_tokens = limit as u64;
+    }
+
+    let resume_session = if let Some(rid) = resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(session_store.load_session(&ws_path, rid)?)
+    } else {
+        None
+    };
+
+    let request = AgentLoopV2Request {
+        session_id: session_id.clone(),
+        goal: goal.clone(),
+        mode: parsed_mode,
+        resume_session,
+        budget: effective_budget,
+        thinking,
+        subagent_depth: 0,
+        read_only_subagent: false,
+    };
+
+    let ctx = AgentLoopV2Context {
+        engine: &engine,
+        provider_config: &provider_cfg,
+        api_key: api_key.as_deref(),
+        transport: &state.ai_registry.transport,
+        mcp_manager: Some(&state.ai_registry.mcp_manager),
+        index_db_path: Some(&index_db),
+        session_store: Some(&session_store),
+        tool_host: Some(&tool_host),
+        cancel: &cancel,
+        tool_approver: Some(&approver),
+        plan_approver: Some(&plan_approver),
+        budget_approver: Some(&budget_approver),
+    };
+
+    let res = run_agent_loop_v2(request, ctx, |ev| {
+        let _ = on_event.send(ev);
+    })
     .await;
 
     state
@@ -699,6 +1336,75 @@ pub async fn ai_agent_respond_approval(
 }
 
 #[tauri::command]
+pub async fn ai_agent_respond_plan(
+    session_id: String,
+    action: String,
+    feedback: Option<String>,
+    modified_steps: Option<Vec<AgentPlanStep>>,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(None, &state)?;
+    let maybe_slot = state
+        .ai_registry
+        .active_agents
+        .lock()
+        .await
+        .get(&session_id)
+        .map(|ctrl| Arc::clone(&ctrl.pending_plan));
+    let Some(slot) = maybe_slot else {
+        return Ok(false);
+    };
+    let decision = match action.trim() {
+        "approve" => AgentPlanDecision::Approve { modified_steps },
+        "revise" => AgentPlanDecision::Revise {
+            feedback: feedback.unwrap_or_default(),
+        },
+        _ => AgentPlanDecision::Reject,
+    };
+    if let Some(tx) = slot.lock().await.take() {
+        let _ = tx.send(decision);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn ai_agent_respond_budget(
+    session_id: String,
+    continue_run: bool,
+    add_tokens: Option<u64>,
+    add_cost_usd: Option<f64>,
+    add_duration_secs: Option<u64>,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(None, &state)?;
+    let maybe_slot = state
+        .ai_registry
+        .active_agents
+        .lock()
+        .await
+        .get(&session_id)
+        .map(|ctrl| Arc::clone(&ctrl.pending_budget));
+    let Some(slot) = maybe_slot else {
+        return Ok(false);
+    };
+    let decision = if continue_run {
+        AgentBudgetDecision::Extend {
+            add_tokens: add_tokens.unwrap_or(100_000),
+            add_cost_usd: Some(add_cost_usd.unwrap_or(2.0)),
+            add_duration_secs: Some(add_duration_secs.unwrap_or(300)),
+        }
+    } else {
+        AgentBudgetDecision::Abort
+    };
+    if let Some(tx) = slot.lock().await.take() {
+        let _ = tx.send(decision);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
 pub async fn ai_agent_cancel(session_id: String, state: State<'_, BackendState>) -> DcResult<bool> {
     if let Some(ctrl) = state
         .ai_registry
@@ -712,6 +1418,12 @@ pub async fn ai_agent_cancel(session_id: String, state: State<'_, BackendState>)
         for (_, tx) in pending.drain() {
             let _ = tx.send(false);
         }
+        if let Some(tx) = ctrl.pending_plan.lock().await.take() {
+            let _ = tx.send(AgentPlanDecision::Reject);
+        }
+        if let Some(tx) = ctrl.pending_budget.lock().await.take() {
+            let _ = tx.send(AgentBudgetDecision::Abort);
+        }
         return Ok(true);
     }
     Ok(false)
@@ -722,8 +1434,77 @@ pub async fn ai_agent_apply_changeset(
     workspace_root: String,
     mut change_set: AiChangeSet,
     checkpoint_label: Option<String>,
+    session_id: Option<String>,
+    message_id: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<AgentCheckpoint> {
+    let ws_path = PathBuf::from(&workspace_root);
+    require_trusted_workspace(&ws_path)?;
+    let dir = app_config_dir();
+    let hist_dir = history_dir_for_workspace(&dir);
+    let sessions_dir = agent_sessions_dir(&dir);
+
+    let (history_len, transcript_len) = if let Some(ref sid) = session_id {
+        let store = AgentSessionStore::new(&sessions_dir);
+        if let Ok(sess) = store.load_session(&ws_path, sid) {
+            (Some(sess.messages.len()), Some(sess.transcript.len()))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let checkpoint = {
+        let mut guard = state.ai_registry.agent_engines.lock().map_err(|_| {
+            DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
+        })?;
+        let engine = match guard.entry(workspace_root.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
+                &ws_path,
+                &hist_dir,
+                true,
+                AgentApprovalPolicy::Ask,
+            )?),
+        };
+        engine.apply_change_set_with_metadata(
+            &mut change_set,
+            checkpoint_label.as_deref(),
+            session_id.clone(),
+            message_id.clone(),
+            history_len,
+            transcript_len,
+        )?
+    };
+
+    if let Some(ref sid) = session_id {
+        let store = AgentSessionStore::new(&sessions_dir);
+        if let Ok(mut sess) = store.load_session(&ws_path, sid) {
+            sess.checkpoints.push(checkpoint.clone());
+            if let Some(ref mid) = message_id
+                && let Some(entry) = sess.transcript.iter_mut().rev().find(|e| e.id == *mid)
+            {
+                entry.checkpoint_id = Some(checkpoint.id.clone());
+            } else if let Some(last) = sess.transcript.last_mut()
+                && last.checkpoint_id.is_none()
+            {
+                last.checkpoint_id = Some(checkpoint.id.clone());
+            }
+            sess.updated_at_ms = current_epoch_ms();
+            let _ = store.save_session(&sess);
+        }
+    }
+
+    Ok(checkpoint)
+}
+
+#[tauri::command]
+pub async fn ai_agent_restore_checkpoint(
+    workspace_root: String,
+    checkpoint_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<usize> {
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
     let dir = app_config_dir();
@@ -742,28 +1523,84 @@ pub async fn ai_agent_apply_changeset(
             AgentApprovalPolicy::Ask,
         )?),
     };
-    engine.apply_change_set(&mut change_set, checkpoint_label.as_deref())
+    engine.restore_checkpoint(&checkpoint_id)
 }
 
 #[tauri::command]
-pub async fn ai_agent_restore_checkpoint(
+pub async fn ai_agent_list_sessions(
+    workspace_root: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<AgentSessionSummary>> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let ws_path = PathBuf::from(workspace_root);
+    let sessions_dir = agent_sessions_dir(&app_config_dir());
+    tokio::task::spawn_blocking(move || {
+        AgentSessionStore::new(sessions_dir).list_sessions(&ws_path)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_agent_load_session(
+    workspace_root: String,
+    session_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<PersistedAgentSession> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let ws_path = PathBuf::from(workspace_root);
+    let sessions_dir = agent_sessions_dir(&app_config_dir());
+    tokio::task::spawn_blocking(move || {
+        AgentSessionStore::new(sessions_dir).load_session(&ws_path, &session_id)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_agent_delete_session(
+    workspace_root: String,
+    session_id: String,
+    state: State<'_, BackendState>,
+) -> DcResult<bool> {
+    require_trusted_workspace_or_active(Some(&workspace_root), &state)?;
+    let ws_path = PathBuf::from(workspace_root);
+    let sessions_dir = agent_sessions_dir(&app_config_dir());
+    tokio::task::spawn_blocking(move || {
+        AgentSessionStore::new(sessions_dir).delete_session(&ws_path, &session_id)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+}
+
+#[tauri::command]
+pub async fn ai_agent_rollback_to_checkpoint(
     workspace_root: String,
     checkpoint_id: String,
+    session_id: Option<String>,
     state: State<'_, BackendState>,
-) -> DcResult<usize> {
+) -> DcResult<AgentRollbackResult> {
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
-    let guard =
+    let dir = app_config_dir();
+    let hist_dir = history_dir_for_workspace(&dir);
+    let sessions_dir = agent_sessions_dir(&dir);
+
+    let mut guard =
         state.ai_registry.agent_engines.lock().map_err(|_| {
             DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
         })?;
-    let engine = guard.get(&workspace_root).ok_or_else(|| {
-        DcError::new(
-            DcErrorCode::NotFound,
-            format!("No recorded checkpoints for workspace {workspace_root}"),
-        )
-    })?;
-    engine.restore_checkpoint(&checkpoint_id)
+    let engine = match guard.entry(workspace_root.clone()) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(v) => v.insert(AgentSessionEngine::new(
+            &ws_path,
+            &hist_dir,
+            true,
+            AgentApprovalPolicy::Ask,
+        )?),
+    };
+    let store = AgentSessionStore::new(&sessions_dir);
+    store.rollback_to_checkpoint(engine, session_id.as_deref(), &checkpoint_id)
 }
 
 #[tauri::command]

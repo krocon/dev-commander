@@ -391,6 +391,10 @@ mod tests {
             "ask".to_string(),
             None,
             None,
+            None,
+            None,
+            None,
+            None,
             Channel::new(|_| Ok(())),
             state.clone(),
         )

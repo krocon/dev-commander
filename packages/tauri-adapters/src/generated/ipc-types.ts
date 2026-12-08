@@ -215,9 +215,15 @@ export const IDE_IPC_COMMANDS = [
   'ai_sandbox_status',
   'ai_agent_run',
   'ai_agent_respond_approval',
+  'ai_agent_respond_plan',
+  'ai_agent_respond_budget',
   'ai_agent_cancel',
   'ai_agent_apply_changeset',
   'ai_agent_restore_checkpoint',
+  'ai_agent_list_sessions',
+  'ai_agent_load_session',
+  'ai_agent_delete_session',
+  'ai_agent_rollback_to_checkpoint',
   'ai_code_review_live',
   'ai_generate_docs_live',
   'ai_codebase_qa_live',
@@ -518,11 +524,40 @@ export type AdapterDiscoverySource =
 
 export type AdapterTransportKind = 'stdio' | 'tcpServer' | 'tcpAttach';
 
+export interface AgentBudgetConfig {
+  maxTokens: number;
+  maxCostUsd?: number | null;
+  maxDurationSecs?: number | null;
+  contextWindowOverride?: number | null;
+  compactionTriggerRatio?: number | null;
+}
+
+export interface AgentBudgetStatus {
+  usedTokens: number;
+  maxTokens: number;
+  usedCostUsd: number;
+  maxCostUsd?: number | null;
+  costKnown: boolean;
+  elapsedSecs: number;
+  maxDurationSecs?: number | null;
+  turns: number;
+  contextTokensEstimate: number;
+  contextWindow: number;
+  compactionsCount: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  thinkingTokens: number;
+}
+
 export interface AgentCheckpoint {
   id: string;
   label: string;
   createdAtMs: number;
   files: AgentCheckpointFile[];
+  sessionId?: string | null;
+  messageId?: string | null;
+  historyLen?: number | null;
+  transcriptLen?: number | null;
 }
 
 export interface AgentCheckpointFile {
@@ -531,12 +566,74 @@ export interface AgentCheckpointFile {
   snapshotId?: string | null;
 }
 
+export type AgentEvent =
+  | { kind: 'planUpdated'; steps: AgentPlanStep[] }
+  | { kind: 'planApprovalRequested'; summary: string; steps: AgentPlanStep[] }
+  | { kind: 'planApproved'; steps: AgentPlanStep[] }
+  | { kind: 'stepStatusChanged'; stepId: string; status: AgentStepStatus; detail?: string | null }
+  | { kind: 'toolCallArgumentsDelta'; callId: string; toolName: string; argumentsDelta: string }
+  | { kind: 'toolCallStarted'; call: AgentToolCall }
+  | { kind: 'toolCallRequested'; call: AgentToolCall }
+  | { kind: 'toolCallCompleted'; call: AgentToolCall }
+  | { kind: 'toolCallBlocked'; callId: string; tool: AgentToolKind; reason: string }
+  | { kind: 'changeSetProposed'; changeSet: AiChangeSet }
+  | { kind: 'checkpointCreated'; checkpoint: AgentCheckpoint }
+  | { kind: 'messageDelta'; text: string }
+  | { kind: 'thinkingDelta'; text: string }
+  | { kind: 'budgetUpdated'; status: AgentBudgetStatus }
+  | { kind: 'budgetExceeded'; reason: string; status: AgentBudgetStatus }
+  | { kind: 'contextCompacted'; compactedBlocks: number; savedTokens: number }
+  | { kind: 'subagentStarted'; callId: string; prompt: string }
+  | { kind: 'subagentCompleted'; callId: string; summary: string }
+  | { kind: 'sessionPersisted'; sessionId: string }
+  | { kind: 'completed'; summary: string }
+  | { kind: 'cancelled'; reason: string }
+  | { kind: 'error'; message: string };
+
+export type AgentMode = 'execute' | 'plan';
+
+export type AgentPlanState = 'none' | 'planning' | 'awaitingApproval' | 'approved' | 'rejected';
+
 export interface AgentPlanStep {
   id: string;
   title: string;
   status: AgentStepStatus;
   tool?: AgentToolKind | null;
   detail?: string | null;
+}
+
+export interface AgentRollbackResult {
+  checkpointId: string;
+  restoredFiles: number;
+  session?: PersistedAgentSession | null;
+}
+
+export type AgentSessionStatus =
+  | 'idle'
+  | 'planning'
+  | 'awaitingPlanApproval'
+  | 'running'
+  | 'awaitingApproval'
+  | 'budgetPaused'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface AgentSessionSummary {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  status: AgentSessionStatus;
+  mode: AgentMode;
+  planState: AgentPlanState;
+  turns: number;
+  usedTokens: number;
+  usedCostUsd: number;
+  costKnown: boolean;
+  messageCount: number;
+  checkpointCount: number;
 }
 
 export type AgentStepStatus =
@@ -549,6 +646,10 @@ export interface AgentToolCall {
   approved: boolean;
   blockedReason?: string | null;
   outputPreview?: string | null;
+  /**
+   * Concrete command string or unified diff preview presented in the UI approval gate.
+   */
+  approvalPreview?: string | null;
 }
 
 export type AgentToolKind =
@@ -557,9 +658,38 @@ export type AgentToolKind =
   | 'listSymbols'
   | 'getDiagnostics'
   | 'proposeEdit'
+  | 'editFile'
+  | 'writeFile'
+  | 'grep'
+  | 'glob'
+  | 'findReferences'
+  | 'goToDefinition'
+  | 'renameSymbol'
+  | 'gitStatus'
+  | 'gitDiff'
   | 'runTests'
   | 'runShellCommand'
+  | 'getCommandOutput'
+  | 'stopCommand'
+  | 'subagentTask'
+  | 'submitPlan'
   | 'mcpTool';
+
+export interface AgentTranscriptEntry {
+  id: string;
+  kind: AgentTranscriptKind;
+  timestampMs: number;
+  text: string;
+  toolName?: string | null;
+  callId?: string | null;
+  status?: string | null;
+  checkpointId?: string | null;
+  argumentsPreview?: string | null;
+  outputPreview?: string | null;
+}
+
+export type AgentTranscriptKind =
+  'user' | 'assistant' | 'thinking' | 'toolCall' | 'plan' | 'subagent' | 'system';
 
 export interface AiChangeSet {
   id: string;
@@ -798,6 +928,19 @@ export interface AutoClosingPair {
   close: string;
 }
 
+export interface BackgroundJobSnapshot {
+  jobId: string;
+  command: string;
+  running: boolean;
+  exitCode?: number | null;
+  stdout: string;
+  stderr: string;
+  sandboxed: boolean;
+  backend: SandboxBackendKind;
+  truncated: boolean;
+  killed: boolean;
+}
+
 export interface BackupGenerationEntry {
   id: string;
   createdAtMs: number;
@@ -903,6 +1046,35 @@ export interface CdpTargetInfo {
   webSocketDebuggerUrl: string;
   devtoolsFrontendUrl: string | null;
 }
+
+export type ChatContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; thinking: string; signature?: string | null }
+  | { type: 'redactedThinking'; data: string }
+  | {
+      type: 'toolUse';
+      id: string;
+      name: string;
+      input: JsonValue;
+      thought_signature?: string | null;
+    }
+  | {
+      type: 'toolResult';
+      tool_use_id: string;
+      tool_name?: string | null;
+      content: string;
+      is_error: boolean;
+    };
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  timestamp: string;
+  blocks?: ChatContentBlock[];
+}
+
+export type ChatRole = 'system' | 'user' | 'assistant';
 
 export type CliAgentKind = 'claudeCode' | 'geminiCli' | 'codexCli';
 
@@ -2437,6 +2609,23 @@ export interface ListeningPortInfo {
   url: string;
 }
 
+export interface LiveAgentSessionResult {
+  sessionId: string;
+  mode: AgentMode;
+  planState: AgentPlanState;
+  plan: AgentPlanStep[];
+  events: AgentEvent[];
+  changeSet?: AiChangeSet | null;
+  budget: TokenBudgetSummary;
+  budgetStatus: AgentBudgetStatus;
+  usage: AiUsageMetrics;
+  blockedTools: AgentToolKind[];
+  cancelled: boolean;
+  assistantSummary: string;
+  transcript: AgentTranscriptEntry[];
+  checkpoints: AgentCheckpoint[];
+}
+
 export interface LogEntry {
   timestampMs: number;
   level: LogLevel;
@@ -2994,6 +3183,31 @@ export interface PendingJoinRequest {
   requestedAtMs: number;
 }
 
+export interface PersistedAgentSession {
+  id: string;
+  workspaceRoot: string;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  providerId?: string | null;
+  model?: string | null;
+  mode: AgentMode;
+  planState: AgentPlanState;
+  status: AgentSessionStatus;
+  messages: ChatMessage[];
+  transcript: AgentTranscriptEntry[];
+  plan: AgentPlanStep[];
+  proposedPlanSummary?: string | null;
+  toolCalls: AgentToolCall[];
+  changeSet?: AiChangeSet | null;
+  usage: AiUsageMetrics;
+  budgetConfig: AgentBudgetConfig;
+  budgetStatus: AgentBudgetStatus;
+  checkpoints: AgentCheckpoint[];
+  blockedTools: AgentToolKind[];
+  touchedFiles: string[];
+}
+
 export type PositionEncoding = 'utf8' | 'utf16' | 'utf32';
 
 export interface ProcessResourceSnapshot {
@@ -3503,6 +3717,13 @@ export interface TodoEntry {
   tag: string;
   text: string;
   continuationLines: string[];
+}
+
+export interface TokenBudgetSummary {
+  usedTokens: number;
+  maxTokens: number;
+  excludedByIgnore: number;
+  redactedSecrets: number;
 }
 
 export type TrustDecision = 'trusted' | 'restricted';

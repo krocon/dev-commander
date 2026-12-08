@@ -173,11 +173,24 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::ThinkingConfig>();
     c.register::<dc_ai::InlineCodeResult>();
     c.register::<dc_ai::SandboxStatus>();
+    c.register::<dc_ai::BackgroundJobSnapshot>();
     c.register::<dc_ai::AiCodeReviewFinding>();
     c.register::<dc_ai::AiChangeSet>();
     c.register::<dc_ai::AgentCheckpoint>();
     c.register::<dc_ai::AgentPlanStep>();
     c.register::<dc_ai::AgentToolCall>();
+    c.register::<dc_ai::AgentMode>();
+    c.register::<dc_ai::AgentPlanState>();
+    c.register::<dc_ai::AgentSessionStatus>();
+    c.register::<dc_ai::AgentBudgetConfig>();
+    c.register::<dc_ai::AgentBudgetStatus>();
+    c.register::<dc_ai::AgentTranscriptEntry>();
+    c.register::<dc_ai::PersistedAgentSession>();
+    c.register::<dc_ai::AgentSessionSummary>();
+    c.register::<dc_ai::AgentRollbackResult>();
+    c.register::<dc_ai::AgentEvent>();
+    c.register::<dc_ai::LiveAgentSessionResult>();
+    c.register::<dc_ai::TokenBudgetSummary>();
 
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
@@ -652,6 +665,43 @@ fn build_contract_fixtures() -> Result<Value, String> {
         isolates_filesystem: true,
         isolates_network: true,
         detail: "Seatbelt active".to_string(),
+    };
+    let ai_agent_session_summary = dc_ai::AgentSessionSummary {
+        id: "agent-sess-1".to_string(),
+        title: "Refactor math helper".to_string(),
+        workspace_root: "/workspace".to_string(),
+        created_at_ms: 1_733_500_000_000,
+        updated_at_ms: 1_733_500_005_000,
+        status: dc_ai::AgentSessionStatus::Completed,
+        mode: dc_ai::AgentMode::Plan,
+        plan_state: dc_ai::AgentPlanState::Approved,
+        turns: 2,
+        used_tokens: 1_240,
+        used_cost_usd: 0.012,
+        cost_known: true,
+        message_count: 4,
+        checkpoint_count: 1,
+    };
+    let ai_agent_budget_status = dc_ai::AgentBudgetStatus {
+        used_tokens: 1_240,
+        max_tokens: 250_000,
+        used_cost_usd: 0.012,
+        max_cost_usd: Some(5.0),
+        cost_known: true,
+        elapsed_secs: 5,
+        max_duration_secs: Some(600),
+        turns: 2,
+        context_tokens_estimate: 1_240,
+        context_window: 200_000,
+        compactions_count: 0,
+        cache_read_tokens: 200,
+        cache_creation_tokens: 0,
+        thinking_tokens: 120,
+    };
+    let ai_agent_rollback = dc_ai::AgentRollbackResult {
+        checkpoint_id: "cp-1".to_string(),
+        restored_files: 1,
+        session: None,
     };
 
     // 14. Debug
@@ -1478,6 +1528,9 @@ fn build_contract_fixtures() -> Result<Value, String> {
         "aiAgent": {
             "reviewFinding": ser(&ai_review_finding)?,
             "sandboxStatus": ser(&ai_sandbox)?,
+            "sessionSummary": ser(&ai_agent_session_summary)?,
+            "budgetStatus": ser(&ai_agent_budget_status)?,
+            "rollbackResult": ser(&ai_agent_rollback)?,
         },
         "debug": {
             "adapter": ser(&debug_adapter)?,
@@ -1629,6 +1682,9 @@ fn run() -> Result<(), String> {
              // Real Rust `serde_json`-serialized wire payloads statically typed against generated `ts-rs` interfaces.\n\n\
              import type {{\n\
                ActiveSshTunnelInfo,\n\
+               AgentBudgetStatus,\n\
+               AgentRollbackResult,\n\
+               AgentSessionSummary,\n\
                AiCodeReviewFinding,\n\
                ApiExplorerTree,\n\
                AppInfo,\n\
@@ -1737,7 +1793,13 @@ fn run() -> Result<(), String> {
                lsp: {{ status: LspServerStatus; diagnostic: LspDiagnostic }};\n\
                database: {{ testResult: ConnectionTestResult; queryResult: QueryResult }};\n\
                ai: {{ providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult }};\n\
-               aiAgent: {{ reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus }};\n\
+               aiAgent: {{\n\
+                 reviewFinding: AiCodeReviewFinding;\n\
+                 sandboxStatus: SandboxStatus;\n\
+                 sessionSummary: AgentSessionSummary;\n\
+                 budgetStatus: AgentBudgetStatus;\n\
+                 rollbackResult: AgentRollbackResult;\n\
+               }};\n\
                debug: {{ adapter: DetectedDebugAdapter; registryStatus: DebugAdapterRegistryStatus; sessionSnapshot: DebugSessionSnapshot }};\n\
                test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\
                httpClient: {{ document: HttpDocument }};\n\

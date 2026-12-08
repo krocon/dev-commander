@@ -3,6 +3,9 @@
 
 import type {
   ActiveSshTunnelInfo,
+  AgentBudgetStatus,
+  AgentRollbackResult,
+  AgentSessionSummary,
   AiCodeReviewFinding,
   ApiExplorerTree,
   AppInfo,
@@ -112,7 +115,13 @@ export interface RustIpcContractFixtures {
   lsp: { status: LspServerStatus; diagnostic: LspDiagnostic };
   database: { testResult: ConnectionTestResult; queryResult: QueryResult };
   ai: { providerStatus: ProviderCredentialStatus; discoveredModels: DiscoveredModelsResult };
-  aiAgent: { reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus };
+  aiAgent: {
+    reviewFinding: AiCodeReviewFinding;
+    sandboxStatus: SandboxStatus;
+    sessionSummary: AgentSessionSummary;
+    budgetStatus: AgentBudgetStatus;
+    rollbackResult: AgentRollbackResult;
+  };
   debug: {
     adapter: DetectedDebugAdapter;
     registryStatus: DebugAdapterRegistryStatus;
@@ -253,6 +262,22 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
     },
   },
   aiAgent: {
+    budgetStatus: {
+      cacheCreationTokens: 0,
+      cacheReadTokens: 200,
+      compactionsCount: 0,
+      contextTokensEstimate: 1240,
+      contextWindow: 200000,
+      costKnown: true,
+      elapsedSecs: 5,
+      maxCostUsd: 5.0,
+      maxDurationSecs: 600,
+      maxTokens: 250000,
+      thinkingTokens: 120,
+      turns: 2,
+      usedCostUsd: 0.012,
+      usedTokens: 1240,
+    },
     reviewFinding: {
       category: 'security',
       dismissed: false,
@@ -264,6 +289,10 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       suggestedFix: 'resolve_confined_path(root, target)?',
       title: 'Validate path confinement',
     },
+    rollbackResult: {
+      checkpointId: 'cp-1',
+      restoredFiles: 1,
+    },
     sandboxStatus: {
       available: true,
       backend: 'macOsSeatbelt',
@@ -271,6 +300,22 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       isolatesFilesystem: true,
       isolatesNetwork: true,
       label: 'macOS Seatbelt (sandbox-exec)',
+    },
+    sessionSummary: {
+      checkpointCount: 1,
+      costKnown: true,
+      createdAtMs: 1733500000000,
+      id: 'agent-sess-1',
+      messageCount: 4,
+      mode: 'plan',
+      planState: 'approved',
+      status: 'completed',
+      title: 'Refactor math helper',
+      turns: 2,
+      updatedAtMs: 1733500005000,
+      usedCostUsd: 0.012,
+      usedTokens: 1240,
+      workspaceRoot: '/workspace',
     },
   },
   architecture: {
