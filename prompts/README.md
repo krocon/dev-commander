@@ -64,7 +64,7 @@ Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `0
 
 | Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
 |---|---|---|---|---|---|---|
-| 009 | `009-ehrliche-desktop-ui-und-security-haertung.md` | Simulations-Controls raus aus dem Desktop, lueckenloser Workspace-Trust, Command-Scoping, echte Sandbox fuer Agent-Kommandos | P0 | - | M-L | In Abnahme |
+| 009 | `done/009-ehrliche-desktop-ui-und-security-haertung.md` | Simulations-Controls raus aus dem Desktop, lueckenloser Workspace-Trust, Command-Scoping, echte Sandbox fuer Agent-Kommandos | P0 | - | M-L | Erledigt |
 | 010 | `010-real-tauri-e2e-und-test-wahrheit.md` | E2E gegen den echten Tauri-Build, generierte IPC-Typen, Bereinigung von Demo-Daten-Tests, Bundle-Smoke-Test | P0 | - | L | Offen |
 | 011 | `011-ai-provider-routing-modelle-caching-und-thinking.md` | Claude-CLI-Routing-Bug, Modellkatalog mit Discovery, korrekte OpenAI-Anfragen, Prompt-Caching, Thinking, gestreamtes Tool-Use, Tools im Chat | P0 | - | M-L | Teilweise (Code/Tests/Check/Tauri-Start gruen; interaktiver WKWebView-Click-Through / Real-E2E aus 010 offen) |
 | 012 | `012-agent-loop-v2.md` | Protokolltreuer gestreamter Loop, String-Ersatz-Edits, IDE-Tools (Diagnostics, Tests, Git), Plan-Modus, persistente Sitzungen/Checkpoints, Subagenten | P0 | 009, 011 | L | Offen |
