@@ -15,8 +15,10 @@ path = "src/main.rs"
 [dependencies]
 dc-core.workspace = true
 dc-ext.workspace = true
+dc-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -66,17 +66,31 @@ pub fn build_acp_mcp_servers(
                     forwarded_names.push(cfg.name.clone());
                     out.push(McpServer::Stdio(server));
                 }
-                McpTransportKind::Sse => {
+                McpTransportKind::Sse | McpTransportKind::StreamableHttp => {
                     let Some(url) = cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
                     else {
                         continue;
                     };
-                    if agent_mcp_caps.sse {
+                    let hdrs: Vec<HttpHeader> = cfg
+                        .headers
+                        .iter()
+                        .map(|(k, v)| HttpHeader::new(k.clone(), v.clone()))
+                        .collect();
+                    if cfg.transport == McpTransportKind::StreamableHttp && agent_mcp_caps.http {
                         forwarded_names.push(cfg.name.clone());
-                        out.push(McpServer::Sse(McpServerSse::new(cfg.name.clone(), url)));
+                        out.push(McpServer::Http(
+                            McpServerHttp::new(cfg.name.clone(), url).headers(hdrs),
+                        ));
+                    } else if agent_mcp_caps.sse {
+                        forwarded_names.push(cfg.name.clone());
+                        out.push(McpServer::Sse(
+                            McpServerSse::new(cfg.name.clone(), url).headers(hdrs),
+                        ));
                     } else if agent_mcp_caps.http {
                         forwarded_names.push(cfg.name.clone());
-                        out.push(McpServer::Http(McpServerHttp::new(cfg.name.clone(), url)));
+                        out.push(McpServer::Http(
+                            McpServerHttp::new(cfg.name.clone(), url).headers(hdrs),
+                        ));
                     }
                 }
             }
@@ -144,32 +158,25 @@ mod tests {
                 transport: McpTransportKind::Stdio,
                 command: "/usr/local/bin/mcp-fs".to_string(),
                 args: vec!["--root".to_string(), "/work".to_string()],
-                url: None,
                 env: BTreeMap::from([("MODE".to_string(), "ro".to_string())]),
                 enabled: true,
-                expose_ide_context_opt_in: false,
+                ..McpServerConfig::default()
             },
             McpServerConfig {
                 id: "remote".to_string(),
                 name: "Remote Docs".to_string(),
                 transport: McpTransportKind::Sse,
-                command: String::new(),
-                args: Vec::new(),
                 url: Some("https://mcp.example.com/sse".to_string()),
-                env: BTreeMap::new(),
                 enabled: true,
-                expose_ide_context_opt_in: false,
+                ..McpServerConfig::default()
             },
             McpServerConfig {
                 id: "disabled".to_string(),
                 name: "Disabled".to_string(),
                 transport: McpTransportKind::Stdio,
                 command: "/bin/true".to_string(),
-                args: Vec::new(),
-                url: None,
-                env: BTreeMap::new(),
                 enabled: false,
-                expose_ide_context_opt_in: false,
+                ..McpServerConfig::default()
             },
         ];
 

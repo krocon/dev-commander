@@ -142,11 +142,8 @@ async fn full_acp_lifecycle_handshake_streaming_modes_mcp_attachments_and_unsave
             name: "CustomMcp".to_string(),
             transport: McpTransportKind::Stdio,
             command: "/bin/true".to_string(),
-            args: Vec::new(),
-            url: None,
-            env: BTreeMap::new(),
             enabled: true,
-            expose_ide_context_opt_in: false,
+            ..McpServerConfig::default()
         }],
         ide_mcp_endpoint: Some(IdeMcpServerEndpoint::Http {
             name: "IdeMcp014".to_string(),

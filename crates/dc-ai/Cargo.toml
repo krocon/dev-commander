@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 dc-core.workspace = true
 dc-index.workspace = true
+dc-mcp.workspace = true
 futures-util.workspace = true
 regex.workspace = true
 reqwest.workspace = true

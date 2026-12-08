@@ -14,6 +14,7 @@ USAGE:
   dc --diff <LEFT> <RIGHT>
   dc --merge <BASE> <LEFT> <RIGHT> [-o <OUTPUT>]
   dc --light-edit <FILE>
+  dc mcp [--lockfile <PATH>]
   dc ext init <NAME> [--template theme|language|wasm-plugin] [--dir <DIR>]
   dc ext pack <DIR> [-o <ARCHIVE.dc-ext>]
 
@@ -122,7 +123,10 @@ pub fn build_launch_plan(invocation: &ParsedCliInvocation) -> Option<LaunchPlan>
             ],
             wait: true, // Merge workflows always wait for exit code (git mergetool semantics)
         }),
-        CliLaunchAction::Ext(_) | CliLaunchAction::ShowHelp | CliLaunchAction::ShowVersion => None,
+        CliLaunchAction::Ext(_)
+        | CliLaunchAction::Mcp { .. }
+        | CliLaunchAction::ShowHelp
+        | CliLaunchAction::ShowVersion => None,
     }
 }
 
@@ -208,6 +212,7 @@ fn run_cli(args: &[String]) -> ExitCode {
                 return ExitCode::from(1);
             }
         },
+        CliLaunchAction::Mcp { lockfile } => return run_mcp_bridge_command(lockfile.as_deref()),
         _ => {}
     }
 
@@ -256,6 +261,27 @@ fn run_cli(args: &[String]) -> ExitCode {
                 );
                 ExitCode::from(127)
             }
+        }
+    }
+}
+
+fn run_mcp_bridge_command(lockfile: Option<&str>) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("dc mcp: failed to start async runtime: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let path_opt = lockfile.map(PathBuf::from);
+    match rt.block_on(dc_mcp::run_stdio_bridge(path_opt.as_deref())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("dc mcp: {}", err.message);
+            ExitCode::from(1)
         }
     }
 }

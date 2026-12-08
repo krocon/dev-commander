@@ -1,7 +1,6 @@
 use dc_core::{DcError, DcErrorCode, DcResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::fmt;
 
 /// Static capability profile for an [`AiProviderKind`].
@@ -942,110 +941,11 @@ pub enum QuickAiActionKind {
     GenerateInlineCode,
 }
 
-/// Transport protocol used to communicate with an external MCP server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum McpTransportKind {
-    #[default]
-    Stdio,
-    Sse,
-}
-
-/// Persistent configuration for an external MCP server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerConfig {
-    pub id: String,
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-    pub enabled: bool,
-    pub expose_ide_context_opt_in: bool,
-    #[serde(default)]
-    pub transport: McpTransportKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
-}
-
-/// Lifecycle state of a managed MCP server connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum McpServerHealth {
-    Stopped,
-    Starting,
-    Running,
-    Error,
-}
-
-/// Live status snapshot of a managed MCP server connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerStatus {
-    pub server_id: String,
-    pub transport: McpTransportKind,
-    pub health: McpServerHealth,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_version: Option<String>,
-    pub tool_count: usize,
-    pub resource_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(default)]
-    pub recent_stderr: Vec<String>,
-}
-
-/// Tool descriptor returned by an MCP server's `tools/list` JSON-RPC method.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpToolInfo {
-    pub server_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub input_schema: Value,
-}
-
-/// Result returned by an MCP server's `tools/call` JSON-RPC method.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpToolCallResult {
-    pub server_id: String,
-    pub tool_name: String,
-    pub is_error: bool,
-    pub content_text: String,
-    pub raw_content: Value,
-}
-
-/// Resource descriptor returned by an MCP server's `resources/list` JSON-RPC method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpResourceInfo {
-    pub server_id: String,
-    pub uri: String,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-}
-
-/// Content returned by an MCP server's `resources/read` JSON-RPC method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpResourceContent {
-    pub server_id: String,
-    pub uri: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    pub text: String,
-}
+pub use dc_mcp::{
+    McpAuthKind, McpIdeToolDescriptor, McpOAuthConfig, McpResourceContent, McpResourceInfo,
+    McpServerConfig, McpServerHealth, McpServerSource, McpServerStatus, McpToolCallResult,
+    McpToolInfo, McpTransportKind,
+};
 
 /// Provider-agnostic tool schema passed to an LLM during chat or agent turns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1065,15 +965,4 @@ pub struct LlmToolCallRequest {
     pub arguments: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_signature: Option<String>,
-}
-
-/// Descriptor for an IDE context tool optionally exposed to opted-in MCP servers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpIdeToolDescriptor {
-    pub name: String,
-    pub title: String,
-    pub description: String,
-    pub read_only: bool,
-    pub requires_opt_in: bool,
 }

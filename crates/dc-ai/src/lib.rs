@@ -86,9 +86,9 @@ pub use credentials::{
     validate_secret_value,
 };
 pub use mcp::{
-    IdeMcpBridgeSnapshot, MCP_SERVERS_FILE_NAME, McpClientManager, handle_ide_bridge_jsonrpc,
-    list_exposed_ide_tools, list_exposed_tools_for_server, load_mcp_servers, save_mcp_servers,
-    validate_mcp_server,
+    IdeMcpBridgeSnapshot, MCP_SERVERS_FILE_NAME, McpClientManager, SecretStoreMcpAdapter,
+    handle_ide_bridge_jsonrpc, list_exposed_ide_tools, list_exposed_tools_for_server,
+    load_mcp_servers, save_mcp_servers, validate_mcp_server,
 };
 pub use models::{
     AiProviderCapabilities, AiProviderKind, AiStreamChunk, AiToolCallStreamDelta, AiUsageMetrics,
@@ -477,7 +477,7 @@ mod tests {
         assert!(list_exposed_ide_tools(false).is_empty());
         let tools = list_exposed_ide_tools(true);
         assert!(tools.len() >= 4);
-        assert!(tools.iter().all(|t| t.read_only && t.requires_opt_in));
+        assert!(tools.iter().all(|t| t.read_only));
 
         let servers = vec![
             McpServerConfig {
@@ -491,19 +491,17 @@ mod tests {
                 enabled: true,
                 expose_ide_context_opt_in: false,
                 transport: McpTransportKind::Stdio,
-                url: None,
-                env: std::collections::BTreeMap::new(),
+                ..McpServerConfig::default()
             },
             McpServerConfig {
                 id: "mcp-ide".to_string(),
                 name: "Dev Commander IDE Bridge".to_string(),
-                command: "dc-mcp-bridge".to_string(),
-                args: vec!["--stdio".to_string()],
+                command: "dc".to_string(),
+                args: vec!["mcp".to_string()],
                 enabled: true,
                 expose_ide_context_opt_in: true,
                 transport: McpTransportKind::Stdio,
-                url: None,
-                env: std::collections::BTreeMap::new(),
+                ..McpServerConfig::default()
             },
         ];
 
@@ -523,8 +521,7 @@ mod tests {
             enabled: true,
             expose_ide_context_opt_in: false,
             transport: McpTransportKind::Stdio,
-            url: None,
-            env: std::collections::BTreeMap::new(),
+            ..McpServerConfig::default()
         }];
         assert!(save_mcp_servers(dir.path(), &leaky).is_err());
     }

@@ -59,6 +59,10 @@ pub enum CliLaunchAction {
         output: String,
     },
     Ext(CliExtSubcommand),
+    Mcp {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lockfile: Option<String>,
+    },
     ShowHelp,
     ShowVersion,
 }
@@ -85,9 +89,12 @@ pub fn parse_cli_args_strict(args: &[String]) -> DcResult<ParsedCliInvocation> {
         });
     }
 
-    // Handle `dc ext init|pack ...` subcommand first.
+    // Handle `dc ext init|pack ...` and `dc mcp [--lockfile <PATH>]` subcommands first.
     if args[0] == "ext" {
         return parse_ext_subcommand(&args[1..]);
+    }
+    if args[0] == "mcp" {
+        return parse_mcp_subcommand(&args[1..]);
     }
 
     let mut wait = false;
@@ -339,6 +346,56 @@ pub fn parse_cli_args_strict(args: &[String]) -> DcResult<ParsedCliInvocation> {
         wait,
         new_window,
         print_plan,
+    })
+}
+
+fn parse_mcp_subcommand(args: &[String]) -> DcResult<ParsedCliInvocation> {
+    let mut lockfile: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                return Ok(ParsedCliInvocation {
+                    action: CliLaunchAction::ShowHelp,
+                    wait: false,
+                    new_window: false,
+                    print_plan: false,
+                });
+            }
+            "--lockfile" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err(DcError::new(
+                        DcErrorCode::InvalidInput,
+                        "--lockfile requires a path to ide-mcp-server.json",
+                    ));
+                };
+                lockfile = Some(val.clone());
+                i += 2;
+            }
+            other if other.starts_with("--lockfile=") => {
+                let val = other.trim_start_matches("--lockfile=");
+                if val.is_empty() {
+                    return Err(DcError::new(
+                        DcErrorCode::InvalidInput,
+                        "--lockfile requires a non-empty path",
+                    ));
+                }
+                lockfile = Some(val.to_string());
+                i += 1;
+            }
+            other => {
+                return Err(DcError::new(
+                    DcErrorCode::InvalidInput,
+                    format!("Unknown argument for `dc mcp`: '{other}'"),
+                ));
+            }
+        }
+    }
+    Ok(ParsedCliInvocation {
+        action: CliLaunchAction::Mcp { lockfile },
+        wait: false,
+        new_window: false,
+        print_plan: false,
     })
 }
 
