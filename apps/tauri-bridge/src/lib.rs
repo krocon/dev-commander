@@ -69,21 +69,19 @@ impl StandaloneBridgeState {
     }
 
     pub fn has_any_unsaved_changes(&self) -> bool {
-        if self.has_unsaved_changes.load(Ordering::SeqCst) {
-            return true;
-        }
         #[cfg(feature = "editor")]
         {
-            if self
-                .editors
-                .lock()
-                .map(|guard| guard.values().any(dc_editor_core::EditorSession::is_dirty))
-                .unwrap_or(false)
-            {
-                return true;
-            }
+            self.has_unsaved_changes.load(Ordering::SeqCst)
+                || self
+                    .editors
+                    .lock()
+                    .map(|guard| guard.values().any(dc_editor_core::EditorSession::is_dirty))
+                    .unwrap_or(false)
         }
-        false
+        #[cfg(not(feature = "editor"))]
+        {
+            self.has_unsaved_changes.load(Ordering::SeqCst)
+        }
     }
 }
 
