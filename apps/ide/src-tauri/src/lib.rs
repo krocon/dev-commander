@@ -234,6 +234,7 @@ pub fn run() {
             commands::ai_save_mcp_servers,
             commands::ai_list_exposed_mcp_tools,
             ai_commands::ai_list_providers,
+            ai_commands::ai_discover_models,
             ai_commands::ai_save_providers,
             ai_commands::ai_set_provider_api_key,
             ai_commands::ai_delete_provider_api_key,
