@@ -2,8 +2,8 @@
 //! `session/request_permission`) with strict Workspace Trust, `.dcaiignore`, and
 //! path-confinement enforcement.
 
-use crate::models::{AcpDiffItem, AcpPermissionDecision, AcpPermissionRequestDto};
-use dc_ai::AiIgnoreRules;
+use crate::models::{AcpDiffHunkDto, AcpDiffItem, AcpPermissionDecision, AcpPermissionRequestDto};
+use dc_ai::{AiFilePatch, AiIgnoreRules};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path};
 use dc_diff::{DiffOptions, compute_diff};
 use dc_shell::PtyManager;
@@ -117,6 +117,46 @@ pub fn slice_text_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> St
     slice.join("\n")
 }
 
+/// Builds an [`AcpDiffItem`] with real granular line-based hunks using `dc_ai::AiFilePatch`.
+pub fn build_acp_diff_item(
+    confined_path: &Path,
+    rel_path: String,
+    old_text: String,
+    new_text: String,
+    existed_before: bool,
+    applied_to_disk: bool,
+    tool_call_id: Option<String>,
+) -> AcpDiffItem {
+    let diff_stats = compute_diff(&old_text, &new_text, &DiffOptions::default());
+    let patch = AiFilePatch::from_contents(&rel_path, &old_text, &new_text);
+    let hunks = patch
+        .hunks
+        .into_iter()
+        .map(|h| AcpDiffHunkDto {
+            id: h.id,
+            old_start: h.old_start,
+            old_lines: h.old_lines,
+            new_start: h.new_start,
+            new_lines: h.new_lines,
+            old_text: h.old_text,
+            new_text: h.new_text,
+        })
+        .collect();
+
+    AcpDiffItem {
+        path: confined_path.to_string_lossy().into_owned(),
+        rel_path,
+        old_text,
+        new_text,
+        added_lines: diff_stats.added,
+        removed_lines: diff_stats.removed,
+        hunks,
+        existed_before,
+        applied_to_disk,
+        tool_call_id,
+    }
+}
+
 /// Services ACP `fs/write_text_file`, enforcing Trust + confinement + `.dcaiignore`,
 /// atomically writing the file, notifying the host, and returning an [`AcpDiffItem`]
 /// so the IDE review queue and "Follow Agent" stay synchronized.
@@ -129,9 +169,10 @@ pub fn handle_write_text_file(
 ) -> DcResult<AcpDiffItem> {
     let (confined, rel_path) = validate_acp_file_access(host, workspace_root, requested_path)?;
 
+    let existed_before = confined.is_file();
     let old_text = if let Some(buf_text) = host.read_open_buffer(&confined) {
         buf_text
-    } else if confined.is_file() {
+    } else if existed_before {
         std::fs::read_to_string(&confined).unwrap_or_default()
     } else {
         String::new()
@@ -140,17 +181,15 @@ pub fn handle_write_text_file(
     atomic_write_bytes(&confined, new_content.as_bytes())?;
     host.on_file_written(&confined, new_content);
 
-    let diff_stats = compute_diff(&old_text, new_content, &DiffOptions::default());
-
-    Ok(AcpDiffItem {
-        path: confined.to_string_lossy().into_owned(),
+    Ok(build_acp_diff_item(
+        &confined,
         rel_path,
         old_text,
-        new_text: new_content.to_string(),
-        added_lines: diff_stats.added,
-        removed_lines: diff_stats.removed,
+        new_content.to_string(),
+        existed_before,
+        true,
         tool_call_id,
-    })
+    ))
 }
 
 /// Converts a workspace path (absolute or relative) into a clean workspace-relative display path.

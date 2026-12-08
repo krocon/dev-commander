@@ -199,10 +199,9 @@ impl AcpChildProcess {
             let _ = tokio::time::timeout(Duration::from_millis(300), h).await;
         }
     }
-}
 
-impl Drop for AcpChildProcess {
-    fn drop(&mut self) {
+    /// Synchronously force-terminates the child process group and aborts stderr collection.
+    pub fn kill_sync(&self) {
         let child_opt = {
             let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
@@ -224,6 +223,12 @@ impl Drop for AcpChildProcess {
         {
             handle.abort();
         }
+    }
+}
+
+impl Drop for AcpChildProcess {
+    fn drop(&mut self) {
+        self.kill_sync();
     }
 }
 

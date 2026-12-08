@@ -139,4 +139,33 @@ impl AcpSessionManager {
         let guard = self.sessions.lock().await;
         guard.values().map(|s| s.info()).collect()
     }
+
+    /// Gracefully stops and removes every active ACP session.
+    pub async fn stop_all(&self) {
+        let drained: Vec<Arc<AcpSession>> = {
+            let mut guard = self.sessions.lock().await;
+            guard.drain().map(|(_, s)| s).collect()
+        };
+        for session in drained {
+            session.stop().await;
+        }
+    }
+
+    /// Best-effort synchronous teardown for app-exit hooks and `Drop`,
+    /// terminating every active child process group without requiring an async runtime.
+    pub fn stop_all_sync(&self) {
+        if let Ok(mut guard) = self.sessions.try_lock() {
+            for (_, session) in guard.drain() {
+                session.kill_sync();
+            }
+        }
+    }
+}
+
+impl Drop for AcpSessionManager {
+    fn drop(&mut self) {
+        for (_, session) in self.sessions.get_mut().drain() {
+            session.kill_sync();
+        }
+    }
 }

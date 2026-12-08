@@ -344,6 +344,17 @@ pub struct AiFilePatch {
     pub removed_lines: usize,
     pub hunks: Vec<AiPatchHunk>,
     pub status: PatchReviewStatus,
+    /// `true` when an external agent (e.g. ACP `fs/write_text_file`) already wrote
+    /// `proposed_content` to disk prior to user review, so Reject/Revert/Partial-Hunk
+    /// decisions must rewrite (or remove) the file on disk and checkpoints must snapshot
+    /// `original_content` (pre-write) instead of the already-mutated disk file.
+    #[serde(default)]
+    pub pre_applied_on_disk: bool,
+    /// Pre-write existence flag for `pre_applied_on_disk` patches (`Some(false)` means the
+    /// external agent created a brand-new file that must be removed on Reject/Restore).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub existed_before: Option<bool>,
 }
 
 impl AiFilePatch {
@@ -370,6 +381,8 @@ impl AiFilePatch {
             removed_lines,
             hunks,
             status: PatchReviewStatus::Pending,
+            pre_applied_on_disk: false,
+            existed_before: None,
         }
     }
 
@@ -1471,6 +1484,29 @@ impl AgentSessionEngine {
         history_len: Option<usize>,
         transcript_len: Option<usize>,
     ) -> DcResult<AgentCheckpoint> {
+        let empty = BTreeMap::new();
+        self.create_message_checkpoint_with_overrides(
+            label,
+            relative_paths,
+            &empty,
+            session_id,
+            message_id,
+            history_len,
+            transcript_len,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_message_checkpoint_with_overrides(
+        &self,
+        label: impl Into<String>,
+        relative_paths: &[String],
+        pre_write_overrides: &BTreeMap<String, (bool, Vec<u8>)>,
+        session_id: Option<String>,
+        message_id: Option<String>,
+        history_len: Option<usize>,
+        transcript_len: Option<usize>,
+    ) -> DcResult<AgentCheckpoint> {
         let label = label.into();
         let mut files = Vec::with_capacity(relative_paths.len());
         let mut seen = BTreeSet::new();
@@ -1481,7 +1517,27 @@ impl AgentSessionEngine {
                 continue;
             }
             let abs_path = resolve_workspace_path(&self.workspace_root, &normalized)?;
-            if abs_path.is_file() {
+            if let Some((existed_before, orig_bytes)) = pre_write_overrides.get(&normalized) {
+                if *existed_before {
+                    let snapshot = self.history_store.record_snapshot(
+                        Path::new(&normalized),
+                        orig_bytes,
+                        HistoryAction::BatchReplace,
+                        Some(label.clone()),
+                    )?;
+                    files.push(AgentCheckpointFile {
+                        relative_path: normalized,
+                        existed_before: true,
+                        snapshot_id: Some(snapshot.id),
+                    });
+                } else {
+                    files.push(AgentCheckpointFile {
+                        relative_path: normalized,
+                        existed_before: false,
+                        snapshot_id: None,
+                    });
+                }
+            } else if abs_path.is_file() {
                 let bytes = fs::read(&abs_path).map_err(|err| DcError::from_io(err, &abs_path))?;
                 let snapshot = self.history_store.record_snapshot(
                     Path::new(&normalized),
@@ -1601,14 +1657,13 @@ impl AgentSessionEngine {
             ));
         }
 
-        let accepted_paths: Vec<String> = change_set
+        let target_patches: Vec<&AiFilePatch> = change_set
             .files
             .iter()
-            .filter(|patch| patch.has_accepted_changes())
-            .map(|patch| normalize_rel_path_str(&patch.file_path))
+            .filter(|patch| patch.has_accepted_changes() || patch.pre_applied_on_disk)
             .collect();
 
-        if accepted_paths.is_empty() {
+        if target_patches.is_empty() {
             return Err(DcError::new(
                 DcErrorCode::InvalidInput,
                 "No accepted files or hunks to apply in change set",
@@ -1616,11 +1671,15 @@ impl AgentSessionEngine {
         }
 
         // Validate every target path up front before mutating any file.
-        let mut planned_writes: Vec<(PathBuf, String)> = Vec::with_capacity(accepted_paths.len());
-        for patch in &change_set.files {
-            if !patch.has_accepted_changes() {
-                continue;
-            }
+        enum PlannedMutation {
+            Write(PathBuf, String),
+            Remove(PathBuf),
+        }
+        let mut planned_mutations: Vec<PlannedMutation> = Vec::with_capacity(target_patches.len());
+        let mut pre_write_overrides: BTreeMap<String, (bool, Vec<u8>)> = BTreeMap::new();
+        let mut checkpoint_paths: Vec<String> = Vec::with_capacity(target_patches.len());
+
+        for patch in &target_patches {
             let normalized = normalize_rel_path_str(&patch.file_path);
             if self.ignore_rules.is_ignored(&normalized) {
                 return Err(DcError::with_path(
@@ -1630,24 +1689,57 @@ impl AgentSessionEngine {
                 ));
             }
             let abs_path = resolve_workspace_path(&self.workspace_root, &normalized)?;
-            let next_content = patch.materialize_accepted_content();
-            planned_writes.push((abs_path, next_content));
+            checkpoint_paths.push(normalized.clone());
+
+            if patch.pre_applied_on_disk {
+                let existed = patch
+                    .existed_before
+                    .unwrap_or(!patch.original_content.is_empty());
+                pre_write_overrides.insert(
+                    normalized,
+                    (existed, patch.original_content.as_bytes().to_vec()),
+                );
+                if !patch.has_accepted_changes() && !existed {
+                    planned_mutations.push(PlannedMutation::Remove(abs_path));
+                } else {
+                    let next_content = patch.materialize_accepted_content();
+                    planned_mutations.push(PlannedMutation::Write(abs_path, next_content));
+                }
+            } else {
+                let next_content = patch.materialize_accepted_content();
+                planned_mutations.push(PlannedMutation::Write(abs_path, next_content));
+            }
         }
 
         let label = checkpoint_label
             .map(str::to_string)
             .unwrap_or_else(|| format!("AI Agent: {}", change_set.title));
-        let checkpoint = self.create_message_checkpoint(
+        let checkpoint = self.create_message_checkpoint_with_overrides(
             label,
-            &accepted_paths,
+            &checkpoint_paths,
+            &pre_write_overrides,
             session_id,
             message_id,
             history_len,
             transcript_len,
         )?;
 
-        for (abs_path, content) in planned_writes {
-            if let Err(write_err) = atomic_write_bytes(&abs_path, content.as_bytes()) {
+        for mutation in planned_mutations {
+            let res = match mutation {
+                PlannedMutation::Write(abs_path, content) => {
+                    atomic_write_bytes(&abs_path, content.as_bytes()).map_err(|e| (abs_path, e))
+                }
+                PlannedMutation::Remove(abs_path) => {
+                    if abs_path.is_file() {
+                        fs::remove_file(&abs_path)
+                            .map_err(|err| DcError::from_io(err, &abs_path))
+                            .map_err(|e| (abs_path, e))
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+            if let Err((abs_path, write_err)) = res {
                 // Atomic multi-file guarantee: roll back every previously written file to pre-apply state.
                 let rollback_note = match self.restore_checkpoint(&checkpoint.id) {
                     Ok(restored) => format!("rolled back {restored} file(s) cleanly"),
@@ -3671,6 +3763,87 @@ mod tests {
         assert!(
             !src_dir.join("second_new.rs").exists(),
             "newly created second file must be removed on rollback"
+        );
+    }
+
+    #[test]
+    fn pre_applied_acp_patch_reject_reverts_disk_partial_hunk_merges_and_checkpoint_restores_pre_write_state()
+     {
+        let ws = TempDir::new().expect("ws");
+        let hist = TempDir::new().expect("hist");
+        let src_dir = ws.path().join("src");
+        fs::create_dir_all(&src_dir).expect("mkdir");
+
+        // Multi-hunk file where an ACP agent already wrote both hunks to disk
+        let original = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
+        let acp_written =
+            "line1_EDITED\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10_EDITED\n";
+        let existing_file = src_dir.join("multi.txt");
+        let new_file = src_dir.join("created_by_acp.txt");
+        fs::write(&existing_file, acp_written).expect("write post-acp existing");
+        fs::write(&new_file, "brand new content\n").expect("write post-acp new");
+
+        let engine =
+            AgentSessionEngine::new(ws.path(), hist.path(), true, AgentApprovalPolicy::Ask)
+                .expect("engine");
+
+        // 1. Partial hunk accept on pre_applied_on_disk file + reject newly created file
+        let mut p1 = AiFilePatch::from_contents("src/multi.txt", original, acp_written);
+        assert!(
+            p1.hunks.len() >= 2,
+            "expected at least 2 granular hunks, got {}",
+            p1.hunks.len()
+        );
+        p1.pre_applied_on_disk = true;
+        p1.existed_before = Some(true);
+        let first_hunk_id = p1.hunks[0].id.clone();
+        let second_hunk_id = p1.hunks[1].id.clone();
+        p1.set_hunk_status(&first_hunk_id, PatchReviewStatus::Accepted);
+        p1.set_hunk_status(&second_hunk_id, PatchReviewStatus::Rejected);
+
+        let mut p2 =
+            AiFilePatch::from_contents("src/created_by_acp.txt", "", "brand new content\n");
+        p2.pre_applied_on_disk = true;
+        p2.existed_before = Some(false);
+        p2.set_all_status(PatchReviewStatus::Rejected);
+
+        let mut cs = AiChangeSet::new("ACP Review", "ACP multi-hunk test", vec![p1, p2]);
+        let cp = engine
+            .apply_change_set(&mut cs, Some("ACP Partial Apply"))
+            .expect("apply_change_set");
+
+        // Disk reflects ONLY hunk 1 accepted (hunk 2 reverted), and rejected new file is deleted!
+        let after_partial = fs::read_to_string(&existing_file).expect("read multi");
+        assert!(after_partial.starts_with("line1_EDITED\n"));
+        assert!(after_partial.ends_with("line10\n"));
+        assert!(
+            !new_file.exists(),
+            "rejected newly created ACP file must be removed from disk"
+        );
+
+        // 2. Restoring the checkpoint MUST restore the PRE-ACP original content!
+        let restored = engine
+            .restore_checkpoint(&cp.id)
+            .expect("restore_checkpoint");
+        assert!(restored >= 1);
+        assert_eq!(
+            fs::read_to_string(&existing_file).expect("read after restore"),
+            original
+        );
+
+        // 3. Full reject on a pre_applied_on_disk existing file restores original content on disk
+        fs::write(&existing_file, acp_written).expect("rewrite post-acp");
+        let mut p_rej = AiFilePatch::from_contents("src/multi.txt", original, acp_written);
+        p_rej.pre_applied_on_disk = true;
+        p_rej.existed_before = Some(true);
+        p_rej.set_all_status(PatchReviewStatus::Rejected);
+        let mut cs_rej = AiChangeSet::new("ACP Reject", "Revert all", vec![p_rej]);
+        engine
+            .apply_change_set(&mut cs_rej, Some("ACP Revert All"))
+            .expect("apply reject");
+        assert_eq!(
+            fs::read_to_string(&existing_file).expect("read after full reject"),
+            original
         );
     }
 }

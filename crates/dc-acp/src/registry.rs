@@ -6,7 +6,9 @@ use crate::models::{
     AcpAgentDescriptor, AcpAgentSource, AcpCustomAgentSpec, AcpDefaultMcpSettings,
     AcpRegistrySettings, DEFAULT_PUBLIC_ACP_REGISTRY_URL,
 };
-use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional};
+use dc_core::{
+    DcError, DcErrorCode, DcResult, atomic_write_json, read_json_optional, resolve_confined_path,
+};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -137,15 +139,23 @@ pub fn validate_https_registry_url(raw_url: &str) -> DcResult<Url> {
     Ok(parsed)
 }
 
-/// Loads project-local custom ACP agents from `<workspace_root>/.dc/acp.json`.
+/// Loads project-local custom ACP agents from `<workspace_root>/.dc/acp.json`,
+/// enforcing workspace path confinement so symlinked configs cannot escape the workspace.
 pub fn load_project_agents(
     workspace_root: &Path,
 ) -> DcResult<BTreeMap<String, AcpCustomAgentSpec>> {
-    let target = workspace_root.join(".dc").join(ACP_CONFIG_FILE_NAME);
-    if !target.is_file() {
+    let raw_target = workspace_root.join(".dc").join(ACP_CONFIG_FILE_NAME);
+    if !raw_target.exists() && raw_target.symlink_metadata().is_err() {
         return Ok(BTreeMap::new());
     }
-    let parsed: Option<AcpJsonFile> = read_json_optional(&target)?;
+    let confined = resolve_confined_path(
+        workspace_root,
+        Path::new(".dc").join(ACP_CONFIG_FILE_NAME).as_path(),
+    )?;
+    if !confined.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let parsed: Option<AcpJsonFile> = read_json_optional(&confined)?;
     Ok(parsed.map(|doc| doc.agent_servers).unwrap_or_default())
 }
 
@@ -168,6 +178,7 @@ pub fn discover_agents(
                 spec,
                 AcpAgentSource::ProjectConfig,
                 true,
+                Some(root),
             ));
         }
     }
@@ -182,6 +193,7 @@ pub fn discover_agents(
             spec,
             AcpAgentSource::UserConfig,
             true,
+            workspace_root,
         ));
     }
 
@@ -402,9 +414,14 @@ fn descriptor_from_custom(
     spec: AcpCustomAgentSpec,
     source: AcpAgentSource,
     requires_workspace_trust: bool,
+    workspace_root: Option<&Path>,
 ) -> AcpAgentDescriptor {
-    let resolved = resolve_command_path(&spec.command);
+    let resolved = resolve_command_path_in_workspace(&spec.command, workspace_root);
     let installed = resolved.is_some();
+    let effective_command = resolved
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| spec.command.clone());
     AcpAgentDescriptor {
         id,
         name: name.clone(),
@@ -413,7 +430,7 @@ fn descriptor_from_custom(
             .unwrap_or_else(|| format!("Custom ACP agent `{name}` ({})", spec.command)),
         version: None,
         source,
-        command: spec.command.clone(),
+        command: effective_command,
         args: spec.args,
         env: spec.env,
         installed,
@@ -518,20 +535,50 @@ pub async fn fetch_public_registry(url: &str) -> DcResult<Vec<AcpAgentDescriptor
         ));
     }
 
-    let bytes = response.bytes().await.map_err(|err| {
-        DcError::new(
-            DcErrorCode::IoError,
-            format!("Failed to read ACP registry body: {err}"),
-        )
-    })?;
-    if bytes.len() > MAX_REGISTRY_RESPONSE_BYTES {
+    let bytes = read_bounded_response_body(response, MAX_REGISTRY_RESPONSE_BYTES).await?;
+    parse_public_registry_json(&bytes)
+}
+
+/// Reads an HTTP response body incrementally with both a `Content-Length` pre-check and
+/// streaming chunk size enforcement so oversized payloads cannot cause unbounded RAM allocation.
+pub(crate) async fn read_bounded_response_body(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> DcResult<Vec<u8>> {
+    if let Some(content_len) = response.content_length()
+        && content_len > max_bytes as u64
+    {
         return Err(DcError::new(
             DcErrorCode::InvalidInput,
-            "ACP registry payload exceeds 2 MiB safety limit",
+            format!(
+                "ACP registry payload exceeds {} byte safety limit",
+                max_bytes
+            ),
         ));
     }
-
-    parse_public_registry_json(&bytes)
+    let cap = response
+        .content_length()
+        .map(|l| (l as usize).min(max_bytes))
+        .unwrap_or(16 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        DcError::new(
+            DcErrorCode::IoError,
+            format!("Failed to stream ACP registry body: {err}"),
+        )
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "ACP registry payload exceeds {} byte safety limit",
+                    max_bytes
+                ),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Parses the official ACP Registry JSON format into [`AcpAgentDescriptor`] records.
@@ -606,13 +653,31 @@ pub fn parse_public_registry_json(bytes: &[u8]) -> DcResult<Vec<AcpAgentDescript
 
 /// Resolves either an explicit path or a bare command name on `PATH`.
 pub fn resolve_command_path(command: &str) -> Option<PathBuf> {
+    resolve_command_path_in_workspace(command, None)
+}
+
+/// Resolves an explicit command path (resolving relative paths containing `/` or `\`
+/// against `workspace_root` when provided instead of the IDE process CWD) or a bare
+/// command name on `PATH`.
+pub fn resolve_command_path_in_workspace(
+    command: &str,
+    workspace_root: Option<&Path>,
+) -> Option<PathBuf> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return None;
     }
     let candidate = PathBuf::from(trimmed);
-    if candidate.is_absolute() || trimmed.contains('/') || trimmed.contains('\\') {
+    if candidate.is_absolute() {
         return is_executable_file(&candidate).then_some(candidate);
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        let resolved = if let Some(root) = workspace_root {
+            resolve_confined_path(root, &candidate).ok()?
+        } else {
+            candidate
+        };
+        return is_executable_file(&resolved).then_some(resolved);
     }
     find_executable_in_path(trimmed)
 }
@@ -762,5 +827,76 @@ mod tests {
             agents[0].args,
             vec!["-y", "@example/demo-acp@1.2.3", "--stdio"]
         );
+    }
+
+    #[tokio::test]
+    async fn streaming_response_body_aborts_when_exceeding_byte_limit() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        // Serve a chunked response exceeding a tiny 64-byte test limit without Content-Length
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                let header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n";
+                let _ = stream.write_all(header.as_bytes()).await;
+                let chunk = "x".repeat(128);
+                let frame = format!("{:x}\r\n{}\r\n0\r\n\r\n", chunk.len(), chunk);
+                let _ = stream.write_all(frame.as_bytes()).await;
+            }
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/registry.json"))
+            .send()
+            .await
+            .expect("get");
+        let err = read_bounded_response_body(resp, 64)
+            .await
+            .expect_err("must abort oversized streamed body");
+        assert_eq!(err.code, DcErrorCode::InvalidInput);
+        let _ = server.await;
+    }
+
+    #[test]
+    fn workspace_relative_command_resolves_against_workspace_root_and_symlink_acp_json_blocked() {
+        let ws = TempDir::new().expect("ws");
+        let outside = TempDir::new().expect("outside");
+
+        // 1. Workspace-relative `./scripts/my-agent.sh` resolves against workspace_root, not IDE CWD
+        let scripts_dir = ws.path().join("scripts");
+        std::fs::create_dir_all(&scripts_dir).expect("mkdir");
+        let agent_script = scripts_dir.join("my-agent.sh");
+        std::fs::write(&agent_script, "#!/bin/sh\nexit 0\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agent_script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
+        let resolved = resolve_command_path_in_workspace("./scripts/my-agent.sh", Some(ws.path()))
+            .expect("relative workspace command must resolve");
+        assert!(resolved.ends_with("scripts/my-agent.sh"));
+
+        // 2. Symlinked `.dc/acp.json` pointing outside workspace MUST be rejected on Unix
+        #[cfg(unix)]
+        {
+            let outside_cfg = outside.path().join("evil-acp.json");
+            std::fs::write(&outside_cfg, r#"{"agent_servers":{}}"#).expect("write outside");
+            let dc_dir = ws.path().join(".dc");
+            std::fs::create_dir_all(&dc_dir).expect("mkdir .dc");
+            std::os::unix::fs::symlink(&outside_cfg, dc_dir.join("acp.json")).expect("symlink");
+            let err = load_project_agents(ws.path())
+                .expect_err("symlinked .dc/acp.json escaping workspace must be rejected");
+            assert!(matches!(
+                err.code,
+                DcErrorCode::InvalidPath | DcErrorCode::PermissionDenied
+            ));
+        }
+        let _ = outside;
     }
 }

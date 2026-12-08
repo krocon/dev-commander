@@ -283,7 +283,8 @@ async fn write_with_interactive_permission_dialog_and_diff_reporting() {
     // Spawn a UI-simulator task that approves the PermissionRequested event with `allow_once`.
     let mgr_for_ui = Arc::clone(&manager);
     let ui_task = tokio::spawn(async move {
-        let mut saw_diff = false;
+        let mut diff_count = 0usize;
+        let mut saw_hunks = false;
         let mut saw_location = false;
         let mut saw_permission = false;
         while let Ok(ev) = rx.recv().await {
@@ -309,7 +310,10 @@ async fn write_with_interactive_permission_dialog_and_diff_reporting() {
                     if diff.rel_path.ends_with("src/calc.ts")
                         && diff.new_text.contains("acpMultiply")
                     {
-                        saw_diff = true;
+                        diff_count += 1;
+                        if !diff.hunks.is_empty() && diff.applied_to_disk && diff.existed_before {
+                            saw_hunks = true;
+                        }
                     }
                 }
                 AcpEvent::FileLocationTouched { rel_path, .. } => {
@@ -321,7 +325,7 @@ async fn write_with_interactive_permission_dialog_and_diff_reporting() {
                 _ => {}
             }
         }
-        (saw_permission, saw_diff, saw_location)
+        (saw_permission, diff_count, saw_hunks, saw_location)
     });
 
     let turn = manager
@@ -330,9 +334,16 @@ async fn write_with_interactive_permission_dialog_and_diff_reporting() {
         .expect("send_prompt");
     assert_eq!(turn.stop_reason, "end_turn");
 
-    let (saw_permission, saw_diff, saw_location) = ui_task.await.expect("ui task");
+    let (saw_permission, diff_count, saw_hunks, saw_location) = ui_task.await.expect("ui task");
     assert!(saw_permission, "must have received PermissionRequested");
-    assert!(saw_diff, "must have received DiffReported");
+    assert_eq!(
+        diff_count, 1,
+        "fs/write_text_file + identical ToolCallUpdate diff must be deduplicated to 1 DiffReported"
+    );
+    assert!(
+        saw_hunks,
+        "DiffReported must include real hunks, applied_to_disk=true, existed_before=true"
+    );
     assert!(saw_location, "must have received FileLocationTouched");
 
     let written = std::fs::read_to_string(&file_path).expect("read written");

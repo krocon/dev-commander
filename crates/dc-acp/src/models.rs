@@ -308,6 +308,19 @@ pub struct AcpToolLocationDto {
     pub line: Option<u32>,
 }
 
+/// Granular line-based diff hunk inside an [`AcpDiffItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpDiffHunkDto {
+    pub id: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub old_text: String,
+    pub new_text: String,
+}
+
 /// File diff reported by an ACP tool call or `fs/write_text_file`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -318,6 +331,12 @@ pub struct AcpDiffItem {
     pub new_text: String,
     pub added_lines: usize,
     pub removed_lines: usize,
+    #[serde(default)]
+    pub hunks: Vec<AcpDiffHunkDto>,
+    #[serde(default)]
+    pub existed_before: bool,
+    #[serde(default)]
+    pub applied_to_disk: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub tool_call_id: Option<String>,

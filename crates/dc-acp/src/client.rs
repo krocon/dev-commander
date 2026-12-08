@@ -8,13 +8,13 @@
 //! option updates (`session/set_config_option`).
 
 use crate::host::{
-    AcpHost, handle_read_text_file, handle_write_text_file, to_workspace_rel_path,
+    AcpHost, build_acp_diff_item, handle_read_text_file, handle_write_text_file,
     validate_acp_file_access,
 };
 use crate::mcp_bridge::{IdeMcpServerEndpoint, build_acp_mcp_servers};
 use crate::models::{
     AcpAgentDescriptor, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption,
-    AcpDefaultMcpSettings, AcpDiffItem, AcpEvent, AcpPermissionDecision, AcpPermissionOptionDto,
+    AcpDefaultMcpSettings, AcpEvent, AcpPermissionDecision, AcpPermissionOptionDto,
     AcpPermissionRequestDto, AcpPlanStepDto, AcpPromptAttachment, AcpPromptAttachmentKind,
     AcpPromptTurnResult, AcpSessionInfo, AcpSessionMode, AcpSessionStatus, AcpToolCallDto,
     AcpToolLocationDto, AcpUsageSnapshot,
@@ -42,7 +42,6 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo};
 use dc_ai::McpServerConfig;
 use dc_core::{DcError, DcErrorCode, DcResult};
-use dc_diff::{DiffOptions, compute_diff};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,6 +87,7 @@ enum SessionCommand {
 struct SessionSharedState {
     info: StdMutex<AcpSessionInfo>,
     tool_calls: StdMutex<HashMap<String, ToolCall>>,
+    recent_written_diffs: StdMutex<HashMap<String, String>>,
     pending_permissions: AsyncMutex<HashMap<String, oneshot::Sender<AcpPermissionDecision>>>,
     next_perm_id: AtomicU64,
     terminals: Arc<AcpTerminalManager>,
@@ -155,8 +155,12 @@ impl AcpSession {
             ));
         }
 
-        let workspace_canon = std::fs::canonicalize(&config.workspace_root)
-            .unwrap_or_else(|_| config.workspace_root.clone());
+        let ws_for_canon = config.workspace_root.clone();
+        let workspace_canon = tokio::task::spawn_blocking(move || {
+            std::fs::canonicalize(&ws_for_canon).unwrap_or(ws_for_canon)
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))?;
 
         let (events_tx, events_rx) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
 
@@ -206,6 +210,7 @@ impl AcpSession {
         let shared = Arc::new(SessionSharedState {
             info: StdMutex::new(initial_info),
             tool_calls: StdMutex::new(HashMap::new()),
+            recent_written_diffs: StdMutex::new(HashMap::new()),
             pending_permissions: AsyncMutex::new(HashMap::new()),
             next_perm_id: AtomicU64::new(1),
             terminals,
@@ -342,14 +347,33 @@ impl AcpSession {
             ));
         }
 
-        let blocks = build_prompt_content_blocks(
-            self.host.as_ref(),
-            &self.launch_config.workspace_root,
-            prompt,
-            attachments,
-            info.supports_embedded_context,
-            info.supports_image,
-        )?;
+        {
+            self.shared
+                .recent_written_diffs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+
+        let host_for_blocks = Arc::clone(&self.host);
+        let ws_for_blocks = self.launch_config.workspace_root.clone();
+        let prompt_owned = prompt.to_string();
+        let attachments_owned = attachments.to_vec();
+        let supports_embedded = info.supports_embedded_context;
+        let supports_image = info.supports_image;
+
+        let blocks = tokio::task::spawn_blocking(move || {
+            build_prompt_content_blocks(
+                host_for_blocks.as_ref(),
+                &ws_for_blocks,
+                &prompt_owned,
+                &attachments_owned,
+                supports_embedded,
+                supports_image,
+            )
+        })
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))??;
 
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
@@ -457,6 +481,17 @@ impl AcpSession {
         }
         self.shared.set_status(AcpSessionStatus::Exited, None);
     }
+
+    /// Best-effort synchronous force-teardown for app exit / `Drop` paths.
+    pub fn kill_sync(&self) {
+        self.shared.terminals.release_all();
+        self.shared.process.kill_sync();
+        if let Ok(mut guard) = self.driver_task.try_lock()
+            && let Some(handle) = guard.take()
+        {
+            handle.abort();
+        }
+    }
 }
 
 async fn run_acp_connection<T>(
@@ -473,6 +508,7 @@ where
 {
     let notif_shared = Arc::clone(&shared);
     let notif_ws = workspace_root.clone();
+    let notif_host = Arc::clone(&host);
 
     let read_host = Arc::clone(&host);
     let read_ws = workspace_root.clone();
@@ -505,7 +541,21 @@ where
         .name("dev-commander")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                handle_session_update(&notif_shared, &notif_ws, notification.update);
+                let shared = Arc::clone(&notif_shared);
+                let ws = notif_ws.clone();
+                let host = Arc::clone(&notif_host);
+                let update = notification.update;
+                if matches!(
+                    update,
+                    SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_)
+                ) {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        handle_session_update(&shared, host.as_ref(), &ws, update);
+                    })
+                    .await;
+                } else {
+                    handle_session_update(&shared, host.as_ref(), &ws, update);
+                }
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -551,6 +601,13 @@ where
                     .await;
                     match result {
                         Ok(Ok(diff_item)) => {
+                            {
+                                shared
+                                    .recent_written_diffs
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(diff_item.rel_path.clone(), diff_item.new_text.clone());
+                            }
                             let sid = shared.snapshot_info().session_id;
                             shared.emit(AcpEvent::FileLocationTouched {
                                 session_id: sid.clone(),
@@ -589,23 +646,33 @@ where
                         req.env.into_iter().map(|e| (e.name, e.value)).collect();
                     let out_shared = Arc::clone(&shared);
                     let sid = shared.snapshot_info().session_id;
-                    let result = shared.terminals.create(
-                        host.as_ref(),
-                        req.command,
-                        req.args,
-                        env,
-                        req.cwd.as_deref(),
-                        req.output_byte_limit,
-                        move |tid, chunk, exited, exit_code| {
-                            out_shared.emit(AcpEvent::TerminalOutput {
-                                session_id: sid.clone(),
-                                terminal_id: tid.to_string(),
-                                output: chunk.to_string(),
-                                exited,
-                                exit_code,
-                            });
-                        },
-                    );
+                    let shared_for_create = Arc::clone(&shared);
+                    let cmd = req.command;
+                    let args = req.args;
+                    let cwd = req.cwd;
+                    let byte_limit = req.output_byte_limit;
+                    let result = tokio::task::spawn_blocking(move || {
+                        shared_for_create.terminals.create(
+                            host.as_ref(),
+                            cmd,
+                            args,
+                            env,
+                            cwd.as_deref(),
+                            byte_limit,
+                            move |tid, chunk, exited, exit_code| {
+                                out_shared.emit(AcpEvent::TerminalOutput {
+                                    session_id: sid.clone(),
+                                    terminal_id: tid.to_string(),
+                                    output: chunk.to_string(),
+                                    exited,
+                                    exit_code,
+                                });
+                            },
+                        )
+                    })
+                    .await
+                    .map_err(|err| DcError::new(DcErrorCode::IoError, err.to_string()))
+                    .and_then(|inner| inner);
                     match result {
                         Ok(tid) => {
                             let _ = responder.respond(CreateTerminalResponse::new(tid));
@@ -1040,6 +1107,7 @@ where
 
 fn handle_session_update(
     shared: &SessionSharedState,
+    host: &dyn AcpHost,
     workspace_root: &Path,
     update: SessionUpdate,
 ) {
@@ -1099,7 +1167,7 @@ fn handle_session_update(
             });
         }
         SessionUpdate::ToolCall(tc) => {
-            let dto = map_tool_call(&tc, workspace_root);
+            let dto = map_tool_call(&tc, host, workspace_root);
             {
                 let mut calls = shared.tool_calls.lock().unwrap_or_else(|e| e.into_inner());
                 calls.insert(tc.tool_call_id.to_string(), tc);
@@ -1116,11 +1184,11 @@ fn handle_session_update(
                 let key = upd.tool_call_id.to_string();
                 if let Some(existing) = calls.get_mut(&key) {
                     existing.update(upd.fields);
-                    map_tool_call(existing, workspace_root)
+                    map_tool_call(existing, host, workspace_root)
                 } else {
                     let synthesized = ToolCall::try_from(upd)
                         .unwrap_or_else(|_| ToolCall::new(key.clone(), "Tool Call"));
-                    let mapped = map_tool_call(&synthesized, workspace_root);
+                    let mapped = map_tool_call(&synthesized, host, workspace_root);
                     calls.insert(key, synthesized);
                     mapped
                 }
@@ -1202,6 +1270,18 @@ fn emit_tool_call_side_effects(
         });
     }
     for diff in &dto.diffs {
+        let already_emitted = {
+            let guard = shared
+                .recent_written_diffs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard
+                .get(&diff.rel_path)
+                .is_some_and(|prev_text| prev_text == &diff.new_text)
+        };
+        if already_emitted {
+            continue;
+        }
         shared.emit(AcpEvent::FileLocationTouched {
             session_id: session_id.to_string(),
             path: diff.path.clone(),
@@ -1215,7 +1295,7 @@ fn emit_tool_call_side_effects(
     }
 }
 
-fn map_tool_call(tc: &ToolCall, workspace_root: &Path) -> AcpToolCallDto {
+fn map_tool_call(tc: &ToolCall, host: &dyn AcpHost, workspace_root: &Path) -> AcpToolCallDto {
     let mut diffs = Vec::new();
     let mut terminal_ids = Vec::new();
     let mut text_parts = Vec::new();
@@ -1223,18 +1303,24 @@ fn map_tool_call(tc: &ToolCall, workspace_root: &Path) -> AcpToolCallDto {
     for item in &tc.content {
         match item {
             ToolCallContent::Diff(diff) => {
+                // Enforce strict Workspace Trust, confinement, and `.dcaiignore` before
+                // surfacing any agent-reported diff to the UI or Follow Agent.
+                let Ok((confined, rel_path)) =
+                    validate_acp_file_access(host, workspace_root, &diff.path)
+                else {
+                    continue;
+                };
+                let existed_before = diff.old_text.is_some() || confined.is_file();
                 let old_text = diff.old_text.clone().unwrap_or_default();
-                let diff_stats = compute_diff(&old_text, &diff.new_text, &DiffOptions::default());
-                let rel_path = to_workspace_rel_path(workspace_root, &diff.path);
-                diffs.push(AcpDiffItem {
-                    path: diff.path.to_string_lossy().into_owned(),
+                diffs.push(build_acp_diff_item(
+                    &confined,
                     rel_path,
                     old_text,
-                    new_text: diff.new_text.clone(),
-                    added_lines: diff_stats.added,
-                    removed_lines: diff_stats.removed,
-                    tool_call_id: Some(tc.tool_call_id.to_string()),
-                });
+                    diff.new_text.clone(),
+                    existed_before,
+                    false,
+                    Some(tc.tool_call_id.to_string()),
+                ));
             }
             ToolCallContent::Terminal(term) => {
                 terminal_ids.push(term.terminal_id.to_string());
@@ -1251,10 +1337,14 @@ fn map_tool_call(tc: &ToolCall, workspace_root: &Path) -> AcpToolCallDto {
     let locations = tc
         .locations
         .iter()
-        .map(|loc| AcpToolLocationDto {
-            path: loc.path.to_string_lossy().into_owned(),
-            rel_path: to_workspace_rel_path(workspace_root, &loc.path),
-            line: loc.line,
+        .filter_map(|loc| {
+            let (confined, rel_path) =
+                validate_acp_file_access(host, workspace_root, &loc.path).ok()?;
+            Some(AcpToolLocationDto {
+                path: confined.to_string_lossy().into_owned(),
+                rel_path,
+                line: loc.line,
+            })
         })
         .collect();
 
@@ -1427,14 +1517,15 @@ fn build_prompt_content_blocks(
             }
             AcpPromptAttachmentKind::Selection => {
                 if let Some(text) = att.text.as_deref().filter(|t| !t.is_empty()) {
-                    let uri = att
-                        .path
-                        .as_deref()
-                        .and_then(|p| {
-                            validate_acp_file_access(host, workspace_root, Path::new(p)).ok()
-                        })
-                        .map(|(c, _)| path_to_file_uri(&c))
-                        .unwrap_or_else(|| "file:///selection".to_string());
+                    let uri = if let Some(raw_path) =
+                        att.path.as_deref().map(str::trim).filter(|p| !p.is_empty())
+                    {
+                        let (confined, _) =
+                            validate_acp_file_access(host, workspace_root, Path::new(raw_path))?;
+                        path_to_file_uri(&confined)
+                    } else {
+                        "file:///selection".to_string()
+                    };
                     if supports_embedded_context {
                         blocks.push(ContentBlock::Resource(EmbeddedResource::new(
                             EmbeddedResourceResource::TextResourceContents(
@@ -1592,10 +1683,111 @@ fn plan_status_label(status: &PlanEntryStatus) -> &'static str {
 fn stop_reason_label(reason: StopReason) -> &'static str {
     match reason {
         StopReason::EndTurn => "end_turn",
-        StopReason::MaxTokens => "max_tokens",
         StopReason::MaxTurnRequests => "max_turn_requests",
         StopReason::Refusal => "refusal",
         StopReason::Cancelled => "cancelled",
         _ => "end_turn",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::HostFuture;
+    use agent_client_protocol::v1::schema::{Diff, ToolCallLocation};
+    use dc_shell::PtyManager;
+    use tempfile::TempDir;
+
+    struct UnitTestHost;
+    impl AcpHost for UnitTestHost {
+        fn is_workspace_trusted(&self, _ws: &Path) -> bool {
+            true
+        }
+        fn read_open_buffer(&self, _p: &Path) -> Option<String> {
+            None
+        }
+        fn pty_manager(&self) -> Arc<PtyManager> {
+            Arc::new(PtyManager::new())
+        }
+        fn request_permission<'a>(
+            &'a self,
+            _req: AcpPermissionRequestDto,
+        ) -> HostFuture<'a, AcpPermissionDecision> {
+            Box::pin(async { AcpPermissionDecision::Cancelled })
+        }
+    }
+
+    #[test]
+    fn selection_attachment_rejects_outside_workspace_and_dcaiignore() {
+        let ws = TempDir::new().expect("ws");
+        let outside = TempDir::new().expect("outside");
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&outside_file, "SECRET").expect("write");
+        std::fs::write(ws.path().join(".dcaiignore"), ".env\n").expect("write ignore");
+        std::fs::write(ws.path().join(".env"), "TOKEN=abc").expect("write env");
+
+        let host = UnitTestHost;
+
+        let outside_att = AcpPromptAttachment {
+            kind: AcpPromptAttachmentKind::Selection,
+            path: Some(outside_file.to_string_lossy().into_owned()),
+            uri: None,
+            name: None,
+            mime_type: None,
+            text: Some("SECRET".to_string()),
+            data_base64: None,
+        };
+        assert!(
+            build_prompt_content_blocks(&host, ws.path(), "Explain", &[outside_att], true, false)
+                .is_err(),
+            "selection attachment outside workspace must NOT fall back to file:///selection"
+        );
+
+        let ignored_att = AcpPromptAttachment {
+            kind: AcpPromptAttachmentKind::Selection,
+            path: Some(".env".to_string()),
+            uri: None,
+            name: None,
+            mime_type: None,
+            text: Some("TOKEN=abc".to_string()),
+            data_base64: None,
+        };
+        let err =
+            build_prompt_content_blocks(&host, ws.path(), "Explain", &[ignored_att], true, false)
+                .expect_err("selection attachment matching .dcaiignore must be rejected");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn map_tool_call_drops_outside_workspace_and_dcaiignore_locations_and_diffs() {
+        let ws = TempDir::new().expect("ws");
+        std::fs::write(ws.path().join(".dcaiignore"), "secrets.env\n").expect("write ignore");
+        std::fs::write(ws.path().join("secrets.env"), "KEY=1\n").expect("write secrets");
+        std::fs::write(ws.path().join("ok.ts"), "export const a = 1;\n").expect("write ok");
+
+        let host = UnitTestHost;
+        let tc = ToolCall::new("tc-sec", "Edit files")
+            .locations(vec![
+                ToolCallLocation::new("/etc/passwd").line(1),
+                ToolCallLocation::new(ws.path().join("secrets.env")).line(1),
+                ToolCallLocation::new(ws.path().join("ok.ts")).line(1),
+            ])
+            .content(vec![
+                ToolCallContent::Diff(Diff::new("/etc/passwd", "hacked").old_text("root")),
+                ToolCallContent::Diff(
+                    Diff::new(ws.path().join("secrets.env"), "KEY=2\n").old_text("KEY=1\n"),
+                ),
+                ToolCallContent::Diff(
+                    Diff::new(ws.path().join("ok.ts"), "export const a = 2;\n")
+                        .old_text("export const a = 1;\n"),
+                ),
+            ]);
+
+        let dto = map_tool_call(&tc, &host, ws.path());
+        assert_eq!(dto.locations.len(), 1);
+        assert_eq!(dto.locations[0].rel_path, "ok.ts");
+        assert_eq!(dto.diffs.len(), 1);
+        assert_eq!(dto.diffs[0].rel_path, "ok.ts");
+        assert!(!dto.diffs[0].hunks.is_empty());
     }
 }
