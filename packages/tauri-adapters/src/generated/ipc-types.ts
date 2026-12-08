@@ -234,6 +234,24 @@ export const IDE_IPC_COMMANDS = [
   'mcp_call_tool',
   'mcp_list_resources',
   'mcp_read_resource',
+  'mcp_ide_server_status',
+  'mcp_ide_server_start',
+  'mcp_ide_server_stop',
+  'mcp_ide_server_set_write_tools',
+  'mcp_ide_server_subscribe',
+  'mcp_ide_server_call_log',
+  'mcp_ide_server_respond_approval',
+  'mcp_ide_server_client_config',
+  'mcp_subscribe_client_events',
+  'mcp_list_prompts',
+  'mcp_get_prompt',
+  'mcp_respond_elicitation',
+  'mcp_oauth_start',
+  'mcp_oauth_logout',
+  'mcp_discover_project_servers',
+  'mcp_approve_project_server',
+  'mcp_scan_external_imports',
+  'mcp_import_external_servers',
   'acp_list_agents',
   'acp_load_registry_settings',
   'acp_save_registry_settings',
@@ -2192,6 +2210,13 @@ export interface ExtensionValidationIssue {
   field?: string | null;
 }
 
+export interface ExternalMcpImportCandidate {
+  source: McpServerSource;
+  sourcePath: string;
+  config: McpServerConfig;
+  alreadyConfigured: boolean;
+}
+
 export interface ExternalTerminalCommandSpec {
   program: string;
   args: string[];
@@ -2508,6 +2533,83 @@ export interface IconThemeContribution {
   label: string;
   path: string;
   description?: string | null;
+}
+
+export interface IdeMcpApprovalRequest {
+  requestId: string;
+  sessionId: string;
+  clientName: string;
+  toolName: string;
+  toolTitle: string;
+  summary: string;
+  argumentsPreview: string;
+}
+
+export interface IdeMcpCallLogEntry {
+  id: string;
+  timestampMs: number;
+  sessionId: string;
+  clientName: string;
+  toolName: string;
+  readOnly: boolean;
+  durationMs: number;
+  status: IdeMcpCallStatus;
+  errorMessage?: string | null;
+}
+
+export type IdeMcpCallStatus = 'ok' | 'denied' | 'error';
+
+export interface IdeMcpClientConfigSnippet {
+  clientKind: McpClientSnippetKind;
+  title: string;
+  targetPathHint: string;
+  format: string;
+  content: string;
+  notes: string;
+}
+
+export interface IdeMcpClientInfo {
+  sessionId: string;
+  clientName: string;
+  clientVersion?: string | null;
+  protocolVersion: string;
+  connectedAtMs: number;
+  lastSeenMs: number;
+  callCount: number;
+}
+
+export interface IdeMcpServerConfig {
+  /**
+   * When false (default), only read-only tools are advertised and callable.
+   */
+  allowWriteTools: boolean;
+}
+
+export type IdeMcpServerEvent =
+  | { kind: 'statusChanged'; status: IdeMcpServerStatus }
+  | { kind: 'callLogged'; entry: IdeMcpCallLogEntry }
+  | { kind: 'approvalRequested'; request: IdeMcpApprovalRequest }
+  | { kind: 'openFileRequested'; path: string; line?: number | null; column?: number | null }
+  | {
+      kind: 'showDiffRequested';
+      title: string;
+      left_label: string;
+      right_label: string;
+      left_content: string;
+      right_content: string;
+      file_path?: string | null;
+    };
+
+export interface IdeMcpServerStatus {
+  running: boolean;
+  port?: number | null;
+  url?: string | null;
+  protocolVersion: string;
+  allowWriteTools: boolean;
+  lockfilePath?: string | null;
+  exposedToolCount: number;
+  connectedClients: IdeMcpClientInfo[];
+  totalCalls: number;
 }
 
 export interface IdeProfile {
@@ -3282,6 +3384,118 @@ export interface MarketplaceSearchResult {
   hasMore: boolean;
 }
 
+export type McpAuthKind = 'none' | 'bearer' | 'oAuth2';
+
+export type McpClientEvent =
+  | { kind: 'toolsListChanged'; server_id: string; tools: McpToolInfo[] }
+  | { kind: 'promptsListChanged'; server_id: string; prompts: McpPromptInfo[] }
+  | { kind: 'resourcesListChanged'; server_id: string; resources: McpResourceInfo[] }
+  | { kind: 'elicitationRequested'; request: McpElicitationRequest }
+  | { kind: 'serverStatusChanged'; status: McpServerStatus };
+
+export type McpClientSnippetKind = 'claudeCode' | 'codex' | 'cursor' | 'vsCode' | 'genericMcpJson';
+
+export type McpElicitationAction = 'accept' | 'decline' | 'cancel';
+
+export type McpElicitationMode = 'form' | 'url';
+
+export interface McpElicitationRequest {
+  requestId: string;
+  serverId: string;
+  serverName: string;
+  mode: McpElicitationMode;
+  message: string;
+  requestedSchema?: JsonValue | null;
+  url?: string | null;
+  targetHost?: string | null;
+}
+
+export interface McpElicitationResponse {
+  action: McpElicitationAction;
+  content?: JsonValue | null;
+}
+
+export interface McpIdeToolDescriptor {
+  name: string;
+  title: string;
+  description: string;
+  category: string;
+  readOnly: boolean;
+  requiresOptIn: boolean;
+}
+
+export interface McpOAuthConfig {
+  clientId?: string | null;
+  scopes?: string[];
+  authorizationServer?: string | null;
+}
+
+export interface McpOAuthStartResult {
+  serverId: string;
+  authorizationUrl: string;
+  callbackPort: number;
+  completed: boolean;
+  message?: string | null;
+}
+
+export interface McpPromptArgument {
+  name: string;
+  description?: string | null;
+  required: boolean;
+}
+
+export interface McpPromptGetResult {
+  serverId: string;
+  name: string;
+  description?: string | null;
+  messages: McpPromptMessage[];
+}
+
+export interface McpPromptInfo {
+  serverId: string;
+  name: string;
+  title?: string | null;
+  description?: string | null;
+  arguments: McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  role: string;
+  text: string;
+}
+
+export interface McpResourceContent {
+  serverId: string;
+  uri: string;
+  mimeType?: string | null;
+  text: string;
+}
+
+export interface McpResourceInfo {
+  serverId: string;
+  uri: string;
+  name: string;
+  description?: string | null;
+  mimeType?: string | null;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+  exposeIdeContextOptIn: boolean;
+  transport: McpTransportKind;
+  url?: string | null;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  authKind: McpAuthKind;
+  bearerTokenEnvVar?: string | null;
+  oauth?: McpOAuthConfig | null;
+  source: McpServerSource;
+}
+
 export interface McpServerContribution {
   id: string;
   name: string;
@@ -3290,6 +3504,43 @@ export interface McpServerContribution {
   description?: string | null;
   exposeIdeContextOptIn: boolean;
 }
+
+export type McpServerHealth = 'stopped' | 'starting' | 'running' | 'authRequired' | 'error';
+
+export type McpServerSource =
+  'user' | 'projectMcpJson' | 'projectVscodeMcpJson' | 'importedClaudeDesktop' | 'importedCursor';
+
+export interface McpServerStatus {
+  serverId: string;
+  transport: McpTransportKind;
+  health: McpServerHealth;
+  serverName?: string | null;
+  serverVersion?: string | null;
+  protocolVersion?: string | null;
+  toolCount: number;
+  resourceCount: number;
+  promptCount: number;
+  oauthAuthenticated: boolean;
+  lastError?: string | null;
+  recentStderr: string[];
+}
+
+export interface McpToolCallResult {
+  serverId: string;
+  toolName: string;
+  isError: boolean;
+  contentText: string;
+  rawContent: JsonValue;
+}
+
+export interface McpToolInfo {
+  serverId: string;
+  name: string;
+  description: string;
+  inputSchema: JsonValue;
+}
+
+export type McpTransportKind = 'stdio' | 'sse' | 'streamableHttp';
 
 export interface MergeChunk {
   id: number;
@@ -3491,6 +3742,17 @@ export interface ProfileStoreState {
   profiles: IdeProfile[];
   layouts: NamedLayoutPreset[];
   projectProfiles: Record<string, string>;
+}
+
+export interface ProjectMcpServerEntry {
+  config: McpServerConfig;
+  sourceFile: string;
+  /**
+   * Deterministic SHA-256 over the executable/network spec; changes require re-approval.
+   */
+  signatureSha256: string;
+  approved: boolean;
+  workspaceTrusted: boolean;
 }
 
 export interface ProjectMetadata {

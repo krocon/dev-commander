@@ -17,7 +17,7 @@ use dc_ai::{
     InlineCompletionResponse, LiveAgentSessionResult, LocalFimModelInfo, McpClientManager,
     McpResourceContent, McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo,
     ModelDiscoveryCache, OsKeyringStore, PersistedAgentSession, ProviderCredentialStatus,
-    SandboxStatus, SecretStore, TerminalAiSuggestion, ThinkingConfig,
+    SandboxStatus, SecretStore, SecretStoreMcpAdapter, TerminalAiSuggestion, ThinkingConfig,
     answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
     detect_sandbox_status, generate_doc_comment_live, generate_inline_code_live,
     load_api_providers, load_mcp_servers, provider_credential_statuses_with_store,
@@ -69,10 +69,12 @@ pub struct AiRuntimeRegistry {
 
 impl Default for AiRuntimeRegistry {
     fn default() -> Self {
+        let secret_store = Arc::new(CachedSecretStore::new(OsKeyringStore));
+        let mcp_secret_adapter = Arc::new(SecretStoreMcpAdapter::new(Arc::clone(&secret_store)));
         Self {
             transport: AiHttpTransport::default(),
-            mcp_manager: Arc::new(McpClientManager::new()),
-            secret_store: Arc::new(CachedSecretStore::new(OsKeyringStore)),
+            mcp_manager: Arc::new(McpClientManager::with_secret_store(mcp_secret_adapter)),
+            secret_store,
             inline_completion: Arc::new(InlineCompletionCoordinator::default()),
             model_discovery: Arc::new(ModelDiscoveryCache::default()),
             active_streams: AsyncMutex::new(HashMap::new()),
@@ -1849,20 +1851,31 @@ pub async fn mcp_start_server(
     let ws_path = PathBuf::from(&workspace_root);
     require_trusted_workspace(&ws_path)?;
     let dir = app_config_dir();
-    let servers = load_mcp_servers(&dir)?;
-    let cfg = servers
-        .into_iter()
-        .find(|s| s.id == server_id)
-        .ok_or_else(|| {
+    let dir_for_io = dir.clone();
+    let ws_for_io = ws_path.clone();
+    let sid = server_id.clone();
+    let cfg = tokio::task::spawn_blocking(move || -> DcResult<dc_ai::McpServerConfig> {
+        let mut servers = load_mcp_servers(&dir_for_io)?;
+        if ws_for_io.is_dir()
+            && let Ok(project_entries) =
+                dc_mcp::discover_project_mcp_servers(&dir_for_io, &ws_for_io, true)
+        {
+            servers.extend(project_entries.into_iter().map(|entry| entry.config));
+        }
+        servers.into_iter().find(|s| s.id == sid).ok_or_else(|| {
             DcError::new(
                 DcErrorCode::NotFound,
-                format!("MCP server configuration not found: {server_id}"),
+                format!("MCP server configuration not found: {sid}"),
             )
-        })?;
+        })
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+
     state
         .ai_registry
         .mcp_manager
-        .start_server(&cfg, &ws_path, true)
+        .start_server_with_policy(&cfg, &ws_path, true, Some(&dir))
         .await
 }
 

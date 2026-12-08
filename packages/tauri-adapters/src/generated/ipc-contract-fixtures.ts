@@ -48,6 +48,9 @@ import type {
   HeapSnapshotDeltaRow,
   HelmReleaseInfo,
   HttpDocument,
+  IdeMcpCallLogEntry,
+  IdeMcpClientConfigSnippet,
+  IdeMcpServerStatus,
   IndexProgressEvent,
   InstalledExtension,
   InstalledPackageLock,
@@ -65,11 +68,14 @@ import type {
   LspServerStatus,
   MarketplaceListing,
   MarketplaceSearchResult,
+  McpElicitationRequest,
+  McpPromptInfo,
   MergeResult,
   OsProcessInfo,
   PersistedAgentSession,
   ProcessResourceSnapshot,
   ProfileStoreState,
+  ProjectMcpServerEntry,
   ProviderCredentialStatus,
   QueryResult,
   RecoveryBufferEntry,
@@ -207,6 +213,14 @@ export interface RustIpcContractFixtures {
     sessionInfo: AcpSessionInfo;
     turnResult: AcpPromptTurnResult;
     event: AcpEvent;
+  };
+  mcp: {
+    ideServerStatus: IdeMcpServerStatus;
+    ideCallLogEntry: IdeMcpCallLogEntry;
+    clientSnippet: IdeMcpClientConfigSnippet;
+    promptInfo: McpPromptInfo;
+    elicitationRequest: McpElicitationRequest;
+    projectEntry: ProjectMcpServerEntry;
   };
   requests: {
     launchConfiguration: LaunchConfiguration;
@@ -1971,6 +1985,93 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
           },
         ],
       },
+    },
+  },
+  mcp: {
+    ideServerStatus: {
+      running: true,
+      port: 49152,
+      url: 'http://127.0.0.1:49152/mcp',
+      protocolVersion: '2025-11-25',
+      allowWriteTools: false,
+      lockfilePath: '/config/ide-mcp-server.json',
+      exposedToolCount: 18,
+      connectedClients: [
+        {
+          sessionId: 'sess-1',
+          clientName: 'claude-code',
+          clientVersion: '1.0.0',
+          protocolVersion: '2025-11-25',
+          connectedAtMs: 1733600000000,
+          lastSeenMs: 1733600001000,
+          callCount: 2,
+        },
+      ],
+      totalCalls: 2,
+    },
+    ideCallLogEntry: {
+      id: 'call-1',
+      timestampMs: 1733600001000,
+      sessionId: 'sess-1',
+      clientName: 'claude-code',
+      toolName: 'ide_get_diagnostics',
+      readOnly: true,
+      durationMs: 4,
+      status: 'ok',
+    },
+    clientSnippet: {
+      clientKind: 'claudeCode',
+      title: 'Claude Code CLI',
+      targetPathHint: 'Run in terminal',
+      format: 'shell',
+      content: 'claude mcp add --transport stdio dev-commander -- dc mcp',
+      notes: 'Uses dc mcp bridge.',
+    },
+    promptInfo: {
+      serverId: 'srv-1',
+      name: 'review_pr',
+      title: 'Review PR',
+      description: 'Reviews a pull request',
+      arguments: [
+        {
+          name: 'branch',
+          description: 'Target branch',
+          required: true,
+        },
+      ],
+    },
+    elicitationRequest: {
+      requestId: 'elicit-1',
+      serverId: 'srv-1',
+      serverName: 'Test MCP',
+      mode: 'form',
+      message: 'Select target environment',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          env: {
+            type: 'string',
+          },
+        },
+        required: ['env'],
+      },
+    },
+    projectEntry: {
+      config: {
+        id: 'project-repo-tools',
+        name: 'repo-tools',
+        command: 'node',
+        args: ['scripts/mcp.js'],
+        enabled: false,
+        exposeIdeContextOptIn: false,
+        transport: 'stdio',
+        authKind: 'none',
+        source: 'projectMcpJson',
+      },
+      sourceFile: '.mcp.json',
+      signatureSha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      approved: false,
+      workspaceTrusted: true,
     },
   },
   requests: {

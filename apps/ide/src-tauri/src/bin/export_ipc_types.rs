@@ -218,6 +218,41 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_acp::AcpPromptTurnResult>();
     c.register::<dc_acp::AcpEvent>();
 
+    // 9c. MCP IDE Server & Upgraded MCP Client (Prompt 014)
+    c.register::<dc_mcp::McpTransportKind>();
+    c.register::<dc_mcp::McpAuthKind>();
+    c.register::<dc_mcp::McpOAuthConfig>();
+    c.register::<dc_mcp::McpServerSource>();
+    c.register::<dc_mcp::McpServerConfig>();
+    c.register::<dc_mcp::McpServerHealth>();
+    c.register::<dc_mcp::McpServerStatus>();
+    c.register::<dc_mcp::McpToolInfo>();
+    c.register::<dc_mcp::McpToolCallResult>();
+    c.register::<dc_mcp::McpResourceInfo>();
+    c.register::<dc_mcp::McpResourceContent>();
+    c.register::<dc_mcp::McpPromptArgument>();
+    c.register::<dc_mcp::McpPromptInfo>();
+    c.register::<dc_mcp::McpPromptMessage>();
+    c.register::<dc_mcp::McpPromptGetResult>();
+    c.register::<dc_mcp::McpElicitationMode>();
+    c.register::<dc_mcp::McpElicitationAction>();
+    c.register::<dc_mcp::McpElicitationRequest>();
+    c.register::<dc_mcp::McpElicitationResponse>();
+    c.register::<dc_mcp::McpOAuthStartResult>();
+    c.register::<dc_mcp::McpClientEvent>();
+    c.register::<dc_mcp::McpIdeToolDescriptor>();
+    c.register::<dc_mcp::IdeMcpServerConfig>();
+    c.register::<dc_mcp::IdeMcpClientInfo>();
+    c.register::<dc_mcp::IdeMcpCallStatus>();
+    c.register::<dc_mcp::IdeMcpCallLogEntry>();
+    c.register::<dc_mcp::IdeMcpApprovalRequest>();
+    c.register::<dc_mcp::IdeMcpServerStatus>();
+    c.register::<dc_mcp::IdeMcpServerEvent>();
+    c.register::<dc_mcp::McpClientSnippetKind>();
+    c.register::<dc_mcp::IdeMcpClientConfigSnippet>();
+    c.register::<dc_mcp::ProjectMcpServerEntry>();
+    c.register::<dc_mcp::ExternalMcpImportCandidate>();
+
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
     c.register::<dc_debug::DapCapabilities>();
@@ -1647,6 +1682,88 @@ fn build_contract_fixtures() -> Result<Value, String> {
         snapshot: collab_snapshot.clone(),
     };
 
+    // 25. MCP IDE Server & Upgraded MCP Client (Prompt 014)
+    let mcp_ide_status = dc_mcp::IdeMcpServerStatus {
+        running: true,
+        port: Some(49152),
+        url: Some("http://127.0.0.1:49152/mcp".to_string()),
+        protocol_version: dc_mcp::MCP_LATEST_PROTOCOL_VERSION.to_string(),
+        allow_write_tools: false,
+        lockfile_path: Some("/config/ide-mcp-server.json".to_string()),
+        exposed_tool_count: 18,
+        connected_clients: vec![dc_mcp::IdeMcpClientInfo {
+            session_id: "sess-1".to_string(),
+            client_name: "claude-code".to_string(),
+            client_version: Some("1.0.0".to_string()),
+            protocol_version: dc_mcp::MCP_LATEST_PROTOCOL_VERSION.to_string(),
+            connected_at_ms: 1_733_600_000_000,
+            last_seen_ms: 1_733_600_001_000,
+            call_count: 2,
+        }],
+        total_calls: 2,
+    };
+    let mcp_ide_call_log = dc_mcp::IdeMcpCallLogEntry {
+        id: "call-1".to_string(),
+        timestamp_ms: 1_733_600_001_000,
+        session_id: "sess-1".to_string(),
+        client_name: "claude-code".to_string(),
+        tool_name: "ide_get_diagnostics".to_string(),
+        read_only: true,
+        duration_ms: 4,
+        status: dc_mcp::IdeMcpCallStatus::Ok,
+        error_message: None,
+    };
+    let mcp_ide_snippet = dc_mcp::IdeMcpClientConfigSnippet {
+        client_kind: dc_mcp::McpClientSnippetKind::ClaudeCode,
+        title: "Claude Code CLI".to_string(),
+        target_path_hint: "Run in terminal".to_string(),
+        format: "shell".to_string(),
+        content: "claude mcp add --transport stdio dev-commander -- dc mcp".to_string(),
+        notes: "Uses dc mcp bridge.".to_string(),
+    };
+    let mcp_prompt_info = dc_mcp::McpPromptInfo {
+        server_id: "srv-1".to_string(),
+        name: "review_pr".to_string(),
+        title: Some("Review PR".to_string()),
+        description: Some("Reviews a pull request".to_string()),
+        arguments: vec![dc_mcp::McpPromptArgument {
+            name: "branch".to_string(),
+            description: Some("Target branch".to_string()),
+            required: true,
+        }],
+    };
+    let mcp_elicitation_request = dc_mcp::McpElicitationRequest {
+        request_id: "elicit-1".to_string(),
+        server_id: "srv-1".to_string(),
+        server_name: "Test MCP".to_string(),
+        mode: dc_mcp::McpElicitationMode::Form,
+        message: "Select target environment".to_string(),
+        requested_schema: Some(json!({
+            "type": "object",
+            "properties": { "env": { "type": "string" } },
+            "required": ["env"]
+        })),
+        url: None,
+        target_host: None,
+    };
+    let mcp_project_entry = dc_mcp::ProjectMcpServerEntry {
+        config: dc_mcp::McpServerConfig {
+            id: "project-repo-tools".to_string(),
+            name: "repo-tools".to_string(),
+            command: "node".to_string(),
+            args: vec!["scripts/mcp.js".to_string()],
+            enabled: false,
+            transport: dc_mcp::McpTransportKind::Stdio,
+            source: dc_mcp::McpServerSource::ProjectMcpJson,
+            ..dc_mcp::McpServerConfig::default()
+        },
+        source_file: ".mcp.json".to_string(),
+        signature_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .to_string(),
+        approved: false,
+        workspace_trusted: true,
+    };
+
     Ok(json!({
         "ideBackend": {
             "appInfo": ser(&app_info)?,
@@ -1793,6 +1910,14 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "turnResult": ser(&acp_turn_result)?,
             "event": ser(&acp_event)?,
         },
+        "mcp": {
+            "ideServerStatus": ser(&mcp_ide_status)?,
+            "ideCallLogEntry": ser(&mcp_ide_call_log)?,
+            "clientSnippet": ser(&mcp_ide_snippet)?,
+            "promptInfo": ser(&mcp_prompt_info)?,
+            "elicitationRequest": ser(&mcp_elicitation_request)?,
+            "projectEntry": ser(&mcp_project_entry)?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -1906,6 +2031,9 @@ fn run() -> Result<(), String> {
                HeapSnapshotDeltaRow,\n\
                HelmReleaseInfo,\n\
                HttpDocument,\n\
+               IdeMcpCallLogEntry,\n\
+               IdeMcpClientConfigSnippet,\n\
+               IdeMcpServerStatus,\n\
                IndexProgressEvent,\n\
                InstalledExtension,\n\
                InstalledPackageLock,\n\
@@ -1923,11 +2051,14 @@ fn run() -> Result<(), String> {
                LspServerStatus,\n\
                MarketplaceListing,\n\
                MarketplaceSearchResult,\n\
+               McpElicitationRequest,\n\
+               McpPromptInfo,\n\
                MergeResult,\n\
                OsProcessInfo,\n\
                PersistedAgentSession,\n\
                ProcessResourceSnapshot,\n\
                ProfileStoreState,\n\
+               ProjectMcpServerEntry,\n\
                ProviderCredentialStatus,\n\
                QueryResult,\n\
                RecoveryBufferEntry,\n\
@@ -2056,6 +2187,14 @@ fn run() -> Result<(), String> {
                  sessionInfo: AcpSessionInfo;\n\
                  turnResult: AcpPromptTurnResult;\n\
                  event: AcpEvent;\n\
+               }};\n\
+               mcp: {{\n\
+                 ideServerStatus: IdeMcpServerStatus;\n\
+                 ideCallLogEntry: IdeMcpCallLogEntry;\n\
+                 clientSnippet: IdeMcpClientConfigSnippet;\n\
+                 promptInfo: McpPromptInfo;\n\
+                 elicitationRequest: McpElicitationRequest;\n\
+                 projectEntry: ProjectMcpServerEntry;\n\
                }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\

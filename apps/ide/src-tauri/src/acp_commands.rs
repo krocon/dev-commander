@@ -9,8 +9,9 @@ use crate::trust::{is_workspace_trusted, require_trusted_workspace_or_active};
 use dc_acp::{
     AcpAgentDescriptor, AcpConfigOption, AcpEvent, AcpHost, AcpPermissionDecision,
     AcpPermissionRequestDto, AcpPromptAttachment, AcpPromptTurnResult, AcpRegistrySettings,
-    AcpSessionInfo, AcpSessionLaunchConfig, AcpStartSessionRequest, HostFuture, discover_agents,
-    fetch_public_registry, load_user_registry_settings, save_user_registry_settings,
+    AcpSessionInfo, AcpSessionLaunchConfig, AcpStartSessionRequest, HostFuture,
+    IdeMcpServerEndpoint, discover_agents, fetch_public_registry, load_user_registry_settings,
+    save_user_registry_settings,
 };
 use dc_ai::load_mcp_servers;
 use dc_core::{DcError, DcErrorCode, DcResult};
@@ -307,6 +308,18 @@ pub async fn acp_start_session(
     }
 
     let host = Arc::new(IdeAcpHost::from_state(&state));
+    let ide_mcp_endpoint = state
+        .ide_mcp_server
+        .running_endpoint_and_token()
+        .map(|(url, token)| {
+            let mut headers = std::collections::BTreeMap::new();
+            headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+            IdeMcpServerEndpoint::Http {
+                name: "Dev Commander IDE".to_string(),
+                url,
+                headers,
+            }
+        });
     let launch_cfg = AcpSessionLaunchConfig {
         session_id: sid,
         agent,
@@ -314,8 +327,7 @@ pub async fn acp_start_session(
         resume_acp_session_id: request.resume_acp_session_id,
         extra_env: request.extra_env,
         mcp_servers,
-        // Hook reserved for Prompt 014's live IDE MCP server endpoint.
-        ide_mcp_endpoint: None,
+        ide_mcp_endpoint,
         mcp_policy: user_settings.default_mcp_settings,
     };
 

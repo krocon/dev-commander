@@ -17,6 +17,7 @@ mod editor_commands;
 mod git_commands;
 mod indexer_arch_commands;
 mod lsp_commands;
+mod mcp_commands;
 mod menu;
 mod platform_wave4_commands;
 mod sql_docker_commands;
@@ -50,6 +51,20 @@ pub fn run() {
             e2e_harness::start_loopback_server(app.handle().clone())?;
             let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
             let state = app.state::<commands::BackendState>();
+            // Start the local Streamable HTTP IDE MCP Server in read-only mode on 127.0.0.1:0.
+            let ide_mcp_mgr = std::sync::Arc::clone(&state.ide_mcp_server);
+            let ide_mcp_host =
+                std::sync::Arc::new(mcp_commands::IdeMcpHostImpl::from_state(&state));
+            let ide_mcp_cfg_dir = commands::app_config_dir();
+            tauri::async_runtime::spawn(async move {
+                let _ = ide_mcp_mgr
+                    .start(
+                        &ide_mcp_cfg_dir,
+                        dc_mcp::IdeMcpServerConfig::default(),
+                        ide_mcp_host,
+                    )
+                    .await;
+            });
             if let Ok(mut prof) = state.self_profiler.lock() {
                 prof.record_startup_phase("Tauri Boot & Native Menu", 0.0, menu_ms, 150.0);
             }
@@ -304,6 +319,24 @@ pub fn run() {
             ai_commands::mcp_call_tool,
             ai_commands::mcp_list_resources,
             ai_commands::mcp_read_resource,
+            mcp_commands::mcp_ide_server_status,
+            mcp_commands::mcp_ide_server_start,
+            mcp_commands::mcp_ide_server_stop,
+            mcp_commands::mcp_ide_server_set_write_tools,
+            mcp_commands::mcp_ide_server_subscribe,
+            mcp_commands::mcp_ide_server_call_log,
+            mcp_commands::mcp_ide_server_respond_approval,
+            mcp_commands::mcp_ide_server_client_config,
+            mcp_commands::mcp_subscribe_client_events,
+            mcp_commands::mcp_list_prompts,
+            mcp_commands::mcp_get_prompt,
+            mcp_commands::mcp_respond_elicitation,
+            mcp_commands::mcp_oauth_start,
+            mcp_commands::mcp_oauth_logout,
+            mcp_commands::mcp_discover_project_servers,
+            mcp_commands::mcp_approve_project_server,
+            mcp_commands::mcp_scan_external_imports,
+            mcp_commands::mcp_import_external_servers,
             acp_commands::acp_list_agents,
             acp_commands::acp_load_registry_settings,
             acp_commands::acp_save_registry_settings,
@@ -592,6 +625,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<commands::BackendState>();
                 state.acp_manager.stop_all_sync();
+                state.ide_mcp_server.stop_sync();
             }
         });
 }

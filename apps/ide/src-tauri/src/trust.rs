@@ -505,6 +505,67 @@ mod tests {
         .expect_err("mcp_call_tool must fail in Restricted Mode");
         assert_eq!(mcp_call_err.code, DcErrorCode::PermissionDenied);
 
+        let mcp_prompt_err = crate::mcp_commands::mcp_get_prompt(
+            "srv-1".to_string(),
+            "review".to_string(),
+            serde_json::json!({}),
+            ws_str.clone(),
+            state.clone(),
+        )
+        .await
+        .expect_err("mcp_get_prompt must fail in Restricted Mode");
+        assert_eq!(mcp_prompt_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_oauth_err = crate::mcp_commands::mcp_oauth_start(
+            "srv-1".to_string(),
+            ws_str.clone(),
+            state.clone(),
+        )
+        .await
+        .expect_err("mcp_oauth_start must fail in Restricted Mode");
+        assert_eq!(mcp_oauth_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_approve_proj_err = crate::mcp_commands::mcp_approve_project_server(
+            ws_str.clone(),
+            "proj-1".to_string(),
+            "abc123".to_string(),
+        )
+        .await
+        .expect_err("mcp_approve_project_server must fail in Restricted Mode");
+        assert_eq!(mcp_approve_proj_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_import_err =
+            crate::mcp_commands::mcp_import_external_servers(Vec::new(), state.clone())
+                .await
+                .expect_err("mcp_import_external_servers must fail in Restricted Mode");
+        assert_eq!(mcp_import_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_write_toggle_err =
+            crate::mcp_commands::mcp_ide_server_set_write_tools(true, state.clone())
+                .await
+                .expect_err("mcp_ide_server_set_write_tools must fail in Restricted Mode");
+        assert_eq!(mcp_write_toggle_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_ide_approve_err = crate::mcp_commands::mcp_ide_server_respond_approval(
+            "req-1".to_string(),
+            true,
+            state.clone(),
+        )
+        .await
+        .expect_err("mcp_ide_server_respond_approval(approved=true) must fail in Restricted Mode");
+        assert_eq!(mcp_ide_approve_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_ide_deny_ok = crate::mcp_commands::mcp_ide_server_respond_approval(
+            "req-1".to_string(),
+            false,
+            state.clone(),
+        )
+        .await
+        .expect(
+            "mcp_ide_server_respond_approval(approved=false) must succeed even in Restricted Mode",
+        );
+        assert!(!mcp_ide_deny_ok);
+
         // 4b. ACP Host commands
         let acp_start_err = crate::acp_commands::acp_start_session(
             "acp-1".to_string(),

@@ -23,6 +23,7 @@ tauri-build.workspace = true
 
 [dependencies]
 dc-ai.workspace = true
+dc-mcp.workspace = true
 dc-acp.workspace = true
 dc-core.workspace = true
 dc-debug.workspace = true

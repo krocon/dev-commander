@@ -136,6 +136,7 @@ pub struct BackendState {
     pub sql_registry: SqlRuntimeRegistry,
     pub docker_stream_registry: DockerStreamRegistry,
     pub ai_registry: AiRuntimeRegistry,
+    pub ide_mcp_server: Arc<dc_mcp::IdeMcpServerManager>,
     pub acp_manager: Arc<dc_acp::AcpSessionManager>,
     pub acp_remote_registry_cache: Arc<Mutex<HashMap<String, dc_acp::AcpAgentDescriptor>>>,
     pub index_registry: IndexRuntimeRegistry,
@@ -147,7 +148,7 @@ pub struct BackendState {
     pub http_cookie_jar: dc_http::HttpCookieJar,
     pub has_unsaved_changes: AtomicBool,
     pub allow_close: AtomicBool,
-    active_workspace_root: Mutex<Option<PathBuf>>,
+    active_workspace_root: Arc<Mutex<Option<PathBuf>>>,
     pub(crate) active_preview_ports: Arc<RwLock<BTreeSet<u16>>>,
     watcher: Mutex<Option<ActiveWorkspaceWatcher>>,
     static_server: Mutex<Option<ActiveStaticServer>>,
@@ -174,6 +175,7 @@ impl Default for BackendState {
             sql_registry: SqlRuntimeRegistry::default(),
             docker_stream_registry: DockerStreamRegistry::default(),
             ai_registry: AiRuntimeRegistry::default(),
+            ide_mcp_server: Arc::new(dc_mcp::IdeMcpServerManager::new()),
             acp_manager: Arc::new(dc_acp::AcpSessionManager::new()),
             acp_remote_registry_cache: Arc::new(Mutex::new(HashMap::new())),
             index_registry: IndexRuntimeRegistry::default(),
@@ -185,7 +187,7 @@ impl Default for BackendState {
             http_cookie_jar: dc_http::new_cookie_jar(),
             has_unsaved_changes: AtomicBool::new(false),
             allow_close: AtomicBool::new(false),
-            active_workspace_root: Mutex::new(None),
+            active_workspace_root: Arc::new(Mutex::new(None)),
             active_preview_ports: Arc::new(RwLock::new(BTreeSet::new())),
             watcher: Mutex::new(None),
             static_server: Mutex::new(None),
@@ -221,6 +223,10 @@ impl BackendState {
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn active_workspace_root_handle(&self) -> Arc<Mutex<Option<PathBuf>>> {
+        Arc::clone(&self.active_workspace_root)
     }
 
     pub fn sync_active_workspace_from_state(&self, ws: &WorkspaceState) {
