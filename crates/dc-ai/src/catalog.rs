@@ -209,6 +209,53 @@ impl ModelCatalog {
         }
     }
 
+    /// Resolves accurate total token count for a single turn using catalog accounting flags
+    /// (`cached_included_in_input` and `thinking_separate_from_output`) whenever `usage.total_tokens`
+    /// is not explicitly provided by the upstream API.
+    pub fn resolve_total_tokens(
+        &self,
+        kind: Option<AiProviderKind>,
+        model_id: &str,
+        usage: &AiUsageMetrics,
+    ) -> Option<u64> {
+        if let Some(total) = usage.total_tokens
+            && total > 0
+        {
+            return Some(total);
+        }
+        let entry = kind
+            .and_then(|k| self.find_model(k, model_id))
+            .or_else(|| self.find_model_by_id(model_id));
+        let cached_included_in_input = entry
+            .and_then(|e| e.pricing.as_ref())
+            .map(|p| p.cached_included_in_input)
+            .unwrap_or_else(|| {
+                !matches!(
+                    kind,
+                    Some(AiProviderKind::Anthropic | AiProviderKind::ClaudeCodeCli)
+                )
+            });
+        let thinking_separate_from_output = entry
+            .and_then(|e| e.pricing.as_ref())
+            .map(|p| p.thinking_separate_from_output)
+            .unwrap_or_else(|| matches!(kind, Some(AiProviderKind::Gemini)));
+
+        let input = usage.input_tokens.unwrap_or(0);
+        let output = usage.output_tokens.unwrap_or(0);
+        let cache_write = usage.cache_creation_input_tokens.unwrap_or(0);
+        let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
+        let thinking = usage.thinking_tokens.unwrap_or(0);
+
+        let mut total = input.saturating_add(output);
+        if !cached_included_in_input {
+            total = total.saturating_add(cache_write).saturating_add(cache_read);
+        }
+        if thinking_separate_from_output {
+            total = total.saturating_add(thinking);
+        }
+        (total > 0).then_some(total)
+    }
+
     /// Computes exact USD cost strictly from catalog pricing (zero substring guessing).
     ///
     /// Returns `None` if the model is not in the catalog, has no pricing entry, or all token
@@ -423,11 +470,13 @@ impl ModelDiscoveryCache {
         transport: &AiHttpTransport,
         force_refresh: bool,
     ) -> DiscoveredModelsResult {
+        let has_key = api_key.map(str::trim).is_some_and(|k| !k.is_empty());
         let cache_key = format!(
-            "{}::{}::{}",
+            "{}::{}::{}::auth={}",
             provider_config.id,
             provider_kind_catalog_key(provider_config.kind),
-            provider_config.base_url.trim_end_matches('/')
+            provider_config.base_url.trim_end_matches('/'),
+            if has_key { "1" } else { "0" }
         );
 
         if !force_refresh {
@@ -442,14 +491,18 @@ impl ModelDiscoveryCache {
         }
 
         let fresh = discover_models_uncached(provider_config, api_key, transport).await;
-        let mut guard = self.entries.lock().await;
-        guard.insert(
-            cache_key,
-            CachedDiscoveryEntry {
-                result: fresh.clone(),
-                expires_at: Instant::now() + self.ttl,
-            },
-        );
+        if fresh.from_discovery {
+            let mut guard = self.entries.lock().await;
+            guard.insert(
+                cache_key,
+                CachedDiscoveryEntry {
+                    result: fresh.clone(),
+                    expires_at: Instant::now() + self.ttl,
+                },
+            );
+        } else if force_refresh {
+            self.entries.lock().await.remove(&cache_key);
+        }
         fresh
     }
 }

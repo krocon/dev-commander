@@ -848,7 +848,8 @@ impl HttpAiProvider for GeminiProvider {
             {
                 match thinking_mode {
                     ModelThinkingMode::GeminiThinkingLevel => {
-                        let level = map_gemini_thinking_level(cfg.effort);
+                        let allowed = entry.map(|e| e.allowed_thinking_efforts.as_slice());
+                        let level = map_gemini_thinking_level(cfg.effort, allowed);
                         gen_cfg.insert(
                             "thinkingConfig".to_string(),
                             json!({
@@ -998,8 +999,58 @@ fn serialize_gemini_message(role: &str, msg: &ChatMessage) -> Value {
     })
 }
 
-fn map_gemini_thinking_level(effort: ThinkingEffort) -> &'static str {
-    match effort {
+fn map_gemini_thinking_level(
+    effort: ThinkingEffort,
+    allowed: Option<&[ThinkingEffort]>,
+) -> &'static str {
+    let clamped = if let Some(list) = allowed
+        && !list.is_empty()
+        && !list.contains(&effort)
+    {
+        match effort {
+            ThinkingEffort::XHigh | ThinkingEffort::Max => [
+                ThinkingEffort::XHigh,
+                ThinkingEffort::High,
+                ThinkingEffort::Medium,
+                ThinkingEffort::Low,
+                ThinkingEffort::Minimal,
+            ]
+            .into_iter()
+            .find(|candidate| list.contains(candidate))
+            .unwrap_or_else(|| *list.last().unwrap_or(&ThinkingEffort::Medium)),
+            ThinkingEffort::Off | ThinkingEffort::Minimal => [
+                ThinkingEffort::Minimal,
+                ThinkingEffort::Low,
+                ThinkingEffort::Medium,
+                ThinkingEffort::High,
+            ]
+            .into_iter()
+            .find(|candidate| list.contains(candidate))
+            .unwrap_or(list[0]),
+            ThinkingEffort::Low => [
+                ThinkingEffort::Low,
+                ThinkingEffort::Minimal,
+                ThinkingEffort::Medium,
+                ThinkingEffort::High,
+            ]
+            .into_iter()
+            .find(|candidate| list.contains(candidate))
+            .unwrap_or(list[0]),
+            ThinkingEffort::Medium | ThinkingEffort::High => [
+                ThinkingEffort::High,
+                ThinkingEffort::Medium,
+                ThinkingEffort::Low,
+                ThinkingEffort::Minimal,
+            ]
+            .into_iter()
+            .find(|candidate| list.contains(candidate))
+            .unwrap_or(list[0]),
+        }
+    } else {
+        effort
+    };
+
+    match clamped {
         ThinkingEffort::Off | ThinkingEffort::Minimal => "MINIMAL",
         ThinkingEffort::Low => "LOW",
         ThinkingEffort::Medium => "MEDIUM",

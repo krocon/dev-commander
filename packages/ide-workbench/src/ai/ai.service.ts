@@ -1130,6 +1130,7 @@ export class AiAssistantService {
       if (target) {
         this.selectProvider(target.id);
       }
+      void this.discoverModelsForProvider(providerId, true);
       this.statusMessageSignal.set(
         `Saved API key for ${target?.label ?? providerId} securely in OS Keychain.`,
       );
@@ -1212,6 +1213,7 @@ export class AiAssistantService {
     }
     this.activeProviderIdSignal.set(target.id);
     this.activeModelSignal.set(target.model);
+    this.clampThinkingEffortForActiveModel();
     this.updateActiveSession((session) => ({
       ...session,
       providerId: target.id,
@@ -1305,10 +1307,40 @@ export class AiAssistantService {
       return;
     }
     this.activeModelSignal.set(trimmed);
+    this.clampThinkingEffortForActiveModel();
     this.updateActiveSession((session) => ({
       ...session,
       model: trimmed,
     }));
+  }
+
+  private clampThinkingEffortForActiveModel(): void {
+    if (!this.activeModelSupportsThinking()) {
+      return;
+    }
+    const allowed = this.activeModelAllowedEfforts().filter((effort) => effort !== 'off');
+    if (allowed.length === 0) {
+      return;
+    }
+    const current = this.thinkingEffortSignal();
+    if (current === 'off') {
+      if (this.activeModelRequiresThinking()) {
+        this.thinkingEnabledSignal.set(true);
+        this.thinkingEffortSignal.set(allowed.includes('medium') ? 'medium' : allowed[0]);
+      }
+      return;
+    }
+    if (allowed.includes(current)) {
+      return;
+    }
+    const fallbackOrder: readonly Exclude<ThinkingEffort, 'off'>[] =
+      current === 'xhigh' || current === 'max'
+        ? ['xhigh', 'high', 'medium', 'low', 'minimal']
+        : current === 'minimal'
+          ? ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+          : ['medium', 'high', 'low', 'minimal', 'xhigh', 'max'];
+    const clamped = fallbackOrder.find((effort) => allowed.includes(effort)) ?? allowed[0];
+    this.thinkingEffortSignal.set(clamped);
   }
 
   createSession(): AiChatSession {

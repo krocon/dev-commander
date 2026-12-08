@@ -230,28 +230,21 @@ impl SseStreamAssembler {
     }
 
     pub fn usage_metrics(&self, model: &str) -> AiUsageMetrics {
-        let total = self.usage_tokens.or_else(|| {
-            let sum = self.input_tokens.unwrap_or(0)
-                + self.output_tokens.unwrap_or(0)
-                + self.cache_creation_input_tokens.unwrap_or(0)
-                + self.cache_read_input_tokens.unwrap_or(0);
-            (sum > 0).then_some(sum)
-        });
         let mut metrics = AiUsageMetrics {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
-            total_tokens: total,
+            total_tokens: self.usage_tokens,
             cache_creation_input_tokens: self.cache_creation_input_tokens,
             cache_read_input_tokens: self.cache_read_input_tokens,
             thinking_tokens: self.thinking_tokens,
             estimated_cost_usd: None,
             cost_known: false,
         };
-        let cost = embedded_model_catalog().estimate_cost_for_usage(
-            Some(self.kind.as_provider_kind()),
-            model,
-            &metrics,
-        );
+        let catalog = embedded_model_catalog();
+        metrics.total_tokens =
+            catalog.resolve_total_tokens(Some(self.kind.as_provider_kind()), model, &metrics);
+        let cost =
+            catalog.estimate_cost_for_usage(Some(self.kind.as_provider_kind()), model, &metrics);
         metrics.cost_known = cost.is_some();
         metrics.estimated_cost_usd = cost;
         metrics

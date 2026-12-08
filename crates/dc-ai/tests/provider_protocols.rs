@@ -558,7 +558,8 @@ async fn discovery_loopback_all_four_providers_ttl_cache_and_offline_fallback() 
     let transport = AiHttpTransport::default();
     let cache = ModelDiscoveryCache::new(Duration::from_secs(300));
 
-    // Anthropic discovery + TTL cache verification.
+    // Anthropic unauthenticated offline fallback must NOT be cached in TTL cache;
+    // subsequent call with an API key (force_refresh=false) must immediately perform live discovery.
     let ant_cfg = provider_config(
         "anthropic-claude",
         AiProviderKind::Anthropic,
@@ -566,6 +567,21 @@ async fn discovery_loopback_all_four_providers_ttl_cache_and_offline_fallback() 
         &server.base_url,
         Some("ANTHROPIC_API_KEY"),
     );
+    let ant_unauth = cache.discover(&ant_cfg, None, &transport, false).await;
+    assert!(!ant_unauth.from_discovery);
+    assert!(!ant_unauth.from_cache);
+    assert_eq!(
+        server.hits(),
+        0,
+        "unauthenticated discovery makes no HTTP hit"
+    );
+
+    // Second unauthenticated call also stays uncached (offline fallback never pinned for 10 min).
+    let ant_unauth2 = cache.discover(&ant_cfg, None, &transport, false).await;
+    assert!(!ant_unauth2.from_discovery);
+    assert!(!ant_unauth2.from_cache);
+
+    // Anthropic discovery + TTL cache verification once API key is provided.
     let ant1 = cache
         .discover(&ant_cfg, Some("ant-test-key"), &transport, false)
         .await;
@@ -682,8 +698,16 @@ async fn discovery_loopback_all_four_providers_ttl_cache_and_offline_fallback() 
         .discover(&offline_cfg, Some("ant-test-key"), &transport, false)
         .await;
     assert!(!offline.from_discovery);
+    assert!(!offline.from_cache);
     assert!(offline.warning.is_some());
     assert!(offline.models.iter().any(|m| m.id == "claude-sonnet-5-5"));
+
+    // Offline fallback must NOT be stored in TTL cache either.
+    let offline_again = cache
+        .discover(&offline_cfg, Some("ant-test-key"), &transport, false)
+        .await;
+    assert!(!offline_again.from_discovery);
+    assert!(!offline_again.from_cache);
 }
 
 // ---------------------------------------------------------------------------
@@ -959,6 +983,11 @@ async fn openai_responses_loopback_streamed_tools_reasoning_and_chat_completions
     .expect("OpenAI Responses multi-turn agent session must succeed");
 
     assert_eq!(result.assistant_summary, "Found OPENAI_OK_99");
+    assert_eq!(
+        result.usage.total_tokens,
+        Some(800),
+        "OpenAI multi-turn total_tokens must be 480 + 320 = 800 (never double-counting cached_tokens)"
+    );
     assert_eq!(result.usage.cache_read_input_tokens, Some(300));
     assert_eq!(result.usage.thinking_tokens, Some(50));
     assert!(result.usage.cost_known);
@@ -1124,6 +1153,11 @@ async fn gemini_loopback_thinking_thought_signature_and_streamed_tools() {
     .expect("Gemini multi-turn agent session must succeed");
 
     assert_eq!(result.assistant_summary, "Value is GEMINI_VAL_77.");
+    assert_eq!(
+        result.usage.total_tokens,
+        Some(1495),
+        "Gemini multi-turn total_tokens must be 760 + 735 = 1495 (including thinking_tokens, never double-counting cached)"
+    );
     assert_eq!(result.usage.cache_read_input_tokens, Some(700));
     assert_eq!(result.usage.thinking_tokens, Some(130));
     assert!(result.usage.cost_known);
@@ -1209,6 +1243,33 @@ async fn gemini_loopback_thinking_thought_signature_and_streamed_tools() {
     assert_eq!(
         built_g25.body["cachedContent"],
         json!("cachedContents/demo-123")
+    );
+
+    // Verify Gemini 3.8 Flash clamps ThinkingEffort::XHigh down to allowed "HIGH" (while gemini-4-neon allows "XHIGH").
+    let g38_cfg = HttpProviderConfig::try_from(&provider_config(
+        "gem-38",
+        AiProviderKind::Gemini,
+        "gemini-3.8-flash",
+        &server.base_url,
+        Some("GEMINI_API_KEY"),
+    ))
+    .expect("http cfg");
+    let g38_req = AiChatRequest {
+        model: "gemini-3.8-flash".to_string(),
+        messages: vec![ChatMessage::text("u1", ChatRole::User, "Hello", "")],
+        thinking: Some(ThinkingConfig {
+            enabled: true,
+            effort: ThinkingEffort::XHigh,
+            budget_tokens: None,
+        }),
+        ..AiChatRequest::default()
+    };
+    let built_g38 = http_provider_for_kind(HttpProviderKind::Gemini)
+        .build_request(&g38_cfg, &g38_req, Some("gem-key"))
+        .expect("build gemini-3.8-flash request");
+    assert_eq!(
+        built_g38.body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        json!("HIGH")
     );
 }
 
@@ -1417,6 +1478,103 @@ async fn chat_read_only_tools_custom_system_prompt_rules_and_catalog_max_tokens(
         }],
     };
     assert_eq!(msg_with_blocks.blocks.len(), 1);
+}
+
+#[tokio::test]
+async fn chat_read_tools_round_separator_precedes_second_round_deltas() {
+    let tmp = TempDir::new().expect("tempdir");
+    fs::create_dir_all(tmp.path().join("src")).expect("src dir");
+    fs::write(
+        tmp.path().join("src/beta.rs"),
+        "pub fn beta() -> i32 { 7 }\n",
+    )
+    .expect("beta.rs");
+
+    let server = LoopbackServer::spawn(|turn, _| {
+        if turn == 0 {
+            let sse = concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"r1\",\"usage\":{\"input_tokens\":100}}}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Runde1\"}}\n\n",
+                "event: content_block_stop\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t_beta\",\"name\":\"read_file\",\"input\":{}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"src/beta.rs\\\"}\"}}\n\n",
+                "event: content_block_stop\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+                "event: message_delta\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":20}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n",
+            );
+            StubHttpResponse::sse(sse)
+        } else {
+            let sse = concat!(
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"id\":\"r2\",\"usage\":{\"input_tokens\":120}}}\n\n",
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Runde2\"}}\n\n",
+                "event: content_block_stop\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":15}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n",
+            );
+            StubHttpResponse::sse(sse)
+        }
+    })
+    .await;
+
+    let cfg = provider_config(
+        "anthropic-claude",
+        AiProviderKind::Anthropic,
+        "claude-sonnet-5-5",
+        &server.base_url,
+        Some("ANTHROPIC_API_KEY"),
+    );
+    let transport = AiHttpTransport::default();
+    let cancel = CancellationHandle::new();
+    let mut streamed_text = String::new();
+
+    let res = run_streaming_chat_with_read_tools(
+        &cfg,
+        "claude-sonnet-5-5",
+        Some("ant-test-key"),
+        vec![ChatMessage::text(
+            "u1",
+            ChatRole::User,
+            "Inspect beta.rs",
+            "",
+        )],
+        ContextBundle::default(),
+        None,
+        None,
+        true,
+        Some(tmp.path()),
+        None,
+        None,
+        &transport,
+        &cancel,
+        |chunk| {
+            streamed_text.push_str(&chunk.delta_text);
+        },
+    )
+    .await
+    .expect("two-round chat with text + tool_use must succeed");
+
+    assert_eq!(res.text, "Runde1\n\nRunde2");
+    assert_eq!(
+        streamed_text, "Runde1\n\nRunde2",
+        "streamed delta_text chunks must emit round separator BEFORE round 2 text, matching res.text"
+    );
 }
 
 // ---------------------------------------------------------------------------

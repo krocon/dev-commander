@@ -436,4 +436,98 @@ describe('Prompt 011: AI Provider Capability Routing, Model Catalog/Discovery, T
     expect(usageFooter2).toContain('Cost unknown');
     expect(usageFooter2).not.toContain('$0.0042');
   });
+
+  it('clamps thinkingEffort when switching to a model with narrower allowedThinkingEfforts and refreshes models after saving an API key', async () => {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const geminiProvider: ApiProviderConfig = {
+      id: 'google-gemini',
+      kind: 'gemini',
+      label: 'Google Gemini',
+      model: 'gemini-4-neon',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      apiKeyEnvVar: 'GEMINI_API_KEY',
+      enabled: true,
+      hasCredentials: false,
+      ready: false,
+      credentialSource: 'missing:GEMINI_API_KEY',
+      capabilities: {
+        supportsHttpChat: true,
+        supportsTools: true,
+        supportsAgentLoop: true,
+        isCli: false,
+      },
+    };
+
+    g.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case 'ai_list_providers':
+            return [geminiProvider];
+          case 'ai_set_provider_api_key':
+            return [
+              {
+                ...geminiProvider,
+                hasCredentials: true,
+                ready: true,
+                credentialSource: 'keyring:GEMINI_API_KEY',
+              },
+            ];
+          case 'ai_discover_models':
+            return {
+              providerId: 'google-gemini',
+              providerKind: 'gemini',
+              defaultModel: 'gemini-4-neon',
+              models: OFFLINE_MODEL_CATALOG.models.filter((m) => m.providerKind === 'gemini'),
+              fromDiscovery: true,
+              fromCache: false,
+              fetchedAtMs: Date.now(),
+              warning: null,
+            };
+          case 'ai_claude_auth_status':
+            return { agent: 'claudeCode', installed: false, loggedIn: false };
+          case 'ai_collect_project_rules':
+            return { items: [], totalBytes: 0 };
+          case 'ai_detect_cli_agents':
+          case 'ai_load_mcp_servers':
+          case 'ai_list_exposed_mcp_tools':
+          case 'mcp_server_statuses':
+            return [];
+          default:
+            return null;
+        }
+      },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [{ provide: AI_BACKEND_API, useValue: new TauriAiBackend() }],
+    });
+
+    const service = TestBed.inject(AiAssistantService);
+    await service.initialize('/tmp/ws');
+    await Promise.resolve();
+
+    // Save API key -> must force-refresh model discovery for that provider.
+    const saved = await service.saveProviderApiKey('google-gemini', 'AIza-test-key-123456789');
+    expect(saved).toBe(true);
+    await Promise.resolve();
+    expect(
+      calls.some(
+        (c) =>
+          c.cmd === 'ai_discover_models' &&
+          c.args?.['providerId'] === 'google-gemini' &&
+          c.args?.['forceRefresh'] === true,
+      ),
+    ).toBe(true);
+
+    // gemini-4-neon supports 'xhigh'; switching to gemini-3.8-flash must clamp effort to 'high'.
+    service.setActiveModel('gemini-4-neon');
+    service.setThinkingEffort('xhigh');
+    expect(service.thinkingEffort()).toBe('xhigh');
+
+    service.setActiveModel('gemini-3.8-flash');
+    expect(service.thinkingEffort()).toBe('high');
+    expect(service.effectiveThinkingConfig()).toEqual({ enabled: true, effort: 'high' });
+  });
 });

@@ -7,13 +7,13 @@ use dc_ai::{
     AgentApprovalPolicy, AgentCheckpoint, AgentEvent, AgentSessionEngine, AiChangeSet,
     AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind, AiStreamChunk,
     AiStreamResult, AiWorkflow, ApiProviderConfig, AsyncToolApprover, CachedSecretStore,
-    CancellationHandle, ChatMessage, ClaudeLoginMode, CliAuthStatus, CodebaseQaAnswer,
-    ContextBundle, DiscoveredModelsResult, InlineCodeResult, InlineCompletionCoordinator,
-    InlineCompletionMode, InlineCompletionRequest, InlineCompletionResponse,
-    LiveAgentSessionResult, LocalFimModelInfo, McpClientManager, McpResourceContent,
-    McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo, ModelDiscoveryCache,
-    OsKeyringStore, ProviderCredentialStatus, SandboxStatus, SecretStore, TerminalAiSuggestion,
-    ThinkingConfig, answer_codebase_question_live, check_claude_auth_status,
+    CancellationHandle, ChatMessage, ClaudeLoginMode, CliAgentKind, CliAuthStatus,
+    CodebaseQaAnswer, ContextBundle, DiscoveredModelsResult, InlineCodeResult,
+    InlineCompletionCoordinator, InlineCompletionMode, InlineCompletionRequest,
+    InlineCompletionResponse, LiveAgentSessionResult, LocalFimModelInfo, McpClientManager,
+    McpResourceContent, McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo,
+    ModelDiscoveryCache, OsKeyringStore, ProviderCredentialStatus, SandboxStatus, SecretStore,
+    TerminalAiSuggestion, ThinkingConfig, answer_codebase_question_live, check_claude_auth_status,
     detect_local_fim_models, detect_sandbox_status, generate_doc_comment_live,
     generate_inline_code_live, load_api_providers, load_mcp_servers,
     provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
@@ -160,12 +160,23 @@ fn resolve_provider_for_discovery(
     Ok((chosen, key))
 }
 
-async fn get_or_refresh_claude_auth(
-    registry: &AiRuntimeRegistry,
-    force_refresh: bool,
-) -> CliAuthStatus {
-    if !force_refresh && let Some(cached) = registry.cached_claude_auth.lock().await.clone() {
-        return cached;
+async fn get_or_refresh_claude_auth(state: &BackendState, force_refresh: bool) -> CliAuthStatus {
+    let registry = &state.ai_registry;
+    if !force_refresh {
+        if let Some(cached) = registry.cached_claude_auth.lock().await.clone() {
+            return cached;
+        }
+        if require_trusted_workspace_or_active(None, state).is_err() {
+            return CliAuthStatus {
+                agent: CliAgentKind::ClaudeCode,
+                installed: false,
+                logged_in: false,
+                auth_method: None,
+                account_label: None,
+                subscription: None,
+                detail: Some("Workspace restricted; Claude CLI probe skipped".to_string()),
+            };
+        }
     }
     let fresh = check_claude_auth_status().await;
     *registry.cached_claude_auth.lock().await = Some(fresh.clone());
@@ -221,7 +232,7 @@ pub async fn ai_list_providers(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
     let dir = app_config_dir();
-    let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
+    let claude_auth = get_or_refresh_claude_auth(&state, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     tokio::task::spawn_blocking(move || {
         let providers = load_api_providers(&dir)?;
@@ -241,18 +252,20 @@ pub async fn ai_save_providers(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
     let dir = app_config_dir();
-    let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
+    let claude_auth = get_or_refresh_claude_auth(&state, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    tokio::task::spawn_blocking(move || {
+    let statuses = tokio::task::spawn_blocking(move || {
         save_api_providers(&dir, &providers)?;
-        Ok(provider_credential_statuses_with_store(
+        Ok::<Vec<ProviderCredentialStatus>, DcError>(provider_credential_statuses_with_store(
             &providers,
             secret_store.as_ref(),
             Some(&claude_auth),
         ))
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    state.ai_registry.model_discovery.clear().await;
+    Ok(statuses)
 }
 
 #[tauri::command]
@@ -262,9 +275,9 @@ pub async fn ai_set_provider_api_key(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
     let dir = app_config_dir();
-    let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
+    let claude_auth = get_or_refresh_claude_auth(&state, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    tokio::task::spawn_blocking(move || {
+    let statuses = tokio::task::spawn_blocking(move || {
         let providers = load_api_providers(&dir)?;
         let target = providers
             .iter()
@@ -287,14 +300,16 @@ pub async fn ai_set_provider_api_key(
                 )
             })?;
         secret_store.set_secret(account, &api_key)?;
-        Ok(provider_credential_statuses_with_store(
+        Ok::<Vec<ProviderCredentialStatus>, DcError>(provider_credential_statuses_with_store(
             &providers,
             secret_store.as_ref(),
             Some(&claude_auth),
         ))
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    state.ai_registry.model_discovery.clear().await;
+    Ok(statuses)
 }
 
 #[tauri::command]
@@ -303,9 +318,9 @@ pub async fn ai_delete_provider_api_key(
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<ProviderCredentialStatus>> {
     let dir = app_config_dir();
-    let claude_auth = get_or_refresh_claude_auth(&state.ai_registry, false).await;
+    let claude_auth = get_or_refresh_claude_auth(&state, false).await;
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
-    tokio::task::spawn_blocking(move || {
+    let statuses = tokio::task::spawn_blocking(move || {
         let providers = load_api_providers(&dir)?;
         let target = providers
             .iter()
@@ -328,20 +343,22 @@ pub async fn ai_delete_provider_api_key(
                 )
             })?;
         let _ = secret_store.delete_secret(account)?;
-        Ok(provider_credential_statuses_with_store(
+        Ok::<Vec<ProviderCredentialStatus>, DcError>(provider_credential_statuses_with_store(
             &providers,
             secret_store.as_ref(),
             Some(&claude_auth),
         ))
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))??;
+    state.ai_registry.model_discovery.clear().await;
+    Ok(statuses)
 }
 
 #[tauri::command]
 pub async fn ai_claude_auth_status(state: State<'_, BackendState>) -> DcResult<CliAuthStatus> {
     require_trusted_workspace_or_active(None, &state)?;
-    Ok(get_or_refresh_claude_auth(&state.ai_registry, true).await)
+    Ok(get_or_refresh_claude_auth(&state, true).await)
 }
 
 #[tauri::command]
@@ -1178,5 +1195,28 @@ mod tests {
             .await;
         assert_eq!(cli_res.default_model, "claude-sonnet-5-5");
         assert!(!cli_res.models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn restricted_mode_skips_claude_cli_probe_without_poisoning_cache() {
+        let trust_dir = TempDir::new().expect("trust tempdir");
+        let untrusted_ws = TempDir::new().expect("workspace tempdir");
+        let _trust_guard = crate::trust::TestTrustDirGuard::new(trust_dir.path());
+
+        let state = BackendState::default();
+        state.set_active_workspace_root(Some(untrusted_ws.path().to_path_buf()));
+
+        let status = get_or_refresh_claude_auth(&state, false).await;
+        assert_eq!(status.agent, CliAgentKind::ClaudeCode);
+        assert!(!status.installed);
+        assert!(!status.logged_in);
+        assert_eq!(
+            status.detail.as_deref(),
+            Some("Workspace restricted; Claude CLI probe skipped")
+        );
+        assert!(
+            state.ai_registry.cached_claude_auth.lock().await.is_none(),
+            "restricted mode fallback must not poison cached_claude_auth"
+        );
     }
 }

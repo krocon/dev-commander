@@ -108,6 +108,7 @@ where
     let mut total_cache_create: u64 = 0;
     let mut total_cache_read: u64 = 0;
     let mut total_thinking: u64 = 0;
+    let mut total_tokens_sum: u64 = 0;
     let mut total_cost: f64 = 0.0;
     let mut has_cost = false;
     let mut all_costs_known = true;
@@ -227,6 +228,7 @@ where
                     total_cache_create,
                     total_cache_read,
                     total_thinking,
+                    total_tokens_sum,
                     (has_cost && all_costs_known).then_some(total_cost),
                 ),
                 blocked_tools,
@@ -292,6 +294,7 @@ where
                         total_cache_create,
                         total_cache_read,
                         total_thinking,
+                        total_tokens_sum,
                         (has_cost && all_costs_known).then_some(total_cost),
                     ),
                     blocked_tools,
@@ -324,6 +327,14 @@ where
         if let Some(th) = turn_output.usage.thinking_tokens {
             total_thinking = total_thinking.saturating_add(th);
         }
+        let turn_total = embedded_model_catalog()
+            .resolve_total_tokens(
+                Some(http_cfg.http_kind().as_provider_kind()),
+                http_cfg.model(),
+                &turn_output.usage,
+            )
+            .unwrap_or(0);
+        total_tokens_sum = total_tokens_sum.saturating_add(turn_total);
         if let Some(c) = turn_output.usage.estimated_cost_usd {
             total_cost += c;
             has_cost = true;
@@ -740,6 +751,7 @@ where
             total_cache_create,
             total_cache_read,
             total_thinking,
+            total_tokens_sum,
             (has_cost && all_costs_known).then_some(total_cost),
         ),
         blocked_tools,
@@ -885,6 +897,7 @@ where
             let mut total_cache_create: u64 = 0;
             let mut total_cache_read: u64 = 0;
             let mut total_thinking: u64 = 0;
+            let mut total_tokens_sum: u64 = 0;
             let mut total_cost: f64 = 0.0;
             let mut has_cost = false;
             let mut all_costs_known = true;
@@ -899,6 +912,7 @@ where
                         total_cache_create,
                         total_cache_read,
                         total_thinking,
+                        total_tokens_sum,
                         (has_cost && all_costs_known).then_some(total_cost),
                     );
                     on_chunk(AiStreamChunk {
@@ -940,6 +954,8 @@ where
                     ..AiChatRequest::default()
                 };
 
+                let mut needs_round_sep =
+                    !assembled_text.is_empty() && !assembled_text.ends_with('\n');
                 let turn = match transport
                     .stream_chat_with_tools(
                         &http_cfg,
@@ -952,6 +968,13 @@ where
                             // Suppress intermediate `done = true` frames until the read-tool loop finishes.
                             if chunk.done {
                                 chunk.done = false;
+                            }
+                            if !chunk.delta_text.is_empty() && needs_round_sep {
+                                needs_round_sep = false;
+                                on_chunk(AiStreamChunk {
+                                    delta_text: "\n\n".to_string(),
+                                    ..AiStreamChunk::default()
+                                });
                             }
                             if !chunk.delta_text.is_empty()
                                 || chunk.delta_thinking.is_some()
@@ -973,6 +996,7 @@ where
                             total_cache_create,
                             total_cache_read,
                             total_thinking,
+                            total_tokens_sum,
                             (has_cost && all_costs_known).then_some(total_cost),
                         );
                         on_chunk(AiStreamChunk {
@@ -1019,6 +1043,10 @@ where
                 if let Some(th) = turn.usage.thinking_tokens {
                     total_thinking = total_thinking.saturating_add(th);
                 }
+                let turn_total = embedded_model_catalog()
+                    .resolve_total_tokens(Some(provider_config.kind), effective_model, &turn.usage)
+                    .unwrap_or(0);
+                total_tokens_sum = total_tokens_sum.saturating_add(turn_total);
                 if let Some(c) = turn.usage.estimated_cost_usd {
                     total_cost += c;
                     has_cost = true;
@@ -1029,10 +1057,6 @@ where
                 if !turn.assistant_text.is_empty() {
                     if !assembled_text.is_empty() && !assembled_text.ends_with('\n') {
                         assembled_text.push_str("\n\n");
-                        on_chunk(AiStreamChunk {
-                            delta_text: "\n\n".to_string(),
-                            ..AiStreamChunk::default()
-                        });
                     }
                     assembled_text.push_str(&turn.assistant_text);
                 }
@@ -1141,6 +1165,7 @@ where
                 total_cache_create,
                 total_cache_read,
                 total_thinking,
+                total_tokens_sum,
                 (has_cost && all_costs_known).then_some(total_cost),
             );
             let final_reason = finish_reason.or_else(|| Some("stop".to_string()));
@@ -2324,18 +2349,16 @@ fn truncate_tool_output(text: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_usage_detailed(
     input: u64,
     output: u64,
     cache_create: u64,
     cache_read: u64,
     thinking: u64,
+    total: u64,
     cost: Option<f64>,
 ) -> AiUsageMetrics {
-    let total = input
-        .saturating_add(output)
-        .saturating_add(cache_create)
-        .saturating_add(cache_read);
     AiUsageMetrics {
         input_tokens: (input > 0).then_some(input),
         output_tokens: (output > 0).then_some(output),
