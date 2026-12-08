@@ -1,7 +1,8 @@
 //! Live Tauri 2 IPC commands for streaming LLM providers, real MCP JSON-RPC 2.0 runtime,
 //! autonomous multi-step AI Agent, Code Review, Doc Gen, Terminal AI, and Codebase Q&A.
 
-use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
+use crate::commands::{BackendState, resolve_config_dir};
+use crate::trust::require_trusted_workspace;
 use dc_ai::{
     AgentApprovalPolicy, AgentCheckpoint, AgentEvent, AgentSessionEngine, AiChangeSet,
     AiCodeReviewFinding, AiHttpTransport, AiIgnoreRules, AiProviderKind, AiStreamChunk,
@@ -11,9 +12,10 @@ use dc_ai::{
     InlineCompletionMode, InlineCompletionRequest, InlineCompletionResponse,
     LiveAgentSessionResult, LocalFimModelInfo, McpClientManager, McpResourceContent,
     McpResourceInfo, McpServerStatus, McpToolCallResult, McpToolInfo, ModelDiscoveryCache,
-    OsKeyringStore, ProviderCredentialStatus, SecretStore, TerminalAiSuggestion, ThinkingConfig,
-    answer_codebase_question_live, check_claude_auth_status, detect_local_fim_models,
-    generate_doc_comment_live, generate_inline_code_live, load_api_providers, load_mcp_servers,
+    OsKeyringStore, ProviderCredentialStatus, SandboxStatus, SecretStore, TerminalAiSuggestion,
+    ThinkingConfig, answer_codebase_question_live, check_claude_auth_status,
+    detect_local_fim_models, detect_sandbox_status, generate_doc_comment_live,
+    generate_inline_code_live, load_api_providers, load_mcp_servers,
     provider_credential_statuses_with_store, resolve_provider_api_key_with_store,
     run_ai_code_review_live, run_claude_auth_login, run_claude_auth_logout, run_live_agent_session,
     run_streaming_chat_with_read_tools, save_api_providers, suggest_terminal_command_live,
@@ -67,10 +69,6 @@ impl Default for AiRuntimeRegistry {
 
 fn history_dir_for_workspace(config_dir: &Path) -> PathBuf {
     config_dir.join("local-history")
-}
-
-fn is_workspace_trusted_bool(workspace_root: &Path, config_dir: Option<&str>) -> bool {
-    ensure_workspace_trusted(workspace_root, config_dir).is_ok()
 }
 
 fn resolve_provider_and_key(
@@ -176,14 +174,19 @@ async fn get_or_refresh_claude_auth(
 
 fn parse_approval_policy(raw: &str) -> AgentApprovalPolicy {
     match raw.trim() {
-        "askEvery" | "askBeforeEveryEditAndCommand" => {
-            AgentApprovalPolicy::AskBeforeEveryEditAndCommand
+        "allowlist" | "autoSafeAskCommands" | "autoApproveSafeAskCommands" => {
+            AgentApprovalPolicy::Allowlist
         }
-        "supervisedWorkspace" | "supervisedWorkspaceOnly" => {
-            AgentApprovalPolicy::SupervisedWorkspaceOnly
-        }
-        _ => AgentApprovalPolicy::AutoApproveSafeAskCommands,
+        "auto" | "supervisedWorkspace" | "supervisedWorkspaceOnly" => AgentApprovalPolicy::Auto,
+        _ => AgentApprovalPolicy::Ask,
     }
+}
+
+#[tauri::command]
+pub async fn ai_sandbox_status() -> DcResult<SandboxStatus> {
+    tokio::task::spawn_blocking(detect_sandbox_status)
+        .await
+        .map_err(|err| DcError::new(DcErrorCode::Internal, format!("Task join error: {err}")))
 }
 
 fn load_workspace_ignore(workspace_root: Option<&str>) -> Option<AiIgnoreRules> {
@@ -563,12 +566,16 @@ pub async fn ai_agent_run(
     provider_id: Option<String>,
     model: Option<String>,
     approval_policy: String,
+    command_allowlist: Option<Vec<String>>,
     max_tokens: Option<usize>,
     config_dir: Option<String>,
     on_event: Channel<AgentEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<LiveAgentSessionResult> {
-    let dir = resolve_config_dir(config_dir.clone());
+    let ws_path = PathBuf::from(&workspace_root);
+    require_trusted_workspace(&ws_path)?;
+
+    let dir = resolve_config_dir(config_dir);
     let secret_store = Arc::clone(&state.ai_registry.secret_store);
     let dir_clone = dir.clone();
     let pid_clone = provider_id.clone();
@@ -586,11 +593,12 @@ pub async fn ai_agent_run(
         provider_cfg.model = m.to_string();
     }
 
-    let ws_path = PathBuf::from(&workspace_root);
-    let trusted = is_workspace_trusted_bool(&ws_path, config_dir.as_deref());
     let policy = parse_approval_policy(&approval_policy);
     let hist_dir = history_dir_for_workspace(&dir);
-    let engine = AgentSessionEngine::new(&ws_path, &hist_dir, trusted, policy)?;
+    let mut engine = AgentSessionEngine::new(&ws_path, &hist_dir, true, policy)?;
+    if let Some(prefixes) = command_allowlist.filter(|p| !p.is_empty()) {
+        engine = engine.with_command_allowlist(prefixes);
+    }
 
     let cancel = CancellationHandle::new();
     let pending_approvals: Arc<AsyncMutex<HashMap<String, oneshot::Sender<bool>>>> =
@@ -702,7 +710,7 @@ pub async fn ai_agent_apply_changeset(
     state: State<'_, BackendState>,
 ) -> DcResult<AgentCheckpoint> {
     let ws_path = PathBuf::from(&workspace_root);
-    ensure_workspace_trusted(&ws_path, config_dir.as_deref())?;
+    require_trusted_workspace(&ws_path)?;
     let dir = resolve_config_dir(config_dir);
     let hist_dir = history_dir_for_workspace(&dir);
 
@@ -716,7 +724,7 @@ pub async fn ai_agent_apply_changeset(
             &ws_path,
             &hist_dir,
             true,
-            AgentApprovalPolicy::SupervisedWorkspaceOnly,
+            AgentApprovalPolicy::Ask,
         )?),
     };
     engine.apply_change_set(&mut change_set, checkpoint_label.as_deref())
@@ -726,11 +734,11 @@ pub async fn ai_agent_apply_changeset(
 pub async fn ai_agent_restore_checkpoint(
     workspace_root: String,
     checkpoint_id: String,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<usize> {
     let ws_path = PathBuf::from(&workspace_root);
-    ensure_workspace_trusted(&ws_path, config_dir.as_deref())?;
+    require_trusted_workspace(&ws_path)?;
     let guard =
         state.ai_registry.agent_engines.lock().map_err(|_| {
             DcError::new(DcErrorCode::Internal, "Agent engine registry lock poisoned")
@@ -940,7 +948,9 @@ pub async fn mcp_start_server(
     config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpServerStatus> {
-    let dir = resolve_config_dir(config_dir.clone());
+    let ws_path = PathBuf::from(&workspace_root);
+    require_trusted_workspace(&ws_path)?;
+    let dir = resolve_config_dir(config_dir);
     let servers = load_mcp_servers(&dir)?;
     let cfg = servers
         .into_iter()
@@ -951,12 +961,10 @@ pub async fn mcp_start_server(
                 format!("MCP server configuration not found: {server_id}"),
             )
         })?;
-    let ws_path = PathBuf::from(&workspace_root);
-    let trusted = is_workspace_trusted_bool(&ws_path, config_dir.as_deref());
     state
         .ai_registry
         .mcp_manager
-        .start_server(&cfg, &ws_path, trusted)
+        .start_server(&cfg, &ws_path, true)
         .await
 }
 
@@ -984,10 +992,10 @@ pub async fn mcp_call_tool(
     tool_name: String,
     arguments: Value,
     workspace_root: String,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpToolCallResult> {
-    ensure_workspace_trusted(Path::new(&workspace_root), config_dir.as_deref())?;
+    require_trusted_workspace(Path::new(&workspace_root))?;
     state
         .ai_registry
         .mcp_manager
@@ -1012,10 +1020,10 @@ pub async fn mcp_read_resource(
     server_id: String,
     uri: String,
     workspace_root: String,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<McpResourceContent> {
-    ensure_workspace_trusted(Path::new(&workspace_root), config_dir.as_deref())?;
+    require_trusted_workspace(Path::new(&workspace_root))?;
     state
         .ai_registry
         .mcp_manager

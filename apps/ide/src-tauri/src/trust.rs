@@ -1,0 +1,581 @@
+//! Central Workspace Trust enforcement and native OS trust confirmation for `dev-commander-ide`.
+//!
+//! Every dangerous Tauri command (process execution, network access, filesystem/Git mutation,
+//! Docker/Kubernetes/SSH/DevContainer actions, extension install/execution, AI agent execution)
+//! MUST pass through [`require_trusted_workspace`] or [`require_trusted_workspace_or_active`].
+//!
+//! In production builds the trust store path is resolved solely from the OS application config
+//! directory ([`dc_core::app_trust_config_dir`]) and can never be overridden by WebView IPC args.
+
+use crate::commands::BackendState;
+use dc_core::{DcError, DcErrorCode, DcResult, canonical_display_path};
+use std::path::{Path, PathBuf};
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+#[cfg(test)]
+static TEST_TRUST_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+static TEST_TRUST_DIR_OVERRIDE: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Scoped RAII guard for unit tests to isolate the Workspace Trust store inside a `TempDir`
+/// across both async tasks and `tokio::task::spawn_blocking` worker threads without ever touching
+/// the user's real OS config directory.
+#[cfg(test)]
+pub(crate) struct TestTrustDirGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl TestTrustDirGuard {
+    pub(crate) fn new(dir: &Path) -> Self {
+        let lock = TEST_TRUST_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = TEST_TRUST_DIR_OVERRIDE
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = slot.replace(dir.to_path_buf());
+        drop(slot);
+        Self { _lock: lock, prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestTrustDirGuard {
+    fn drop(&mut self) {
+        let mut slot = TEST_TRUST_DIR_OVERRIDE
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = self.prev.take();
+    }
+}
+
+/// Returns the authoritative trust store directory determined strictly in Rust.
+pub(crate) fn trust_store_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        if let Some(dir) = TEST_TRUST_DIR_OVERRIDE
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return dir;
+        }
+    }
+    dc_core::app_trust_config_dir()
+}
+
+/// Single authoritative Workspace Trust guard for every dangerous IDE command.
+pub(crate) fn require_trusted_workspace(target: &Path) -> DcResult<()> {
+    let dir = trust_store_dir();
+    dc_core::require_trusted_workspace_in(&dir, target)
+}
+
+/// Resolves either an explicit `workspace_root` argument or the currently active workspace root
+/// tracked in [`BackendState`], failing closed with `PermissionDenied` if neither is trusted.
+pub(crate) fn require_trusted_workspace_or_active(
+    explicit_root: Option<&str>,
+    state: &BackendState,
+) -> DcResult<()> {
+    let resolved = explicit_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| state.active_workspace_root())
+        .unwrap_or_default();
+    require_trusted_workspace(&resolved)
+}
+
+/// Read-only helper used by discovery/status commands that degrade gracefully in Restricted Mode.
+pub(crate) fn is_workspace_trusted(target: &Path) -> bool {
+    require_trusted_workspace(target).is_ok()
+}
+
+/// Presents a native OS confirmation dialog outside the WebView before persisting Workspace Trust.
+///
+/// The WebView cannot programmatically accept or dismiss this native modal dialog.
+pub(crate) async fn confirm_trust_folder_natively(
+    app: &tauri::AppHandle,
+    folder: &Path,
+) -> DcResult<()> {
+    if folder.as_os_str().is_empty() {
+        return Err(DcError::new(
+            DcErrorCode::InvalidPath,
+            "Workspace trust path must not be empty",
+        ));
+    }
+
+    let display_path = canonical_display_path(folder);
+    let message = format!(
+        "Do you trust the authors of the files in this folder?\n\n\
+         {display_path}\n\n\
+         Trusting this folder enables terminals, build/test tasks, language servers, debuggers, \
+         extensions, Docker/Kubernetes/SSH commands, and AI agent actions for this workspace."
+    );
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app
+        .dialog()
+        .message(message)
+        .title("Confirm Workspace Trust - Dev Commander")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Trust Folder".to_string(),
+            "Keep Restricted".to_string(),
+        ));
+
+    if let Some(main_window) = app.get_webview_window("main") {
+        builder = builder.parent(&main_window);
+    }
+
+    builder.show(move |confirmed| {
+        let _ = tx.send(confirmed);
+    });
+
+    let confirmed = rx.await.unwrap_or(false);
+    if !confirmed {
+        return Err(DcError::with_path(
+            DcErrorCode::Cancelled,
+            "Workspace trust confirmation was cancelled by the user.",
+            folder,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use tauri::ipc::Channel;
+    use tempfile::TempDir;
+
+    #[test]
+    fn app_command_manifest_contains_core_and_dangerous_commands() {
+        assert!(crate::command_manifest::APP_COMMANDS.contains(&"shell_spawn_session"));
+        assert!(crate::command_manifest::APP_COMMANDS.contains(&"ai_sandbox_status"));
+        assert!(crate::command_manifest::APP_COMMANDS.contains(&"security_trust_folder"));
+        let state = BackendState::default();
+        state.register_preview_port(41730);
+        assert_eq!(state.active_preview_ports_snapshot(), vec![41730]);
+        state.unregister_preview_port(41730);
+        assert!(state.active_preview_ports_snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dangerous_commands_all_return_permission_denied_in_restricted_mode() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let forged_cfg = TempDir::new().expect("forged cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+
+        let ws_str = ws.path().to_string_lossy().into_owned();
+        let forged_str = forged_cfg.path().to_string_lossy().into_owned();
+        // Trust inside a forged config_dir to prove caller-supplied config_dir cannot bypass trust!
+        dc_core::trust_folder(forged_cfg.path(), ws.path()).expect("forged trust");
+
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(ws.path().to_path_buf()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
+        // 1. Shell & external process execution
+        let shell_err = crate::commands::shell_spawn_session(
+            dc_shell::SpawnShellRequest {
+                profile_id: None,
+                command: Some("/bin/sh".to_string()),
+                args: vec!["-c".to_string(), "echo hi".to_string()],
+                cwd: Some(ws_str.clone()),
+                cols: 80,
+                rows: 24,
+                env: BTreeMap::new(),
+            },
+            Channel::new(|_| Ok(())),
+            state.clone(),
+            Some(forged_str.clone()),
+        )
+        .await
+        .expect_err("shell_spawn_session must fail in Restricted Mode");
+        assert_eq!(shell_err.code, DcErrorCode::PermissionDenied);
+
+        let ext_term_err = crate::wave3_commands::external_terminal_open(
+            ws_str.clone(),
+            None,
+            Some(forged_str.clone()),
+        )
+        .await
+        .expect_err("external_terminal_open must fail");
+        assert_eq!(ext_term_err.code, DcErrorCode::PermissionDenied);
+
+        let assoc_err = crate::commands::open_in_associated_app(ws_str.clone())
+            .await
+            .expect_err("open_in_associated_app must fail");
+        assert_eq!(assoc_err.code, DcErrorCode::PermissionDenied);
+
+        // 2. Debugger & Test Runner
+        let debug_cfg: dc_debug::LaunchConfiguration = serde_json::from_value(serde_json::json!({
+            "name": "Node",
+            "type": "node",
+            "request": "launch",
+            "program": "index.js",
+            "cwd": ws_str,
+        }))
+        .expect("debug config");
+        let dbg_err = crate::debug_test_http_commands::debug_start_session(
+            debug_cfg,
+            Vec::new(),
+            Some(ws_str.clone()),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("debug_start_session must fail in Restricted Mode");
+        assert_eq!(dbg_err.code, DcErrorCode::PermissionDenied);
+
+        let test_err = crate::debug_test_http_commands::test_run_suite(
+            dc_test::TestRunRequest {
+                run_id: "r1".to_string(),
+                framework: dc_test::TestFramework::Vitest,
+                workspace_root: ws_str.clone(),
+                scope: dc_test::TestRunScope::All,
+                target_files: Vec::new(),
+                test_name_pattern: None,
+                test_ids: Vec::new(),
+                collect_coverage: false,
+                watch: false,
+                extra_args: Vec::new(),
+            },
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("test_run_suite must fail in Restricted Mode");
+        assert_eq!(test_err.code, DcErrorCode::PermissionDenied);
+
+        let watch_err = crate::debug_test_http_commands::test_start_live_watch(
+            ws_str.clone(),
+            None,
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("test_start_live_watch must fail in Restricted Mode");
+        assert_eq!(watch_err.code, DcErrorCode::PermissionDenied);
+
+        // 3. LSP spawn & workspace mutations
+        let lsp_start_err = crate::lsp_commands::lsp_start_server(
+            ws_str.clone(),
+            dc_lsp::LspServerKind::TypeScript,
+            Some(forged_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_start_server must fail in Restricted Mode");
+        assert_eq!(lsp_start_err.code, DcErrorCode::PermissionDenied);
+
+        let lsp_restart_err = crate::lsp_commands::lsp_restart_server(
+            ws_str.clone(),
+            dc_lsp::LspServerKind::RustAnalyzer,
+            Some(forged_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("lsp_restart_server must fail in Restricted Mode");
+        assert_eq!(lsp_restart_err.code, DcErrorCode::PermissionDenied);
+
+        // 4. AI Agent & MCP
+        let agent_err = crate::ai_commands::ai_agent_run(
+            "sess-1".to_string(),
+            ws_str.clone(),
+            "Run shell".to_string(),
+            None,
+            None,
+            "ask".to_string(),
+            None,
+            None,
+            Some(forged_str.clone()),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("ai_agent_run must fail in Restricted Mode");
+        assert_eq!(agent_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_start_err = crate::ai_commands::mcp_start_server(
+            "srv-1".to_string(),
+            ws_str.clone(),
+            Some(forged_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("mcp_start_server must fail in Restricted Mode");
+        assert_eq!(mcp_start_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_call_err = crate::ai_commands::mcp_call_tool(
+            "srv-1".to_string(),
+            "exec".to_string(),
+            serde_json::json!({}),
+            ws_str.clone(),
+            Some(forged_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("mcp_call_tool must fail in Restricted Mode");
+        assert_eq!(mcp_call_err.code, DcErrorCode::PermissionDenied);
+
+        // 5. Docker & Compose
+        let docker_run_err = crate::sql_docker_commands::docker_run_container(
+            dc_docker::ContainerRunRequest {
+                image: "alpine:latest".to_string(),
+                name: None,
+                ports: Vec::new(),
+                env: Vec::new(),
+                detach: true,
+            },
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("docker_run_container must fail in Restricted Mode");
+        assert_eq!(docker_run_err.code, DcErrorCode::PermissionDenied);
+
+        let docker_exec_err = crate::sql_docker_commands::docker_build_exec_shell_args(
+            "cid".to_string(),
+            None,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("docker_build_exec_shell_args must fail in Restricted Mode");
+        assert_eq!(docker_exec_err.code, DcErrorCode::PermissionDenied);
+
+        let docker_build_err = crate::sql_docker_commands::docker_build_image(
+            ws.path().join("Dockerfile").to_string_lossy().into_owned(),
+            ws_str.clone(),
+            "test:latest".to_string(),
+            None,
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("docker_build_image must fail in Restricted Mode");
+        assert_eq!(docker_build_err.code, DcErrorCode::PermissionDenied);
+
+        let docker_act_err = crate::commands::docker_container_action(
+            "cid".to_string(),
+            dc_docker::ContainerAction::Start,
+            None,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("docker_container_action must fail in Restricted Mode");
+        assert_eq!(docker_act_err.code, DcErrorCode::PermissionDenied);
+
+        let compose_err = crate::commands::docker_compose_action(
+            ws.path()
+                .join("docker-compose.yml")
+                .to_string_lossy()
+                .into_owned(),
+            dc_docker::ComposeAction::Up,
+            None,
+        )
+        .await
+        .expect_err("docker_compose_action must fail in Restricted Mode");
+        assert_eq!(compose_err.code, DcErrorCode::PermissionDenied);
+
+        // 6. Kubernetes apply / scale / restart / exec / port-forward / logs
+        let k8s_apply_err = crate::platform_wave4_commands::k8s_apply_yaml_live(
+            None,
+            "default".to_string(),
+            "kind: Pod".to_string(),
+            false,
+            false,
+            false,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("k8s_apply_yaml_live must fail in Restricted Mode");
+        assert_eq!(k8s_apply_err.code, DcErrorCode::PermissionDenied);
+
+        let k8s_scale_err = crate::platform_wave4_commands::k8s_scale_workload_live(
+            None,
+            "default".to_string(),
+            dc_k8s::K8sResourceKind::Deployment,
+            "api".to_string(),
+            2,
+            false,
+            false,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("k8s_scale_workload_live must fail in Restricted Mode");
+        assert_eq!(k8s_scale_err.code, DcErrorCode::PermissionDenied);
+
+        let k8s_exec_err = crate::platform_wave4_commands::k8s_build_pod_exec_command(
+            None,
+            "default".to_string(),
+            "api-0".to_string(),
+            None,
+            None,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("k8s_build_pod_exec_command must fail in Restricted Mode");
+        assert_eq!(k8s_exec_err.code, DcErrorCode::PermissionDenied);
+
+        let k8s_pf_err = crate::platform_wave4_commands::k8s_start_port_forward(
+            "pf-1".to_string(),
+            None,
+            "default".to_string(),
+            "svc/api".to_string(),
+            8080,
+            80,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("k8s_start_port_forward must fail in Restricted Mode");
+        assert_eq!(k8s_pf_err.code, DcErrorCode::PermissionDenied);
+
+        // 7. Remote SSH / SFTP / DevContainer
+        let ssh_host = dc_remote::SshHostConfig {
+            alias: "prod".to_string(),
+            host_name: Some("10.0.0.1".to_string()),
+            user: Some("dev".to_string()),
+            port: Some(22),
+            identity_file: None,
+            proxy_jump: None,
+            forward_agent: false,
+            local_forwards: Vec::new(),
+            remote_forwards: Vec::new(),
+        };
+        let ssh_tunnel_err = crate::platform_wave4_commands::remote_start_ssh_tunnel(
+            ssh_host,
+            dc_remote::SshTunnelSpec {
+                id: "t1".to_string(),
+                kind: dc_remote::SshTunnelKind::Local,
+                bind_address: Some("127.0.0.1".to_string()),
+                local_port: 5432,
+                remote_host: Some("127.0.0.1".to_string()),
+                remote_port: Some(5432),
+                label: None,
+            },
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("remote_start_ssh_tunnel must fail in Restricted Mode");
+        assert_eq!(ssh_tunnel_err.code, DcErrorCode::PermissionDenied);
+
+        let sftp_err = crate::platform_wave4_commands::remote_list_sftp_dir_live(
+            "prod".to_string(),
+            "/".to_string(),
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("remote_list_sftp_dir_live must fail in Restricted Mode");
+        assert_eq!(sftp_err.code, DcErrorCode::PermissionDenied);
+
+        // 8. Marketplace VSIX / Extensions / WASM Host
+        let vsix_err = crate::platform_wave4_commands::marketplace_install_vsix(
+            dc_ext::VsixInstallRequest {
+                package_id: "rust-lang.rust-analyzer".to_string(),
+                version: Some("0.3.0".to_string()),
+                download_url: None,
+                expected_sha256: None,
+                workspace_trusted: true,
+                approved_permissions: Vec::new(),
+            },
+            None,
+            Some(forged_str.clone()),
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("marketplace_install_vsix must fail in Restricted Mode");
+        assert_eq!(vsix_err.code, DcErrorCode::PermissionDenied);
+
+        let wasm_err = crate::platform_wave4_commands::marketplace_run_wasm_sandbox(
+            ws_str.clone(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("marketplace_run_wasm_sandbox must fail in Restricted Mode");
+        assert_eq!(wasm_err.code, DcErrorCode::PermissionDenied);
+
+        // 9. Preview server, Git, Security audit, Collab
+        let preview_err = crate::devtools_profiler_commands::devtools_start_preview_server(
+            ws_str.clone(),
+            None,
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("devtools_start_preview_server must fail in Restricted Mode");
+        assert_eq!(preview_err.code, DcErrorCode::PermissionDenied);
+
+        let audit_err = crate::indexer_arch_commands::security_run_dependency_audit(
+            ws_str.clone(),
+            Some(forged_str.clone()),
+        )
+        .await
+        .expect_err("security_run_dependency_audit must fail in Restricted Mode");
+        assert_eq!(audit_err.code, DcErrorCode::PermissionDenied);
+
+        let git_push_err = crate::git_commands::git_push(ws_str.clone(), None, None, None, None)
+            .await
+            .expect_err("git_push must fail in Restricted Mode");
+        assert_eq!(git_push_err.code, DcErrorCode::PermissionDenied);
+
+        let git_commit_err =
+            crate::commands::git_commit(ws_str.clone(), "test".to_string(), None, None)
+                .await
+                .expect_err("git_commit must fail in Restricted Mode");
+        assert_eq!(git_commit_err.code, DcErrorCode::PermissionDenied);
+
+        let collab_err = crate::platform_wave4_commands::collab_host_start(
+            "Host".to_string(),
+            None,
+            Vec::new(),
+            Some(ws_str.clone()),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("collab_host_start must fail in Restricted Mode");
+        assert_eq!(collab_err.code, DcErrorCode::PermissionDenied);
+
+        // 10. Even when workspace IS trusted, Mock DAP MUST remain rejected in the desktop IDE.
+        dc_core::trust_folder(cfg.path(), ws.path()).expect("trust workspace");
+        let mock_cfg: dc_debug::LaunchConfiguration = serde_json::from_value(serde_json::json!({
+            "name": "Mock",
+            "type": "mock",
+            "request": "launch",
+            "program": "app.js",
+            "cwd": ws_str,
+        }))
+        .expect("mock debug config");
+        let mock_err = crate::debug_test_http_commands::debug_start_session(
+            mock_cfg,
+            Vec::new(),
+            Some(ws_str),
+            Channel::new(|_| Ok(())),
+            state,
+        )
+        .await
+        .expect_err("Mock DAP must be rejected even in a trusted desktop workspace");
+        assert_eq!(mock_err.code, DcErrorCode::InvalidInput);
+    }
+}

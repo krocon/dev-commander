@@ -1,4 +1,5 @@
-use crate::commands::{BackendState, ensure_workspace_trusted};
+use crate::commands::BackendState;
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_docker::{
     ContainerRunRequest, ContainerStats, DockerClient, DockerStreamEvent, RegistryConfig,
@@ -115,8 +116,10 @@ pub async fn sql_explain_query(
     config: ConnectionConfig,
     sql: String,
     query_id: Option<String>,
+    workspace_root: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<ExplainPlanResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let cancel = SqlCancelHandle::new();
     let qid = query_id
         .as_deref()
@@ -186,9 +189,11 @@ pub async fn sql_export_result_dialect(
 pub async fn docker_pull_image(
     image_ref: String,
     stream_id: Option<String>,
+    workspace_root: Option<String>,
     on_event: Channel<DockerStreamEvent>,
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let sid = stream_id.unwrap_or_else(|| format!("pull-{image_ref}"));
     let cancel = state.docker_stream_registry.register(sid.clone());
     let client = DockerClient::new();
@@ -202,7 +207,13 @@ pub async fn docker_pull_image(
 }
 
 #[tauri::command]
-pub async fn docker_remove_image(image_id: String, force: Option<bool>) -> DcResult<String> {
+pub async fn docker_remove_image(
+    image_id: String,
+    force: Option<bool>,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(move || {
         DockerClient::new().remove_image(&image_id, force.unwrap_or(false))
     })
@@ -211,21 +222,35 @@ pub async fn docker_remove_image(image_id: String, force: Option<bool>) -> DcRes
 }
 
 #[tauri::command]
-pub async fn docker_prune_images() -> DcResult<String> {
+pub async fn docker_prune_images(
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(|| DockerClient::new().prune_images())
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn docker_remove_volume(name: String) -> DcResult<String> {
+pub async fn docker_remove_volume(
+    name: String,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(move || DockerClient::new().remove_volume(&name))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn docker_remove_network(id_or_name: String) -> DcResult<String> {
+pub async fn docker_remove_network(
+    id_or_name: String,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(move || DockerClient::new().remove_network(&id_or_name))
         .await
         .map_err(join_err)?
@@ -241,7 +266,7 @@ pub async fn docker_build_image(
     state: State<'_, BackendState>,
 ) -> DcResult<String> {
     let ctx_path = PathBuf::from(&context_dir);
-    ensure_workspace_trusted(&ctx_path, None)?;
+    require_trusted_workspace(&ctx_path)?;
 
     let df_path = PathBuf::from(&dockerfile_path);
     let sid = stream_id.unwrap_or_else(|| format!("build-{tag}"));
@@ -313,12 +338,20 @@ pub async fn docker_cancel_stream(
 pub async fn docker_build_exec_shell_args(
     container_id: String,
     shell: Option<String>,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     build_exec_shell_args(&container_id, shell.as_deref())
 }
 
 #[tauri::command]
-pub async fn docker_run_container(request: ContainerRunRequest) -> DcResult<String> {
+pub async fn docker_run_container(
+    request: ContainerRunRequest,
+    workspace_root: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(move || DockerClient::new().run_container(&request))
         .await
         .map_err(join_err)?

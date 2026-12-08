@@ -4,7 +4,8 @@
 //! operations execute inside `crates/dc-editor-core` on `tokio::task::spawn_blocking`, sending
 //! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
 
-use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
+use crate::commands::{BackendState, resolve_config_dir};
+use crate::trust::require_trusted_workspace;
 use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
@@ -474,7 +475,7 @@ pub async fn editor_save_file(
             })?
             .to_path_buf();
 
-        ensure_workspace_trusted(&check_path, config_dir.as_deref())?;
+        require_trusted_workspace(&check_path)?;
 
         // Record Local History: capture any unrecorded external/pre-save disk version first,
         // then save atomically and record the newly saved revision (deduplicated by SHA-256).

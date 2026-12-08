@@ -1,4 +1,5 @@
 use crate::commands::BackendState;
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_core::{
     DcError, DcErrorCode, DcResult, EditorConfigProps, ListeningPortInfo, ParsedCliInvocation,
     ProfileStoreState, SafeDeleteReport, SafeMovePreview, ScratchFileEntry, TodoEntry,
@@ -73,6 +74,7 @@ pub async fn debug_save_launch_configs(
 ) -> DcResult<String> {
     let root = PathBuf::from(workspace_root);
     tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
         let saved = save_dev_commander_launch_config(&root, &config_file)?;
         Ok(saved.to_string_lossy().into_owned())
     })
@@ -119,8 +121,10 @@ pub async fn http_parse_document(source: String) -> DcResult<HttpDocument> {
 pub async fn http_execute_request(
     request: HttpRequestBlock,
     options: Option<HttpExecutionOptions>,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<HttpResponseData> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let opts = options.unwrap_or_default();
     let response = send_http_request_with_jar(
         &request,
@@ -307,9 +311,12 @@ pub async fn get_ide_cli_launch_context(
 #[tauri::command]
 pub async fn git_stage_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
     let repo = PathBuf::from(repo_path);
-    tokio::task::spawn_blocking(move || stage_hunk_patch(&repo, &patch))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&repo)?;
+        stage_hunk_patch(&repo, &patch)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

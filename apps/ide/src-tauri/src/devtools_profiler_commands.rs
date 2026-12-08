@@ -1,4 +1,5 @@
-use crate::commands::BackendState;
+use crate::commands::{BackendState, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN};
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_devtools::{
     CdpClient, CdpEvalResult, CdpStreamMessage, CdpTargetInfo, DevToolsSnapshot,
@@ -73,16 +74,42 @@ pub async fn devtools_start_preview_server(
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<PreviewServerHandleInfo> {
     let started = Instant::now();
-    let mut cfg = StaticServerConfig::new(PathBuf::from(root_dir));
-    cfg.port = port.unwrap_or(0);
+    let root_path = PathBuf::from(&root_dir);
+    require_trusted_workspace(&root_path)?;
+
+    let mut cfg = StaticServerConfig::new(root_path);
     cfg.inject_live_reload = inject_live_reload.unwrap_or(true);
 
-    let server = StaticPreviewServer::start(cfg.clone()).await?;
+    let server = match port.filter(|&p| p > 0) {
+        Some(explicit) => {
+            cfg.port = explicit;
+            StaticPreviewServer::start(cfg.clone()).await?
+        }
+        None => {
+            let mut bound: Option<StaticPreviewServer> = None;
+            for candidate in PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX {
+                cfg.port = candidate;
+                if let Ok(srv) = StaticPreviewServer::start(cfg.clone()).await {
+                    bound = Some(srv);
+                    break;
+                }
+            }
+            match bound {
+                Some(srv) => srv,
+                None => {
+                    cfg.port = 0;
+                    StaticPreviewServer::start(cfg.clone()).await?
+                }
+            }
+        }
+    };
     let id = state.devtools_registry.next_id();
+    let bound_port = server.addr().port();
+    state.register_preview_port(bound_port);
     let info = PreviewServerHandleInfo {
         id: id.clone(),
         url: server.url(),
-        port: server.addr().port(),
+        port: bound_port,
         root_dir: server.root_dir().to_string_lossy().into_owned(),
         live_reload: cfg.inject_live_reload,
     };
@@ -112,6 +139,7 @@ pub async fn devtools_stop_preview_server(
         guard.remove(&server_id)
     };
     let stopped = if let Some(entry) = removed {
+        state.unregister_preview_port(entry.info.port);
         entry.server.shutdown().await;
         true
     } else {
@@ -147,9 +175,11 @@ pub async fn devtools_discover_cdp_targets(
 #[tauri::command]
 pub async fn devtools_cdp_connect(
     ws_url: String,
+    workspace_root: Option<String>,
     on_event: Channel<CdpStreamMessage>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<DevToolsSnapshot> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let started = Instant::now();
     let client = CdpClient::connect(&ws_url, move |msg| {
         let _ = on_event.send(msg);
@@ -177,8 +207,10 @@ pub async fn devtools_cdp_disconnect(state: tauri::State<'_, BackendState>) -> D
 #[tauri::command]
 pub async fn devtools_cdp_evaluate(
     expression: String,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<CdpEvalResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let started = Instant::now();
     let client = {
         let guard = state.devtools_registry.cdp_client.lock().await;
@@ -335,8 +367,10 @@ pub async fn profile_compare_heap_files(
 pub async fn profile_capture_v8_cpu(
     ws_url: String,
     duration_ms: Option<u64>,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<CpuProfileReport> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let started = Instant::now();
     let report = capture_v8_cpu_profile(&ws_url, duration_ms.unwrap_or(3_000)).await?;
     record_ipc(&state, "profile_capture_v8_cpu", started);
@@ -346,8 +380,10 @@ pub async fn profile_capture_v8_cpu(
 #[tauri::command]
 pub async fn profile_capture_v8_heap(
     ws_url: String,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<HeapSnapshotReport> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let started = Instant::now();
     let report = capture_v8_heap_snapshot(&ws_url).await?;
     record_ipc(&state, "profile_capture_v8_heap", started);

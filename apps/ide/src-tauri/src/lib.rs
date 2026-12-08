@@ -2,6 +2,8 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
 mod ai_commands;
+#[cfg(test)]
+mod command_manifest;
 mod commands;
 mod debug_test_http_commands;
 mod devtools_profiler_commands;
@@ -12,6 +14,7 @@ mod lsp_commands;
 mod menu;
 mod platform_wave4_commands;
 mod sql_docker_commands;
+mod trust;
 mod wave2_commands;
 mod wave3_commands;
 mod webview_windows;
@@ -248,6 +251,7 @@ pub fn run() {
             ai_commands::ai_inline_completion,
             ai_commands::ai_cancel_inline_completion,
             ai_commands::ai_detect_local_fim_models,
+            ai_commands::ai_sandbox_status,
             ai_commands::ai_agent_run,
             ai_commands::ai_agent_respond_approval,
             ai_commands::ai_agent_cancel,

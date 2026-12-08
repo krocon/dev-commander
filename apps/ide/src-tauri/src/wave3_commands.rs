@@ -1,5 +1,9 @@
 use crate::ai_commands::ai_suggest_terminal_command_live;
 use crate::commands::BackendState;
+use crate::trust::{
+    confirm_trust_folder_natively, require_trusted_workspace, require_trusted_workspace_or_active,
+    trust_store_dir,
+};
 use dc_ai::TerminalAiSuggestion;
 use dc_arch::{
     ArchGraphReport, export_graph_to_mermaid, export_graph_to_svg, extract_workspace_graph,
@@ -64,9 +68,12 @@ pub async fn ignore_add_entry(
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(target_path);
     let cfg = resolve_config_dir(config_dir);
-    tokio::task::spawn_blocking(move || add_to_ignore_file(&root, &target, kind, &cfg))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        add_to_ignore_file(&root, &target, kind, &cfg)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -79,9 +86,12 @@ pub async fn ignore_remove_or_unignore(
     let root = PathBuf::from(project_root);
     let target = PathBuf::from(target_path);
     let cfg = resolve_config_dir(config_dir);
-    tokio::task::spawn_blocking(move || remove_or_unignore(&root, &target, kind, &cfg))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        remove_or_unignore(&root, &target, kind, &cfg)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]
@@ -165,9 +175,12 @@ pub async fn external_terminal_open(
 ) -> DcResult<ExternalTerminalCommandSpec> {
     let dir = PathBuf::from(directory);
     let cfg = resolve_config_dir(config_dir);
-    tokio::task::spawn_blocking(move || spawn_external_terminal(&dir, profile_id.as_deref(), &cfg))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&dir)?;
+        spawn_external_terminal(&dir, profile_id.as_deref(), &cfg)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 fn percent_encode_query_value(raw: &str) -> String {
@@ -196,6 +209,7 @@ pub async fn open_file_in_new_window(
     app: tauri::AppHandle,
     file_path: String,
     title: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
@@ -222,13 +236,17 @@ pub async fn open_file_in_new_window(
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
     let window_label = label.clone();
+    let active_ports = std::sync::Arc::clone(&state.active_preview_ports);
     app.run_on_main_thread(move || {
         let builder = tauri::WebviewWindowBuilder::new(&handle, &window_label, url)
             .title(&window_title)
             .inner_size(1160.0, 800.0)
             .min_inner_size(760.0, 520.0)
             .resizable(true);
-        let _ = result_tx.send(crate::webview_windows::build_ide_window(builder).map(|_| ()));
+        let _ = result_tx.send(
+            crate::webview_windows::build_ide_window(builder, &window_label, active_ports)
+                .map(|_| ()),
+        );
     })
     .map_err(detached_window_error)?;
     result_rx
@@ -276,8 +294,8 @@ pub async fn recovery_list_buffers(
 }
 
 #[tauri::command]
-pub async fn security_load_trust(config_dir: Option<String>) -> DcResult<WorkspaceTrustState> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn security_load_trust() -> DcResult<WorkspaceTrustState> {
+    let cfg = trust_store_dir();
     tokio::task::spawn_blocking(move || load_workspace_trust(&cfg))
         .await
         .map_err(join_err)?
@@ -285,22 +303,20 @@ pub async fn security_load_trust(config_dir: Option<String>) -> DcResult<Workspa
 
 #[tauri::command]
 pub async fn security_trust_folder(
+    app: tauri::AppHandle,
     folder_path: String,
-    config_dir: Option<String>,
 ) -> DcResult<WorkspaceTrustState> {
-    let cfg = resolve_config_dir(config_dir);
     let folder = PathBuf::from(folder_path);
+    confirm_trust_folder_natively(&app, &folder).await?;
+    let cfg = trust_store_dir();
     tokio::task::spawn_blocking(move || trust_folder(&cfg, &folder))
         .await
         .map_err(join_err)?
 }
 
 #[tauri::command]
-pub async fn security_revoke_trust(
-    folder_path: String,
-    config_dir: Option<String>,
-) -> DcResult<WorkspaceTrustState> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn security_revoke_trust(folder_path: String) -> DcResult<WorkspaceTrustState> {
+    let cfg = trust_store_dir();
     let folder = PathBuf::from(folder_path);
     tokio::task::spawn_blocking(move || revoke_trust(&cfg, &folder))
         .await
@@ -310,9 +326,8 @@ pub async fn security_revoke_trust(
 #[tauri::command]
 pub async fn security_trust_prompt_state(
     folder_path: String,
-    config_dir: Option<String>,
 ) -> DcResult<dc_core::TrustPromptState> {
-    let cfg = resolve_config_dir(config_dir);
+    let cfg = trust_store_dir();
     let folder = PathBuf::from(folder_path);
     tokio::task::spawn_blocking(move || {
         let state = load_workspace_trust(&cfg)?;
@@ -323,11 +338,8 @@ pub async fn security_trust_prompt_state(
 }
 
 #[tauri::command]
-pub async fn security_check_path_trusted(
-    folder_path: String,
-    config_dir: Option<String>,
-) -> DcResult<bool> {
-    let cfg = resolve_config_dir(config_dir);
+pub async fn security_check_path_trusted(folder_path: String) -> DcResult<bool> {
+    let cfg = trust_store_dir();
     let folder = PathBuf::from(folder_path);
     tokio::task::spawn_blocking(move || {
         let state = load_workspace_trust(&cfg)?;
@@ -356,7 +368,10 @@ pub async fn diagnostics_list_processes() -> DcResult<Vec<ProcessResourceSnapsho
 pub async fn diagnostics_export_bundle(
     output_path: String,
     config_dir: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<DiagnosticsBundleReport> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let cfg = resolve_config_dir(config_dir);
     let out = PathBuf::from(output_path);
     tokio::task::spawn_blocking(move || export_sanitized_diagnostics_bundle(&cfg, &out))

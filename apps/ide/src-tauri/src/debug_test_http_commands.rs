@@ -1,12 +1,13 @@
-use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
+use crate::commands::{BackendState, resolve_config_dir};
+use crate::trust::require_trusted_workspace;
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_debug::{
     BreakpointSpec, DapClient, DataBreakpoint, DataBreakpointInfoResponse, DebugAdapterKind,
     DebugEvaluateContext, DebugEvent, DebugScope, DebugSessionSnapshot, DebugSessionState,
     DebugVariable, DisassemblyInstruction, FunctionBreakpoint, GotoTarget, HexMemorySnapshot,
-    InlineDebugValue, LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, MockDapSession,
-    OutputCategory, StepInTarget, VariableExpansionContext, WatchEvaluationResult,
-    detect_debug_adapters, expand_launch_configuration, extract_inline_values,
+    InlineDebugValue, LaunchConfiguration, LaunchRequestKind, LoadedSourceInfo, OutputCategory,
+    StepInTarget, VariableExpansionContext, WatchEvaluationResult, detect_debug_adapters,
+    expand_launch_configuration, extract_inline_values,
 };
 use dc_http::{
     HISTORY_FILE_NAME, HttpEnvConfig, HttpHistoryStore, current_iso8601_utc, load_env_config,
@@ -47,17 +48,8 @@ pub struct DebugConsoleEntryDto {
 
 struct ManagedDebugSession {
     client: Arc<DapClient>,
-    mock_server_handle: Option<tokio::task::JoinHandle<DcResult<()>>>,
     console: Arc<Mutex<VecDeque<DebugConsoleEntryDto>>>,
     memory_snapshots: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-}
-
-impl Drop for ManagedDebugSession {
-    fn drop(&mut self) {
-        if let Some(handle) = self.mock_server_handle.take() {
-            handle.abort();
-        }
-    }
 }
 
 #[derive(Default)]
@@ -142,12 +134,29 @@ pub async fn debug_start_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        .or_else(|| state.active_workspace_root())
+        .unwrap_or_default();
 
-    let adapter_kind = config.adapter_kind();
-    if adapter_kind != DebugAdapterKind::Mock {
-        ensure_workspace_trusted(&root, None)?;
-    }
+    require_trusted_workspace(&root)?;
+
+    let adapter_kind = match config.try_adapter_kind() {
+        Some(DebugAdapterKind::Mock) => {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                "Mock DAP adapter is disabled in the desktop IDE. Select a real installed debug adapter (Node, CodeLLDB, LLDB-DAP, or GDB).",
+            ));
+        }
+        Some(kind) => kind,
+        None => {
+            return Err(DcError::new(
+                DcErrorCode::InvalidInput,
+                format!(
+                    "Unsupported debug adapter type '{}'. Use 'node', 'chrome', 'codelldb', 'lldb-dap', or 'gdb'.",
+                    config.r#type
+                ),
+            ));
+        }
+    };
 
     let ctx = VariableExpansionContext {
         workspace_folder: root.clone(),
@@ -163,16 +172,13 @@ pub async fn debug_start_session(
         expanded.name.clone()
     };
 
-    let (client, mock_server_handle) = if adapter_kind == DebugAdapterKind::Mock {
-        let (cli, handle) = MockDapSession::spawn(&session_id).into_parts();
-        (Arc::new(cli), Some(handle))
-    } else if expanded.request == LaunchRequestKind::Attach
+    let client = if expanded.request == LaunchRequestKind::Attach
         && let Some(port) = expanded.port
     {
         let host = expanded.host.as_deref().unwrap_or("127.0.0.1");
         let addr = format!("{host}:{port}");
         let cli = DapClient::connect_tcp(&session_id, &session_name, adapter_kind, &addr).await?;
-        (Arc::new(cli), None)
+        Arc::new(cli)
     } else {
         let root_for_detect = root.clone();
         let detected = tokio::task::spawn_blocking(move || detect_debug_adapters(&root_for_detect))
@@ -213,7 +219,7 @@ pub async fn debug_start_session(
             Some(&cwd),
             &expanded.env,
         )?;
-        (Arc::new(cli), None)
+        Arc::new(cli)
     };
 
     // Subscribe to events before initialize so no output/stopped events are missed.
@@ -292,7 +298,6 @@ pub async fn debug_start_session(
         session_id,
         ManagedDebugSession {
             client,
-            mock_server_handle,
             console,
             memory_snapshots: Arc::new(Mutex::new(HashMap::new())),
         },
@@ -665,7 +670,7 @@ pub async fn test_run_suite(
     state: State<'_, BackendState>,
 ) -> DcResult<TestRunExecutionDto> {
     let root = PathBuf::from(&request.workspace_root);
-    ensure_workspace_trusted(&root, None)?;
+    require_trusted_workspace(&root)?;
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -778,7 +783,7 @@ pub async fn test_start_live_watch(
     state: State<'_, BackendState>,
 ) -> DcResult<bool> {
     let root = PathBuf::from(&workspace_root);
-    ensure_workspace_trusted(&root, None)?;
+    require_trusted_workspace(&root)?;
 
     let (watcher, mut rx) = LiveTestWatcher::start(root, debounce_ms.unwrap_or(200))?;
     {

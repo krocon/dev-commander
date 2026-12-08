@@ -1,7 +1,8 @@
-//! Webview window creation for the IDE.
+//! Webview window creation and security policy hooks for the IDE.
 //!
-//! Every IDE window is built through [`build_ide_window`] so that platform
-//! specific webview configuration is applied in one place.
+//! Every IDE window is built through [`build_ide_window`] so that platform-specific
+//! webview configuration, navigation allowlisting, and per-window CSP `frame-src`
+//! scoping are applied consistently in one place.
 //!
 //! On macOS the webview is created with Writing Tools switched off. Without
 //! this, the system shows its floating "Write with Siri" / Writing Tools
@@ -10,10 +11,85 @@
 //! per-element opt-out for that affordance, so it is disabled for the whole
 //! webview (`WKWebViewConfiguration.writingToolsBehavior = .none`).
 
-use tauri::{AppHandle, Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
+use crate::commands::{BackendState, PREVIEW_PORT_MAX, PREVIEW_PORT_MIN};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, RwLock};
+use tauri::http::header::HeaderValue;
+use tauri::utils::config::{Csp, CspDirectiveSources};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow, WebviewWindowBuilder};
 
 /// Label of the main IDE window declared in `tauri.conf.json`.
 pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// Determines whether a navigation URL is permitted inside the given IDE window.
+///
+/// - The IDE's own Tauri origin (`tauri://`, `http(s)://tauri.localhost`, and in dev
+///   builds `http://localhost:1460` / `http://127.0.0.1:1460`) is always permitted.
+/// - `about:blank` and `about:srcdoc` are permitted for sandboxed Markdown/HTML preview iframes.
+/// - On the `main` window only, loopback HTTP URLs (`http://127.0.0.1:<port>` or
+///   `http://localhost:<port>`) are permitted **only if `<port>` is currently active in
+///   `active_preview_ports`** (started by Dev Commander itself).
+/// - Detached editor windows (`editor-tab-*`) cannot load loopback HTTP preview frames at all.
+/// - All external origins, arbitrary loopback ports, `file://`, and `javascript:` are blocked.
+pub(crate) fn is_allowed_navigation_url(
+    url: &Url,
+    window_label: &str,
+    active_preview_ports: &[u16],
+    is_dev: bool,
+) -> bool {
+    let scheme = url.scheme();
+    if scheme == "tauri" {
+        return true;
+    }
+    if scheme == "about" && matches!(url.path(), "blank" | "srcdoc") {
+        return true;
+    }
+    let host = url.host_str().unwrap_or("");
+    if matches!(scheme, "http" | "https") && host.eq_ignore_ascii_case("tauri.localhost") {
+        return true;
+    }
+    if is_dev
+        && scheme == "http"
+        && matches!(host, "localhost" | "127.0.0.1")
+        && url.port() == Some(1460)
+    {
+        return true;
+    }
+    if window_label == MAIN_WINDOW_LABEL
+        && scheme == "http"
+        && matches!(host, "127.0.0.1" | "localhost")
+        && let Some(port) = url.port()
+        && active_preview_ports.contains(&port)
+    {
+        return true;
+    }
+    false
+}
+
+/// Computes the exact CSP `frame-src` sources for the given IDE window.
+///
+/// - Detached editor windows (`editor-tab-*`) receive `'self'` only (zero loopback frame access).
+/// - The `main` window receives `'self'`, the dedicated loopback preview pool
+///   (`127.0.0.1:41730..=41737`), and any dynamically registered active preview ports.
+pub(crate) fn build_window_frame_src_sources(
+    window_label: &str,
+    active_preview_ports: &[u16],
+) -> Vec<String> {
+    let mut sources = vec!["'self'".to_string()];
+    if window_label != MAIN_WINDOW_LABEL {
+        return sources;
+    }
+    let mut ports: BTreeSet<u16> = (PREVIEW_PORT_MIN..=PREVIEW_PORT_MAX).collect();
+    for &port in active_preview_ports {
+        if port > 0 {
+            ports.insert(port);
+        }
+    }
+    for port in ports {
+        sources.push(format!("http://127.0.0.1:{port}"));
+    }
+    sources
+}
 
 /// Creates the main window from its `tauri.conf.json` entry.
 ///
@@ -29,16 +105,70 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Webvi
         .find(|window| window.label == MAIN_WINDOW_LABEL)
         .cloned()
         .ok_or(tauri::Error::WindowNotFound)?;
-    build_ide_window(WebviewWindowBuilder::from_config(app, &config)?)
+    let state = app.state::<BackendState>();
+    let active_ports = Arc::clone(&state.active_preview_ports);
+    build_ide_window(
+        WebviewWindowBuilder::from_config(app, &config)?,
+        MAIN_WINDOW_LABEL,
+        active_ports,
+    )
 }
 
-/// Builds a webview window with the IDE webview configuration applied.
+/// Builds a webview window with the IDE webview configuration, navigation allowlist,
+/// and per-window CSP `frame-src` scoping applied.
 ///
-/// Must be called on the main thread; on macOS the configuration is skipped
-/// (and the window still created) when it is not.
+/// Must be called on the main thread; on macOS the Writing Tools configuration is
+/// skipped (and the window still created) when not called on the main thread.
 pub fn build_ide_window<R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'_, R, M>,
+    window_label: &str,
+    active_preview_ports: Arc<RwLock<BTreeSet<u16>>>,
 ) -> tauri::Result<WebviewWindow<R>> {
+    let label_for_nav = window_label.to_string();
+    let ports_for_nav = Arc::clone(&active_preview_ports);
+    let label_for_csp = window_label.to_string();
+    let ports_for_csp = active_preview_ports;
+
+    let builder = builder
+        .on_navigation(move |url| {
+            let ports: Vec<u16> = ports_for_nav
+                .read()
+                .map(|g| g.iter().copied().collect())
+                .unwrap_or_default();
+            is_allowed_navigation_url(url, &label_for_nav, &ports, cfg!(dev))
+        })
+        .on_web_resource_request(move |request, response| {
+            let is_app_origin = request.uri().scheme_str() == Some("tauri")
+                || request
+                    .uri()
+                    .host()
+                    .is_some_and(|h| h.eq_ignore_ascii_case("tauri.localhost"));
+            if !is_app_origin {
+                return;
+            }
+            let Some(csp_header) = response.headers_mut().get_mut("Content-Security-Policy") else {
+                return;
+            };
+            let Ok(csp_raw) = csp_header.to_str() else {
+                return;
+            };
+            let mut csp_map: HashMap<String, CspDirectiveSources> =
+                Csp::Policy(csp_raw.to_string()).into();
+            let ports: Vec<u16> = ports_for_csp
+                .read()
+                .map(|g| g.iter().copied().collect())
+                .unwrap_or_default();
+            let frame_sources = build_window_frame_src_sources(&label_for_csp, &ports);
+            csp_map.insert(
+                "frame-src".to_string(),
+                CspDirectiveSources::List(frame_sources),
+            );
+            let updated = Csp::from(csp_map).to_string();
+            if let Ok(value) = HeaderValue::from_str(&updated) {
+                *csp_header = value;
+            }
+        });
+
     #[cfg(target_os = "macos")]
     let builder = match macos::configuration_without_writing_tools() {
         Some(configuration) => builder.with_webview_configuration(configuration),
@@ -75,5 +205,92 @@ mod macos {
             };
         }
         Some(configuration)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_policy_blocks_external_and_unstarted_loopback_ports() {
+        let tauri_url = Url::parse("tauri://localhost/index.html").expect("tauri url");
+        assert!(is_allowed_navigation_url(
+            &tauri_url,
+            MAIN_WINDOW_LABEL,
+            &[],
+            false
+        ));
+        assert!(is_allowed_navigation_url(
+            &tauri_url,
+            "editor-tab-1",
+            &[],
+            false
+        ));
+
+        let srcdoc = Url::parse("about:srcdoc").expect("about:srcdoc");
+        assert!(is_allowed_navigation_url(
+            &srcdoc,
+            MAIN_WINDOW_LABEL,
+            &[],
+            false
+        ));
+
+        let external = Url::parse("https://evil.example/phish").expect("external url");
+        assert!(!is_allowed_navigation_url(
+            &external,
+            MAIN_WINDOW_LABEL,
+            &[41730],
+            false
+        ));
+
+        let unstarted_local = Url::parse("http://127.0.0.1:9222/json").expect("unstarted local");
+        assert!(!is_allowed_navigation_url(
+            &unstarted_local,
+            MAIN_WINDOW_LABEL,
+            &[41730],
+            false
+        ));
+
+        let started_local = Url::parse("http://127.0.0.1:41730/index.html").expect("started local");
+        assert!(is_allowed_navigation_url(
+            &started_local,
+            MAIN_WINDOW_LABEL,
+            &[41730],
+            false
+        ));
+        // Detached editor windows must NEVER navigate to loopback preview ports.
+        assert!(!is_allowed_navigation_url(
+            &started_local,
+            "editor-tab-1",
+            &[41730],
+            false
+        ));
+
+        let dev_url = Url::parse("http://localhost:1460/").expect("dev url");
+        assert!(is_allowed_navigation_url(
+            &dev_url,
+            MAIN_WINDOW_LABEL,
+            &[],
+            true
+        ));
+        assert!(!is_allowed_navigation_url(
+            &dev_url,
+            MAIN_WINDOW_LABEL,
+            &[],
+            false
+        ));
+    }
+
+    #[test]
+    fn frame_src_scopes_detached_windows_to_self_only() {
+        let detached = build_window_frame_src_sources("editor-tab-42", &[41730, 51234]);
+        assert_eq!(detached, vec!["'self'"]);
+
+        let main = build_window_frame_src_sources(MAIN_WINDOW_LABEL, &[51234]);
+        assert!(main.contains(&"'self'".to_string()));
+        assert!(main.contains(&"http://127.0.0.1:41730".to_string()));
+        assert!(main.contains(&"http://127.0.0.1:51234".to_string()));
+        assert!(!main.iter().any(|s| s.contains('*')));
     }
 }

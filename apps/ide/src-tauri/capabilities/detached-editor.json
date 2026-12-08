@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "detached-editor",
+  "description": "Least-privilege local-only capabilities for detached editor tab windows (no shell, debug, test, Docker, Kubernetes, SSH, AI agent, MCP, extension install, or trust mutation commands).",
+  "windows": ["editor-tab-*"],
+  "local": true,
+  "permissions": ["core:default", "ide-detached-editor"]
+}

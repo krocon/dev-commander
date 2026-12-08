@@ -1,6 +1,7 @@
 //! Thin async Tauri IPC layer for the live `dc_lsp::LspOrchestrator` (Prompt 051).
 
-use crate::commands::{BackendState, ensure_workspace_trusted};
+use crate::commands::BackendState;
+use crate::trust::{is_workspace_trusted, require_trusted_workspace};
 use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path};
 use dc_lsp::{
     JavaEnvironmentInfo, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext,
@@ -48,7 +49,7 @@ async fn resolve_running_client(
 #[tauri::command]
 pub async fn lsp_list_statuses(
     workspace_root: Option<String>,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspServerStatus>> {
     let lsp = Arc::clone(&state.lsp);
@@ -59,7 +60,7 @@ pub async fn lsp_list_statuses(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(".");
         let root_path = Path::new(root_str);
-        let trusted = ensure_workspace_trusted(root_path, config_dir.as_deref()).is_ok();
+        let trusted = is_workspace_trusted(root_path);
         let detected = detect_language_servers_for_trust(root_path, trusted);
 
         let mut merged = Vec::new();
@@ -119,14 +120,14 @@ pub async fn lsp_list_statuses(
 pub async fn lsp_start_server(
     workspace_root: String,
     kind: LspServerKind,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
     let root_path = PathBuf::from(&workspace_root);
-    let trusted = ensure_workspace_trusted(&root_path, config_dir.as_deref()).is_ok();
+    require_trusted_workspace(&root_path)?;
     state
         .lsp
-        .start_server_with_trust(&root_path, kind, trusted)
+        .start_server_with_trust(&root_path, kind, true)
         .await
 }
 
@@ -139,14 +140,14 @@ pub async fn lsp_stop_server(kind: LspServerKind, state: State<'_, BackendState>
 pub async fn lsp_restart_server(
     workspace_root: String,
     kind: LspServerKind,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspServerStatus> {
     let root_path = PathBuf::from(&workspace_root);
-    let trusted = ensure_workspace_trusted(&root_path, config_dir.as_deref()).is_ok();
+    require_trusted_workspace(&root_path)?;
     state
         .lsp
-        .restart_server_with_trust(&root_path, kind, trusted)
+        .restart_server_with_trust(&root_path, kind, true)
         .await
 }
 
@@ -198,7 +199,7 @@ pub async fn lsp_did_open(
     version: i32,
     text: String,
     workspace_root: Option<String>,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
     let Some(kind) = resolve_server_kind_for_uri(&uri, Some(&language_id)) else {
@@ -208,14 +209,13 @@ pub async fn lsp_did_open(
         existing
     } else if let Some(root) = workspace_root.as_deref().filter(|s| !s.trim().is_empty()) {
         let root_path = Path::new(root);
-        let trusted = ensure_workspace_trusted(root_path, config_dir.as_deref()).is_ok();
-        // Workspace Trust gate: never auto-start Eclipse jdtls (Maven/Gradle import) in Restricted Mode.
-        if kind == LspServerKind::Java && !trusted {
+        // Workspace Trust gate: never auto-start any language server process in Restricted Mode.
+        if !is_workspace_trusted(root_path) {
             return Ok(());
         }
         match state
             .lsp
-            .start_server_with_trust(root_path, kind, trusted)
+            .start_server_with_trust(root_path, kind, true)
             .await
         {
             Ok(_) => match state.lsp.client(kind) {
@@ -542,11 +542,11 @@ pub async fn lsp_linked_editing_range(
 pub async fn lsp_detect_python_env(
     workspace_root: String,
     explicit_python_path: Option<String>,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
 ) -> DcResult<PythonEnvDiscoveryResult> {
     tokio::task::spawn_blocking(move || {
         let root_path = Path::new(&workspace_root);
-        let trusted = ensure_workspace_trusted(root_path, config_dir.as_deref()).is_ok();
+        let trusted = is_workspace_trusted(root_path);
         let explicit = explicit_python_path
             .as_deref()
             .map(str::trim)
@@ -565,11 +565,11 @@ pub async fn lsp_detect_python_env(
 #[tauri::command]
 pub async fn lsp_detect_java_env(
     workspace_root: String,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
 ) -> DcResult<JavaEnvironmentInfo> {
     tokio::task::spawn_blocking(move || {
         let root_path = PathBuf::from(&workspace_root);
-        let trusted = ensure_workspace_trusted(&root_path, config_dir.as_deref()).is_ok();
+        let trusted = is_workspace_trusted(&root_path);
         Ok(detect_java_environment(&root_path, trusted))
     })
     .await
@@ -579,7 +579,9 @@ pub async fn lsp_detect_java_env(
 #[tauri::command]
 pub async fn lsp_clean_java_workspace_cache(workspace_root: String) -> DcResult<bool> {
     tokio::task::spawn_blocking(move || {
-        clean_java_workspace_cache(Path::new(&workspace_root), None)
+        let root_path = Path::new(&workspace_root);
+        require_trusted_workspace(root_path)?;
+        clean_java_workspace_cache(root_path, None)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -607,10 +609,12 @@ pub async fn lsp_java_classfile_contents(
 pub async fn lsp_apply_workspace_edit(
     workspace_root: String,
     edit: LspWorkspaceEdit,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
 ) -> DcResult<Vec<String>> {
     tokio::task::spawn_blocking(move || {
-        apply_workspace_edit_to_disk(Path::new(&workspace_root), &edit, config_dir.as_deref())
+        let root_path = Path::new(&workspace_root);
+        require_trusted_workspace(root_path)?;
+        apply_workspace_edit_to_disk(root_path, &edit)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
@@ -619,9 +623,8 @@ pub async fn lsp_apply_workspace_edit(
 pub(crate) fn apply_workspace_edit_to_disk(
     workspace_root: &Path,
     edit: &LspWorkspaceEdit,
-    config_dir: Option<&str>,
 ) -> DcResult<Vec<String>> {
-    ensure_workspace_trusted(workspace_root, config_dir)?;
+    require_trusted_workspace(workspace_root)?;
 
     let mut staged: Vec<(PathBuf, String)> = Vec::with_capacity(edit.changes.len());
     for (uri, file_edits) in &edit.changes {
@@ -750,18 +753,18 @@ mod tests {
             }],
         );
         let edit = LspWorkspaceEdit { changes };
-        let cfg_str = cfg_dir.to_string_lossy().into_owned();
+        let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
 
         // Untrusted workspace MUST fail
-        let denied = apply_workspace_edit_to_disk(&ws, &edit, Some(&cfg_str))
-            .expect_err("untrusted edit must fail");
+        let denied =
+            apply_workspace_edit_to_disk(&ws, &edit).expect_err("untrusted edit must fail");
         assert_eq!(denied.code, DcErrorCode::PermissionDenied);
 
         // Trust workspace and apply
         dc_core::trust_folder(&cfg_dir, &ws).expect("trust folder");
 
-        let modified = apply_workspace_edit_to_disk(&ws, &edit, Some(&cfg_str))
-            .expect("trusted multi-file rename succeeds");
+        let modified =
+            apply_workspace_edit_to_disk(&ws, &edit).expect("trusted multi-file rename succeeds");
         assert_eq!(modified.len(), 2);
         assert_eq!(
             std::fs::read_to_string(&file_a).expect("read a"),

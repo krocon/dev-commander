@@ -1,4 +1,5 @@
 use crate::commands::BackendState;
+use crate::trust::require_trusted_workspace;
 use dc_arch::{
     ArchBoundaryRule, ArchBoundaryViolation, ArchGraphReport, ImpactAnalysisReport,
     compute_impact_analysis, extract_external_lockfile_graph, extract_file_import_graph,
@@ -8,8 +9,8 @@ use dc_core::{
     BackupGenerationEntry, DcError, DcErrorCode, DcResult, DependencyAuditReport, EnvProfile,
     LogEntry, LogLevel, RecoveryJournal, SafeMovePreview, ScratchFileEntry, SecretFinding,
     apply_safe_move_file, default_config_dir, delete_scratch_file, discover_env_files,
-    is_path_trusted, load_workspace_trust, read_log_entries, read_scratch_file,
-    run_dependency_audit, save_scratch_file, scan_text_for_secrets,
+    read_log_entries, read_scratch_file, run_dependency_audit, save_scratch_file,
+    scan_text_for_secrets,
 };
 use dc_editor_core::{SsrMatch, structural_search};
 use dc_index::{
@@ -224,14 +225,12 @@ pub async fn analysis_dead_code(workspace_root: String) -> DcResult<Vec<DeadCode
 #[tauri::command]
 pub async fn security_run_dependency_audit(
     workspace_root: String,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
 ) -> DcResult<DependencyAuditReport> {
     let root = PathBuf::from(workspace_root);
-    let cfg = resolve_config_dir(config_dir);
     tokio::task::spawn_blocking(move || {
-        let trust = load_workspace_trust(&cfg)?;
-        let trusted = is_path_trusted(&trust, &root);
-        run_dependency_audit(&root, trusted)
+        require_trusted_workspace(&root)?;
+        run_dependency_audit(&root, true)
     })
     .await
     .map_err(join_err)?
@@ -337,6 +336,7 @@ pub async fn recovery_restore_backup(
     let root = PathBuf::from(workspace_root);
     let cfg = resolve_config_dir(config_dir);
     tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
         let journal = RecoveryJournal::new(&cfg, &root);
         journal.restore_config_backup(&backup_id)
     })
@@ -462,9 +462,12 @@ pub async fn core_apply_safe_move(
     let old_p = PathBuf::from(old_path);
     let new_p = PathBuf::from(new_path);
     let cfg = resolve_config_dir(config_dir);
-    tokio::task::spawn_blocking(move || apply_safe_move_file(&root, &old_p, &new_p, &cfg))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root)?;
+        apply_safe_move_file(&root, &old_p, &new_p, &cfg)
+    })
+    .await
+    .map_err(join_err)?
 }
 
 #[tauri::command]

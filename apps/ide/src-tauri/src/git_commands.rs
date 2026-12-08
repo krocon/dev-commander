@@ -23,7 +23,8 @@ use dc_git::{
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
-use crate::commands::{ensure_workspace_trusted, resolve_config_dir};
+use crate::commands::{BackendState, resolve_config_dir};
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 
 fn join_err(err: tokio::task::JoinError) -> DcError {
     DcError::new(DcErrorCode::Internal, format!("worker task failed: {err}"))
@@ -62,7 +63,7 @@ pub async fn git_push(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).push(
             remote.as_deref(),
             branch.as_deref(),
@@ -83,7 +84,7 @@ pub async fn git_pull(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).pull(
             remote.as_deref(),
             branch.as_deref(),
@@ -102,6 +103,7 @@ pub async fn git_fetch(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).fetch(remote.as_deref(), prune.unwrap_or(true))
     })
     .await
@@ -116,6 +118,7 @@ pub async fn git_clone(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let dest = PathBuf::from(&destination);
+        require_trusted_workspace(&dest)?;
         let repo = GitRepo::clone_repo(&url, &dest, |line| {
             let _ = on_progress.send(line.to_string());
         })?;
@@ -129,7 +132,7 @@ pub async fn git_clone(
 pub async fn git_reset(repo_path: String, target: String, mode: ResetMode) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).reset(&target, mode)
     })
     .await
@@ -140,7 +143,7 @@ pub async fn git_reset(repo_path: String, target: String, mode: ResetMode) -> Dc
 pub async fn git_rebase(repo_path: String, upstream: String) -> DcResult<MergeBranchResult> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).rebase(&upstream)
     })
     .await
@@ -151,7 +154,7 @@ pub async fn git_rebase(repo_path: String, upstream: String) -> DcResult<MergeBr
 pub async fn git_cherry_pick(repo_path: String, commit: String) -> DcResult<MergeBranchResult> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).cherry_pick(&commit)
     })
     .await
@@ -162,7 +165,7 @@ pub async fn git_cherry_pick(repo_path: String, commit: String) -> DcResult<Merg
 pub async fn git_revert_commit(repo_path: String, commit: String) -> DcResult<MergeBranchResult> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).revert_commit(&commit)
     })
     .await
@@ -178,7 +181,7 @@ pub async fn git_create_tag(
 ) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).create_tag(&name, target.as_deref(), message.as_deref())
     })
     .await
@@ -189,7 +192,7 @@ pub async fn git_create_tag(
 pub async fn git_delete_tag(repo_path: String, name: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).delete_tag(&name)
     })
     .await
@@ -200,7 +203,7 @@ pub async fn git_delete_tag(repo_path: String, name: String) -> DcResult<()> {
 pub async fn git_add_remote(repo_path: String, name: String, url: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).add_remote(&name, &url)
     })
     .await
@@ -211,7 +214,7 @@ pub async fn git_add_remote(repo_path: String, name: String, url: String) -> DcR
 pub async fn git_remove_remote(repo_path: String, name: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).remove_remote(&name)
     })
     .await
@@ -222,7 +225,7 @@ pub async fn git_remove_remote(repo_path: String, name: String) -> DcResult<()> 
 pub async fn git_rollback_file(repo_path: String, file_path: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).rollback_file(&file_path)
     })
     .await
@@ -237,7 +240,7 @@ pub async fn git_apply_patch(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).apply_patch(&patch, check_only.unwrap_or(false))
     })
     .await
@@ -248,7 +251,7 @@ pub async fn git_apply_patch(
 pub async fn git_stash_apply(repo_path: String, index: usize) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).stash_apply(index)
     })
     .await
@@ -259,7 +262,7 @@ pub async fn git_stash_apply(repo_path: String, index: usize) -> DcResult<()> {
 pub async fn git_stash_drop(repo_path: String, index: usize) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).stash_drop(index)
     })
     .await
@@ -274,7 +277,7 @@ pub async fn git_rename_branch(
 ) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         GitRepo::new(root).rename_branch(&old_name, &new_name)
     })
     .await
@@ -343,7 +346,7 @@ pub async fn git_build_hunk_patch(request: HunkPatchRequest) -> DcResult<String>
 pub async fn git_unstage_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         unstage_hunk_patch(&root, &patch)
     })
     .await
@@ -354,7 +357,7 @@ pub async fn git_unstage_hunk_patch(repo_path: String, patch: String) -> DcResul
 pub async fn git_revert_hunk_patch(repo_path: String, patch: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         revert_hunk_patch(&root, &patch)
     })
     .await
@@ -430,7 +433,7 @@ pub async fn git_shelve_changes(
 ) -> DcResult<ChangelistState> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(&repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         let dir = changelist_storage_dir(&root);
         let _ = shelve_changes(
             &root,
@@ -454,7 +457,7 @@ pub async fn git_unshelve_patch(
 ) -> DcResult<ChangelistState> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(&repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         let dir = changelist_storage_dir(&root);
         unshelve_patch(
             &root,
@@ -487,7 +490,7 @@ pub async fn git_execute_interactive_rebase(
 ) -> DcResult<InteractiveRebaseResult> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         execute_interactive_rebase(&root, &base_commit, &plan)
     })
     .await
@@ -498,7 +501,7 @@ pub async fn git_execute_interactive_rebase(
 pub async fn git_abort_rebase(repo_path: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         abort_rebase(&root)
     })
     .await
@@ -509,7 +512,7 @@ pub async fn git_abort_rebase(repo_path: String) -> DcResult<()> {
 pub async fn git_continue_rebase(repo_path: String) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         continue_rebase(&root)
     })
     .await
@@ -538,7 +541,7 @@ pub async fn git_pr_diff(repo_path: String, number: u64) -> DcResult<String> {
 pub async fn git_pr_checkout(repo_path: String, number: u64) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         checkout_pull_request(&root, number)
     })
     .await
@@ -549,7 +552,7 @@ pub async fn git_pr_checkout(repo_path: String, number: u64) -> DcResult<String>
 pub async fn git_pr_comment(repo_path: String, number: u64, body: String) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         comment_pull_request(&root, number, &body)
     })
     .await
@@ -564,7 +567,7 @@ pub async fn git_pr_approve(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         approve_pull_request(&root, number, body.as_deref())
     })
     .await
@@ -579,7 +582,7 @@ pub async fn git_pr_merge(
 ) -> DcResult<String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(repo_path);
-        ensure_workspace_trusted(&root, None)?;
+        require_trusted_workspace(&root)?;
         merge_pull_request(&root, number, strategy.unwrap_or_default())
     })
     .await
@@ -587,7 +590,12 @@ pub async fn git_pr_merge(
 }
 
 #[tauri::command]
-pub async fn git_create_gist(request: CreateGistRequest) -> DcResult<CreateGistResult> {
+pub async fn git_create_gist(
+    request: CreateGistRequest,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
+) -> DcResult<CreateGistResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     tokio::task::spawn_blocking(move || execute_create_gist(&request))
         .await
         .map_err(join_err)?
@@ -673,7 +681,7 @@ pub async fn diff_sync_entry_with_options(
         let left = PathBuf::from(left_dir);
         let right = PathBuf::from(right_dir);
         let target = if left_to_right { &right } else { &left };
-        ensure_workspace_trusted(target, None)?;
+        require_trusted_workspace(target)?;
         if left_to_right {
             sync_entry_left_to_right_with_options(
                 &left,
@@ -698,7 +706,7 @@ pub async fn diff_sync_entry_with_options(
 pub async fn diff_save_text_file(path: String, content: String) -> DcResult<()> {
     tokio::task::spawn_blocking(move || {
         let target = PathBuf::from(path);
-        ensure_workspace_trusted(&target, None)?;
+        require_trusted_workspace(&target)?;
         atomic_write_bytes(&target, content.as_bytes())
     })
     .await

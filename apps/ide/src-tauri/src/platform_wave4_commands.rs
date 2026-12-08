@@ -4,7 +4,8 @@
 //! - Live Kubernetes (`kubectl`) & Helm (`helm`) Explorer (`dc-k8s`),
 //! - Persistent WebSocket Live Share host & guest sessions (`dc-collab`).
 
-use crate::commands::{BackendState, ensure_workspace_trusted, resolve_config_dir};
+use crate::commands::{BackendState, resolve_config_dir};
+use crate::trust::{require_trusted_workspace, require_trusted_workspace_or_active};
 use dc_collab::{
     CollabChatMessage, CollabLiveEvent, CollabParticipant, CollabSecurityPolicy,
     CollabSessionSnapshot, CollabWsClient, CollabWsServer, CrdtOp, ParticipantRole,
@@ -128,7 +129,10 @@ pub async fn marketplace_install_vsix(
     request: VsixInstallRequest,
     base_url: Option<String>,
     config_dir: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledVsixResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let storage = resolve_config_dir(config_dir).join("marketplace");
     let client = match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         Some(url) => OpenVsxClient::with_base_url(url)?,
@@ -165,7 +169,10 @@ pub async fn marketplace_pin_package(
 pub async fn marketplace_uninstall_package(
     package_id: String,
     config_dir: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledPackageLock> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let storage = resolve_config_dir(config_dir).join("marketplace");
     tokio::task::spawn_blocking(move || uninstall_marketplace_package(&storage, &package_id))
         .await
@@ -181,6 +188,7 @@ pub async fn marketplace_run_wasm_sandbox(
     max_fuel: Option<u64>,
 ) -> DcResult<SandboxHostState> {
     let root = PathBuf::from(workspace_root);
+    require_trusted_workspace(&root)?;
     let ext_id = extension_id.unwrap_or_else(|| "dev-commander.todo-lens-wasm".to_string());
     let caps = capabilities.unwrap_or_else(|| {
         vec![
@@ -211,6 +219,7 @@ pub async fn marketplace_run_wasm_security_probe(
     attack_kind: String,
 ) -> DcResult<WasmSecurityProbeResult> {
     let root = PathBuf::from(workspace_root);
+    require_trusted_workspace(&root)?;
     tokio::task::spawn_blocking(move || {
         let start = std::time::Instant::now();
         let res = run_wasm_security_probe(&attack_kind, &root);
@@ -258,7 +267,10 @@ pub async fn ext_preview_local_folder(folder_path: String) -> DcResult<Installed
 pub async fn ext_install_from_folder(
     folder_path: String,
     config_dir: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<InstalledExtension> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let source = PathBuf::from(folder_path);
     let global_dir = resolve_config_dir(config_dir).join("extensions");
     tokio::task::spawn_blocking(move || install_extension_from_dir(&source, &global_dir))
@@ -270,7 +282,10 @@ pub async fn ext_install_from_folder(
 pub async fn ext_uninstall_extension(
     extension_id: String,
     config_dir: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<bool> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let cfg = resolve_config_dir(config_dir);
     let global_dir = cfg.join("extensions");
     tokio::task::spawn_blocking(move || uninstall_extension(&extension_id, &global_dir, &cfg))
@@ -282,7 +297,10 @@ pub async fn ext_uninstall_extension(
 pub async fn ext_run_migration(
     source_dir: String,
     selected_ids: Vec<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<MigrationImportReport> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let path = PathBuf::from(source_dir);
     tokio::task::spawn_blocking(move || {
         let sel = (!selected_ids.is_empty()).then_some(selected_ids.as_slice());
@@ -307,7 +325,10 @@ pub async fn remote_list_ssh_hosts_live() -> DcResult<Vec<SshHostConfig>> {
 pub async fn remote_list_sftp_dir_live(
     host_alias: String,
     path: String,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<SftpEntry>> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     list_sftp_dir_live(&host_alias, &path, Duration::from_secs(15)).await
 }
 
@@ -315,7 +336,10 @@ pub async fn remote_list_sftp_dir_live(
 pub async fn remote_build_ssh_command(
     host: SshHostConfig,
     tunnels: Vec<SshTunnelSpec>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     Ok(build_ssh_terminal_command(&host, &tunnels))
 }
 
@@ -323,8 +347,10 @@ pub async fn remote_build_ssh_command(
 pub async fn remote_start_ssh_tunnel(
     host: SshHostConfig,
     tunnel: SshTunnelSpec,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<ActiveSshTunnelInfo> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     state.ssh_tunnel_manager.start_tunnel(&host, tunnel)
 }
 
@@ -348,14 +374,12 @@ pub async fn remote_start_devcontainer_live(
     workspace_root: String,
     config: DevContainerConfig,
     workspace_trusted: bool,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     on_log: Channel<String>,
 ) -> DcResult<DevContainerRunResult> {
     let root = PathBuf::from(&workspace_root);
-    // Double-check persisted Workspace Trust on the backend side as well!
-    let trusted =
-        workspace_trusted && ensure_workspace_trusted(&root, config_dir.as_deref()).is_ok();
-    start_devcontainer_live(&root, &config, trusted, |line| {
+    require_trusted_workspace(&root)?;
+    start_devcontainer_live(&root, &config, workspace_trusted, |line| {
         let _ = on_log.send(line);
     })
     .await
@@ -461,7 +485,10 @@ pub async fn k8s_scale_workload_live(
     replicas: u32,
     is_production: bool,
     confirmed_prod: bool,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<K8sActionResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     KubectlClient::default()
         .scale_workload(
             context.as_deref(),
@@ -476,6 +503,7 @@ pub async fn k8s_scale_workload_live(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn k8s_restart_workload_live(
     context: Option<String>,
     namespace: String,
@@ -483,7 +511,10 @@ pub async fn k8s_restart_workload_live(
     name: String,
     is_production: bool,
     confirmed_prod: bool,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<K8sActionResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     KubectlClient::default()
         .restart_workload(
             context.as_deref(),
@@ -497,6 +528,7 @@ pub async fn k8s_restart_workload_live(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn k8s_apply_yaml_live(
     context: Option<String>,
     namespace: String,
@@ -504,7 +536,10 @@ pub async fn k8s_apply_yaml_live(
     dry_run: bool,
     is_production: bool,
     confirmed_prod: bool,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<K8sActionResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     KubectlClient::default()
         .apply_yaml(
             context.as_deref(),
@@ -518,13 +553,17 @@ pub async fn k8s_apply_yaml_live(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn k8s_build_pod_exec_command(
     context: Option<String>,
     namespace: String,
     pod: String,
     container: Option<String>,
     shell: Option<String>,
+    workspace_root: Option<String>,
+    state: tauri::State<'_, BackendState>,
 ) -> DcResult<Vec<String>> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     build_pod_exec_argv(
         context.as_deref(),
         &namespace,
@@ -545,9 +584,11 @@ pub async fn k8s_start_pod_logs_stream(
     previous: bool,
     follow: bool,
     tail_lines: Option<u32>,
+    workspace_root: Option<String>,
     on_line: Channel<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let mut rx = state.k8s_runtime_manager.start_pod_log_stream(
         stream_id.clone(),
         context.as_deref(),
@@ -577,6 +618,7 @@ pub async fn k8s_stop_pod_logs_stream(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn k8s_start_port_forward(
     id: String,
     context: Option<String>,
@@ -584,8 +626,10 @@ pub async fn k8s_start_port_forward(
     resource_name: String,
     local_port: u16,
     target_port: u16,
+    workspace_root: Option<String>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<ActiveK8sPortForward> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     state.k8s_runtime_manager.start_port_forward(
         id,
         context.as_deref(),
@@ -620,9 +664,11 @@ pub async fn collab_host_start(
     host_name: String,
     bind_addr: Option<String>,
     ignore_patterns: Vec<String>,
+    workspace_root: Option<String>,
     on_event: Channel<CollabLiveEvent>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<CollabHostStartResult> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let bind = bind_addr
         .filter(|b| !b.trim().is_empty())
         .unwrap_or_else(|| "127.0.0.1:0".to_string());
@@ -879,15 +925,18 @@ pub async fn collab_update_ignore_pattern(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn collab_guest_join(
     ws_url: String,
     invite_token: String,
     guest_name: String,
     fingerprint: Option<String>,
     requested_role: ParticipantRole,
+    workspace_root: Option<String>,
     on_event: Channel<CollabLiveEvent>,
     state: tauri::State<'_, BackendState>,
 ) -> DcResult<String> {
+    require_trusted_workspace_or_active(workspace_root.as_deref(), &state)?;
     let fp = fingerprint.unwrap_or_else(|| format!("fp-guest-{}", guest_name.trim()));
     let (client, request_id) = CollabWsClient::connect_and_request_join(
         &ws_url,
