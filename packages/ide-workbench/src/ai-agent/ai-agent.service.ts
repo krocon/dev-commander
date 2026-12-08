@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import { ApiProviderConfig, DiscoveredModelsResult, ModelCatalogEntry } from '../ai/ai.models';
 import {
   findCatalogModel,
@@ -9,6 +10,7 @@ import {
 import {
   AI_AGENT_BACKEND_API,
   AgentApprovalPolicy,
+  AgentApprovalPolicyInput,
   AgentRunStatus,
   AgentStepItem,
   AgentStepStatus,
@@ -27,7 +29,34 @@ import {
   BackendAiChangeSet,
   CodebaseQaCitation,
   CodebaseQaEntry,
+  DEFAULT_AGENT_COMMAND_ALLOWLIST,
+  SandboxStatusDto,
 } from './ai-agent.models';
+
+const UNAVAILABLE_SANDBOX_STATUS: SandboxStatusDto = {
+  available: false,
+  backend: 'unavailable',
+  label: 'Unavailable',
+  isolatesFilesystem: false,
+  isolatesNetwork: false,
+  detail:
+    'OS command sandbox is unavailable in this environment; shell command auto-approval is automatically downgraded to "ask".',
+};
+
+function normalizeApprovalPolicy(policy: AgentApprovalPolicyInput): AgentApprovalPolicy {
+  switch (policy) {
+    case 'allowlist':
+    case 'autoSafeAskCommands':
+      return 'allowlist';
+    case 'auto':
+    case 'supervisedWorkspace':
+      return 'auto';
+    case 'ask':
+    case 'askEvery':
+    default:
+      return 'ask';
+  }
+}
 
 const INITIAL_PLAN_STEPS: readonly AgentStepItem[] = [
   {
@@ -421,11 +450,15 @@ function guessLanguage(relPath: string): string {
 @Injectable({ providedIn: 'root' })
 export class AiAgentService {
   private readonly backend = inject(AI_AGENT_BACKEND_API, { optional: true }) ?? null;
+  private readonly runtime = inject(DesktopRuntimeService);
   private seq = 200;
   private activeSessionId: string | null = null;
   private lastBackendChangeSet: BackendAiChangeSet | null = null;
 
   readonly isLiveMode = computed<boolean>(() => this.backend !== null);
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
   readonly workspaceRoot = signal<string>('');
   readonly needsProviderSetup = signal<boolean>(false);
   readonly providers = signal<readonly ApiProviderConfig[]>([]);
@@ -506,8 +539,22 @@ export class AiAgentService {
       ? ''
       : 'Harden agent tool approval gate, respect Workspace Trust, and normalize keymap collisions',
   );
-  readonly approvalPolicy = signal<AgentApprovalPolicy>('autoSafeAskCommands');
-  readonly workspaceTrusted = signal<boolean>(true);
+  readonly approvalPolicy = signal<AgentApprovalPolicy>('ask');
+  readonly sandboxStatus = signal<SandboxStatusDto>(UNAVAILABLE_SANDBOX_STATUS);
+  readonly commandAllowlist = signal<readonly string[]>(DEFAULT_AGENT_COMMAND_ALLOWLIST);
+  readonly effectiveApprovalPolicy = computed<AgentApprovalPolicy>(() => {
+    const requested = this.approvalPolicy();
+    if (!this.sandboxStatus().available && requested === 'auto') {
+      return 'ask';
+    }
+    return requested;
+  });
+  readonly sandboxDowngraded = computed<boolean>(
+    () =>
+      !this.sandboxStatus().available &&
+      (this.approvalPolicy() === 'auto' || this.approvalPolicy() === 'allowlist'),
+  );
+  readonly workspaceTrusted = signal<boolean>(!this.backend);
   readonly planSteps = signal<readonly AgentStepItem[]>(this.backend ? [] : INITIAL_PLAN_STEPS);
   readonly toolTrace = signal<readonly AgentToolTraceItem[]>(
     this.backend ? [] : INITIAL_TOOL_TRACE,
@@ -575,7 +622,31 @@ export class AiAgentService {
   constructor() {
     if (this.backend) {
       void this.refreshProviderReadiness();
+      void this.refreshSandboxStatus();
     }
+  }
+
+  async refreshSandboxStatus(): Promise<SandboxStatusDto> {
+    if (!this.backend?.getSandboxStatus) {
+      this.sandboxStatus.set(UNAVAILABLE_SANDBOX_STATUS);
+      return UNAVAILABLE_SANDBOX_STATUS;
+    }
+    try {
+      const status = await this.backend.getSandboxStatus();
+      if (status && typeof status.available === 'boolean') {
+        this.sandboxStatus.set(status);
+        return status;
+      }
+    } catch {
+      // Fail closed to unavailable -> automatic downgrade to 'ask'.
+    }
+    this.sandboxStatus.set(UNAVAILABLE_SANDBOX_STATUS);
+    return UNAVAILABLE_SANDBOX_STATUS;
+  }
+
+  setCommandAllowlist(prefixes: readonly string[]): void {
+    const cleaned = prefixes.map((p) => p.trim()).filter((p) => p.length > 0);
+    this.commandAllowlist.set(cleaned);
   }
 
   setWorkspaceRoot(root: string): void {
@@ -732,9 +803,22 @@ export class AiAgentService {
   }
 
   // --- Agent Loop Actions ---
-  setApprovalPolicy(policy: AgentApprovalPolicy): void {
-    this.approvalPolicy.set(policy);
-    this.statusMessage.set(`Approval policy updated to "${this.formatPolicyLabel(policy)}".`);
+  setApprovalPolicy(policy: AgentApprovalPolicyInput): void {
+    const normalized = normalizeApprovalPolicy(policy);
+    this.approvalPolicy.set(normalized);
+    if (!this.sandboxStatus().available && normalized === 'auto') {
+      this.statusMessage.set(
+        `OS sandbox unavailable (${this.sandboxStatus().label}): "${this.formatPolicyLabel(normalized)}" is automatically downgraded to "Ask Before Every Edit & Command".`,
+      );
+      return;
+    }
+    if (!this.sandboxStatus().available && normalized === 'allowlist') {
+      this.statusMessage.set(
+        `OS sandbox unavailable (${this.sandboxStatus().label}): shell commands will still prompt for explicit approval ("ask").`,
+      );
+      return;
+    }
+    this.statusMessage.set(`Approval policy updated to "${this.formatPolicyLabel(normalized)}".`);
   }
 
   setWorkspaceTrusted(trusted: boolean): void {
@@ -779,12 +863,14 @@ export class AiAgentService {
       trimmed,
     );
 
-    const policy = this.approvalPolicy();
+    const policy = this.effectiveApprovalPolicy();
+    const sandboxAvailable = this.sandboxStatus().available;
     const trusted = this.workspaceTrusted();
     const ts = nowTimestamp();
-    const editNeedsApproval = policy === 'askEvery';
+    const editNeedsApproval = policy === 'ask';
     const commandBlocked = !trusted;
-    const commandNeedsApproval = policy !== 'supervisedWorkspace';
+    // Non-negotiable: shell commands NEVER auto-approve without an active OS sandbox.
+    const commandNeedsApproval = !sandboxAvailable || policy !== 'auto';
 
     this.activeGoal.set(trimmed);
 
@@ -1483,12 +1569,12 @@ export class AiAgentService {
 
   private formatPolicyLabel(policy: AgentApprovalPolicy): string {
     switch (policy) {
-      case 'askEvery':
+      case 'ask':
         return 'Ask Before Every Edit & Command';
-      case 'autoSafeAskCommands':
-        return 'Auto-Approve Safe Reads & Edits / Ask Commands';
-      case 'supervisedWorkspace':
-        return 'Supervised Workspace Only';
+      case 'allowlist':
+        return 'Allowlist Prefixes (Sandboxed)';
+      case 'auto':
+        return 'Auto Workspace (Sandbox Required)';
     }
   }
 
@@ -1534,7 +1620,8 @@ export class AiAgentService {
           goal,
           providerId: this.activeProviderId(),
           model: this.activeModel(),
-          approvalPolicy: this.approvalPolicy(),
+          approvalPolicy: this.effectiveApprovalPolicy(),
+          commandAllowlist: this.commandAllowlist(),
           maxTokens: this.tokenBudget().maxTokens,
         },
         (ev) => this.handleBackendAgentEvent(ev, ws),

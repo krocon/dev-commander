@@ -160,7 +160,7 @@ const SHARE_ACCESS_OPTIONS: readonly {
         <section class="dc-section" aria-label="Session participants">
           <div class="dc-section-head">
             <strong>Participants ({{ collab.participants().length }})</strong>
-            @if (collab.sessionActive()) {
+            @if (!collab.isDesktopRuntime() && collab.sessionActive()) {
               <button type="button" class="dc-btn-subtle" (click)="collab.simulateIncomingGuest()">
                 + Simulate Guest
               </button>
@@ -168,6 +168,12 @@ const SHARE_ACCESS_OPTIONS: readonly {
           </div>
 
           <div class="dc-list">
+            @if (collab.participants().length === 0) {
+              <div class="dc-muted">
+                No active Live Share session. Start a session to generate an invite token for
+                collaborators.
+              </div>
+            }
             @for (p of collab.participants(); track p.id) {
               <div class="dc-participant-row">
                 <span

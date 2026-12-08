@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   DevContainerItem,
   DevContainerTemplateKind,
@@ -446,65 +447,75 @@ const INITIAL_HELM_RELEASES: readonly HelmReleaseRow[] = [
 @Injectable({ providedIn: 'root' })
 export class RemoteWorkspaceService {
   private readonly backend = inject(REMOTE_K8S_BACKEND_API, { optional: true });
+  private readonly runtime = inject(DesktopRuntimeService);
   private workspaceRootPath = '.';
   private activeLogStreamId: string | null = null;
+
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
+  private readonly useDemoData = !this.runtime.isDesktopRuntime() && this.backend === null;
 
   readonly activeTab = signal<RemotePanelTab>('sshSftp');
   readonly transportMode = signal<WorkspaceTransportMode>('Local');
   readonly activeRemoteTarget = signal<string | null>(null);
-  readonly workspaceTrusted = signal<boolean>(true);
+  readonly workspaceTrusted = signal<boolean>(!this.isDesktopRuntime());
 
-  readonly sshHosts = signal<readonly SshHostItem[]>(this.backend ? [] : INITIAL_SSH_HOSTS);
+  readonly sshHosts = signal<readonly SshHostItem[]>(this.useDemoData ? INITIAL_SSH_HOSTS : []);
   readonly selectedHostId = signal<string | null>(
-    this.backend ? null : (INITIAL_SSH_HOSTS[0]?.id ?? null),
+    this.useDemoData ? (INITIAL_SSH_HOSTS[0]?.id ?? null) : null,
   );
-  readonly sshTunnels = signal<readonly SshTunnelItem[]>(this.backend ? [] : INITIAL_SSH_TUNNELS);
+  readonly sshTunnels = signal<readonly SshTunnelItem[]>(
+    this.useDemoData ? INITIAL_SSH_TUNNELS : [],
+  );
 
-  readonly sftpCurrentPath = signal<string>(this.backend ? '/' : '/srv/workspaces/dev-commander');
+  readonly sftpCurrentPath = signal<string>(
+    this.useDemoData ? '/srv/workspaces/dev-commander' : '/',
+  );
   readonly sftpEntries = signal<readonly SftpRemoteEntry[]>(
-    this.backend ? [] : INITIAL_SFTP_ENTRIES,
+    this.useDemoData ? INITIAL_SFTP_ENTRIES : [],
   );
   readonly selectedSftpPath = signal<string | null>(
-    this.backend ? null : (INITIAL_SFTP_ENTRIES[0]?.path ?? null),
+    this.useDemoData ? (INITIAL_SFTP_ENTRIES[0]?.path ?? null) : null,
   );
 
   readonly devContainers = signal<readonly DevContainerItem[]>(
-    this.backend ? [] : INITIAL_DEV_CONTAINERS,
+    this.useDemoData ? INITIAL_DEV_CONTAINERS : [],
   );
   readonly selectedDevContainerId = signal<string | null>(
-    this.backend ? null : (INITIAL_DEV_CONTAINERS[0]?.id ?? null),
+    this.useDemoData ? (INITIAL_DEV_CONTAINERS[0]?.id ?? null) : null,
   );
 
   readonly kubeContexts = signal<readonly KubeContextOption[]>(
-    this.backend ? [] : INITIAL_KUBE_CONTEXTS,
+    this.useDemoData ? INITIAL_KUBE_CONTEXTS : [],
   );
   readonly activeContextName = signal<string>(
-    this.backend ? '' : (INITIAL_KUBE_CONTEXTS[0]?.name ?? 'kind-dev-local'),
+    this.useDemoData ? (INITIAL_KUBE_CONTEXTS[0]?.name ?? 'kind-dev-local') : '',
   );
   readonly activeNamespace = signal<string>(
-    this.backend ? 'default' : (INITIAL_KUBE_CONTEXTS[0]?.defaultNamespace ?? 'dev-commander'),
+    this.useDemoData ? (INITIAL_KUBE_CONTEXTS[0]?.defaultNamespace ?? 'dev-commander') : 'default',
   );
   readonly k8sSubTab = signal<K8sSubViewTab>('workloads');
   readonly k8sFilterQuery = signal<string>('');
 
-  readonly workloads = signal<readonly K8sWorkloadRow[]>(this.backend ? [] : INITIAL_WORKLOADS);
+  readonly workloads = signal<readonly K8sWorkloadRow[]>(this.useDemoData ? INITIAL_WORKLOADS : []);
   readonly selectedWorkloadId = signal<string | null>(
-    this.backend ? null : (INITIAL_WORKLOADS[0]?.id ?? null),
+    this.useDemoData ? (INITIAL_WORKLOADS[0]?.id ?? null) : null,
   );
-  readonly secrets = signal<readonly K8sSecretRow[]>(this.backend ? [] : INITIAL_SECRETS);
+  readonly secrets = signal<readonly K8sSecretRow[]>(this.useDemoData ? INITIAL_SECRETS : []);
   readonly selectedSecretId = signal<string | null>(
-    this.backend ? null : (INITIAL_SECRETS[0]?.id ?? null),
+    this.useDemoData ? (INITIAL_SECRETS[0]?.id ?? null) : null,
   );
   readonly helmReleases = signal<readonly HelmReleaseRow[]>(
-    this.backend ? [] : INITIAL_HELM_RELEASES,
+    this.useDemoData ? INITIAL_HELM_RELEASES : [],
   );
   readonly selectedHelmName = signal<string | null>(
-    this.backend ? null : (INITIAL_HELM_RELEASES[0]?.name ?? null),
+    this.useDemoData ? (INITIAL_HELM_RELEASES[0]?.name ?? null) : null,
   );
 
   readonly podLogsOpen = signal<boolean>(false);
   readonly podLogsTarget = signal<string | null>(null);
-  readonly podLogsContainer = signal<string>(this.backend ? 'main' : 'api-gateway');
+  readonly podLogsContainer = signal<string>(this.useDemoData ? 'api-gateway' : 'main');
   readonly podLogsPrevious = signal<boolean>(false);
   readonly podLogsLines = signal<readonly string[]>([]);
   readonly portForwards = signal<readonly K8sPortForwardEntry[]>([]);

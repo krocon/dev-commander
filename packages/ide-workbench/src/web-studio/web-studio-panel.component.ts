@@ -545,10 +545,16 @@ const API_PROTOCOLS: readonly {
                     [value]="studio.networkFilterQuery()"
                     (input)="onNetworkFilter($event)"
                   />
-                  <button type="button" class="dc-ws-btn" (click)="studio.simulateNetworkRequest()">
-                    <dc-icon name="refresh" [size]="12" />
-                    <span>Capture Ping</span>
-                  </button>
+                  @if (!studio.isDesktopRuntime()) {
+                    <button
+                      type="button"
+                      class="dc-ws-btn"
+                      (click)="studio.simulateNetworkRequest()"
+                    >
+                      <dc-icon name="refresh" [size]="12" />
+                      <span>Capture Ping</span>
+                    </button>
+                  }
                   @if (studio.selectedNetworkRow(); as netRow) {
                     <button
                       type="button"
@@ -570,11 +576,18 @@ const API_PROTOCOLS: readonly {
 
                 <div class="dc-ws-grid-split">
                   <div class="dc-ws-grid-wrap">
-                    <dc-data-grid
-                      [tableModel]="networkTableModel()"
-                      [tableOptions]="networkTableOptions"
-                      ariaLabel="DevTools Network Waterfall"
-                    />
+                    @if (studio.isDesktopRuntime() && studio.filteredNetworkRows().length === 0) {
+                      <div class="dc-ws-empty-state">
+                        No live network traffic captured yet. Attach to a Chrome/Node CDP target
+                        (:9222) to inspect real requests.
+                      </div>
+                    } @else {
+                      <dc-data-grid
+                        [tableModel]="networkTableModel()"
+                        [tableOptions]="networkTableOptions"
+                        ariaLabel="DevTools Network Waterfall"
+                      />
+                    }
                   </div>
 
                   @if (studio.selectedNetworkRow(); as netRow) {
@@ -894,6 +907,12 @@ const API_PROTOCOLS: readonly {
       color: var(--dc-text-muted);
       background: var(--dc-bg-control);
       white-space: nowrap;
+    }
+
+    .dc-ws-empty-state {
+      padding: 16px 12px;
+      font-size: 12px;
+      color: var(--dc-text-muted);
     }
 
     .dc-ws-header {
@@ -1451,18 +1470,26 @@ export class WebStudioPanelComponent {
     ),
   );
 
-  /** Only permits real embedded iframe rendering for safe loopback preview URLs on desktop or explicit preview servers. */
+  /**
+   * Only permits real embedded iframe rendering for loopback preview URLs whose port matches an
+   * actually started Dev Commander preview server in desktop mode (matching strict CSP `frame-src`).
+   */
   readonly safePreviewIframeUrl = computed<string | null>(() => {
     const raw = this.studio.activePreviewUrl().trim();
     if (!raw) {
       return null;
     }
-    const isLoopbackHttp = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/.*)?$/i.test(raw);
-    if (!isLoopbackHttp) {
+    const match = /^http:\/\/(127\.0\.0\.1|localhost)(?::(\d+))?(\/.*)?$/i.exec(raw);
+    if (!match) {
       return null;
     }
-    // Only render live iframe when desktop-backed or static preview server is explicitly running.
-    if (!this.studio.isDesktopBacked && !this.studio.staticServerRunning()) {
+    const port = match[2] ? Number.parseInt(match[2], 10) : 80;
+    if (this.studio.isDesktopRuntime()) {
+      const startedPorts = this.studio.startedPreviewPorts();
+      if (!startedPorts.has(port)) {
+        return null;
+      }
+    } else if (!this.studio.staticServerRunning()) {
       return null;
     }
     const sep = raw.includes('?') ? '&' : '?';

@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   AttachProcessItem,
   CallTreeEntry,
@@ -745,8 +746,14 @@ const INITIAL_STARTUP_PHASES: readonly IdeStartupPhaseItem[] = [
 @Injectable({ providedIn: 'root' })
 export class ProfilerService {
   private readonly backend = inject(PROFILER_BACKEND_API, { optional: true });
+  private readonly runtime = inject(DesktopRuntimeService);
 
   readonly isDesktopBacked = this.backend !== null;
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
+  private readonly useDemoData = !this.runtime.isDesktopRuntime() && this.backend === null;
+
   readonly diffNormalized = signal<boolean>(true);
   readonly nativeProfilers = signal<readonly BackendNativeProfilerTool[]>([]);
   readonly v8InspectorUrl = signal<string>('ws://127.0.0.1:9229');
@@ -757,11 +764,11 @@ export class ProfilerService {
   // --- CPU Flamegraph & Call Tree ---
   readonly recording = signal<boolean>(false);
   readonly profileSourceLabel = signal<string>(
-    this.backend
-      ? 'No profile loaded - open .cpuprofile/.folded or capture V8 Inspector'
-      : 'v8-ide-startup.cpuprofile (48,200 samples, 1000 ms)',
+    this.useDemoData
+      ? 'v8-ide-startup.cpuprofile (48,200 samples, 1000 ms)'
+      : 'No profile loaded - open .cpuprofile/.folded or capture V8 Inspector',
   );
-  readonly frames = signal<readonly FlameFrameItem[]>(this.backend ? [] : INITIAL_FLAME_FRAMES);
+  readonly frames = signal<readonly FlameFrameItem[]>(this.useDemoData ? INITIAL_FLAME_FRAMES : []);
   readonly zoomedFrameId = signal<string | null>(null);
   readonly zoomStack = signal<readonly string[]>([]);
   readonly searchQuery = signal<string>('');
@@ -888,7 +895,9 @@ export class ProfilerService {
   });
 
   // --- Heap Snapshot A/B Delta ---
-  readonly heapDeltas = signal<readonly HeapDeltaEntry[]>(this.backend ? [] : INITIAL_HEAP_DELTAS);
+  readonly heapDeltas = signal<readonly HeapDeltaEntry[]>(
+    this.useDemoData ? INITIAL_HEAP_DELTAS : [],
+  );
   readonly leakOnlyFilter = signal<boolean>(false);
 
   readonly filteredHeapDeltas = computed<readonly HeapDeltaEntry[]>(() => {
@@ -906,7 +915,7 @@ export class ProfilerService {
 
   // --- Advanced Debug (Attach, Disassembly, Hex Memory) ---
   readonly attachProcesses = signal<readonly AttachProcessItem[]>(
-    this.backend ? [] : INITIAL_PROCESSES,
+    this.useDemoData ? INITIAL_PROCESSES : [],
   );
   readonly processFilterQuery = signal<string>('');
   readonly attachedPid = signal<number | null>(null);
@@ -926,10 +935,10 @@ export class ProfilerService {
   });
 
   readonly disassemblyLines = signal<readonly DisassemblyLineItem[]>(
-    this.backend ? [] : INITIAL_DISASSEMBLY,
+    this.useDemoData ? INITIAL_DISASSEMBLY : [],
   );
   readonly memoryRows = signal<readonly HexMemoryRowItem[]>(
-    this.backend ? [] : INITIAL_MEMORY_ROWS,
+    this.useDemoData ? INITIAL_MEMORY_ROWS : [],
   );
   readonly memorySearchQuery = signal<string>('');
 
@@ -948,12 +957,12 @@ export class ProfilerService {
 
   // --- IDE Self-Profiler ---
   readonly startupPhases = signal<readonly IdeStartupPhaseItem[]>(
-    this.backend ? [] : INITIAL_STARTUP_PHASES,
+    this.useDemoData ? INITIAL_STARTUP_PHASES : [],
   );
-  readonly ipcLatencyP50Ms = signal<number>(this.backend ? 0 : 1.4);
-  readonly ipcLatencyP95Ms = signal<number>(this.backend ? 0 : 4.2);
-  readonly ipcLatencyP99Ms = signal<number>(this.backend ? 0 : 8.9);
-  readonly editorFrameMs = signal<number>(this.backend ? 0 : 6.8);
+  readonly ipcLatencyP50Ms = signal<number>(this.useDemoData ? 1.4 : 0);
+  readonly ipcLatencyP95Ms = signal<number>(this.useDemoData ? 4.2 : 0);
+  readonly ipcLatencyP99Ms = signal<number>(this.useDemoData ? 8.9 : 0);
+  readonly editorFrameMs = signal<number>(this.useDemoData ? 6.8 : 0);
   readonly frameBudgetMs = 16;
 
   readonly totalStartupMs = computed<number>(() =>
@@ -1274,10 +1283,25 @@ export class ProfilerService {
     this.processFilterQuery.set(query);
   }
 
+  beginAttach(proc: AttachProcessItem): void {
+    this.statusMessage.set(
+      `Attaching DAP session to PID ${proc.pid} (${proc.name}${proc.debugPort ? ` :${proc.debugPort}` : ''})...`,
+    );
+  }
+
+  reportAttachOutcome(pid: number, ok: boolean, message: string): void {
+    this.attachedPid.set(ok ? pid : null);
+    this.statusMessage.set(message);
+  }
+
   attachToPid(pid: number): AttachProcessItem | null {
     const proc = this.attachProcesses().find((item) => item.pid === pid);
     if (!proc) {
       return null;
+    }
+    if (this.isDesktopRuntime()) {
+      this.beginAttach(proc);
+      return proc;
     }
     this.attachedPid.set(proc.pid);
     this.statusMessage.set(
@@ -1289,6 +1313,12 @@ export class ProfilerService {
   }
 
   stepInstruction(): DisassemblyLineItem | null {
+    if (this.isDesktopRuntime()) {
+      this.statusMessage.set(
+        'Instruction stepping requires a paused native DAP debug session with disassembly support.',
+      );
+      return null;
+    }
     const lines = this.disassemblyLines();
     if (lines.length === 0) {
       return null;

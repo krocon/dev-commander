@@ -61,12 +61,14 @@ function formatBytes(sizeBytes: number): string {
           <span class="dc-transport-badge" [attr.data-mode]="remote.transportMode()">
             {{ remote.activeTransportLabel() }}
           </span>
-          <span
-            class="dc-demo-badge"
-            title="Simulated preview until real SSH/kubectl backend is connected"
-          >
-            Offline Preview
-          </span>
+          @if (!remote.isDesktopRuntime()) {
+            <span
+              class="dc-demo-badge"
+              title="Simulated browser preview (no desktop SSH/kubectl backend)"
+            >
+              Offline Preview
+            </span>
+          }
         </div>
 
         <nav class="dc-tabs" role="tablist" aria-label="Remote and cloud workspaces">
@@ -87,19 +89,37 @@ function formatBytes(sizeBytes: number): string {
         </nav>
 
         <div class="dc-rk-actions" role="toolbar" aria-label="Workspace trust and transport">
-          <button
-            type="button"
-            class="dc-btn"
-            [attr.aria-pressed]="remote.workspaceTrusted()"
-            (click)="remote.setWorkspaceTrusted(!remote.workspaceTrusted())"
-          >
-            <dc-icon
-              [name]="remote.workspaceTrusted() ? 'shield' : 'shield-alert'"
-              [size]="12"
-              [tone]="remote.workspaceTrusted() ? 'success' : 'warning'"
-            />
-            <span>{{ remote.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
-          </button>
+          @if (remote.isDesktopRuntime()) {
+            <span
+              class="dc-transport-badge"
+              [attr.title]="
+                remote.workspaceTrusted()
+                  ? 'Workspace is trusted in Security Center'
+                  : 'Workspace is in Restricted Mode (manage trust in Security Center)'
+              "
+            >
+              <dc-icon
+                [name]="remote.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [size]="12"
+                [tone]="remote.workspaceTrusted() ? 'success' : 'warning'"
+              />
+              <span>{{ remote.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+            </span>
+          } @else {
+            <button
+              type="button"
+              class="dc-btn"
+              [attr.aria-pressed]="remote.workspaceTrusted()"
+              (click)="remote.setWorkspaceTrusted(!remote.workspaceTrusted())"
+            >
+              <dc-icon
+                [name]="remote.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [size]="12"
+                [tone]="remote.workspaceTrusted() ? 'success' : 'warning'"
+              />
+              <span>{{ remote.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+            </button>
+          }
           @if (remote.transportMode() === 'DevContainer') {
             <button type="button" class="dc-btn" (click)="remote.detachContainer()">
               <dc-icon name="stop" [size]="12" />

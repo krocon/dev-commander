@@ -991,31 +991,43 @@ export class SecurityCenterService {
     if (!clean) {
       return false;
     }
-    this.trustedFolders.update((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
-    this.workspaceFolders.update((prev) =>
-      prev.map((folder) =>
-        normalizePath(folder.path) === clean ? { ...folder, trusted: true } : folder,
-      ),
-    );
-    this.trustDecidedAtIso.set(new Date().toISOString());
-    this.appendLog('INFO', 'core', `Trusted workspace folder "${clean}".`);
     if (!this.backend) {
+      this.trustedFolders.update((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+      this.workspaceFolders.update((prev) =>
+        prev.map((folder) =>
+          normalizePath(folder.path) === clean ? { ...folder, trusted: true } : folder,
+        ),
+      );
+      this.trustDecidedAtIso.set(new Date().toISOString());
+      this.appendLog('INFO', 'core', `Trusted workspace folder "${clean}".`);
       this.trustPersistedTick.update((n) => n + 1);
       return true;
     }
     try {
       const state = await this.backend.trustFolder(clean);
-      // The backend stores canonical paths; keep the path the workspace was opened with too.
+      // The backend stores canonical paths after native OS confirmation; keep the opened path too.
       this.trustedFolders.set(
         state.trustedFolders.includes(clean)
           ? state.trustedFolders
           : [...state.trustedFolders, clean],
       );
+      this.workspaceFolders.update((prev) =>
+        prev.map((folder) =>
+          normalizePath(folder.path) === clean ? { ...folder, trusted: true } : folder,
+        ),
+      );
+      this.trustDecidedAtIso.set(new Date().toISOString());
+      this.appendLog('INFO', 'core', `Trusted workspace folder "${clean}".`);
       this.trustPersistedTick.update((n) => n + 1);
       void this.runLiveDependencyAudit(clean);
       return true;
-    } catch {
-      // Keep local trust state if backend call fails.
+    } catch (err: unknown) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        'WARN',
+        'core',
+        `Workspace trust confirmation was not persisted for "${clean}": ${reason}`,
+      );
       return false;
     }
   }

@@ -6547,16 +6547,32 @@ export class IdeWorkbenchController {
       name: `Attach: ${proc.name} (PID ${proc.pid})`,
       type: proc.runtime.toLowerCase().includes('rust') ? 'lldb' : 'node',
       request: 'attach',
+      port: proc.debugPort ?? undefined,
       cwd: this.activeProjectRoot(),
       extra: {
         pid: String(proc.pid),
         port: String(proc.debugPort ?? ''),
       },
     };
-    void this.debugService.start(attachConfig);
-    this.toastService.show(`Attached debugger to ${proc.name} (PID ${proc.pid})`, {
-      detail: proc.runtime,
-      severity: 'success',
+    this.profilerService.beginAttach(proc);
+    void this.debugService.start(attachConfig).then(() => {
+      const err = this.debugService.errorMessage();
+      const failed = this.debugService.sessionState() === 'error' || err !== null;
+      if (failed) {
+        const message = err ?? `Failed to attach debugger to ${proc.name} (PID ${proc.pid}).`;
+        this.profilerService.reportAttachOutcome(proc.pid, false, message);
+        this.toastService.show(`Failed to attach to ${proc.name} (PID ${proc.pid})`, {
+          detail: message,
+          severity: 'error',
+        });
+        return;
+      }
+      const message = `Attached DAP session to PID ${proc.pid} (${proc.name}${proc.debugPort ? ` :${proc.debugPort}` : ''}).`;
+      this.profilerService.reportAttachOutcome(proc.pid, true, message);
+      this.toastService.show(`Attached debugger to ${proc.name} (PID ${proc.pid})`, {
+        detail: proc.runtime,
+        severity: 'success',
+      });
     });
   }
 

@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   BreakpointGroup,
   BreakpointGroupSummary,
@@ -1422,6 +1423,7 @@ const DEFAULT_BREAKPOINTS: readonly BreakpointSpec[] = [
 @Injectable({ providedIn: 'root' })
 export class DebugService {
   private readonly injectedApi = inject(DEBUG_BACKEND_API, { optional: true });
+  private readonly runtime = inject(DesktopRuntimeService);
   private readonly fallbackApi = new BrowserDebugBackendFake();
   private readonly api: DebugBackendApi = this.injectedApi ?? this.fallbackApi;
 
@@ -1431,7 +1433,10 @@ export class DebugService {
   private initialized = false;
   private lastWorkspaceRoot: string | undefined = undefined;
 
-  readonly usingBrowserFake = signal<boolean>(this.api.isBrowserFake === true);
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.api.isBrowserFake !== true,
+  );
+  readonly usingBrowserFake = computed<boolean>(() => !this.isDesktopRuntime());
   readonly loading = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
 
@@ -1694,13 +1699,22 @@ export class DebugService {
       if (this.lastWorkspaceRoot !== normalizedRoot) {
         return;
       }
-      this.adapters.set(detected);
-      this.launchConfigs.set(launchWorkspace.entries);
+      const isDesktop = this.isDesktopRuntime();
+      const filteredAdapters = isDesktop
+        ? detected.filter((adapter) => adapter.kind !== 'mock')
+        : detected;
+      const filteredEntries = isDesktop
+        ? launchWorkspace.entries.filter(
+            (entry) => entry.config.type.trim().toLowerCase() !== 'mock',
+          )
+        : launchWorkspace.entries;
+      this.adapters.set(filteredAdapters);
+      this.launchConfigs.set(filteredEntries);
       if (
-        launchWorkspace.entries.length > 0 &&
-        !launchWorkspace.entries.some((entry) => entry.config.name === this.selectedConfigName())
+        filteredEntries.length > 0 &&
+        !filteredEntries.some((entry) => entry.config.name === this.selectedConfigName())
       ) {
-        this.selectedConfigName.set(launchWorkspace.entries[0]?.config.name ?? '');
+        this.selectedConfigName.set(filteredEntries[0]?.config.name ?? '');
       }
       this.initialized = true;
     } catch (err: unknown) {

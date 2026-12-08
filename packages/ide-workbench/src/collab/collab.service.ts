@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import type { EditorRemotePresence } from '@dev-commander/super-editor';
 import {
   CollabChatEntry,
@@ -206,26 +207,32 @@ function matchesGlobPattern(filePath: string, pattern: string): boolean {
 @Injectable({ providedIn: 'root' })
 export class CollabService {
   private readonly backend = inject(COLLAB_BACKEND_API, { optional: true });
+  private readonly runtime = inject(DesktopRuntimeService);
 
-  readonly sessionActive = signal<boolean>(!this.backend);
-  readonly inviteToken = signal<string | null>(this.backend ? null : 'dc-live-8k4m-9q2x');
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
+  private readonly useDemoData = !this.runtime.isDesktopRuntime() && this.backend === null;
+
+  readonly sessionActive = signal<boolean>(this.useDemoData);
+  readonly inviteToken = signal<string | null>(this.useDemoData ? 'dc-live-8k4m-9q2x' : null);
   readonly wsUrl = signal<string | null>(null);
   readonly transportLabel = signal<string>(
-    this.backend ? 'WebSocket CRDT (Disconnected)' : 'TLS/WSS Loopback CRDT',
+    this.useDemoData ? 'TLS/WSS Loopback CRDT' : 'WebSocket CRDT (Disconnected)',
   );
   readonly participants = signal<readonly CollabParticipant[]>(
-    this.backend ? [] : INITIAL_PARTICIPANTS,
+    this.useDemoData ? INITIAL_PARTICIPANTS : [],
   );
   readonly pendingRequests = signal<readonly CollabPendingRequest[]>(
-    this.backend ? [] : INITIAL_PENDING_REQUESTS,
+    this.useDemoData ? INITIAL_PENDING_REQUESTS : [],
   );
   readonly followingParticipantId = signal<string | null>(null);
   readonly followPaused = signal<boolean>(false);
   readonly ignorePatterns = signal<readonly string[]>(DEFAULT_COLLAB_IGNORE_PATTERNS);
   readonly sharedResources = signal<readonly CollabSharedResource[]>(
-    this.backend ? [] : INITIAL_SHARED_RESOURCES,
+    this.useDemoData ? INITIAL_SHARED_RESOURCES : [],
   );
-  readonly chatMessages = signal<readonly CollabChatEntry[]>(this.backend ? [] : INITIAL_CHAT);
+  readonly chatMessages = signal<readonly CollabChatEntry[]>(this.useDemoData ? INITIAL_CHAT : []);
   readonly spotlightNotice = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
@@ -388,7 +395,11 @@ export class CollabService {
     this.chatMessages.set(snapshot.chat);
   }
 
-  simulateIncomingGuest(name = 'Sam Rivera'): CollabPendingRequest {
+  simulateIncomingGuest(name = 'Sam Rivera'): CollabPendingRequest | null {
+    if (this.isDesktopRuntime()) {
+      this.statusMessage.set('Guest simulation is disabled in the desktop runtime.');
+      return null;
+    }
     const id = `req-guest-${this.reqSeq++}`;
     const req: CollabPendingRequest = {
       id,

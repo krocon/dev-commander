@@ -6,6 +6,7 @@ import {
   AgentApprovalPolicy,
   AiAgentBackendApi,
   AiBackendApi,
+  SandboxStatusDto,
   AiReviewFindingItem,
   AiReviewScope,
   AiSendChatRequest,
@@ -1682,6 +1683,18 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
     }
   }
 
+  async getSandboxStatus(): Promise<SandboxStatusDto | null> {
+    try {
+      const result = await invokeCommand<SandboxStatusDto>('ai_sandbox_status', {});
+      if (result && typeof result === 'object' && typeof result.available === 'boolean') {
+        return result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async runAgent(
     request: {
       readonly sessionId: string;
@@ -1690,6 +1703,7 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       readonly providerId?: string | null;
       readonly model?: string | null;
       readonly approvalPolicy: AgentApprovalPolicy;
+      readonly commandAllowlist?: readonly string[];
       readonly maxTokens?: number;
     },
     onEvent: (event: BackendAgentEvent) => void,
@@ -1702,6 +1716,7 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       providerId: request.providerId ?? null,
       model: request.model ?? null,
       approvalPolicy: request.approvalPolicy,
+      commandAllowlist: request.commandAllowlist ?? null,
       maxTokens: request.maxTokens ?? null,
       onEvent: channel,
     });
@@ -2829,16 +2844,13 @@ function mapBuildSystemKind(raw: string): BuildSystemKind {
 
 export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
   async loadTrust(): Promise<{ readonly trustedFolders: readonly string[] }> {
-    const state = await invokeCommand<RustWorkspaceTrustState>('security_load_trust', {
-      configDir: null,
-    });
+    const state = await invokeCommand<RustWorkspaceTrustState>('security_load_trust', {});
     return { trustedFolders: state.trustedFolders };
   }
 
   async trustFolder(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }> {
     const state = await invokeCommand<RustWorkspaceTrustState>('security_trust_folder', {
       folderPath,
-      configDir: null,
     });
     return { trustedFolders: state.trustedFolders };
   }
@@ -2846,7 +2858,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
   async revokeTrust(folderPath: string): Promise<{ readonly trustedFolders: readonly string[] }> {
     const state = await invokeCommand<RustWorkspaceTrustState>('security_revoke_trust', {
       folderPath,
-      configDir: null,
     });
     return { trustedFolders: state.trustedFolders };
   }

@@ -1,4 +1,5 @@
 import { Injectable, InjectionToken, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   ApiExplorerEndpoint,
   ApiExplorerProtocol,
@@ -649,19 +650,35 @@ function formatConsoleTime(): string {
 @Injectable({ providedIn: 'root' })
 export class WebStudioService {
   private readonly backend = inject(WEB_STUDIO_BACKEND_API, { optional: true });
+  private readonly runtime = inject(DesktopRuntimeService);
   private seq = 300;
   private activePreviewServerId: string | null = null;
 
   readonly isDesktopBacked = this.backend !== null;
+  readonly isDesktopRuntime = computed<boolean>(
+    () => this.runtime.isDesktopRuntime() || this.backend !== null,
+  );
+  private readonly useDemoData = !this.runtime.isDesktopRuntime() && this.backend === null;
+
   readonly workspaceRoot = signal<string>('');
   readonly discoveredCdpTargets = signal<readonly CdpTargetDescriptor[]>([]);
+  readonly startedPreviewPorts = computed<ReadonlySet<number>>(
+    () =>
+      new Set(
+        this.previewTargets()
+          .filter((t) => t.source === 'staticServer' && t.running && t.port > 0)
+          .map((t) => t.port),
+      ),
+  );
 
   // --- Live Preview ---
   readonly devicePresets = WEB_STUDIO_DEVICE_PRESETS;
   readonly previewThemes = WEB_STUDIO_PREVIEW_THEMES;
 
-  readonly previewTargets = signal<readonly PreviewTarget[]>(this.backend ? [] : INITIAL_TARGETS);
-  readonly activePreviewUrl = signal<string>(this.backend ? '' : INITIAL_TARGETS[0].url);
+  readonly previewTargets = signal<readonly PreviewTarget[]>(
+    this.useDemoData ? INITIAL_TARGETS : [],
+  );
+  readonly activePreviewUrl = signal<string>(this.useDemoData ? INITIAL_TARGETS[0].url : '');
   readonly selectedPresetId = signal<string>(WEB_STUDIO_DEVICE_PRESETS[3].id);
   readonly rotated = signal<boolean>(false);
   readonly previewZoom = signal<number>(100);
@@ -682,8 +699,8 @@ export class WebStudioService {
   });
 
   // --- Component Preview ---
-  readonly stories = signal<readonly ComponentStoryItem[]>(this.backend ? [] : INITIAL_STORIES);
-  readonly selectedStoryId = signal<string>(this.backend ? '' : INITIAL_STORIES[0].id);
+  readonly stories = signal<readonly ComponentStoryItem[]>(this.useDemoData ? INITIAL_STORIES : []);
+  readonly selectedStoryId = signal<string>(this.useDemoData ? INITIAL_STORIES[0].id : '');
   readonly previewThemeId = signal<string>('islands-dark');
 
   readonly selectedStory = computed<ComponentStoryItem>(
@@ -703,13 +720,13 @@ export class WebStudioService {
   );
 
   // --- Integrated DevTools (Live CDP on Desktop) ---
-  readonly cdpConnected = signal<boolean>(!this.backend);
+  readonly cdpConnected = signal<boolean>(this.useDemoData);
   readonly cdpEndpoint = signal<string>(
-    this.backend ? '' : 'ws://127.0.0.1:9222/devtools/page/dc-1460',
+    this.useDemoData ? 'ws://127.0.0.1:9222/devtools/page/dc-1460' : '',
   );
 
   readonly consoleRows = signal<readonly DevToolsConsoleRow[]>(
-    this.backend ? [] : INITIAL_CONSOLE_ROWS,
+    this.useDemoData ? INITIAL_CONSOLE_ROWS : [],
   );
   readonly consoleLevelFilter = signal<'all' | DevToolsConsoleLevel>('all');
   readonly consoleSearchQuery = signal<string>('');
@@ -731,11 +748,11 @@ export class WebStudioService {
   });
 
   readonly networkRows = signal<readonly DevToolsNetworkRow[]>(
-    this.backend ? [] : INITIAL_NETWORK_ROWS,
+    this.useDemoData ? INITIAL_NETWORK_ROWS : [],
   );
   readonly networkFilterQuery = signal<string>('');
   readonly selectedNetworkId = signal<string | null>(
-    this.backend ? null : INITIAL_NETWORK_ROWS[0].id,
+    this.useDemoData ? INITIAL_NETWORK_ROWS[0].id : null,
   );
 
   readonly filteredNetworkRows = computed<readonly DevToolsNetworkRow[]>(() => {
@@ -758,9 +775,9 @@ export class WebStudioService {
     return list.find((row) => row.id === id) ?? list[0] ?? null;
   });
 
-  readonly domNodes = signal<readonly DevToolsDomNode[]>(this.backend ? [] : INITIAL_DOM_NODES);
+  readonly domNodes = signal<readonly DevToolsDomNode[]>(this.useDemoData ? INITIAL_DOM_NODES : []);
   readonly domSearchQuery = signal<string>('');
-  readonly selectedDomNodeId = signal<string>(this.backend ? '' : INITIAL_DOM_NODES[1].id);
+  readonly selectedDomNodeId = signal<string>(this.useDemoData ? INITIAL_DOM_NODES[1].id : '');
 
   readonly filteredDomNodes = computed<readonly DevToolsDomNode[]>(() => {
     const query = this.domSearchQuery().trim().toLowerCase();
@@ -809,11 +826,11 @@ export class WebStudioService {
 
   // --- API Explorer ---
   readonly apiEndpoints = signal<readonly ApiExplorerEndpoint[]>(
-    this.backend ? [] : INITIAL_API_ENDPOINTS,
+    this.useDemoData ? INITIAL_API_ENDPOINTS : [],
   );
   readonly apiProtocolFilter = signal<'all' | ApiExplorerProtocol>('all');
   readonly apiSearchQuery = signal<string>('');
-  readonly selectedEndpointId = signal<string>(this.backend ? '' : INITIAL_API_ENDPOINTS[0].id);
+  readonly selectedEndpointId = signal<string>(this.useDemoData ? INITIAL_API_ENDPOINTS[0].id : '');
   readonly lastGeneratedHttpText = signal<string | null>(null);
   readonly statusMessage = signal<string | null>(null);
 
@@ -1231,7 +1248,13 @@ export class WebStudioService {
     this.selectedNetworkId.set(id);
   }
 
-  simulateNetworkRequest(): DevToolsNetworkRow {
+  simulateNetworkRequest(): DevToolsNetworkRow | null {
+    if (this.isDesktopRuntime()) {
+      this.statusMessage.set(
+        'Synthetic network capture is disabled in the desktop runtime. Attach a CDP target to capture live requests.',
+      );
+      return null;
+    }
     const id = this.nextId('net');
     const row: DevToolsNetworkRow = {
       id,

@@ -20,3 +20,4 @@ export * from './components/split-pane.component';
 export * from './components/menu-bar.component';
 export * from './components/command-palette.component';
 export * from './directives/tooltip.directive';
+export * from './runtime/desktop-runtime';

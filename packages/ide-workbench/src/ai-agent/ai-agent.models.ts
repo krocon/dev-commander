@@ -3,7 +3,35 @@ import { ApiProviderConfig, DiscoveredModelsResult } from '../ai/ai.models';
 
 export type AiAgentPanelTab = 'agent' | 'diffReview' | 'codeReview' | 'codebaseQa';
 
-export type AgentApprovalPolicy = 'askEvery' | 'autoSafeAskCommands' | 'supervisedWorkspace';
+export type AgentApprovalPolicy = 'ask' | 'allowlist' | 'auto';
+
+/** Legacy aliases accepted by `AiAgentService.setApprovalPolicy` for backwards compatibility. */
+export type AgentApprovalPolicyInput =
+  AgentApprovalPolicy | 'askEvery' | 'autoSafeAskCommands' | 'supervisedWorkspace';
+
+export type SandboxBackendKind =
+  'macOsSeatbelt' | 'linuxBubblewrap' | 'linuxLandlock' | 'windowsRestrictedJob' | 'unavailable';
+
+export interface SandboxStatusDto {
+  readonly available: boolean;
+  readonly backend: SandboxBackendKind;
+  readonly label: string;
+  readonly isolatesFilesystem: boolean;
+  readonly isolatesNetwork: boolean;
+  readonly detail: string;
+}
+
+export const DEFAULT_AGENT_COMMAND_ALLOWLIST: readonly string[] = [
+  'cargo test',
+  'cargo check',
+  'cargo clippy',
+  'pnpm test',
+  'pnpm lint',
+  'pnpm build',
+  'git status',
+  'git diff',
+  'git log',
+];
 
 export type AgentRunStatus =
   | 'idle'
@@ -261,6 +289,7 @@ export interface LiveAgentRunResult {
 /** Typed Tauri IPC facade for live AI Agent, Diff Apply, Code Review, and Codebase Q&A. */
 export interface AiAgentBackendApi {
   listProviders(): Promise<readonly ApiProviderConfig[]>;
+  getSandboxStatus?(): Promise<SandboxStatusDto | null>;
   discoverModels?(
     providerId: string,
     forceRefresh?: boolean,
@@ -273,6 +302,7 @@ export interface AiAgentBackendApi {
       readonly providerId?: string | null;
       readonly model?: string | null;
       readonly approvalPolicy: AgentApprovalPolicy;
+      readonly commandAllowlist?: readonly string[];
       readonly maxTokens?: number;
     },
     onEvent: (event: BackendAgentEvent) => void,

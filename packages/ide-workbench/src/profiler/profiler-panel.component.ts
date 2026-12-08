@@ -401,18 +401,26 @@ const ROW_GAP = 2;
 
               @case ('disassembly') {
                 <div class="dc-pf-toolbar">
-                  <button
-                    type="button"
-                    class="dc-pf-btn dc-pf-btn-accent"
-                    (click)="profiler.stepInstruction()"
-                  >
-                    <dc-icon name="step-into" [size]="12" />
-                    <span>Step Instruction</span>
-                  </button>
+                  @if (!profiler.isDesktopRuntime()) {
+                    <button
+                      type="button"
+                      class="dc-pf-btn dc-pf-btn-accent"
+                      (click)="profiler.stepInstruction()"
+                    >
+                      <dc-icon name="step-into" [size]="12" />
+                      <span>Step Instruction</span>
+                    </button>
+                  }
                   <span class="dc-pf-muted"> DAP disassemble view (instruction granularity) </span>
                 </div>
 
                 <div class="dc-pf-disasm-list" role="list" aria-label="Disassembly listing">
+                  @if (profiler.disassemblyLines().length === 0) {
+                    <div class="dc-pf-status">
+                      No disassembly loaded. Pause a native DAP debug session (codelldb / lldb-dap)
+                      in the Debug tool window to inspect machine instructions.
+                    </div>
+                  }
                   @for (line of profiler.disassemblyLines(); track line.address) {
                     <div
                       class="dc-pf-disasm-row"
@@ -465,17 +473,26 @@ const ROW_GAP = 2;
                     [value]="profiler.memorySearchQuery()"
                     (input)="onMemorySearch($event)"
                   />
-                  <button type="button" class="dc-pf-btn" (click)="profiler.stepInstruction()">
-                    <dc-icon name="step-into" [size]="12" />
-                    <span>Step &amp; Diff Bytes</span>
-                  </button>
+                  @if (!profiler.isDesktopRuntime()) {
+                    <button type="button" class="dc-pf-btn" (click)="profiler.stepInstruction()">
+                      <dc-icon name="step-into" [size]="12" />
+                      <span>Step &amp; Diff Bytes</span>
+                    </button>
+                  }
                 </div>
 
                 <div class="dc-pf-grid-wrap">
-                  <dc-data-grid
-                    [tableModel]="memoryTableModel()"
-                    ariaLabel="Hex Memory Viewer with changed byte highlights"
-                  />
+                  @if (profiler.isDesktopRuntime() && profiler.filteredMemoryRows().length === 0) {
+                    <div class="dc-pf-status">
+                      No memory snapshot loaded. Pause a native DAP debug session with memory
+                      reference support to inspect hex memory.
+                    </div>
+                  } @else {
+                    <dc-data-grid
+                      [tableModel]="memoryTableModel()"
+                      ariaLabel="Hex Memory Viewer with changed byte highlights"
+                    />
+                  }
                 </div>
               }
             }

@@ -89,22 +89,59 @@ const QUICK_GOALS: readonly string[] = [
           </span>
 
           <div class="dc-ag-header-controls">
-            <button
-              type="button"
-              class="dc-ag-chip"
-              [class.active]="agent.workspaceTrusted()"
-              [class.warn]="!agent.workspaceTrusted()"
-              [attr.aria-pressed]="agent.workspaceTrusted()"
-              title="Toggle Workspace Trust (Restricted Mode blocks shell & MCP tools)"
-              (click)="agent.setWorkspaceTrusted(!agent.workspaceTrusted())"
+            <span
+              class="dc-ag-pill"
+              [class.dc-ag-sandbox-ok]="agent.sandboxStatus().available"
+              [class.dc-ag-sandbox-warn]="!agent.sandboxStatus().available"
+              [title]="agent.sandboxStatus().detail"
             >
               <dc-icon
-                [name]="agent.workspaceTrusted() ? 'shield' : 'shield-alert'"
-                [size]="12"
-                [tone]="agent.workspaceTrusted() ? 'success' : 'warning'"
+                [name]="agent.sandboxStatus().available ? 'shield' : 'shield-alert'"
+                [size]="11"
+                [tone]="agent.sandboxStatus().available ? 'success' : 'warning'"
               />
-              <span>{{ agent.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
-            </button>
+              <span>
+                Sandbox:
+                {{
+                  agent.sandboxStatus().available
+                    ? agent.sandboxStatus().label
+                    : 'Unavailable (Ask)'
+                }}
+              </span>
+            </span>
+
+            @if (!agent.isDesktopRuntime()) {
+              <button
+                type="button"
+                class="dc-ag-chip"
+                [class.active]="agent.workspaceTrusted()"
+                [class.warn]="!agent.workspaceTrusted()"
+                [attr.aria-pressed]="agent.workspaceTrusted()"
+                title="Toggle Workspace Trust (preview only; Restricted Mode blocks shell & MCP tools)"
+                (click)="agent.setWorkspaceTrusted(!agent.workspaceTrusted())"
+              >
+                <dc-icon
+                  [name]="agent.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                  [size]="12"
+                  [tone]="agent.workspaceTrusted() ? 'success' : 'warning'"
+                />
+                <span>{{ agent.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+              </button>
+            } @else {
+              <span
+                class="dc-ag-chip"
+                [class.active]="agent.workspaceTrusted()"
+                [class.warn]="!agent.workspaceTrusted()"
+                title="Workspace Trust is enforced by Rust and managed in Security Center"
+              >
+                <dc-icon
+                  [name]="agent.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                  [size]="12"
+                  [tone]="agent.workspaceTrusted() ? 'success' : 'warning'"
+                />
+                <span>{{ agent.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+              </span>
+            }
 
             <label class="dc-ag-sr" for="dc-ag-policy">Agent approval policy</label>
             <select
@@ -113,9 +150,9 @@ const QUICK_GOALS: readonly string[] = [
               [value]="agent.approvalPolicy()"
               (change)="onPolicyChange($event)"
             >
-              <option value="askEvery">Ask Every Edit &amp; Cmd</option>
-              <option value="autoSafeAskCommands">Auto Safe / Ask Cmds</option>
-              <option value="supervisedWorkspace">Supervised Workspace</option>
+              <option value="ask">Ask Every Edit &amp; Cmd (Default)</option>
+              <option value="allowlist">Allowlist Prefixes (Sandboxed)</option>
+              <option value="auto">Auto Workspace (Sandbox Required)</option>
             </select>
 
             @if (latestCheckpoint(); as cp) {
@@ -189,6 +226,19 @@ const QUICK_GOALS: readonly string[] = [
           }
         </div>
       </header>
+
+      @if (agent.isDesktopRuntime() && !agent.sandboxStatus().available) {
+        <div class="dc-ag-sandbox-notice" role="alert">
+          <dc-icon name="shield-alert" [size]="13" tone="warning" />
+          <span>
+            OS Command Sandbox unavailable ({{ agent.sandboxStatus().label }}):
+            {{ agent.sandboxStatus().detail }}
+            @if (agent.sandboxDowngraded()) {
+              Effective shell policy automatically downgraded to "Ask".
+            }
+          </span>
+        </div>
+      }
 
       @if (agent.cliProviderNotice(); as cliNotice) {
         <div class="dc-ag-cli-notice" role="status" aria-live="polite">
@@ -770,6 +820,24 @@ const QUICK_GOALS: readonly string[] = [
       color: var(--dc-danger);
     }
 
+    .dc-ag-sandbox-ok {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: color-mix(in oklab, var(--dc-success) 14%, var(--dc-bg-surface));
+      color: var(--dc-success);
+      border-color: color-mix(in oklab, var(--dc-success) 40%, var(--dc-border-subtle));
+    }
+
+    .dc-ag-sandbox-warn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: color-mix(in oklab, var(--dc-warning) 16%, var(--dc-bg-surface));
+      color: var(--dc-warning);
+      border-color: color-mix(in oklab, var(--dc-warning) 42%, var(--dc-border-subtle));
+    }
+
     .dc-ag-meter {
       flex: 1;
       min-width: 80px;
@@ -1246,7 +1314,8 @@ const QUICK_GOALS: readonly string[] = [
       flex-shrink: 0;
     }
 
-    .dc-ag-cli-notice {
+    .dc-ag-cli-notice,
+    .dc-ag-sandbox-notice {
       display: flex;
       align-items: flex-start;
       gap: 6px;

@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { DesktopRuntimeService } from '@dev-commander/ui-kit';
 import {
   ComposeAction,
   ComposeProject,
@@ -678,6 +679,8 @@ export class DockerService {
   private readonly injectedBackend = inject(DOCKER_BACKEND_API, { optional: true });
   private readonly fallbackBackend = new BrowserDockerBackendFake();
 
+  private readonly runtime = inject(DesktopRuntimeService);
+
   private get backend(): DockerBackendApi {
     return this.injectedBackend ?? this.fallbackBackend;
   }
@@ -762,7 +765,9 @@ export class DockerService {
   readonly streamingLogs = this.streamingLogsSignal.asReadonly();
   readonly activeLogStreamId = this.activeLogStreamIdSignal.asReadonly();
 
-  readonly usingBrowserFake = computed(() => this.backend.isBrowserFake === true);
+  readonly usingBrowserFake = computed(
+    () => !this.runtime.isDesktopRuntime() && this.backend.isBrowserFake === true,
+  );
 
   readonly runningContainerCount = computed(
     () => this.containersSignal().filter((c) => c.state === 'running').length,
