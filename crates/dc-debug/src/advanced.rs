@@ -260,7 +260,8 @@ pub fn filter_attachable_processes(processes: &[OsProcessInfo], query: &str) -> 
         .collect()
 }
 
-/// Returns deterministic mock attachable processes for unit tests and browser preview mode.
+/// Returns deterministic mock attachable processes for unit tests only.
+#[cfg(test)]
 pub fn mock_attachable_processes() -> Vec<OsProcessInfo> {
     vec![
         OsProcessInfo {

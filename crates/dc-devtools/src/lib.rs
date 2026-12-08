@@ -4,7 +4,7 @@
 //! - [`models`]: CamelCase serializable CDP wire envelopes, Console, Network, DOM, CSS Box Model,
 //!   and Responsive Device Preset DTOs.
 //! - [`cdp`]: [`CdpSessionState`] (ingesting CDP events & responses, Source Map v3 frame hints,
-//!   `.http`/`cURL` exporters) and deterministic [`MockCdpServer`].
+//!   `.http`/`cURL` exporters) and CDP helpers.
 //! - [`static_server`]: Lightweight loopback (`127.0.0.1`) HTTP/1.1 [`StaticPreviewServer`] with
 //!   path-traversal protection, MIME resolution, and optional live-reload hook injection.
 
@@ -14,8 +14,8 @@ pub mod models;
 pub mod static_server;
 
 pub use cdp::{
-    CdpSessionState, MockCdpServer, SourceMapHint, compute_css_specificity,
-    export_network_entry_as_curl, export_network_entry_as_http,
+    CdpSessionState, SourceMapHint, compute_css_specificity, export_network_entry_as_curl,
+    export_network_entry_as_http,
 };
 pub use client::{
     CdpClient, CdpEvalResult, CdpStreamMessage, CdpTargetInfo, discover_cdp_targets,

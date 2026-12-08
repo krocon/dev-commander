@@ -5,9 +5,7 @@ pub mod kubeconfig;
 pub mod kubectl;
 pub mod models;
 
-pub use cluster::{
-    MockK8sCluster, dry_run_yaml_diff, mask_secret_values, requires_prod_confirmation,
-};
+pub use cluster::{dry_run_yaml_diff, mask_secret_values, requires_prod_confirmation};
 pub use kubeconfig::{
     default_kubeconfig_path, default_kubeconfig_paths, is_production_context,
     load_default_kubeconfig, load_kubeconfig_file, load_merged_kubeconfig, parse_kubeconfig_yaml,

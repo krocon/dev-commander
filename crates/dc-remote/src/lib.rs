@@ -11,6 +11,5 @@ pub use devcontainer::{
 pub use ssh::{
     ActiveSshTunnelInfo, SftpEntry, SshHostConfig, SshTunnelKind, SshTunnelManager, SshTunnelSpec,
     WorkspaceTransport, build_ssh_terminal_command, default_ssh_config_path, list_sftp_dir_live,
-    load_default_ssh_hosts, load_ssh_config_file, mock_sftp_tree, mock_ssh_hosts,
-    parse_sftp_ls_output, parse_ssh_config,
+    load_default_ssh_hosts, load_ssh_config_file, parse_sftp_ls_output, parse_ssh_config,
 };

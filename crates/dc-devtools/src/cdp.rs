@@ -1,10 +1,14 @@
+#[cfg(test)]
+use crate::models::CdpCommand;
 use crate::models::{
-    CdpCommand, CdpEvent, CdpResponse, ConsoleEntryLevel, ConsoleLogEntry, ConsoleStackFrame,
-    CssBoxEdges, CssBoxModel, CssComputedStyleEntry, CssMatchedRule, CssNodeInspection,
-    CssPropertyEntry, DevToolsSnapshot, DomNodeSnapshot, NetworkRequestEntry, NetworkTiming,
+    CdpEvent, CdpResponse, ConsoleEntryLevel, ConsoleLogEntry, ConsoleStackFrame, CssBoxEdges,
+    CssBoxModel, CssComputedStyleEntry, CssMatchedRule, CssNodeInspection, CssPropertyEntry,
+    DevToolsSnapshot, DomNodeSnapshot, NetworkRequestEntry, NetworkTiming,
 };
 use dc_core::{DcError, DcErrorCode, DcResult};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -974,7 +978,8 @@ pub fn export_network_entry_as_curl(entry: &NetworkRequestEntry) -> String {
     parts.join(" \\\n  ")
 }
 
-/// Deterministic in-memory mock CDP server for unit tests and browser preview mode.
+/// Deterministic in-memory mock CDP server for unit tests only.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct MockCdpServer {
     target_url: String,
@@ -982,12 +987,14 @@ pub struct MockCdpServer {
     response_bodies: BTreeMap<String, String>,
 }
 
+#[cfg(test)]
 impl Default for MockCdpServer {
     fn default() -> Self {
         Self::new("http://127.0.0.1:1460")
     }
 }
 
+#[cfg(test)]
 impl MockCdpServer {
     #[must_use]
     pub fn new(target_url: impl Into<String>) -> Self {

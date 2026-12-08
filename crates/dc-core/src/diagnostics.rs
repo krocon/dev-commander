@@ -377,7 +377,8 @@ pub fn parse_tasklist_process_snapshots(output: &str) -> Vec<ProcessResourceSnap
     rows
 }
 
-/// Deterministic mock process snapshots for browser-mode previews and unit tests.
+/// Deterministic mock process snapshots for unit tests only.
+#[cfg(test)]
 pub fn mock_process_snapshots() -> Vec<ProcessResourceSnapshot> {
     vec![
         ProcessResourceSnapshot {

@@ -471,7 +471,7 @@ export class MarketplaceService {
   readonly selectedCategory = signal<MarketplaceCategory>('All');
   readonly selectedRegistry = signal<MarketplaceRegistryKind | 'all'>('all');
   readonly sortBy = signal<MarketplaceSortKind>('relevance');
-  readonly workspaceTrusted = signal<boolean>(true);
+  readonly workspaceTrusted = signal<boolean>(!this.startClean);
   readonly loadingLive = signal<boolean>(false);
   readonly listings = signal<readonly MarketplaceListingItem[]>(
     this.startClean ? [] : CURATED_CATALOG,

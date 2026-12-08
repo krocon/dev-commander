@@ -1,25 +1,33 @@
 //! Deterministic mock Kubernetes cluster, secret masking, YAML dry-run diff,
 //! and production-context mutation safeguards.
 
+#[cfg(test)]
 use crate::models::{
     HelmReleaseInfo, K8sActionResult, K8sPodInfo, K8sResourceKind, K8sSecretEntry, K8sServiceInfo,
-    K8sWorkloadInfo, K8sYamlDiffLine, K8sYamlDiffLineKind, K8sYamlDryRunDiff, KubeContextInfo,
-    SECRET_MASK,
+    K8sWorkloadInfo,
 };
+use crate::models::{
+    K8sYamlDiffLine, K8sYamlDiffLineKind, K8sYamlDryRunDiff, KubeContextInfo, SECRET_MASK,
+};
+#[cfg(test)]
 use dc_core::{DcError, DcErrorCode, DcResult};
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fmt;
 
 /// Wrapper for stored secret values whose `Debug` output is unconditionally redacted.
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq)]
 struct RedactedSecretValue(String);
 
+#[cfg(test)]
 impl fmt::Debug for RedactedSecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct StoredSecret {
     name: String,
@@ -122,7 +130,8 @@ pub fn dry_run_yaml_diff(original_yaml: &str, modified_yaml: &str) -> K8sYamlDry
     }
 }
 
-/// Deterministic in-memory Kubernetes cluster for unit tests and Browser Dev Mode.
+/// Deterministic in-memory Kubernetes cluster for unit tests only.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct MockK8sCluster {
     contexts: Vec<KubeContextInfo>,
@@ -137,12 +146,14 @@ pub struct MockK8sCluster {
     custom_manifests: BTreeMap<(String, K8sResourceKind, String), String>,
 }
 
+#[cfg(test)]
 impl Default for MockK8sCluster {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl MockK8sCluster {
     /// Creates a deterministic mock cluster populated with realistic dev/staging/prod fixtures.
     pub fn new() -> Self {
@@ -953,6 +964,7 @@ impl MockK8sCluster {
     }
 }
 
+#[cfg(test)]
 fn extract_yaml_replicas(yaml: &str) -> Option<u32> {
     for line in yaml.lines() {
         let trimmed = line.trim();

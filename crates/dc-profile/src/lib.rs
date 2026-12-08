@@ -18,10 +18,10 @@ pub mod v8_capture;
 
 pub use cpu::{
     DEFAULT_FOLDED_SAMPLE_US, aggregate_and_layout_folded_stacks, classify_frame_category,
-    compare_cpu_profiles, compare_cpu_profiles_with_mode, mock_cpu_profile_report,
-    parse_collapsed_stacks, parse_collapsed_stacks_with_sample_us, parse_v8_cpuprofile,
+    compare_cpu_profiles, compare_cpu_profiles_with_mode, parse_collapsed_stacks,
+    parse_collapsed_stacks_with_sample_us, parse_v8_cpuprofile,
 };
-pub use heap::{compare_heap_snapshots, mock_heap_snapshot_pair, parse_v8_heapsnapshot};
+pub use heap::{compare_heap_snapshots, parse_v8_heapsnapshot};
 pub use models::{
     CallTreeRow, CpuProfileReport, CpuProfileSourceKind, DiffFlameNode, EditorFrameBudgetSummary,
     FlameFrameNode, FrameCategory, HeapConstructorRow, HeapSnapshotDeltaRow, HeapSnapshotReport,
@@ -29,8 +29,7 @@ pub use models::{
     IpcLatencySummary,
 };
 pub use self_profiler::{
-    DEFAULT_EDITOR_FRAME_BUDGET_MS, DEFAULT_MAX_RING_SAMPLES, IdeSelfProfiler,
-    mock_ide_self_profile, percentile,
+    DEFAULT_EDITOR_FRAME_BUDGET_MS, DEFAULT_MAX_RING_SAMPLES, IdeSelfProfiler, percentile,
 };
 pub use v8_capture::{
     NativeProfilerTool, capture_v8_cpu_profile, capture_v8_heap_snapshot, detect_native_profilers,

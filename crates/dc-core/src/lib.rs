@@ -34,7 +34,7 @@ pub use cli::{
 };
 pub use diagnostics::{
     DiagnosticsBundleReport, LogEntry, LogLevel, ProcessResourceSnapshot, RotatingLogger,
-    collect_process_snapshots, export_sanitized_diagnostics_bundle, mock_process_snapshots,
+    collect_process_snapshots, export_sanitized_diagnostics_bundle,
     parse_powershell_process_snapshots, parse_ps_process_snapshots,
     parse_ps_process_tree_snapshots, parse_tasklist_process_snapshots, read_log_entries,
 };

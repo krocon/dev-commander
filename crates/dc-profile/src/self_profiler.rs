@@ -206,7 +206,8 @@ pub fn percentile(sorted_values: &[f64], p: f64) -> f64 {
     sorted_values[idx]
 }
 
-/// Returns a deterministic realistic [`IdeSelfProfileReport`] for Help > Performance Profiler.
+/// Returns a deterministic realistic [`IdeSelfProfileReport`] for unit tests only.
+#[cfg(test)]
 #[must_use]
 pub fn mock_ide_self_profile() -> IdeSelfProfileReport {
     let mut profiler = IdeSelfProfiler::new();

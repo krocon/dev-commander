@@ -249,7 +249,8 @@ pub fn compare_heap_snapshots(
     deltas
 }
 
-/// Returns a deterministic before/after heap snapshot pair illustrating suspected leak detection.
+/// Returns a deterministic before/after heap snapshot pair for unit tests only.
+#[cfg(test)]
 #[must_use]
 pub fn mock_heap_snapshot_pair() -> (HeapSnapshotReport, HeapSnapshotReport) {
     let before = HeapSnapshotReport {

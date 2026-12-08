@@ -907,7 +907,8 @@ fn ratio_pct(part: u64, whole: u64) -> f64 {
     }
 }
 
-/// Returns a deterministic realistic [`CpuProfileReport`] for tests and browser preview mode.
+/// Returns a deterministic realistic [`CpuProfileReport`] for unit tests only.
+#[cfg(test)]
 #[must_use]
 pub fn mock_cpu_profile_report() -> CpuProfileReport {
     let folded = "\

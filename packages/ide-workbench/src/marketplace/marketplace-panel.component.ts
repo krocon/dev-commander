@@ -49,19 +49,37 @@ const REGISTRY_OPTIONS: readonly {
         </div>
 
         <div class="dc-mp-actions" role="toolbar" aria-label="Marketplace controls">
-          <button
-            type="button"
-            class="dc-btn"
-            [attr.aria-pressed]="marketplace.workspaceTrusted()"
-            (click)="marketplace.setWorkspaceTrusted(!marketplace.workspaceTrusted())"
-          >
-            <dc-icon
-              [name]="marketplace.workspaceTrusted() ? 'shield' : 'shield-alert'"
-              [size]="13"
-              [tone]="marketplace.workspaceTrusted() ? 'success' : 'warning'"
-            />
-            <span>{{ marketplace.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
-          </button>
+          @if (marketplace.isDesktopRuntime()) {
+            <span
+              class="dc-trust-badge"
+              [attr.title]="
+                marketplace.workspaceTrusted()
+                  ? 'Workspace is trusted in Security Center'
+                  : 'Workspace is in Restricted Mode (manage trust in Security Center)'
+              "
+            >
+              <dc-icon
+                [name]="marketplace.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [size]="13"
+                [tone]="marketplace.workspaceTrusted() ? 'success' : 'warning'"
+              />
+              <span>{{ marketplace.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+            </span>
+          } @else {
+            <button
+              type="button"
+              class="dc-btn"
+              [attr.aria-pressed]="marketplace.workspaceTrusted()"
+              (click)="marketplace.setWorkspaceTrusted(!marketplace.workspaceTrusted())"
+            >
+              <dc-icon
+                [name]="marketplace.workspaceTrusted() ? 'shield' : 'shield-alert'"
+                [size]="13"
+                [tone]="marketplace.workspaceTrusted() ? 'success' : 'warning'"
+              />
+              <span>{{ marketplace.workspaceTrusted() ? 'Trusted' : 'Restricted' }}</span>
+            </button>
+          }
 
           @if (marketplace.updatableListings().length > 0) {
             <button type="button" class="dc-btn-primary" (click)="marketplace.updateAll()">
@@ -536,6 +554,19 @@ const REGISTRY_OPTIONS: readonly {
       border: 1px solid var(--dc-border-subtle);
       color: var(--dc-text-muted);
       font-size: 11px;
+    }
+
+    .dc-trust-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: var(--dc-radius-sm);
+      background: var(--dc-bg-surface-alt);
+      border: 1px solid var(--dc-border-subtle);
+      color: var(--dc-text-muted);
+      font-size: 12px;
+      white-space: nowrap;
     }
 
     .dc-status-banner,

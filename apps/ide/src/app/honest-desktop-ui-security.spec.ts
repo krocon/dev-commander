@@ -12,6 +12,7 @@ import {
   DEBUG_BACKEND_API,
   DebugService,
   MARKETPLACE_BACKEND_API,
+  MarketplacePanelComponent,
   MarketplaceService,
   PROFILER_BACKEND_API,
   ProfilerPanelComponent,
@@ -425,12 +426,22 @@ describe('Prompt 009: Honest Desktop UI, Workspace Trust & AI Agent Sandbox Hard
     };
 
     TestBed.configureTestingModule({
+      imports: [MarketplacePanelComponent],
       providers: [
         { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
         { provide: MARKETPLACE_BACKEND_API, useValue: mktBackend },
       ],
     });
     const marketplace = TestBed.inject(MarketplaceService);
+    expect(marketplace.workspaceTrusted()).toBe(false);
+    const mpFixture = TestBed.createComponent(MarketplacePanelComponent);
+    mpFixture.detectChanges();
+    const mpEl = mpFixture.nativeElement as HTMLElement;
+    expect(mpEl.querySelector('.dc-mp-actions button[aria-pressed]')).toBeNull();
+    expect(mpEl.querySelector('.dc-mp-actions .dc-trust-badge')?.textContent).toContain(
+      'Restricted',
+    );
+
     const immediate = marketplace.runSampleExtension();
     expect(immediate.ok).toBe(false);
     expect(immediate.blockedReason).toContain('wasmi');

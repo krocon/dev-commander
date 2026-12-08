@@ -1099,7 +1099,8 @@ fn sanitize_sftp_path(raw: &str) -> DcResult<String> {
     Ok(normalize_remote_path(trimmed))
 }
 
-/// Returns deterministic mock SSH host entries for Browser Dev Mode and tests.
+/// Returns deterministic mock SSH host entries for unit tests only.
+#[cfg(test)]
 pub fn mock_ssh_hosts() -> Vec<SshHostConfig> {
     vec![
         SshHostConfig {
@@ -1138,7 +1139,8 @@ pub fn mock_ssh_hosts() -> Vec<SshHostConfig> {
     ]
 }
 
-/// Returns a deterministic mock SFTP directory tree for Browser Dev Mode and tests.
+/// Returns a deterministic mock SFTP directory tree for unit tests only.
+#[cfg(test)]
 pub fn mock_sftp_tree(path: &str) -> Vec<SftpEntry> {
     let normalized = normalize_remote_path(path);
     match normalized.as_str() {
