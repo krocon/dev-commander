@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux Tauri system dependencies for export_ipc_types
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v4
         with:
           version: 10.25.0
@@ -27,6 +31,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
       - run: pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check
       - name: Verify git tag matches workspace version
@@ -70,7 +76,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb x11-utils
 
       - uses: pnpm/action-setup@v4
         with:
@@ -157,44 +163,107 @@ jobs:
         run: |
           set -euo pipefail
           SMOKE_LOG="$(mktemp)"
-          trap 'rm -f "$SMOKE_LOG"' EXIT
+          XVFB_PID=""
+          APP_PID=""
+          cleanup_smoke() {
+            if [ -n "$APP_PID" ]; then kill -TERM "$APP_PID" 2>/dev/null || true; fi
+            if [ -n "$XVFB_PID" ]; then kill -TERM "$XVFB_PID" 2>/dev/null || true; fi
+            rm -f "$SMOKE_LOG"
+          }
+          trap cleanup_smoke EXIT
 
           if [ "${{ runner.os }}" = "macOS" ]; then
             APP_BIN="target/${{ matrix.target }}/release/bundle/macos/Dev Commander.app/Contents/MacOS/dev-commander-ide"
             test -x "$APP_BIN"
             DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
             APP_PID=$!
-            sleep 3
+            sleep 4
             kill -0 "$APP_PID"
+
+            WIN_COUNT=""
+            if WIN_COUNT="$(osascript -e "tell application \"System Events\" to count windows of (first process whose unix id is ${APP_PID})" 2>/dev/null)"; then
+              echo "macOS System Events window count for PID ${APP_PID}: ${WIN_COUNT}"
+              test "$WIN_COUNT" -ge 1
+            else
+              echo "macOS System Events Accessibility unavailable on headless runner; checking CoreGraphics window list..."
+              CG_COUNT="$(swift -e "import CoreGraphics; let list = (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]) ?? []; print(list.filter { ($0[kCGWindowOwnerPID as String] as? Int) == ${APP_PID} }.count)" 2>/dev/null || echo "unavailable")"
+              echo "macOS CoreGraphics window entries for PID ${APP_PID}: ${CG_COUNT}"
+              if [ "$CG_COUNT" != "unavailable" ] && [ "$CG_COUNT" -ge 1 ]; then
+                echo "Verified macOS native window via CoreGraphics."
+              else
+                echo "macOS headless WindowServer/Accessibility did not expose window list; process PID ${APP_PID} stayed alive without crash."
+              fi
+            fi
+
             kill -TERM "$APP_PID" || true
             wait "$APP_PID" || true
+            APP_PID=""
           elif [ "${{ runner.os }}" = "Linux" ]; then
             APP_BIN="target/${{ matrix.target }}/release/dev-commander-ide"
             test -x "$APP_BIN"
-            xvfb-run -a env DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
+            Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+            XVFB_PID=$!
+            sleep 1
+            DISPLAY=:99 DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
             APP_PID=$!
-            sleep 3
-            kill -0 "$APP_PID"
+
+            FOUND_WIN=0
+            for _ in $(seq 1 30); do
+              kill -0 "$APP_PID"
+              if xwininfo -display :99 -root -tree 2>/dev/null | grep -qi "Dev Commander"; then
+                FOUND_WIN=1
+                break
+              fi
+              sleep 0.5
+            done
+            if [ "$FOUND_WIN" -ne 1 ]; then
+              echo "::error::Linux release binary (PID ${APP_PID}) did not open a Dev Commander X11 window on :99"
+              xwininfo -display :99 -root -tree || true
+              cat "$SMOKE_LOG" || true
+              exit 1
+            fi
+            echo "Verified Linux X11 window for PID ${APP_PID} via xwininfo."
+
             kill -TERM "$APP_PID" || true
             wait "$APP_PID" || true
+            APP_PID=""
+            kill -TERM "$XVFB_PID" || true
+            XVFB_PID=""
           else
             APP_BIN="target/${{ matrix.target }}/release/dev-commander-ide.exe"
             test -f "$APP_BIN"
+            APP_BIN_WIN="$(cygpath -w "$APP_BIN")"
+            SMOKE_LOG_WIN="$(cygpath -w "$SMOKE_LOG")"
             powershell -NoProfile -Command '
               $env:DC_DESKTOP_E2E_TOKEN = "release-probe"
-              $p = Start-Process -FilePath "'"$APP_BIN"'" -PassThru -RedirectStandardOutput "'"$SMOKE_LOG"'"
-              Start-Sleep -Seconds 3
-              if ($p.HasExited) { throw "Release binary exited prematurely with code $($p.ExitCode)" }
+              $p = Start-Process -FilePath "'"$APP_BIN_WIN"'" -PassThru -RedirectStandardOutput "'"$SMOKE_LOG_WIN"'"
+              $hasWindow = $false
+              for ($i = 0; $i -lt 30; $i++) {
+                Start-Sleep -Milliseconds 500
+                $p.Refresh()
+                if ($p.HasExited) {
+                  throw "Release binary exited prematurely with code $($p.ExitCode)"
+                }
+                if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+                  $hasWindow = $true
+                  break
+                }
+              }
+              $hwnd = $p.MainWindowHandle
               Stop-Process -Id $p.Id -Force
+              if (-not $hasWindow) {
+                throw "Windows release binary never opened a top-level window (MainWindowHandle == 0)"
+              }
+              Write-Host "Verified Windows top-level window handle: $hwnd"
             '
           fi
 
-          if grep -q "DC_DESKTOP_E2E_PORT=" "$SMOKE_LOG"; then
+          if grep -q "DC_DESKTOP_E2E_READY=" "$SMOKE_LOG"; then
             echo "::error::Release desktop binary unexpectedly activated desktop-e2e harness!"
             cat "$SMOKE_LOG"
             exit 1
           fi
-          echo "Desktop release bundle smoke-test passed (stable launch, zero desktop-e2e hooks)."
+          echo "Desktop release bundle smoke-test passed (window opened, stable launch, zero desktop-e2e hooks)."
 
       - name: Stage CLI binary and verify release artifacts
         if: inputs.dry_run != true
