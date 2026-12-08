@@ -267,6 +267,17 @@ const QUICK_GOALS: readonly string[] = [
           <span class="dc-ag-tag" title="Active .dcaiignore exclusion rules">
             .dcaiignore: {{ agent.tokenBudget().ignoredPatterns.length }}
           </span>
+          <button
+            type="button"
+            class="dc-ag-chip"
+            [class.active]="showBudgetSettings()"
+            [attr.aria-expanded]="showBudgetSettings()"
+            title="Configure token, USD cost, and runtime budget limits"
+            (click)="showBudgetSettings.set(!showBudgetSettings())"
+          >
+            <dc-icon name="settings" [size]="11" />
+            <span>Budget</span>
+          </button>
           @if (agent.tokenBudget().redactedSecretsCount > 0) {
             <span class="dc-ag-tag dc-ag-tag-warn">
               <dc-icon name="lock" [size]="10" tone="warning" />
@@ -274,6 +285,47 @@ const QUICK_GOALS: readonly string[] = [
             </span>
           }
         </div>
+
+        @if (showBudgetSettings()) {
+          <div class="dc-ag-budget-config" role="group" aria-label="Agent budget limits">
+            <label class="dc-ag-budget-field" for="dc-ag-budget-tokens">
+              <span>Max Tokens</span>
+              <input
+                id="dc-ag-budget-tokens"
+                type="number"
+                min="1000"
+                step="10000"
+                class="dc-ag-input dc-ag-input-xs"
+                [value]="agent.budgetConfig().maxTokens"
+                (change)="onBudgetTokensChange($event)"
+              />
+            </label>
+            <label class="dc-ag-budget-field" for="dc-ag-budget-cost">
+              <span>Max Cost ($)</span>
+              <input
+                id="dc-ag-budget-cost"
+                type="number"
+                min="0"
+                step="0.5"
+                class="dc-ag-input dc-ag-input-xs"
+                [value]="agent.budgetConfig().maxCostUsd ?? ''"
+                (change)="onBudgetCostChange($event)"
+              />
+            </label>
+            <label class="dc-ag-budget-field" for="dc-ag-budget-duration">
+              <span>Max Secs</span>
+              <input
+                id="dc-ag-budget-duration"
+                type="number"
+                min="10"
+                step="30"
+                class="dc-ag-input dc-ag-input-xs"
+                [value]="agent.budgetConfig().maxDurationSecs ?? ''"
+                (change)="onBudgetDurationChange($event)"
+              />
+            </label>
+          </div>
+        }
       </header>
 
       @if (agent.isDesktopRuntime() && !agent.sandboxStatus().available) {
@@ -1309,6 +1361,29 @@ const QUICK_GOALS: readonly string[] = [
       min-width: 90px;
     }
 
+    .dc-ag-input-xs {
+      flex: none;
+      width: 78px;
+      min-width: 64px;
+    }
+
+    .dc-ag-budget-config {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+      border-top: 1px solid var(--dc-border-subtle);
+    }
+
+    .dc-ag-budget-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--dc-text-muted);
+    }
+
     .dc-ag-btn,
     .dc-ag-chip,
     .dc-ag-cite-btn {
@@ -1632,6 +1707,7 @@ export class AiAgentPanelComponent {
   readonly activeTab = signal<AiAgentPanelTab>('agent');
   readonly goalDraft = signal<string>('');
   readonly planFeedbackDraft = signal<string>('');
+  readonly showBudgetSettings = signal<boolean>(false);
   readonly qaDraft = signal<string>('');
   readonly ignoreDraft = signal<string>('');
   readonly selectedChangeIndex = signal<number>(0);
@@ -1820,6 +1896,37 @@ export class AiAgentPanelComponent {
 
   formatCost(usd: number): string {
     return `$${usd.toFixed(4)}`;
+  }
+
+  onBudgetTokensChange(event: Event): void {
+    const raw = Number((event.target as HTMLInputElement).value);
+    if (Number.isFinite(raw) && raw >= 1_000) {
+      this.agent.setBudgetConfig({ maxTokens: Math.round(raw) });
+    }
+  }
+
+  onBudgetCostChange(event: Event): void {
+    const val = (event.target as HTMLInputElement).value.trim();
+    if (!val) {
+      this.agent.setBudgetConfig({ maxCostUsd: null });
+      return;
+    }
+    const raw = Number(val);
+    if (Number.isFinite(raw) && raw >= 0) {
+      this.agent.setBudgetConfig({ maxCostUsd: raw });
+    }
+  }
+
+  onBudgetDurationChange(event: Event): void {
+    const val = (event.target as HTMLInputElement).value.trim();
+    if (!val) {
+      this.agent.setBudgetConfig({ maxDurationSecs: null });
+      return;
+    }
+    const raw = Number(val);
+    if (Number.isFinite(raw) && raw >= 10) {
+      this.agent.setBudgetConfig({ maxDurationSecs: Math.round(raw) });
+    }
   }
 
   submitGoal(event: Event): void {

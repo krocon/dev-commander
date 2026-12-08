@@ -65,6 +65,7 @@ import {
   type MarketplaceSearchResult,
   type MergeResult,
   type OsProcessInfo,
+  type PersistedAgentSession,
   type ProcessResourceSnapshot,
   type ProfileStoreState,
   type ProviderCredentialStatus,
@@ -490,6 +491,8 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       .budgetStatus satisfies AgentBudgetStatus;
     const rollbackResult = RUST_IPC_CONTRACT_FIXTURES.aiAgent
       .rollbackResult satisfies AgentRollbackResult;
+    const persistedSession = RUST_IPC_CONTRACT_FIXTURES.aiAgent
+      .persistedSession satisfies PersistedAgentSession;
     const discovered = RUST_IPC_CONTRACT_FIXTURES.ai
       .discoveredModels satisfies DiscoveredModelsResult;
     mockTauri((cmd) => {
@@ -499,27 +502,7 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
       if (cmd === 'ai_agent_respond_plan') return true;
       if (cmd === 'ai_agent_respond_budget') return true;
       if (cmd === 'ai_agent_list_sessions') return [sessionSummary];
-      if (cmd === 'ai_agent_load_session')
-        return {
-          version: 2,
-          id: sessionSummary.id,
-          title: sessionSummary.title,
-          workspaceRoot: sessionSummary.workspaceRoot,
-          createdAtMs: sessionSummary.createdAtMs,
-          updatedAtMs: sessionSummary.updatedAtMs,
-          mode: sessionSummary.mode,
-          planState: sessionSummary.planState,
-          status: sessionSummary.status,
-          messages: [],
-          transcript: [],
-          plan: [],
-          toolCalls: [],
-          budgetConfig: { maxTokens: 250_000 },
-          budgetStatus,
-          checkpoints: [],
-          blockedTools: [],
-          touchedFiles: [],
-        };
+      if (cmd === 'ai_agent_load_session') return persistedSession;
       if (cmd === 'ai_agent_delete_session') return true;
       if (cmd === 'ai_agent_rollback_to_checkpoint') return rollbackResult;
       throw new Error(`Unexpected command: ${cmd}`);
@@ -544,7 +527,9 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const sessions = await backend.listSessions('/workspace');
     expect(sessions[0]?.id).toBe('agent-sess-1');
     const loaded = await backend.loadSession('/workspace', 'agent-sess-1');
-    expect(loaded.budgetStatus.usedTokens).toBe(1_240);
+    expect(loaded.budgetStatus.usedTokens).toBe(budgetStatus.usedTokens);
+    expect(loaded.usage.costKnown).toBe(true);
+    expect(loaded.transcript[0]?.checkpointId).toBe('cp-1');
     expect(await backend.deleteSession('/workspace', 'agent-sess-1')).toBe(true);
     const rolledBack = await backend.rollbackToCheckpoint('/workspace', 'cp-1', 'agent-sess-1');
     expect(rolledBack.restoredFiles).toBe(1);

@@ -66,7 +66,6 @@ export interface AgentSessionSummary {
 }
 
 export interface PersistedAgentSession {
-  readonly version: number;
   readonly id: string;
   readonly title: string;
   readonly workspaceRoot: string;
@@ -83,6 +82,7 @@ export interface PersistedAgentSession {
   readonly proposedPlanSummary?: string | null;
   readonly toolCalls: readonly BackendAgentToolCall[];
   readonly changeSet?: BackendAiChangeSet | null;
+  readonly usage: LiveAgentRunResult['usage'];
   readonly budgetConfig: AgentBudgetConfig;
   readonly budgetStatus: AgentBudgetStatus;
   readonly checkpoints: readonly BackendAgentCheckpoint[];

@@ -806,6 +806,7 @@ export class AiAgentService {
     }
     this.pendingPlanApproval.set(null);
     this.planState.set('approved');
+    this.agentMode.set('execute');
     this.runStatus.set('running');
     this.statusMessage.set('Plan approved; switching to Execute mode...');
     if (this.backend?.respondPlan && this.activeSessionId) {
@@ -1053,6 +1054,9 @@ export class AiAgentService {
       );
     } else {
       this.statusMessage.set('Workspace trusted: supervised agent commands enabled.');
+      if (this.workspaceRoot().trim()) {
+        void this.refreshSessions();
+      }
     }
   }
 
@@ -2070,6 +2074,7 @@ export class AiAgentService {
       case 'planApproved':
         this.pendingPlanApproval.set(null);
         this.planState.set('approved');
+        this.agentMode.set('execute');
         this.runStatus.set('running');
         this.planSteps.set(
           ev.steps.map((s, idx) => ({
@@ -2134,6 +2139,11 @@ export class AiAgentService {
         });
         break;
       case 'toolCallRequested':
+        this.streamingToolArgsByCallId.update((prev) => {
+          const next = { ...prev };
+          delete next[ev.call.id];
+          return next;
+        });
         this.runStatus.set('awaitingApproval');
         this.toolTrace.update((list) => [
           ...list,
@@ -2175,6 +2185,11 @@ export class AiAgentService {
         });
         break;
       case 'toolCallBlocked':
+        this.streamingToolArgsByCallId.update((prev) => {
+          const next = { ...prev };
+          delete next[ev.callId];
+          return next;
+        });
         this.toolTrace.update((list) => [
           ...list,
           {
@@ -2213,7 +2228,9 @@ export class AiAgentService {
         break;
       case 'messageDelta':
         this.streamingAssistantText.update((prev) => prev + ev.text);
-        this.statusMessage.set(ev.text);
+        if (this.statusMessage() !== 'Streaming response...') {
+          this.statusMessage.set('Streaming response...');
+        }
         break;
       case 'budgetUpdated':
         this.budgetStatus.set(ev.status);

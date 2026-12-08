@@ -358,9 +358,10 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
       runAgent: async (request, onEvent) => {
         expect(request.mode).toBe('plan');
         onEvent({ kind: 'thinkingDelta', text: 'Analyzing src/math.ts...' });
+        onEvent({ kind: 'messageDelta', text: 'Tok' });
         onEvent({
           kind: 'toolCallArgumentsDelta',
-          callId: 'c-plan-1',
+          callId: 'c-edit-1',
           toolName: 'edit_file',
           argumentsDelta: '{"file_path":"src/math.ts"}',
         });
@@ -481,17 +482,37 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
     fixture.detectChanges();
 
     expect(service.runStatus()).toBe('awaitingPlanApproval');
+    expect(service.agentMode()).toBe('plan');
     expect(service.streamingThinkingText()).toContain('Analyzing src/math.ts');
+    expect(service.streamingAssistantText()).toBe('Tok');
+    expect(service.statusMessage()).not.toBe('Tok');
+    expect(service.streamingToolArgsByCallId()['c-edit-1']?.toolName).toBe('edit_file');
     expect(fixture.nativeElement.textContent as string).toContain('Plan Approval Required');
 
     expect(service.approvePlan()).toBe(true);
+    expect(service.agentMode()).toBe('execute');
     await flushMicrotasks();
     fixture.detectChanges();
 
     expect(planActions).toEqual(['approve']);
+    expect(service.agentMode()).toBe('execute');
+    expect(service.streamingToolArgsByCallId()['c-edit-1']).toBeUndefined();
     expect(service.runStatus()).toBe('budgetPaused');
     expect(fixture.nativeElement.textContent as string).toContain('Budget Limit Reached');
     expect(fixture.nativeElement.textContent as string).toContain('+export const mul = 2;');
+
+    // Verify Budget config UI control is wired to setBudgetConfig
+    fixture.componentInstance.showBudgetSettings.set(true);
+    fixture.detectChanges();
+    const tokensInput = fixture.nativeElement.querySelector(
+      '#dc-ag-budget-tokens',
+    ) as HTMLInputElement | null;
+    expect(tokensInput).not.toBeNull();
+    if (tokensInput) {
+      tokensInput.value = '500000';
+      tokensInput.dispatchEvent(new Event('change'));
+    }
+    expect(service.budgetConfig().maxTokens).toBe(500_000);
 
     expect(service.extendBudget()).toBe(true);
     await flushMicrotasks();
