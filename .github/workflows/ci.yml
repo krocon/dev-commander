@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Nightly full matrix including macOS real Desktop E2E (03:00 UTC)
+    - cron: '0 3 * * *'
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -50,14 +54,17 @@ jobs:
       - name: Verify versions and third-party notices
         run: pnpm version:check && pnpm notices:check
 
-      - name: Run full verification gate (IPC check, all 5 apps, dc-cli, Rust workspace)
+      - name: Run full verification gate (IPC wiring, generated IPC type drift, all 5 apps, dc-cli, Rust workspace)
         run: pnpm check
+
+      - name: Verify release build excludes desktop-e2e harness
+        run: cargo check -p dev-commander-ide --release
 
       - name: Smoke-test dc CLI binary
         run: cargo run --bin dc -- --help && cargo run --bin dc -- --version
 
   e2e:
-    name: Playwright E2E & 24-Theme AXE Audit
+    name: Playwright Web E2E & 24-Theme AXE Audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -80,5 +87,108 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run Playwright E2E and 24-Theme WCAG AA AXE suite
+      - name: Run Playwright Web E2E and 24-Theme WCAG AA AXE suite
         run: pnpm test:e2e
+
+  e2e-desktop:
+    name: Real Tauri Desktop E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri, WebKitDriver and Xvfb dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf webkit2gtk-driver xvfb
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.25.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install real TypeScript Language Server for LSP Workflow #3
+        run: npm install --global typescript typescript-language-server
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - name: Ensure Edge WebDriver on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command msedgedriver -ErrorAction SilentlyContinue)) {
+            $edgeDriver = Get-ChildItem -Path "C:\SeleniumWebDrivers\EdgeDriver" -Filter "msedgedriver.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($edgeDriver) {
+              "$($edgeDriver.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Run Real Tauri Desktop E2E (Linux via xvfb-run + tauri-driver)
+        if: runner.os == 'Linux'
+        env:
+          DC_DESKTOP_E2E_DRIVER: tauri-driver
+        run: xvfb-run -a pnpm test:e2e:desktop
+
+      - name: Run Real Tauri Desktop E2E (Windows via tauri-driver)
+        if: runner.os == 'Windows'
+        env:
+          DC_DESKTOP_E2E_DRIVER: tauri-driver
+        run: pnpm test:e2e:desktop
+
+  e2e-desktop-macos:
+    name: Real Tauri Desktop E2E (macos-latest, nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.25.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install real TypeScript Language Server for LSP Workflow #3
+        run: npm install --global typescript typescript-language-server
+
+      - name: Run Real Tauri Desktop E2E (macOS via debug-only desktop-e2e bridge)
+        env:
+          DC_DESKTOP_E2E_DRIVER: debug-bridge
+        run: pnpm test:e2e:desktop

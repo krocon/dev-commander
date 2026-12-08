@@ -28,7 +28,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm boundaries:check && pnpm ipc:check && pnpm icons:check && pnpm version:check && pnpm notices:check
+      - run: pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check
       - name: Verify git tag matches workspace version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm xvfb
 
       - uses: pnpm/action-setup@v4
         with:
@@ -93,6 +93,20 @@ jobs:
       - name: Build dc CLI binary (release)
         shell: bash
         run: cargo build --release --bin dc
+
+      - name: Smoke-test built dc CLI binary (--version and --help)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          DC_BIN="target/release/dc"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            DC_BIN="target/release/dc.exe"
+          fi
+          DC_VER="$("$DC_BIN" --version)"
+          echo "Built dc CLI version output: ${DC_VER}"
+          echo "$DC_VER" | grep -F "$PKG_VERSION"
+          "$DC_BIN" --help >/dev/null
 
       - name: Run Tauri release bundle (or dry-run)
         shell: bash
@@ -136,6 +150,51 @@ jobs:
               stage_app_bundles
             done
           fi
+
+      - name: Smoke-test built Dev Commander desktop bundle
+        if: inputs.dry_run != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_LOG="$(mktemp)"
+          trap 'rm -f "$SMOKE_LOG"' EXIT
+
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            APP_BIN="target/${{ matrix.target }}/release/bundle/macos/Dev Commander.app/Contents/MacOS/dev-commander-ide"
+            test -x "$APP_BIN"
+            DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
+            APP_PID=$!
+            sleep 3
+            kill -0 "$APP_PID"
+            kill -TERM "$APP_PID" || true
+            wait "$APP_PID" || true
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            APP_BIN="target/${{ matrix.target }}/release/dev-commander-ide"
+            test -x "$APP_BIN"
+            xvfb-run -a env DC_DESKTOP_E2E_TOKEN="release-probe" "$APP_BIN" >"$SMOKE_LOG" 2>&1 &
+            APP_PID=$!
+            sleep 3
+            kill -0 "$APP_PID"
+            kill -TERM "$APP_PID" || true
+            wait "$APP_PID" || true
+          else
+            APP_BIN="target/${{ matrix.target }}/release/dev-commander-ide.exe"
+            test -f "$APP_BIN"
+            powershell -NoProfile -Command '
+              $env:DC_DESKTOP_E2E_TOKEN = "release-probe"
+              $p = Start-Process -FilePath "'"$APP_BIN"'" -PassThru -RedirectStandardOutput "'"$SMOKE_LOG"'"
+              Start-Sleep -Seconds 3
+              if ($p.HasExited) { throw "Release binary exited prematurely with code $($p.ExitCode)" }
+              Stop-Process -Id $p.Id -Force
+            '
+          fi
+
+          if grep -q "DC_DESKTOP_E2E_PORT=" "$SMOKE_LOG"; then
+            echo "::error::Release desktop binary unexpectedly activated desktop-e2e harness!"
+            cat "$SMOKE_LOG"
+            exit 1
+          fi
+          echo "Desktop release bundle smoke-test passed (stable launch, zero desktop-e2e hooks)."
 
       - name: Stage CLI binary and verify release artifacts
         if: inputs.dry_run != true

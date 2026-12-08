@@ -230,3 +230,22 @@ Tests  1 failed | 26 passed (27)
 Command failed with exit code 1
 ```
 Aenderung anschliessend sauber rueckgaengig gemacht; danach `27 passed (27)`.
+
+---
+
+## 5. Abschluss-Nachweis: Real-Desktop-E2E, gefundene Produktions-Bugs & Release-Beweis
+
+### 5.1 Zusaetzlich durch Real-Desktop-E2E gefundene Produktions-Bugs (Workflow #8 & #3)
+1. **`TestNode.children` / `TestNode.tags` fehlten auf Blatt-Knoten (`packages/ide-workbench/src/testing/testing.service.ts`, `apps/ide/src/app/core/backend/tauri-domain-backends.ts`):** Rusts `dc_test::TestNode` nutzt `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, sodass echte IPC-Antworten auf Test-Blattknoten kein `children`-Feld enthielten. `TestRunnerService.discover()` und `collectLeafTests()` liefen in einen stillen `TypeError` (durch Browser-Fake-Tests nie entdeckt, da der Fake immer `children: []` setzte). Behoben durch `normalizeTestNode` in `TauriTestBackend.discoverTests` und `TestRunnerService`.
+2. **`TestRunRequest.framework: null` & `--coverage`-Default bei `Run All` (`packages/ide-workbench/src/testing/testing.service.ts`, `apps/ide/src/app/core/backend/tauri-domain-backends.ts`):** Bei Filter `'All Frameworks'` sendete `TestRunnerService.runAll()` `framework: null` an Rust `test_run_suite` (wo `framework: TestFramework` Pflichtfeld ist) und erzwang `--coverage` (was Vitest ohne `@vitest/coverage-v8` abbrechen liess). Behoben durch automatische Aufloesung des erkannten Primar-Frameworks + `runAll(collectCoverage = false)` (explizites `runAll(true)` bleibt erhalten) + Suffix-Matching relativer vs. absoluter Dateipfade in `applyRunResults`.
+3. **Vitest 5 `--reporter=json` Dateiausgabe (`crates/dc-test/src/runner.rs`):** Vitest 5.1.2 schreibt JSON-Reports standardmaessig nach `.vitest/json/output.json` und gibt auf stdout nur `JSON report written to <path>` aus. `dc-test` liest nun diese Report-Datei sauber aus (inkl. Entfernen alter Reports vor jedem Lauf und neuem Unit-Test `parses_vitest_5_json_report_written_to_file`).
+4. **Nebenbefund `dc-lsp` (Workflow #3):** Auf dieser macOS-Maschine ist `~/.cargo/bin/rust-analyzer` ein nicht-installierter `rustup`-Proxy-Shim (Exit-Code 1). `dc-lsp::detect_servers` meldet den Shim allein anhand des Datei-Vorhandenseins; Workflow #3 prueft daher real `--version` und meldet bei fehlender ausfuehrbarer Binary ehrlich `skipped` (in CI wird `typescript-language-server` installiert, sodass Workflow #3 dort voll durchlaeuft).
+
+### 5.2 Testpyramiden-Bereinigung (Ist-Ergebnis)
+- Alle 7 umgestellten `packages/ide-workbench/src/**/*.spec.ts`-Dateien (`ai-agent`, `analysis`, `profiler`, `web-studio`, `services-panel`, `security`, `productivity` — zusammen 22 backend-getriebene Verhaltenstests) waren zuvor von `@angular/build:unit-test` ueberhaupt nicht ausgefuehrt worden. Sie sind jetzt ueber `apps/ide/src/app/ide-workbench-packages.spec.ts` aktiv in `pnpm test` eingebunden (`50 Test Files, 364 passed`).
+- Reine Seed-Echo-Tests wurden aus `wave3-platform.spec.ts`, `wave4.spec.ts` (Test 015), `wave5.spec.ts` (Tests 011, 013, 014) entfernt; `wave6.spec.ts` wurde vollstaendig geloescht. Alle echten Verhaltenstests blieben ungeschwaecht erhalten.
+
+### 5.3 Release-Build-Nachweis (0 % Test-Hooks in Produktion)
+- `cargo check -p dev-commander-ide --release` -> gruen (Standard-Release-Build kompiliert `e2e_harness.rs` nicht mit).
+- `cargo check -p dev-commander-ide --release --features desktop-e2e` -> bricht deterministisch am `compile_error!` in `apps/ide/src-tauri/src/lib.rs` ab.
+- `pnpm ipc:check` prueft zusaetzlich statisch, dass `desktop-e2e` nicht in Default-Features steht, der `compile_error!`-Guard existiert und `e2e_harness.rs` 0 `#[tauri::command]` definiert.
