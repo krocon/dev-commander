@@ -58,6 +58,7 @@ export interface EditorContextMenuCallbacks {
   readonly onGitShowHistorySelection?: () => void;
   readonly onGitCompareWithHead?: () => void;
   readonly onGitCommitFile?: () => void;
+  readonly onGitAddToGitignore?: () => void;
   readonly onGitAnnotateBlame?: () => void;
 }
 
@@ -340,9 +341,17 @@ export function buildTabContextMenu(
           action: () => cb.emitTabAction('gitCommitFile', tab),
         },
         {
+          id: 'tab.git.addToGitignore',
+          label: 'Add to .gitignore',
+          icon: 'eye-off',
+          disabled: tab.title.toLowerCase() === '.gitignore',
+          action: () => cb.emitTabAction('addToIgnoreFile', tab, '.gitignore'),
+        },
+        {
           id: 'tab.git.history',
           label: 'Show History',
           icon: 'history',
+          separatorBefore: true,
           action: () => cb.emitTabAction('gitShowHistory', tab),
         },
         {
@@ -568,6 +577,16 @@ export function buildEditorContextMenu(cb: EditorContextMenuCallbacks): ContextM
                 disabled: !cb.onGitCommitFile,
                 action: () => cb.onGitCommitFile?.(),
               },
+              ...(cb.onGitAddToGitignore
+                ? [
+                    {
+                      id: 'ed.git.addToGitignore',
+                      label: 'Add to .gitignore',
+                      icon: 'eye-off',
+                      action: () => cb.onGitAddToGitignore?.(),
+                    } satisfies ContextMenuItem,
+                  ]
+                : []),
               {
                 id: 'ed.git.blame',
                 label: 'Annotate with Git Blame',

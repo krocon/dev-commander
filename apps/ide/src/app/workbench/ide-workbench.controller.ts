@@ -182,6 +182,18 @@ import {
 
 export type { BottomToolDescriptor, EditorWorkspacePanelKind, LeftToolDescriptor };
 
+export interface PendingCreateIgnoreFile {
+  readonly projectRoot: string;
+  readonly projectId: string | null;
+  readonly targetPath: string;
+  readonly displayName: string;
+  readonly isDir: boolean;
+  readonly kind: IgnoreFileKindDto;
+  readonly ignoreFileName: string;
+  readonly ignoreFilePath: string;
+  readonly relativeTarget: string;
+}
+
 const LEFT_STRIPE_TOOLS: readonly LeftToolDescriptor[] = [
   {
     id: 'project',
@@ -590,6 +602,7 @@ export class IdeWorkbenchController {
   readonly renameFileModalOpen = signal<boolean>(false);
   readonly renameFileTargetPath = signal<string>('');
   readonly renameFileDraft = signal<string>('');
+  readonly pendingCreateIgnoreFile = signal<PendingCreateIgnoreFile | null>(null);
   readonly osFileDropActive = signal<boolean>(false);
   readonly powerSaveMode = signal<boolean>(false);
   readonly findInFilesReplaceMode = signal<boolean>(false);
@@ -2636,6 +2649,30 @@ export class IdeWorkbenchController {
     this.actionCatalog.registerHandler('git.compareWithRevision', () => {
       void this.compareFileWithHead(this.activeFileDisplayPath());
     });
+    this.actionCatalog.registerHandler('git.addToGitignore', () => {
+      const selectedPath = this.explorerService.selectedPath();
+      const selectedRow = selectedPath
+        ? this.explorerService.visibleRows().find((r) => r.node.path === selectedPath)
+        : undefined;
+      if (selectedRow && selectedRow.depth > 0 && selectedRow.node.name !== '.gitignore') {
+        void this.requestAddToIgnoreFile(
+          selectedRow.node.path,
+          selectedRow.node.name,
+          'gitIgnore',
+          { projectId: selectedRow.projectId, isDir: selectedRow.node.isDir },
+        );
+        return;
+      }
+      const activePath = this.activeFileDisplayPath();
+      const activeName = this.activeFileDisplayName();
+      if (activePath && activeName.toLowerCase() !== '.gitignore') {
+        void this.requestAddToIgnoreFile(activePath, activeName, 'gitIgnore');
+      } else {
+        this.toastService.show('Select a file or folder to add to .gitignore', {
+          severity: 'info',
+        });
+      }
+    });
     this.actionCatalog.registerHandler('git.manageRemotes', () =>
       this.openGitSection('log', false, (git) => {
         void git.openManageRemotesDialog();
@@ -4201,6 +4238,12 @@ export class IdeWorkbenchController {
       case 'gitCompareWithHead':
         void this.compareFileWithHead(event.node.path);
         break;
+      case 'gitAddToGitignore':
+        void this.requestAddToIgnoreFile(event.node.path, event.node.name, 'gitIgnore', {
+          projectId: event.projectId,
+          isDir: event.node.isDir,
+        });
+        break;
       case 'localHistoryShow':
         this.openLocalHistoryDialog({
           mode: event.node.isDir ? 'project' : 'file',
@@ -5747,6 +5790,207 @@ export class IdeWorkbenchController {
     });
   }
 
+  private ignoreFileNameForKind(kind: IgnoreFileKindDto): string {
+    switch (kind) {
+      case 'gitInfoExclude':
+        return '.git/info/exclude';
+      case 'prettierIgnore':
+        return '.prettierignore';
+      case 'dockerIgnore':
+        return '.dockerignore';
+      case 'eslintIgnore':
+        return '.eslintignore';
+      case 'gitIgnore':
+      default:
+        return '.gitignore';
+    }
+  }
+
+  private computeRelativeIgnoreTarget(
+    projectRoot: string,
+    targetPath: string,
+    isDir: boolean,
+  ): string {
+    const normRoot = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    const normTarget = targetPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    let rel = normTarget;
+    if (normRoot && normTarget.startsWith(`${normRoot}/`)) {
+      rel = normTarget.slice(normRoot.length + 1);
+    }
+    rel = rel.replace(/^\/+/, '');
+    if (isDir && rel && !rel.endsWith('/')) {
+      rel = `${rel}/`;
+    }
+    return rel;
+  }
+
+  async requestAddToIgnoreFile(
+    targetPath: string,
+    displayName: string,
+    kind: IgnoreFileKindDto = 'gitIgnore',
+    options?: { projectId?: string; isDir?: boolean },
+  ): Promise<void> {
+    const openProjects = this.explorerService.openProjects();
+    const normTarget = targetPath.replace(/\\/g, '/');
+    const matchedProject =
+      (options?.projectId ? openProjects.find((p) => p.id === options.projectId) : undefined) ??
+      openProjects.find((p) => {
+        const normRoot = p.rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
+        return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
+      }) ??
+      openProjects[0];
+
+    const projectRoot = matchedProject?.rootPath ?? this.activeProjectRoot();
+    const projectId = matchedProject?.id ?? null;
+    const isDir = options?.isDir ?? false;
+    const ignoreFileName = this.ignoreFileNameForKind(kind);
+
+    if (!projectRoot || !targetPath) {
+      this.toastService.show(`No target file selected for ${ignoreFileName}`, {
+        severity: 'warning',
+      });
+      return;
+    }
+
+    const relativeTarget = this.computeRelativeIgnoreTarget(projectRoot, targetPath, isDir);
+    if (!relativeTarget || relativeTarget === ignoreFileName) {
+      this.toastService.show(`Cannot add '${displayName}' to ${ignoreFileName}`, {
+        severity: 'info',
+      });
+      return;
+    }
+
+    const ignoreFilePath = `${projectRoot.replace(/\/+$/, '')}/${ignoreFileName}`;
+    const baseRequest: PendingCreateIgnoreFile = {
+      projectRoot,
+      projectId,
+      targetPath,
+      displayName,
+      isDir,
+      kind,
+      ignoreFileName,
+      ignoreFilePath,
+      relativeTarget,
+    };
+
+    if (this.backend.isDesktop) {
+      try {
+        const statuses = await this.backend.inspectIgnoreStatus(projectRoot, targetPath);
+        const status = statuses.find((s) => s.kind === kind);
+        if (status) {
+          if (status.state === 'directEntry') {
+            this.toastService.show(`'${displayName}' is already in ${status.relativeFileName}`, {
+              severity: 'info',
+            });
+            return;
+          }
+          if (!status.fileExists) {
+            const relFromStatus =
+              isDir && !status.relativeTarget.endsWith('/')
+                ? `${status.relativeTarget}/`
+                : status.relativeTarget;
+            this.pendingCreateIgnoreFile.set({
+              ...baseRequest,
+              ignoreFileName: status.relativeFileName,
+              ignoreFilePath: status.ignoreFilePath,
+              relativeTarget: relFromStatus || relativeTarget,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to commitAddToIgnoreFile which surfaces any backend error.
+      }
+      await this.commitAddToIgnoreFile(baseRequest, false);
+      return;
+    }
+
+    const existingContent = await this.explorerService.readCurrentFileContent(ignoreFilePath);
+
+    if (existingContent === null) {
+      this.pendingCreateIgnoreFile.set(baseRequest);
+      return;
+    }
+
+    const trimmedRel = relativeTarget.replace(/^\/+/, '');
+    const alreadyPresent = existingContent.split(/\r?\n/).some((line) => {
+      const cleaned = line.trim().replace(/^\/+/, '');
+      if (!cleaned || cleaned.startsWith('#') || cleaned.startsWith('!')) {
+        return false;
+      }
+      return cleaned === trimmedRel || (isDir && `${cleaned}/` === trimmedRel);
+    });
+    if (alreadyPresent) {
+      this.toastService.show(`'${displayName}' is already in ${ignoreFileName}`, {
+        severity: 'info',
+      });
+      return;
+    }
+
+    await this.commitAddToIgnoreFile(baseRequest, false, existingContent);
+  }
+
+  cancelCreateIgnoreFile(): void {
+    this.pendingCreateIgnoreFile.set(null);
+  }
+
+  async confirmCreateIgnoreFile(): Promise<void> {
+    const pending = this.pendingCreateIgnoreFile();
+    if (!pending) {
+      return;
+    }
+    this.pendingCreateIgnoreFile.set(null);
+    await this.commitAddToIgnoreFile(pending, true, '');
+  }
+
+  private async commitAddToIgnoreFile(
+    req: PendingCreateIgnoreFile,
+    createdNew: boolean,
+    existingBrowserContent = '',
+  ): Promise<void> {
+    if (this.backend.isDesktop) {
+      try {
+        const status = await this.backend.addIgnoreEntry(req.projectRoot, req.targetPath, req.kind);
+        const fileName = status?.relativeFileName ?? req.ignoreFileName;
+        if (req.projectId) {
+          void this.explorerService.reloadDirectory(req.projectId, req.projectRoot);
+        }
+        void this.refreshGitStatusesOnly(req.projectRoot);
+        this.toastService.show(
+          createdNew
+            ? `Created ${fileName} and added ${req.displayName}`
+            : `Added ${req.displayName} to ${fileName}`,
+          { severity: 'success' },
+        );
+      } catch (err: unknown) {
+        this.toastService.show('Failed to update ignore file', {
+          detail: err instanceof Error ? err.message : String(err),
+          severity: 'error',
+        });
+      }
+      return;
+    }
+
+    try {
+      const normalized = existingBrowserContent.replace(/\r\n/g, '\n');
+      const prefix =
+        normalized.length === 0 ? '' : normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+      const nextContent = `${prefix}${req.relativeTarget}\n`;
+      await this.explorerService.writeFileContent(req.projectRoot, req.ignoreFileName, nextContent);
+      this.toastService.show(
+        createdNew
+          ? `Created ${req.ignoreFileName} and added ${req.displayName}`
+          : `Added ${req.displayName} to ${req.ignoreFileName}`,
+        { severity: 'success' },
+      );
+    } catch (err: unknown) {
+      this.toastService.show('Failed to update ignore file', {
+        detail: err instanceof Error ? err.message : String(err),
+        severity: 'error',
+      });
+    }
+  }
+
   private mapIgnoreFileKind(payload?: string): IgnoreFileKindDto {
     const normalized = (payload ?? '.gitignore').trim().toLowerCase();
     if (normalized.includes('info/exclude') || normalized.includes('gitinfoexclude')) {
@@ -5910,26 +6154,7 @@ export class IdeWorkbenchController {
         break;
       case 'addToIgnoreFile': {
         const kind = this.mapIgnoreFileKind(ev.payload);
-        if (this.backend.isDesktop) {
-          void this.backend
-            .addIgnoreEntry(this.activeProjectRoot(), filePath, kind)
-            .then((status) => {
-              this.toastService.show(
-                `Added ${ev.title} to ${status?.relativeFileName ?? ev.payload ?? '.gitignore'}`,
-                { severity: 'success' },
-              );
-            })
-            .catch((err: unknown) => {
-              this.toastService.show('Failed to update ignore file', {
-                detail: err instanceof Error ? err.message : String(err),
-                severity: 'error',
-              });
-            });
-        } else {
-          this.toastService.show(`Added ${ev.title} to ${ev.payload ?? '.gitignore'}`, {
-            severity: 'success',
-          });
-        }
+        void this.requestAddToIgnoreFile(filePath, ev.title, kind);
         break;
       }
       case 'removeFromIgnoreFile': {

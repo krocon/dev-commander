@@ -263,6 +263,34 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
       </form>
     </dc-modal-dialog>
 
+    <dc-modal-dialog
+      [open]="wb.pendingCreateIgnoreFile() !== null"
+      [title]="'Create ' + (wb.pendingCreateIgnoreFile()?.ignoreFileName ?? '.gitignore') + ' File'"
+      width="480px"
+      (closed)="wb.cancelCreateIgnoreFile()"
+    >
+      @if (wb.pendingCreateIgnoreFile(); as req) {
+        <div class="conflict-modal-body">
+          <p class="conflict-modal-desc">
+            No <strong>{{ req.ignoreFileName }}</strong> file was found in the project root. Do you
+            want to create it and add <strong>{{ req.relativeTarget }}</strong>?
+          </p>
+          <div class="conflict-modal-path">{{ req.ignoreFilePath }}</div>
+        </div>
+      }
+      <div dcModalFooter class="folder-modal-actions">
+        <button type="button" class="icon-btn" (click)="wb.cancelCreateIgnoreFile()">Cancel</button>
+        <button
+          type="button"
+          class="icon-btn run-btn"
+          data-autofocus="true"
+          (click)="wb.confirmCreateIgnoreFile()"
+        >
+          Create
+        </button>
+      </div>
+    </dc-modal-dialog>
+
     @if (wb.switcherOpen()) {
       @defer (when wb.switcherOpen()) {
         <dc-ide-switcher

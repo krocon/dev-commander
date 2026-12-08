@@ -724,6 +724,13 @@ export class BrowserWorkspaceBackendFake implements WorkspaceBackendApi {
     this.pushHistory(clean, content, 'save', 'Created file');
   }
 
+  async writeFile(path: string, content: string): Promise<void> {
+    const clean = normalizePath(path);
+    this.ensureParents(parentDirOf(clean));
+    this.files.set(clean, content);
+    this.pushHistory(clean, content, 'save', 'Updated file');
+  }
+
   async createDirectory(path: string): Promise<void> {
     const clean = normalizePath(path);
     if (this.files.has(clean) || this.directories.has(clean)) {
@@ -1542,6 +1549,36 @@ export class ProjectExplorerService {
     } catch (err) {
       this.reportError(err);
       return null;
+    }
+  }
+
+  async readCurrentFileContent(filePath: string): Promise<string | null> {
+    if (!this.backend.readCurrentFileContent) {
+      return null;
+    }
+    return this.backend.readCurrentFileContent(filePath);
+  }
+
+  async writeFileContent(parentDir: string, fileName: string, content: string): Promise<boolean> {
+    const trimmed = fileName.trim();
+    if (!trimmed) {
+      return false;
+    }
+    const targetPath = `${normalizePath(parentDir)}/${trimmed}`;
+    try {
+      if (this.backend.writeFile) {
+        await this.backend.writeFile(targetPath, content);
+      } else {
+        await this.backend.createFile(targetPath, content);
+      }
+      const project = this.findProjectForPath(parentDir);
+      if (project) {
+        await this.reloadDirectory(project.id, parentDir);
+      }
+      return true;
+    } catch (err) {
+      this.reportError(err);
+      return false;
     }
   }
 

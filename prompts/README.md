@@ -1,57 +1,112 @@
-# Code-Completion Roadmap (WebStorm-Paritaet) - Dev Commander
+# Prompts - Dev Commander
 
-Umsetzungsplan fuer vollwertige, WebStorm-aehnliche Code-Completion in **Dev Commander** ueber die Zielsprachen **TypeScript, JavaScript, Rust, Python und Java** (sowie Web/SQL/Plain-Text).
+Dieser Ordner enthaelt zwei Roadmaps:
+
+1. **Roadmap "Agenten-Werkbank & Kernqualitaet" (`009` - `030`, offen)** - Ergebnis der Analyse vom 2026-12-08, siehe [`ANALYSE-2026-12.md`](ANALYSE-2026-12.md).
+2. **Code-Completion-Roadmap (`001` - `008`, abgeschlossen)** - siehe Abschnitt 5 und `done/`.
 
 > Vor dem Start jedes Prompts zuerst `AGENTS.md`, `.agents/rules/*`, `docs/architecture.md` und `.prompts/001-workflow-and-conventions.md` lesen!
-> Erledigte Prompts nach Abschluss nach `prompts/done/` verschieben und den Status in dieser Tabelle aktualisieren.
+> Design-Notizen als `prompts/NNN-<slug>.design.md` anlegen. Erledigte Prompts samt Design-Notiz nach `prompts/done/` verschieben und den Status hier aktualisieren.
+> Die Befunde in den Prompts stammen aus Code-Lektuere. **Jeder Prompt beginnt damit, den Ist-Zustand im Code zu verifizieren**; weicht er ab, das Design-Dokument entsprechend anpassen.
+> Weiterhin offen in `.prompts/`: `087` (Clone-Repository-Dialog). Im Working Tree liegt uncommittet "Git: Add to .gitignore" - vor Start von `009` abschliessen oder committen.
 
 ---
 
-## 1. Architekturelle Einordnung: Sprachunabhaengig vs. Sprachabhaengig
+## 1. Leitlinie
 
-Rund **70 %** der Code-Completion-Infrastruktur ist **sprachunabhaengig** (LSP 3.17 Protokoll, synchroner `didChange`-Flush, Auto-Popup, Frecency-Ranking, `Enter` vs. `Tab`, Snippet-Tabstops, Hippie Completion, Inline FIM/AI Ghost Text, Settings).
-Rund **30 %** ist **sprachabhaengig** und wird modular pro Sprache ergaenzt:
+Positionierung: **die native, schnelle Agenten-Werkbank mit eingebauten Profi-Werkzeugen** (Begruendung in der Analyse, Abschnitt 5 und 6).
 
-| Schicht | TypeScript / JavaScript | Rust | Python | Java |
-|---|---|---|---|---|
-| **Syntax & AST (`dc-editor-core`)** | Vorhanden (`tree-sitter-typescript`, `tree-sitter-javascript`) | Vorhanden (`tree-sitter-rust`) | Neu in `005` (`tree-sitter-python`) | Neu in `006` (`tree-sitter-java`) |
-| **LSP Server (`dc-lsp`)** | Vorhanden (`vtsls`, `typescript-language-server`), Tuning in `001` | Vorhanden (`rust-analyzer`), Tuning in `001` | Neu in `005` (`basedpyright` / `pyright-langserver` + optional `ruff`) | Neu in `006` (Eclipse `jdtls` + JDK/Maven/Gradle) |
-| **Workspace Index (`dc-index`)** | Vorhanden | Vorhanden | Neu in `005` | Neu in `006` |
-| **Postfix Templates** | Vorhanden, AST-Upgrade in `003` | Vorhanden, AST-Upgrade in `003` | Neu in `005` | Neu in `006` |
-| **Live Templates** | Basis vorhanden, Ausbau in `003` | Basis vorhanden, Ausbau in `003` | Neu in `005` | Neu in `006` |
-| **Statement Completion** | Neu in `004` (Tree-sitter) | Neu in `004` (Tree-sitter) | Neu in `004` + `005` | Neu in `004` + `006` |
-| **Type-Matching Smart Completion** | Neu in `004` (sehr stark bei TS, mittel bei JS) | Neu in `004` (sehr stark via `rust-analyzer`) | Neu in `004` + `005` (stark mit Type Hints) | Neu in `004` + `006` (sehr stark via `jdtls`) |
-| **Full-Line / Inline AI Ghost Text** | Neu in `007` (sprachagnostisch via FIM) | Neu in `007` (sprachagnostisch via FIM) | Neu in `007` (sprachagnostisch via FIM) | Neu in `007` (sprachagnostisch via FIM) |
+Regeln fuer diese Roadmap:
+- Erst ehrlich und korrekt, dann neu. Keine weiteren Breiten-Features vor Abschluss von Welle A.
+- Offene Protokolle (LSP, DAP, MCP, ACP, Tree-sitter) vor Eigenbau.
+- "Erledigt" heisst: am echten Desktop-Build nachgewiesen (Real-E2E aus `010`), nicht nur im Browser-Fake.
 
----
-
-## 2. Abhaengigkeitsgraph & Reihenfolge
-
-Kritischer Kernpfad: **`001 -> 002 -> 003 -> 004`**.
-Nach `003` koennen die Sprachpakete **Python (`005`)** und **Java (`006`)** sowie **Full-Line / AI Inline Completion (`007`)** unabhaengig oder parallel umgesetzt werden. Den Abschluss bildet das Settings- & QA-Gate (**`008`**).
+## 2. Reihenfolge und Abhaengigkeiten
 
 ```text
-001 (LSP 3.17 Protokoll & Sync-Flush)
- └─> 002 (Auto-Popup, Frecency, Enter/Tab, Auto-Import, Popup-UI)
-      └─> 003 (Snippet-Tabstops, Live Templates, Emmet, AST-Postfix)
-           ├─> 004 (Smart Type-Matching, Statement Completion, Hippie, Path)
-           ├─> 005 (Python: Tree-sitter, basedpyright/pyright/ruff, venv, Templates)
-           ├─> 006 (Java: Tree-sitter, Eclipse jdtls, JDK/Maven/Gradle, Templates)
-           └─> 007 (Full-Line Offline FIM & Cloud AI Ghost Text + Word/Line Accept)
-                └─> 008 (Code-Completion Settings, LSP-Status-UX & E2E/Perf QA-Gate)
+Welle A - Wahrheit & Sicherheit (P0)
+  009 Ehrliche UI, Trust, Scoping, Sandbox
+  010 Real-Tauri-E2E & IPC-Vertraege
+  011 KI-Provider: Routing, Modelle, Caching, Thinking
+  018 LSP-Korrektheit (UTF-16), Sync, mehrere Server
+  020 Debugger JS/TS + Adapter-Registry          (braucht 009, 010)
+
+Welle B - Agenten-Werkbank (P0/P1)
+  012 Agent-Loop v2                               (braucht 009, 011)
+  013 ACP-Host                                    (braucht 009, 011)
+  014 IDE-MCP-Server + MCP-Client                 (braucht 009)
+  015 Parallele Agenten, Worktrees, Sessions      (braucht 012, 013)
+  016 Kontext-Engine                              (braucht 011, 012)
+  017 Next-Edit, Inline-Edit, KI-Git              (braucht 011, 016)
+
+Welle C - Basis-Paritaet (P1)
+  019 Sprachbreite & LSP-Registry                 (braucht 018)
+  021 Editor-Performance                          (braucht 010, 018)
+  022 Editor-A11y, Bidi, Vim                      (braucht 021)
+  024 Modularisierung & Bundle                    (braucht 010, 021)
+  023 Signierung, Updater, Crash-Reports          (braucht 009, 010)
+
+Welle D - Ausbau (P2)
+  025 Test-Runner Python/Java/Go                  (braucht 012, 020)
+  026 Remote-Workspaces                           (braucht 009, 018, 021)
+  027 Extension-Plattform (WASM)                  (braucht 009, 014, 019, 020)
+  028 Collab-Textsync & Relay                     (braucht 009, 021)
+  029 i18n (Deutsch), Settings-Sync, Onboarding   (braucht 024)
+
+Abschluss
+  030 Abnahme-Gate, Vergleichstest, Beta-Release  (braucht 009 - 024)
 ```
 
----
+Kritischer Pfad: **009 -> 010 -> 011 -> 012/013 -> 015**. Parallel dazu ohne Ueberschneidung moeglich: `018 -> 019` und `014`.
+Schnellster sichtbarer Gewinn: `011` (behebt den Claude-Code-Routing-Bug) und `013` (fremde Agenten nativ in der IDE).
 
 ## 3. Prompt-Uebersicht
 
 | Nr. | Prompt | Fokus / Ergebnis | Prio | Braucht | Groesse | Status |
 |---|---|---|---|---|---|---|
-| 001 | `done/001-lsp-317-completion-protocol-and-sync-flush.md` | Vollstaendiges LSP-3.17-Completion-Modell (`InsertReplaceEdit`, `completionItem/resolve`, `CompletionContext`, `triggerCharacters`, `$/cancelRequest`), synchroner `didChange`-Flush vor Completion (Ende der 250-ms-Race-Condition) & TS/Rust-Server-Config | P0 | - | M-L | Erledigt |
-| 002 | `done/002-super-editor-auto-popup-ranking-enter-tab-and-auto-import.md` | Auto-Popup beim Tippen, inkrementelles Filtern, `CompletionFrecencyScorer`-Verdrahtung, WebStorm `Enter` (Insert) vs. `Tab` (Replace), echte `LspRange`-Auto-Imports, Match-Highlighting & Markdown-Doc-Pane | P0 | 001 | L | Erledigt |
-| 003 | `done/003-snippet-tabstops-live-templates-and-postfix-engine.md` | Echte LSP-/TextMate-Snippet-Tabstop-Engine (`$1`, `${1:default}`, `${1|a,b|}`, gespiegelte Platzhalter), Live-Template-Registry, Emmet im Popup & Tree-sitter-basierte Postfix-Expansion | P1 | 002 | M-L | Erledigt |
-| 004 | `done/004-smart-type-matching-statement-and-hippie-completion.md` | Smart Type-Matching Completion (`Ctrl+Shift+Space`), Complete Current Statement (`Cmd/Ctrl+Shift+Enter`), Hippie / Cyclic Expand Word (`Alt+/`) & Import-/Pfad-Completion | P1 | 001, 002, 003 | L | Erledigt |
-| 005 | `done/005-python-language-support-treesitter-lsp-and-templates.md` | `LanguageId::Python`, `tree-sitter-python`, `dc-index` Python-Symbole, `basedpyright`/`pyright`/`ruff` LSP + `.venv`/Poetry/Conda-Discovery, Python Postfix & Live Templates | P1 | 001, 002, 003 | L | Erledigt |
-| 006 | `done/006-java-language-support-treesitter-jdtls-and-templates.md` | `LanguageId::Java`, `tree-sitter-java`, `dc-index` Java-Symbole, Eclipse `jdtls` LSP + JDK/Maven/Gradle-Discovery + isoliertes `-data`-Workspace-Caching, Java Postfix & Live Templates | P1 | 001, 002, 003 | L | Erledigt |
-| 007 | `done/007-full-line-and-ai-inline-ghost-completion.md` | Offline-First Full-Line FIM Completion (Ollama / LM Studio / `llama.cpp`) & opt-in Cloud-LLM Ghost Text, Prefix-Cache, Cancellation, `Tab` / `Ctrl+Right` (Wort) / `End` (Zeile) Accept | P1 | 002, 003 | L | Erledigt |
-| 008 | `done/008-code-completion-settings-diagnostics-and-e2e-qa.md` | Settings-Seiten (`Code Completion`, `Postfix`, `Live Templates`, `Python`/`Java`), LSP-Status-Popover mit Install-Hints & vollst. Unit-/Integration-/E2E-/Latenz-QA-Gate | P1 | 001 - 007 | M-L | Erledigt |
+| 009 | `009-ehrliche-desktop-ui-und-security-haertung.md` | Simulations-Controls raus aus dem Desktop, lueckenloser Workspace-Trust, Command-Scoping, echte Sandbox fuer Agent-Kommandos | P0 | - | M-L | Offen |
+| 010 | `010-real-tauri-e2e-und-test-wahrheit.md` | E2E gegen den echten Tauri-Build, generierte IPC-Typen, Bereinigung von Demo-Daten-Tests, Bundle-Smoke-Test | P0 | - | L | Offen |
+| 011 | `011-ai-provider-routing-modelle-caching-und-thinking.md` | Claude-CLI-Routing-Bug, Modellkatalog mit Discovery, korrekte OpenAI-Anfragen, Prompt-Caching, Thinking, gestreamtes Tool-Use, Tools im Chat | P0 | - | M-L | Offen |
+| 012 | `012-agent-loop-v2.md` | Protokolltreuer gestreamter Loop, String-Ersatz-Edits, IDE-Tools (Diagnostics, Tests, Git), Plan-Modus, persistente Sitzungen/Checkpoints, Subagenten | P0 | 009, 011 | L | Offen |
+| 013 | `013-acp-host-fuer-externe-agenten.md` | `crates/dc-acp`: Claude Code, Codex, Gemini CLI u. a. nativ im Agent-Panel, Registry, Diffs in die Review-Queue | P0 | 009, 011 | L | Offen |
+| 014 | `014-ide-mcp-server-und-mcp-client-upgrade.md` | Erreichbarer IDE-MCP-Server (Editor, LSP, Tests, Git, Debug) + MCP-Client mit OAuth, aktueller Protokollversion, Resources/Prompts | P0 | 009 | M-L | Offen |
+| 015 | `015-parallele-agenten-worktrees-und-agent-sessions.md` | Mehrere Agenten parallel in Git-Worktrees, Sessions-Zentrale, Review mit Tests-Gate, Merge/PR | P1 | 012, 013 | L | Offen |
+| 016 | `016-kontext-engine-mentions-regeln-semantischer-index-memory.md` | Echte @-Mentions, verschachtelte Regeldateien, Embeddings + Hybrid-Suche, persistenter Chat, Projekt-Memory | P1 | 011, 012 | L | Offen |
+| 017 | `017-next-edit-inline-edit-und-ki-git-workflows.md` | Next-Edit-Vorhersage, gestreamtes Inline-Diff, echte KI-Commit-Message/PR-Text/Review, Terminal-Hilfe | P1 | 011, 016 | L | Offen |
+| 018 | `018-lsp-korrektheit-und-vollstaendige-verdrahtung.md` | UTF-16-Positionen in Rust, inkrementeller Sync ohne Volltext-IPC, mehrere Server pro Datei, Multi-Root, Semantic Tokens, Pull-Diagnostics | P0 | - | L | Offen |
+| 019 | `019-sprachbreite-grammatiken-und-lsp-registry-mit-auto-install.md` | Sprachpakete mit WASM-Grammatiken (Go, C/C++, C#, PHP, Ruby, Kotlin, Swift, Shell, Vue ...), LSP-Registry mit Auto-Install und eigenen Servern | P1 | 018 | L | Offen |
+| 020 | `020-debugger-js-ts-reparieren-und-adapter-registry.md` | DAP ueber TCP, Child-Sessions, js-debug/debugpy/delve/lldb per Registry, Null-Konfig-Debugging | P0 | 009, 010 | L | Offen |
+| 021 | `021-editor-performance-latenz-budget-und-grosse-dateien.md` | Gemessenes Tastendruck-Budget als CI-Gate, ein IPC pro Taste, Sperre pro Buffer, abgestufter Large-File-Modus, eine Engine statt zwei | P1 | 010, 018 | L | Offen |
+| 022 | `022-editor-barrierefreiheit-bidi-und-vim-modus.md` | Screenreader-faehiger Editor, Tab-Breite, Bidi/unsichtbare Zeichen, Vim-Modus | P1 | 021 | L | Offen |
+| 023 | `023-release-vertrauen-signierung-updater-und-crash-reports.md` | macOS-Notarisierung, Windows-Signierung, Auto-Updater, Opt-in-Crash-Reports, arm64, ehrliche Versionierung | P1 | 009, 010 | M-L | Offen |
+| 024 | `024-modularisierung-god-files-und-bundle-budget.md` | Dateien ueber 1.000 Zeilen zerlegen, Groessenregel im Gate, Initial-Bundle senken | P1 | 010, 021 | L | Offen |
+| 025 | `025-test-runner-python-java-go-und-agenten-testschleife.md` | pytest, JUnit, `go test`, Coverage, strukturierte Testergebnisse fuer Agenten | P2 | 012, 020 | M-L | Offen |
+| 026 | `026-remote-development-echte-remote-workspaces.md` | Kopfloser `dc-server` fuer SSH, Dev Container, WSL; Agenten auf dem Zielsystem | P2 | 009, 018, 021 | L | Offen |
+| 027 | `027-extension-plattform-wasm-host-und-erweiterungspunkte.md` | Protokolle als Erweiterungspunkte, produktiver WASM-Host mit kleiner API, eigene Registry | P2 | 009, 014, 019, 020 | L | Offen |
+| 028 | `028-collab-echte-textsynchronisation-und-relay.md` | CRDT-Kopplung in Rust, LAN/Relay, Ende-zu-Ende-Verschluesselung | P2 | 009, 021 | L | Offen |
+| 029 | `029-i18n-deutsch-settings-sync-und-onboarding.md` | Laufzeit-i18n mit Deutsch, Profil-Sync ueber Git/Ordner, Import-Assistent fuer Umsteiger | P2 | 024 | L | Offen |
+| 030 | `030-abnahme-gate-vergleichstest-und-beta-release.md` | Befund-Nachweis B1-B12, Messung gegen VS Code/JetBrains/Zed, Agenten-Szenarien, signiertes Beta-Release | P1 | 009 - 024 | M-L | Offen |
+
+## 4. Bewusst nicht in dieser Roadmap
+
+- VS-Code-Extension-Runtime (Node-Host, `vscode`-API) - siehe Strategie in `027`.
+- Eigene Sprachanalyse jenseits von LSP/Tree-sitter (JetBrains-PSI-Niveau).
+- Notebooks (Jupyter), weitere SQL-Treiber, nativer Sampling-Profiler, Emacs-Modus - Kandidaten fuer die Folge-Roadmap aus `030`.
+- Eigener Cloud-Dienst (Sync, Relay, Hintergrund-Agenten in der Cloud) - erst nach Entscheidung des Eigentuemers.
+
+## 5. Abgeschlossen: Code-Completion-Roadmap (WebStorm-Paritaet, `001` - `008`)
+
+Vollwertige Code-Completion fuer TypeScript, JavaScript, Rust, Python und Java. Alle Prompts und Design-Notizen liegen in `done/`.
+
+| Nr. | Prompt | Fokus / Ergebnis | Status |
+|---|---|---|---|
+| 001 | `done/001-lsp-317-completion-protocol-and-sync-flush.md` | LSP-3.17-Completion-Modell, `completionItem/resolve`, `$/cancelRequest`, synchroner `didChange`-Flush | Erledigt |
+| 002 | `done/002-super-editor-auto-popup-ranking-enter-tab-and-auto-import.md` | Auto-Popup, Frecency-Ranking, `Enter` vs. `Tab`, Auto-Imports, Popup-UI | Erledigt |
+| 003 | `done/003-snippet-tabstops-live-templates-and-postfix-engine.md` | Snippet-Tabstops, Live Templates, Emmet, AST-Postfix | Erledigt |
+| 004 | `done/004-smart-type-matching-statement-and-hippie-completion.md` | Smart Type-Matching, Statement Completion, Hippie, Pfad-Completion | Erledigt |
+| 005 | `done/005-python-language-support-treesitter-lsp-and-templates.md` | Python: Tree-sitter, basedpyright/pyright/ruff, venv-Discovery | Erledigt |
+| 006 | `done/006-java-language-support-treesitter-jdtls-and-templates.md` | Java: Tree-sitter, jdtls, JDK/Maven/Gradle-Discovery | Erledigt |
+| 007 | `done/007-full-line-and-ai-inline-ghost-completion.md` | Offline-FIM und Cloud-Ghost-Text, Wort-/Zeilen-Accept | Erledigt |
+| 008 | `done/008-code-completion-settings-diagnostics-and-e2e-qa.md` | Settings, LSP-Status-Popover, QA-Gate | Erledigt |
+
+Hinweis aus der Analyse: Der in `001` eingefuehrte synchrone Flush loest das Timing, nicht die Positionskodierung (Befund B3) - das behebt `018`.

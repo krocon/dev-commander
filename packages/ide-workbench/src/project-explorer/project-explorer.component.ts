@@ -1750,9 +1750,22 @@ export class ProjectExplorerComponent implements OnInit {
         icon: 'git-branch',
         children: [
           {
+            id: 'explorer.gitAddToGitignore',
+            label: 'Add to .gitignore',
+            icon: 'eye-off',
+            disabled: row.depth === 0 || row.node.name === '.gitignore',
+            action: () =>
+              this.actionRequested.emit({
+                kind: 'gitAddToGitignore',
+                projectId: row.projectId,
+                node: row.node,
+              }),
+          },
+          {
             id: 'explorer.gitHistory',
             label: 'Show History',
             icon: 'history',
+            separatorBefore: true,
             action: () =>
               this.actionRequested.emit({
                 kind: 'gitHistory',

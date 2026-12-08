@@ -125,6 +125,7 @@ export type ProjectExplorerActionKind =
   | 'showNpmScripts'
   | 'gitHistory'
   | 'gitCompareWithHead'
+  | 'gitAddToGitignore'
   | 'localHistoryShow'
   | 'localHistoryProject'
   | 'localHistoryRecentChanges'
@@ -160,6 +161,7 @@ export interface WorkspaceBackendApi {
     marks: Readonly<Record<string, DirectoryMark>>,
   ): Promise<readonly ProjectTreeNode[]>;
   createFile(path: string, content?: string): Promise<void>;
+  writeFile?(path: string, content: string): Promise<void>;
   createDirectory(path: string): Promise<void>;
   renameEntry(from: string, to: string): Promise<void>;
   copyEntry(from: string, to: string): Promise<void>;

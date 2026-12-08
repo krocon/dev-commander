@@ -7226,6 +7226,10 @@ export class SuperEditorComponent {
         ? () => this.emitTabAction('gitCompareWithHead', activeTab)
         : undefined,
       onGitCommitFile: activeTab ? () => this.emitTabAction('gitCommitFile', activeTab) : undefined,
+      onGitAddToGitignore:
+        activeTab && activeTab.title.toLowerCase() !== '.gitignore'
+          ? () => this.emitTabAction('addToIgnoreFile', activeTab, '.gitignore')
+          : undefined,
       onGitAnnotateBlame: activeTab
         ? () => {
             this.showInlineBlame.set(!this.showInlineBlame());

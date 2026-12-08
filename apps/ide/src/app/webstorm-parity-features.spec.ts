@@ -12,9 +12,11 @@ import {
   EDITOR_BACKEND_API,
   EditorMinimapComponent,
   SuperEditorComponent,
+  buildEditorContextMenu,
   buildJsDocCodeAction,
   buildJsDocInsertionAtLine,
   buildJsDocTagCompletions,
+  buildTabContextMenu,
   computeJsDocEnterAction,
   computeMinimapLayout,
   computeMinimapLineSegments,
@@ -584,6 +586,188 @@ describe('WebStorm parity features: Open In, TODO Panel, Create JSDoc, Colored M
       expect(longTop.sliderTopPx).toBe(2);
       const longBottom = computeMinimapLayout(5000, 4961, 40, 650);
       expect(longBottom.sliderTopPx + longBottom.sliderHeightPx).toBeCloseTo(648, 1);
+    });
+  });
+
+  describe('Git: Add to .gitignore with missing-file confirmation (WebStorm parity)', () => {
+    it('exposes Add to .gitignore in Project Explorer, Tab, and Editor Git submenus', async () => {
+      await TestBed.configureTestingModule({
+        imports: [ProjectExplorerComponent],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(ProjectExplorerComponent);
+      fixture.detectChanges();
+
+      const emitted: unknown[] = [];
+      fixture.componentInstance.actionRequested.subscribe((ev) => emitted.push(ev));
+
+      const fileRow = makeTreeRow({
+        isDir: false,
+        name: 'secrets.env',
+        path: '/workspace/mein-haus/secrets.env',
+        relativePath: 'secrets.env',
+      });
+      const fileMenu = fixture.componentInstance.buildContextMenuItems(fileRow);
+      const gitSubmenu = fileMenu.find((m) => m.id === 'explorer.git');
+      const addIgnoreItem = gitSubmenu?.children?.find(
+        (c) => c.id === 'explorer.gitAddToGitignore',
+      );
+      expect(addIgnoreItem?.label).toBe('Add to .gitignore');
+      expect(addIgnoreItem?.disabled).toBe(false);
+      addIgnoreItem?.action?.();
+      expect(emitted).toEqual([
+        {
+          kind: 'gitAddToGitignore',
+          projectId: fileRow.projectId,
+          node: fileRow.node,
+        },
+      ]);
+
+      // Disabled for project root (depth === 0) and for .gitignore itself.
+      const rootRow: FlatTreeRow = { ...fileRow, depth: 0 };
+      const rootGit = fixture.componentInstance
+        .buildContextMenuItems(rootRow)
+        .find((m) => m.id === 'explorer.git');
+      expect(rootGit?.children?.find((c) => c.id === 'explorer.gitAddToGitignore')?.disabled).toBe(
+        true,
+      );
+
+      const gitignoreRow = makeTreeRow({
+        isDir: false,
+        name: '.gitignore',
+        path: '/workspace/mein-haus/.gitignore',
+        relativePath: '.gitignore',
+      });
+      const giGit = fixture.componentInstance
+        .buildContextMenuItems(gitignoreRow)
+        .find((m) => m.id === 'explorer.git');
+      expect(giGit?.children?.find((c) => c.id === 'explorer.gitAddToGitignore')?.disabled).toBe(
+        true,
+      );
+
+      // Editor Tab & Editor Git submenus also expose Add to .gitignore.
+      const noop = () => undefined;
+      const tabEmits: string[] = [];
+      const tabMenu = buildTabContextMenu(
+        {
+          id: 'b1',
+          title: 'secrets.env',
+          path: '/workspace/mein-haus/secrets.env',
+          language: 'plainText',
+          dirty: false,
+          lineCount: 1,
+          lineEnding: 'lf',
+          encoding: 'utf8',
+          indentStyle: { useTabs: false, size: 2 },
+        },
+        {
+          orderedBuffers: [],
+          hasClosedTabs: false,
+          isReadOnly: false,
+          showInlineBlame: false,
+          isTabPinned: () => false,
+          hasFileTypeOverride: () => false,
+          isTabIgnoredInFile: () => false,
+          closeTab: noop,
+          closeOtherTabs: noop,
+          closeAllTabs: noop,
+          closeTabsToLeft: noop,
+          closeTabsToRight: noop,
+          closeSavedTabs: noop,
+          closeUnmodifiedTabs: noop,
+          closeIgnoredTabs: noop,
+          reopenClosedTab: noop,
+          openSplitForTab: noop,
+          splitAndMove: noop,
+          pinTab: noop,
+          toggleReadOnly: noop,
+          openFileTypePicker: noop,
+          revertFileTypeOverride: noop,
+          toggleInlineBlame: noop,
+          toggleIgnoreFileForTab: noop,
+          emitTabAction: (action, _tab, payload) => tabEmits.push(`${action}:${payload ?? ''}`),
+        },
+      );
+      const tabGitAdd = tabMenu
+        .find((i) => i.id === 'tab.git')
+        ?.children?.find((c) => c.id === 'tab.git.addToGitignore');
+      expect(tabGitAdd?.label).toBe('Add to .gitignore');
+      expect(tabGitAdd?.disabled).toBe(false);
+      tabGitAdd?.action?.();
+      expect(tabEmits).toEqual(['addToIgnoreFile:.gitignore']);
+
+      let editorAddClicked = false;
+      const edMenu = buildEditorContextMenu({
+        openPeekDefinition: noop,
+        openInlineRename: noop,
+        toggleCodeActions: noop,
+        cutSelection: noop,
+        copySelection: noop,
+        pasteFromClipboard: noop,
+        openClipboardHistory: noop,
+        compareWithClipboard: noop,
+        foldAll: noop,
+        unfoldAll: noop,
+        onGitCommitFile: noop,
+        onGitAddToGitignore: () => {
+          editorAddClicked = true;
+        },
+      });
+      const edGitAdd = edMenu
+        .find((i) => i.id === 'ed.git')
+        ?.children?.find((c) => c.id === 'ed.git.addToGitignore');
+      expect(edGitAdd?.label).toBe('Add to .gitignore');
+      edGitAdd?.action?.();
+      expect(editorAddClicked).toBe(true);
+    });
+
+    it('appends directly when .gitignore exists and asks to create .gitignore when missing', async () => {
+      await TestBed.configureTestingModule({
+        imports: [App],
+      }).compileComponents();
+
+      const fixture = TestBed.createComponent(App);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const wb = fixture.componentInstance.wb;
+      const root = wb.activeProjectRoot();
+      const gitignorePath = `${root}/.gitignore`;
+
+      // 1. Existing .gitignore: appends immediately without opening confirmation modal.
+      await wb.requestAddToIgnoreFile(`${root}/secrets.env`, 'secrets.env', 'gitIgnore');
+      expect(wb.pendingCreateIgnoreFile()).toBeNull();
+      const afterAppend = await wb.explorerService.readCurrentFileContent(gitignorePath);
+      expect(afterAppend).toContain('secrets.env\n');
+
+      // 2. Missing .gitignore: opens confirmation modal instead of silently creating it.
+      await wb.explorerService.deleteEntry(gitignorePath, true);
+      expect(await wb.explorerService.readCurrentFileContent(gitignorePath)).toBeNull();
+
+      await wb.requestAddToIgnoreFile(`${root}/tmp-cache`, 'tmp-cache', 'gitIgnore', {
+        isDir: true,
+      });
+      const pending = wb.pendingCreateIgnoreFile();
+      expect(pending).not.toBeNull();
+      expect(pending?.ignoreFileName).toBe('.gitignore');
+      expect(pending?.relativeTarget).toBe('tmp-cache/');
+      expect(await wb.explorerService.readCurrentFileContent(gitignorePath)).toBeNull();
+
+      // Cancel keeps .gitignore absent.
+      wb.cancelCreateIgnoreFile();
+      expect(wb.pendingCreateIgnoreFile()).toBeNull();
+      expect(await wb.explorerService.readCurrentFileContent(gitignorePath)).toBeNull();
+
+      // Re-trigger and confirm creates .gitignore with the directory entry.
+      await wb.requestAddToIgnoreFile(`${root}/tmp-cache`, 'tmp-cache', 'gitIgnore', {
+        isDir: true,
+      });
+      expect(wb.pendingCreateIgnoreFile()).not.toBeNull();
+      await wb.confirmCreateIgnoreFile();
+      expect(wb.pendingCreateIgnoreFile()).toBeNull();
+      const createdContent = await wb.explorerService.readCurrentFileContent(gitignorePath);
+      expect(createdContent).toBe('tmp-cache/\n');
     });
   });
 });

@@ -44,6 +44,7 @@ export interface IgnoreFileStatusDto {
   readonly ignoreFilePath: string;
   readonly fileExists: boolean;
   readonly relativeTarget: string;
+  readonly state?: 'notIgnored' | 'directEntry' | 'patternMatched' | 'explicitlyUnignored';
   readonly isIgnored: boolean;
   readonly matchedPattern?: string;
 }

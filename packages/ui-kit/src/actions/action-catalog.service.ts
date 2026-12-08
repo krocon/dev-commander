@@ -1357,6 +1357,13 @@ export const BUILTIN_ACTIONS: readonly ActionDefinition[] = [
     shortcuts: {},
   },
   {
+    id: 'git.addToGitignore',
+    title: 'Add to .gitignore',
+    category: 'Git',
+    when: 'global',
+    shortcuts: {},
+  },
+  {
     id: 'git.manageRemotes',
     title: 'Manage Remotes...',
     category: 'Git',
