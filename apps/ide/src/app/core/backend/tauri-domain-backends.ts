@@ -304,13 +304,26 @@ import {
   LspWorkspaceDiagnosticsResult,
   LspWorkspaceEdit,
   LspWorkspaceEditPreview,
+  ExternalMcpImportCandidate,
+  IdeMcpCallLogEntry,
+  IdeMcpClientConfigSnippet,
+  IdeMcpServerConfig,
+  IdeMcpServerEvent,
+  IdeMcpServerStatus,
+  McpClientEvent,
+  McpClientSnippetKind,
+  McpElicitationResponse,
   McpIdeToolDescriptor,
+  McpOAuthStartResult,
+  McpPromptGetResult,
+  McpPromptInfo,
   McpResourceContent,
   McpResourceInfo,
   McpServerConfig,
   McpServerStatus,
   McpToolCallResult,
   McpToolInfo,
+  ProjectMcpServerEntry,
   MigrationPreviewItem,
   NetworkInfo,
   ProjectMetadata,
@@ -1804,6 +1817,113 @@ export class TauriAiBackend implements AiBackendApi {
       serverId,
       uri,
       workspaceRoot,
+    });
+  }
+
+  async listMcpPrompts(serverId: string): Promise<readonly McpPromptInfo[]> {
+    return invokeCommand<McpPromptInfo[]>('mcp_list_prompts', { serverId });
+  }
+
+  async getMcpPrompt(
+    serverId: string,
+    name: string,
+    args: Record<string, unknown>,
+    workspaceRoot: string,
+  ): Promise<McpPromptGetResult> {
+    return invokeCommand<McpPromptGetResult>('mcp_get_prompt', {
+      serverId,
+      name,
+      arguments: args,
+      workspaceRoot,
+    });
+  }
+
+  async subscribeMcpClientEvents(onEvent: (event: McpClientEvent) => void): Promise<void> {
+    const channel = createIpcChannel<McpClientEvent>((event) => onEvent(event));
+    await invokeCommand<void>('mcp_subscribe_client_events', { onEvent: channel });
+  }
+
+  async respondMcpElicitation(
+    requestId: string,
+    response: McpElicitationResponse,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('mcp_respond_elicitation', { requestId, response });
+  }
+
+  async startMcpOAuth(serverId: string, workspaceRoot: string): Promise<McpOAuthStartResult> {
+    return invokeCommand<McpOAuthStartResult>('mcp_oauth_start', { serverId, workspaceRoot });
+  }
+
+  async logoutMcpOAuth(serverId: string): Promise<boolean> {
+    return invokeCommand<boolean>('mcp_oauth_logout', { serverId });
+  }
+
+  async discoverProjectMcpServers(
+    workspaceRoot: string,
+  ): Promise<readonly ProjectMcpServerEntry[]> {
+    return invokeCommand<ProjectMcpServerEntry[]>('mcp_discover_project_servers', {
+      workspaceRoot,
+    });
+  }
+
+  async approveProjectMcpServer(
+    workspaceRoot: string,
+    serverId: string,
+    signatureSha256: string,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('mcp_approve_project_server', {
+      workspaceRoot,
+      serverId,
+      signatureSha256,
+    });
+  }
+
+  async scanExternalMcpImports(): Promise<readonly ExternalMcpImportCandidate[]> {
+    return invokeCommand<ExternalMcpImportCandidate[]>('mcp_scan_external_imports');
+  }
+
+  async importExternalMcpServers(
+    candidates: readonly McpServerConfig[],
+  ): Promise<readonly McpServerConfig[]> {
+    return invokeCommand<McpServerConfig[]>('mcp_import_external_servers', { candidates });
+  }
+
+  async getIdeMcpServerStatus(): Promise<IdeMcpServerStatus> {
+    return invokeCommand<IdeMcpServerStatus>('mcp_ide_server_status');
+  }
+
+  async startIdeMcpServer(config?: IdeMcpServerConfig): Promise<IdeMcpServerStatus> {
+    return invokeCommand<IdeMcpServerStatus>('mcp_ide_server_start', { config: config ?? null });
+  }
+
+  async stopIdeMcpServer(): Promise<IdeMcpServerStatus> {
+    return invokeCommand<IdeMcpServerStatus>('mcp_ide_server_stop');
+  }
+
+  async setIdeMcpServerWriteTools(enabled: boolean): Promise<IdeMcpServerStatus> {
+    return invokeCommand<IdeMcpServerStatus>('mcp_ide_server_set_write_tools', { enabled });
+  }
+
+  async subscribeIdeMcpServerEvents(
+    onEvent: (event: IdeMcpServerEvent) => void,
+  ): Promise<IdeMcpServerStatus> {
+    const channel = createIpcChannel<IdeMcpServerEvent>((event) => onEvent(event));
+    return invokeCommand<IdeMcpServerStatus>('mcp_ide_server_subscribe', { onEvent: channel });
+  }
+
+  async getIdeMcpServerCallLog(): Promise<readonly IdeMcpCallLogEntry[]> {
+    return invokeCommand<IdeMcpCallLogEntry[]>('mcp_ide_server_call_log');
+  }
+
+  async respondIdeMcpApproval(requestId: string, approved: boolean): Promise<boolean> {
+    return invokeCommand<boolean>('mcp_ide_server_respond_approval', { requestId, approved });
+  }
+
+  async getIdeMcpClientConfigSnippet(
+    clientKind: McpClientSnippetKind,
+  ): Promise<IdeMcpClientConfigSnippet> {
+    return invokeCommand<IdeMcpClientConfigSnippet>('mcp_ide_server_client_config', {
+      clientKind,
     });
   }
 }

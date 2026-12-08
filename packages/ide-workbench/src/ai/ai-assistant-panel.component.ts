@@ -7,6 +7,9 @@ import {
   CliAgentLaunchRequest,
   CliAgentProfile,
   ContextItem,
+  McpAuthKind,
+  McpPromptInfo,
+  McpTransportKind,
   ModelCatalogEntry,
   QuickAiActionKind,
   ThinkingEffort,
@@ -676,9 +679,24 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
         >
           <header class="dc-ai-mcp-header">
             <span class="dc-ai-title">MCP Servers &amp; IDE Context Opt-In</span>
-            <button type="button" class="dc-ai-mini-btn" (click)="toggleAddMcpForm()">
-              {{ addMcpFormOpen() ? 'Cancel' : '+ Add Server' }}
-            </button>
+            <div class="dc-ai-mcp-controls">
+              <button
+                type="button"
+                class="dc-ai-mini-btn"
+                id="dc-mcp-scan-imports-btn"
+                (click)="scanExternalImports()"
+              >
+                Import Claude/Cursor
+              </button>
+              <button
+                type="button"
+                class="dc-ai-mini-btn"
+                id="dc-mcp-add-server-toggle"
+                (click)="toggleAddMcpForm()"
+              >
+                {{ addMcpFormOpen() ? 'Cancel' : '+ Add Server' }}
+              </button>
+            </div>
           </header>
 
           @if (addMcpFormOpen()) {
@@ -692,45 +710,191 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                 [value]="newMcpName()"
                 (input)="onMcpField('name', $event)"
               />
-              <label class="dc-sr-only" for="dc-mcp-cmd">Command</label>
-              <input
-                id="dc-mcp-cmd"
-                type="text"
-                class="dc-ai-input"
-                placeholder="Command (e.g. npx)"
-                [value]="newMcpCommand()"
-                (input)="onMcpField('command', $event)"
-              />
-              <label class="dc-sr-only" for="dc-mcp-args">Arguments</label>
-              <input
-                id="dc-mcp-args"
-                type="text"
-                class="dc-ai-input"
-                placeholder="Space-separated args (never raw API keys)"
-                [value]="newMcpArgs()"
-                (input)="onMcpField('args', $event)"
-              />
-              <button type="submit" class="dc-ai-btn-primary">Save Server</button>
+              <label class="dc-sr-only" for="dc-mcp-transport">Transport</label>
+              <select
+                id="dc-mcp-transport"
+                class="dc-ai-select"
+                [value]="newMcpTransport()"
+                (change)="onMcpTransportChange($event)"
+              >
+                <option value="stdio">Stdio (local process)</option>
+                <option value="streamableHttp">Streamable HTTP (remote / loopback)</option>
+              </select>
+              @if (newMcpTransport() === 'stdio') {
+                <label class="dc-sr-only" for="dc-mcp-cmd">Command</label>
+                <input
+                  id="dc-mcp-cmd"
+                  type="text"
+                  class="dc-ai-input"
+                  placeholder="Command (e.g. npx)"
+                  [value]="newMcpCommand()"
+                  (input)="onMcpField('command', $event)"
+                />
+                <label class="dc-sr-only" for="dc-mcp-args">Arguments</label>
+                <input
+                  id="dc-mcp-args"
+                  type="text"
+                  class="dc-ai-input"
+                  placeholder="Space-separated args (use \${ENV_VAR}, never raw keys)"
+                  [value]="newMcpArgs()"
+                  (input)="onMcpField('args', $event)"
+                />
+              } @else {
+                <label class="dc-sr-only" for="dc-mcp-url">Server URL</label>
+                <input
+                  id="dc-mcp-url"
+                  type="url"
+                  class="dc-ai-input"
+                  placeholder="https://mcp.example.com/mcp or http://127.0.0.1:PORT/mcp"
+                  [value]="newMcpUrl()"
+                  (input)="onMcpField('url', $event)"
+                />
+                <label class="dc-sr-only" for="dc-mcp-auth">Authentication</label>
+                <select
+                  id="dc-mcp-auth"
+                  class="dc-ai-select"
+                  [value]="newMcpAuthKind()"
+                  (change)="onMcpAuthChange($event)"
+                >
+                  <option value="none">No Auth / Custom Headers</option>
+                  <option value="bearer">Bearer Token (from Env/Keychain)</option>
+                  <option value="oAuth2">OAuth 2.1 + PKCE (Browser Flow)</option>
+                </select>
+                @if (newMcpAuthKind() === 'bearer') {
+                  <label class="dc-sr-only" for="dc-mcp-bearer-env">Bearer Env Var</label>
+                  <input
+                    id="dc-mcp-bearer-env"
+                    type="text"
+                    class="dc-ai-input"
+                    placeholder="Env var or Keychain name (e.g. GITHUB_MCP_TOKEN)"
+                    [value]="newMcpBearerEnv()"
+                    (input)="onMcpField('bearerEnv', $event)"
+                  />
+                }
+                <label class="dc-sr-only" for="dc-mcp-headers">Custom Headers</label>
+                <input
+                  id="dc-mcp-headers"
+                  type="text"
+                  class="dc-ai-input"
+                  placeholder="Headers: X-Custom: value; X-Token: \${MY_TOKEN}"
+                  [value]="newMcpHeaders()"
+                  (input)="onMcpField('headers', $event)"
+                />
+              }
+              <button type="submit" id="dc-mcp-save-server-btn" class="dc-ai-btn-primary">
+                Save Server
+              </button>
             </form>
+          }
+
+          @if (ai.externalMcpImports().length > 0) {
+            <div class="dc-ai-mcp-import-box" id="dc-mcp-import-preview">
+              <div class="dc-ai-mcp-title-line">
+                <strong>Import Preview ({{ ai.externalMcpImports().length }})</strong>
+                <button
+                  type="button"
+                  class="dc-ai-mini-btn primary"
+                  (click)="confirmExternalImports()"
+                >
+                  Import Selected
+                </button>
+              </div>
+              @for (cand of ai.externalMcpImports(); track cand.config.id) {
+                <div class="dc-ai-mcp-row">
+                  <span>
+                    <strong>{{ cand.config.name }}</strong>
+                    <span class="dc-ai-muted"> ({{ cand.source }})</span>
+                  </span>
+                  <code class="dc-ai-mcp-cmd">
+                    {{ cand.config.url || cand.config.command + ' ' + cand.config.args.join(' ') }}
+                  </code>
+                </div>
+              }
+            </div>
+          }
+
+          @if (ai.projectMcpServers().length > 0) {
+            <div class="dc-ai-mcp-list" id="dc-mcp-project-servers">
+              <span class="dc-ai-bar-label">
+                Project MCP Servers (.mcp.json / .vscode/mcp.json)
+              </span>
+              @for (entry of ai.projectMcpServers(); track entry.config.id) {
+                @let pStatus = ai.mcpStatusFor(entry.config.id);
+                <div class="dc-ai-mcp-row">
+                  <div class="dc-ai-mcp-info">
+                    <div class="dc-ai-mcp-title-line">
+                      <strong>{{ entry.config.name }}</strong>
+                      <span class="dc-ai-muted">({{ entry.sourceFile }})</span>
+                      <span
+                        class="dc-ai-mcp-health"
+                        [attr.data-health]="pStatus?.health ?? 'stopped'"
+                      >
+                        {{ pStatus?.health ?? (entry.approved ? 'approved' : 'needs approval') }}
+                      </span>
+                    </div>
+                    <code class="dc-ai-mcp-cmd">
+                      {{
+                        entry.config.url || entry.config.command + ' ' + entry.config.args.join(' ')
+                      }}
+                    </code>
+                  </div>
+                  <div class="dc-ai-mcp-controls">
+                    @if (!entry.workspaceTrusted) {
+                      <span class="dc-ai-muted">Blocked in Restricted Mode</span>
+                    } @else if (!entry.approved) {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn primary"
+                        (click)="ai.approveProjectMcpServer(entry)"
+                      >
+                        Approve Server
+                      </button>
+                    } @else if (pStatus?.health === 'running') {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn"
+                        (click)="ai.stopMcpServer(entry.config.id)"
+                      >
+                        Stop
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn primary"
+                        (click)="ai.startMcpServer(entry.config.id)"
+                      >
+                        Start
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
           }
 
           <div class="dc-ai-mcp-list">
             @for (srv of ai.mcpServers(); track srv.id) {
               @let status = ai.mcpStatusFor(srv.id);
-              <div class="dc-ai-mcp-row">
+              @let srvPrompts = ai.mcpPromptsByServer()[srv.id] ?? [];
+              @let srvResources = ai.mcpResourcesByServer()[srv.id] ?? [];
+              <div class="dc-ai-mcp-row" [attr.data-mcp-server-id]="srv.id">
                 <div class="dc-ai-mcp-info">
                   <div class="dc-ai-mcp-title-line">
                     <strong>{{ srv.name }}</strong>
                     <span class="dc-ai-mcp-health" [attr.data-health]="status?.health ?? 'stopped'">
                       {{ status?.health ?? 'stopped' }}
                       @if (status && status.health === 'running') {
-                        ({{ status.toolCount }} tools)
+                        ({{ status.toolCount }} tools, {{ status.promptCount ?? 0 }} prompts,
+                        {{ status.resourceCount }} res)
                       }
                     </span>
+                    @if (status?.protocolVersion; as pv) {
+                      <span class="dc-ai-muted">v{{ pv }}</span>
+                    }
                   </div>
                   <code class="dc-ai-mcp-cmd">
                     {{
-                      srv.transport === 'sse' && srv.url
+                      (srv.transport === 'sse' || srv.transport === 'streamableHttp') && srv.url
                         ? srv.url
                         : srv.command + ' ' + srv.args.join(' ')
                     }}
@@ -750,6 +914,20 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                     >
                       Start
                     </button>
+                  }
+                  @if (srv.authKind === 'oAuth2') {
+                    <button type="button" class="dc-ai-mini-btn" (click)="connectMcpOAuth(srv.id)">
+                      {{ status?.oauthAuthenticated ? 'Reconnect OAuth' : 'Connect OAuth' }}
+                    </button>
+                    @if (status?.oauthAuthenticated) {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn"
+                        (click)="ai.logoutMcpOAuth(srv.id)"
+                      >
+                        Sign Out
+                      </button>
+                    }
                   }
                   <label class="dc-ai-check">
                     <input
@@ -776,6 +954,36 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
                     Remove
                   </button>
                 </div>
+                @if (srvResources.length > 0) {
+                  <div class="dc-ai-mcp-controls">
+                    <span class="dc-ai-muted">Resources:</span>
+                    @for (res of srvResources; track res.uri) {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn"
+                        [title]="res.uri"
+                        (click)="attachMcpResource(srv.id, res.uri, res.name)"
+                      >
+                        + {{ res.name }}
+                      </button>
+                    }
+                  </div>
+                }
+                @if (srvPrompts.length > 0) {
+                  <div class="dc-ai-mcp-controls">
+                    <span class="dc-ai-muted">Prompts:</span>
+                    @for (pr of srvPrompts; track pr.name) {
+                      <button
+                        type="button"
+                        class="dc-ai-mini-btn"
+                        [title]="pr.description ?? pr.name"
+                        (click)="applyMcpPromptSlash(pr)"
+                      >
+                        /{{ pr.name }}
+                      </button>
+                    }
+                  </div>
+                }
               </div>
             }
           </div>
@@ -804,6 +1012,27 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
 
       <!-- Prompt Composer -->
       <form class="dc-ai-composer" (submit)="submitPrompt($event)">
+        @if (matchingSlashPrompts().length > 0) {
+          <div
+            id="dc-ai-slash-menu"
+            class="dc-ai-slash-menu"
+            role="listbox"
+            aria-label="MCP Prompt Slash Commands"
+          >
+            @for (pr of matchingSlashPrompts(); track pr.serverId + ':' + pr.name) {
+              <button
+                type="button"
+                role="option"
+                class="dc-ai-slash-item"
+                [attr.data-mcp-prompt]="pr.name"
+                (click)="applyMcpPromptSlash(pr)"
+              >
+                <code>/mcp:{{ pr.serverId }}:{{ pr.name }}</code>
+                <span class="dc-ai-muted">{{ pr.description ?? pr.title ?? 'MCP prompt' }}</span>
+              </button>
+            }
+          </div>
+        }
         <label class="dc-sr-only" for="dc-ai-prompt-input">Ask AI Assistant</label>
         <textarea
           id="dc-ai-prompt-input"
@@ -1616,6 +1845,48 @@ const QUICK_ACTIONS: readonly QuickActionDescriptor[] = [
       border-color: var(--dc-danger);
       color: var(--dc-danger);
     }
+
+    .dc-ai-mcp-import-box {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-accent);
+      background: var(--dc-bg-surface);
+    }
+
+    .dc-ai-slash-menu {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 4px;
+      max-height: 140px;
+      overflow-y: auto;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border);
+      background: var(--dc-bg-elevated);
+    }
+
+    .dc-ai-slash-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px;
+      border: none;
+      border-radius: var(--dc-radius-sm);
+      background: transparent;
+      color: var(--dc-text);
+      font-size: 11px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dc-ai-slash-item:hover,
+    .dc-ai-slash-item:focus-visible {
+      background: var(--dc-bg-selected);
+    }
   `,
 })
 export class AiAssistantPanelComponent {
@@ -1642,9 +1913,32 @@ export class AiAssistantPanelComponent {
   protected readonly apiKeyVisible = signal<boolean>(false);
   protected readonly addMcpFormOpen = signal<boolean>(false);
   protected readonly newMcpName = signal<string>('');
+  protected readonly newMcpTransport = signal<McpTransportKind>('stdio');
   protected readonly newMcpCommand = signal<string>('');
   protected readonly newMcpArgs = signal<string>('');
+  protected readonly newMcpUrl = signal<string>('');
+  protected readonly newMcpAuthKind = signal<McpAuthKind>('none');
+  protected readonly newMcpBearerEnv = signal<string>('');
+  protected readonly newMcpHeaders = signal<string>('');
   protected readonly copyFeedback = signal<string | null>(null);
+
+  protected readonly matchingSlashPrompts = computed<readonly McpPromptInfo[]>(() => {
+    const draft = this.draftPrompt().trim();
+    if (!draft.startsWith('/')) {
+      return [];
+    }
+    const query = draft.slice(1).toLowerCase();
+    const prompts = this.ai.allMcpPrompts();
+    if (!query || query === 'mcp' || query === 'mcp:') {
+      return prompts.slice(0, 10);
+    }
+    return prompts
+      .filter((p) => {
+        const full = `mcp:${p.serverId}:${p.name}`.toLowerCase();
+        return full.includes(query) || p.name.toLowerCase().includes(query);
+      })
+      .slice(0, 10);
+  });
 
   protected readonly consoleUrlForActiveProvider = computed<string | null>(() => {
     const provider = this.ai.activeProvider();
@@ -1998,39 +2292,139 @@ export class AiAssistantPanelComponent {
     this.addMcpFormOpen.update((open) => !open);
   }
 
-  protected onMcpField(field: 'name' | 'command' | 'args', event: Event): void {
+  protected onMcpTransportChange(event: Event): void {
+    this.newMcpTransport.set((event.target as HTMLSelectElement).value as McpTransportKind);
+  }
+
+  protected onMcpAuthChange(event: Event): void {
+    this.newMcpAuthKind.set((event.target as HTMLSelectElement).value as McpAuthKind);
+  }
+
+  protected onMcpField(
+    field: 'name' | 'command' | 'args' | 'url' | 'bearerEnv' | 'headers',
+    event: Event,
+  ): void {
     const value = (event.target as HTMLInputElement).value;
     if (field === 'name') {
       this.newMcpName.set(value);
     } else if (field === 'command') {
       this.newMcpCommand.set(value);
-    } else {
+    } else if (field === 'args') {
       this.newMcpArgs.set(value);
+    } else if (field === 'url') {
+      this.newMcpUrl.set(value);
+    } else if (field === 'bearerEnv') {
+      this.newMcpBearerEnv.set(value);
+    } else {
+      this.newMcpHeaders.set(value);
     }
   }
 
   protected async submitAddMcpServer(event: Event): Promise<void> {
     event.preventDefault();
     const name = this.newMcpName().trim();
-    const command = this.newMcpCommand().trim();
-    if (!name || !command) {
+    const transport = this.newMcpTransport();
+    if (!name) {
       return;
     }
-    const args = this.newMcpArgs()
-      .split(/\s+/)
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0);
-    await this.ai.addMcpServer(name, command, args);
+    if (transport === 'stdio') {
+      const command = this.newMcpCommand().trim();
+      if (!command) {
+        return;
+      }
+      const args = this.newMcpArgs()
+        .split(/\s+/)
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      await this.ai.addMcpServerFull({ name, transport, command, args });
+    } else {
+      const url = this.newMcpUrl().trim();
+      if (!url) {
+        return;
+      }
+      const headers: Record<string, string> = {};
+      for (const pair of this.newMcpHeaders().split(';')) {
+        const idx = pair.indexOf(':');
+        if (idx > 0) {
+          const k = pair.slice(0, idx).trim();
+          const v = pair.slice(idx + 1).trim();
+          if (k && v) {
+            headers[k] = v;
+          }
+        }
+      }
+      await this.ai.addMcpServerFull({
+        name,
+        transport,
+        url,
+        headers,
+        authKind: this.newMcpAuthKind(),
+        bearerTokenEnvVar: this.newMcpBearerEnv().trim() || null,
+      });
+    }
     this.newMcpName.set('');
     this.newMcpCommand.set('');
     this.newMcpArgs.set('');
+    this.newMcpUrl.set('');
+    this.newMcpBearerEnv.set('');
+    this.newMcpHeaders.set('');
     this.addMcpFormOpen.set(false);
+  }
+
+  protected async connectMcpOAuth(serverId: string): Promise<void> {
+    const res = await this.ai.startMcpOAuth(serverId);
+    if (res?.authorizationUrl) {
+      this.openExternalUrl.emit(res.authorizationUrl);
+    }
+  }
+
+  protected async scanExternalImports(): Promise<void> {
+    await this.ai.scanExternalMcpImports();
+  }
+
+  protected async confirmExternalImports(): Promise<void> {
+    const toImport = this.ai
+      .externalMcpImports()
+      .filter((c) => !c.alreadyConfigured)
+      .map((c) => c.config);
+    await this.ai.importExternalMcpServers(toImport);
+  }
+
+  protected async attachMcpResource(serverId: string, uri: string, name: string): Promise<void> {
+    const content = await this.ai.readMcpResourceContent(serverId, uri);
+    if (content) {
+      this.ai.addContextItem('openFile', `@mcp:${name}`, content.text, uri, true);
+    }
+  }
+
+  protected async applyMcpPromptSlash(prompt: McpPromptInfo): Promise<void> {
+    const result = await this.ai.executeMcpPrompt(prompt.serverId, prompt.name, {});
+    if (result && result.messages.length > 0) {
+      const rendered = result.messages.map((m) => m.text).join('\n\n');
+      this.draftPrompt.set(rendered);
+    }
   }
 
   private async sendDraft(): Promise<void> {
     const prompt = this.draftPrompt().trim();
     if (!prompt) {
       return;
+    }
+    if (prompt.startsWith('/')) {
+      const token = prompt.split(/\s+/)[0].slice(1);
+      const matched = this.ai.allMcpPrompts().find((p) => {
+        const qualified = `mcp:${p.serverId}:${p.name}`;
+        return token === qualified || token === p.name;
+      });
+      if (matched) {
+        const result = await this.ai.executeMcpPrompt(matched.serverId, matched.name, {});
+        if (result && result.messages.length > 0) {
+          const expanded = result.messages.map((m) => m.text).join('\n\n');
+          this.draftPrompt.set('');
+          await this.ai.sendMessage(expanded);
+          return;
+        }
+      }
     }
     this.draftPrompt.set('');
     await this.ai.sendMessage(prompt);

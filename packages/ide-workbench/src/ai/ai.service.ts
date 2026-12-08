@@ -20,16 +20,35 @@ import {
   ContextItem,
   ContextItemKind,
   DiscoveredModelsResult,
+  ExternalMcpImportCandidate,
+  IdeMcpApprovalRequest,
+  IdeMcpCallLogEntry,
+  IdeMcpClientConfigSnippet,
+  IdeMcpServerConfig,
+  IdeMcpServerEvent,
+  IdeMcpServerStatus,
   InlineCodeProposal,
   InlineCompletionMode,
   InlineCompletionRequest,
   InlineCompletionResponse,
   LocalFimModelInfo,
+  McpAuthKind,
+  McpClientEvent,
+  McpClientSnippetKind,
+  McpElicitationRequest,
+  McpElicitationResponse,
   McpIdeToolDescriptor,
+  McpOAuthStartResult,
+  McpPromptGetResult,
+  McpPromptInfo,
+  McpResourceContent,
+  McpResourceInfo,
   McpServerConfig,
   McpServerStatus,
   McpToolInfo,
+  McpTransportKind,
   ModelCatalogEntry,
+  ProjectMcpServerEntry,
   QuickAiActionKind,
   ThinkingConfig,
   ThinkingEffort,
@@ -596,6 +615,37 @@ export class BrowserAiBackendFake implements AiBackendApi {
     return optIn ? [...DEFAULT_IDE_MCP_TOOLS] : [];
   }
 
+  async getIdeMcpServerStatus(): Promise<IdeMcpServerStatus> {
+    return {
+      running: false,
+      port: null,
+      url: null,
+      protocolVersion: '2025-11-25',
+      allowWriteTools: false,
+      lockfilePath: null,
+      exposedToolCount: 18,
+      connectedClients: [],
+      totalCalls: 0,
+    };
+  }
+
+  async getIdeMcpClientConfigSnippet(
+    clientKind: McpClientSnippetKind,
+  ): Promise<IdeMcpClientConfigSnippet> {
+    return {
+      clientKind,
+      title: 'Dev Commander IDE MCP',
+      targetPathHint: '.mcp.json',
+      format: 'json',
+      content: JSON.stringify(
+        { mcpServers: { 'dev-commander': { command: 'dc', args: ['mcp'] } } },
+        null,
+        2,
+      ),
+      notes: 'Requires Dev Commander desktop runtime to host the local loopback MCP server.',
+    };
+  }
+
   private composeReply(
     providerLabel: string,
     model: string,
@@ -676,6 +726,7 @@ export class AiAssistantService {
   private activeAbortController: AbortController | null = null;
   private idCounter = 1;
   private credentialEpoch = 0;
+  private mcpServersEpoch = 0;
 
   private get backend(): AiBackendApi {
     return this.injectedBackend ?? this.fallbackBackend;
@@ -720,7 +771,49 @@ export class AiAssistantService {
   private readonly mcpToolsByServerSignal = signal<
     Readonly<Record<string, readonly McpToolInfo[]>>
   >({});
+  private readonly mcpPromptsByServerSignal = signal<
+    Readonly<Record<string, readonly McpPromptInfo[]>>
+  >({});
+  private readonly mcpResourcesByServerSignal = signal<
+    Readonly<Record<string, readonly McpResourceInfo[]>>
+  >({});
   private readonly exposedIdeToolsSignal = signal<readonly McpIdeToolDescriptor[]>([]);
+  private readonly ideMcpStatusSignal = signal<IdeMcpServerStatus>({
+    running: false,
+    port: null,
+    url: null,
+    protocolVersion: '2025-11-25',
+    allowWriteTools: false,
+    lockfilePath: null,
+    exposedToolCount: 18,
+    connectedClients: [],
+    totalCalls: 0,
+  });
+  private readonly ideMcpCallLogSignal = signal<readonly IdeMcpCallLogEntry[]>([]);
+  private readonly pendingIdeMcpApprovalSignal = signal<IdeMcpApprovalRequest | null>(null);
+  private readonly pendingMcpElicitationSignal = signal<McpElicitationRequest | null>(null);
+  private readonly ideMcpSnippetSignal = signal<IdeMcpClientConfigSnippet | null>(null);
+  private readonly projectMcpServersSignal = signal<readonly ProjectMcpServerEntry[]>([]);
+  private readonly externalMcpImportsSignal = signal<readonly ExternalMcpImportCandidate[]>([]);
+  private readonly lastOAuthStartSignal = signal<McpOAuthStartResult | null>(null);
+  private readonly ideMcpOpenFileEventSignal = signal<{
+    readonly path: string;
+    readonly line?: number | null;
+    readonly column?: number | null;
+    readonly seq: number;
+  } | null>(null);
+  private readonly ideMcpShowDiffEventSignal = signal<{
+    readonly title: string;
+    readonly leftLabel: string;
+    readonly rightLabel: string;
+    readonly leftContent: string;
+    readonly rightContent: string;
+    readonly filePath?: string | null;
+    readonly seq: number;
+  } | null>(null);
+  private ideMcpEventsSubscribed = false;
+  private mcpClientEventsSubscribed = false;
+  private ideMcpUiEventSeq = 0;
   private readonly claudeAuthStatusSignal = signal<CliAuthStatus | null>(null);
   private readonly claudeAuthBusySignal = signal<boolean>(false);
   private readonly keychainBusySignal = signal<boolean>(false);
@@ -756,7 +849,22 @@ export class AiAssistantService {
   readonly mcpServers = this.mcpServersSignal.asReadonly();
   readonly mcpStatuses = this.mcpStatusesSignal.asReadonly();
   readonly mcpToolsByServer = this.mcpToolsByServerSignal.asReadonly();
+  readonly mcpPromptsByServer = this.mcpPromptsByServerSignal.asReadonly();
+  readonly mcpResourcesByServer = this.mcpResourcesByServerSignal.asReadonly();
+  readonly allMcpPrompts = computed<readonly McpPromptInfo[]>(() =>
+    Object.values(this.mcpPromptsByServerSignal()).flat(),
+  );
   readonly exposedIdeTools = this.exposedIdeToolsSignal.asReadonly();
+  readonly ideMcpStatus = this.ideMcpStatusSignal.asReadonly();
+  readonly ideMcpCallLog = this.ideMcpCallLogSignal.asReadonly();
+  readonly pendingIdeMcpApproval = this.pendingIdeMcpApprovalSignal.asReadonly();
+  readonly pendingMcpElicitation = this.pendingMcpElicitationSignal.asReadonly();
+  readonly ideMcpSnippet = this.ideMcpSnippetSignal.asReadonly();
+  readonly projectMcpServers = this.projectMcpServersSignal.asReadonly();
+  readonly externalMcpImports = this.externalMcpImportsSignal.asReadonly();
+  readonly lastOAuthStart = this.lastOAuthStartSignal.asReadonly();
+  readonly ideMcpOpenFileEvent = this.ideMcpOpenFileEventSignal.asReadonly();
+  readonly ideMcpShowDiffEvent = this.ideMcpShowDiffEventSignal.asReadonly();
   readonly claudeAuthStatus = this.claudeAuthStatusSignal.asReadonly();
   readonly claudeAuthBusy = this.claudeAuthBusySignal.asReadonly();
   readonly keychainBusy = this.keychainBusySignal.asReadonly();
@@ -953,6 +1061,7 @@ export class AiAssistantService {
     this.workspaceRootSignal.set(workspaceRoot);
     this.errorMessageSignal.set(null);
     const epoch = ++this.credentialEpoch;
+    const mcpEpoch = this.mcpServersEpoch;
     try {
       const [providers, cliAgents, rulesBundle, mcpServers, claudeAuth] = await Promise.all([
         this.backend.listProviders(),
@@ -992,9 +1101,14 @@ export class AiAssistantService {
 
       this.cliAgentsSignal.set(cliAgents);
       this.replaceProjectRulesContext(rulesBundle.items);
-      this.mcpServersSignal.set(mcpServers);
+      if (mcpEpoch === this.mcpServersEpoch) {
+        this.mcpServersSignal.set(mcpServers);
+      }
       await this.refreshExposedIdeTools();
       await this.refreshMcpStatuses();
+      await this.ensureMcpEventSubscriptions();
+      await this.refreshIdeMcpState();
+      await this.refreshProjectMcpServers();
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
     }
@@ -1706,18 +1820,50 @@ export class AiAssistantService {
   }
 
   async addMcpServer(name: string, command: string, args: readonly string[]): Promise<void> {
-    const trimmedName = name.trim();
-    const trimmedCmd = command.trim();
-    if (!trimmedName || !trimmedCmd) {
+    await this.addMcpServerFull({
+      name,
+      transport: 'stdio',
+      command,
+      args,
+    });
+  }
+
+  async addMcpServerFull(spec: {
+    readonly name: string;
+    readonly transport: McpTransportKind;
+    readonly command?: string;
+    readonly args?: readonly string[];
+    readonly url?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly authKind?: McpAuthKind;
+    readonly bearerTokenEnvVar?: string | null;
+  }): Promise<void> {
+    const trimmedName = spec.name.trim();
+    if (!trimmedName) {
+      return;
+    }
+    const isHttp = spec.transport === 'streamableHttp' || spec.transport === 'sse';
+    const trimmedCmd = (spec.command ?? '').trim();
+    const trimmedUrl = (spec.url ?? '').trim();
+    if (!isHttp && !trimmedCmd) {
+      return;
+    }
+    if (isHttp && !trimmedUrl) {
       return;
     }
     const server: McpServerConfig = {
       id: this.nextId('mcp'),
       name: trimmedName,
-      command: trimmedCmd,
-      args: args.map((a) => a.trim()).filter((a) => a.length > 0),
+      command: isHttp ? '' : trimmedCmd,
+      args: isHttp ? [] : (spec.args ?? []).map((a) => a.trim()).filter((a) => a.length > 0),
       enabled: true,
       exposeIdeContextOptIn: false,
+      transport: spec.transport,
+      url: isHttp ? trimmedUrl : null,
+      headers: spec.headers && Object.keys(spec.headers).length > 0 ? spec.headers : undefined,
+      authKind: spec.authKind ?? 'none',
+      bearerTokenEnvVar: spec.bearerTokenEnvVar?.trim() || null,
+      source: 'user',
     };
     await this.persistMcpServers([...this.mcpServersSignal(), server]);
   }
@@ -1744,8 +1890,16 @@ export class AiAssistantService {
         const tools = await this.backend.listMcpTools(serverId).catch(() => []);
         this.mcpToolsByServerSignal.update((map) => ({ ...map, [serverId]: tools }));
       }
+      if (this.backend.listMcpPrompts) {
+        const prompts = await this.backend.listMcpPrompts(serverId).catch(() => []);
+        this.mcpPromptsByServerSignal.update((map) => ({ ...map, [serverId]: prompts }));
+      }
+      if (this.backend.listMcpResources) {
+        const resources = await this.backend.listMcpResources(serverId).catch(() => []);
+        this.mcpResourcesByServerSignal.update((map) => ({ ...map, [serverId]: resources }));
+      }
       this.statusMessageSignal.set(
-        `MCP server "${status.serverName ?? serverId}" running (${status.toolCount} tools).`,
+        `MCP server "${status.serverName ?? serverId}" running (${status.toolCount} tools, ${status.promptCount ?? 0} prompts).`,
       );
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
@@ -1765,10 +1919,348 @@ export class AiAssistantService {
         delete copy[serverId];
         return copy;
       });
+      this.mcpPromptsByServerSignal.update((map) => {
+        const copy = { ...map };
+        delete copy[serverId];
+        return copy;
+      });
+      this.mcpResourcesByServerSignal.update((map) => {
+        const copy = { ...map };
+        delete copy[serverId];
+        return copy;
+      });
       await this.refreshMcpStatuses();
       this.statusMessageSignal.set(`MCP server "${serverId}" stopped.`);
     } catch (err) {
       this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async ensureMcpEventSubscriptions(): Promise<void> {
+    if (!this.ideMcpEventsSubscribed && this.backend.subscribeIdeMcpServerEvents) {
+      this.ideMcpEventsSubscribed = true;
+      try {
+        const initial = await this.backend.subscribeIdeMcpServerEvents((event) => {
+          this.handleIdeMcpServerEvent(event);
+        });
+        this.ideMcpStatusSignal.set(initial);
+      } catch {
+        this.ideMcpEventsSubscribed = false;
+      }
+    }
+    if (!this.mcpClientEventsSubscribed && this.backend.subscribeMcpClientEvents) {
+      this.mcpClientEventsSubscribed = true;
+      try {
+        await this.backend.subscribeMcpClientEvents((event) => {
+          this.handleMcpClientEvent(event);
+        });
+      } catch {
+        this.mcpClientEventsSubscribed = false;
+      }
+    }
+  }
+
+  private handleIdeMcpServerEvent(event: IdeMcpServerEvent): void {
+    switch (event.kind) {
+      case 'statusChanged':
+        this.ideMcpStatusSignal.set(event.status);
+        break;
+      case 'callLogged':
+        this.ideMcpCallLogSignal.update((existing) => [event.entry, ...existing].slice(0, 200));
+        void this.refreshIdeMcpStatusOnly();
+        break;
+      case 'approvalRequested':
+        this.pendingIdeMcpApprovalSignal.set(event.request);
+        break;
+      case 'openFileRequested':
+        this.ideMcpOpenFileEventSignal.set({
+          path: event.path,
+          line: event.line ?? null,
+          column: event.column ?? null,
+          seq: ++this.ideMcpUiEventSeq,
+        });
+        break;
+      case 'showDiffRequested':
+        this.ideMcpShowDiffEventSignal.set({
+          title: event.title,
+          leftLabel: event.leftLabel,
+          rightLabel: event.rightLabel,
+          leftContent: event.leftContent,
+          rightContent: event.rightContent,
+          filePath: event.filePath ?? null,
+          seq: ++this.ideMcpUiEventSeq,
+        });
+        break;
+    }
+  }
+
+  private handleMcpClientEvent(event: McpClientEvent): void {
+    switch (event.kind) {
+      case 'toolsListChanged':
+        this.mcpToolsByServerSignal.update((map) => ({
+          ...map,
+          [event.serverId]: event.tools,
+        }));
+        break;
+      case 'promptsListChanged':
+        this.mcpPromptsByServerSignal.update((map) => ({
+          ...map,
+          [event.serverId]: event.prompts,
+        }));
+        break;
+      case 'resourcesListChanged':
+        this.mcpResourcesByServerSignal.update((map) => ({
+          ...map,
+          [event.serverId]: event.resources,
+        }));
+        break;
+      case 'elicitationRequested':
+        this.pendingMcpElicitationSignal.set(event.request);
+        break;
+      case 'serverStatusChanged':
+        this.mcpStatusesSignal.update((existing) => {
+          const rest = existing.filter((s) => s.serverId !== event.status.serverId);
+          return [...rest, event.status].sort((a, b) => a.serverId.localeCompare(b.serverId));
+        });
+        break;
+    }
+  }
+
+  private async refreshIdeMcpStatusOnly(): Promise<void> {
+    if (!this.backend.getIdeMcpServerStatus) {
+      return;
+    }
+    try {
+      const status = await this.backend.getIdeMcpServerStatus();
+      this.ideMcpStatusSignal.set(status);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }
+
+  async refreshIdeMcpState(): Promise<void> {
+    await this.refreshIdeMcpStatusOnly();
+    if (this.backend.getIdeMcpServerCallLog) {
+      try {
+        const log = await this.backend.getIdeMcpServerCallLog();
+        this.ideMcpCallLogSignal.set(log);
+      } catch {
+        // ignore transient refresh failure
+      }
+    }
+  }
+
+  async startIdeMcpServer(config?: IdeMcpServerConfig): Promise<void> {
+    if (!this.backend.startIdeMcpServer) {
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const status = await this.backend.startIdeMcpServer(config);
+      this.ideMcpStatusSignal.set(status);
+      this.statusMessageSignal.set(
+        status.port
+          ? `IDE MCP Server listening on 127.0.0.1:${status.port}.`
+          : 'IDE MCP Server started.',
+      );
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async stopIdeMcpServer(): Promise<void> {
+    if (!this.backend.stopIdeMcpServer) {
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const status = await this.backend.stopIdeMcpServer();
+      this.ideMcpStatusSignal.set(status);
+      this.statusMessageSignal.set('IDE MCP Server stopped.');
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async setIdeMcpWriteTools(enabled: boolean): Promise<void> {
+    if (!this.backend.setIdeMcpServerWriteTools) {
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const status = await this.backend.setIdeMcpServerWriteTools(enabled);
+      this.ideMcpStatusSignal.set(status);
+      this.statusMessageSignal.set(
+        enabled
+          ? 'IDE MCP write/execute tools enabled (approval required per call).'
+          : 'IDE MCP server switched to read-only mode.',
+      );
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async respondIdeMcpApproval(approved: boolean): Promise<void> {
+    const req = this.pendingIdeMcpApprovalSignal();
+    this.pendingIdeMcpApprovalSignal.set(null);
+    if (!req || !this.backend.respondIdeMcpApproval) {
+      return;
+    }
+    try {
+      await this.backend.respondIdeMcpApproval(req.requestId, approved);
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async loadIdeMcpClientSnippet(
+    clientKind: McpClientSnippetKind,
+  ): Promise<IdeMcpClientConfigSnippet | null> {
+    if (!this.backend.getIdeMcpClientConfigSnippet) {
+      return null;
+    }
+    try {
+      const snippet = await this.backend.getIdeMcpClientConfigSnippet(clientKind);
+      this.ideMcpSnippetSignal.set(snippet);
+      return snippet;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    }
+  }
+
+  async respondMcpElicitation(response: McpElicitationResponse): Promise<void> {
+    const req = this.pendingMcpElicitationSignal();
+    this.pendingMcpElicitationSignal.set(null);
+    if (!req || !this.backend.respondMcpElicitation) {
+      return;
+    }
+    try {
+      await this.backend.respondMcpElicitation(req.requestId, response);
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async startMcpOAuth(serverId: string): Promise<McpOAuthStartResult | null> {
+    if (!this.backend.startMcpOAuth) {
+      return null;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      const res = await this.backend.startMcpOAuth(serverId, this.workspaceRootSignal() || '.');
+      this.lastOAuthStartSignal.set(res);
+      this.statusMessageSignal.set(res.message ?? 'OAuth 2.1 browser authorization started.');
+      return res;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    }
+  }
+
+  async logoutMcpOAuth(serverId: string): Promise<void> {
+    if (!this.backend.logoutMcpOAuth) {
+      return;
+    }
+    try {
+      await this.backend.logoutMcpOAuth(serverId);
+      await this.refreshMcpStatuses();
+      this.statusMessageSignal.set('Cleared OAuth tokens from OS Keychain.');
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async refreshProjectMcpServers(): Promise<void> {
+    const root = this.workspaceRootSignal().trim();
+    if (!root || !this.backend.discoverProjectMcpServers) {
+      return;
+    }
+    try {
+      const entries = await this.backend.discoverProjectMcpServers(root);
+      this.projectMcpServersSignal.set(entries);
+    } catch {
+      // ignore if workspace not yet ready
+    }
+  }
+
+  async approveProjectMcpServer(entry: ProjectMcpServerEntry): Promise<void> {
+    const root = this.workspaceRootSignal().trim();
+    if (!root || !this.backend.approveProjectMcpServer) {
+      return;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      await this.backend.approveProjectMcpServer(root, entry.config.id, entry.signatureSha256);
+      await this.refreshProjectMcpServers();
+      this.statusMessageSignal.set(`Approved project MCP server "${entry.config.name}".`);
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async scanExternalMcpImports(): Promise<readonly ExternalMcpImportCandidate[]> {
+    if (!this.backend.scanExternalMcpImports) {
+      return [];
+    }
+    try {
+      const candidates = await this.backend.scanExternalMcpImports();
+      this.externalMcpImportsSignal.set(candidates);
+      return candidates;
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return [];
+    }
+  }
+
+  async importExternalMcpServers(candidates: readonly McpServerConfig[]): Promise<void> {
+    if (!this.backend.importExternalMcpServers || candidates.length === 0) {
+      return;
+    }
+    this.mcpServersEpoch += 1;
+    this.errorMessageSignal.set(null);
+    try {
+      const updated = await this.backend.importExternalMcpServers(candidates);
+      this.mcpServersSignal.set(updated);
+      this.externalMcpImportsSignal.set([]);
+      this.statusMessageSignal.set(`Imported ${candidates.length} external MCP server(s).`);
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+    }
+  }
+
+  async executeMcpPrompt(
+    serverId: string,
+    promptName: string,
+    args: Record<string, unknown> = {},
+  ): Promise<McpPromptGetResult | null> {
+    if (!this.backend.getMcpPrompt) {
+      return null;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      return await this.backend.getMcpPrompt(
+        serverId,
+        promptName,
+        args,
+        this.workspaceRootSignal() || '.',
+      );
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
+    }
+  }
+
+  async readMcpResourceContent(serverId: string, uri: string): Promise<McpResourceContent | null> {
+    if (!this.backend.readMcpResource) {
+      return null;
+    }
+    this.errorMessageSignal.set(null);
+    try {
+      return await this.backend.readMcpResource(serverId, uri, this.workspaceRootSignal() || '.');
+    } catch (err) {
+      this.errorMessageSignal.set(this.formatError(err));
+      return null;
     }
   }
 
@@ -1789,6 +2281,7 @@ export class AiAssistantService {
   }
 
   private async persistMcpServers(servers: readonly McpServerConfig[]): Promise<void> {
+    this.mcpServersEpoch += 1;
     this.errorMessageSignal.set(null);
     try {
       const saved = await this.backend.saveMcpServers(servers);

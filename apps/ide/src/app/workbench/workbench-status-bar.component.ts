@@ -1,11 +1,18 @@
 import { Component, inject } from '@angular/core';
+import { McpStatusPopoverComponent } from '@dev-commander/ide-workbench/ai';
 import { LspStatusPopoverComponent } from '@dev-commander/ide-workbench/lsp';
 import { BreadcrumbsComponent, DcIconComponent, TooltipDirective } from '@dev-commander/ui-kit';
 import { IdeWorkbenchController } from './ide-workbench.controller';
 
 @Component({
   selector: 'dc-workbench-status-bar',
-  imports: [BreadcrumbsComponent, DcIconComponent, LspStatusPopoverComponent, TooltipDirective],
+  imports: [
+    BreadcrumbsComponent,
+    DcIconComponent,
+    LspStatusPopoverComponent,
+    McpStatusPopoverComponent,
+    TooltipDirective,
+  ],
   host: { style: 'display: contents' },
   template: `
     <footer class="status-bar" role="contentinfo">
@@ -120,6 +127,27 @@ import { IdeWorkbenchController } from './ide-workbench.controller';
           (showLogsRequested)="wb.onLspPopoverShowLogs($event)"
           (trustFolderRequested)="wb.onLspPopoverTrustFolder()"
           (openSettingsRequested)="wb.onLspPopoverOpenSettings($event)"
+        />
+        <button
+          id="dc-mcp-status-pill"
+          type="button"
+          class="status-pill"
+          [class.status-pill-active]="
+            wb.mcpStatusPopoverOpen() || wb.aiAssistantService.ideMcpStatus().running
+          "
+          [attr.aria-expanded]="wb.mcpStatusPopoverOpen()"
+          aria-haspopup="dialog"
+          aria-label="IDE MCP Server status"
+          [dcTooltip]="wb.mcpStatusBarTooltip()"
+          (click)="wb.onMcpStatusPillClick()"
+        >
+          <dc-icon name="server" [size]="11" />
+          <span>{{ wb.mcpStatusBarLabel() }}</span>
+        </button>
+        <dc-mcp-status-popover
+          [open]="wb.mcpStatusPopoverOpen()"
+          [restrictedMode]="wb.securityService.restrictedMode()"
+          (closed)="wb.mcpStatusPopoverOpen.set(false)"
         />
         @if (!wb.showWelcomeScreen()) {
           @if (wb.activeBufferIsImage()) {

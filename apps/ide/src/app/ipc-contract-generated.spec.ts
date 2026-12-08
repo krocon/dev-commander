@@ -52,6 +52,9 @@ import {
   type HelmReleaseInfo,
   type HttpDocument,
   type IdeIpcCommandName,
+  type IdeMcpCallLogEntry,
+  type IdeMcpClientConfigSnippet,
+  type IdeMcpServerStatus,
   type IndexProgressEvent,
   type InstalledExtension,
   type InstalledPackageLock,
@@ -69,11 +72,14 @@ import {
   type LspServerStatus,
   type MarketplaceListing,
   type MarketplaceSearchResult,
+  type McpElicitationRequest,
+  type McpPromptInfo,
   type MergeResult,
   type OsProcessInfo,
   type PersistedAgentSession,
   type ProcessResourceSnapshot,
   type ProfileStoreState,
+  type ProjectMcpServerEntry,
   type ProviderCredentialStatus,
   type QueryResult,
   type RecoveryBufferEntry,
@@ -1085,5 +1091,45 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(snap?.participants[0]?.role).toBe('host');
     const sent = await backend.sendChat('Reviewing diff', 'src/app.ts:3');
     expect(sent.text).toBe('Reviewing diff');
+  });
+
+  it('28. TauriAiBackend maps real Rust Prompt-014 IDE MCP Server & Upgraded MCP Client fixtures', async () => {
+    const m = RUST_IPC_CONTRACT_FIXTURES.mcp;
+    const status = m.ideServerStatus satisfies IdeMcpServerStatus;
+    const callEntry = m.ideCallLogEntry satisfies IdeMcpCallLogEntry;
+    const snippet = m.clientSnippet satisfies IdeMcpClientConfigSnippet;
+    const promptInfo = m.promptInfo satisfies McpPromptInfo;
+    const elicitation = m.elicitationRequest satisfies McpElicitationRequest;
+    const projectEntry = m.projectEntry satisfies ProjectMcpServerEntry;
+    expect(elicitation.mode).toBe('form');
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'mcp_ide_server_status':
+          return status;
+        case 'mcp_ide_server_call_log':
+          return [callEntry];
+        case 'mcp_ide_server_client_config':
+          return snippet;
+        case 'mcp_list_prompts':
+          return [promptInfo];
+        case 'mcp_discover_project_servers':
+          return [projectEntry];
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriAiBackend();
+    const st = await backend.getIdeMcpServerStatus();
+    expect(st.running).toBe(true);
+    expect(st.port).toBe(49152);
+    expect(st.connectedClients[0]?.clientName).toBe('claude-code');
+    expect((await backend.getIdeMcpServerCallLog())[0]?.toolName).toBe('ide_get_diagnostics');
+    expect((await backend.getIdeMcpClientConfigSnippet('claudeCode')).content).toContain('dc mcp');
+    expect((await backend.listMcpPrompts('srv-1'))[0]?.name).toBe('review_pr');
+    expect((await backend.discoverProjectMcpServers('/workspace'))[0]?.sourceFile).toBe(
+      '.mcp.json',
+    );
   });
 });

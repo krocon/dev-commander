@@ -1,5 +1,8 @@
 import { Component, ElementRef, effect, inject, viewChild } from '@angular/core';
-import { InlineAiPromptComponent } from '@dev-commander/ide-workbench/ai';
+import {
+  InlineAiPromptComponent,
+  McpApprovalElicitationModalsComponent,
+} from '@dev-commander/ide-workbench/ai';
 import { FrameworkGeneratorComponent } from '@dev-commander/ide-workbench/frameworks';
 import { LocalHistoryDialogComponent } from '@dev-commander/ide-workbench/local-history';
 import { WorkspaceEditPreviewModalComponent } from '@dev-commander/ide-workbench/lsp';
@@ -36,6 +39,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
     InlineAiPromptComponent,
     LocalHistoryDialogComponent,
     LocalHistoryLabelDialogComponent,
+    McpApprovalElicitationModalsComponent,
     ModalDialogComponent,
     QuickNavComponent,
     RecentLocationsComponent,
@@ -63,6 +67,7 @@ import { WorkspaceTrustPromptComponent } from './workspace-trust-prompt.componen
 
     <dc-workspace-trust-prompt />
     <dc-workspace-edit-preview-modal />
+    <dc-mcp-approval-elicitation-modals (openExternalUrlRequested)="wb.openExternalUrl($event)" />
 
     <dc-modal-dialog
       [open]="wb.unsavedCloseModalOpen()"

@@ -1158,6 +1158,23 @@ export class IdeWorkbenchController {
   );
   readonly unsavedCancelBtn = signal<ElementRef<HTMLButtonElement> | null>(null);
   readonly lspStatusPopoverOpen = signal(false);
+  readonly mcpStatusPopoverOpen = signal(false);
+  readonly mcpStatusBarLabel = computed<string>(() => {
+    const st = this.aiAssistantService.ideMcpStatus();
+    if (!st.running) {
+      return 'MCP: Off';
+    }
+    const clients = st.connectedClients.length;
+    const portPart = st.port ? `:${st.port}` : 'On';
+    return clients > 0 ? `MCP ${portPart} (${clients})` : `MCP ${portPart}`;
+  });
+  readonly mcpStatusBarTooltip = computed<string>(() => {
+    const st = this.aiAssistantService.ideMcpStatus();
+    if (!st.running) {
+      return 'IDE MCP Server is stopped. Click to start or inspect.';
+    }
+    return `IDE MCP Server listening on ${st.url ?? '127.0.0.1'} (${st.exposedToolCount} tools, ${st.connectedClients.length} client(s))`;
+  });
   readonly dirtyBuffers = computed(() =>
     (this.editorRef()?.buffers() ?? []).filter((b) => b.dirty),
   );
@@ -1181,6 +1198,39 @@ export class IdeWorkbenchController {
         clearTimeout(this.paletteSearchTimer);
         this.paletteSearchTimer = null;
       }
+    });
+
+    // Hydrate IDE MCP Server live status + event channel immediately at startup so the status bar
+    // pill, approval dialog, elicitation dialog, and `ide_open_file`/`ide_show_diff` tools work
+    // even before the user opens the AI Assistant panel.
+    void this.aiAssistantService
+      .ensureMcpEventSubscriptions()
+      .then(() => this.aiAssistantService.refreshIdeMcpState());
+
+    let lastHandledMcpOpenSeq = 0;
+    effect(() => {
+      const ev = this.aiAssistantService.ideMcpOpenFileEvent();
+      if (!ev || ev.seq <= lastHandledMcpOpenSeq) {
+        return;
+      }
+      lastHandledMcpOpenSeq = ev.seq;
+      void this.openFileInEditor(ev.path, ev.line ?? 1, ev.column ?? 1);
+    });
+
+    let lastHandledMcpDiffSeq = 0;
+    effect(() => {
+      const ev = this.aiAssistantService.ideMcpShowDiffEvent();
+      if (!ev || ev.seq <= lastHandledMcpDiffSeq) {
+        return;
+      }
+      lastHandledMcpDiffSeq = ev.seq;
+      this.openCustomDiff({
+        leftLabel: ev.leftLabel,
+        rightLabel: ev.rightLabel,
+        leftContent: ev.leftContent,
+        rightContent: ev.rightContent,
+        leftPath: ev.filePath ?? undefined,
+      });
     });
 
     effect(() => {
@@ -4677,6 +4727,7 @@ export class IdeWorkbenchController {
   }
 
   onLspStatusPillClick(): void {
+    this.mcpStatusPopoverOpen.set(false);
     const nextOpen = !this.lspStatusPopoverOpen();
     this.lspStatusPopoverOpen.set(nextOpen);
     if (nextOpen) {
@@ -4689,6 +4740,15 @@ export class IdeWorkbenchController {
         );
         void this.lspService.detectJavaEnvironment(wsRoot);
       }
+    }
+  }
+
+  onMcpStatusPillClick(): void {
+    this.lspStatusPopoverOpen.set(false);
+    const nextOpen = !this.mcpStatusPopoverOpen();
+    this.mcpStatusPopoverOpen.set(nextOpen);
+    if (nextOpen) {
+      void this.aiAssistantService.refreshIdeMcpState();
     }
   }
 
