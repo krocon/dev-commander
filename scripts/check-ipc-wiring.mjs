@@ -61,7 +61,9 @@ const DANGEROUS_COMMANDS = new Set([
   // LSP process spawn & workspace edits
   'lsp_start_server',
   'lsp_restart_server',
+  'lsp_preview_workspace_edit',
   'lsp_apply_workspace_edit',
+  'lsp_respond_apply_edit',
   'lsp_clean_java_workspace_cache',
   // AI CLI, network, agent & MCP servers/tools
   'ai_claude_auth_status',
@@ -690,6 +692,11 @@ function main() {
         'allow-editor-file-type-override-set',
         'allow-editor-save-live-templates',
         'allow-editor-reset-completion-frecency',
+        'allow-lsp-start-server',
+        'allow-lsp-restart-server',
+        'allow-lsp-apply-workspace-edit',
+        'allow-lsp-respond-apply-edit',
+        'allow-lsp-preview-workspace-edit',
       ];
       for (const forbidden of forbiddenInDetached) {
         if (detachedRaw.includes(`"${forbidden}"`)) {
@@ -834,6 +841,25 @@ function main() {
     }
   }
 
+  // Prompt 018 regression guard: no frontend code may send full-text `lsp_did_change`
+  // over IPC or convert LSP positions client-side via `toLspPos`.
+  const lspArchitectureViolations = [];
+  for (const file of ideTsFiles) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    if (rel.startsWith('packages/tauri-adapters/src/generated/')) continue;
+    const src = fs.readFileSync(file, 'utf8');
+    if (/\blsp_did_(?:open|change|save|close)\b/.test(src)) {
+      lspArchitectureViolations.push(
+        `${rel}: legacy frontend LSP document-sync IPC call found (sync runs strictly in Rust)`,
+      );
+    }
+    if (/\btoLspPos\b/.test(src)) {
+      lspArchitectureViolations.push(
+        `${rel}: forbidden frontend LSP position helper \`toLspPos\` found (conversions live strictly in crates/dc-lsp)`,
+      );
+    }
+  }
+
   const failures = [];
   if (forbiddenCommands.length > 0) {
     failures.push(`Forbidden mock/demo/sample commands (${forbiddenCommands.length}):`);
@@ -862,6 +888,10 @@ function main() {
   if (manifestViolations.length > 0) {
     failures.push(`Tauri AppManifest synchronization errors (${manifestViolations.length}):`);
     for (const msg of manifestViolations) failures.push(`  - ${msg}`);
+  }
+  if (lspArchitectureViolations.length > 0) {
+    failures.push(`LSP Rust-sync / position boundary violations (${lspArchitectureViolations.length}):`);
+    for (const msg of lspArchitectureViolations) failures.push(`  - ${msg}`);
   }
 
   if (failures.length > 0) {

@@ -5,21 +5,26 @@
 //! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
 
 use crate::commands::{BackendState, app_config_dir};
-use crate::trust::require_trusted_workspace;
+use crate::trust::{is_workspace_trusted, require_trusted_workspace};
 use dc_core::{DcError, DcErrorCode, DcResult, HistoryAction, LocalHistoryStore};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, CompletionCandidate, CompletionCaseSensitivity, Decoration,
-    DecorationKind, Document, EditorPosition, EditorSession, EncodingKind, ExpectedTypeHint,
-    FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LineEnding, LiveTemplateEntry,
-    MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem, ScoredCompletion,
-    SearchMatch, SearchOptions, SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode,
+    DecorationKind, Document, DocumentMutationEvent, EditorPosition, EditorSession, EncodingKind,
+    ExpectedTypeHint, FoldRange, HippieCompletionResult, IndentStyle, LanguageId, LineEnding,
+    LiveTemplateEntry, MoveDirection, MoveGranularity, ParsedSnippet, PathCompletionItem,
+    ScoredCompletion, SearchMatch, SearchOptions, SemanticTokenModifier, SemanticTokenSpan,
+    SemanticTokenType, SnippetContext, StatementCompletionEdit, StickyLine, SymbolNode,
     ViewportFrame, analyze_expected_type, collect_hippie_candidates, complete_current_statement,
     complete_words, compute_sticky_lines, extract_structure_outline, load_user_live_templates,
     parse_snippet, parse_syntax_tree, resolve_path_completions, save_user_live_templates,
     search_document,
 };
+use dc_lsp::{
+    LspDecodedSemanticToken, LspIncrementalChange, LspOrchestrator, LspSyncMutation,
+    file_uri_to_path, path_to_file_uri,
+};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tauri::State;
@@ -30,6 +35,213 @@ fn join_err(err: tokio::task::JoinError) -> DcError {
 
 fn lock_err() -> DcError {
     DcError::new(DcErrorCode::Internal, "editor state lock poisoned")
+}
+
+pub(crate) fn lsp_language_id_for(lang: LanguageId, path: Option<&Path>) -> &'static str {
+    if let Some(p) = path
+        && let Some(ext) = p.extension().and_then(|e| e.to_str())
+    {
+        match ext.to_ascii_lowercase().as_str() {
+            "tsx" => return "typescriptreact",
+            "jsx" => return "javascriptreact",
+            "vue" => return "vue",
+            "scss" => return "scss",
+            "less" => return "less",
+            "jsonc" => return "jsonc",
+            _ => {}
+        }
+    }
+    match lang {
+        LanguageId::TypeScript => "typescript",
+        LanguageId::JavaScript => "javascript",
+        LanguageId::Rust => "rust",
+        LanguageId::Python => "python",
+        LanguageId::Java => "java",
+        LanguageId::Html => "html",
+        LanguageId::Css => "css",
+        LanguageId::Json => "json",
+        LanguageId::Svelte => "svelte",
+        LanguageId::Sql => "sql",
+        LanguageId::Xml => "xml",
+        LanguageId::Markdown => "markdown",
+        LanguageId::Dockerfile => "dockerfile",
+        LanguageId::Toml => "toml",
+        LanguageId::Yaml => "yaml",
+        LanguageId::Http => "http",
+        LanguageId::PlainText => "plaintext",
+    }
+}
+
+fn convert_editor_mutations(events: Vec<DocumentMutationEvent>) -> Vec<LspSyncMutation> {
+    events
+        .into_iter()
+        .map(|ev| match ev {
+            DocumentMutationEvent::Incremental { changes } => LspSyncMutation::Incremental(
+                changes
+                    .into_iter()
+                    .map(|r| LspIncrementalChange {
+                        start_line: r.start_line,
+                        start_col: r.start_col,
+                        end_line: r.end_line,
+                        end_col: r.end_col,
+                        start_utf8_col: r.start_utf8_col,
+                        end_utf8_col: r.end_utf8_col,
+                        start_utf16_col: r.start_utf16_col,
+                        end_utf16_col: r.end_utf16_col,
+                        new_text: r.new_text,
+                    })
+                    .collect(),
+            ),
+            DocumentMutationEvent::FullReset => LspSyncMutation::FullReset,
+        })
+        .collect()
+}
+
+pub(crate) fn sync_session_open_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    let Some(path) = session.document().path().map(Path::to_path_buf) else {
+        return;
+    };
+    let _ = session.drain_pending_changes();
+    let uri = path_to_file_uri(&path);
+    let lang = lsp_language_id_for(session.language(), Some(&path));
+    let _ = lsp.sync_open_document(&uri, lang, session.document().rope().clone());
+}
+
+pub(crate) fn sync_session_mutations_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    let Some(path) = session.document().path().map(Path::to_path_buf) else {
+        return;
+    };
+    let mutations = convert_editor_mutations(session.drain_pending_changes());
+    if mutations.is_empty() {
+        return;
+    }
+    let uri = path_to_file_uri(&path);
+    let lang = lsp_language_id_for(session.language(), Some(&path));
+    let _ = lsp.sync_document_mutations(&uri, lang, session.document().rope().clone(), &mutations);
+}
+
+pub(crate) fn sync_session_save_to_lsp(session: &mut EditorSession, lsp: &LspOrchestrator) {
+    sync_session_mutations_to_lsp(session, lsp);
+    let Some(path) = session.document().path().map(Path::to_path_buf) else {
+        return;
+    };
+    let uri = path_to_file_uri(&path);
+    let lang = lsp_language_id_for(session.language(), Some(&path));
+    let text = session.text();
+    lsp.sync_save_document(&uri, Some(lang), Some(&text));
+}
+
+pub(crate) fn sync_session_close_to_lsp(path: Option<&Path>, lsp: &LspOrchestrator) {
+    if let Some(p) = path {
+        let uri = path_to_file_uri(p);
+        lsp.sync_close_document(&uri);
+    }
+}
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    false
+}
+
+/// Flushes any pending Rope mutations from an open `EditorSession` matching `uri` directly into
+/// `state.lsp` and guarantees every applicable running server has `didOpen` before a query executes.
+pub(crate) fn ensure_uri_synced_from_editors(
+    state: &BackendState,
+    uri: &str,
+) -> Option<&'static str> {
+    let target_path = file_uri_to_path(uri);
+    let mut detected_lang: Option<&'static str> = None;
+
+    if let Some(ref target) = target_path
+        && let Ok(mut guard) = state.editors.lock()
+    {
+        for session in guard.values_mut() {
+            if session
+                .document()
+                .path()
+                .is_some_and(|p| paths_match(p, target))
+            {
+                let lang = lsp_language_id_for(session.language(), Some(target));
+                detected_lang = Some(lang);
+                sync_session_mutations_to_lsp(session, &state.lsp);
+                if state.lsp.ropes().get_open(uri).is_none() {
+                    let _ =
+                        state
+                            .lsp
+                            .sync_open_document(uri, lang, session.document().rope().clone());
+                }
+                break;
+            }
+        }
+    }
+
+    state.lsp.ensure_document_synced(uri, detected_lang);
+    detected_lang
+}
+
+/// Installs Rope-decoded LSP semantic tokens onto any open `EditorSession` matching `uri` so
+/// subsequent `ViewportFrame` snapshots blend semantic highlighting over syntax spans.
+pub(crate) fn install_semantic_tokens_for_uri(
+    state: &BackendState,
+    uri: &str,
+    tokens: &[LspDecodedSemanticToken],
+) {
+    let Some(target) = file_uri_to_path(uri) else {
+        return;
+    };
+    let converted: Vec<SemanticTokenSpan> = tokens
+        .iter()
+        .map(|tok| SemanticTokenSpan {
+            line: tok.line as usize,
+            start_col: tok.start_char as usize,
+            length: tok.length as usize,
+            token_type: SemanticTokenType::from_lsp_name(&tok.token_type),
+            modifiers: tok
+                .modifiers
+                .iter()
+                .filter_map(|m| SemanticTokenModifier::from_lsp_name(m))
+                .collect(),
+        })
+        .collect();
+
+    if let Ok(mut guard) = state.editors.lock() {
+        for session in guard.values_mut() {
+            if session
+                .document()
+                .path()
+                .is_some_and(|p| paths_match(p, &target))
+            {
+                session.set_semantic_tokens(converted.clone());
+            }
+        }
+    }
+}
+
+/// Reloads any open editor sessions whose backing files were modified on disk by a workspace edit,
+/// and syncs the updated Rope state back to `state.lsp`.
+pub(crate) fn reload_open_editors_for_paths(state: &BackendState, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    if let Ok(mut guard) = state.editors.lock() {
+        for session in guard.values_mut() {
+            let Some(doc_path) = session.document().path().map(Path::to_path_buf) else {
+                continue;
+            };
+            if path_bufs.iter().any(|p| paths_match(p, &doc_path)) && doc_path.is_file() {
+                let enc = session.encoding();
+                if session.reopen_with_encoding(enc).is_ok() {
+                    sync_session_open_to_lsp(session, &state.lsp);
+                }
+            }
+        }
+    }
 }
 
 /// Summary DTO matching frontend `BufferSummary`.
@@ -286,27 +498,31 @@ pub async fn editor_open_file(
     let editors = Arc::clone(&state.editors);
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     let next_id = state.next_buffer_id();
     let file_path = PathBuf::from(&path);
+    let auto_start_path = file_path.clone();
 
-    tokio::task::spawn_blocking(move || {
+    let (summary, lsp_lang) = tokio::task::spawn_blocking(move || {
         // Reuse already-open buffer for the same path.
         {
-            let guard = editors.lock().map_err(|_| lock_err())?;
+            let mut guard = editors.lock().map_err(|_| lock_err())?;
             let titles_guard = titles.lock().map_err(|_| lock_err())?;
-            for (existing_id, session) in guard.iter() {
+            for (existing_id, session) in guard.iter_mut() {
                 if session.document().path() == Some(file_path.as_path()) {
                     let title = titles_guard
                         .get(existing_id)
                         .cloned()
                         .unwrap_or_else(|| title_for_path(&file_path));
-                    return Ok(summarize_session(existing_id, &title, session));
+                    let lang = lsp_language_id_for(session.language(), Some(&file_path));
+                    sync_session_open_to_lsp(session, &lsp);
+                    return Ok((summarize_session(existing_id, &title, session), lang));
                 }
             }
         }
 
         let cancel = AtomicBool::new(false);
-        let session = match EditorSession::open_file(&file_path, Some(&cancel)) {
+        let mut session = match EditorSession::open_file(&file_path, Some(&cancel)) {
             Ok(s) => s,
             Err(err)
                 if err.code != DcErrorCode::InvalidInput
@@ -320,6 +536,8 @@ pub async fn editor_open_file(
             Err(err) => return Err(err),
         };
         let title = title_for_path(&file_path);
+        let lang = lsp_language_id_for(session.language(), Some(&file_path));
+        sync_session_open_to_lsp(&mut session, &lsp);
         let summary = summarize_session(&next_id, &title, &session);
 
         // Capture a one-time baseline snapshot when a file is opened for the first time
@@ -341,10 +559,27 @@ pub async fn editor_open_file(
         guard.insert(next_id.clone(), session);
         order_guard.push(next_id.clone());
         titles_guard.insert(next_id, title);
-        Ok(summary)
+        Ok((summary, lang))
     })
     .await
-    .map_err(join_err)?
+    .map_err(join_err)??;
+
+    // Auto-start primary + supplementary language servers ONLY when workspace is trusted.
+    let lsp_bg = Arc::clone(&state.lsp);
+    let active_root = state.active_workspace_root();
+    tokio::spawn(async move {
+        let trust_target = active_root
+            .as_deref()
+            .filter(|root| auto_start_path.starts_with(root))
+            .unwrap_or(auto_start_path.as_path());
+        if is_workspace_trusted(trust_target) {
+            let _ = lsp_bg
+                .ensure_servers_for_document(&auto_start_path, lsp_lang, true)
+                .await;
+        }
+    });
+
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -359,6 +594,7 @@ pub async fn editor_create_buffer(
     let editors = Arc::clone(&state.editors);
     let order = Arc::clone(&state.editor_order);
     let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     let buffer_id = state.next_buffer_id();
 
     tokio::task::spawn_blocking(move || {
@@ -375,6 +611,7 @@ pub async fn editor_create_buffer(
         if read_only == Some(true) {
             session.set_read_only(true);
         }
+        sync_session_open_to_lsp(&mut session, &lsp);
         let resolved_title = title
             .filter(|t| !t.trim().is_empty())
             .or_else(|| session.document().path().map(title_for_path))
@@ -398,12 +635,16 @@ pub async fn editor_close_buffer(
     buffer_id: String,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
-    let mut guard = state.editors.lock().map_err(|_| lock_err())?;
-    let mut order_guard = state.editor_order.lock().map_err(|_| lock_err())?;
-    let mut titles_guard = state.editor_titles.lock().map_err(|_| lock_err())?;
-    guard.remove(&buffer_id);
-    order_guard.retain(|id| id != &buffer_id);
-    titles_guard.remove(&buffer_id);
+    let closed_path = {
+        let mut guard = state.editors.lock().map_err(|_| lock_err())?;
+        let mut order_guard = state.editor_order.lock().map_err(|_| lock_err())?;
+        let mut titles_guard = state.editor_titles.lock().map_err(|_| lock_err())?;
+        let removed = guard.remove(&buffer_id);
+        order_guard.retain(|id| id != &buffer_id);
+        titles_guard.remove(&buffer_id);
+        removed.and_then(|s| s.document().path().map(Path::to_path_buf))
+    };
+    sync_session_close_to_lsp(closed_path.as_deref(), &state.lsp);
     Ok(())
 }
 
@@ -415,6 +656,7 @@ pub async fn editor_reload_buffer(
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
     let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let titles_guard = titles.lock().map_err(|_| lock_err())?;
@@ -435,6 +677,7 @@ pub async fn editor_reload_buffer(
             let enc = session.encoding();
             session.reopen_with_encoding(enc)?;
         }
+        sync_session_open_to_lsp(session, &lsp);
         let title = titles_guard
             .get(&buffer_id)
             .cloned()
@@ -453,6 +696,7 @@ pub async fn editor_save_file(
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
     let titles = Arc::clone(&state.editor_titles);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let mut titles_guard = titles.lock().map_err(|_| lock_err())?;
@@ -490,6 +734,7 @@ pub async fn editor_save_file(
         };
 
         session.atomic_save(resolved_target.as_deref())?;
+        sync_session_save_to_lsp(session, &lsp);
 
         let store = LocalHistoryStore::new(&history_dir);
         if let Some(before) = pre_save_bytes {
@@ -575,6 +820,7 @@ pub async fn editor_apply_edit(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -627,6 +873,7 @@ pub async fn editor_apply_edit(
                 view.replace_all_text(&text);
             }
         });
+        sync_session_mutations_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await
@@ -641,6 +888,7 @@ pub async fn editor_apply_multi_edit(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -648,6 +896,7 @@ pub async fn editor_apply_multi_edit(
         })?;
         let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
         session.with_view(view_id, |view| view.run_named_operation(&operation))?;
+        sync_session_mutations_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await
@@ -661,6 +910,7 @@ pub async fn editor_undo(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -670,6 +920,7 @@ pub async fn editor_undo(
         session.with_view(view_id, |view| {
             let _ = view.undo();
         });
+        sync_session_mutations_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await
@@ -683,6 +934,7 @@ pub async fn editor_redo(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -692,6 +944,7 @@ pub async fn editor_redo(
         session.with_view(view_id, |view| {
             let _ = view.redo();
         });
+        sync_session_mutations_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await
@@ -800,6 +1053,7 @@ pub async fn editor_cut_selection(
     state: State<'_, BackendState>,
 ) -> DcResult<CutSelectionResultDto> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -809,6 +1063,7 @@ pub async fn editor_cut_selection(
         let view_id = window.as_ref().and_then(|w| w.view_id.as_deref());
         let (segments, whole_line) =
             session.with_view(view_id, |view| view.cut_selection_or_lines());
+        sync_session_mutations_to_lsp(session, &lsp);
         let text = segments.join("\n");
         let frame = frame_for_window(session, window.as_ref());
         Ok(CutSelectionResultDto {
@@ -852,6 +1107,7 @@ pub async fn editor_replace_matches(
     state: State<'_, BackendState>,
 ) -> DcResult<ReplaceAllResultDto> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
@@ -865,6 +1121,9 @@ pub async fn editor_replace_matches(
         } else {
             0
         };
+        if replaced > 0 {
+            sync_session_mutations_to_lsp(session, &lsp);
+        }
         let frame = frame_for_window(session, window.as_ref());
         Ok(ReplaceAllResultDto { replaced, frame })
     })
@@ -900,12 +1159,14 @@ pub async fn editor_reopen_with_encoding(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
             DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
         })?;
         session.reopen_with_encoding(encoding)?;
+        sync_session_mutations_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await
@@ -980,12 +1241,14 @@ pub async fn editor_set_language(
     state: State<'_, BackendState>,
 ) -> DcResult<ViewportFrame> {
     let editors = Arc::clone(&state.editors);
+    let lsp = Arc::clone(&state.lsp);
     tokio::task::spawn_blocking(move || {
         let mut guard = editors.lock().map_err(|_| lock_err())?;
         let session = guard.get_mut(&buffer_id).ok_or_else(|| {
             DcError::new(DcErrorCode::NotFound, format!("Unknown buffer {buffer_id}"))
         })?;
         session.set_language(language);
+        sync_session_open_to_lsp(session, &lsp);
         Ok(frame_for_window(session, window.as_ref()))
     })
     .await

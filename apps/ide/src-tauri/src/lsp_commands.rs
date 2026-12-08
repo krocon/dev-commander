@@ -1,49 +1,60 @@
-//! Thin async Tauri IPC layer for the live `dc_lsp::LspOrchestrator` (Prompt 051).
+//! Thin async Tauri IPC layer for the live `dc_lsp::LspOrchestrator` (Prompt 018 & 051).
+//!
+//! Document synchronization (`didOpen` / incremental `didChange` / `didSave` / `didClose`) runs
+//! exclusively inside Rust directly from `editor_commands` + `dc-editor-core` Ropes with zero
+//! full-text IPC roundtrips. Every query below flushes pending Rope mutations first and converts
+//! coordinates exclusively inside `dc-lsp` against the live Rope.
 
 use crate::commands::BackendState;
+use crate::editor_commands::{
+    ensure_uri_synced_from_editors, install_semantic_tokens_for_uri, reload_open_editors_for_paths,
+};
 use crate::trust::{is_workspace_trusted, require_trusted_workspace};
-use dc_core::{DcError, DcErrorCode, DcResult, atomic_write_bytes, resolve_confined_path};
+use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_lsp::{
-    JavaEnvironmentInfo, LspCallHierarchyResult, LspCodeAction, LspCodeLens, LspCompletionContext,
-    LspCompletionItem, LspCompletionList, LspDecodedSemanticToken, LspDiagnostic,
-    LspDocumentSymbol, LspEvent, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation,
-    LspPosition, LspPrepareRenameResult, LspRange, LspServerCapabilitiesSummary, LspServerKind,
-    LspServerState, LspServerStatus, LspSignatureHelp, LspSymbolInformation, LspTextEdit,
-    LspTypeHierarchyResult, LspWorkspaceEdit, PythonEnvDiscoveryResult, TextDocumentContentChange,
-    apply_lsp_semantic_delta, clean_java_workspace_cache, decode_lsp_semantic_tokens,
-    detect_java_environment, detect_language_servers_for_trust, detect_python_environment,
-    file_uri_to_path, server_kind_for_language_id, server_kind_for_path,
+    JavaEnvironmentInfo, LocationQueryKind, LspCallHierarchyResult, LspCodeAction, LspCodeLens,
+    LspCompletionContext, LspCompletionItem, LspCompletionList, LspDecodedSemanticToken,
+    LspDiagnostic, LspDocumentHighlight, LspDocumentLink, LspDocumentSymbol, LspEvent,
+    LspFoldingRange, LspHover, LspInlayHint, LspLinkedEditingRanges, LspLocation, LspPosition,
+    LspPrepareRenameResult, LspPullDiagnosticsResult, LspRange, LspSelectionRange,
+    LspServerCapabilitiesSummary, LspServerKind, LspServerState, LspServerStatus, LspSignatureHelp,
+    LspSymbolInformation, LspTextEdit, LspTypeHierarchyResult, LspWorkspaceDiagnosticsResult,
+    LspWorkspaceEdit, LspWorkspaceEditPreview, PositionEncoding, PythonEnvDiscoveryResult,
+    apply_workspace_edit_confined, clean_java_workspace_cache, detect_java_environment,
+    detect_language_servers_for_trust, detect_python_environment, file_uri_to_path,
+    preview_workspace_edit,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::Channel;
 
-fn resolve_server_kind_for_uri(uri: &str, language_id: Option<&str>) -> Option<LspServerKind> {
-    if uri.trim().starts_with("jdt://") {
-        return Some(LspServerKind::Java);
+fn infer_language_for_uri(uri: &str, editor_lang: Option<&'static str>) -> String {
+    if let Some(lang) = editor_lang {
+        return lang.to_owned();
     }
-    if let Some(lang) = language_id
-        && let Some(kind) = server_kind_for_language_id(lang)
+    if let Some(path) = file_uri_to_path(uri)
+        && let Some(ext) = path.extension().and_then(|e| e.to_str())
     {
-        return Some(kind);
+        return match ext.to_ascii_lowercase().as_str() {
+            "ts" | "mts" | "cts" => "typescript",
+            "tsx" => "typescriptreact",
+            "js" | "mjs" | "cjs" => "javascript",
+            "jsx" => "javascriptreact",
+            "rs" => "rust",
+            "py" | "pyi" | "pyw" => "python",
+            "java" => "java",
+            "html" | "htm" => "html",
+            "css" | "scss" | "less" => "css",
+            "json" | "jsonc" => "json",
+            "vue" => "vue",
+            "svelte" => "svelte",
+            "sql" | "ddl" | "dml" => "sql",
+            _ => "plaintext",
+        }
+        .to_owned();
     }
-    let path = file_uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri));
-    server_kind_for_path(&path)
-}
-
-async fn resolve_running_client(
-    state: &BackendState,
-    uri: &str,
-    language_id: Option<&str>,
-) -> DcResult<Arc<dc_lsp::LspClient>> {
-    let kind = resolve_server_kind_for_uri(uri, language_id).ok_or_else(|| {
-        DcError::new(
-            DcErrorCode::NotFound,
-            format!("no language server mapping for URI '{uri}'"),
-        )
-    })?;
-    state.lsp.ensure_client_alive(kind).await
+    "plaintext".to_owned()
 }
 
 #[tauri::command]
@@ -65,6 +76,7 @@ pub async fn lsp_list_statuses(
         let mut merged = Vec::new();
         let core_kinds = [
             LspServerKind::TypeScript,
+            LspServerKind::Eslint,
             LspServerKind::RustAnalyzer,
             LspServerKind::Python,
             LspServerKind::PythonRuff,
@@ -80,8 +92,12 @@ pub async fn lsp_list_statuses(
         ];
 
         for kind in core_kinds {
-            if let Some(active) = running.iter().find(|s| s.kind == kind) {
-                merged.push(active.clone());
+            let matching_running: Vec<&LspServerStatus> =
+                running.iter().filter(|s| s.kind == kind).collect();
+            if !matching_running.is_empty() {
+                for active in matching_running {
+                    merged.push(active.clone());
+                }
             } else if let Some(found) = detected.iter().find(|d| d.kind == kind) {
                 merged.push(LspServerStatus {
                     kind,
@@ -89,6 +105,7 @@ pub async fn lsp_list_statuses(
                     state: LspServerState::Stopped,
                     binary_path: Some(found.command.to_string_lossy().into_owned()),
                     workspace_root: Some(root_str.to_owned()),
+                    position_encoding: PositionEncoding::Utf16,
                     progress: None,
                     message: Some("Detected (click to start)".to_owned()),
                     restart_count: 0,
@@ -103,6 +120,7 @@ pub async fn lsp_list_statuses(
                     state: LspServerState::Stopped,
                     binary_path: None,
                     workspace_root: Some(root_str.to_owned()),
+                    position_encoding: PositionEncoding::Utf16,
                     progress: None,
                     message: Some(format!("Not found - install: {}", kind.install_hint())),
                     restart_count: 0,
@@ -182,6 +200,22 @@ pub async fn lsp_get_diagnostics(
 }
 
 #[tauri::command]
+pub async fn lsp_pull_diagnostics(
+    uri: String,
+    state: State<'_, BackendState>,
+) -> DcResult<LspPullDiagnosticsResult> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.pull_document_diagnostics(&uri, lang).await
+}
+
+#[tauri::command]
+pub async fn lsp_pull_workspace_diagnostics(
+    state: State<'_, BackendState>,
+) -> DcResult<LspWorkspaceDiagnosticsResult> {
+    state.lsp.pull_workspace_diagnostics().await
+}
+
+#[tauri::command]
 pub async fn lsp_get_logs(
     kind: LspServerKind,
     state: State<'_, BackendState>,
@@ -190,73 +224,28 @@ pub async fn lsp_get_logs(
 }
 
 #[tauri::command]
-pub async fn lsp_did_open(
-    uri: String,
+pub async fn lsp_update_workspace_folders(
+    folders: Vec<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
+    let paths: Vec<PathBuf> = folders
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    state.lsp.update_workspace_folders(paths);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn lsp_set_formatting_priority(
     language_id: String,
-    version: i32,
-    text: String,
-    workspace_root: Option<String>,
+    order: Vec<LspServerKind>,
     state: State<'_, BackendState>,
 ) -> DcResult<()> {
-    let Some(kind) = resolve_server_kind_for_uri(&uri, Some(&language_id)) else {
-        return Ok(());
-    };
-    let client = if let Some(existing) = state.lsp.client(kind) {
-        existing
-    } else if let Some(root) = workspace_root.as_deref().filter(|s| !s.trim().is_empty()) {
-        let root_path = Path::new(root);
-        // Workspace Trust gate: never auto-start any language server process in Restricted Mode.
-        if !is_workspace_trusted(root_path) {
-            return Ok(());
-        }
-        match state
-            .lsp
-            .start_server_with_trust(root_path, kind, true)
-            .await
-        {
-            Ok(_) => match state.lsp.client(kind) {
-                Some(c) => c,
-                None => return Ok(()),
-            },
-            Err(_) => return Ok(()),
-        }
-    } else {
-        return Ok(());
-    };
-    client.did_open(&uri, &language_id, version, &text)
-}
-
-#[tauri::command]
-pub async fn lsp_did_change(
-    uri: String,
-    version: i32,
-    changes: Vec<TextDocumentContentChange>,
-    state: State<'_, BackendState>,
-) -> DcResult<()> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(());
-    };
-    client.did_change(&uri, version, changes)
-}
-
-#[tauri::command]
-pub async fn lsp_did_save(
-    uri: String,
-    text: Option<String>,
-    state: State<'_, BackendState>,
-) -> DcResult<()> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(());
-    };
-    client.did_save(&uri, text.as_deref())
-}
-
-#[tauri::command]
-pub async fn lsp_did_close(uri: String, state: State<'_, BackendState>) -> DcResult<()> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(());
-    };
-    client.did_close(&uri)
+    state.lsp.set_formatting_priority(language_id, order);
+    Ok(())
 }
 
 #[tauri::command]
@@ -266,11 +255,10 @@ pub async fn lsp_completion(
     context: Option<LspCompletionContext>,
     state: State<'_, BackendState>,
 ) -> DcResult<LspCompletionList> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(LspCompletionList::default());
-    };
-    client
-        .request_completion_with_context(&uri, position, context)
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_completion(&uri, lang, position, context)
         .await
 }
 
@@ -280,10 +268,8 @@ pub async fn lsp_completion_resolve(
     item: LspCompletionItem,
     state: State<'_, BackendState>,
 ) -> DcResult<LspCompletionItem> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(item);
-    };
-    client.resolve_completion_item(&item).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.resolve_completion_item(&uri, lang, &item).await
 }
 
 #[tauri::command]
@@ -291,10 +277,9 @@ pub async fn lsp_server_capabilities(
     uri: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspServerCapabilitiesSummary>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    Ok(Some(client.capabilities_summary()))
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    let clients = state.lsp.clients_for_uri(&uri, lang);
+    Ok(clients.first().map(|c| c.capabilities_summary()))
 }
 
 #[tauri::command]
@@ -303,10 +288,8 @@ pub async fn lsp_hover(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspHover>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    client.request_hover(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.merged_hover(&uri, lang, position).await
 }
 
 #[tauri::command]
@@ -315,10 +298,8 @@ pub async fn lsp_signature_help(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspSignatureHelp>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    client.request_signature_help(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.signature_help(&uri, lang, position).await
 }
 
 #[tauri::command]
@@ -327,10 +308,11 @@ pub async fn lsp_definition(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_definition(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_locations(&uri, lang, LocationQueryKind::Definition, position)
+        .await
 }
 
 #[tauri::command]
@@ -339,10 +321,11 @@ pub async fn lsp_declaration(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_declaration(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_locations(&uri, lang, LocationQueryKind::Declaration, position)
+        .await
 }
 
 #[tauri::command]
@@ -351,10 +334,24 @@ pub async fn lsp_type_definition(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_type_definition(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_locations(&uri, lang, LocationQueryKind::TypeDefinition, position)
+        .await
+}
+
+#[tauri::command]
+pub async fn lsp_implementation(
+    uri: String,
+    position: LspPosition,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LspLocation>> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_locations(&uri, lang, LocationQueryKind::Implementation, position)
+        .await
 }
 
 #[tauri::command]
@@ -364,11 +361,17 @@ pub async fn lsp_references(
     include_declaration: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspLocation>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client
-        .request_references(&uri, position, include_declaration)
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_locations(
+            &uri,
+            lang,
+            LocationQueryKind::References {
+                include_declaration,
+            },
+            position,
+        )
         .await
 }
 
@@ -378,10 +381,8 @@ pub async fn lsp_prepare_rename(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspPrepareRenameResult>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    client.request_prepare_rename(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.prepare_rename(&uri, lang, position).await
 }
 
 #[tauri::command]
@@ -391,10 +392,8 @@ pub async fn lsp_rename(
     new_name: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspWorkspaceEdit>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    client.request_rename(&uri, position, &new_name).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.rename(&uri, lang, position, &new_name).await
 }
 
 #[tauri::command]
@@ -404,10 +403,11 @@ pub async fn lsp_code_action(
     diagnostics: Vec<LspDiagnostic>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspCodeAction>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_code_actions(&uri, range, &diagnostics).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_code_actions(&uri, lang, range, &diagnostics)
+        .await
 }
 
 #[tauri::command]
@@ -416,10 +416,8 @@ pub async fn lsp_inlay_hints(
     range: LspRange,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspInlayHint>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_inlay_hints(&uri, range).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.merged_inlay_hints(&uri, lang, range).await
 }
 
 #[tauri::command]
@@ -429,11 +427,11 @@ pub async fn lsp_formatting(
     insert_spaces: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspTextEdit>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client
-        .request_formatting(&uri, tab_size, insert_spaces)
+    let editor_lang = ensure_uri_synced_from_editors(&state, &uri);
+    let lang = infer_language_for_uri(&uri, editor_lang);
+    state
+        .lsp
+        .formatted_edits(&uri, &lang, tab_size, insert_spaces)
         .await
 }
 
@@ -442,17 +440,10 @@ pub async fn lsp_semantic_tokens(
     uri: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspDecodedSemanticToken>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    let Some(legend) = client.semantic_token_legend() else {
-        return Ok(Vec::new());
-    };
-    let Some(payload) = client.request_semantic_tokens_full(&uri).await? else {
-        return Ok(Vec::new());
-    };
-    let raw = apply_lsp_semantic_delta(&[], &payload);
-    Ok(decode_lsp_semantic_tokens(&raw, &legend))
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    let tokens = state.lsp.refresh_semantic_tokens(&uri, lang).await?;
+    install_semantic_tokens_for_uri(&state, &uri, &tokens);
+    Ok(tokens)
 }
 
 #[tauri::command]
@@ -460,10 +451,8 @@ pub async fn lsp_code_lens(
     uri: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspCodeLens>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_code_lens(&uri).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.merged_code_lenses(&uri, lang).await
 }
 
 #[tauri::command]
@@ -471,10 +460,8 @@ pub async fn lsp_document_symbol(
     uri: String,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspDocumentSymbol>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(Vec::new());
-    };
-    client.request_document_symbol(&uri).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.document_symbols(&uri, lang).await
 }
 
 #[tauri::command]
@@ -483,19 +470,18 @@ pub async fn lsp_workspace_symbol(
     kind: Option<LspServerKind>,
     state: State<'_, BackendState>,
 ) -> DcResult<Vec<LspSymbolInformation>> {
-    let mut results = Vec::new();
-    let targets: Vec<LspServerKind> = match kind {
-        Some(k) => vec![k],
-        None => state.lsp.statuses().into_iter().map(|s| s.kind).collect(),
-    };
-    for server_kind in targets {
-        if let Some(client) = state.lsp.client(server_kind)
-            && let Ok(mut items) = client.request_workspace_symbol(&query).await
-        {
-            results.append(&mut items);
+    if let Some(target_kind) = kind {
+        let mut results = Vec::new();
+        for client in state.lsp.all_clients() {
+            if client.kind() == target_kind
+                && let Ok(mut items) = client.request_workspace_symbol(&query).await
+            {
+                results.append(&mut items);
+            }
         }
+        return Ok(results);
     }
-    Ok(results)
+    state.lsp.merged_workspace_symbols(&query).await
 }
 
 #[tauri::command]
@@ -504,10 +490,8 @@ pub async fn lsp_call_hierarchy(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<LspCallHierarchyResult> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(LspCallHierarchyResult::default());
-    };
-    client.request_call_hierarchy(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.call_hierarchy(&uri, lang, position).await
 }
 
 #[tauri::command]
@@ -516,10 +500,8 @@ pub async fn lsp_type_hierarchy(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<LspTypeHierarchyResult> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(LspTypeHierarchyResult::default());
-    };
-    client.request_type_hierarchy(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.type_hierarchy(&uri, lang, position).await
 }
 
 #[tauri::command]
@@ -528,10 +510,49 @@ pub async fn lsp_linked_editing_range(
     position: LspPosition,
     state: State<'_, BackendState>,
 ) -> DcResult<Option<LspLinkedEditingRanges>> {
-    let Ok(client) = resolve_running_client(&state, &uri, None).await else {
-        return Ok(None);
-    };
-    client.request_linked_editing_range(&uri, position).await
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.linked_editing_range(&uri, lang, position).await
+}
+
+#[tauri::command]
+pub async fn lsp_document_highlight(
+    uri: String,
+    position: LspPosition,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LspDocumentHighlight>> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state
+        .lsp
+        .merged_document_highlights(&uri, lang, position)
+        .await
+}
+
+#[tauri::command]
+pub async fn lsp_folding_ranges(
+    uri: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LspFoldingRange>> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.merged_folding_ranges(&uri, lang).await
+}
+
+#[tauri::command]
+pub async fn lsp_selection_ranges(
+    uri: String,
+    positions: Vec<LspPosition>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LspSelectionRange>> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.selection_ranges(&uri, lang, &positions).await
+}
+
+#[tauri::command]
+pub async fn lsp_document_links(
+    uri: String,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<LspDocumentLink>> {
+    let lang = ensure_uri_synced_from_editors(&state, &uri);
+    state.lsp.merged_document_links(&uri, lang).await
 }
 
 #[tauri::command]
@@ -595,111 +616,125 @@ pub async fn lsp_java_classfile_contents(
     };
     client.request_java_classfile_contents(&uri).await
 }
-/// Applies an LSP [`LspWorkspaceEdit`] atomically across confined workspace files after verifying
-/// Workspace Trust. Returns the list of updated filesystem paths.
+
+/// Validates Workspace Trust + path confinement and returns a before/after diff & resource-op
+/// preview for an [`LspWorkspaceEdit`] without modifying disk.
 #[tauri::command]
-pub async fn lsp_apply_workspace_edit(
+pub async fn lsp_preview_workspace_edit(
     workspace_root: String,
     edit: LspWorkspaceEdit,
-) -> DcResult<Vec<String>> {
+    label: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<LspWorkspaceEditPreview> {
+    let ropes = state.lsp.ropes();
     tokio::task::spawn_blocking(move || {
         let root_path = Path::new(&workspace_root);
         require_trusted_workspace(root_path)?;
-        apply_workspace_edit_to_disk(root_path, &edit)
+        preview_workspace_edit(root_path, &edit, label, &ropes)
     })
     .await
     .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
 }
 
+/// Applies an LSP [`LspWorkspaceEdit`] (including `CreateFile` / `RenameFile` / `DeleteFile`
+/// resource operations and 1-based Unicode scalar text edits) atomically inside a trusted,
+/// confined workspace, reloads affected open editor buffers, and broadcasts `didChangeWatchedFiles`.
+#[tauri::command]
+pub async fn lsp_apply_workspace_edit(
+    workspace_root: String,
+    edit: LspWorkspaceEdit,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<String>> {
+    let applied = tokio::task::spawn_blocking(move || {
+        let root_path = Path::new(&workspace_root);
+        require_trusted_workspace(root_path)?;
+        apply_workspace_edit_confined(root_path, &edit)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+
+    let touched = applied.all_touched_paths();
+    reload_open_editors_for_paths(&state, &touched);
+    state
+        .lsp
+        .did_change_watched_files_all(&applied.watched_file_events);
+    Ok(touched)
+}
+
+/// Completes a pending server-initiated `workspace/applyEdit` request after the user reviews
+/// the preview dialog, enforcing Workspace Trust and confinement before applying disk edits
+/// and replying to the waiting LSP server.
+#[tauri::command]
+pub async fn lsp_respond_apply_edit(
+    workspace_root: String,
+    edit_id: String,
+    approved: bool,
+    edit: Option<LspWorkspaceEdit>,
+    failure_reason: Option<String>,
+    state: State<'_, BackendState>,
+) -> DcResult<Vec<String>> {
+    let root_path = PathBuf::from(&workspace_root);
+    require_trusted_workspace(&root_path)?;
+
+    if !approved {
+        let reason = failure_reason.unwrap_or_else(|| "Rejected by user".to_owned());
+        let _ = state
+            .lsp
+            .respond_apply_edit(&edit_id, false, Some(reason))
+            .await;
+        return Ok(Vec::new());
+    }
+
+    let Some(ws_edit) = edit else {
+        let _ = state
+            .lsp
+            .respond_apply_edit(
+                &edit_id,
+                false,
+                Some("Missing workspace edit payload".to_owned()),
+            )
+            .await;
+        return Err(DcError::new(
+            DcErrorCode::InvalidInput,
+            "Missing workspace edit payload for approval",
+        ));
+    };
+
+    let apply_res = tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&root_path)?;
+        apply_workspace_edit_confined(&root_path, &ws_edit)
+    })
+    .await
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?;
+
+    match apply_res {
+        Ok(applied) => {
+            let touched = applied.all_touched_paths();
+            reload_open_editors_for_paths(&state, &touched);
+            state
+                .lsp
+                .did_change_watched_files_all(&applied.watched_file_events);
+            let _ = state.lsp.respond_apply_edit(&edit_id, true, None).await;
+            Ok(touched)
+        }
+        Err(err) => {
+            let _ = state
+                .lsp
+                .respond_apply_edit(&edit_id, false, Some(err.message.clone()))
+                .await;
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn apply_workspace_edit_to_disk(
     workspace_root: &Path,
     edit: &LspWorkspaceEdit,
 ) -> DcResult<Vec<String>> {
     require_trusted_workspace(workspace_root)?;
-
-    let mut staged: Vec<(PathBuf, String)> = Vec::with_capacity(edit.changes.len());
-    for (uri, file_edits) in &edit.changes {
-        if file_edits.is_empty() {
-            continue;
-        }
-        let target_path = file_uri_to_path(uri).ok_or_else(|| {
-            DcError::new(
-                DcErrorCode::InvalidInput,
-                format!("invalid file URI: {uri}"),
-            )
-        })?;
-        let confined = resolve_confined_path(workspace_root, &target_path)?;
-        let original =
-            std::fs::read_to_string(&confined).map_err(|err| DcError::from_io(err, &confined))?;
-        let updated = apply_lsp_text_edits(&original, file_edits);
-        staged.push((confined, updated));
-    }
-
-    let mut modified_paths = Vec::with_capacity(staged.len());
-    for (path, content) in staged {
-        atomic_write_bytes(&path, content.as_bytes())?;
-        modified_paths.push(path.to_string_lossy().into_owned());
-    }
-    Ok(modified_paths)
-}
-
-/// Applies LSP UTF-16 `TextEdit`s to `source` in reverse position order so offsets never drift.
-pub(crate) fn apply_lsp_text_edits(source: &str, edits: &[LspTextEdit]) -> String {
-    if edits.is_empty() {
-        return source.to_owned();
-    }
-
-    let line_starts = compute_line_byte_starts(source);
-    let mut byte_edits: Vec<(usize, usize, &str)> = edits
-        .iter()
-        .map(|e| {
-            let start = lsp_pos_to_byte_offset(source, &line_starts, e.range.start);
-            let end = lsp_pos_to_byte_offset(source, &line_starts, e.range.end).max(start);
-            (start, end, e.new_text.as_str())
-        })
-        .collect();
-
-    // Sort in reverse order by (start, end) to apply cleanly without shifting earlier ranges.
-    byte_edits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-
-    let mut out = source.to_owned();
-    for (start, end, replacement) in byte_edits {
-        let s = start.min(out.len());
-        let e = end.clamp(s, out.len());
-        if out.is_char_boundary(s) && out.is_char_boundary(e) {
-            out.replace_range(s..e, replacement);
-        }
-    }
-    out
-}
-
-fn compute_line_byte_starts(source: &str) -> Vec<usize> {
-    let mut starts = vec![0_usize];
-    for (idx, byte) in source.bytes().enumerate() {
-        if byte == b'\n' {
-            starts.push(idx + 1);
-        }
-    }
-    starts
-}
-
-fn lsp_pos_to_byte_offset(source: &str, line_starts: &[usize], pos: LspPosition) -> usize {
-    let line_idx = (pos.line as usize).min(line_starts.len().saturating_sub(1));
-    let line_start = line_starts[line_idx];
-    let line_end = line_starts
-        .get(line_idx + 1)
-        .copied()
-        .unwrap_or(source.len());
-    let line_slice = &source[line_start..line_end];
-
-    let mut utf16_col = 0_u32;
-    for (rel_byte, ch) in line_slice.char_indices() {
-        if ch == '\n' || ch == '\r' || utf16_col >= pos.character {
-            return line_start + rel_byte;
-        }
-        utf16_col = utf16_col.saturating_add(ch.len_utf16() as u32);
-    }
-    line_end
+    let applied = apply_workspace_edit_confined(workspace_root, edit)?;
+    Ok(applied.all_touched_paths())
 }
 
 #[cfg(test)]
@@ -709,7 +744,8 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn applies_multifile_lsp_workspace_edit_with_utf16_offsets_and_trust_enforcement() {
+    fn applies_multifile_lsp_workspace_edit_with_scalar_offsets_resource_ops_and_trust_enforcement()
+    {
         let dir = TempDir::new().expect("tempdir");
         let cfg_dir = dir.path().join("cfg");
         let ws = dir.path().join("workspace");
@@ -718,6 +754,7 @@ mod tests {
 
         let file_a = ws.join("a.ts");
         let file_b = ws.join("b.ts");
+        let file_created = ws.join("new_mod.ts");
         std::fs::write(&file_a, "const 🚀 = oldName();\nconst x = oldName();\n").expect("write a");
         std::fs::write(&file_b, "export function oldName() {}\n").expect("write b");
 
@@ -725,13 +762,13 @@ mod tests {
         changes.insert(
             dc_lsp::path_to_file_uri(&file_a),
             vec![
-                // 'const ' (6) + '🚀' (2 UTF-16 code units) + ' = ' (3) = char 11..18
+                // 1-based Unicode scalar columns: "const "(6) + '🚀'(1) + " = "(3) = 10 -> col 11..18
                 LspTextEdit {
-                    range: LspRange::new(LspPosition::new(0, 11), LspPosition::new(0, 18)),
+                    range: LspRange::new(LspPosition::new(1, 11), LspPosition::new(1, 18)),
                     new_text: "newName".to_owned(),
                 },
                 LspTextEdit {
-                    range: LspRange::new(LspPosition::new(1, 10), LspPosition::new(1, 17)),
+                    range: LspRange::new(LspPosition::new(2, 11), LspPosition::new(2, 18)),
                     new_text: "newName".to_owned(),
                 },
             ],
@@ -739,24 +776,33 @@ mod tests {
         changes.insert(
             dc_lsp::path_to_file_uri(&file_b),
             vec![LspTextEdit {
-                range: LspRange::new(LspPosition::new(0, 16), LspPosition::new(0, 23)),
+                range: LspRange::new(LspPosition::new(1, 17), LspPosition::new(1, 24)),
                 new_text: "newName".to_owned(),
             }],
         );
-        let edit = LspWorkspaceEdit { changes };
+        let edit = LspWorkspaceEdit {
+            changes,
+            resource_operations: vec![dc_lsp::LspResourceOperation::CreateFile {
+                uri: dc_lsp::path_to_file_uri(&file_created),
+                overwrite: false,
+                ignore_if_exists: false,
+            }],
+        };
         let _trust_guard = crate::trust::TestTrustDirGuard::new(&cfg_dir);
 
         // Untrusted workspace MUST fail
         let denied =
             apply_workspace_edit_to_disk(&ws, &edit).expect_err("untrusted edit must fail");
         assert_eq!(denied.code, DcErrorCode::PermissionDenied);
+        assert!(!file_created.exists());
 
         // Trust workspace and apply
         dc_core::trust_folder(&cfg_dir, &ws).expect("trust folder");
 
         let modified =
             apply_workspace_edit_to_disk(&ws, &edit).expect("trusted multi-file rename succeeds");
-        assert_eq!(modified.len(), 2);
+        assert_eq!(modified.len(), 3);
+        assert!(file_created.is_file());
         assert_eq!(
             std::fs::read_to_string(&file_a).expect("read a"),
             "const 🚀 = newName();\nconst x = newName();\n"

@@ -223,6 +223,12 @@ impl BackendState {
             .or_else(|| ws.open_projects.first())
             .map(|p| PathBuf::from(&p.root_path));
         self.set_active_workspace_root(active);
+        let folders: Vec<PathBuf> = ws
+            .open_projects
+            .iter()
+            .map(|p| PathBuf::from(&p.root_path))
+            .collect();
+        self.lsp.update_workspace_folders(folders);
     }
 
     pub fn register_preview_port(&self, port: u16) {
@@ -412,8 +418,13 @@ pub async fn read_directory_tree(
 }
 
 #[tauri::command]
-pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
+pub async fn create_fs_entry(
+    path: String,
+    is_dir: bool,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
     let target = PathBuf::from(path);
+    let lsp_target = target.clone();
     let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&target)?;
@@ -427,13 +438,26 @@ pub async fn create_fs_entry(path: String, is_dir: bool) -> DcResult<()> {
         }
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state
+        .lsp
+        .did_change_watched_files_all(&[dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_target),
+            change_type: dc_lsp::FileChangeType::Created,
+        }]);
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn rename_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn rename_fs_entry(
+    from: String,
+    to: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
+    let lsp_src = src.clone();
+    let lsp_dst = dst.clone();
     let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&src)?;
@@ -464,7 +488,18 @@ pub async fn rename_fs_entry(from: String, to: String) -> DcResult<()> {
         Ok(())
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state.lsp.did_change_watched_files_all(&[
+        dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_src),
+            change_type: dc_lsp::FileChangeType::Deleted,
+        },
+        dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_dst),
+            change_type: dc_lsp::FileChangeType::Created,
+        },
+    ]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -472,11 +507,13 @@ pub async fn delete_fs_entry(
     path: String,
     workspace_root: String,
     permanent: bool,
+    state: State<'_, BackendState>,
 ) -> DcResult<DeleteResult> {
     let target = PathBuf::from(path);
+    let lsp_target = target.clone();
     let root = PathBuf::from(workspace_root);
     let history_dir = app_config_dir().join("local-history");
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&root)?;
         let confined_target = dc_core::resolve_confined_path(&root, &target)?;
         if confined_target.is_file()
@@ -496,7 +533,14 @@ pub async fn delete_fs_entry(
         dc_core::delete_entry(&confined_target, permanent, Some(&root))
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state
+        .lsp
+        .did_change_watched_files_all(&[dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_target),
+            change_type: dc_lsp::FileChangeType::Deleted,
+        }]);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1239,8 +1283,13 @@ pub async fn read_text_file_safe(path: String) -> DcResult<SafeTextFileRead> {
 }
 
 #[tauri::command]
-pub async fn write_text_file(path: String, content: String) -> DcResult<()> {
+pub async fn write_text_file(
+    path: String,
+    content: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
     let file_path = PathBuf::from(path);
+    let lsp_path = file_path.clone();
     let history_dir = app_config_dir().join("local-history");
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&file_path)?;
@@ -1251,7 +1300,14 @@ pub async fn write_text_file(path: String, content: String) -> DcResult<()> {
         Ok(())
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state
+        .lsp
+        .did_change_watched_files_all(&[dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_path),
+            change_type: dc_lsp::FileChangeType::Changed,
+        }]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1319,28 +1375,57 @@ pub async fn rename_project(project_id: String, new_name: String) -> DcResult<Wo
 }
 
 #[tauri::command]
-pub async fn copy_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn copy_fs_entry(
+    from: String,
+    to: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
+    let lsp_dst = dst.clone();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&dst)?;
         dc_core::copy_entry(&src, &dst)
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state
+        .lsp
+        .did_change_watched_files_all(&[dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_dst),
+            change_type: dc_lsp::FileChangeType::Created,
+        }]);
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn move_fs_entry(from: String, to: String) -> DcResult<()> {
+pub async fn move_fs_entry(
+    from: String,
+    to: String,
+    state: State<'_, BackendState>,
+) -> DcResult<()> {
     let src = PathBuf::from(from);
     let dst = PathBuf::from(to);
+    let lsp_src = src.clone();
+    let lsp_dst = dst.clone();
     tokio::task::spawn_blocking(move || {
         require_trusted_workspace(&src)?;
         require_trusted_workspace(&dst)?;
         dc_core::move_entry(&src, &dst)
     })
     .await
-    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))?
+    .map_err(|err| DcError::new(DcErrorCode::Internal, format!("task join error: {err}")))??;
+    state.lsp.did_change_watched_files_all(&[
+        dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_src),
+            change_type: dc_lsp::FileChangeType::Deleted,
+        },
+        dc_lsp::LspFileEvent {
+            uri: dc_lsp::path_to_file_uri(&lsp_dst),
+            change_type: dc_lsp::FileChangeType::Created,
+        },
+    ]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1540,6 +1625,9 @@ pub async fn watch_workspace_files(
         return Ok(());
     }
     state.set_active_workspace_root(Some(target.clone()));
+    if state.lsp.workspace_folders().is_empty() {
+        state.lsp.update_workspace_folders(vec![target.clone()]);
+    }
 
     {
         let guard = state
@@ -1569,9 +1657,24 @@ pub async fn watch_workspace_files(
         });
     }
 
+    let lsp = Arc::clone(&state.lsp);
     std::thread::spawn(move || {
         while let Ok(batch) = rx.recv() {
             if !batch.is_empty() {
+                let lsp_events: Vec<dc_lsp::LspFileEvent> = batch
+                    .iter()
+                    .map(|ev| dc_lsp::LspFileEvent {
+                        uri: dc_lsp::path_to_file_uri(std::path::Path::new(&ev.path)),
+                        change_type: match ev.kind {
+                            dc_core::FsChangeKind::Created => dc_lsp::FileChangeType::Created,
+                            dc_core::FsChangeKind::Removed => dc_lsp::FileChangeType::Deleted,
+                            dc_core::FsChangeKind::Modified | dc_core::FsChangeKind::Renamed => {
+                                dc_lsp::FileChangeType::Changed
+                            }
+                        },
+                    })
+                    .collect();
+                lsp.did_change_watched_files_all(&lsp_events);
                 let _ = app.emit("dc://file-changed", &batch);
             }
         }
@@ -2523,29 +2626,33 @@ mod tests {
         let file_str = file_path.to_string_lossy().into_owned();
         let ws_str = ws.path().to_string_lossy().into_owned();
 
+        let app = tauri::test::mock_app();
+        app.manage(BackendState::default());
+        let state = app.state::<BackendState>();
+
         // Even if a separate forged trust store trusts ws, the Rust-owned trust store MUST reject writes.
         dc_core::trust_folder(forged_cfg.path(), ws.path()).expect("forged trust");
-        let forged_err = write_text_file(file_str.clone(), "hello".to_string())
+        let forged_err = write_text_file(file_str.clone(), "hello".to_string(), state.clone())
             .await
             .expect_err("forged trust store must not bypass workspace trust");
         assert_eq!(forged_err.code, DcErrorCode::PermissionDenied);
 
         // Untrusted workspace must reject writes and deletes.
-        let write_err = write_text_file(file_str.clone(), "hello".to_string())
+        let write_err = write_text_file(file_str.clone(), "hello".to_string(), state.clone())
             .await
             .expect_err("untrusted write must fail");
         assert_eq!(write_err.code, DcErrorCode::PermissionDenied);
 
         // After trusting folder in the real trust store, writes succeed.
         dc_core::trust_folder(cfg.path(), ws.path()).expect("trust folder");
-        write_text_file(file_str.clone(), "hello".to_string())
+        write_text_file(file_str.clone(), "hello".to_string(), state.clone())
             .await
             .expect("trusted write succeeds");
         assert_eq!(std::fs::read_to_string(&file_path).expect("read"), "hello");
 
         // After revoking trust, delete is blocked again.
         dc_core::revoke_trust(cfg.path(), ws.path()).expect("revoke trust");
-        let del_err = delete_fs_entry(file_str, ws_str, true)
+        let del_err = delete_fs_entry(file_str, ws_str, true, state)
             .await
             .expect_err("revoked trust delete must fail");
         assert_eq!(del_err.code, DcErrorCode::PermissionDenied);

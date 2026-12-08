@@ -861,14 +861,15 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       message: 'mismatched types',
       range: {
         end: {
-          character: 12,
-          line: 2,
+          column: 13,
+          line: 3,
         },
         start: {
-          character: 4,
-          line: 2,
+          column: 5,
+          line: 3,
         },
       },
+      serverKind: 'rustAnalyzer',
       severity: 'error',
       source: 'rustc',
       tags: [],
@@ -879,6 +880,7 @@ export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {
       kind: 'rustAnalyzer',
       message: 'Ready',
       name: 'rust-analyzer',
+      positionEncoding: 'utf8',
       restartCount: 0,
       state: 'ready',
       workspaceRoot: '/workspace',

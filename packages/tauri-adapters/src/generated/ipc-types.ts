@@ -146,11 +146,11 @@ export const IDE_IPC_COMMANDS = [
   'lsp_restart_server',
   'lsp_subscribe_events',
   'lsp_get_diagnostics',
+  'lsp_pull_diagnostics',
+  'lsp_pull_workspace_diagnostics',
   'lsp_get_logs',
-  'lsp_did_open',
-  'lsp_did_change',
-  'lsp_did_save',
-  'lsp_did_close',
+  'lsp_update_workspace_folders',
+  'lsp_set_formatting_priority',
   'lsp_completion',
   'lsp_completion_resolve',
   'lsp_server_capabilities',
@@ -159,6 +159,7 @@ export const IDE_IPC_COMMANDS = [
   'lsp_definition',
   'lsp_declaration',
   'lsp_type_definition',
+  'lsp_implementation',
   'lsp_references',
   'lsp_prepare_rename',
   'lsp_rename',
@@ -172,7 +173,13 @@ export const IDE_IPC_COMMANDS = [
   'lsp_call_hierarchy',
   'lsp_type_hierarchy',
   'lsp_linked_editing_range',
+  'lsp_document_highlight',
+  'lsp_folding_ranges',
+  'lsp_selection_ranges',
+  'lsp_document_links',
+  'lsp_preview_workspace_edit',
   'lsp_apply_workspace_edit',
+  'lsp_respond_apply_edit',
   'lsp_detect_python_env',
   'lsp_detect_java_env',
   'lsp_clean_java_workspace_cache',
@@ -989,6 +996,33 @@ export interface CommitGraphRow {
   edges: GraphEdge[];
   activeLanes: number[];
 }
+
+export type CompletionItemKind =
+  | 'text'
+  | 'method'
+  | 'function'
+  | 'constructor'
+  | 'field'
+  | 'variable'
+  | 'class'
+  | 'interface'
+  | 'module'
+  | 'property'
+  | 'unit'
+  | 'value'
+  | 'enum'
+  | 'keyword'
+  | 'snippet'
+  | 'color'
+  | 'file'
+  | 'reference'
+  | 'folder'
+  | 'enumMember'
+  | 'constant'
+  | 'struct'
+  | 'event'
+  | 'operator'
+  | 'typeParameter';
 
 export interface ComposeProject {
   name: string;
@@ -2294,14 +2328,142 @@ export interface LogEntry {
 
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug';
 
+export interface LspCallHierarchyCall {
+  item: LspCallHierarchyItem;
+  fromRanges: LspRange[];
+}
+
+export interface LspCallHierarchyItem {
+  name: string;
+  kind: number;
+  uri: string;
+  range: LspRange;
+  selectionRange: LspRange;
+  detail?: string | null;
+  raw?: JsonValue | null;
+}
+
+export interface LspCallHierarchyResult {
+  root?: LspCallHierarchyItem | null;
+  incoming: LspCallHierarchyCall[];
+  outgoing: LspCallHierarchyCall[];
+}
+
+export interface LspCodeAction {
+  title: string;
+  kind?: string | null;
+  isPreferred: boolean;
+  edit?: LspWorkspaceEdit | null;
+  serverKind?: LspServerKind | null;
+}
+
+export interface LspCodeLens {
+  range: LspRange;
+  title: string;
+  command?: string | null;
+  arguments: JsonValue[];
+}
+
+export interface LspCompletionItem {
+  label: string;
+  kind: CompletionItemKind;
+  labelDetails?: LspCompletionLabelDetails | null;
+  detail?: string | null;
+  documentation?: string | null;
+  sortText?: string | null;
+  filterText?: string | null;
+  preselect: boolean;
+  deprecated: boolean;
+  insertText?: string | null;
+  insertTextFormat?: number | null;
+  textEdit?: LspCompletionTextEdit | null;
+  additionalTextEdits: LspTextEdit[];
+  commitCharacters: string[];
+  serverKind?: LspServerKind | null;
+  sourceLabel?: string | null;
+  data?: JsonValue | null;
+}
+
+export interface LspCompletionLabelDetails {
+  detail?: string | null;
+  description?: string | null;
+}
+
+export interface LspCompletionList {
+  isIncomplete: boolean;
+  items: LspCompletionItem[];
+}
+
+export type LspCompletionTextEdit =
+  | { kind: 'textEdit'; range: LspRange; newText: string }
+  | { kind: 'insertReplace'; newText: string; insert: LspRange; replace: LspRange };
+
+export interface LspDecodedSemanticToken {
+  line: number;
+  startChar: number;
+  length: number;
+  tokenType: string;
+  modifiers?: string[];
+}
+
 export interface LspDiagnostic {
   uri: string;
   range: LspRange;
   severity: DiagnosticSeverity;
   code?: string | null;
   source?: string | null;
+  serverKind?: LspServerKind | null;
   message: string;
   tags: string[];
+}
+
+export interface LspDocumentHighlight {
+  range: LspRange;
+  kind: LspDocumentHighlightKind;
+}
+
+export type LspDocumentHighlightKind = 'text' | 'read' | 'write';
+
+export interface LspDocumentLink {
+  range: LspRange;
+  target?: string | null;
+  tooltip?: string | null;
+}
+
+export interface LspDocumentSymbol {
+  name: string;
+  detail?: string | null;
+  kind: number;
+  range: LspRange;
+  selectionRange: LspRange;
+  children: LspDocumentSymbol[];
+}
+
+export interface LspFoldingRange {
+  startLine: number;
+  endLine: number;
+  kind?: LspFoldingRangeKind | null;
+  collapsedText?: string | null;
+}
+
+export type LspFoldingRangeKind = 'comment' | 'imports' | 'region';
+
+export interface LspHover {
+  contents: string;
+  range?: LspRange | null;
+}
+
+export interface LspInlayHint {
+  position: LspPosition;
+  label: string;
+  kind?: string | null;
+  paddingLeft: boolean;
+  paddingRight: boolean;
+}
+
+export interface LspLinkedEditingRanges {
+  ranges: LspRange[];
+  wordPattern?: string | null;
 }
 
 export interface LspLocation {
@@ -2309,9 +2471,19 @@ export interface LspLocation {
   range: LspRange;
 }
 
+export interface LspParameterInfo {
+  label: string;
+  documentation?: string | null;
+}
+
 export interface LspPosition {
   line: number;
-  character: number;
+  column: number;
+}
+
+export interface LspPrepareRenameResult {
+  range: LspRange;
+  placeholder?: string | null;
 }
 
 export interface LspProgressStatus {
@@ -2322,13 +2494,71 @@ export interface LspProgressStatus {
   done: boolean;
 }
 
+export interface LspPullDiagnosticsResult {
+  uri: string;
+  resultId?: string | null;
+  unchanged: boolean;
+  usedPullProtocol: boolean;
+  diagnostics: LspDiagnostic[];
+}
+
 export interface LspRange {
   start: LspPosition;
   end: LspPosition;
 }
 
+export type LspResourceOperation =
+  | { kind: 'createFile'; uri: string; overwrite: boolean; ignoreIfExists: boolean }
+  | {
+      kind: 'renameFile';
+      oldUri: string;
+      newUri: string;
+      overwrite: boolean;
+      ignoreIfExists: boolean;
+    }
+  | { kind: 'deleteFile'; uri: string; recursive: boolean; ignoreIfNotExists: boolean };
+
+export interface LspResourceOperationPreview {
+  kind: string;
+  path: string;
+  targetPath?: string | null;
+  detail: string;
+}
+
+export interface LspSelectionRange {
+  range: LspRange;
+  parent?: LspSelectionRange | null;
+}
+
+export interface LspServerCapabilitiesSummary {
+  positionEncoding: PositionEncoding;
+  completionTriggerCharacters: string[];
+  completionCommitCharacters: string[];
+  completionResolveProvider: boolean;
+  signatureHelpTriggerCharacters: string[];
+  signatureHelpRetriggerCharacters: string[];
+  incrementalSync: boolean;
+  saveIncludeText: boolean;
+  supportsPullDiagnostics: boolean;
+  supportsWorkspacePullDiagnostics: boolean;
+  supportsFormatting: boolean;
+  supportsSemanticTokensDelta: boolean;
+  supportsImplementation: boolean;
+  supportsTypeDefinition: boolean;
+  supportsDocumentHighlight: boolean;
+  supportsFoldingRange: boolean;
+  supportsSelectionRange: boolean;
+  supportsDocumentLink: boolean;
+  supportsLinkedEditing: boolean;
+  supportsCallHierarchy: boolean;
+  supportsTypeHierarchy: boolean;
+  supportsPrepareRename: boolean;
+  supportsWorkspaceFoldersChange: boolean;
+}
+
 export type LspServerKind =
   | 'typeScript'
+  | 'eslint'
   | 'angular'
   | 'vue'
   | 'rustAnalyzer'
@@ -2353,6 +2583,73 @@ export interface LspServerStatus {
   progress?: LspProgressStatus | null;
   message?: string | null;
   restartCount: number;
+  positionEncoding: PositionEncoding;
+}
+
+export interface LspSignatureHelp {
+  signatures: LspSignatureInfo[];
+  activeSignature: number;
+  activeParameter: number;
+}
+
+export interface LspSignatureInfo {
+  label: string;
+  documentation?: string | null;
+  parameters: LspParameterInfo[];
+}
+
+export interface LspSymbolInformation {
+  name: string;
+  kind: number;
+  location: LspLocation;
+  containerName?: string | null;
+}
+
+export interface LspTextEdit {
+  range: LspRange;
+  newText: string;
+}
+
+export interface LspTypeHierarchyItem {
+  name: string;
+  kind: number;
+  uri: string;
+  range: LspRange;
+  selectionRange: LspRange;
+  detail?: string | null;
+  raw?: JsonValue | null;
+}
+
+export interface LspTypeHierarchyResult {
+  root?: LspTypeHierarchyItem | null;
+  supertypes: LspTypeHierarchyItem[];
+  subtypes: LspTypeHierarchyItem[];
+}
+
+export interface LspWorkspaceDiagnosticsResult {
+  usedPullProtocol: boolean;
+  documents: LspPullDiagnosticsResult[];
+  diagnostics: LspDiagnostic[];
+}
+
+export interface LspWorkspaceEdit {
+  changes: Record<string, LspTextEdit[]>;
+  resourceOperations: LspResourceOperation[];
+}
+
+export interface LspWorkspaceEditFilePreview {
+  uri: string;
+  path: string;
+  editCount: number;
+  beforeSnippet: string;
+  afterSnippet: string;
+}
+
+export interface LspWorkspaceEditPreview {
+  label?: string | null;
+  fileEdits: LspWorkspaceEditFilePreview[];
+  resourceOperations: LspResourceOperationPreview[];
+  warnings: string[];
 }
 
 export type MarkdownViewMode = 'source' | 'split' | 'preview';
@@ -2564,6 +2861,8 @@ export interface PendingJoinRequest {
   requestedRole: ParticipantRole;
   requestedAtMs: number;
 }
+
+export type PositionEncoding = 'utf8' | 'utf16' | 'utf32';
 
 export interface ProcessResourceSnapshot {
   pid: number;

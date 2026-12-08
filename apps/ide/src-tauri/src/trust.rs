@@ -674,6 +674,12 @@ mod tests {
         let trusted_str = trusted_ws.to_string_lossy().into_owned();
         let outside_str = outside_dir.to_string_lossy().into_owned();
 
+        let app = tauri::test::mock_app();
+        let backend = BackendState::default();
+        backend.set_active_workspace_root(Some(untrusted_ws.clone()));
+        app.manage(backend);
+        let state = app.state::<BackendState>();
+
         // 1. Path traversal escape via non-existent child + `..` must NEVER pass trust check!
         let traversal_pwn = trusted_ws
             .join("nonexistent")
@@ -684,6 +690,7 @@ mod tests {
         let err1 = crate::commands::write_text_file(
             traversal_pwn.to_string_lossy().into_owned(),
             "pwn".to_string(),
+            state.clone(),
         )
         .await
         .expect_err("traversal outside trusted workspace must return PermissionDenied");
@@ -700,11 +707,6 @@ mod tests {
         assert_eq!(err2.code, DcErrorCode::PermissionDenied);
 
         // 2. Cross-workspace spoofing: active workspace is untrusted, caller passes unrelated trusted_ws.
-        let app = tauri::test::mock_app();
-        let backend = BackendState::default();
-        backend.set_active_workspace_root(Some(untrusted_ws.clone()));
-        app.manage(backend);
-        let state = app.state::<BackendState>();
 
         let spoof_err = require_trusted_workspace_or_active(Some(&trusted_str), &state).expect_err(
             "untrusted active workspace must block spoofing with unrelated trusted root",

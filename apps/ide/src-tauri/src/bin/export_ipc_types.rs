@@ -132,9 +132,32 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
 
     // 7. LSP
     c.register::<dc_lsp::DetectedServer>();
+    c.register::<dc_lsp::PositionEncoding>();
     c.register::<dc_lsp::LspServerStatus>();
+    c.register::<dc_lsp::LspServerCapabilitiesSummary>();
     c.register::<dc_lsp::LspDiagnostic>();
+    c.register::<dc_lsp::LspPullDiagnosticsResult>();
+    c.register::<dc_lsp::LspWorkspaceDiagnosticsResult>();
     c.register::<dc_lsp::LspLocation>();
+    c.register::<dc_lsp::LspCompletionList>();
+    c.register::<dc_lsp::LspHover>();
+    c.register::<dc_lsp::LspCodeAction>();
+    c.register::<dc_lsp::LspInlayHint>();
+    c.register::<dc_lsp::LspSignatureHelp>();
+    c.register::<dc_lsp::LspPrepareRenameResult>();
+    c.register::<dc_lsp::LspCodeLens>();
+    c.register::<dc_lsp::LspDocumentSymbol>();
+    c.register::<dc_lsp::LspSymbolInformation>();
+    c.register::<dc_lsp::LspCallHierarchyResult>();
+    c.register::<dc_lsp::LspTypeHierarchyResult>();
+    c.register::<dc_lsp::LspLinkedEditingRanges>();
+    c.register::<dc_lsp::LspDocumentHighlight>();
+    c.register::<dc_lsp::LspFoldingRange>();
+    c.register::<dc_lsp::LspSelectionRange>();
+    c.register::<dc_lsp::LspDocumentLink>();
+    c.register::<dc_lsp::LspWorkspaceEdit>();
+    c.register::<dc_lsp::LspWorkspaceEditPreview>();
+    c.register::<dc_lsp::LspDecodedSemanticToken>();
 
     // 8. SQL / Database
     c.register::<dc_sql::ConnectionTestResult>();
@@ -519,6 +542,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
         state: dc_lsp::LspServerState::Ready,
         binary_path: Some("/usr/local/bin/rust-analyzer".to_string()),
         workspace_root: Some("/workspace".to_string()),
+        position_encoding: dc_lsp::PositionEncoding::Utf8,
         progress: None,
         message: Some("Ready".to_string()),
         restart_count: 0,
@@ -526,18 +550,16 @@ fn build_contract_fixtures() -> Result<Value, String> {
     let lsp_diagnostic = dc_lsp::LspDiagnostic {
         uri: "file:///workspace/src/lib.rs".to_string(),
         range: dc_lsp::LspRange {
-            start: dc_lsp::LspPosition {
-                line: 2,
-                character: 4,
-            },
+            start: dc_lsp::LspPosition { line: 3, column: 5 },
             end: dc_lsp::LspPosition {
-                line: 2,
-                character: 12,
+                line: 3,
+                column: 13,
             },
         },
         severity: dc_lsp::DiagnosticSeverity::Error,
         code: Some("E0308".to_string()),
         source: Some("rustc".to_string()),
+        server_kind: Some(dc_lsp::LspServerKind::RustAnalyzer),
         message: "mismatched types".to_string(),
         tags: Vec::new(),
     };
