@@ -256,6 +256,7 @@ mod platform {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::process::Stdio;
+    use std::sync::OnceLock;
     use tokio::process::Command;
 
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
@@ -310,7 +311,9 @@ mod platform {
         parent_fd: i32,
     }
 
-    fn find_bwrap_binary() -> Option<PathBuf> {
+    static VERIFIED_BWRAP: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    fn find_bwrap_candidate() -> Option<PathBuf> {
         for candidate in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
             let path = PathBuf::from(candidate);
             if path.is_file() {
@@ -325,6 +328,64 @@ mod platform {
             }
         }
         None
+    }
+
+    fn probe_bwrap_executable(candidate: &Path) -> bool {
+        let true_bin = ["/bin/true", "/usr/bin/true"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+            .unwrap_or("true");
+        let Ok(mut child) = std::process::Command::new(candidate)
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--unshare-net",
+                "--die-with-parent",
+                "--new-session",
+                "--",
+                true_bin,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    }
+
+    fn find_verified_bwrap_binary() -> Option<PathBuf> {
+        VERIFIED_BWRAP
+            .get_or_init(|| {
+                let candidate = find_bwrap_candidate()?;
+                if probe_bwrap_executable(&candidate) {
+                    Some(candidate)
+                } else {
+                    None
+                }
+            })
+            .clone()
     }
 
     fn detect_landlock_abi_version() -> Option<i64> {
@@ -342,7 +403,7 @@ mod platform {
     }
 
     pub fn detect_sandbox_status() -> SandboxStatus {
-        if let Some(bwrap) = find_bwrap_binary() {
+        if let Some(bwrap) = find_verified_bwrap_binary() {
             return SandboxStatus {
                 available: true,
                 backend: SandboxBackendKind::LinuxBubblewrap,
@@ -368,21 +429,29 @@ mod platform {
                         .to_string()
                 } else {
                     format!(
-                        "Landlock ABI v{abi} enforces filesystem write confinement but lacks network isolation; install bubblewrap (bwrap) for full isolation. Auto-approval is downgraded to ask."
+                        "Landlock ABI v{abi} enforces filesystem write confinement but lacks network isolation; install bubblewrap (bwrap) with user namespaces enabled for full isolation. Auto-approval is downgraded to ask."
                     )
                 },
             };
         }
         SandboxStatus::unavailable(
-            "Neither bubblewrap (bwrap) nor Linux Landlock LSM is available; auto-approval is automatically downgraded to ask.",
+            "Neither usable bubblewrap (bwrap) nor Linux Landlock LSM is available; auto-approval is automatically downgraded to ask.",
         )
     }
 
-    fn apply_landlock_in_child(
+    /// Pre-allocated Landlock plan built in the parent process BEFORE `fork()`, so the
+    /// `pre_exec` child hook performs zero heap allocations and remains async-signal-safe.
+    struct PreparedLandlockPlan {
+        attr: LandlockRulesetAttr,
+        attr_size: usize,
+        rules: Vec<(CString, u64, bool)>,
+    }
+
+    fn prepare_landlock_plan(
         canonical_root: &Path,
         allow_network: bool,
         abi: i64,
-    ) -> std::io::Result<()> {
+    ) -> Result<PreparedLandlockPlan, String> {
         let handled_fs = if abi >= 3 {
             LANDLOCK_FS_ALL_V1 | LANDLOCK_ACCESS_FS_TRUNCATE
         } else {
@@ -402,64 +471,84 @@ mod platform {
             std::mem::size_of::<u64>()
         };
 
-        // SAFETY: `attr` is initialized and valid for `attr_size` bytes.
-        let ruleset_fd = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                (&attr as *const LandlockRulesetAttr).cast::<libc::c_void>(),
-                attr_size,
-                0u32,
-            )
-        } as i32;
-        if ruleset_fd < 0 {
-            return Err(std::io::Error::last_os_error());
+        let root_c = CString::new("/")
+            .map_err(|_| "Landlock root path contains interior NUL".to_string())?;
+        let ws_c = CString::new(canonical_root.as_os_str().as_bytes())
+            .map_err(|_| "Landlock workspace path contains interior NUL".to_string())?;
+        let mut rules = vec![
+            (root_c, LANDLOCK_FS_READ_ONLY, true),
+            (ws_c, handled_fs, true),
+        ];
+
+        if Path::new("/dev/null").exists() {
+            let dev_null_access = LANDLOCK_ACCESS_FS_READ_FILE
+                | LANDLOCK_ACCESS_FS_WRITE_FILE
+                | if abi >= 3 {
+                    LANDLOCK_ACCESS_FS_TRUNCATE
+                } else {
+                    0
+                };
+            if let Ok(dev_null_c) = CString::new("/dev/null") {
+                rules.push((dev_null_c, dev_null_access, false));
+            }
         }
 
-        let add_path_rule = |path: &Path, allowed_access: u64| -> std::io::Result<()> {
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
-            })?;
-            // SAFETY: `c_path` is a valid NUL-terminated string.
-            let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let rule = LandlockPathBeneathAttr {
-                allowed_access,
-                parent_fd: fd,
-            };
-            // SAFETY: `ruleset_fd` and `rule.parent_fd` are open FDs; `rule` is valid for its size.
-            let rc = unsafe {
-                libc::syscall(
-                    libc::SYS_landlock_add_rule,
-                    ruleset_fd,
-                    LANDLOCK_RULE_PATH_BENEATH,
-                    (&rule as *const LandlockPathBeneathAttr).cast::<libc::c_void>(),
-                    0u32,
-                )
-            };
-            // SAFETY: `fd` was opened above and is owned exclusively by this closure.
-            unsafe {
-                libc::close(fd);
-            }
-            if rc < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
+        Ok(PreparedLandlockPlan {
+            attr,
+            attr_size,
+            rules,
+        })
+    }
+
+    /// Async-signal-safe Landlock application invoked inside `CommandExt::pre_exec`.
+    /// Performs zero heap allocations and calls only direct syscalls (`open`, `close`,
+    /// `prctl`, `landlock_*`) on pre-allocated `CString` paths.
+    fn apply_landlock_plan_in_child(plan: &PreparedLandlockPlan) -> std::io::Result<()> {
+        // SAFETY: `plan.attr` is initialized and valid for `plan.attr_size` bytes.
+        let raw_fd = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                (&plan.attr as *const LandlockRulesetAttr).cast::<libc::c_void>(),
+                plan.attr_size,
+                0u32,
+            )
         };
+        if raw_fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ruleset_fd = raw_fd as i32;
 
         let result = (|| -> std::io::Result<()> {
-            add_path_rule(Path::new("/"), LANDLOCK_FS_READ_ONLY)?;
-            add_path_rule(canonical_root, handled_fs)?;
-            if Path::new("/dev/null").exists() {
-                let dev_null_access = LANDLOCK_ACCESS_FS_READ_FILE
-                    | LANDLOCK_ACCESS_FS_WRITE_FILE
-                    | if abi >= 3 {
-                        LANDLOCK_ACCESS_FS_TRUNCATE
-                    } else {
-                        0
-                    };
-                let _ = add_path_rule(Path::new("/dev/null"), dev_null_access);
+            for (c_path, allowed_access, required) in &plan.rules {
+                // SAFETY: `c_path` was pre-allocated before `fork()` and is NUL-terminated.
+                let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+                if fd < 0 {
+                    if *required {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    continue;
+                }
+                let rule = LandlockPathBeneathAttr {
+                    allowed_access: *allowed_access,
+                    parent_fd: fd,
+                };
+                // SAFETY: `ruleset_fd` and `rule.parent_fd` are open FDs; `rule` is valid.
+                let rc = unsafe {
+                    libc::syscall(
+                        libc::SYS_landlock_add_rule,
+                        ruleset_fd,
+                        LANDLOCK_RULE_PATH_BENEATH,
+                        (&rule as *const LandlockPathBeneathAttr).cast::<libc::c_void>(),
+                        0u32,
+                    )
+                };
+                // SAFETY: `fd` was opened above and is owned exclusively by this loop iteration.
+                unsafe {
+                    libc::close(fd);
+                }
+                if rc < 0 && *required {
+                    return Err(std::io::Error::last_os_error());
+                }
             }
             // SAFETY: PR_SET_NO_NEW_PRIVS is required prior to `landlock_restrict_self`.
             if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -472,7 +561,7 @@ mod platform {
             Ok(())
         })();
 
-        // SAFETY: `ruleset_fd` was returned by `landlock_create_ruleset` and is closed exactly once.
+        // SAFETY: `ruleset_fd` was returned by `landlock_create_ruleset` and is closed once.
         unsafe {
             libc::close(ruleset_fd);
         }
@@ -491,7 +580,7 @@ mod platform {
             )
         })?;
 
-        if let Some(bwrap) = find_bwrap_binary() {
+        if let Some(bwrap) = find_verified_bwrap_binary() {
             let mut cmd = Command::new(&bwrap);
             cmd.arg("--ro-bind")
                 .arg("/")
@@ -544,8 +633,7 @@ mod platform {
                     "Linux Landlock ABI v{abi} lacks TCP network isolation (requires ABI v4+ or bubblewrap); refusing to claim full sandbox isolation"
                 ));
             }
-            let root_for_child = canonical_root.clone();
-            let allow_network = policy.allow_network;
+            let landlock_plan = prepare_landlock_plan(&canonical_root, policy.allow_network, abi)?;
             let mut std_cmd = std::process::Command::new(program);
             std_cmd
                 .args(args)
@@ -555,11 +643,11 @@ mod platform {
                 .stderr(Stdio::piped());
 
             use std::os::unix::process::CommandExt;
-            // SAFETY: The `pre_exec` closure runs in the forked child before `exec` and invokes
-            // only Landlock syscalls / `open` / `close` / `prctl` on pre-cloned `PathBuf`.
+            // SAFETY: `landlock_plan` pre-allocates all `CString` paths in the parent before
+            // `fork()`; `apply_landlock_plan_in_child` performs zero heap allocations and calls
+            // only async-signal-safe syscalls (`open`, `close`, `prctl`, `landlock_*`).
             unsafe {
-                std_cmd
-                    .pre_exec(move || apply_landlock_in_child(&root_for_child, allow_network, abi));
+                std_cmd.pre_exec(move || apply_landlock_plan_in_child(&landlock_plan));
             }
 
             let mut cmd = Command::from(std_cmd);
@@ -928,11 +1016,14 @@ mod platform {
         let stdout_bytes = out_thread.join().unwrap_or_default();
         let stderr_bytes = err_thread.join().unwrap_or_default();
 
+        // Windows Job Object + Restricted Token without AppContainer ACLs does not isolate
+        // filesystem writes or network access; honestly report `sandboxed: false` to stay
+        // consistent with `detect_sandbox_status()` (`available: false`).
         Ok(SandboxExecutionOutput {
             exit_code: exit_code as i32,
             stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
             stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-            sandboxed: true,
+            sandboxed: false,
             backend: SandboxBackendKind::WindowsRestrictedJob,
         })
     }
@@ -1163,10 +1254,7 @@ mod tests {
     async fn windows_sandbox_executes_under_job_and_restricted_token_and_reports_honest_downgrade()
     {
         let status = detect_sandbox_status();
-        assert_eq!(
-            status.backend,
-            SandboxBackendKind::WindowsJobRestrictedToken
-        );
+        assert_eq!(status.backend, SandboxBackendKind::WindowsRestrictedJob);
         assert!(
             !status.available,
             "Windows Job Object + Restricted Token without AppContainer ACLs must report available=false so auto downgrades to ask"

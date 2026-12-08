@@ -151,7 +151,11 @@ pub fn command_matches_allowlist(
     allowlist_prefixes: &[String],
 ) -> bool {
     let prog_trimmed = program.trim();
-    if prog_trimmed.is_empty() || contains_shell_metacharacters(prog_trimmed) {
+    if prog_trimmed.is_empty()
+        || prog_trimmed.contains('/')
+        || prog_trimmed.contains('\\')
+        || contains_shell_metacharacters(prog_trimmed)
+    {
         return false;
     }
     let prog_base = normalize_program_basename(prog_trimmed);
@@ -3312,6 +3316,17 @@ mod tests {
             allowlist_active
                 .authorize_command("cargo", &["test".to_string()], false)
                 .is_ok()
+        );
+        // Path-qualified executables (e.g. ./git or /tmp/evil/git) MUST NEVER match bare allowlist names
+        assert!(
+            allowlist_active
+                .authorize_command("./git", &["status".to_string()], false)
+                .is_err()
+        );
+        assert!(
+            allowlist_active
+                .authorize_command(r"..\cargo", &["test".to_string()], false)
+                .is_err()
         );
         // Shell interpreters and metacharacters are NEVER allowlisted
         assert!(
