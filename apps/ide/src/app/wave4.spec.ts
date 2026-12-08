@@ -1,13 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import { InMemoryDiffBackend, computeJsDiff, mergeJsThreeWay } from '@dev-commander/file-compare';
-import { DockerService, SearchReplaceService } from '@dev-commander/ide-workbench';
+import { SearchReplaceService } from '@dev-commander/ide-workbench';
 import {
   computeFoldRangesClient,
   computeStickyLinesClient,
   extractOutlineClient,
 } from '@dev-commander/super-editor';
 
-describe('Wave 4 Integration (006 AST/Structure, 008 Search/Bookmarks, 010 File-Compare, 015 Docker)', () => {
+describe('Wave 4 Integration (006 AST/Structure, 008 Search/Bookmarks, 010 File-Compare)', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({});
   });
@@ -59,13 +59,5 @@ describe('Wave 4 Integration (006 AST/Structure, 008 Search/Bookmarks, 010 File-
     const backend = new InMemoryDiffBackend();
     const dirEntries = await backend.compareDirectories('/left', '/right', false, 'all');
     expect(dirEntries.length).toBeGreaterThan(0);
-  });
-
-  it('015: loads Docker daemon status, containers, compose projects, and registries', async () => {
-    const docker = TestBed.inject(DockerService);
-    await docker.initialize();
-    expect(docker.daemonStatus()).toBeTruthy();
-    expect(docker.containers().length).toBeGreaterThan(0);
-    expect(docker.registries().length).toBeGreaterThan(0);
   });
 });

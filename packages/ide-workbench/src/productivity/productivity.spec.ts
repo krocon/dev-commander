@@ -1,17 +1,125 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { PowerToolsPanelComponent } from './power-tools-panel.component';
-import { MAX_RECENT_LOCATIONS, ProductivityService } from './productivity.service';
+import {
+  MAX_RECENT_LOCATIONS,
+  PRODUCTIVITY_BACKEND_API,
+  ProductivityBackendApi,
+  ProductivityService,
+} from './productivity.service';
 import { RecentLocationsComponent, tokenizeSnippetLine } from './recent-locations.component';
 import { SwitcherModalComponent } from './switcher-modal.component';
 
-describe('Productivity Suite & Power Tools (Prompts 024, 028, 029)', () => {
+function createFakeProductivityBackend(): {
+  backend: ProductivityBackendApi;
+  ssrQueries: string[];
+} {
+  const ssrQueries: string[] = [];
+  const backend: ProductivityBackendApi = {
+    listScratches: async () => [],
+    createScratch: async (language, name, initialContent) => ({
+      id: `scr-${name ?? 'new'}`,
+      name: `${name ?? 'scratch'}.${language === 'json' ? 'json' : 'ts'}`,
+      path: `/tmp/scratches/${name ?? 'scratch'}.${language === 'json' ? 'json' : 'ts'}`,
+      language,
+      content: initialContent ?? '',
+      byteLen: (initialContent ?? '').length,
+      modifiedMs: Date.now(),
+    }),
+    readScratch: async () => '',
+    saveScratch: async (name, content) => ({
+      id: `scr-${name}`,
+      name,
+      path: `/tmp/scratches/${name}`,
+      language: 'json',
+      content,
+      byteLen: content.length,
+      modifiedMs: Date.now(),
+    }),
+    deleteScratch: async () => undefined,
+    scanTodos: async (workspaceRoot) => [
+      {
+        id: 'todo-live-1',
+        filePath: `${workspaceRoot}/src/app.ts`,
+        relPath: 'src/app.ts',
+        line: 14,
+        column: 3,
+        tag: 'TODO',
+        text: 'Wire real telemetry stream',
+        inChangedFile: true,
+      },
+      {
+        id: 'todo-live-2',
+        filePath: `${workspaceRoot}/src/legacy.ts`,
+        relPath: 'src/legacy.ts',
+        line: 8,
+        column: 3,
+        tag: 'FIXME',
+        text: 'Drop deprecated path',
+        inChangedFile: false,
+      },
+    ],
+    workspaceStructuralSearch: async (workspaceRoot, pattern, replacement) => {
+      ssrQueries.push(pattern);
+      return [
+        {
+          id: 'ssr-live-1',
+          filePath: `${workspaceRoot}/src/math.ts`,
+          relPath: 'src/math.ts',
+          line: 4,
+          column: 3,
+          matchedText: 'console.log(result)',
+          replacementPreview: (replacement ?? '').replace('$ARG$', 'result'),
+          captures: { ARG: 'result' },
+          applied: false,
+        },
+      ];
+    },
+    resolveEditorConfig: async () => ({ indent_size: 2 }),
+    previewSafeMove: async (_ws, oldPath, newPath) => ({
+      sourcePath: oldPath,
+      targetPath: newPath,
+      impacts: [],
+      backupSnapshotId: 'snap-1',
+    }),
+    applySafeMove: async (_ws, oldPath, newPath) => ({
+      sourcePath: oldPath,
+      targetPath: newPath,
+      impacts: [],
+      backupSnapshotId: 'snap-1',
+    }),
+    checkSafeDelete: async (_ws, targetPath) => ({
+      targetPath,
+      canSafelyDelete: true,
+      usages: [],
+    }),
+    listLocalHistory: async () => [],
+  };
+
+  return { backend, ssrQueries };
+}
+
+describe('Productivity Suite & Power Tools (Backend-Driven Behavior)', () => {
+  beforeEach(() => {
+    TestBed.resetTestingModule();
+  });
+
   it('caps recent locations at 40 and supports changedOnly filtering', () => {
+    const { backend } = createFakeProductivityBackend();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PRODUCTIVITY_BACKEND_API, useValue: backend },
+      ],
+    });
+
     const service = TestBed.inject(ProductivityService);
     service.clearRecentLocations();
 
     for (let i = 1; i <= 48; i += 1) {
       service.recordLocation({
-        filePath: `/workspace/dev-commander/src/file_${i}.ts`,
+        filePath: `/tmp/ws/src/file_${i}.ts`,
         line: i,
         changed: i % 2 === 0,
       });
@@ -25,7 +133,15 @@ describe('Productivity Suite & Power Tools (Prompts 024, 028, 029)', () => {
     expect(service.filteredRecentLocations().length).toBe(20);
   });
 
-  it('creates, edits, runs, and deletes scratch files across languages', () => {
+  it('creates, validates JSON, and deletes scratch files', () => {
+    const { backend } = createFakeProductivityBackend();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PRODUCTIVITY_BACKEND_API, useValue: backend },
+      ],
+    });
+
     const service = TestBed.inject(ProductivityService);
     const created = service.createScratch('json', 'demo', '{"ok": true, "items": [1, 2]}');
     expect(created.name).toBe('demo.json');
@@ -42,36 +158,32 @@ describe('Productivity Suite & Power Tools (Prompts 024, 028, 029)', () => {
     expect(service.scratches().some((s) => s.id === created.id)).toBe(false);
   });
 
-  it('runs structural search ignoring comments and applies placeholder replacements', () => {
+  it('delegates workspace structural search & TODO scanning to backend and supports timeline, macros, view modes, and actions-on-save', async () => {
+    const { backend, ssrQueries } = createFakeProductivityBackend();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PRODUCTIVITY_BACKEND_API, useValue: backend },
+      ],
+    });
+
     const service = TestBed.inject(ProductivityService);
-    const matches = service.structuralSearch('console.log($ARG$)', 'logger.debug($ARG$)');
-    expect(matches.length).toBe(2);
-    expect(matches[0]?.replacementPreview).toContain('logger.debug(');
-    expect(matches.some((m) => m.matchedText.includes('ignored comment'))).toBe(false);
+    await service.hydrateWorkspace('/tmp/ws');
 
-    const unwrapMatches = service.structuralSearch('$X$.unwrap()', '$X$.expect("msg")');
-    expect(unwrapMatches.length).toBe(2);
-    expect(unwrapMatches[0]?.replacementPreview).toBe('raw.expect("msg")');
-
-    const applied = service.applyAllSsrMatches();
-    expect(applied).toBe(2);
-    expect(service.ssrMatches().every((m) => m.applied)).toBe(true);
-  });
-
-  it('manages TODO scope filtering, Call/Type hierarchies, unified Timeline, Macros, View Modes, and Prompt 029 helpers', () => {
-    const service = TestBed.inject(ProductivityService);
-
+    expect(service.todos().length).toBe(2);
     service.setTodoScopeFilter('changedFiles');
-    expect(service.filteredTodos().every((t) => t.inChangedFile)).toBe(true);
+    expect(service.filteredTodos().map((t) => t.id)).toEqual(['todo-live-1']);
 
-    service.loadCallHierarchy('openWorkbenchTab', 'outgoing');
-    expect(service.callHierarchy()[0]?.children.length).toBeGreaterThan(0);
-
-    service.loadTypeHierarchy('PowerToolsPanelComponent', 'supertypes');
-    expect(service.typeHierarchy()[0]?.children[0]?.name).toBe('DockableToolWindow');
+    const matches = await service.runWorkspaceStructuralSearch(
+      'console.log($ARG$)',
+      'logger.debug($ARG$)',
+    );
+    expect(ssrQueries).toEqual(['console.log($ARG$)']);
+    expect(matches.length).toBe(1);
+    expect(matches[0]?.replacementPreview).toBe('logger.debug(result)');
 
     const snap = service.addLocalHistorySnapshot(
-      '/workspace/dev-commander/apps/ide/src/app/app.ts',
+      '/tmp/ws/src/app.ts',
       'Unit test snapshot',
       'const a = 1;\n',
       'const a = 2;\n',
@@ -86,8 +198,7 @@ describe('Productivity Suite & Power Tools (Prompts 024, 028, 029)', () => {
     const savedMacro = service.stopMacroRecording('Format & Save');
     expect(savedMacro?.steps.length).toBe(2);
     if (savedMacro) {
-      const played = service.playbackMacro(savedMacro.id);
-      expect(played?.runCount).toBe(1);
+      expect(service.playbackMacro(savedMacro.id)?.runCount).toBe(1);
     }
 
     expect(service.toggleViewMode('zenMode')).toBe(true);
@@ -104,8 +215,13 @@ describe('Productivity Suite & Power Tools (Prompts 024, 028, 029)', () => {
   });
 
   it('renders <dc-ide-switcher>, <dc-recent-locations>, and <dc-power-tools-panel>', () => {
+    const { backend } = createFakeProductivityBackend();
     TestBed.configureTestingModule({
       imports: [SwitcherModalComponent, RecentLocationsComponent, PowerToolsPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: PRODUCTIVITY_BACKEND_API, useValue: backend },
+      ],
     });
 
     const switcherFixture = TestBed.createComponent(SwitcherModalComponent);

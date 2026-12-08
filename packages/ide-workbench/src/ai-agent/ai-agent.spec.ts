@@ -1,76 +1,349 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { DESKTOP_RUNTIME } from '@dev-commander/ui-kit';
 import { AiAgentPanelComponent } from './ai-agent-panel.component';
+import {
+  AI_AGENT_BACKEND_API,
+  AiAgentBackendApi,
+  BackendAgentEvent,
+  BackendAiChangeSet,
+} from './ai-agent.models';
 import { AiAgentService } from './ai-agent.service';
 
-describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Prompt 038)', () => {
+async function flushMicrotasks(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function createFakeAiAgentBackend(overrides?: Partial<AiAgentBackendApi>): {
+  backend: AiAgentBackendApi;
+  calls: {
+    approvals: { sessionId: string; callId: string; approved: boolean }[];
+    applied: { workspaceRoot: string; changeSet: BackendAiChangeSet }[];
+    restored: { workspaceRoot: string; checkpointId: string }[];
+  };
+} {
+  const calls = {
+    approvals: [] as { sessionId: string; callId: string; approved: boolean }[],
+    applied: [] as { workspaceRoot: string; changeSet: BackendAiChangeSet }[],
+    restored: [] as { workspaceRoot: string; checkpointId: string }[],
+  };
+
+  const sampleChangeSet: BackendAiChangeSet = {
+    id: 'cs-real-1',
+    title: 'Add guard check',
+    description: 'Staged by fake live backend',
+    createdAtMs: 1_733_600_000_000,
+    files: [
+      {
+        filePath: 'src/math.ts',
+        originalContent: 'export const add = (a: number, b: number) => a + b;\n',
+        proposedContent:
+          'export const add = (a: number, b: number) => a + b;\nexport const mul = (a: number, b: number) => a * b;\n',
+        addedLines: 1,
+        removedLines: 0,
+        status: 'pending',
+        hunks: [
+          {
+            id: 'h-1',
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 2,
+            oldText: 'export const add = (a: number, b: number) => a + b;\n',
+            newText:
+              'export const add = (a: number, b: number) => a + b;\nexport const mul = (a: number, b: number) => a * b;\n',
+            status: 'pending',
+          },
+        ],
+      },
+    ],
+  };
+
+  const backend: AiAgentBackendApi = {
+    listProviders: async () => [
+      {
+        id: 'local-test',
+        kind: 'localOpenAi',
+        label: 'Local Test LLM',
+        model: 'qwen2.5-coder:14b',
+        baseUrl: 'http://127.0.0.1:11434',
+        apiKeyEnvVar: null,
+        enabled: true,
+        ready: true,
+        hasCredentials: false,
+      },
+    ],
+    getSandboxStatus: async () => ({
+      available: true,
+      backend: 'macOsSeatbelt',
+      label: 'macOS Seatbelt',
+      isolatesFilesystem: true,
+      isolatesNetwork: true,
+      detail: 'Active',
+    }),
+    runAgent: async (request, onEvent: (ev: BackendAgentEvent) => void) => {
+      onEvent({
+        kind: 'planUpdated',
+        steps: [
+          { id: 's-1', title: 'Inspect workspace', status: 'completed', tool: 'readFile' },
+          { id: 's-2', title: 'Propose edit', status: 'inProgress', tool: 'proposeEdit' },
+        ],
+      });
+      onEvent({
+        kind: 'toolCallRequested',
+        call: {
+          id: 'call-edit-1',
+          tool: 'proposeEdit',
+          arguments: { file_path: 'src/math.ts' },
+          approved: false,
+        },
+      });
+      onEvent({ kind: 'changeSetProposed', changeSet: sampleChangeSet });
+      return {
+        plan: [
+          { id: 's-1', title: 'Inspect workspace', status: 'completed', tool: 'readFile' },
+          { id: 's-2', title: 'Propose edit', status: 'completed', tool: 'proposeEdit' },
+        ],
+        events: [],
+        changeSet: sampleChangeSet,
+        budget: { usedTokens: 420, maxTokens: 32_768, excludedByIgnore: 1, redactedSecrets: 0 },
+        usage: { totalTokens: 420 },
+        blockedTools: [],
+        cancelled: false,
+        assistantSummary: `Completed: ${request.goal}`,
+      };
+    },
+    respondApproval: async (sessionId, callId, approved) => {
+      calls.approvals.push({ sessionId, callId, approved });
+      return true;
+    },
+    cancelAgent: async () => true,
+    applyChangeSet: async (workspaceRoot, changeSet) => {
+      calls.applied.push({ workspaceRoot, changeSet });
+      return {
+        id: 'cp-backend-1',
+        label: 'Before AI Apply',
+        createdAtMs: 1_733_600_000_500,
+        files: [{ relativePath: 'src/math.ts', existedBefore: true }],
+      };
+    },
+    restoreCheckpoint: async (workspaceRoot, checkpointId) => {
+      calls.restored.push({ workspaceRoot, checkpointId });
+      return 1;
+    },
+    runCodeReview: async (request) => [
+      {
+        id: 'rev-live-1',
+        filePath: `${request.workspaceRoot}/src/math.ts`,
+        relPath: 'src/math.ts',
+        line: 1,
+        category: 'security',
+        severity: 'high',
+        title: `Scope ${request.scope}: validate inputs`,
+        description: 'Validate numeric bounds.',
+        suggestedFix: 'Assert Number.isFinite(a) && Number.isFinite(b).',
+        status: 'open',
+      },
+    ],
+    askCodebase: async (request) => ({
+      question: request.question,
+      answer: 'Theme tokens are defined in packages/ui-kit.',
+      citations: [
+        {
+          filePath: 'packages/ui-kit/src/theme.service.ts',
+          line: 42,
+          snippet: 'ThemeService syncs data-dc-theme',
+        },
+      ],
+      budget: { usedTokens: 120, maxTokens: 32_768, excludedByIgnore: 0, redactedSecrets: 1 },
+    }),
+    ...overrides,
+  };
+
+  return { backend, calls };
+}
+
+describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Backend-Driven Behavior)', () => {
   beforeEach(() => {
     TestBed.resetTestingModule();
   });
 
-  it('enforces Workspace Trust gate and supports approval, checkpoint restore, and change-set actions', () => {
-    const service = TestBed.inject(AiAgentService);
+  it('starts empty on Desktop without seed data, streams backend events, applies change-sets, and restores checkpoints', async () => {
+    let releaseAgent!: () => void;
+    const { backend, calls } = createFakeAiAgentBackend({
+      runAgent: async (request, onEvent) => {
+        onEvent({
+          kind: 'toolCallRequested',
+          call: {
+            id: 'call-cmd-1',
+            tool: 'runShellCommand',
+            arguments: { command: 'pnpm', args: ['test'] },
+            approved: false,
+          },
+        });
+        await new Promise<void>((resolve) => {
+          releaseAgent = resolve;
+        });
+        const cs: BackendAiChangeSet = {
+          id: 'cs-real-2',
+          title: request.goal,
+          description: 'Backend diff',
+          createdAtMs: 1_733_600_000_000,
+          files: [
+            {
+              filePath: 'src/math.ts',
+              originalContent: 'export const a = 1;\n',
+              proposedContent: 'export const a = 2;\n',
+              addedLines: 1,
+              removedLines: 1,
+              status: 'pending',
+              hunks: [
+                {
+                  id: 'h-2',
+                  oldStart: 1,
+                  oldLines: 1,
+                  newStart: 1,
+                  newLines: 1,
+                  oldText: 'export const a = 1;\n',
+                  newText: 'export const a = 2;\n',
+                  status: 'pending',
+                },
+              ],
+            },
+          ],
+        };
+        onEvent({ kind: 'changeSetProposed', changeSet: cs });
+        return {
+          plan: [],
+          events: [],
+          changeSet: cs,
+          budget: { usedTokens: 512, maxTokens: 32_768, excludedByIgnore: 0, redactedSecrets: 0 },
+          usage: { totalTokens: 512 },
+          blockedTools: [],
+          cancelled: false,
+          assistantSummary: 'Live run completed.',
+        };
+      },
+    });
 
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+
+    // Zero browser seed leakage when live backend is connected
+    expect(service.isLiveMode()).toBe(true);
+    expect(service.planSteps()).toEqual([]);
+    expect(service.changeSetFiles()).toEqual([]);
+    expect(service.checkpoints()).toEqual([]);
+    expect(service.activeProviderId()).toBe('local-test');
+
+    service.setWorkspaceRoot('/tmp/ws-agent');
     service.setWorkspaceTrusted(false);
-    service.runGoal('Execute shell migration script');
-    expect(service.runStatus()).toBe('blocked');
-    expect(service.toolTrace().some((t) => t.status === 'blocked')).toBe(true);
-
-    service.setWorkspaceTrusted(true);
-    service.setApprovalPolicy('autoSafeAskCommands');
     service.runGoal('Harden keymap conflict check');
+    await flushMicrotasks();
+
+    // Restricted Mode refuses approving command tools even when backend requests approval
     expect(service.runStatus()).toBe('awaitingApproval');
-    expect(service.pendingApproval()).not.toBeNull();
+    expect(service.approvePendingTool()).toBe(false);
+    expect(service.runStatus()).toBe('blocked');
+    expect(calls.approvals.length).toBe(0);
+
+    // Trust workspace -> approval forwards to Rust backend
+    service.setWorkspaceTrusted(true);
     expect(service.approvePendingTool()).toBe(true);
+    expect(calls.approvals.length).toBe(1);
+    expect(calls.approvals[0]).toMatchObject({ callId: 'call-cmd-1', approved: true });
+
+    releaseAgent();
+    await flushMicrotasks();
+
     expect(service.runStatus()).toBe('completed');
+    expect(service.changeSetFiles().length).toBe(1);
+    expect(service.changeSetFiles()[0]?.relPath).toBe('src/math.ts');
 
+    // Keep all & apply atomically via backend -> creates real checkpoint -> restore delegates to backend
     service.keepAll();
-    expect(service.pendingChangesCount()).toBe(0);
+    expect(await service.applyAcceptedChanges()).toBe(true);
+    expect(calls.applied.length).toBe(1);
+    expect(service.checkpoints()[0]?.id).toBe('cp-backend-1');
 
-    const cp = service.checkpoints()[0];
-    expect(service.restoreCheckpoint(cp.id)).toBe(true);
-    expect(service.pendingChangesCount()).toBeGreaterThan(0);
+    expect(service.restoreCheckpoint('cp-backend-1')).toBe(true);
+    await flushMicrotasks();
+    expect(calls.restored).toEqual([
+      { workspaceRoot: '/tmp/ws-agent', checkpointId: 'cp-backend-1' },
+    ]);
+    expect(service.checkpoints()[0]?.restored).toBe(true);
   });
 
-  it('runs AI code review, applies suggested fix, and answers codebase Q&A with citations & redaction', () => {
+  it('delegates live code review and codebase Q&A to the backend and tracks secret redactions', async () => {
+    const { backend } = createFakeAiAgentBackend();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+
     const service = TestBed.inject(AiAgentService);
-    const findings = service.runReview('branchVsBase');
-    expect(findings.length).toBeGreaterThan(0);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-review');
 
-    const firstOpen = findings.find((f) => f.status === 'open');
-    expect(firstOpen).toBeDefined();
-    if (firstOpen) {
-      expect(service.applySuggestedFix(firstOpen.id)).toBe(true);
-    }
+    service.runReview('branchVsBase');
+    await flushMicrotasks();
+    expect(service.reviewFindings().length).toBe(1);
+    expect(service.reviewFindings()[0]?.id).toBe('rev-live-1');
+    expect(service.applySuggestedFix('rev-live-1')).toBe(true);
+    expect(service.reviewFindings()[0]?.status).toBe('applied');
 
-    const qa = service.askCodebase('How do theme tokens work with API_KEY=supersecretvalue?');
-    expect(qa).not.toBeNull();
-    expect(qa?.secretRedactionsCount).toBe(1);
-    expect(qa?.question).toContain('[REDACTED_SECRET]');
-    expect(qa?.citations.length).toBeGreaterThan(0);
+    service.askCodebase('Where are theme tokens defined?');
+    await flushMicrotasks();
+    expect(service.qaHistory().length).toBe(1);
+    expect(service.qaHistory()[0]?.citations[0]?.relPath).toBe(
+      'packages/ui-kit/src/theme.service.ts',
+    );
+    expect(service.qaHistory()[0]?.secretRedactionsCount).toBe(1);
+    expect(service.tokenBudget().redactedSecretsCount).toBe(1);
   });
 
-  it('renders <dc-ai-agent-panel> and emits openDiffReview and openLocation', () => {
+  it('renders <dc-ai-agent-panel> in live Desktop mode and emits openDiffReview for backend-staged diffs', async () => {
+    const { backend } = createFakeAiAgentBackend();
     TestBed.configureTestingModule({
       imports: [AiAgentPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
     });
+
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-ui');
+    service.runGoal('Add multiply helper');
+    await flushMicrotasks();
+
     const fixture = TestBed.createComponent(AiAgentPanelComponent);
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('AI Agent Mode');
-    expect(text).toContain('Diff Review');
-    expect(text).toContain('Code Review');
-    expect(text).toContain('Codebase Q&A');
+    expect(text).toContain('AI Agent');
+    expect(text).toContain('Live');
+    expect(text).toContain('Local Test LLM');
 
-    let diffCount = 0;
-    fixture.componentInstance.openDiffReview.subscribe(() => {
-      diffCount += 1;
+    const emitted: string[] = [];
+    fixture.componentInstance.openDiffReview.subscribe((req) => {
+      emitted.push(req.relPath);
     });
     const firstFile = fixture.componentInstance.selectedChangeFile();
-    expect(firstFile).not.toBeNull();
+    expect(firstFile?.relPath).toBe('src/math.ts');
     if (firstFile) {
       fixture.componentInstance.emitDiffReview(firstFile);
     }
-    expect(diffCount).toBe(1);
+    expect(emitted).toEqual(['src/math.ts']);
   });
 });

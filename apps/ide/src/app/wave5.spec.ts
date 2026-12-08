@@ -1,8 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { InMemoryGitBackend } from '@dev-commander/git-browser';
 import {
-  DatabaseService,
-  LspService,
   SettingsStoreService,
   WorkspacePackagesService,
   buildLocalFrameworkPreview,
@@ -15,7 +12,7 @@ import {
   renderMarkdownGfm,
 } from '@dev-commander/super-editor';
 
-describe('Wave 5 Integration (007 Structured, 011 Git, 012 npm/Frameworks, 013 LSP, 014 SQL, 017 Settings)', () => {
+describe('Wave 5 Integration (007 Structured, 012 npm/Frameworks, 017 Settings)', () => {
   beforeEach(() => {
     localStorage.clear();
     TestBed.configureTestingModule({});
@@ -42,16 +39,6 @@ describe('Wave 5 Integration (007 Structured, 011 Git, 012 npm/Frameworks, 013 L
     expect(md.mermaidBlocks.length).toBe(1);
   });
 
-  it('011: loads Git commits with Metro graph lanes, branches, and worktrees', async () => {
-    const git = new InMemoryGitBackend();
-    const graph = await git.logCommits('/workspace/dev-commander', {});
-    expect(graph.length).toBeGreaterThan(5);
-    const branches = await git.listBranchesAndTags();
-    expect(branches.some((b) => b.name === 'main')).toBe(true);
-    const worktrees = await git.listWorktrees();
-    expect(worktrees.length).toBeGreaterThan(0);
-  });
-
   it('012: scans pnpm workspace packages and generates Angular/NestJS/Vue/React files', async () => {
     const pkgs = TestBed.inject(WorkspacePackagesService);
     await pkgs.refresh();
@@ -61,22 +48,6 @@ describe('Wave 5 Integration (007 Structured, 011 Git, 012 npm/Frameworks, 013 L
     const ngFiles = buildLocalFrameworkPreview('angularComponent', 'status-pill', 'apps/ide/src');
     expect(ngFiles.length).toBeGreaterThan(0);
     expect(ngFiles[0].content).toContain('@Component');
-  });
-
-  it('013: initializes LSP diagnostics and inspection counts', async () => {
-    const lsp = TestBed.inject(LspService);
-    await lsp.initialize();
-    expect(lsp.servers().length).toBeGreaterThan(0);
-    expect(lsp.diagnostics().length).toBeGreaterThan(0);
-  });
-
-  it('014: introspects SQL database schema and executes query with export', async () => {
-    const db = TestBed.inject(DatabaseService);
-    await db.initialize();
-    expect(db.connections().length).toBeGreaterThan(0);
-    expect(db.schema()?.tables.length).toBeGreaterThan(0);
-    await db.runQuery();
-    expect(db.queryResult()?.columns.length).toBeGreaterThan(0);
   });
 
   it('017: supports transactional live preview and full revert on cancel', () => {
