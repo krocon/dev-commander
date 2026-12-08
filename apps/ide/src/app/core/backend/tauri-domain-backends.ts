@@ -2154,6 +2154,16 @@ const EMPTY_COVERAGE_REPORT: CoverageReport = {
  * `Channel<TestRunEvent>`, `notify` Live Unit Testing watcher, and workspace coverage discovery).
  * Never extends `BrowserTestBackendFake`.
  */
+function normalizeDiscoveredTestNode(node: TestNode): TestNode {
+  const rawChildren = Array.isArray(node.children) ? node.children : [];
+  const rawTags = Array.isArray(node.tags) ? node.tags : [];
+  return {
+    ...node,
+    tags: rawTags,
+    children: rawChildren.map(normalizeDiscoveredTestNode),
+  };
+}
+
 export class TauriTestBackend implements TestBackendApi {
   readonly isBrowserFake = false;
   async discoverTests(workspaceRoot?: string): Promise<TestDiscoveryResult> {
@@ -2168,9 +2178,14 @@ export class TauriTestBackend implements TestBackendApi {
       };
     }
     try {
-      return await invokeCommand<TestDiscoveryResult>('test_discover_workspace', {
+      const result = await invokeCommand<TestDiscoveryResult>('test_discover_workspace', {
         workspaceRoot,
       });
+      return {
+        ...result,
+        frameworks: Array.isArray(result.frameworks) ? result.frameworks : [],
+        roots: Array.isArray(result.roots) ? result.roots.map(normalizeDiscoveredTestNode) : [],
+      };
     } catch {
       return {
         workspaceRoot,
@@ -2191,7 +2206,10 @@ export class TauriTestBackend implements TestBackendApi {
       onEvent?.(ev);
     });
     return invokeCommand<TestRunExecutionResult>('test_run_suite', {
-      request,
+      request: {
+        ...request,
+        framework: request.framework ?? 'vitest',
+      },
       onEvent: onEventChannel,
     });
   }

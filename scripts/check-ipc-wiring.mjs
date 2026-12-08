@@ -266,7 +266,8 @@ function extractTauriCommandDefs(filePath) {
   const rel = path.relative(REPO_ROOT, filePath).replace(/\\/g, '/');
   const raw = stripRustComments(fs.readFileSync(filePath, 'utf8'));
   const defs = [];
-  const attrRegex = /#\[tauri::command\](?:\s*#\[[^\]]*\])*\s*pub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(/g;
+  const attrRegex =
+    /#\[tauri::command\](?:\s*#\[[^\]]*\])*\s*pub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(/g;
   let m;
   while ((m = attrRegex.exec(raw)) !== null) {
     const name = m[1];
@@ -390,20 +391,19 @@ function extractInvokedCommands(files) {
     const src = fs.readFileSync(file, 'utf8');
 
     // Direct literal: invokeCommand<T>('cmd_name' ...) or invoke<T>('cmd_name' ...)
-    const directRegex = /\b(?:invokeCommand|invoke)\s*(?:<[\s\S]*?>)?\s*\(\s*['"]([a-zA-Z0-9_]+)['"]/g;
+    const directRegex =
+      /\b(?:invokeCommand|invoke)\s*(?:<[\s\S]*?>)?\s*\(\s*['"]([a-zA-Z0-9_]+)['"]/g;
     let m;
     while ((m = directRegex.exec(src)) !== null) {
       record(m[1], rel);
     }
 
     // Variable command passed to invokeCommand(varName, ...): resolve string literals assigned to varName
-    const varCallRegex = /\b(?:invokeCommand|invoke)\s*(?:<[\s\S]*?>)?\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*[,)]/g;
+    const varCallRegex =
+      /\b(?:invokeCommand|invoke)\s*(?:<[\s\S]*?>)?\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*[,)]/g;
     while ((m = varCallRegex.exec(src)) !== null) {
       const varName = m[1];
-      const assignRegex = new RegExp(
-        `(?:const|let|var)\\s+${varName}\\b[^;\\n]*=([^;]+);`,
-        'g',
-      );
+      const assignRegex = new RegExp(`(?:const|let|var)\\s+${varName}\\b[^;\\n]*=([^;]+);`, 'g');
       let am;
       while ((am = assignRegex.exec(src)) !== null) {
         const rhs = am[1];
@@ -587,9 +587,7 @@ function main() {
       continue;
     }
     for (const def of defs) {
-      if (
-        !/\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body)
-      ) {
+      if (!/\brequire_trusted_workspace(?:_or_active)?\s*\(/.test(def.body)) {
         trustViolations.push(
           `${def.file}: dangerous command "${def.name}" is missing require_trusted_workspace(_or_active) guard`,
         );
@@ -724,9 +722,21 @@ function main() {
 
   // Verify Tauri 2 AppManifest, explicit permissions, and local-only capabilities for all 4 standalone apps
   const standaloneManifestChecks = [
-    { app: 'super-editor-app', rustFile: 'apps/super-editor-app/src-tauri/src/main.rs', slug: 'super-editor' },
-    { app: 'file-compare-app', rustFile: 'apps/file-compare-app/src-tauri/src/main.rs', slug: 'file-compare' },
-    { app: 'git-browser-app', rustFile: 'apps/git-browser-app/src-tauri/src/main.rs', slug: 'git-browser' },
+    {
+      app: 'super-editor-app',
+      rustFile: 'apps/super-editor-app/src-tauri/src/main.rs',
+      slug: 'super-editor',
+    },
+    {
+      app: 'file-compare-app',
+      rustFile: 'apps/file-compare-app/src-tauri/src/main.rs',
+      slug: 'file-compare',
+    },
+    {
+      app: 'git-browser-app',
+      rustFile: 'apps/git-browser-app/src-tauri/src/main.rs',
+      slug: 'git-browser',
+    },
     { app: 'shell-app', rustFile: 'apps/shell-app/src-tauri/src/main.rs', slug: 'shell' },
   ];
   for (const sa of standaloneManifestChecks) {
@@ -752,7 +762,9 @@ function main() {
     const buildRsPath = path.join(REPO_ROOT, `${baseDir}/build.rs`);
     const buildRsRaw = fs.existsSync(buildRsPath) ? fs.readFileSync(buildRsPath, 'utf8') : '';
     if (!buildRsRaw.includes('AppManifest::new().commands(APP_COMMANDS)')) {
-      manifestViolations.push(`${baseDir}/build.rs: missing AppManifest::new().commands(APP_COMMANDS)`);
+      manifestViolations.push(
+        `${baseDir}/build.rs: missing AppManifest::new().commands(APP_COMMANDS)`,
+      );
     }
     const permPath = path.join(REPO_ROOT, `${baseDir}/permissions/main-window.toml`);
     if (!fs.existsSync(permPath)) {
@@ -768,7 +780,9 @@ function main() {
     }
     const saCapsDir = path.join(REPO_ROOT, `${baseDir}/capabilities`);
     if (fs.existsSync(path.join(saCapsDir, 'default.json'))) {
-      manifestViolations.push(`${baseDir}/capabilities/default.json: replace with explicit main-window.json`);
+      manifestViolations.push(
+        `${baseDir}/capabilities/default.json: replace with explicit main-window.json`,
+      );
     }
     const mainCapPath = path.join(saCapsDir, 'main-window.json');
     if (!fs.existsSync(mainCapPath)) {
@@ -776,11 +790,47 @@ function main() {
     } else {
       const capJson = JSON.parse(fs.readFileSync(mainCapPath, 'utf8'));
       if (capJson.local !== true || capJson.remote !== undefined) {
-        manifestViolations.push(`${baseDir}/capabilities/main-window.json: must set local: true without remote origins`);
+        manifestViolations.push(
+          `${baseDir}/capabilities/main-window.json: must set local: true without remote origins`,
+        );
       }
-      if (!Array.isArray(capJson.permissions) || !capJson.permissions.includes(`${sa.slug}-main-all`)) {
-        manifestViolations.push(`${baseDir}/capabilities/main-window.json: missing "${sa.slug}-main-all" permission`);
+      if (
+        !Array.isArray(capJson.permissions) ||
+        !capJson.permissions.includes(`${sa.slug}-main-all`)
+      ) {
+        manifestViolations.push(
+          `${baseDir}/capabilities/main-window.json: missing "${sa.slug}-main-all" permission`,
+        );
       }
+    }
+  }
+
+  // Verify debug-only `desktop-e2e` harness can NEVER leak into default or release builds
+  const ideCargoToml = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/ide/src-tauri/Cargo.toml'),
+    'utf8',
+  );
+  if (/^\s*default\s*=\s*\[[^\]]*desktop-e2e/m.test(ideCargoToml)) {
+    manifestViolations.push(
+      'apps/ide/src-tauri/Cargo.toml: `desktop-e2e` feature must NEVER be in `default` features',
+    );
+  }
+  const ideLibRs = fs.readFileSync(path.join(REPO_ROOT, ideRustFile), 'utf8');
+  if (
+    !ideLibRs.includes('#[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]') ||
+    !ideLibRs.includes('compile_error!')
+  ) {
+    manifestViolations.push(
+      `${ideRustFile}: missing compile_error! guard preventing \`desktop-e2e\` in release builds`,
+    );
+  }
+  const e2eHarnessPath = path.join(REPO_ROOT, 'apps/ide/src-tauri/src/e2e_harness.rs');
+  if (fs.existsSync(e2eHarnessPath)) {
+    const harnessRaw = stripRustComments(fs.readFileSync(e2eHarnessPath, 'utf8'));
+    if (/#\[tauri::command\]/.test(harnessRaw)) {
+      manifestViolations.push(
+        'apps/ide/src-tauri/src/e2e_harness.rs: debug harness must not register production #[tauri::command] items',
+      );
     }
   }
 
@@ -790,7 +840,9 @@ function main() {
     for (const msg of forbiddenCommands) failures.push(`  - ${msg}`);
   }
   if (deadIdeCommands.length > 0) {
-    failures.push(`Dead unregistered-caller Rust commands in ${ideRustFile} (${deadIdeCommands.length}):`);
+    failures.push(
+      `Dead unregistered-caller Rust commands in ${ideRustFile} (${deadIdeCommands.length}):`,
+    );
     for (const cmd of deadIdeCommands.sort()) failures.push(`  - ${cmd}`);
   }
   if (missingIdeCommands.length > 0) {
@@ -798,7 +850,9 @@ function main() {
     for (const msg of missingIdeCommands.sort()) failures.push(`  - ${msg}`);
   }
   if (missingStandaloneCommands.length > 0) {
-    failures.push(`Standalone app invokes missing Rust commands (${missingStandaloneCommands.length}):`);
+    failures.push(
+      `Standalone app invokes missing Rust commands (${missingStandaloneCommands.length}):`,
+    );
     for (const msg of missingStandaloneCommands) failures.push(`  - ${msg}`);
   }
   if (trustViolations.length > 0) {

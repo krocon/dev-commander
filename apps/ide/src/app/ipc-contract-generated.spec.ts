@@ -267,8 +267,12 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     const backend = new TauriShellBackend();
     const profiles = await backend.detectProfiles();
     expect(profiles[0]?.command).toBe('/bin/zsh');
-    const sess = await backend.spawnSession({ cwd: '/workspace', cols: 120, rows: 32 }, () => {});
+    const chunks: unknown[] = [];
+    const sess = await backend.spawnSession({ cwd: '/workspace', cols: 120, rows: 32 }, (chunk) => {
+      chunks.push(chunk);
+    });
     expect(sess.sessionId).toBe('sess-1');
+    expect(chunks).toEqual([]);
   });
 
   it('6. TauriWorkspaceBackend deserializes real Rust WorkspaceState', async () => {

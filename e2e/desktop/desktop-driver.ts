@@ -1,0 +1,469 @@
+import { ChildProcess, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { REPO_ROOT } from './fixture-workspace';
+
+export type DesktopDriverTransport = 'tauri-driver' | 'debug-bridge';
+
+export interface LaunchDesktopAppOptions {
+  /** Workspace root passed as CLI argument so Dev Commander opens it via real Rust IPC. */
+  readonly workspaceRoot: string;
+  /** Pre-seed trust for `workspaceRoot` inside the isolated temp config dir (default: true). */
+  readonly trusted?: boolean;
+  /** Optional explicit transport override (`tauri-driver` or `debug-bridge`). */
+  readonly transport?: DesktopDriverTransport;
+  /** Optional config files written into the isolated temp `configDir` before launching the app. */
+  readonly initialConfigFiles?: Readonly<Record<string, string>>;
+}
+
+export interface DesktopAppSession {
+  readonly transport: DesktopDriverTransport;
+  readonly configDir: string;
+  readonly workspaceRoot: string;
+  /**
+   * Executes an async JavaScript body inside the real Tauri desktop WebView and returns its JSON result.
+   * Inside `body`, `args` is available as the serialized JSON argument passed in.
+   */
+  evalAsync<TResult = unknown, TArgs = Record<string, unknown>>(
+    body: string,
+    args?: TArgs,
+    timeoutMs?: number,
+  ): Promise<TResult>;
+  /** Polls `body` inside the real WebView until it returns a truthy value. */
+  waitFor<TResult = unknown, TArgs = Record<string, unknown>>(
+    body: string,
+    args?: TArgs,
+    timeoutMs?: number,
+    intervalMs?: number,
+  ): Promise<TResult>;
+  /** Cleanly exits the Tauri app and removes its isolated temporary config directory. */
+  close(): Promise<void>;
+}
+
+export function resolveDesktopDebugBinary(): string {
+  const binName = process.platform === 'win32' ? 'dev-commander-ide.exe' : 'dev-commander-ide';
+  const candidate = path.join(REPO_ROOT, 'target/debug', binName);
+  if (!fs.existsSync(candidate)) {
+    throw new Error(
+      `Desktop debug binary not found at ${candidate}. Run \`pnpm test:e2e:desktop\` (which builds \`cargo build -p dev-commander-ide --features desktop-e2e\`).`,
+    );
+  }
+  return candidate;
+}
+
+function hasTauriDriverOnPath(): boolean {
+  try {
+    execFileSync(process.platform === 'win32' ? 'where' : 'which', ['tauri-driver'], {
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveTransport(explicit?: DesktopDriverTransport): DesktopDriverTransport {
+  const fromEnv = process.env['DC_DESKTOP_E2E_DRIVER'];
+  if (explicit) return explicit;
+  if (fromEnv === 'tauri-driver' || fromEnv === 'debug-bridge') return fromEnv;
+  if (process.platform === 'darwin') {
+    // Apple safaridriver does not support embedded WKWebView; use the debug-only loopback bridge.
+    return 'debug-bridge';
+  }
+  return hasTauriDriverOnPath() ? 'tauri-driver' : 'debug-bridge';
+}
+
+async function allocateFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForProcessExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.killed) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, timeoutMs);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function launchViaDebugBridge(
+  binaryPath: string,
+  configDir: string,
+  opts: LaunchDesktopAppOptions,
+): Promise<DesktopAppSession> {
+  const token = crypto.randomBytes(24).toString('hex');
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DC_DESKTOP_E2E_TOKEN: token,
+    DC_DESKTOP_E2E_CONFIG_DIR: configDir,
+  };
+  if (opts.trusted !== false) {
+    env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
+  }
+
+  const child = spawn(binaryPath, [opts.workspaceRoot], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const stderrLines: string[] = [];
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderrLines.push(chunk.toString('utf8'));
+  });
+
+  const port = await new Promise<number>((resolve, reject) => {
+    let stdoutBuf = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(
+        new Error(
+          `Timed out waiting for DC_DESKTOP_E2E_READY from ${binaryPath}.\nStderr:\n${stderrLines.join('')}`,
+        ),
+      );
+    }, 30_000);
+
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(
+        new Error(
+          `Desktop app exited prematurely (code=${code}) before DC_DESKTOP_E2E_READY.\nStderr:\n${stderrLines.join('')}`,
+        ),
+      );
+    });
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      const match = /DC_DESKTOP_E2E_READY=(\{[^\n]+\})/.exec(stdoutBuf);
+      if (match) {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(match[1]) as { port: number };
+          resolve(parsed.port);
+        } catch (err) {
+          reject(err);
+        }
+      }
+    });
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const evalAsync = async <TResult, TArgs>(
+    body: string,
+    args?: TArgs,
+    timeoutMs = 30_000,
+  ): Promise<TResult> => {
+    const script = `const args = ${JSON.stringify(args ?? null)};\n${body}`;
+    const res = await fetch(`${baseUrl}/eval`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-e2e-token': token,
+      },
+      body: JSON.stringify({ script, timeoutMs }),
+    });
+    if (!res.ok) {
+      throw new Error(`Desktop bridge /eval HTTP ${res.status}: ${await res.text()}`);
+    }
+    const data = (await res.json()) as { ok: boolean; value?: TResult; error?: string | null };
+    if (!data.ok) {
+      throw new Error(`Desktop WebView eval error: ${data.error ?? 'unknown error'}`);
+    }
+    return data.value as TResult;
+  };
+
+  const session: DesktopAppSession = {
+    transport: 'debug-bridge',
+    configDir,
+    workspaceRoot: opts.workspaceRoot,
+    evalAsync,
+    waitFor: async <TResult, TArgs>(
+      body: string,
+      args?: TArgs,
+      timeoutMs = 30_000,
+      intervalMs = 200,
+    ): Promise<TResult> => {
+      const deadline = Date.now() + timeoutMs;
+      let lastErr: unknown = null;
+      while (Date.now() < deadline) {
+        try {
+          const res = await evalAsync<TResult, TArgs>(body, args, Math.min(10_000, timeoutMs));
+          if (res) return res;
+        } catch (err) {
+          lastErr = err;
+        }
+        await sleep(intervalMs);
+      }
+      throw new Error(
+        `Desktop waitFor timed out after ${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ''}`,
+      );
+    },
+    close: async () => {
+      try {
+        await fetch(`${baseUrl}/quit`, {
+          method: 'POST',
+          headers: { 'x-e2e-token': token },
+          signal: AbortSignal.timeout(3_000),
+        });
+      } catch {
+        // ignore if already closing
+      }
+      await waitForProcessExit(child, 5_000);
+      fs.rmSync(configDir, { recursive: true, force: true });
+    },
+  };
+
+  await waitForWorkbenchBoot(session);
+  return session;
+}
+
+async function launchViaTauriDriver(
+  binaryPath: string,
+  configDir: string,
+  opts: LaunchDesktopAppOptions,
+): Promise<DesktopAppSession> {
+  const driverPort = await allocateFreePort();
+  const nativePort = await allocateFreePort();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DC_DESKTOP_E2E_CONFIG_DIR: configDir,
+  };
+  if (opts.trusted !== false) {
+    env['DC_DESKTOP_E2E_TRUSTED_ROOT'] = opts.workspaceRoot;
+  }
+
+  const driver = spawn(
+    'tauri-driver',
+    ['--port', String(driverPort), '--native-port', String(nativePort)],
+    {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+
+  const driverErr: string[] = [];
+  driver.stderr?.on('data', (c: Buffer) => driverErr.push(c.toString('utf8')));
+
+  const baseUrl = `http://127.0.0.1:${driverPort}`;
+
+  // Wait for tauri-driver HTTP server to accept connections
+  const readyDeadline = Date.now() + 20_000;
+  let driverReady = false;
+  while (Date.now() < readyDeadline) {
+    try {
+      const res = await fetch(`${baseUrl}/status`);
+      if (res.ok) {
+        driverReady = true;
+        break;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(150);
+  }
+  if (!driverReady) {
+    driver.kill('SIGKILL');
+    throw new Error(`tauri-driver failed to start on port ${driverPort}.\n${driverErr.join('')}`);
+  }
+
+  // Create W3C WebDriver session launching the real Tauri debug binary
+  const createRes = await fetch(`${baseUrl}/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      capabilities: {
+        alwaysMatch: {
+          'tauri:options': {
+            application: binaryPath,
+            args: [opts.workspaceRoot],
+          },
+        },
+      },
+    }),
+  });
+  if (!createRes.ok) {
+    driver.kill('SIGKILL');
+    throw new Error(
+      `tauri-driver POST /session failed (${createRes.status}): ${await createRes.text()}`,
+    );
+  }
+  const createJson = (await createRes.json()) as {
+    value?: { sessionId?: string };
+    sessionId?: string;
+  };
+  const sessionId = createJson.value?.sessionId ?? createJson.sessionId;
+  if (!sessionId) {
+    driver.kill('SIGKILL');
+    throw new Error(`tauri-driver returned no sessionId: ${JSON.stringify(createJson)}`);
+  }
+
+  // Increase async script timeout to 45s for real Rust IPC operations
+  await fetch(`${baseUrl}/session/${sessionId}/timeouts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ script: 45_000 }),
+  }).catch(() => {});
+
+  const evalAsync = async <TResult, TArgs>(
+    body: string,
+    args?: TArgs,
+    timeoutMs = 30_000,
+  ): Promise<TResult> => {
+    await fetch(`${baseUrl}/session/${sessionId}/timeouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ script: timeoutMs }),
+    }).catch(() => {});
+
+    const script = `
+      const __wdDone = arguments[arguments.length - 1];
+      const args = ${JSON.stringify(args ?? null)};
+      (async () => {
+        try {
+          const __val = await (async () => {\n${body}\n})();
+          __wdDone({ ok: true, value: __val === undefined ? null : __val });
+        } catch (err) {
+          let msg;
+          if (err instanceof Error) {
+            msg = err.stack || err.message;
+          } else if (typeof err === 'object' && err !== null) {
+            try { msg = JSON.stringify(err); } catch { msg = String(err); }
+          } else {
+            msg = String(err);
+          }
+          __wdDone({ ok: false, error: msg });
+        }
+      })();
+    `;
+    const res = await fetch(`${baseUrl}/session/${sessionId}/execute/async`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ script, args: [] }),
+    });
+    if (!res.ok) {
+      throw new Error(`WebDriver execute/async HTTP ${res.status}: ${await res.text()}`);
+    }
+    const json = (await res.json()) as {
+      value?: { ok?: boolean; value?: TResult; error?: string; message?: string };
+    };
+    const payload = json.value;
+    if (!payload || payload.ok !== true) {
+      throw new Error(
+        `WebDriver eval error: ${payload?.error ?? payload?.message ?? JSON.stringify(json)}`,
+      );
+    }
+    return payload.value as TResult;
+  };
+
+  const session: DesktopAppSession = {
+    transport: 'tauri-driver',
+    configDir,
+    workspaceRoot: opts.workspaceRoot,
+    evalAsync,
+    waitFor: async <TResult, TArgs>(
+      body: string,
+      args?: TArgs,
+      timeoutMs = 30_000,
+      intervalMs = 250,
+    ): Promise<TResult> => {
+      const deadline = Date.now() + timeoutMs;
+      let lastErr: unknown = null;
+      while (Date.now() < deadline) {
+        try {
+          const res = await evalAsync<TResult, TArgs>(body, args, Math.min(10_000, timeoutMs));
+          if (res) return res;
+        } catch (err) {
+          lastErr = err;
+        }
+        await sleep(intervalMs);
+      }
+      throw new Error(
+        `Desktop waitFor timed out after ${timeoutMs}ms${lastErr ? ` (last error: ${String(lastErr)})` : ''}`,
+      );
+    },
+    close: async () => {
+      try {
+        await fetch(`${baseUrl}/session/${sessionId}`, {
+          method: 'DELETE',
+          signal: AbortSignal.timeout(5_000),
+        });
+      } catch {
+        // ignore
+      }
+      try {
+        driver.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      await waitForProcessExit(driver, 5_000);
+      fs.rmSync(configDir, { recursive: true, force: true });
+    },
+  };
+
+  await waitForWorkbenchBoot(session);
+  return session;
+}
+
+async function waitForWorkbenchBoot(session: DesktopAppSession): Promise<void> {
+  // Wait for Angular workbench shell AND real Tauri internals AND initial workspace tree load
+  await session.waitFor(
+    `
+      const hasTauri = typeof window.__TAURI_INTERNALS__?.invoke === 'function';
+      const hasWorkbench = !!document.querySelector('.workbench');
+      const hasExplorer = !!document.querySelector('dc-project-explorer');
+      const treeText = document.querySelector('dc-project-explorer')?.textContent ?? '';
+      return hasTauri && hasWorkbench && hasExplorer && treeText.includes('package.json');
+    `,
+    {},
+    30_000,
+    250,
+  );
+}
+
+/**
+ * Launches the real compiled Tauri 2 desktop binary (`dev-commander-ide`) against an isolated
+ * temp config directory and the given fixture workspace root.
+ */
+export async function launchDesktopApp(opts: LaunchDesktopAppOptions): Promise<DesktopAppSession> {
+  const binaryPath = resolveDesktopDebugBinary();
+  const rawCfg = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-e2e-cfg-'));
+  const configDir = fs.realpathSync(rawCfg);
+  if (opts.initialConfigFiles) {
+    for (const [relName, content] of Object.entries(opts.initialConfigFiles)) {
+      const target = path.join(configDir, relName);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    }
+  }
+  const transport = resolveTransport(opts.transport);
+
+  if (transport === 'tauri-driver') {
+    return launchViaTauriDriver(binaryPath, configDir, opts);
+  }
+  return launchViaDebugBridge(binaryPath, configDir, opts);
+}

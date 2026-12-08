@@ -13,6 +13,11 @@ repository.workspace = true
 name = "dev_commander_ide_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+# Debug-only desktop E2E harness (compile_error! guarded against release builds).
+desktop-e2e = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build.workspace = true
 

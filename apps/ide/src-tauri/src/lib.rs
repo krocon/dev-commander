@@ -1,12 +1,17 @@
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
+#[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]
+compile_error!("The `desktop-e2e` feature must never be enabled in release builds.");
+
 mod ai_commands;
 #[cfg(test)]
 mod command_manifest;
 mod commands;
 mod debug_test_http_commands;
 mod devtools_profiler_commands;
+#[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+mod e2e_harness;
 mod editor_commands;
 mod git_commands;
 mod indexer_arch_commands;
@@ -27,7 +32,10 @@ pub mod ipc_dtos {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+    e2e_harness::seed_isolated_trust_from_env();
+
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::BackendState::default())
         .manage(wave2_commands::IdeCliLaunchState::from_env())
@@ -36,13 +44,20 @@ pub fn run() {
             let native_menu = menu::build_native_menu(app.handle())?;
             app.set_menu(native_menu)?;
             webview_windows::create_main_window(app.handle())?;
+            #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+            e2e_harness::start_loopback_server(app.handle().clone())?;
             let menu_ms = boot_start.elapsed().as_secs_f64() * 1000.0;
             let state = app.state::<commands::BackendState>();
             if let Ok(mut prof) = state.self_profiler.lock() {
                 prof.record_startup_phase("Tauri Boot & Native Menu", 0.0, menu_ms, 150.0);
             }
             Ok(())
-        })
+        });
+
+    #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+    let builder = e2e_harness::attach_to_builder(builder);
+
+    builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<commands::BackendState>();

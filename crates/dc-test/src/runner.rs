@@ -534,6 +534,9 @@ where
         }
         let _ = fs::remove_file(&report_path);
     }
+    if request.framework == TestFramework::Vitest && !request.watch {
+        let _ = fs::remove_file(spec.cwd.join(".vitest/json/output.json"));
+    }
 
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
@@ -726,6 +729,7 @@ where
         parse_output_for_framework(
             &request.run_id,
             request.framework,
+            &spec.cwd,
             &stdout_buf,
             &stderr_buf,
             status.success(),
@@ -757,16 +761,48 @@ where
     Ok(summary)
 }
 
+fn resolve_vitest_json_payload(cwd: &Path, stdout: &str, stderr: &str) -> Option<String> {
+    const MARKER: &str = "JSON report written to ";
+    for line in stdout.lines().chain(stderr.lines()) {
+        if let Some(idx) = line.find(MARKER) {
+            let raw_path = line[idx + MARKER.len()..].trim();
+            if !raw_path.is_empty() {
+                let candidate = PathBuf::from(raw_path);
+                let resolved = if candidate.is_absolute() {
+                    candidate
+                } else {
+                    cwd.join(candidate)
+                };
+                if resolved.is_file()
+                    && let Ok(content) = fs::read_to_string(&resolved)
+                {
+                    return Some(content);
+                }
+            }
+        }
+    }
+    let default_report = cwd.join(".vitest/json/output.json");
+    if default_report.is_file() {
+        return fs::read_to_string(&default_report).ok();
+    }
+    None
+}
+
 fn parse_output_for_framework(
     run_id: &str,
     framework: TestFramework,
+    cwd: &Path,
     stdout: &str,
     stderr: &str,
     exit_ok: bool,
     elapsed_ms: u64,
 ) -> ParsedTestRun {
     let parsed_result = match framework {
-        TestFramework::Vitest => parse_vitest_json(run_id, stdout),
+        TestFramework::Vitest => parse_vitest_json(run_id, stdout).or_else(|err| {
+            resolve_vitest_json_payload(cwd, stdout, stderr)
+                .map(|payload| parse_vitest_json(run_id, &payload))
+                .unwrap_or(Err(err))
+        }),
         TestFramework::Jest => parse_jest_json(run_id, stdout),
         TestFramework::Playwright => parse_playwright_json(run_id, stdout),
         TestFramework::Cargo => parse_cargo_test_output(run_id, stdout),
@@ -1071,5 +1107,52 @@ fn default_simulated_outcome(node: &TestNode, idx: usize) -> TestCaseResult {
         failure: None,
         stdout: None,
         stderr: None,
+    }
+}
+
+#[cfg(test)]
+mod vitest_report_file_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parses_vitest_5_json_report_written_to_file() {
+        let dir = TempDir::new().expect("temp dir");
+        let report_dir = dir.path().join(".vitest/json");
+        fs::create_dir_all(&report_dir).expect("create .vitest/json");
+        let report_file = report_dir.join("output.json");
+        fs::write(
+            &report_file,
+            r#"{
+              "numTotalTests": 1,
+              "numPassedTests": 1,
+              "numFailedTests": 0,
+              "numPendingTests": 0,
+              "testResults": [
+                {
+                  "name": "src/math.spec.ts",
+                  "status": "passed",
+                  "assertionResults": [
+                    { "title": "adds", "fullName": "math adds", "status": "passed", "duration": 2 }
+                  ]
+                }
+              ]
+            }"#,
+        )
+        .expect("write report");
+
+        let stdout = format!("JSON report written to {}\n", report_file.display());
+        let parsed = parse_output_for_framework(
+            "run-vitest-5",
+            TestFramework::Vitest,
+            dir.path(),
+            &stdout,
+            "",
+            true,
+            15,
+        );
+        assert_eq!(parsed.summary.passed, 1);
+        assert_eq!(parsed.results.len(), 1);
+        assert_eq!(parsed.results[0].full_name, "math adds");
     }
 }

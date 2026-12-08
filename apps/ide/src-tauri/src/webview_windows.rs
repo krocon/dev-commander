@@ -165,6 +165,32 @@ pub fn build_ide_window<R: Runtime, M: Manager<R>>(
                 "frame-src".to_string(),
                 CspDirectiveSources::List(frame_sources),
             );
+            #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+            {
+                if label_for_csp == MAIN_WINDOW_LABEL
+                    && crate::e2e_harness::is_bridge_enabled()
+                    && let Some(connect_src) = csp_map.get_mut("connect-src")
+                {
+                    let extra = ["dc-e2e:", "http://dc-e2e.localhost"];
+                    match connect_src {
+                        CspDirectiveSources::Inline(raw) => {
+                            for src in extra {
+                                if !raw.contains(src) {
+                                    raw.push(' ');
+                                    raw.push_str(src);
+                                }
+                            }
+                        }
+                        CspDirectiveSources::List(list) => {
+                            for src in extra {
+                                if !list.iter().any(|item| item == src) {
+                                    list.push(src.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let updated = Csp::from(csp_map).to_string();
             if let Ok(value) = HeaderValue::from_str(&updated) {
                 *csp_header = value;

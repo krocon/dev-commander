@@ -144,13 +144,23 @@ export function formatUncoveredLinesSummary(lines: readonly number[]): string {
   return `${lines.slice(0, 5).join(', ')} (+${lines.length - 5})`;
 }
 
+export function normalizeTestNode(node: TestNode): TestNode {
+  const rawChildren = Array.isArray(node.children) ? node.children : [];
+  const rawTags = Array.isArray(node.tags) ? node.tags : [];
+  return {
+    ...node,
+    tags: rawTags,
+    children: rawChildren.map(normalizeTestNode),
+  };
+}
+
 export function collectLeafTests(nodes: readonly TestNode[]): readonly TestNode[] {
   const result: TestNode[] = [];
   const visit = (node: TestNode): void => {
     if (node.kind === 'test') {
       result.push(node);
     }
-    for (const child of node.children) {
+    for (const child of node.children ?? []) {
       visit(child);
     }
   };
@@ -1171,7 +1181,7 @@ export class TestRunnerService {
         return node;
       }
 
-      const filteredChildren = node.children
+      const filteredChildren = (node.children ?? [])
         .map((child) => filterNode(child))
         .filter((child): child is TestNode => child !== null);
 
@@ -1192,7 +1202,8 @@ export class TestRunnerService {
     const rows: FlattenedTestTreeRow[] = [];
 
     const visit = (node: TestNode, depth: number): void => {
-      const hasChildren = node.children.length > 0;
+      const children = node.children ?? [];
+      const hasChildren = children.length > 0;
       const isExpanded = hasChildren && expanded.has(node.id);
       rows.push({
         node,
@@ -1202,7 +1213,7 @@ export class TestRunnerService {
         flaky: flakyMap.get(node.id) ?? null,
       });
       if (isExpanded) {
-        for (const child of node.children) {
+        for (const child of children) {
           visit(child, depth + 1);
         }
       }
@@ -1303,8 +1314,9 @@ export class TestRunnerService {
     this.lastWorkspaceRoot = workspaceRoot;
     try {
       const result = await this.api.discoverTests(workspaceRoot);
-      this.detectedFrameworks.set(result.frameworks);
-      this.roots.set(result.roots);
+      const normalizedRoots = (result.roots ?? []).map(normalizeTestNode);
+      this.detectedFrameworks.set(result.frameworks ?? []);
+      this.roots.set(normalizedRoots);
 
       // Expand container levels by default so users see tests immediately.
       const expanded = new Set<string>();
@@ -1316,12 +1328,12 @@ export class TestRunnerService {
           }
         }
       };
-      collectContainers(result.roots);
+      collectContainers(normalizedRoots);
       this.expandedNodeIds.set(expanded);
 
       // Pre-select first failed test (if any) so Failure Inspector is immediately informative.
       if (!this.selectedNodeId()) {
-        const firstFailed = collectLeafTests(result.roots).find(
+        const firstFailed = collectLeafTests(normalizedRoots).find(
           (t) => t.status === 'failed' || t.status === 'error',
         );
         if (firstFailed) {
@@ -1335,7 +1347,7 @@ export class TestRunnerService {
     }
   }
 
-  async runAll(collectCoverage = true): Promise<TestRunSummary | null> {
+  async runAll(collectCoverage = false): Promise<TestRunSummary | null> {
     const selectedFramework = this.frameworkFilter();
     const fw = selectedFramework === 'all' ? null : selectedFramework;
     return this.executeRun({
@@ -1554,10 +1566,15 @@ export class TestRunnerService {
         this.errorMessage.set('Open a project folder before running tests.');
         return null;
       }
+      const resolvedFramework: TestFramework | null =
+        opts.framework ??
+        (this.api.isBrowserFake === true
+          ? null
+          : (this.detectedFrameworks()[0]?.framework ?? this.roots()[0]?.framework ?? 'vitest'));
       const request: TestRunRequest = {
         runId,
         workspaceRoot,
-        framework: opts.framework ?? null,
+        framework: resolvedFramework,
         scope: opts.scope,
         targetFiles: opts.targetFiles ?? [],
         testIds: opts.testIds ?? [],
@@ -1630,13 +1647,46 @@ export class TestRunnerService {
 
   private applyRunResults(results: readonly TestCaseResult[]): void {
     const byId = new Map<string, TestCaseResult>();
+    const byFullName = new Map<string, TestCaseResult[]>();
+    const normalizeName = (raw: string): string => raw.trim().replace(/\s+/g, ' ');
+    const normalizePath = (raw?: string | null): string =>
+      (raw ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
+
     for (const res of results) {
       byId.set(res.testId, res);
+      const normName = normalizeName(res.fullName);
+      const bucket = byFullName.get(normName);
+      if (bucket) {
+        bucket.push(res);
+      } else {
+        byFullName.set(normName, [res]);
+      }
     }
+
+    const matchResult = (node: TestNode): TestCaseResult | undefined => {
+      const exact = byId.get(node.id);
+      if (exact) {
+        return exact;
+      }
+      const candidates = byFullName.get(normalizeName(node.fullName));
+      if (!candidates || candidates.length === 0) {
+        return undefined;
+      }
+      if (candidates.length === 1 || !node.filePath) {
+        return candidates[0];
+      }
+      const nodeRel = normalizePath(node.filePath);
+      return (
+        candidates.find((c) => {
+          const candPath = normalizePath(c.filePath);
+          return candPath === nodeRel || candPath.endsWith(`/${nodeRel}`);
+        }) ?? candidates[0]
+      );
+    };
 
     const update = (node: TestNode): TestNode => {
       if (node.kind === 'test') {
-        const res = byId.get(node.id);
+        const res = matchResult(node);
         if (!res) {
           return node;
         }
@@ -1647,7 +1697,7 @@ export class TestRunnerService {
           failure: res.failure ?? null,
         };
       }
-      const children = node.children.map(update);
+      const children = (node.children ?? []).map(update);
       const totalDuration = children.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
       return {
         ...node,

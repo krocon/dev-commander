@@ -65,6 +65,12 @@ pub(crate) fn trust_store_dir() -> PathBuf {
             return dir;
         }
     }
+    #[cfg(all(debug_assertions, feature = "desktop-e2e"))]
+    {
+        if let Some(dir) = std::env::var_os("DC_DESKTOP_E2E_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(dir);
+        }
+    }
     dc_core::app_trust_config_dir()
 }
 
