@@ -1,6 +1,6 @@
 //! Shared `dc-diff` Tauri commands for File-Compare and Git-Browser standalone apps.
 
-use crate::join_err;
+use crate::{join_err, require_trusted_workspace};
 use dc_core::{DcResult, atomic_write_bytes};
 use dc_diff::{
     ConflictResolution, DiffHunk, DiffOptions, DirCompareOptions, DirDiffEntry, DirDiffFilter,
@@ -77,6 +77,8 @@ pub async fn diff_sync_entry(
     let left = PathBuf::from(left_dir);
     let right = PathBuf::from(right_dir);
     tokio::task::spawn_blocking(move || {
+        let target = if left_to_right { &right } else { &left };
+        require_trusted_workspace(target)?;
         if left_to_right {
             sync_entry_left_to_right(&left, &right, &rel_path)
         } else {
@@ -99,6 +101,8 @@ pub async fn diff_sync_entry_with_options(
     let right = PathBuf::from(right_dir);
     let stale = delete_stale.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
+        let target = if left_to_right { &right } else { &left };
+        require_trusted_workspace(target)?;
         if left_to_right {
             sync_entry_left_to_right_with_options(&left, &right, &rel_path, stale)
         } else {
@@ -155,7 +159,10 @@ pub async fn diff_apply_non_conflicting(result: MergeResult) -> DcResult<String>
 #[tauri::command]
 pub async fn diff_save_text_file(path: String, content: String) -> DcResult<()> {
     let target = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || atomic_write_bytes(&target, content.as_bytes()))
-        .await
-        .map_err(join_err)?
+    tokio::task::spawn_blocking(move || {
+        require_trusted_workspace(&target)?;
+        atomic_write_bytes(&target, content.as_bytes())
+    })
+    .await
+    .map_err(join_err)?
 }

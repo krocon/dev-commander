@@ -1,11 +1,12 @@
 //! Shared `dc-shell` PTY Tauri commands for the standalone Shell Console app.
 
-use crate::{StandaloneBridgeState, join_err};
+use crate::{StandaloneBridgeState, is_workspace_trusted, join_err, require_trusted_workspace};
 use dc_core::DcResult;
 use dc_shell::{
     CustomProfileSpec, ShellOutputChunk, ShellProfile, ShellSessionInfo, ShellSignal,
     SpawnShellRequest,
 };
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -16,10 +17,19 @@ pub async fn detect_shell_profiles(
     workspace_root: Option<String>,
 ) -> DcResult<Vec<ShellProfile>> {
     let specs = custom_profiles.unwrap_or_default();
-    let _ = workspace_root;
-    tokio::task::spawn_blocking(move || dc_shell::detect_profiles_for_workspace(&specs, true))
-        .await
-        .map_err(join_err)
+    tokio::task::spawn_blocking(move || {
+        if specs.is_empty() {
+            return dc_shell::detect_profiles();
+        }
+        let trusted = workspace_root
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|root| is_workspace_trusted(Path::new(root)))
+            .unwrap_or(false);
+        dc_shell::detect_profiles_for_workspace(&specs, trusted)
+    })
+    .await
+    .map_err(join_err)
 }
 
 #[tauri::command]
@@ -30,6 +40,13 @@ pub async fn shell_spawn_session(
 ) -> DcResult<ShellSessionInfo> {
     let pty = Arc::clone(&state.pty);
     tokio::task::spawn_blocking(move || {
+        let cwd_check = request
+            .cwd
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        require_trusted_workspace(&cwd_check)?;
         pty.spawn_session(request, move |chunk| {
             let _ = on_chunk.send(chunk);
         })

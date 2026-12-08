@@ -11,8 +11,8 @@ pub mod git;
 #[cfg(feature = "shell")]
 pub mod shell;
 
-use dc_core::{DcError, DcErrorCode, default_config_dir};
-use std::path::PathBuf;
+use dc_core::{DcError, DcErrorCode, DcResult, default_config_dir};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Runtime, Wry};
@@ -96,6 +96,69 @@ pub fn resolve_config_dir(config_dir: Option<String>) -> PathBuf {
         .filter(|dir| !dir.trim().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(default_config_dir)
+}
+
+#[cfg(test)]
+static TEST_TRUST_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+static TEST_TRUST_DIR_OVERRIDE: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+#[cfg(test)]
+pub(crate) struct TestTrustDirGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl TestTrustDirGuard {
+    pub(crate) fn new(dir: &Path) -> Self {
+        let lock = TEST_TRUST_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = TEST_TRUST_DIR_OVERRIDE
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = slot.replace(dir.to_path_buf());
+        drop(slot);
+        Self { _lock: lock, prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestTrustDirGuard {
+    fn drop(&mut self) {
+        let mut slot = TEST_TRUST_DIR_OVERRIDE
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = self.prev.take();
+    }
+}
+
+/// Returns the authoritative trust store directory determined strictly in Rust.
+pub fn trust_store_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        if let Some(dir) = TEST_TRUST_DIR_OVERRIDE
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return dir;
+        }
+    }
+    dc_core::app_trust_config_dir()
+}
+
+/// Central Workspace Trust guard for all dangerous standalone bridge commands.
+pub fn require_trusted_workspace(target: &Path) -> DcResult<()> {
+    let dir = trust_store_dir();
+    dc_core::require_trusted_workspace_in(&dir, target)
+}
+
+/// Read-only Workspace Trust check for discovery commands that degrade gracefully in Restricted Mode.
+pub fn is_workspace_trusted(target: &Path) -> bool {
+    require_trusted_workspace(target).is_ok()
 }
 
 /// Builds a native cross-platform File/Edit/View/Window menu bar for standalone apps.
@@ -192,4 +255,108 @@ pub fn build_standalone_menu(app: &AppHandle<Wry>, app_name: &str) -> tauri::Res
 /// Emits a native menu action ID to the active frontend window (`dc://menu-action`).
 pub fn emit_menu_action<R: Runtime>(app: &AppHandle<R>, action_id: &str) {
     let _ = app.emit("dc://menu-action", action_id.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn standalone_require_trusted_workspace_blocks_untrusted_and_allows_trusted() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+
+        let denied = require_trusted_workspace(ws.path()).expect_err("untrusted must fail");
+        assert_eq!(denied.code, DcErrorCode::PermissionDenied);
+        assert!(!is_workspace_trusted(ws.path()));
+
+        dc_core::trust_folder(cfg.path(), ws.path()).expect("trust folder");
+        require_trusted_workspace(ws.path()).expect("trusted workspace passes");
+        assert!(is_workspace_trusted(ws.path()));
+    }
+
+    #[cfg(feature = "shell")]
+    #[tokio::test]
+    async fn standalone_shell_spawn_returns_permission_denied_in_restricted_mode() {
+        use tauri::Manager;
+
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+
+        let app = tauri::test::mock_app();
+        app.manage(StandaloneBridgeState::default());
+        let state = app.state::<StandaloneBridgeState>();
+
+        let req = dc_shell::SpawnShellRequest {
+            profile_id: None,
+            command: Some("/bin/sh".to_string()),
+            args: vec!["-c".to_string(), "echo hi".to_string()],
+            cwd: Some(ws.path().to_string_lossy().into_owned()),
+            cols: 80,
+            rows: 24,
+            env: std::collections::BTreeMap::new(),
+        };
+        let err =
+            crate::shell::shell_spawn_session(req, tauri::ipc::Channel::new(|_| Ok(())), state)
+                .await
+                .expect_err(
+                    "untrusted standalone shell_spawn_session must return PermissionDenied",
+                );
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[cfg(feature = "diff")]
+    #[tokio::test]
+    async fn standalone_diff_save_and_sync_return_permission_denied_in_restricted_mode() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+
+        let target = ws.path().join("out.txt");
+        let err = crate::diff::diff_save_text_file(
+            target.to_string_lossy().into_owned(),
+            "blocked".to_string(),
+        )
+        .await
+        .expect_err("untrusted diff_save_text_file must fail");
+        assert_eq!(err.code, DcErrorCode::PermissionDenied);
+        assert!(!target.exists());
+
+        let sync_err = crate::diff::diff_sync_entry(
+            ws.path().to_string_lossy().into_owned(),
+            ws.path().to_string_lossy().into_owned(),
+            "a.txt".to_string(),
+            true,
+        )
+        .await
+        .expect_err("untrusted diff_sync_entry must fail");
+        assert_eq!(sync_err.code, DcErrorCode::PermissionDenied);
+    }
+
+    #[cfg(feature = "git")]
+    #[tokio::test]
+    async fn standalone_git_mutating_commands_return_permission_denied_in_restricted_mode() {
+        let cfg = TempDir::new().expect("cfg tempdir");
+        let ws = TempDir::new().expect("ws tempdir");
+        let _guard = TestTrustDirGuard::new(cfg.path());
+        let root = ws.path().to_string_lossy().into_owned();
+
+        let push_err = crate::git::git_push(root.clone(), None, None, None, None)
+            .await
+            .expect_err("untrusted git_push must fail");
+        assert_eq!(push_err.code, DcErrorCode::PermissionDenied);
+
+        let fetch_err = crate::git::git_fetch(root.clone(), None, None)
+            .await
+            .expect_err("untrusted git_fetch must fail");
+        assert_eq!(fetch_err.code, DcErrorCode::PermissionDenied);
+
+        let commit_err = crate::git::git_commit(root, "msg".to_string(), None, None)
+            .await
+            .expect_err("untrusted git_commit must fail");
+        assert_eq!(commit_err.code, DcErrorCode::PermissionDenied);
+    }
 }

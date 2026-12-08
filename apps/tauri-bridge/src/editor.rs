@@ -4,7 +4,7 @@
 //! operations execute inside `crates/dc-editor-core` on `tokio::task::spawn_blocking`, sending
 //! only bounded `O(visible_rows * visible_cols)` `ViewportFrame` snapshots across IPC.
 
-use crate::StandaloneBridgeState;
+use crate::{StandaloneBridgeState, require_trusted_workspace};
 use dc_core::{DcError, DcErrorCode, DcResult};
 use dc_editor_core::{
     BatchTextEdit, BracketColorSpan, Decoration, DecorationKind, Document, EditorPosition,
@@ -431,7 +431,7 @@ pub async fn editor_reload_buffer(
 pub async fn editor_save_file(
     buffer_id: String,
     target_path: Option<String>,
-    config_dir: Option<String>,
+    _config_dir: Option<String>,
     state: State<'_, StandaloneBridgeState>,
 ) -> DcResult<BufferSummaryDto> {
     let editors = Arc::clone(&state.editors);
@@ -457,7 +457,7 @@ pub async fn editor_save_file(
             })?
             .to_path_buf();
 
-        let _ = (&check_path, &config_dir);
+        require_trusted_workspace(&check_path)?;
         session.atomic_save(resolved_target.as_deref())?;
 
         let title = session
