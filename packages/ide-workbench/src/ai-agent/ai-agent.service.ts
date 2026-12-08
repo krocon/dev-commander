@@ -11,11 +11,17 @@ import {
   AI_AGENT_BACKEND_API,
   AgentApprovalPolicy,
   AgentApprovalPolicyInput,
+  AgentBudgetConfig,
+  AgentBudgetStatus,
+  AgentMode,
+  AgentPlanState,
   AgentRunStatus,
+  AgentSessionSummary,
   AgentStepItem,
   AgentStepStatus,
   AgentToolRisk,
   AgentToolTraceItem,
+  AgentTranscriptEntry,
   AiChangeSetFile,
   AiChangeSetStatus,
   AiCheckpointItem,
@@ -30,6 +36,9 @@ import {
   CodebaseQaCitation,
   CodebaseQaEntry,
   DEFAULT_AGENT_COMMAND_ALLOWLIST,
+  PendingBudgetExceeded,
+  PendingPlanApproval,
+  PersistedAgentSession,
   SandboxStatusDto,
 } from './ai-agent.models';
 
@@ -416,7 +425,12 @@ function mapToolRisk(tool: string): AgentToolRisk {
   ) {
     return 'command';
   }
-  if (lower.includes('edit') || lower.includes('patch')) {
+  if (
+    lower.includes('edit') ||
+    lower.includes('write') ||
+    lower.includes('rename') ||
+    lower.includes('patch')
+  ) {
     return 'modifiesFiles';
   }
   return 'readOnly';
@@ -534,6 +548,24 @@ export class AiAgentService {
   // --- Autonomous Agent Mode ---
   // Desktop live mode starts completely clean (zero fake demo runs); browser preview keeps demos.
   readonly runStatus = signal<AgentRunStatus>(this.backend ? 'idle' : 'awaitingApproval');
+  readonly agentMode = signal<AgentMode>('execute');
+  readonly planState = signal<AgentPlanState>('none');
+  readonly pendingPlanApproval = signal<PendingPlanApproval | null>(null);
+  readonly budgetConfig = signal<AgentBudgetConfig>({
+    maxTokens: 250_000,
+    maxCostUsd: 5.0,
+    maxDurationSecs: 600,
+  });
+  readonly budgetStatus = signal<AgentBudgetStatus | null>(null);
+  readonly pendingBudgetExceeded = signal<PendingBudgetExceeded | null>(null);
+  readonly transcript = signal<readonly AgentTranscriptEntry[]>([]);
+  readonly streamingAssistantText = signal<string>('');
+  readonly streamingThinkingText = signal<string>('');
+  readonly streamingToolArgsByCallId = signal<
+    Readonly<Record<string, { readonly toolName: string; readonly args: string }>>
+  >({});
+  readonly sessions = signal<readonly AgentSessionSummary[]>([]);
+  readonly activePersistedSessionId = signal<string | null>(null);
   readonly activeGoal = signal<string>(
     this.backend
       ? ''
@@ -656,9 +688,18 @@ export class AiAgentService {
     }
     this.workspaceRoot.set(normalized);
     this.activeSessionId = null;
+    this.activePersistedSessionId.set(null);
     this.lastBackendChangeSet = null;
     this.activeGoal.set('');
     this.runStatus.set('idle');
+    this.planState.set('none');
+    this.pendingPlanApproval.set(null);
+    this.pendingBudgetExceeded.set(null);
+    this.budgetStatus.set(null);
+    this.transcript.set([]);
+    this.streamingAssistantText.set('');
+    this.streamingThinkingText.set('');
+    this.streamingToolArgsByCallId.set({});
     this.planSteps.set([]);
     this.toolTrace.set([]);
     this.changeSetFiles.set([]);
@@ -669,6 +710,175 @@ export class AiAgentService {
     this.statusMessage.set(
       normalized ? `Workspace ready (${normalized}).` : 'Open a project folder to run AI Agent.',
     );
+    if (normalized) {
+      void this.refreshSessions();
+    } else {
+      this.sessions.set([]);
+    }
+  }
+
+  setAgentMode(mode: AgentMode): void {
+    this.agentMode.set(mode);
+    this.statusMessage.set(
+      mode === 'plan'
+        ? 'Plan Mode enabled: read-only research first, write/exec tools locked until plan approval.'
+        : 'Execute Mode enabled: full tool suite governed by approval policy.',
+    );
+  }
+
+  setBudgetConfig(patch: Partial<AgentBudgetConfig>): void {
+    this.budgetConfig.update((prev) => ({ ...prev, ...patch }));
+  }
+
+  async refreshSessions(): Promise<readonly AgentSessionSummary[]> {
+    const ws = this.workspaceRoot().trim();
+    if (!this.backend?.listSessions || !ws) {
+      return this.sessions();
+    }
+    try {
+      const list = await this.backend.listSessions(ws);
+      this.sessions.set(list);
+      return list;
+    } catch {
+      return this.sessions();
+    }
+  }
+
+  startNewSession(): void {
+    this.activePersistedSessionId.set(null);
+    this.lastBackendChangeSet = null;
+    this.planState.set('none');
+    this.pendingPlanApproval.set(null);
+    this.pendingBudgetExceeded.set(null);
+    this.budgetStatus.set(null);
+    this.transcript.set([]);
+    this.streamingAssistantText.set('');
+    this.streamingThinkingText.set('');
+    this.streamingToolArgsByCallId.set({});
+    this.planSteps.set([]);
+    this.toolTrace.set([]);
+    this.changeSetFiles.set([]);
+    this.checkpoints.set([]);
+    this.activeGoal.set('');
+    this.runStatus.set('idle');
+    this.errorMessage.set(null);
+    this.statusMessage.set('Started a new AI Agent session.');
+  }
+
+  async loadSession(sessionId: string): Promise<boolean> {
+    const ws = this.workspaceRoot().trim();
+    if (!this.backend?.loadSession || !ws || !sessionId.trim()) {
+      return false;
+    }
+    try {
+      const session = await this.backend.loadSession(ws, sessionId);
+      this.hydratePersistedSession(session, ws);
+      this.statusMessage.set(`Loaded persisted session "${session.title}".`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.errorMessage.set(msg);
+      return false;
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<boolean> {
+    const ws = this.workspaceRoot().trim();
+    if (!this.backend?.deleteSession || !ws || !sessionId.trim()) {
+      return false;
+    }
+    try {
+      const deleted = await this.backend.deleteSession(ws, sessionId);
+      if (this.activePersistedSessionId() === sessionId) {
+        this.startNewSession();
+      }
+      await this.refreshSessions();
+      return deleted;
+    } catch {
+      return false;
+    }
+  }
+
+  approvePlan(modifiedSteps?: readonly BackendAgentPlanStep[]): boolean {
+    const pending = this.pendingPlanApproval();
+    if (!pending) {
+      return false;
+    }
+    this.pendingPlanApproval.set(null);
+    this.planState.set('approved');
+    this.runStatus.set('running');
+    this.statusMessage.set('Plan approved; switching to Execute mode...');
+    if (this.backend?.respondPlan && this.activeSessionId) {
+      void this.backend.respondPlan(this.activeSessionId, 'approve', null, modifiedSteps ?? null);
+    }
+    return true;
+  }
+
+  revisePlan(feedback: string): boolean {
+    const pending = this.pendingPlanApproval();
+    const trimmed = feedback.trim();
+    if (!pending || !trimmed) {
+      return false;
+    }
+    this.pendingPlanApproval.set(null);
+    this.planState.set('planning');
+    this.runStatus.set('planning');
+    this.statusMessage.set('Sent revision feedback to agent in Plan Mode...');
+    if (this.backend?.respondPlan && this.activeSessionId) {
+      void this.backend.respondPlan(this.activeSessionId, 'revise', trimmed, null);
+    }
+    return true;
+  }
+
+  rejectPlan(): boolean {
+    const pending = this.pendingPlanApproval();
+    if (!pending) {
+      return false;
+    }
+    this.pendingPlanApproval.set(null);
+    this.planState.set('rejected');
+    this.runStatus.set('cancelled');
+    this.statusMessage.set('Plan rejected by user.');
+    if (this.backend?.respondPlan && this.activeSessionId) {
+      void this.backend.respondPlan(this.activeSessionId, 'reject', null, null);
+    }
+    return true;
+  }
+
+  extendBudget(addTokens = 100_000, addCostUsd = 2.0, addDurationSecs = 300): boolean {
+    const pending = this.pendingBudgetExceeded();
+    if (!pending) {
+      return false;
+    }
+    this.pendingBudgetExceeded.set(null);
+    this.runStatus.set('running');
+    this.statusMessage.set(
+      `Budget extended (+${addTokens.toLocaleString()} tokens); resuming agent...`,
+    );
+    if (this.backend?.respondBudget && this.activeSessionId) {
+      void this.backend.respondBudget(
+        this.activeSessionId,
+        true,
+        addTokens,
+        addCostUsd,
+        addDurationSecs,
+      );
+    }
+    return true;
+  }
+
+  abortBudget(): boolean {
+    const pending = this.pendingBudgetExceeded();
+    if (!pending) {
+      return false;
+    }
+    this.pendingBudgetExceeded.set(null);
+    this.runStatus.set('cancelled');
+    this.statusMessage.set('Agent stopped after reaching budget limit.');
+    if (this.backend?.respondBudget && this.activeSessionId) {
+      void this.backend.respondBudget(this.activeSessionId, false);
+    }
+    return true;
   }
 
   async refreshProviderReadiness(): Promise<void> {
@@ -1242,7 +1452,16 @@ export class AiAgentService {
 
     try {
       this.errorMessage.set(null);
-      const cp = await this.backend.applyChangeSet(ws, updatedChangeSet);
+      const currentSid = this.activePersistedSessionId();
+      const latestEntryId =
+        this.transcript().length > 0 ? this.transcript()[this.transcript().length - 1]?.id : null;
+      const cp = await this.backend.applyChangeSet(
+        ws,
+        updatedChangeSet,
+        null,
+        currentSid,
+        latestEntryId ?? null,
+      );
       const uiCp: AiCheckpointItem = {
         id: cp.id,
         label: cp.label,
@@ -1250,11 +1469,19 @@ export class AiAgentService {
         filesAffected: cp.files.length,
         goalSummary: updatedChangeSet.title,
         restored: false,
+        sessionId: cp.sessionId ?? currentSid,
+        messageId: cp.messageId ?? latestEntryId ?? null,
       };
       this.checkpoints.update((list) => [uiCp, ...list]);
+      if (latestEntryId) {
+        this.transcript.update((entries) =>
+          entries.map((e) => (e.id === latestEntryId ? { ...e, checkpointId: cp.id } : e)),
+        );
+      }
       this.statusMessage.set(
         `Applied accepted edits atomically to ${cp.files.length} file(s) (checkpoint ${cp.id}).`,
       );
+      void this.refreshSessions();
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1262,6 +1489,42 @@ export class AiAgentService {
       this.statusMessage.set(`Apply failed: ${msg}`);
       return false;
     }
+  }
+
+  async rollbackToCheckpoint(checkpointId: string): Promise<boolean> {
+    if (!this.backend) {
+      return this.restoreCheckpoint(checkpointId);
+    }
+    const ws = this.workspaceRoot().trim();
+    if (!ws) {
+      return false;
+    }
+    if (this.backend.rollbackToCheckpoint) {
+      try {
+        this.errorMessage.set(null);
+        const res = await this.backend.rollbackToCheckpoint(
+          ws,
+          checkpointId,
+          this.activePersistedSessionId(),
+        );
+        if (res.session) {
+          this.hydratePersistedSession(res.session, ws);
+        }
+        this.checkpoints.update((list) =>
+          list.map((cp) => (cp.id === checkpointId ? { ...cp, restored: true } : cp)),
+        );
+        this.statusMessage.set(
+          `Rolled back to checkpoint ${checkpointId} (${res.restoredFiles} file(s) restored on disk).`,
+        );
+        void this.refreshSessions();
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.errorMessage.set(msg);
+        return false;
+      }
+    }
+    return this.restoreCheckpoint(checkpointId);
   }
 
   restoreCheckpoint(checkpointId: string): boolean {
@@ -1603,14 +1866,29 @@ export class AiAgentService {
     }
 
     const ws = this.workspaceRoot().trim() || '.';
-    const sessionId = this.nextId('agent-session');
+    const existingSid = this.activePersistedSessionId();
+    const sessionId = existingSid ?? this.nextId('agent-session');
     this.activeSessionId = sessionId;
     this.errorMessage.set(null);
     this.activeGoal.set(goal);
-    this.runStatus.set('planning');
-    this.planSteps.set([]);
-    this.toolTrace.set([]);
-    this.statusMessage.set('Starting live AI Agent session...');
+    this.pendingPlanApproval.set(null);
+    this.pendingBudgetExceeded.set(null);
+    this.streamingAssistantText.set('');
+    this.streamingThinkingText.set('');
+    this.streamingToolArgsByCallId.set({});
+    this.runStatus.set(this.agentMode() === 'plan' ? 'planning' : 'running');
+    if (this.agentMode() === 'plan') {
+      this.planState.set('planning');
+    }
+    if (!existingSid) {
+      this.planSteps.set([]);
+      this.toolTrace.set([]);
+    }
+    this.statusMessage.set(
+      this.agentMode() === 'plan'
+        ? 'Starting live AI Agent in Plan Mode (read-only)...'
+        : 'Starting live AI Agent session...',
+    );
 
     try {
       const result = await this.backend.runAgent(
@@ -1622,16 +1900,51 @@ export class AiAgentService {
           model: this.activeModel(),
           approvalPolicy: this.effectiveApprovalPolicy(),
           commandAllowlist: this.commandAllowlist(),
-          maxTokens: this.tokenBudget().maxTokens,
+          maxTokens: this.budgetConfig().maxTokens,
+          mode: this.agentMode(),
+          resumeSessionId: existingSid,
+          budget: this.budgetConfig(),
         },
         (ev) => this.handleBackendAgentEvent(ev, ws),
       );
 
       this.needsProviderSetup.set(false);
+      if (result.sessionId) {
+        this.activePersistedSessionId.set(result.sessionId);
+      }
+      if (result.planState) {
+        this.planState.set(result.planState);
+      }
+      if (result.budgetStatus) {
+        this.budgetStatus.set(result.budgetStatus);
+      }
+      if (result.transcript && result.transcript.length > 0) {
+        this.transcript.set(result.transcript);
+      }
+      if (result.checkpoints && result.checkpoints.length > 0) {
+        this.checkpoints.set(
+          [...result.checkpoints].reverse().map((cp) => ({
+            id: cp.id,
+            label: cp.label,
+            createdAt: new Date(cp.createdAtMs).toTimeString().slice(0, 8),
+            filesAffected: cp.files.length,
+            goalSummary: goal,
+            restored: false,
+            sessionId: cp.sessionId ?? result.sessionId ?? null,
+            messageId: cp.messageId ?? null,
+          })),
+        );
+      }
+      this.streamingAssistantText.set('');
+      this.streamingThinkingText.set('');
+      this.streamingToolArgsByCallId.set({});
+      this.pendingPlanApproval.set(null);
+      this.pendingBudgetExceeded.set(null);
       this.tokenBudget.update((b) => ({
         ...b,
-        usedTokens: result.usage.totalTokens ?? result.budget.usedTokens,
-        maxTokens: result.budget.maxTokens,
+        usedTokens:
+          result.budgetStatus?.usedTokens ?? result.usage.totalTokens ?? result.budget.usedTokens,
+        maxTokens: result.budgetStatus?.maxTokens ?? result.budget.maxTokens,
         redactedSecretsCount: b.redactedSecretsCount + result.budget.redactedSecrets,
       }));
       if (result.changeSet) {
@@ -1643,6 +1956,7 @@ export class AiAgentService {
         this.runStatus.set('completed');
       }
       this.statusMessage.set(result.assistantSummary);
+      void this.refreshSessions();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.errorMessage.set(msg);
@@ -1653,6 +1967,8 @@ export class AiAgentService {
       ) {
         this.needsProviderSetup.set(true);
       }
+      this.pendingPlanApproval.set(null);
+      this.pendingBudgetExceeded.set(null);
       this.runStatus.set('idle');
       this.statusMessage.set(msg);
     } finally {
@@ -1660,6 +1976,64 @@ export class AiAgentService {
         this.activeSessionId = null;
       }
     }
+  }
+
+  private hydratePersistedSession(session: PersistedAgentSession, workspaceRoot: string): void {
+    this.activePersistedSessionId.set(session.id);
+    this.activeGoal.set(session.title);
+    this.agentMode.set(session.mode);
+    this.planState.set(session.planState);
+    this.budgetConfig.set(session.budgetConfig);
+    this.budgetStatus.set(session.budgetStatus);
+    this.transcript.set(session.transcript);
+    this.planSteps.set(
+      session.plan.map((s, idx) => ({
+        id: s.id,
+        index: idx + 1,
+        title: s.title,
+        detail: s.detail ?? '',
+        status: mapBackendStepStatus(s.status),
+        toolName: s.tool ?? undefined,
+      })),
+    );
+    this.toolTrace.set(
+      session.toolCalls.map((call) => ({
+        id: call.id,
+        toolName: call.tool,
+        summary: call.blockedReason ?? `Executed ${call.tool}`,
+        argumentsPreview: JSON.stringify(call.arguments),
+        approvalPreview: call.approvalPreview ?? null,
+        risk: mapToolRisk(call.tool),
+        status: call.blockedReason ? 'blocked' : call.approved ? 'completed' : 'rejected',
+        timestamp: new Date(session.updatedAtMs).toTimeString().slice(0, 8),
+        outputPreview: call.outputPreview ?? undefined,
+        requiresApproval: false,
+      })),
+    );
+    this.checkpoints.set(
+      [...session.checkpoints].reverse().map((cp) => ({
+        id: cp.id,
+        label: cp.label,
+        createdAt: new Date(cp.createdAtMs).toTimeString().slice(0, 8),
+        filesAffected: cp.files.length,
+        goalSummary: session.title,
+        restored: false,
+        sessionId: cp.sessionId ?? session.id,
+        messageId: cp.messageId ?? null,
+      })),
+    );
+    if (session.changeSet) {
+      this.ingestBackendChangeSet(session.changeSet, workspaceRoot);
+    } else {
+      this.lastBackendChangeSet = null;
+      this.changeSetFiles.set([]);
+    }
+    this.tokenBudget.update((b) => ({
+      ...b,
+      usedTokens: session.budgetStatus.usedTokens,
+      maxTokens: session.budgetStatus.maxTokens,
+    }));
+    this.runStatus.set(session.status === 'cancelled' ? 'cancelled' : 'idle');
   }
 
   private handleBackendAgentEvent(ev: BackendAgentEvent, workspaceRoot: string): void {
@@ -1673,7 +2047,38 @@ export class AiAgentService {
             title: s.title,
             detail: s.detail ?? '',
             status: mapBackendStepStatus(s.status),
-            toolName: s.tool,
+            toolName: s.tool ?? undefined,
+          })),
+        );
+        break;
+      case 'planApprovalRequested':
+        this.runStatus.set('awaitingPlanApproval');
+        this.planState.set('awaitingApproval');
+        this.pendingPlanApproval.set({ summary: ev.summary, steps: ev.steps });
+        this.planSteps.set(
+          ev.steps.map((s, idx) => ({
+            id: s.id,
+            index: idx + 1,
+            title: s.title,
+            detail: s.detail ?? '',
+            status: mapBackendStepStatus(s.status),
+            toolName: s.tool ?? undefined,
+          })),
+        );
+        this.statusMessage.set('Plan ready for review. Approve to unlock execution tools.');
+        break;
+      case 'planApproved':
+        this.pendingPlanApproval.set(null);
+        this.planState.set('approved');
+        this.runStatus.set('running');
+        this.planSteps.set(
+          ev.steps.map((s, idx) => ({
+            id: s.id,
+            index: idx + 1,
+            title: s.title,
+            detail: s.detail ?? '',
+            status: mapBackendStepStatus(s.status),
+            toolName: s.tool ?? undefined,
           })),
         );
         break;
@@ -1690,6 +2095,44 @@ export class AiAgentService {
           ),
         );
         break;
+      case 'toolCallArgumentsDelta':
+        this.streamingToolArgsByCallId.update((prev) => {
+          const existing = prev[ev.callId];
+          return {
+            ...prev,
+            [ev.callId]: {
+              toolName: ev.toolName || existing?.toolName || 'tool',
+              args: (existing?.args ?? '') + ev.argumentsDelta,
+            },
+          };
+        });
+        break;
+      case 'toolCallStarted':
+        this.streamingToolArgsByCallId.update((prev) => {
+          const next = { ...prev };
+          delete next[ev.call.id];
+          return next;
+        });
+        this.toolTrace.update((list) => {
+          if (list.some((t) => t.id === ev.call.id)) {
+            return list;
+          }
+          return [
+            ...list,
+            {
+              id: ev.call.id,
+              toolName: ev.call.tool,
+              summary: `Running ${ev.call.tool}...`,
+              argumentsPreview: JSON.stringify(ev.call.arguments),
+              approvalPreview: ev.call.approvalPreview ?? null,
+              risk: mapToolRisk(ev.call.tool),
+              status: 'approved',
+              timestamp: nowTimestamp(),
+              requiresApproval: false,
+            },
+          ];
+        });
+        break;
       case 'toolCallRequested':
         this.runStatus.set('awaitingApproval');
         this.toolTrace.update((list) => [
@@ -1699,6 +2142,7 @@ export class AiAgentService {
             toolName: ev.call.tool,
             summary: `Approval requested for ${ev.call.tool}`,
             argumentsPreview: JSON.stringify(ev.call.arguments),
+            approvalPreview: ev.call.approvalPreview ?? null,
             risk: mapToolRisk(ev.call.tool),
             status: 'pending',
             timestamp: nowTimestamp(),
@@ -1708,6 +2152,11 @@ export class AiAgentService {
         this.statusMessage.set(`Waiting for user approval on tool "${ev.call.tool}".`);
         break;
       case 'toolCallCompleted':
+        this.streamingToolArgsByCallId.update((prev) => {
+          const next = { ...prev };
+          delete next[ev.call.id];
+          return next;
+        });
         this.toolTrace.update((list) => {
           const exists = list.some((t) => t.id === ev.call.id);
           const item: AgentToolTraceItem = {
@@ -1715,10 +2164,11 @@ export class AiAgentService {
             toolName: ev.call.tool,
             summary: `Executed ${ev.call.tool}`,
             argumentsPreview: JSON.stringify(ev.call.arguments),
+            approvalPreview: ev.call.approvalPreview ?? null,
             risk: mapToolRisk(ev.call.tool),
             status: 'completed',
             timestamp: nowTimestamp(),
-            outputPreview: ev.call.outputPreview,
+            outputPreview: ev.call.outputPreview ?? undefined,
             requiresApproval: false,
           };
           return exists ? list.map((t) => (t.id === ev.call.id ? item : t)) : [...list, item];
@@ -1752,12 +2202,47 @@ export class AiAgentService {
             filesAffected: ev.checkpoint.files.length,
             goalSummary: this.activeGoal(),
             restored: false,
+            sessionId: ev.checkpoint.sessionId ?? this.activePersistedSessionId(),
+            messageId: ev.checkpoint.messageId ?? null,
           },
           ...list,
         ]);
         break;
+      case 'thinkingDelta':
+        this.streamingThinkingText.update((prev) => prev + ev.text);
+        break;
       case 'messageDelta':
+        this.streamingAssistantText.update((prev) => prev + ev.text);
         this.statusMessage.set(ev.text);
+        break;
+      case 'budgetUpdated':
+        this.budgetStatus.set(ev.status);
+        this.tokenBudget.update((b) => ({
+          ...b,
+          usedTokens: ev.status.usedTokens,
+          maxTokens: ev.status.maxTokens,
+        }));
+        break;
+      case 'budgetExceeded':
+        this.budgetStatus.set(ev.status);
+        this.pendingBudgetExceeded.set({ reason: ev.reason, status: ev.status });
+        this.runStatus.set('budgetPaused');
+        this.statusMessage.set(`Budget limit reached: ${ev.reason}`);
+        break;
+      case 'contextCompacted':
+        this.statusMessage.set(
+          `Context compacted: summarized ${ev.compactedBlocks} older tool output(s) (~${ev.savedTokens} tokens freed).`,
+        );
+        break;
+      case 'subagentStarted':
+        this.statusMessage.set(`Subagent started: ${ev.prompt.slice(0, 80)}`);
+        break;
+      case 'subagentCompleted':
+        this.statusMessage.set(`Subagent completed: ${ev.summary.slice(0, 80)}`);
+        break;
+      case 'sessionPersisted':
+        this.activePersistedSessionId.set(ev.sessionId);
+        void this.refreshSessions();
         break;
       case 'completed':
         this.runStatus.set('completed');

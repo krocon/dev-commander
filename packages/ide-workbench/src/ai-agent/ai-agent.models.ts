@@ -1,7 +1,110 @@
 import { InjectionToken } from '@angular/core';
-import { ApiProviderConfig, DiscoveredModelsResult } from '../ai/ai.models';
+import { ApiProviderConfig, DiscoveredModelsResult, ThinkingConfig } from '../ai/ai.models';
 
 export type AiAgentPanelTab = 'agent' | 'diffReview' | 'codeReview' | 'codebaseQa';
+
+export type AgentMode = 'execute' | 'plan';
+
+export type AgentPlanState = 'none' | 'planning' | 'awaitingApproval' | 'approved' | 'rejected';
+
+export interface AgentBudgetConfig {
+  readonly maxTokens: number;
+  readonly maxCostUsd?: number | null;
+  readonly maxDurationSecs?: number | null;
+  readonly contextWindowOverride?: number | null;
+  readonly compactionTriggerRatio?: number | null;
+}
+
+export interface AgentBudgetStatus {
+  readonly usedTokens: number;
+  readonly maxTokens: number;
+  readonly usedCostUsd: number;
+  readonly maxCostUsd?: number | null;
+  readonly costKnown: boolean;
+  readonly elapsedSecs: number;
+  readonly maxDurationSecs?: number | null;
+  readonly turns: number;
+  readonly contextTokensEstimate: number;
+  readonly contextWindow: number;
+  readonly compactionsCount: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly thinkingTokens: number;
+}
+
+export type AgentTranscriptKind =
+  'user' | 'assistant' | 'thinking' | 'toolCall' | 'plan' | 'subagent' | 'system';
+
+export interface AgentTranscriptEntry {
+  readonly id: string;
+  readonly kind: AgentTranscriptKind;
+  readonly timestampMs: number;
+  readonly text: string;
+  readonly toolName?: string | null;
+  readonly callId?: string | null;
+  readonly status?: string | null;
+  readonly checkpointId?: string | null;
+  readonly argumentsPreview?: string | null;
+  readonly outputPreview?: string | null;
+}
+
+export interface AgentSessionSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly status: string;
+  readonly mode: AgentMode;
+  readonly planState: AgentPlanState;
+  readonly turns: number;
+  readonly usedTokens: number;
+  readonly usedCostUsd: number;
+  readonly costKnown: boolean;
+  readonly messageCount: number;
+  readonly checkpointCount: number;
+}
+
+export interface PersistedAgentSession {
+  readonly version: number;
+  readonly id: string;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly providerId?: string | null;
+  readonly model?: string | null;
+  readonly mode: AgentMode;
+  readonly planState: AgentPlanState;
+  readonly status: string;
+  readonly messages: readonly unknown[];
+  readonly transcript: readonly AgentTranscriptEntry[];
+  readonly plan: readonly BackendAgentPlanStep[];
+  readonly proposedPlanSummary?: string | null;
+  readonly toolCalls: readonly BackendAgentToolCall[];
+  readonly changeSet?: BackendAiChangeSet | null;
+  readonly budgetConfig: AgentBudgetConfig;
+  readonly budgetStatus: AgentBudgetStatus;
+  readonly checkpoints: readonly BackendAgentCheckpoint[];
+  readonly blockedTools: readonly string[];
+  readonly touchedFiles: readonly string[];
+}
+
+export interface AgentRollbackResult {
+  readonly checkpointId: string;
+  readonly restoredFiles: number;
+  readonly session?: PersistedAgentSession | null;
+}
+
+export interface PendingPlanApproval {
+  readonly summary: string;
+  readonly steps: readonly BackendAgentPlanStep[];
+}
+
+export interface PendingBudgetExceeded {
+  readonly reason: string;
+  readonly status: AgentBudgetStatus;
+}
 
 export type AgentApprovalPolicy = 'ask' | 'allowlist' | 'auto';
 
@@ -36,8 +139,10 @@ export const DEFAULT_AGENT_COMMAND_ALLOWLIST: readonly string[] = [
 export type AgentRunStatus =
   | 'idle'
   | 'planning'
+  | 'awaitingPlanApproval'
   | 'running'
   | 'awaitingApproval'
+  | 'budgetPaused'
   | 'paused'
   | 'completed'
   | 'cancelled'
@@ -64,6 +169,7 @@ export interface AgentToolTraceItem {
   readonly toolName: string;
   readonly summary: string;
   readonly argumentsPreview: string;
+  readonly approvalPreview?: string | null;
   readonly risk: AgentToolRisk;
   readonly status: AgentToolTraceStatus;
   readonly timestamp: string;
@@ -124,6 +230,8 @@ export interface AiCheckpointItem {
   readonly filesAffected: number;
   readonly goalSummary: string;
   readonly restored: boolean;
+  readonly sessionId?: string | null;
+  readonly messageId?: string | null;
 }
 
 export interface CodebaseQaCitation {
@@ -177,8 +285,8 @@ export interface BackendAgentPlanStep {
   readonly id: string;
   readonly title: string;
   readonly status: 'pending' | 'inProgress' | 'completed' | 'skipped' | 'failed' | 'cancelled';
-  readonly tool?: string;
-  readonly detail?: string;
+  readonly tool?: string | null;
+  readonly detail?: string | null;
 }
 
 /** Rust `dc_ai::AgentToolCall` wire contract. */
@@ -187,8 +295,9 @@ export interface BackendAgentToolCall {
   readonly tool: string;
   readonly arguments: Record<string, unknown>;
   readonly approved: boolean;
-  readonly blockedReason?: string;
-  readonly outputPreview?: string;
+  readonly blockedReason?: string | null;
+  readonly outputPreview?: string | null;
+  readonly approvalPreview?: string | null;
 }
 
 /** Rust `dc_ai::AiPatchHunk` wire contract. */
@@ -232,19 +341,36 @@ export interface BackendAgentCheckpoint {
   readonly files: readonly {
     readonly relativePath: string;
     readonly existedBefore: boolean;
-    readonly snapshotId?: string;
+    readonly snapshotId?: string | null;
   }[];
+  readonly sessionId?: string | null;
+  readonly messageId?: string | null;
+  readonly historyLen?: number | null;
+  readonly transcriptLen?: number | null;
 }
 
 /** Rust `dc_ai::AgentEvent` wire union streamed over Tauri Channel. */
 export type BackendAgentEvent =
   | { readonly kind: 'planUpdated'; readonly steps: readonly BackendAgentPlanStep[] }
   | {
+      readonly kind: 'planApprovalRequested';
+      readonly summary: string;
+      readonly steps: readonly BackendAgentPlanStep[];
+    }
+  | { readonly kind: 'planApproved'; readonly steps: readonly BackendAgentPlanStep[] }
+  | {
       readonly kind: 'stepStatusChanged';
       readonly stepId: string;
       readonly status: BackendAgentPlanStep['status'];
-      readonly detail?: string;
+      readonly detail?: string | null;
     }
+  | {
+      readonly kind: 'toolCallArgumentsDelta';
+      readonly callId: string;
+      readonly toolName: string;
+      readonly argumentsDelta: string;
+    }
+  | { readonly kind: 'toolCallStarted'; readonly call: BackendAgentToolCall }
   | { readonly kind: 'toolCallRequested'; readonly call: BackendAgentToolCall }
   | { readonly kind: 'toolCallCompleted'; readonly call: BackendAgentToolCall }
   | {
@@ -256,12 +382,30 @@ export type BackendAgentEvent =
   | { readonly kind: 'changeSetProposed'; readonly changeSet: BackendAiChangeSet }
   | { readonly kind: 'checkpointCreated'; readonly checkpoint: BackendAgentCheckpoint }
   | { readonly kind: 'messageDelta'; readonly text: string }
+  | { readonly kind: 'thinkingDelta'; readonly text: string }
+  | { readonly kind: 'budgetUpdated'; readonly status: AgentBudgetStatus }
+  | {
+      readonly kind: 'budgetExceeded';
+      readonly reason: string;
+      readonly status: AgentBudgetStatus;
+    }
+  | {
+      readonly kind: 'contextCompacted';
+      readonly compactedBlocks: number;
+      readonly savedTokens: number;
+    }
+  | { readonly kind: 'subagentStarted'; readonly callId: string; readonly prompt: string }
+  | { readonly kind: 'subagentCompleted'; readonly callId: string; readonly summary: string }
+  | { readonly kind: 'sessionPersisted'; readonly sessionId: string }
   | { readonly kind: 'completed'; readonly summary: string }
   | { readonly kind: 'cancelled'; readonly reason: string }
   | { readonly kind: 'error'; readonly message: string };
 
 /** Rust `dc_ai::LiveAgentSessionResult` wire contract. */
 export interface LiveAgentRunResult {
+  readonly sessionId?: string;
+  readonly mode?: AgentMode;
+  readonly planState?: AgentPlanState;
   readonly plan: readonly BackendAgentPlanStep[];
   readonly events: readonly BackendAgentEvent[];
   readonly changeSet?: BackendAiChangeSet | null;
@@ -271,19 +415,22 @@ export interface LiveAgentRunResult {
     readonly excludedByIgnore: number;
     readonly redactedSecrets: number;
   };
+  readonly budgetStatus?: AgentBudgetStatus;
   readonly usage: {
-    readonly inputTokens?: number;
-    readonly outputTokens?: number;
-    readonly totalTokens?: number;
-    readonly cacheCreationInputTokens?: number;
-    readonly cacheReadInputTokens?: number;
-    readonly thinkingTokens?: number;
-    readonly estimatedCostUsd?: number;
+    readonly inputTokens?: number | null;
+    readonly outputTokens?: number | null;
+    readonly totalTokens?: number | null;
+    readonly cacheCreationInputTokens?: number | null;
+    readonly cacheReadInputTokens?: number | null;
+    readonly thinkingTokens?: number | null;
+    readonly estimatedCostUsd?: number | null;
     readonly costKnown?: boolean;
   };
   readonly blockedTools: readonly string[];
   readonly cancelled: boolean;
   readonly assistantSummary: string;
+  readonly transcript?: readonly AgentTranscriptEntry[];
+  readonly checkpoints?: readonly BackendAgentCheckpoint[];
 }
 
 /** Typed Tauri IPC facade for live AI Agent, Diff Apply, Code Review, and Codebase Q&A. */
@@ -304,17 +451,44 @@ export interface AiAgentBackendApi {
       readonly approvalPolicy: AgentApprovalPolicy;
       readonly commandAllowlist?: readonly string[];
       readonly maxTokens?: number;
+      readonly mode?: AgentMode;
+      readonly resumeSessionId?: string | null;
+      readonly budget?: AgentBudgetConfig | null;
+      readonly thinking?: ThinkingConfig | null;
     },
     onEvent: (event: BackendAgentEvent) => void,
   ): Promise<LiveAgentRunResult>;
   respondApproval(sessionId: string, callId: string, approved: boolean): Promise<boolean>;
+  respondPlan?(
+    sessionId: string,
+    action: 'approve' | 'revise' | 'reject',
+    feedback?: string | null,
+    modifiedSteps?: readonly BackendAgentPlanStep[] | null,
+  ): Promise<boolean>;
+  respondBudget?(
+    sessionId: string,
+    continueRun: boolean,
+    addTokens?: number | null,
+    addCostUsd?: number | null,
+    addDurationSecs?: number | null,
+  ): Promise<boolean>;
   cancelAgent(sessionId: string): Promise<boolean>;
   applyChangeSet(
     workspaceRoot: string,
     changeSet: BackendAiChangeSet,
     checkpointLabel?: string | null,
+    sessionId?: string | null,
+    messageId?: string | null,
   ): Promise<BackendAgentCheckpoint>;
   restoreCheckpoint(workspaceRoot: string, checkpointId: string): Promise<number>;
+  listSessions?(workspaceRoot: string): Promise<readonly AgentSessionSummary[]>;
+  loadSession?(workspaceRoot: string, sessionId: string): Promise<PersistedAgentSession>;
+  deleteSession?(workspaceRoot: string, sessionId: string): Promise<boolean>;
+  rollbackToCheckpoint?(
+    workspaceRoot: string,
+    checkpointId: string,
+    sessionId?: string | null,
+  ): Promise<AgentRollbackResult>;
   runCodeReview(request: {
     readonly workspaceRoot: string;
     readonly scope: AiReviewScope;

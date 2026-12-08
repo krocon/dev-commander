@@ -6,6 +6,9 @@ import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fi
 import {
   IDE_IPC_COMMANDS,
   type ActiveSshTunnelInfo,
+  type AgentBudgetStatus,
+  type AgentRollbackResult,
+  type AgentSessionSummary,
   type AiCodeReviewFinding,
   type ApiExplorerTree,
   type AppInfo,
@@ -478,15 +481,47 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     expect(capturedThinking).toEqual(thinkingFixture);
   });
 
-  it('13. TauriAiAgentBackend maps real Rust AiCodeReviewFinding, SandboxStatus, and DiscoveredModelsResult', async () => {
+  it('13. TauriAiAgentBackend maps real Rust AiCodeReviewFinding, SandboxStatus, DiscoveredModelsResult, and Agent-Loop v2 session/plan/budget/rollback IPCs', async () => {
     const finding = RUST_IPC_CONTRACT_FIXTURES.aiAgent.reviewFinding satisfies AiCodeReviewFinding;
     const sandbox = RUST_IPC_CONTRACT_FIXTURES.aiAgent.sandboxStatus satisfies SandboxStatus;
+    const sessionSummary = RUST_IPC_CONTRACT_FIXTURES.aiAgent
+      .sessionSummary satisfies AgentSessionSummary;
+    const budgetStatus = RUST_IPC_CONTRACT_FIXTURES.aiAgent
+      .budgetStatus satisfies AgentBudgetStatus;
+    const rollbackResult = RUST_IPC_CONTRACT_FIXTURES.aiAgent
+      .rollbackResult satisfies AgentRollbackResult;
     const discovered = RUST_IPC_CONTRACT_FIXTURES.ai
       .discoveredModels satisfies DiscoveredModelsResult;
     mockTauri((cmd) => {
       if (cmd === 'ai_code_review_live') return [finding];
       if (cmd === 'ai_sandbox_status') return sandbox;
       if (cmd === 'ai_discover_models') return discovered;
+      if (cmd === 'ai_agent_respond_plan') return true;
+      if (cmd === 'ai_agent_respond_budget') return true;
+      if (cmd === 'ai_agent_list_sessions') return [sessionSummary];
+      if (cmd === 'ai_agent_load_session')
+        return {
+          version: 2,
+          id: sessionSummary.id,
+          title: sessionSummary.title,
+          workspaceRoot: sessionSummary.workspaceRoot,
+          createdAtMs: sessionSummary.createdAtMs,
+          updatedAtMs: sessionSummary.updatedAtMs,
+          mode: sessionSummary.mode,
+          planState: sessionSummary.planState,
+          status: sessionSummary.status,
+          messages: [],
+          transcript: [],
+          plan: [],
+          toolCalls: [],
+          budgetConfig: { maxTokens: 250_000 },
+          budgetStatus,
+          checkpoints: [],
+          blockedTools: [],
+          touchedFiles: [],
+        };
+      if (cmd === 'ai_agent_delete_session') return true;
+      if (cmd === 'ai_agent_rollback_to_checkpoint') return rollbackResult;
       throw new Error(`Unexpected command: ${cmd}`);
     });
 
@@ -503,6 +538,16 @@ describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backe
     });
     expect(findings[0]?.title).toBe('Validate path confinement');
     expect(findings[0]?.status).toBe('open');
+
+    expect(await backend.respondPlan('agent-sess-1', 'approve')).toBe(true);
+    expect(await backend.respondBudget('agent-sess-1', true, 50_000, 1.5, 120)).toBe(true);
+    const sessions = await backend.listSessions('/workspace');
+    expect(sessions[0]?.id).toBe('agent-sess-1');
+    const loaded = await backend.loadSession('/workspace', 'agent-sess-1');
+    expect(loaded.budgetStatus.usedTokens).toBe(1_240);
+    expect(await backend.deleteSession('/workspace', 'agent-sess-1')).toBe(true);
+    const rolledBack = await backend.rollbackToCheckpoint('/workspace', 'cp-1', 'agent-sess-1');
+    expect(rolledBack.restoredFiles).toBe(1);
   });
 
   it('14. TauriDebugBackend serializes LaunchConfiguration (type/request + extra, never adapterKind) + BreakpointSpec[] and deserializes DetectedDebugAdapter + DebugAdapterRegistryStatus + DebugSessionSnapshot', async () => {

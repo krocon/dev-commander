@@ -155,12 +155,48 @@ const QUICK_GOALS: readonly string[] = [
               <option value="auto">Auto Workspace (Sandbox Required)</option>
             </select>
 
+            @if (agent.sessions().length > 0 || agent.activePersistedSessionId()) {
+              <label class="dc-ag-sr" for="dc-ag-session">Persisted agent session</label>
+              <select
+                id="dc-ag-session"
+                class="dc-ag-select"
+                [value]="agent.activePersistedSessionId() ?? ''"
+                (change)="onSessionChange($event)"
+              >
+                <option value="">New Session</option>
+                @for (sess of agent.sessions(); track sess.id) {
+                  <option [value]="sess.id">
+                    {{ sess.title }} ({{ sess.turns }}t, {{ sess.checkpointCount }}cp)
+                  </option>
+                }
+              </select>
+              <button
+                type="button"
+                class="dc-ag-btn"
+                title="Start a fresh agent session"
+                (click)="agent.startNewSession()"
+              >
+                <dc-icon name="plus" [size]="11" />
+                <span>New</span>
+              </button>
+              @if (agent.activePersistedSessionId(); as activeSid) {
+                <button
+                  type="button"
+                  class="dc-ag-btn"
+                  title="Delete current persisted session"
+                  (click)="agent.deleteSession(activeSid)"
+                >
+                  <dc-icon name="trash" [size]="11" />
+                </button>
+              }
+            }
+
             @if (latestCheckpoint(); as cp) {
               <button
                 type="button"
                 class="dc-ag-btn"
-                title="Restore latest Local History checkpoint"
-                (click)="agent.restoreCheckpoint(cp.id)"
+                title="Rollback files and transcript to latest Local History checkpoint"
+                (click)="agent.rollbackToCheckpoint(cp.id)"
               >
                 <dc-icon name="history" [size]="12" />
                 <span>Restore Checkpoint</span>
@@ -215,6 +251,19 @@ const QUICK_GOALS: readonly string[] = [
             {{ formatTokens(agent.tokenBudget().usedTokens) }} /
             {{ formatTokens(agent.tokenBudget().maxTokens) }} ({{ agent.tokenUsagePercent() }}%)
           </span>
+          @if (agent.budgetStatus(); as bstat) {
+            <span class="dc-ag-tag" title="Estimated API cost">
+              {{ bstat.costKnown ? formatCost(bstat.usedCostUsd) : 'Cost unknown' }}
+            </span>
+            <span class="dc-ag-tag" title="Turns and elapsed runtime">
+              T{{ bstat.turns }} &middot; {{ bstat.elapsedSecs }}s
+            </span>
+            @if (bstat.compactionsCount > 0) {
+              <span class="dc-ag-tag" title="Older tool outputs compacted to fit context window">
+                {{ bstat.compactionsCount }} compacted
+              </span>
+            }
+          }
           <span class="dc-ag-tag" title="Active .dcaiignore exclusion rules">
             .dcaiignore: {{ agent.tokenBudget().ignoredPatterns.length }}
           </span>
@@ -271,33 +320,113 @@ const QUICK_GOALS: readonly string[] = [
         </div>
       }
 
-      @if (agent.pendingApproval(); as pending) {
+      @if (agent.pendingPlanApproval(); as planReq) {
+        <div class="dc-ag-plan-gate" role="alert">
+          <div class="dc-ag-plan-gate-head">
+            <div class="dc-ag-approval-copy">
+              <dc-icon name="sparkles" [size]="14" tone="accent" />
+              <span class="dc-ag-approval-title">Plan Approval Required</span>
+              <span class="dc-ag-tag">Read-only Plan Mode</span>
+            </div>
+            <div class="dc-ag-row-actions">
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-accent"
+                (click)="agent.approvePlan()"
+              >
+                <dc-icon name="check" [size]="12" />
+                <span>Approve &amp; Execute</span>
+              </button>
+              <button type="button" class="dc-ag-btn dc-ag-btn-danger" (click)="agent.rejectPlan()">
+                <dc-icon name="close" [size]="12" />
+                <span>Reject Plan</span>
+              </button>
+            </div>
+          </div>
+          @if (planReq.summary) {
+            <p class="dc-ag-muted">{{ planReq.summary }}</p>
+          }
+          @if (planReq.steps.length > 0) {
+            <ol class="dc-ag-plan-preview-list">
+              @for (step of planReq.steps; track step.id) {
+                <li>{{ step.title }}</li>
+              }
+            </ol>
+          }
+          <div class="dc-ag-plan-revise-row">
+            <label class="dc-ag-sr" for="dc-ag-plan-feedback">Plan revision feedback</label>
+            <input
+              id="dc-ag-plan-feedback"
+              type="text"
+              class="dc-ag-input"
+              placeholder="Optional feedback to revise plan before executing..."
+              [value]="planFeedbackDraft()"
+              (input)="onPlanFeedbackInput($event)"
+            />
+            <button
+              type="button"
+              class="dc-ag-btn"
+              [disabled]="planFeedbackDraft().trim().length === 0"
+              (click)="submitPlanRevision()"
+            >
+              <span>Revise Plan</span>
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (agent.pendingBudgetExceeded(); as over) {
         <div class="dc-ag-approval" role="alert">
           <div class="dc-ag-approval-copy">
             <dc-icon name="warning" [size]="14" tone="warning" />
-            <span class="dc-ag-approval-title">Approval Gate: {{ pending.toolName }}</span>
-            <span class="dc-ag-tag">{{ pending.risk }}</span>
-            <span class="dc-ag-muted">{{ pending.summary }}</span>
+            <span class="dc-ag-approval-title">Budget Limit Reached</span>
+            <span class="dc-ag-muted">{{ over.reason }}</span>
           </div>
           <div class="dc-ag-row-actions">
-            <button
-              type="button"
-              class="dc-ag-btn dc-ag-btn-accent"
-              [disabled]="!agent.workspaceTrusted() && pending.risk === 'command'"
-              (click)="agent.approvePendingTool()"
-            >
-              <dc-icon name="check" [size]="12" />
-              <span>Approve</span>
+            <button type="button" class="dc-ag-btn dc-ag-btn-accent" (click)="agent.extendBudget()">
+              <dc-icon name="plus" [size]="12" />
+              <span>Extend &amp; Continue</span>
             </button>
-            <button
-              type="button"
-              class="dc-ag-btn dc-ag-btn-danger"
-              (click)="agent.rejectPendingTool()"
-            >
-              <dc-icon name="close" [size]="12" />
-              <span>Reject</span>
+            <button type="button" class="dc-ag-btn dc-ag-btn-danger" (click)="agent.abortBudget()">
+              <dc-icon name="stop" [size]="12" />
+              <span>Stop</span>
             </button>
           </div>
+        </div>
+      }
+
+      @if (agent.pendingApproval(); as pending) {
+        <div class="dc-ag-approval" role="alert">
+          <div class="dc-ag-approval-row">
+            <div class="dc-ag-approval-copy">
+              <dc-icon name="warning" [size]="14" tone="warning" />
+              <span class="dc-ag-approval-title">Approval Gate: {{ pending.toolName }}</span>
+              <span class="dc-ag-tag">{{ pending.risk }}</span>
+              <span class="dc-ag-muted">{{ pending.summary }}</span>
+            </div>
+            <div class="dc-ag-row-actions">
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-accent"
+                [disabled]="!agent.workspaceTrusted() && pending.risk === 'command'"
+                (click)="agent.approvePendingTool()"
+              >
+                <dc-icon name="check" [size]="12" />
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                class="dc-ag-btn dc-ag-btn-danger"
+                (click)="agent.rejectPendingTool()"
+              >
+                <dc-icon name="close" [size]="12" />
+                <span>Reject</span>
+              </button>
+            </div>
+          </div>
+          @if (pending.approvalPreview) {
+            <pre class="dc-ag-approval-preview">{{ pending.approvalPreview }}</pre>
+          }
         </div>
       }
 
@@ -331,6 +460,29 @@ const QUICK_GOALS: readonly string[] = [
         @switch (activeTab()) {
           @case ('agent') {
             <form class="dc-ag-goal-bar" (submit)="submitGoal($event)">
+              <div class="dc-ag-mode-toggle" role="radiogroup" aria-label="Agent execution mode">
+                <button
+                  type="button"
+                  role="radio"
+                  class="dc-ag-chip"
+                  [class.active]="agent.agentMode() === 'execute'"
+                  [attr.aria-checked]="agent.agentMode() === 'execute'"
+                  (click)="agent.setAgentMode('execute')"
+                >
+                  Execute
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  class="dc-ag-chip"
+                  [class.active]="agent.agentMode() === 'plan'"
+                  [attr.aria-checked]="agent.agentMode() === 'plan'"
+                  title="Read-only research and explicit plan approval before any edits or commands"
+                  (click)="agent.setAgentMode('plan')"
+                >
+                  Plan Mode
+                </button>
+              </div>
               <label class="dc-ag-sr" for="dc-ag-goal-input">Agent task goal</label>
               <input
                 id="dc-ag-goal-input"
@@ -347,7 +499,7 @@ const QUICK_GOALS: readonly string[] = [
                   [disabled]="goalDraft().trim().length === 0"
                 >
                   <dc-icon name="sparkles" [size]="12" />
-                  <span>Run Agent</span>
+                  <span>{{ agent.agentMode() === 'plan' ? 'Plan Task' : 'Run Agent' }}</span>
                 </button>
                 <button
                   type="button"
@@ -402,6 +554,60 @@ const QUICK_GOALS: readonly string[] = [
                     </li>
                   }
                 </ol>
+
+                @if (
+                  agent.streamingThinkingText() ||
+                  agent.streamingAssistantText() ||
+                  streamingToolArgsList().length > 0 ||
+                  agent.transcript().length > 0
+                ) {
+                  <div class="dc-ag-pane-head">
+                    <span class="dc-ag-pane-title">Session Transcript</span>
+                    <span class="dc-ag-tag">{{ agent.transcript().length }} msg(s)</span>
+                  </div>
+                  <div class="dc-ag-transcript">
+                    @for (entry of agent.transcript(); track entry.id) {
+                      <div class="dc-ag-transcript-item" [attr.data-kind]="entry.kind">
+                        <div class="dc-ag-step-top">
+                          <span class="dc-ag-tag">{{ entry.kind }}</span>
+                          @if (entry.toolName) {
+                            <span class="dc-ag-mono dc-ag-strong">{{ entry.toolName }}</span>
+                          }
+                          @if (entry.checkpointId; as cpId) {
+                            <button
+                              type="button"
+                              class="dc-ag-btn dc-ag-push-right"
+                              title="Restore files and rewind session back to this point"
+                              (click)="agent.rollbackToCheckpoint(cpId)"
+                            >
+                              <dc-icon name="history" [size]="11" />
+                              <span>Rollback to here</span>
+                            </button>
+                          }
+                        </div>
+                        <p class="dc-ag-transcript-text">{{ entry.text }}</p>
+                      </div>
+                    }
+                    @if (agent.streamingThinkingText()) {
+                      <div class="dc-ag-transcript-item" data-kind="thinking">
+                        <span class="dc-ag-tag">thinking (live)</span>
+                        <p class="dc-ag-muted">{{ agent.streamingThinkingText() }}</p>
+                      </div>
+                    }
+                    @if (agent.streamingAssistantText()) {
+                      <div class="dc-ag-transcript-item" data-kind="assistant">
+                        <span class="dc-ag-tag">assistant (streaming)</span>
+                        <p class="dc-ag-transcript-text">{{ agent.streamingAssistantText() }}</p>
+                      </div>
+                    }
+                    @for (liveArg of streamingToolArgsList(); track liveArg.callId) {
+                      <div class="dc-ag-transcript-item" data-kind="toolCall">
+                        <span class="dc-ag-tag">tool args (streaming): {{ liveArg.toolName }}</span>
+                        <code class="dc-ag-code-line">{{ liveArg.args }}</code>
+                      </div>
+                    }
+                  </div>
+                }
               </section>
 
               <section class="dc-ag-pane" aria-label="Tool call trace and checkpoints">
@@ -443,7 +649,7 @@ const QUICK_GOALS: readonly string[] = [
                       <button
                         type="button"
                         class="dc-ag-btn"
-                        (click)="agent.restoreCheckpoint(cp.id)"
+                        (click)="agent.rollbackToCheckpoint(cp.id)"
                       >
                         <dc-icon name="history" [size]="11" />
                         <span>{{ cp.restored ? 'Restored' : 'Restore' }}</span>
@@ -805,7 +1011,9 @@ const QUICK_GOALS: readonly string[] = [
       border: 1px solid var(--dc-border-subtle);
     }
 
-    .dc-ag-pill[data-status='awaitingApproval'] {
+    .dc-ag-pill[data-status='awaitingApproval'],
+    .dc-ag-pill[data-status='awaitingPlanApproval'],
+    .dc-ag-pill[data-status='budgetPaused'] {
       background: color-mix(in oklab, var(--dc-warning) 18%, var(--dc-bg-surface));
       color: var(--dc-warning);
     }
@@ -856,14 +1064,91 @@ const QUICK_GOALS: readonly string[] = [
 
     .dc-ag-approval {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+      flex-direction: column;
+      gap: 6px;
       padding: 6px 10px;
       background: color-mix(in oklab, var(--dc-warning) 14%, var(--dc-bg-surface));
       border-bottom: 1px solid var(--dc-warning);
-      flex-wrap: wrap;
       flex-shrink: 0;
+    }
+
+    .dc-ag-approval-row,
+    .dc-ag-plan-gate-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .dc-ag-approval-preview {
+      margin: 0;
+      padding: 6px 8px;
+      max-height: 140px;
+      overflow: auto;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-family: var(--dc-font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+    }
+
+    .dc-ag-plan-gate {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: color-mix(in oklab, var(--dc-accent) 12%, var(--dc-bg-surface));
+      border-bottom: 1px solid var(--dc-accent);
+      flex-shrink: 0;
+    }
+
+    .dc-ag-plan-preview-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 11px;
+      color: var(--dc-text);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dc-ag-plan-revise-row,
+    .dc-ag-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dc-ag-plan-revise-row {
+      display: flex;
+    }
+
+    .dc-ag-transcript {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+    }
+
+    .dc-ag-transcript-item {
+      padding: 6px 8px;
+      border-radius: var(--dc-radius-sm);
+      border: 1px solid var(--dc-border-subtle);
+      background: var(--dc-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .dc-ag-transcript-text {
+      margin: 0;
+      font-size: 11.5px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
     .dc-ag-approval-copy {
@@ -1346,12 +1631,21 @@ export class AiAgentPanelComponent {
 
   readonly activeTab = signal<AiAgentPanelTab>('agent');
   readonly goalDraft = signal<string>('');
+  readonly planFeedbackDraft = signal<string>('');
   readonly qaDraft = signal<string>('');
   readonly ignoreDraft = signal<string>('');
   readonly selectedChangeIndex = signal<number>(0);
   readonly selectedReviewIndex = signal<number>(0);
 
   readonly latestCheckpoint = computed(() => this.agent.checkpoints()[0] ?? null);
+
+  readonly streamingToolArgsList = computed(() =>
+    Object.entries(this.agent.streamingToolArgsByCallId()).map(([callId, entry]) => ({
+      callId,
+      toolName: entry.toolName,
+      args: entry.args,
+    })),
+  );
 
   readonly selectedChangeFile = computed<AiChangeSetFile | null>(() => {
     const files = this.agent.changeSetFiles();
@@ -1369,10 +1663,14 @@ export class AiAgentPanelComponent {
         return 'Idle';
       case 'planning':
         return 'Planning';
+      case 'awaitingPlanApproval':
+        return 'Plan Review';
       case 'running':
         return 'Running';
       case 'awaitingApproval':
         return 'Awaiting Approval';
+      case 'budgetPaused':
+        return 'Budget Limit';
       case 'paused':
         return 'Paused';
       case 'completed':
@@ -1496,6 +1794,32 @@ export class AiAgentPanelComponent {
 
   onGoalInput(event: Event): void {
     this.goalDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  onSessionChange(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    if (!select.value) {
+      this.agent.startNewSession();
+    } else {
+      void this.agent.loadSession(select.value);
+    }
+  }
+
+  onPlanFeedbackInput(event: Event): void {
+    this.planFeedbackDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  submitPlanRevision(): void {
+    const feedback = this.planFeedbackDraft().trim();
+    if (!feedback) {
+      return;
+    }
+    this.agent.revisePlan(feedback);
+    this.planFeedbackDraft.set('');
+  }
+
+  formatCost(usd: number): string {
+    return `$${usd.toFixed(4)}`;
   }
 
   submitGoal(event: Event): void {

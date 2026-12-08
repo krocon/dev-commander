@@ -59,6 +59,10 @@ import type {
 } from '@dev-commander/tauri-adapters/ipc-types';
 import {
   AgentApprovalPolicy,
+  AgentBudgetConfig,
+  AgentMode,
+  AgentRollbackResult,
+  AgentSessionSummary,
   AiAgentBackendApi,
   AiBackendApi,
   SandboxStatusDto,
@@ -73,7 +77,10 @@ import {
   AttachProcessItem,
   BackendAgentCheckpoint,
   BackendAgentEvent,
+  BackendAgentPlanStep,
   BackendAiChangeSet,
+  PersistedAgentSession,
+  ThinkingConfig,
   BackendArchGraphReport,
   BackendArchImpactReport,
   BackendArchRulesCheckResult,
@@ -1847,6 +1854,10 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       readonly approvalPolicy: AgentApprovalPolicy;
       readonly commandAllowlist?: readonly string[];
       readonly maxTokens?: number;
+      readonly mode?: AgentMode;
+      readonly resumeSessionId?: string | null;
+      readonly budget?: AgentBudgetConfig | null;
+      readonly thinking?: ThinkingConfig | null;
     },
     onEvent: (event: BackendAgentEvent) => void,
   ): Promise<LiveAgentRunResult> {
@@ -1860,12 +1871,46 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
       approvalPolicy: request.approvalPolicy,
       commandAllowlist: request.commandAllowlist ?? null,
       maxTokens: request.maxTokens ?? null,
+      mode: request.mode ?? null,
+      resumeSessionId: request.resumeSessionId ?? null,
+      budget: request.budget ?? null,
+      thinking: request.thinking ?? null,
       onEvent: channel,
     });
   }
 
   async respondApproval(sessionId: string, callId: string, approved: boolean): Promise<boolean> {
     return invokeCommand<boolean>('ai_agent_respond_approval', { sessionId, callId, approved });
+  }
+
+  async respondPlan(
+    sessionId: string,
+    action: 'approve' | 'revise' | 'reject',
+    feedback?: string | null,
+    modifiedSteps?: readonly BackendAgentPlanStep[] | null,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_plan', {
+      sessionId,
+      action,
+      feedback: feedback ?? null,
+      modifiedSteps: modifiedSteps ?? null,
+    });
+  }
+
+  async respondBudget(
+    sessionId: string,
+    continueRun: boolean,
+    addTokens?: number | null,
+    addCostUsd?: number | null,
+    addDurationSecs?: number | null,
+  ): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_respond_budget', {
+      sessionId,
+      continueRun,
+      addTokens: addTokens ?? null,
+      addCostUsd: addCostUsd ?? null,
+      addDurationSecs: addDurationSecs ?? null,
+    });
   }
 
   async cancelAgent(sessionId: string): Promise<boolean> {
@@ -1876,16 +1921,47 @@ export class TauriAiAgentBackend implements AiAgentBackendApi {
     workspaceRoot: string,
     changeSet: BackendAiChangeSet,
     checkpointLabel?: string | null,
+    sessionId?: string | null,
+    messageId?: string | null,
   ): Promise<BackendAgentCheckpoint> {
     return invokeCommand<BackendAgentCheckpoint>('ai_agent_apply_changeset', {
       workspaceRoot,
       changeSet,
       checkpointLabel: checkpointLabel ?? null,
+      sessionId: sessionId ?? null,
+      messageId: messageId ?? null,
     });
   }
 
   async restoreCheckpoint(workspaceRoot: string, checkpointId: string): Promise<number> {
     return invokeCommand<number>('ai_agent_restore_checkpoint', { workspaceRoot, checkpointId });
+  }
+
+  async listSessions(workspaceRoot: string): Promise<readonly AgentSessionSummary[]> {
+    return invokeCommand<AgentSessionSummary[]>('ai_agent_list_sessions', { workspaceRoot });
+  }
+
+  async loadSession(workspaceRoot: string, sessionId: string): Promise<PersistedAgentSession> {
+    return invokeCommand<PersistedAgentSession>('ai_agent_load_session', {
+      workspaceRoot,
+      sessionId,
+    });
+  }
+
+  async deleteSession(workspaceRoot: string, sessionId: string): Promise<boolean> {
+    return invokeCommand<boolean>('ai_agent_delete_session', { workspaceRoot, sessionId });
+  }
+
+  async rollbackToCheckpoint(
+    workspaceRoot: string,
+    checkpointId: string,
+    sessionId?: string | null,
+  ): Promise<AgentRollbackResult> {
+    return invokeCommand<AgentRollbackResult>('ai_agent_rollback_to_checkpoint', {
+      workspaceRoot,
+      checkpointId,
+      sessionId: sessionId ?? null,
+    });
   }
 
   async runCodeReview(request: {

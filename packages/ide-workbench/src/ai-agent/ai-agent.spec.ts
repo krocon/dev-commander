@@ -346,4 +346,162 @@ describe('AI Agent Mode, Multi-File Diff Review, Code Review & Codebase Q&A (Bac
     }
     expect(emitted).toEqual(['src/math.ts']);
   });
+
+  it('supports Agent-Loop v2 Plan Mode approval, Budget extend, streaming thinking/args, approval preview, and session rollback', async () => {
+    let releasePlan!: () => void;
+    let releaseBudget!: () => void;
+    const planActions: string[] = [];
+    const budgetActions: boolean[] = [];
+    const rollbacks: string[] = [];
+
+    const { backend } = createFakeAiAgentBackend({
+      runAgent: async (request, onEvent) => {
+        expect(request.mode).toBe('plan');
+        onEvent({ kind: 'thinkingDelta', text: 'Analyzing src/math.ts...' });
+        onEvent({
+          kind: 'toolCallArgumentsDelta',
+          callId: 'c-plan-1',
+          toolName: 'edit_file',
+          argumentsDelta: '{"file_path":"src/math.ts"}',
+        });
+        onEvent({
+          kind: 'planApprovalRequested',
+          summary: 'Update math helper with multiply function',
+          steps: [{ id: 'ps-1', title: 'Edit src/math.ts', status: 'pending', tool: 'editFile' }],
+        });
+        await new Promise<void>((resolve) => {
+          releasePlan = resolve;
+        });
+        onEvent({
+          kind: 'planApproved',
+          steps: [
+            { id: 'ps-1', title: 'Edit src/math.ts', status: 'inProgress', tool: 'editFile' },
+          ],
+        });
+        onEvent({
+          kind: 'toolCallRequested',
+          call: {
+            id: 'c-edit-1',
+            tool: 'editFile',
+            arguments: { file_path: 'src/math.ts' },
+            approved: false,
+            approvalPreview: '--- a/src/math.ts\n+++ b/src/math.ts\n+export const mul = 2;',
+          },
+        });
+        onEvent({
+          kind: 'budgetExceeded',
+          reason: 'Token budget reached (1000 / 1000 tokens)',
+          status: {
+            usedTokens: 1000,
+            maxTokens: 1000,
+            usedCostUsd: 0.005,
+            maxCostUsd: 5.0,
+            costKnown: true,
+            elapsedSecs: 3,
+            maxDurationSecs: 600,
+            turns: 2,
+            contextTokensEstimate: 1000,
+            contextWindow: 200_000,
+            compactionsCount: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 50,
+          },
+        });
+        await new Promise<void>((resolve) => {
+          releaseBudget = resolve;
+        });
+        onEvent({ kind: 'sessionPersisted', sessionId: request.sessionId });
+        return {
+          sessionId: request.sessionId,
+          mode: 'execute',
+          planState: 'approved',
+          plan: [{ id: 'ps-1', title: 'Edit src/math.ts', status: 'completed', tool: 'editFile' }],
+          events: [],
+          changeSet: null,
+          budget: { usedTokens: 1200, maxTokens: 101_000, excludedByIgnore: 0, redactedSecrets: 0 },
+          usage: { totalTokens: 1200 },
+          blockedTools: [],
+          cancelled: false,
+          assistantSummary: 'Completed plan execution.',
+          transcript: [
+            {
+              id: 'msg-1',
+              kind: 'assistant',
+              timestampMs: 1_733_600_000_000,
+              text: 'Applied edit to src/math.ts.',
+              checkpointId: 'cp-v2-1',
+            },
+          ],
+          checkpoints: [
+            {
+              id: 'cp-v2-1',
+              label: 'Before Apply',
+              createdAtMs: 1_733_600_000_000,
+              files: [{ relativePath: 'src/math.ts', existedBefore: true }],
+              sessionId: request.sessionId,
+              messageId: 'msg-1',
+            },
+          ],
+        };
+      },
+      respondPlan: async (_sid, action) => {
+        planActions.push(action);
+        releasePlan();
+        return true;
+      },
+      respondBudget: async (_sid, cont) => {
+        budgetActions.push(cont);
+        releaseBudget();
+        return true;
+      },
+      listSessions: async () => [],
+      rollbackToCheckpoint: async (_ws, cpId) => {
+        rollbacks.push(cpId);
+        return { checkpointId: cpId, restoredFiles: 1, session: null };
+      },
+    });
+
+    TestBed.configureTestingModule({
+      imports: [AiAgentPanelComponent],
+      providers: [
+        { provide: DESKTOP_RUNTIME, useValue: signal(true).asReadonly() },
+        { provide: AI_AGENT_BACKEND_API, useValue: backend },
+      ],
+    });
+
+    const service = TestBed.inject(AiAgentService);
+    await flushMicrotasks();
+    service.setWorkspaceRoot('/tmp/ws-v2');
+    service.setAgentMode('plan');
+    service.runGoal('Add multiply helper');
+    await flushMicrotasks();
+
+    const fixture = TestBed.createComponent(AiAgentPanelComponent);
+    fixture.detectChanges();
+
+    expect(service.runStatus()).toBe('awaitingPlanApproval');
+    expect(service.streamingThinkingText()).toContain('Analyzing src/math.ts');
+    expect(fixture.nativeElement.textContent as string).toContain('Plan Approval Required');
+
+    expect(service.approvePlan()).toBe(true);
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(planActions).toEqual(['approve']);
+    expect(service.runStatus()).toBe('budgetPaused');
+    expect(fixture.nativeElement.textContent as string).toContain('Budget Limit Reached');
+    expect(fixture.nativeElement.textContent as string).toContain('+export const mul = 2;');
+
+    expect(service.extendBudget()).toBe(true);
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(budgetActions).toEqual([true]);
+    expect(service.runStatus()).toBe('completed');
+    expect(fixture.nativeElement.textContent as string).toContain('Rollback to here');
+
+    expect(await service.rollbackToCheckpoint('cp-v2-1')).toBe(true);
+    expect(rollbacks).toEqual(['cp-v2-1']);
+  });
 });
