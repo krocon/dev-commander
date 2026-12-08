@@ -118,6 +118,15 @@ function mergeProcessEnv(
   extra?: Readonly<Record<string, string | undefined>>,
 ): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = { ...base };
+  const localBinDir = path.join(REPO_ROOT, 'node_modules', '.bin');
+  if (fs.existsSync(localBinDir)) {
+    const existingPath = merged['PATH'] ?? merged['Path'] ?? '';
+    const sep = path.delimiter;
+    const parts = existingPath.split(sep).filter(Boolean);
+    if (!parts.includes(localBinDir)) {
+      merged['PATH'] = existingPath ? `${localBinDir}${sep}${existingPath}` : localBinDir;
+    }
+  }
   if (extra) {
     for (const [key, val] of Object.entries(extra)) {
       if (val === undefined) {

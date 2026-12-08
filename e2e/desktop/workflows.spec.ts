@@ -380,18 +380,17 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
 
       if (hasTs) {
         // Real TypeScript Language Server roundtrip across src/app.ts & src/math.ts
+        // using Rust-internal incremental Rope sync (zero lsp_did_* IPC!).
         const appPath = path.join(fixture.rootDir, 'src/app.ts');
         const mathPath = path.join(fixture.rootDir, 'src/math.ts');
         const appUri = pathToFileURL(appPath).href;
-        const mathUri = pathToFileURL(mathPath).href;
-        const origApp = fixture.readFile('src/app.ts');
-        const origMath = fixture.readFile('src/math.ts');
 
         const lspOut = await app.evalAsync<{
           diagCount: number;
           problemsUiMounted: boolean;
           defUri: string;
           defLine: number;
+          defColumn: number;
           appliedFiles: string[];
         }>(
           `
@@ -399,27 +398,20 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
               workspaceRoot: args.workspaceRoot,
               kind: 'typeScript',
             });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_open', {
-              uri: args.mathUri,
-              languageId: 'typescript',
-              version: 1,
-              text: args.origMath,
-              workspaceRoot: args.workspaceRoot,
-            });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_open', {
-              uri: args.appUri,
-              languageId: 'typescript',
-              version: 1,
-              text: args.origApp,
-              workspaceRoot: args.workspaceRoot,
+            await window.__TAURI_INTERNALS__.invoke('editor_open_file', { path: args.mathPath });
+            const appBuf = await window.__TAURI_INTERNALS__.invoke('editor_open_file', {
+              path: args.appPath,
             });
 
-            // 1. Trigger a real type diagnostic
-            const brokenApp = args.origApp.replace('add(20, 22)', 'add("bad", 22)');
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_change', {
-              uri: args.appUri,
-              version: 2,
-              changes: [{ text: brokenApp }],
+            // 1. Trigger a real type diagnostic via Rust editor_apply_edit (line 4: add(20, 22) -> add("bad", 22))
+            await window.__TAURI_INTERNALS__.invoke('editor_apply_edit', {
+              bufferId: appBuf.id,
+              edit: {
+                kind: 'replaceRange',
+                start: { line: 4, column: 19 },
+                end: { line: 4, column: 21 },
+                text: '"bad"',
+              },
             });
             let diags = [];
             const diagDeadline = Date.now() + 20_000;
@@ -434,25 +426,21 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
             await new Promise((r) => setTimeout(r, 400));
             const problemsUiMounted = !!document.querySelector('dc-problems-panel');
 
-            // Restore valid file
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_change', {
-              uri: args.appUri,
-              version: 3,
-              changes: [{ text: args.origApp }],
-            });
-            await new Promise((r) => setTimeout(r, 400));
+            // Restore valid file via Rust editor_undo (syncs incrementally to LSP)
+            await window.__TAURI_INTERNALS__.invoke('editor_undo', { bufferId: appBuf.id });
+            await new Promise((r) => setTimeout(r, 300));
 
-            // 2. Go to Definition on \`add\` call (line 3, col 15)
+            // 2. Go to Definition on \`add\` call (1-based line 4, col 16)
             const defs = await window.__TAURI_INTERNALS__.invoke('lsp_definition', {
               uri: args.appUri,
-              position: { line: 3, character: 15 },
+              position: { line: 4, column: 16 },
             });
-            const def = defs[0] || { uri: '', range: { start: { line: -1 } } };
+            const def = defs[0] || { uri: '', range: { start: { line: 0, column: 0 } } };
 
-            // 3. Cross-file rename \`add\` -> \`sumNumbers\`
+            // 3. Cross-file rename \`add\` -> \`sumNumbers\` (1-based line 4, col 16)
             const wsEdit = await window.__TAURI_INTERNALS__.invoke('lsp_rename', {
               uri: args.appUri,
-              position: { line: 3, character: 15 },
+              position: { line: 4, column: 16 },
               newName: 'sumNumbers',
             });
             if (!wsEdit) throw new Error('TS LSP rename returned null');
@@ -460,16 +448,24 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
               workspaceRoot: args.workspaceRoot,
               edit: wsEdit,
             });
-            return { diagCount: diags.length, problemsUiMounted, defUri: def.uri, defLine: def.range.start.line, appliedFiles };
+            return {
+              diagCount: diags.length,
+              problemsUiMounted,
+              defUri: def.uri,
+              defLine: def.range.start.line,
+              defColumn: def.range.start.column,
+              appliedFiles,
+            };
           `,
-          { workspaceRoot: fixture.rootDir, appUri, mathUri, origApp, origMath },
+          { workspaceRoot: fixture.rootDir, appPath, mathPath, appUri },
           60_000,
         );
 
         expect(lspOut.diagCount).toBeGreaterThan(0);
         expect(lspOut.problemsUiMounted).toBe(true);
         expect(lspOut.defUri).toContain('math.ts');
-        expect(lspOut.defLine).toBe(2);
+        expect(lspOut.defLine).toBe(3);
+        expect(lspOut.defColumn).toBe(17);
         expect(fixture.readFile('src/math.ts')).toContain('export function sumNumbers');
         expect(fixture.readFile('src/app.ts')).toContain('sumNumbers(20, 22)');
 
@@ -492,45 +488,31 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         );
       } else {
         // Real rust-analyzer LSP roundtrip across src/lib.rs & src/util.rs
+        // using Rust-internal Rope sync (zero lsp_did_* IPC).
         const libPath = path.join(fixture.rootDir, 'src/lib.rs');
         const utilPath = path.join(fixture.rootDir, 'src/util.rs');
         const libUri = pathToFileURL(libPath).href;
-        const utilUri = pathToFileURL(utilPath).href;
-        const origLib = fixture.readFile('src/lib.rs');
-        const origUtil = fixture.readFile('src/util.rs');
 
-        // Start real rust-analyzer and open both Rust files
-        await app.evalAsync(
+        const libBufId = await app.evalAsync<string>(
           `
             await window.__TAURI_INTERNALS__.invoke('lsp_start_server', {
               workspaceRoot: args.workspaceRoot,
               kind: 'rustAnalyzer',
             });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_open', {
-              uri: args.utilUri,
-              languageId: 'rust',
-              version: 1,
-              text: args.origUtil,
-              workspaceRoot: args.workspaceRoot,
-            });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_open', {
-              uri: args.libUri,
-              languageId: 'rust',
-              version: 1,
-              text: args.origLib,
-              workspaceRoot: args.workspaceRoot,
-            });
+            await window.__TAURI_INTERNALS__.invoke('editor_open_file', { path: args.utilPath });
+            const libBuf = await window.__TAURI_INTERNALS__.invoke('editor_open_file', { path: args.libPath });
+            return libBuf.id;
           `,
-          { workspaceRoot: fixture.rootDir, libUri, utilUri, origLib, origUtil },
+          { workspaceRoot: fixture.rootDir, libPath, utilPath },
           30_000,
         );
 
-        // Wait until rust-analyzer finishes initial indexing and resolves Go to Definition
+        // Wait until rust-analyzer finishes initial indexing and resolves Go to Definition (1-based line 4, col 13)
         const defLoc = await app.waitFor<{ uri: string; line: number } | false>(
           `
             const defs = await window.__TAURI_INTERNALS__.invoke('lsp_definition', {
               uri: args.libUri,
-              position: { line: 3, character: 12 },
+              position: { line: 4, column: 13 },
             });
             if (!Array.isArray(defs) || defs.length === 0) return false;
             return { uri: defs[0].uri, line: defs[0].range.start.line };
@@ -542,25 +524,24 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         expect(defLoc).toBeTruthy();
         if (defLoc) {
           expect(defLoc.uri).toContain('util.rs');
-          expect(defLoc.line).toBe(0);
+          expect(defLoc.line).toBe(1);
         }
 
-        // 1. Real diagnostic: introduce type error in src/lib.rs, save to trigger checkOnSave/diagnostics
-        const brokenLib = origLib.replace('compute_total(2, 3)', 'compute_total("oops", 3)');
-        fixture.writeFile('src/lib.rs', brokenLib);
+        // 1. Real diagnostic: introduce type error via Rust editor_apply_edit + editor_save_file
         await app.evalAsync(
           `
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_change', {
-              uri: args.libUri,
-              version: 2,
-              changes: [{ text: args.brokenLib }],
+            await window.__TAURI_INTERNALS__.invoke('editor_apply_edit', {
+              bufferId: args.libBufId,
+              edit: {
+                kind: 'replaceRange',
+                start: { line: 4, column: 25 },
+                end: { line: 4, column: 26 },
+                text: '"oops"',
+              },
             });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_save', {
-              uri: args.libUri,
-              text: args.brokenLib,
-            });
+            await window.__TAURI_INTERNALS__.invoke('editor_save_file', { bufferId: args.libBufId });
           `,
-          { libUri, brokenLib },
+          { libBufId },
         );
 
         const diags = await app.waitFor<{ message: string; severity: string }[] | false>(
@@ -574,21 +555,13 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         );
         expect(Array.isArray(diags) && diags.length > 0).toBe(true);
 
-        // Restore valid src/lib.rs before cross-file rename
-        fixture.writeFile('src/lib.rs', origLib);
+        // Restore valid src/lib.rs via editor_undo + editor_save_file
         await app.evalAsync(
           `
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_change', {
-              uri: args.libUri,
-              version: 3,
-              changes: [{ text: args.origLib }],
-            });
-            await window.__TAURI_INTERNALS__.invoke('lsp_did_save', {
-              uri: args.libUri,
-              text: args.origLib,
-            });
+            await window.__TAURI_INTERNALS__.invoke('editor_undo', { bufferId: args.libBufId });
+            await window.__TAURI_INTERNALS__.invoke('editor_save_file', { bufferId: args.libBufId });
           `,
-          { libUri, origLib },
+          { libBufId },
         );
 
         // 3. Cross-file Rename `compute_total` -> `compute_sum` across src/lib.rs and src/util.rs
@@ -599,7 +572,7 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
             while (Date.now() < deadline) {
               wsEdit = await window.__TAURI_INTERNALS__.invoke('lsp_rename', {
                 uri: args.libUri,
-                position: { line: 3, character: 12 },
+                position: { line: 4, column: 13 },
                 newName: 'compute_sum',
               });
               if (wsEdit && wsEdit.changes && Object.keys(wsEdit.changes).length >= 2) break;
@@ -700,9 +673,20 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         `,
       );
 
-      // Read the real shell stdout directly from the rendered xterm UI DOM (`.xterm-rows`)
+      // Read the real shell stdout directly from the rendered xterm UI DOM (`.xterm-rows`).
+      // Note: On macOS with an occluded/screen-locked session, WKWebView sets
+      // `document.visibilityState === 'hidden'` and throttles `requestAnimationFrame`,
+      // which pauses xterm's async DOM paint even though the real PTY output is already buffered.
+      // Re-focusing the xterm textarea when hidden forces xterm's synchronous render flush.
       const renderedOutput = await app.waitFor<string | false>(
         `
+          if (document.visibilityState === 'hidden') {
+            const ta = document.querySelector('dc-shell-console textarea.xterm-helper-textarea');
+            if (ta) {
+              ta.blur();
+              ta.focus();
+            }
+          }
           const rows = document.querySelector('dc-shell-console .xterm-rows');
           const txt = rows?.textContent || '';
           return txt.includes('DC_E2E_TERM_OK_42') ? txt : false;
