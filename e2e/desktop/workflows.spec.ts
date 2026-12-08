@@ -4,8 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
-  BreakpointSpec,
   LaunchConfiguration,
+  ZeroConfigLaunchRequest,
 } from '../../packages/tauri-adapters/src/generated/ipc-types';
 import { DesktopAppSession, launchDesktopApp } from './desktop-driver';
 import { REPO_ROOT, TempFixtureWorkspace, createTempFixtureWorkspace } from './fixture-workspace';
@@ -1019,7 +1019,6 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
       );
       const tsSourcePath = path.join(fixture.rootDir, 'src/debug-ts-target.ts');
       const distDir = path.join(fixture.rootDir, 'dist');
-      const compiledJsPath = path.join(distDir, 'debug-ts-target.js');
       const tscBin = path.join(
         REPO_ROOT,
         'node_modules',
@@ -1043,15 +1042,49 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         { cwd: fixture.rootDir, stdio: 'pipe', timeout: 15_000 },
       );
 
+      // Write a real `.vscode/launch.json` with top-level flattened `outFiles` & `skipFiles`
+      // so Workflow 7 proves the full `.vscode/launch.json` -> `TauriDebugBackend.startSession`
+      // -> `vscode-js-debug` -> TS Source Map UI path end-to-end.
+      fixture.writeFile(
+        '.vscode/launch.json',
+        JSON.stringify(
+          {
+            version: '0.2.0',
+            configurations: [
+              {
+                name: 'VSCode TS SourceMap Launch',
+                type: 'node',
+                request: 'launch',
+                program: '${workspaceFolder}/dist/debug-ts-target.js',
+                cwd: '${workspaceFolder}',
+                sourceMaps: true,
+                console: 'internalConsole',
+                outFiles: ['${workspaceFolder}/dist/**/*.js'],
+                skipFiles: ['<node_internals>/**'],
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+
       app = await launchDesktopApp({ workspaceRoot: fixture.rootDir });
 
-      // 1. Verify data-driven Adapter Registry lists pinned adapters and enforces confirmation
+      // 1. Verify data-driven Adapter Registry lists pinned adapters, enforces confirmation,
+      //    and verifies Rust Zero-Config builder as Single Source of Truth.
+      const zeroConfigReq: ZeroConfigLaunchRequest = {
+        kind: 'file',
+        workspaceRoot: fixture.rootDir,
+        filePath: tsSourcePath,
+      };
       const registryResult = await app.evalAsync<{
         adapterIds: string[];
         unconfirmedRejected: boolean;
         installedVersion: string;
         installedPath: string;
         progressEvents: number;
+        zeroConfigType: string;
       }>(
         `
           const registry = await window.__TAURI_INTERNALS__.invoke('debug_list_adapter_registry', {
@@ -1083,53 +1116,151 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
             workspaceRoot: args.workspaceRoot,
             onProgress: '__CHANNEL__:' + progressCb,
           });
+          const zeroCfg = await window.__TAURI_INTERNALS__.invoke('debug_build_zero_config_launch', {
+            request: args.zeroConfigReq,
+          });
           return {
             adapterIds,
             unconfirmedRejected,
             installedVersion: installed.version,
             installedPath: installed.installDir,
             progressEvents,
+            zeroConfigType: zeroCfg.type,
           };
         `,
-        { workspaceRoot: fixture.rootDir },
+        { workspaceRoot: fixture.rootDir, zeroConfigReq },
         45_000,
       );
 
       expect(registryResult.adapterIds).toEqual(
-        expect.arrayContaining(['vscode-js-debug', 'debugpy', 'codelldb', 'lldb-dap', 'delve', 'java-debug']),
+        expect.arrayContaining([
+          'vscode-js-debug',
+          'debugpy',
+          'codelldb',
+          'lldb-dap',
+          'delve',
+          'java-debug',
+        ]),
       );
       expect(registryResult.unconfirmedRejected).toBe(true);
       expect(registryResult.installedVersion).toBeTruthy();
       expect(registryResult.installedPath).toContain('vscode-js-debug');
       expect(registryResult.progressEvents).toBeGreaterThan(0);
+      expect(registryResult.zeroConfigType).toBe('pwa-node');
 
-      // 2. Launch a real Node/TS debug session using legacy VS Code `type: 'node'` and Source Maps
-      const launchConfig: LaunchConfiguration & { outFiles: string[]; skipFiles: string[] } = {
-        name: 'E2E TypeScript SourceMap Target',
-        type: 'node',
-        request: 'launch',
-        program: compiledJsPath,
-        args: [],
-        cwd: fixture.rootDir,
-        env: {},
-        sourceMaps: true,
-        stopOnEntry: false,
-        console: 'internalConsole',
-        outFiles: [`${distDir}/**/*.js`],
-        skipFiles: ['<node_internals>/**'],
-      };
-      const breakpoints: BreakpointSpec[] = [
-        {
-          id: 'bp-e2e-ts-1',
-          filePath: tsSourcePath,
-          line: 3,
-          enabled: true,
-          verified: false,
-          hitCount: 0,
-        },
-      ];
+      // Also verify `debug_load_launch_configs` returns the `.vscode/launch.json` entry with
+      // flattened top-level `outFiles` and `skipFiles`.
+      const loadedConfigs = await app.evalAsync<{
+        entries: Array<{ config: LaunchConfiguration & Record<string, unknown>; source: string }>;
+      }>(
+        `return await window.__TAURI_INTERNALS__.invoke('debug_load_launch_configs', { workspaceRoot: args.workspaceRoot });`,
+        { workspaceRoot: fixture.rootDir },
+      );
+      const vsCodeEntry = loadedConfigs.entries.find(
+        (e) => e.config.name === 'VSCode TS SourceMap Launch',
+      );
+      expect(vsCodeEntry?.source).toBe('vsCode');
+      expect(vsCodeEntry?.config['outFiles']).toEqual(['${workspaceFolder}/dist/**/*.js']);
+      expect(vsCodeEntry?.config['skipFiles']).toEqual(['<node_internals>/**']);
 
-      const debugOutcome = await app.evalAsync<{
+      // 2. Open the real `<dc-debug-panel>` UI, add breakpoint at `src/debug-ts-target.ts:3`,
+      //    select the `.vscode/launch.json` config, and press Start Debugging so the session
+      //    launches through the real `DebugService -> TauriDebugBackend.startSession` pipeline!
+      await app.waitFor(`return !!document.querySelector('dc-workbench-bottom-dock');`, {}, 10_000);
+      await app.evalAsync(
+        `
+          const tabs = Array.from(document.querySelectorAll('dc-workbench-bottom-dock button[role="tab"]'));
+          const debugTab = tabs.find((b) => (b.textContent || '').includes('Debug'));
+          if (!debugTab) throw new Error('Debug bottom tab not found');
+          debugTab.click();
+        `,
+      );
+      await app.waitFor(`return !!document.querySelector('dc-debug-panel');`, {}, 10_000);
+
+      // Wait for `.vscode/launch.json` entry to appear in `#dc-debug-launch-select` and select it
+      await app.waitFor(
+        `
+          const sel = document.querySelector('#dc-debug-launch-select');
+          if (!sel) return false;
+          const opt = Array.from(sel.options).find((o) => o.value === 'VSCode TS SourceMap Launch');
+          if (!opt) return false;
+          sel.value = 'VSCode TS SourceMap Launch';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        `,
+        {},
+        10_000,
+        150,
+      );
+
+      // Switch to Breakpoints tab in `<dc-debug-panel>` and add a breakpoint on TS line 3
+      await app.evalAsync(
+        `
+          const bpTab = Array.from(document.querySelectorAll('dc-debug-panel [role="tab"]'))
+            .find((el) => (el.textContent || '').includes('Breakpoints'));
+          if (!bpTab) throw new Error('Breakpoints tab not found');
+          bpTab.click();
+        `,
+      );
+      await app.waitFor(
+        `
+          if (document.querySelector('dc-debug-panel input[aria-label="Breakpoint file path"]')) {
+            return true;
+          }
+          const addBtn = Array.from(document.querySelectorAll('dc-debug-panel button'))
+            .find((el) => (el.textContent || '').trim() === 'Breakpoint');
+          if (addBtn && addBtn.getAttribute('aria-pressed') !== 'true') {
+            addBtn.click();
+          }
+          return false;
+        `,
+        {},
+        10_000,
+        100,
+      );
+      await app.evalAsync(
+        `
+          const fileInput = document.querySelector('dc-debug-panel input[aria-label="Breakpoint file path"]');
+          const lineInput = document.querySelector('dc-debug-panel input[aria-label="Breakpoint line number"]');
+          if (!fileInput || !lineInput) throw new Error('Breakpoint inputs not found');
+          fileInput.value = args.tsSourcePath;
+          fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+          lineInput.value = '3';
+          lineInput.dispatchEvent(new Event('input', { bubbles: true }));
+          const submitBtn = Array.from(document.querySelectorAll('dc-debug-panel button[type="submit"]'))
+            .find((el) => (el.textContent || '').includes('Add Breakpoint'));
+          if (!submitBtn) throw new Error('Add Breakpoint submit button not found');
+          submitBtn.click();
+        `,
+        { tsSourcePath },
+      );
+
+      // Click the real Start Debugging button in `<dc-debug-panel>` (drives `TauriDebugBackend.startSession`)
+      await app.evalAsync(
+        `
+          const startBtn = document.querySelector('dc-debug-panel button[aria-label="Start debugging"]');
+          if (!startBtn || startBtn.disabled) throw new Error('Start debugging button not ready');
+          startBtn.click();
+        `,
+      );
+
+      // Wait until the real child session hits `src/debug-ts-target.ts:3` and UI enters Paused with >= 2 sessions
+      await app.waitFor(
+        `
+          const statePill = document.querySelector('dc-debug-panel header .dc-state-pill');
+          const treeItems = document.querySelectorAll('dc-debug-panel .dc-session-tree [role="treeitem"]');
+          const banner = document.querySelector('dc-debug-panel .dc-exec-banner')?.textContent || '';
+          return statePill?.getAttribute('data-state') === 'paused'
+            && treeItems.length >= 2
+            && banner.includes('debug-ts-target.ts:3');
+        `,
+        {},
+        20_000,
+        150,
+      );
+
+      // 3. Verify backend session tree, source-mapped frame, variables, evaluate, and inline values
+      const pausedDetails = await app.evalAsync<{
         rootSessionId: string;
         childSessionId: string;
         childParentId: string | null;
@@ -1142,91 +1273,42 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
         sumVariableValue: string | null;
         evalResult: string;
         inlineHasSum: boolean;
-        lineAfterStep: number | null;
-        sessionCountAfterStop: number;
       }>(
         `
-          let stoppedSessionId = null;
-          let stoppedResolve = null;
-          const stoppedPromise = new Promise((resolve, reject) => {
-            stoppedResolve = resolve;
-            setTimeout(() => reject(new Error('Timed out waiting for TypeScript breakpoint stop')), 15_000);
-          });
-
-          const cbId = window.__TAURI_INTERNALS__.transformCallback((evt) => {
-            const msg = evt && evt.message ? evt.message : evt;
-            if (msg && msg.type === 'stopped' && !stoppedSessionId) {
-              stoppedSessionId = msg.sessionId;
-              stoppedResolve(msg.sessionId);
-            }
-          });
-
-          const rootSnap = await window.__TAURI_INTERNALS__.invoke('debug_start_session', {
-            config: args.launchConfig,
-            breakpoints: args.breakpoints,
-            workspaceRoot: args.workspaceRoot,
-            activeFile: args.tsSourcePath,
-            exceptionFilters: ['uncaught'],
-            onEvent: '__CHANNEL__:' + cbId,
-          });
-
-          const childSessionId = rootSnap.state === 'paused'
-            ? rootSnap.sessionId
-            : await stoppedPromise;
-
-          const sessionsWhilePaused = await window.__TAURI_INTERNALS__.invoke('debug_list_sessions');
+          const sessions = await window.__TAURI_INTERNALS__.invoke('debug_list_sessions');
+          const root = sessions.find((s) => !s.parentSessionId);
+          const child = sessions.find((s) => s.parentSessionId && s.state === 'paused');
+          if (!root || !child) {
+            throw new Error('Expected paused child session under root session, got ' + JSON.stringify(sessions));
+          }
           const pausedSnap = await window.__TAURI_INTERNALS__.invoke('debug_get_session_snapshot', {
-            sessionId: childSessionId,
+            sessionId: child.sessionId,
+            threadId: child.activeThreadId ?? null,
           });
-
           const localScope = pausedSnap.scopes?.[0];
           const variables = localScope
             ? await window.__TAURI_INTERNALS__.invoke('debug_get_variables', {
-                sessionId: childSessionId,
+                sessionId: child.sessionId,
                 variablesReference: localScope.variablesReference,
               })
             : [];
           const sumVar = variables.find((v) => v.name === 'sum');
-
           const evalRes = await window.__TAURI_INTERNALS__.invoke('debug_evaluate', {
-            sessionId: childSessionId,
+            sessionId: child.sessionId,
             expression: 'sum * 2 + 1',
             frameId: pausedSnap.activeFrameId ?? null,
             context: 'repl',
           });
-
           const inlineValues = await window.__TAURI_INTERNALS__.invoke('debug_get_inline_values', {
-            sessionId: childSessionId,
+            sessionId: child.sessionId,
             filePath: args.tsSourcePath,
             activeLine: pausedSnap.activeLine ?? 3,
           });
-          const inlineHasSum = inlineValues.some((v) => v.name === 'sum' && v.value === '42');
-
-          // Step Over to line 4 (\`return doubled;\`), then Continue & Terminate root session tree
-          const afterStep = await window.__TAURI_INTERNALS__.invoke('debug_control_session', {
-            sessionId: childSessionId,
-            action: 'stepOver',
-            threadId: pausedSnap.activeThreadId ?? null,
-          });
-
-          await window.__TAURI_INTERNALS__.invoke('debug_control_session', {
-            sessionId: childSessionId,
-            action: 'continue',
-            threadId: afterStep.activeThreadId ?? pausedSnap.activeThreadId ?? null,
-          });
-
-          await window.__TAURI_INTERNALS__.invoke('debug_control_session', {
-            sessionId: rootSnap.sessionId,
-            action: 'terminate',
-            threadId: null,
-          });
-          const sessionsAfterStop = await window.__TAURI_INTERNALS__.invoke('debug_list_sessions');
-
           return {
-            rootSessionId: rootSnap.sessionId,
-            childSessionId,
+            rootSessionId: root.sessionId,
+            childSessionId: child.sessionId,
             childParentId: pausedSnap.parentSessionId ?? null,
-            sessionCountWhilePaused: sessionsWhilePaused.length,
+            sessionCountWhilePaused: sessions.length,
             state: pausedSnap.state,
             activeFile: pausedSnap.activeFile ?? null,
             activeLine: pausedSnap.activeLine ?? null,
@@ -1234,40 +1316,72 @@ test.describe('Real Desktop E2E Workflows (Prompt 010)', () => {
             supportsDisassemble: Boolean(pausedSnap.capabilities?.supportsDisassembleRequest),
             sumVariableValue: sumVar ? String(sumVar.value) : null,
             evalResult: String(evalRes.result),
-            inlineHasSum,
-            lineAfterStep: afterStep.activeLine ?? null,
-            sessionCountAfterStop: sessionsAfterStop.length,
+            inlineHasSum: inlineValues.some((v) => v.name === 'sum' && v.value === '42'),
           };
         `,
-        { workspaceRoot: fixture.rootDir, launchConfig, breakpoints, tsSourcePath },
-        30_000,
+        { tsSourcePath },
+        15_000,
       );
 
-      expect(debugOutcome.childSessionId).not.toBe(debugOutcome.rootSessionId);
-      expect(debugOutcome.childParentId).toBe(debugOutcome.rootSessionId);
-      expect(debugOutcome.sessionCountWhilePaused).toBeGreaterThanOrEqual(2);
-      expect(debugOutcome.state).toBe('paused');
-      expect(debugOutcome.activeFile ?? '').toMatch(/src[\\/]debug-ts-target\.ts$/);
-      expect(debugOutcome.activeLine).toBe(3);
-      expect(debugOutcome.stackFrameCount).toBeGreaterThan(0);
-      expect(debugOutcome.supportsDisassemble).toBe(false);
-      expect(debugOutcome.sumVariableValue).toBe('42');
-      expect(debugOutcome.evalResult).toBe('85');
-      expect(debugOutcome.inlineHasSum).toBe(true);
-      expect(debugOutcome.lineAfterStep).toBe(4);
-      expect(debugOutcome.sessionCountAfterStop).toBe(0);
+      expect(pausedDetails.childSessionId).not.toBe(pausedDetails.rootSessionId);
+      expect(pausedDetails.childParentId).toBe(pausedDetails.rootSessionId);
+      expect(pausedDetails.sessionCountWhilePaused).toBeGreaterThanOrEqual(2);
+      expect(pausedDetails.state).toBe('paused');
+      expect(pausedDetails.activeFile ?? '').toMatch(/src[\\/]debug-ts-target\.ts$/);
+      expect(pausedDetails.activeLine).toBe(3);
+      expect(pausedDetails.stackFrameCount).toBeGreaterThan(0);
+      expect(pausedDetails.supportsDisassemble).toBe(false);
+      expect(pausedDetails.sumVariableValue).toBe('42');
+      expect(pausedDetails.evalResult).toBe('85');
+      expect(pausedDetails.inlineHasSum).toBe(true);
 
-      // 3. Verify Debug Panel UI mounts in Bottom Dock and displays installed vscode-js-debug in Adapters tab
-      await app.waitFor(`return !!document.querySelector('dc-workbench-bottom-dock');`, {}, 10_000);
-      await app.evalAsync(
+      // 4. Step Over via the real UI toolbar button and verify line 4 is reached
+      await app.waitFor(
         `
-          const tabs = Array.from(document.querySelectorAll('dc-workbench-bottom-dock button[role="tab"]'));
-          const debugTab = tabs.find((b) => (b.textContent || '').includes('Debug'));
-          if (!debugTab) throw new Error('Debug bottom tab not found');
-          debugTab.click();
+          const stepBtn = document.querySelector('dc-debug-panel button[aria-label="Step Over"]');
+          if (!stepBtn || stepBtn.disabled) return false;
+          stepBtn.click();
+          return true;
         `,
+        {},
+        10_000,
+        100,
       );
-      await app.waitFor(`return !!document.querySelector('dc-debug-panel');`, {}, 10_000);
+      await app.waitFor(
+        `
+          const banner = document.querySelector('dc-debug-panel .dc-exec-banner')?.textContent || '';
+          return banner.includes('debug-ts-target.ts:4');
+        `,
+        {},
+        10_000,
+        150,
+      );
+
+      // 5. Stop the parent session via the session tree Stop button and verify cascading teardown
+      await app.waitFor(
+        `
+          const stopParentBtn = document.querySelector(
+            'dc-debug-panel .dc-session-tree button[aria-label="Stop session VSCode TS SourceMap Launch"]',
+          );
+          if (!stopParentBtn || stopParentBtn.disabled) return false;
+          stopParentBtn.click();
+          return true;
+        `,
+        {},
+        10_000,
+        100,
+      );
+      await app.waitFor(
+        `
+          const sessions = await window.__TAURI_INTERNALS__.invoke('debug_list_sessions');
+          return sessions.length === 0;
+        `,
+        {},
+        10_000,
+        150,
+      );
+
+      // 6. Verify Adapters tab displays installed `vscode-js-debug`
       await app.evalAsync(
         `
           const adaptersTab = Array.from(document.querySelectorAll('dc-debug-panel [role="tab"], dc-debug-panel button'))
