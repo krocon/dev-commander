@@ -27,4 +27,18 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `wasmi` | MIT / Apache-2.0 | Pure-Rust WebAssembly interpreter with deterministic fuel metering and memory limits for `crates/dc-ext` sandboxed extensions |
 | `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |
 | `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |
+| `flate2` & `tar` | MIT / Apache-2.0 | Pure-Rust gzip (`zlib-rs`) and tar archive extraction for verified debug adapter installs in `crates/dc-debug` |
 | `typescript-language-server` | Apache-2.0 | Live TypeScript/JavaScript Language Server used in desktop E2E verification (`e2e/desktop/`) |
+
+## Optional User-Installed Debug Adapters (Adapter Registry)
+
+Dev Commander does **not** bundle proprietary debuggers. Users may explicitly confirm and install the following pinned, SHA-256-verified open-source debug adapters into their local IDE configuration directory (`crates/dc-debug/data/adapters.json`):
+
+| Debug Adapter | Version (Pinned) | Verified Upstream License | Upstream Repository |
+|---|---|---|---|
+| `vscode-js-debug` (`js-debug-dap`) | `1.140.1` | MIT | `https://github.com/microsoft/vscode-js-debug` |
+| `debugpy` | `1.8.22` | MIT | `https://github.com/microsoft/debugpy` |
+| `codelldb` | `1.12.3` | MIT | `https://github.com/vadimcn/codelldb` |
+| `lldb-dap` (LLVM / Xcode system binary) | system | Apache-2.0 WITH LLVM-exception | `https://lldb.llvm.org/` |
+| `delve` (`dlv dap`) | `1.27.2` | MIT | `https://github.com/go-delve/delve` |
+| `vscode-java-debug` / `java-debug` (`jdtls` bundle) | `0.60.0` (server plugin `0.53.2`) | MIT (extension) / EPL-1.0 (`microsoft/java-debug` server JAR) | `https://github.com/microsoft/java-debug` |
