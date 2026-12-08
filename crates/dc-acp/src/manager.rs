@@ -2,6 +2,7 @@
 
 use crate::client::{AcpSession, AcpSessionLaunchConfig};
 use crate::host::AcpHost;
+use crate::mcp_bridge::IdeMcpServerEndpoint;
 use crate::models::{
     AcpConfigOption, AcpEvent, AcpPermissionDecision, AcpPromptAttachment, AcpPromptTurnResult,
     AcpSessionInfo,
@@ -118,6 +119,19 @@ impl AcpSessionManager {
         session_id: &str,
         host: Arc<dyn AcpHost>,
     ) -> DcResult<(AcpSessionInfo, broadcast::Receiver<AcpEvent>)> {
+        self.restart_session_with_ide_mcp(session_id, host, None, false)
+            .await
+    }
+
+    /// Restarts an ACP session while optionally refreshing its live IDE MCP Server endpoint
+    /// (so a restarted session picks up a rotated loopback port / Bearer token).
+    pub async fn restart_session_with_ide_mcp(
+        &self,
+        session_id: &str,
+        host: Arc<dyn AcpHost>,
+        ide_mcp_endpoint: Option<IdeMcpServerEndpoint>,
+        replace_ide_mcp_endpoint: bool,
+    ) -> DcResult<(AcpSessionInfo, broadcast::Receiver<AcpEvent>)> {
         let prev = self
             .sessions
             .lock()
@@ -131,6 +145,9 @@ impl AcpSessionManager {
             })?;
         let mut launch_cfg = prev.launch_config().clone();
         launch_cfg.resume_acp_session_id = None;
+        if replace_ide_mcp_endpoint {
+            launch_cfg.ide_mcp_endpoint = ide_mcp_endpoint;
+        }
         prev.stop().await;
         self.start_session(launch_cfg, host).await
     }

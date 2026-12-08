@@ -7,7 +7,7 @@ use crate::editor_commands::{lsp_language_id_for, sync_session_mutations_to_lsp}
 use crate::trust::{
     is_workspace_trusted, require_trusted_workspace, require_trusted_workspace_or_active,
 };
-use dc_ai::{AiIgnoreRules, CancellationHandle};
+use dc_ai::AiIgnoreRules;
 use dc_core::{
     DcError, DcErrorCode, DcResult, atomic_write_bytes, load_run_configurations,
     resolve_confined_path, scan_workspace_packages,
@@ -804,11 +804,24 @@ impl IdeMcpHostImpl {
         }
 
         let q = query.unwrap_or("").to_string();
-        let lsp_syms = self
+        let rules = load_ai_ignore(&ws_root);
+        let lsp_syms: Vec<_> = self
             .lsp
             .merged_workspace_symbols(&q)
             .await
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|sym| {
+                let Some(path) = file_uri_to_path(&sym.location.uri) else {
+                    return false;
+                };
+                if resolve_confined_path(&ws_root, &path).is_err() {
+                    return false;
+                }
+                let rel = rel_display_path(&ws_root, &path);
+                !rules.is_ignored(&rel)
+            })
+            .collect();
         if !lsp_syms.is_empty() {
             return Ok(json!({ "source": "lsp", "symbols": lsp_syms }));
         }
@@ -823,7 +836,6 @@ impl IdeMcpHostImpl {
         })
         .await
         .map_err(join_err)??;
-        let rules = load_ai_ignore(&ws_root);
         let filtered: Vec<_> = indexed
             .into_iter()
             .filter(|s| !rules.is_ignored(&s.rel_path))
@@ -911,6 +923,7 @@ impl IdeMcpHostImpl {
 
     async fn tool_git_status(&self) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
+        require_trusted_workspace(&ws_root)?;
         let ws_clone = ws_root.clone();
         let mut status = tokio::task::spawn_blocking(move || GitRepo::new(ws_clone).status())
             .await
@@ -922,6 +935,7 @@ impl IdeMcpHostImpl {
 
     async fn tool_git_diff(&self, arguments: &Value) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
+        require_trusted_workspace(&ws_root)?;
         let req_path = arguments
             .get("path")
             .and_then(Value::as_str)
@@ -973,6 +987,7 @@ impl IdeMcpHostImpl {
 
     async fn tool_git_log(&self, arguments: &Value) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
+        require_trusted_workspace(&ws_root)?;
         let limit = arguments
             .get("limit")
             .and_then(Value::as_u64)
@@ -993,6 +1008,7 @@ impl IdeMcpHostImpl {
 
     async fn tool_git_blame(&self, arguments: &Value) -> DcResult<Value> {
         let ws_root = self.require_workspace()?;
+        require_trusted_workspace(&ws_root)?;
         let raw_path = arguments
             .get("path")
             .and_then(Value::as_str)
@@ -1108,12 +1124,13 @@ impl IdeMcpHostImpl {
                 ensure_not_ai_ignored(&ws_root, &confined_target)?;
                 let current = if let Some(existing) = updated_files.get(&confined_target) {
                     existing.clone()
+                } else if let Some(rope) = self.lsp.ropes().get_open(&edit_uri) {
+                    rope.to_string()
                 } else {
-                    self.lsp
-                        .ropes()
-                        .get_open(&edit_uri)
-                        .map(|r| r.to_string())
-                        .or_else(|| std::fs::read_to_string(&confined_target).ok())
+                    let read_path = confined_target.clone();
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path).ok())
+                        .await
+                        .map_err(join_err)?
                         .unwrap_or_default()
                 };
                 let next = apply_editor_text_edits(&current, &edits);
@@ -1156,13 +1173,15 @@ impl IdeMcpHostImpl {
                 "editsApplied": 0,
             }));
         }
-        let current = self
-            .lsp
-            .ropes()
-            .get_open(&uri)
-            .map(|r| r.to_string())
-            .or_else(|| std::fs::read_to_string(&confined).ok())
-            .unwrap_or_default();
+        let current = if let Some(rope) = self.lsp.ropes().get_open(&uri) {
+            rope.to_string()
+        } else {
+            let read_path = confined.clone();
+            tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path).ok())
+                .await
+                .map_err(join_err)?
+                .unwrap_or_default()
+        };
         let next = apply_editor_text_edits(&current, &edits);
         let p_write = confined.clone();
         let bytes = next.as_bytes().to_vec();
@@ -1247,7 +1266,6 @@ impl IdeMcpHostImpl {
         };
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        let _unused = CancellationHandle::new();
         let failures = Arc::new(StdMutex::new(Vec::<Value>::new()));
         let failures_cb = Arc::clone(&failures);
 
@@ -1403,7 +1421,9 @@ pub async fn mcp_ide_server_set_write_tools(
     enabled: bool,
     state: State<'_, BackendState>,
 ) -> DcResult<IdeMcpServerStatus> {
-    require_trusted_workspace_or_active(None, &state)?;
+    if enabled {
+        require_trusted_workspace_or_active(None, &state)?;
+    }
     Ok(state.ide_mcp_server.set_allow_write_tools(enabled).await)
 }
 
@@ -1558,8 +1578,13 @@ pub async fn mcp_oauth_start(
         .start_oauth_flow(&cfg, None)
         .await?;
     let start_result = pending.start_result.clone();
+    let mcp_manager = Arc::clone(&state.ai_registry.mcp_manager);
+    let sid_for_task = server_id.clone();
     tokio::spawn(async move {
-        let _ = pending.wait_for_completion().await;
+        let outcome = pending.wait_for_completion().await.map(|_| ());
+        mcp_manager
+            .notify_oauth_outcome(&sid_for_task, outcome)
+            .await;
     });
     Ok(start_result)
 }
@@ -1567,9 +1592,20 @@ pub async fn mcp_oauth_start(
 #[tauri::command]
 pub async fn mcp_oauth_logout(server_id: String, state: State<'_, BackendState>) -> DcResult<bool> {
     let dir = app_config_dir();
+    let active_ws = state
+        .active_workspace_root_handle()
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     let sid = server_id.clone();
     let cfg = tokio::task::spawn_blocking(move || -> DcResult<Option<McpServerConfig>> {
-        let servers = load_mcp_servers(&dir)?;
+        let mut servers = load_mcp_servers(&dir)?;
+        if let Some(ws) = active_ws
+            && ws.is_dir()
+            && let Ok(proj) = discover_project_mcp_servers(&dir, &ws, is_workspace_trusted(&ws))
+        {
+            servers.extend(proj.into_iter().map(|e| e.config));
+        }
         Ok(servers.into_iter().find(|s| s.id == sid))
     })
     .await
@@ -1577,7 +1613,16 @@ pub async fn mcp_oauth_logout(server_id: String, state: State<'_, BackendState>)
     let Some(cfg) = cfg else {
         return Ok(false);
     };
-    state.ai_registry.mcp_manager.logout_oauth(&cfg)
+    let mcp_manager = Arc::clone(&state.ai_registry.mcp_manager);
+    let removed = tokio::task::spawn_blocking(move || mcp_manager.logout_oauth(&cfg))
+        .await
+        .map_err(join_err)??;
+    state
+        .ai_registry
+        .mcp_manager
+        .notify_oauth_logged_out(&server_id)
+        .await;
+    Ok(removed)
 }
 
 #[tauri::command]

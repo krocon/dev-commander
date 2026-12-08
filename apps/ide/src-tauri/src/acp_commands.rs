@@ -308,18 +308,7 @@ pub async fn acp_start_session(
     }
 
     let host = Arc::new(IdeAcpHost::from_state(&state));
-    let ide_mcp_endpoint = state
-        .ide_mcp_server
-        .running_endpoint_and_token()
-        .map(|(url, token)| {
-            let mut headers = std::collections::BTreeMap::new();
-            headers.insert("Authorization".to_string(), format!("Bearer {token}"));
-            IdeMcpServerEndpoint::Http {
-                name: "Dev Commander IDE".to_string(),
-                url,
-                headers,
-            }
-        });
+    let ide_mcp_endpoint = live_ide_mcp_endpoint(&state);
     let launch_cfg = AcpSessionLaunchConfig {
         session_id: sid,
         agent,
@@ -421,6 +410,21 @@ pub async fn acp_stop_session(
     Ok(state.acp_manager.stop_session(&session_id).await)
 }
 
+fn live_ide_mcp_endpoint(state: &BackendState) -> Option<IdeMcpServerEndpoint> {
+    state
+        .ide_mcp_server
+        .running_endpoint_and_token()
+        .map(|(url, token)| {
+            let mut headers = std::collections::BTreeMap::new();
+            headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+            IdeMcpServerEndpoint::Http {
+                name: "Dev Commander IDE".to_string(),
+                url,
+                headers,
+            }
+        })
+}
+
 #[tauri::command]
 pub async fn acp_restart_session(
     session_id: String,
@@ -430,7 +434,11 @@ pub async fn acp_restart_session(
     let session_ws = session_workspace_root(&session_id, &state).await;
     require_trusted_workspace_or_active(session_ws.as_deref(), &state)?;
     let host = Arc::new(IdeAcpHost::from_state(&state));
-    let (info, rx) = state.acp_manager.restart_session(&session_id, host).await?;
+    let fresh_endpoint = live_ide_mcp_endpoint(&state);
+    let (info, rx) = state
+        .acp_manager
+        .restart_session_with_ide_mcp(&session_id, host, fresh_endpoint, true)
+        .await?;
     spawn_event_relay(rx, on_event);
     Ok(info)
 }

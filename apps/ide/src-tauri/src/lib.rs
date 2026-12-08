@@ -625,6 +625,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<commands::BackendState>();
                 state.acp_manager.stop_all_sync();
+                state.ai_registry.mcp_manager.stop_all_sync();
                 state.ide_mcp_server.stop_sync();
             }
         });

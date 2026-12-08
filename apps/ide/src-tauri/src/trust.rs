@@ -543,8 +543,39 @@ mod tests {
         let mcp_write_toggle_err =
             crate::mcp_commands::mcp_ide_server_set_write_tools(true, state.clone())
                 .await
-                .expect_err("mcp_ide_server_set_write_tools must fail in Restricted Mode");
+                .expect_err("mcp_ide_server_set_write_tools(true) must fail in Restricted Mode");
         assert_eq!(mcp_write_toggle_err.code, DcErrorCode::PermissionDenied);
+
+        let mcp_write_disable_ok =
+            crate::mcp_commands::mcp_ide_server_set_write_tools(false, state.clone())
+                .await
+                .expect(
+                    "mcp_ide_server_set_write_tools(false) must succeed even in Restricted Mode",
+                );
+        assert!(!mcp_write_disable_ok.allow_write_tools);
+
+        // Live IDE MCP Host Git subprocess tools must be blocked in Restricted Mode
+        {
+            use dc_mcp::IdeMcpHost;
+            let (ev_tx, _) = tokio::sync::broadcast::channel(8);
+            let ide_host = crate::mcp_commands::IdeMcpHostImpl::from_state(&state);
+            for (tool, args) in [
+                ("ide_git_status", serde_json::json!({})),
+                ("ide_git_diff", serde_json::json!({})),
+                ("ide_git_log", serde_json::json!({ "limit": 5 })),
+                ("ide_git_blame", serde_json::json!({ "path": "README.md" })),
+            ] {
+                let err = ide_host
+                    .call_tool(tool, args, &ev_tx)
+                    .await
+                    .expect_err(&format!("{tool} must be blocked in Restricted Mode"));
+                assert_eq!(
+                    err.code,
+                    DcErrorCode::PermissionDenied,
+                    "{tool} must return PermissionDenied in Restricted Mode"
+                );
+            }
+        }
 
         let mcp_ide_approve_err = crate::mcp_commands::mcp_ide_server_respond_approval(
             "req-1".to_string(),
