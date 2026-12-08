@@ -324,7 +324,7 @@ pub fn resolve_layered_settings(
 const MASKED_SECRET_VALUE: &str = "******";
 
 /// Single parsed key-value entry from a `.env` file with automatic secret masking metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvVarEntry {
     pub key: String,
@@ -333,15 +333,17 @@ pub struct EnvVarEntry {
     pub is_secret: bool,
     pub line: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub comment: Option<String>,
 }
 
 /// Named environment variable profile backed by a `.env*` file or custom user configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvProfile {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_file: Option<String>,
     pub entries: Vec<EnvVarEntry>,
 }
@@ -658,7 +660,7 @@ fn expand_env_vars(raw: &str, vars: &HashMap<String, String>) -> String {
 // ---------------------------------------------------------------------------
 
 /// Supported external build systems discovered automatically in a workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BuildSystemKind {
     Cmake,
@@ -669,7 +671,7 @@ pub enum BuildSystemKind {
 }
 
 /// A single runnable build target discovered from a build system manifest with 1-based line info.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredBuildTarget {
     pub id: String,
@@ -680,6 +682,7 @@ pub struct DiscoveredBuildTarget {
     pub source_file: String,
     pub line: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
     pub problem_matcher: String,
 }

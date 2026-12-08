@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 pub const SECRET_MASK: &str = "********";
 
 /// Parsed kubeconfig context entry with automatic production-cluster classification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeContextInfo {
     pub name: String,
@@ -21,7 +21,7 @@ pub struct KubeContextInfo {
 }
 
 /// Non-sensitive cluster endpoint summary from kubeconfig (certificates omitted).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeClusterEntry {
     pub name: String,
@@ -29,10 +29,11 @@ pub struct KubeClusterEntry {
 }
 
 /// Sanitized summary of a kubeconfig file (zero tokens, keys, or certificates).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeConfigSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub current_context: Option<String>,
     #[serde(default)]
     pub contexts: Vec<KubeContextInfo>,
@@ -43,7 +44,9 @@ pub struct KubeConfigSummary {
 }
 
 /// Supported Kubernetes & Helm resource kinds in the Kubernetes Explorer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum K8sResourceKind {
     Pod,
@@ -85,7 +88,7 @@ impl K8sResourceKind {
 }
 
 /// Pod summary displayed in the Kubernetes Explorer table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sPodInfo {
     pub name: String,
@@ -106,7 +109,7 @@ pub struct K8sPodInfo {
 }
 
 /// Workload summary (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sWorkloadInfo {
     pub kind: K8sResourceKind,
@@ -123,7 +126,7 @@ pub struct K8sWorkloadInfo {
 }
 
 /// Kubernetes Service summary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sServiceInfo {
     pub name: String,
@@ -131,6 +134,7 @@ pub struct K8sServiceInfo {
     pub service_type: String,
     pub cluster_ip: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub external_ip: Option<String>,
     #[serde(default)]
     pub ports: Vec<String>,
@@ -141,7 +145,7 @@ pub struct K8sServiceInfo {
 /// Kubernetes Secret summary whose values are MASKED by default.
 ///
 /// Raw Base64 values are never stored in this DTO or emitted via `Debug`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sSecretEntry {
     pub name: String,
@@ -154,7 +158,7 @@ pub struct K8sSecretEntry {
 }
 
 /// Installed Helm release entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HelmReleaseInfo {
     pub name: String,

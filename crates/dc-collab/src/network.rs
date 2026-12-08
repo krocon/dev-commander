@@ -92,7 +92,7 @@ pub enum CollabWireMessage {
 }
 
 /// Event emitted locally by [`CollabWsServer`] or [`CollabWsClient`] for UI streaming.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum CollabLiveEvent {
     Snapshot {

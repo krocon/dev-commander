@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Supported Level-1 SQL database dialects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SqlDialect {
     Sqlite,
@@ -71,12 +71,13 @@ pub struct ConnectionConfig {
 }
 
 /// Result of testing a database connection configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTestResult {
     pub ok: bool,
     pub dialect: SqlDialect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub server_version: Option<String>,
     pub elapsed_ms: u64,
     pub message: String,
@@ -85,7 +86,7 @@ pub struct ConnectionTestResult {
 }
 
 /// Metadata for a single column in a table or view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnSchema {
     pub name: String,
@@ -94,11 +95,12 @@ pub struct ColumnSchema {
     pub is_primary_key: bool,
     pub is_foreign_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub default_value: Option<String>,
 }
 
 /// Metadata for an index on a table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexSchema {
     pub name: String,
@@ -107,7 +109,7 @@ pub struct IndexSchema {
 }
 
 /// Metadata for a database table or view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TableSchema {
     pub name: String,
@@ -118,7 +120,7 @@ pub struct TableSchema {
 }
 
 /// Introspected database schema for a connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseSchema {
     pub connection_id: String,
@@ -126,7 +128,7 @@ pub struct DatabaseSchema {
 }
 
 /// Typed SQL cell value transferred safely across JSON / IPC boundaries.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum SqlCellValue {
     Null,
@@ -172,7 +174,7 @@ pub struct SqlQueryOptions {
 }
 
 /// Result of executing a SQL query or DML/DDL statement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
     pub columns: Vec<String>,

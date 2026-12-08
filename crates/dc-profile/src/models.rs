@@ -138,7 +138,7 @@ pub struct HeapConstructorRow {
 }
 
 /// Delta row comparing two heap snapshots (`after - before`) with leak heuristic flag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HeapSnapshotDeltaRow {
     pub constructor_name: String,
@@ -160,7 +160,7 @@ pub struct HeapSnapshotReport {
 }
 
 /// Cold-start phase timing recorded by the IDE self-profiler.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeStartupPhaseMetric {
     pub phase: String,
@@ -171,7 +171,7 @@ pub struct IdeStartupPhaseMetric {
 }
 
 /// Per-command Tauri IPC latency percentile summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcLatencySummary {
     pub command: String,
@@ -183,7 +183,7 @@ pub struct IpcLatencySummary {
 }
 
 /// Super-Editor render frame budget statistics (default target `< 16ms` for 60 FPS).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorFrameBudgetSummary {
     pub sample_count: u64,
@@ -197,7 +197,7 @@ pub struct EditorFrameBudgetSummary {
 }
 
 /// Combined IDE self-profiling report (startup phases, IPC percentiles, editor frame budget).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeSelfProfileReport {
     pub total_cold_start_ms: f64,

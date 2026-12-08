@@ -15,7 +15,7 @@ const SCAN_TS_JS_EXTENSIONS: &[&str] = &[
 ];
 
 /// A single import/module path edit produced by a safe move or rename preview.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportUpdateEdit {
     pub file_path: String,
@@ -28,7 +28,7 @@ pub struct ImportUpdateEdit {
 }
 
 /// Result of previewing or applying a safe file move/rename across a workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeMovePreview {
     pub old_path: String,

@@ -18,7 +18,7 @@ fn default_max_results() -> usize {
     DEFAULT_MAX_RESULTS
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum SearchScope {
     #[default]
@@ -59,7 +59,7 @@ impl Default for WorkspaceSearchOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSearchHit {
     pub file_path: String,
@@ -81,7 +81,7 @@ pub struct WorkspaceSearchStats {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplacePreviewItem {
     pub file_path: String,
@@ -91,7 +91,7 @@ pub struct ReplacePreviewItem {
     pub sample_after: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceSummary {
     pub files_modified: usize,
@@ -102,7 +102,7 @@ pub struct ReplaceSummary {
     pub items: Vec<ReplacePreviewItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileEntry {
     pub file_path: String,

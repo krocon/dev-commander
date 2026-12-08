@@ -17,7 +17,7 @@ pub struct SearchOptions {
 }
 
 /// A matched character range in the document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMatch {
     pub start_char: usize,

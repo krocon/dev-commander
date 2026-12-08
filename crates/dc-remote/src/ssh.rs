@@ -24,7 +24,7 @@ pub enum WorkspaceTransport {
 }
 
 /// Direction and mode of an SSH port-forwarding tunnel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SshTunnelKind {
     /// Local port forward (`-L [bind:]local_port:remote_host:remote_port`).
@@ -56,19 +56,24 @@ pub struct SshTunnelSpec {
 ///
 /// Plaintext passwords are intentionally excluded; authentication delegates to
 /// SSH keys, `ssh-agent`, or interactive terminal prompts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SshHostConfig {
     pub alias: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub host_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub identity_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub proxy_jump: Option<String>,
     #[serde(default)]
     pub forward_agent: bool,
@@ -79,7 +84,7 @@ pub struct SshHostConfig {
 }
 
 /// Directory or file entry returned by the SFTP browser.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SftpEntry {
     pub name: String,
@@ -806,7 +811,7 @@ fn is_safe_ssh_path(value: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Metadata for a running managed SSH port-forwarding tunnel process.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveSshTunnelInfo {
     pub id: String,

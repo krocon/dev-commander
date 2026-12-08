@@ -22,7 +22,7 @@ const FALLBACK_CONTEXT_WINDOW: u32 = 128_000;
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 /// Wire API protocol family selected per model from the catalog.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelApiMode {
     AnthropicMessages,
@@ -34,7 +34,7 @@ pub enum ModelApiMode {
 }
 
 /// Thinking / reasoning parameter protocol selected per model from the catalog.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelThinkingMode {
     #[default]
@@ -54,7 +54,7 @@ pub enum ModelThinkingMode {
 }
 
 /// Exact token pricing rates from the versioned catalog (USD per 1 million tokens).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricing {
     pub input_per_million_usd: f64,
@@ -73,7 +73,7 @@ pub struct ModelPricing {
 }
 
 /// Complete capability, token-limit, and pricing descriptor for a single model.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCatalogEntry {
     pub id: String,
@@ -371,7 +371,7 @@ fn provider_kind_catalog_key(kind: AiProviderKind) -> &'static str {
 }
 
 /// Discovery response returned to callers and Tauri IPC (`ai_discover_models`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredModelsResult {
     pub provider_id: String,

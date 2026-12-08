@@ -10,7 +10,7 @@ const MAX_TODO_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8_192;
 
 /// A single TODO/FIXME/HACK/BUG/NOTE comment item discovered in the workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoEntry {
     pub file_path: String,

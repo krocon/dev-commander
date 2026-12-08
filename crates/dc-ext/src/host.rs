@@ -120,7 +120,7 @@ pub enum ExtensionOp {
 }
 
 /// Command registered by an extension via `dc-ext-api` v1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredHostCommand {
     pub id: String,
@@ -128,17 +128,18 @@ pub struct RegisteredHostCommand {
 }
 
 /// Status-bar item registered by an extension via `dc-ext-api` v1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusBarItemState {
     pub id: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub tooltip: Option<String>,
 }
 
 /// Editor gutter/inline decoration contributed by an extension via `dc-ext-api` v1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorDecorationState {
     pub file_path: String,
@@ -160,7 +161,7 @@ pub struct SandboxedExtensionPackage {
 }
 
 /// Observable host state mutated by a successful sandbox execution.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxHostState {
     pub extension_id: String,

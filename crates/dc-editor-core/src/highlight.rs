@@ -10,7 +10,7 @@ const CHECKPOINT_STRIDE: usize = 64;
 const MAX_UNCACHED_LOOKBACK_LINES: usize = 128;
 
 /// Supported syntax highlighting languages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LanguageId {
     #[default]

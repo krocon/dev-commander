@@ -6,14 +6,14 @@ use std::path::Path;
 
 pub const WORKSPACE_LAYOUT_FILE_NAME: &str = "workspace_layout.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SplitDirection {
     Horizontal,
     Vertical,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SplitPaneNode {
     Leaf {
@@ -30,7 +30,7 @@ pub enum SplitPaneNode {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SideDockState {
     pub open: bool,
@@ -52,7 +52,7 @@ impl Default for SideDockState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BottomDockState {
     pub open: bool,
@@ -71,7 +71,7 @@ impl Default for BottomDockState {
 }
 
 /// Slot of a left tool window inside the left dock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SideToolPlacement {
     Top,
@@ -80,7 +80,7 @@ pub enum SideToolPlacement {
 
 /// Per-project editor tabs and expanded directory state restored when
 /// reopening or switching back to that project.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectSession {
     pub open_files: Vec<String>,
@@ -88,7 +88,7 @@ pub struct ProjectSession {
     pub expanded_paths: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum MarkdownViewMode {
     Source,
@@ -100,7 +100,7 @@ pub enum MarkdownViewMode {
 /// Workbench state of the last session that is restored on the next start:
 /// open editor files, the active file, editor chrome toggles, expanded
 /// directories of the project tree, and per-project tab/tree sessions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkbenchSession {
     pub open_files: Vec<String>,
@@ -125,7 +125,7 @@ impl Default for WorkbenchSession {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceLayout {
     pub left_dock: SideDockState,
@@ -134,10 +134,13 @@ pub struct WorkspaceLayout {
     pub editor_tree: SplitPaneNode,
     pub active_pane_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub pinned_left_tools: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub left_tool_placement: Option<BTreeMap<String, SideToolPlacement>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub session: Option<WorkbenchSession>,
 }
 

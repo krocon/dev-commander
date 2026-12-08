@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Active OS sandbox backend detected for AI agent shell command execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SandboxBackendKind {
     MacOsSeatbelt,
@@ -32,7 +32,7 @@ pub enum SandboxBackendKind {
 }
 
 /// Capabilities and availability of the host OS command sandbox.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxStatus {
     /// `true` ONLY when full filesystem write confinement AND network isolation are enforced by

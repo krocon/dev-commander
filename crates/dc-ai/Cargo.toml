@@ -14,6 +14,7 @@ dc-index.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ts-rs.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

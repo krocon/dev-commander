@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Detected local container runtime powering Docker-compatible operations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DaemonRuntime {
     DockerDesktop,
@@ -35,7 +35,7 @@ impl DaemonRuntime {
 }
 
 /// Availability and endpoint summary of the local container daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonStatus {
     pub available: bool,
@@ -46,7 +46,7 @@ pub struct DaemonStatus {
 }
 
 /// Normalized lifecycle state of a container.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ContainerState {
     Running,
@@ -75,7 +75,7 @@ impl ContainerState {
 }
 
 /// Container summary row rendered in the Docker Explorer Containers table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContainerInfo {
     pub id: String,
@@ -138,7 +138,7 @@ pub struct NetworkInfo {
 }
 
 /// Service definition extracted from `docker-compose.yml` or `compose.yaml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ComposeService {
     pub name: String,
@@ -151,7 +151,7 @@ pub struct ComposeService {
 }
 
 /// Discovered Compose stack file in a workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ComposeProject {
     pub name: String,
@@ -172,7 +172,8 @@ pub enum ComposeAction {
 }
 
 /// Supported container registry provider types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(rename = "DockerRegistryKind")]
 #[serde(rename_all = "camelCase")]
 pub enum RegistryKind {
     DockerHub,
@@ -182,7 +183,7 @@ pub enum RegistryKind {
 }
 
 /// Persisted container registry connection metadata (stored in `registries.json`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryConfig {
     pub id: String,

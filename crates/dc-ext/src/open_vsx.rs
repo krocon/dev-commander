@@ -63,7 +63,7 @@ pub struct VsixInstallRequest {
 }
 
 /// Result of downloading, verifying, and extracting a `.vsix` extension on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledVsixResult {
     pub lock: InstalledPackageLock,

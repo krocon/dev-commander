@@ -52,19 +52,20 @@ pub struct CssVariableRecord {
 }
 
 /// Streaming progress update emitted during workspace indexing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexProgressEvent {
     pub phase: String,
     pub processed_files: u64,
     pub total_files: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub current_file: Option<String>,
     pub elapsed_ms: u64,
 }
 
 /// Aggregate counters returned after indexing or querying store statistics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexStats {
     pub indexed_files: u64,
@@ -78,13 +79,14 @@ pub struct IndexStats {
 }
 
 /// Ranked symbol search result returned by `WorkspaceIndexStore::search_symbols`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolQueryHit {
     pub rel_path: String,
     pub name: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub container: Option<String>,
     pub signature: String,
     pub line: u32,
@@ -94,7 +96,7 @@ pub struct SymbolQueryHit {
 }
 
 /// Ranked full-text search result returned by `WorkspaceIndexStore::search_fulltext`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FullTextQueryHit {
     pub rel_path: String,
@@ -105,7 +107,7 @@ pub struct FullTextQueryHit {
 }
 
 /// Complexity and size measurements for a single function or method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionComplexityMetric {
     pub name: String,
@@ -120,7 +122,7 @@ pub struct FunctionComplexityMetric {
 }
 
 /// File-level code metrics and maintainability summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMetricsSummary {
     pub rel_path: String,
@@ -140,7 +142,7 @@ pub struct FileMetricsSummary {
 }
 
 /// Single occurrence of a duplicated code region.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeCloneInstance {
     pub rel_path: String,
@@ -150,7 +152,7 @@ pub struct CodeCloneInstance {
 }
 
 /// Group of Type-1 (exact) or Type-2 (parameterized) code clones across files.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeCloneGroup {
     pub id: String,
@@ -162,7 +164,7 @@ pub struct CodeCloneGroup {
 }
 
 /// Classification of static dead-code and unused-asset findings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DeadCodeIssueKind {
     UnreachableCode,
@@ -172,12 +174,13 @@ pub enum DeadCodeIssueKind {
 }
 
 /// Static dead-code, unused export, orphan file, or unused dependency finding.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DeadCodeIssue {
     pub kind: DeadCodeIssueKind,
     pub rel_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub symbol: Option<String>,
     pub line: u32,
     pub message: String,

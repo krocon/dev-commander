@@ -18,7 +18,9 @@ const CHUNK_SPLIT_THRESHOLD: usize = 256;
 pub const DEFAULT_MAX_HISTORY_OPS: usize = 100_000;
 
 /// Strictly ordered Lamport operation identifier (`clock` primary, `site` tie-breaker).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct OpId {
     pub clock: u64,
@@ -29,7 +31,7 @@ pub struct OpId {
 ///
 /// Every variant carries a globally unique [`OpId`] so duplicate network deliveries of
 /// `Insert`, `Delete`, or `Undelete` are strictly idempotent and never corrupt `local_undo`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CrdtOp {
     Insert {

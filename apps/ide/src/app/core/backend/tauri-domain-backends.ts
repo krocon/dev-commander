@@ -2,6 +2,56 @@ export { TauriDiffBackend, createDiffBackend } from '@dev-commander/tauri-adapte
 export { TauriEditorBackend, createEditorBackend } from '@dev-commander/tauri-adapters/editor';
 export { TauriGitBackend, createGitBackend } from '@dev-commander/tauri-adapters/git';
 export { TauriShellBackend, createShellBackend } from '@dev-commander/tauri-adapters/shell';
+import type {
+  ActiveSshTunnelInfo as RustActiveSshTunnelInfo,
+  AiCodeReviewFinding as RawCodeReviewFinding,
+  ApiExplorerTree as RustApiExplorerTree,
+  BackupGenerationEntry as RustBackupGenerationEntry,
+  CdpStreamMessage as RustCdpStreamMessage,
+  CodeCloneGroup as RustCodeCloneGroup,
+  CollabChatMessage as RustCollabChatMessage,
+  CollabLiveEvent as RustCollabLiveEvent,
+  CollabParticipant as RustCollabParticipant,
+  CollabSessionSnapshot as RustCollabSnapshot,
+  DeadCodeIssue as RustDeadCodeIssue,
+  DependencyAuditReport as RustDependencyAuditReport,
+  DevContainerConfig as RustDevContainerConfig,
+  DevToolsSnapshot as RustDevToolsSnapshot,
+  DiscoveredBuildTarget as RustDiscoveredBuildTarget,
+  DomNodeSnapshot as RustDomNode,
+  EnvProfile as RustEnvProfile,
+  FileMetricsSummary as RustFileMetricsSummary,
+  HeapSnapshotDeltaRow as RustHeapSnapshotDeltaRow,
+  HelmReleaseInfo as RustHelmReleaseInfo,
+  IndexProgressEvent as RustIndexProgressEvent,
+  InstalledPackageLock as RustInstalledPackageLock,
+  InstalledVsixResult as RustInstalledVsixResult,
+  K8sPodInfo as RustK8sPodInfo,
+  K8sSecretEntry as RustK8sSecretEntry,
+  K8sServiceInfo as RustK8sServiceInfo,
+  K8sWorkloadInfo as RustK8sWorkloadInfo,
+  KubeConfigSummary as RustKubeConfigSummary,
+  ListeningPortInfo as RustListeningPortInfo,
+  LogEntry as RustLogEntry,
+  MarketplaceListing as RustMarketplaceListing,
+  MarketplaceSearchResult as RustMarketplaceSearchResult,
+  OsProcessInfo as RustOsProcessInfo,
+  ProcessResourceSnapshot as RustProcessSnapshot,
+  ProfileStoreState as RustProfileStoreState,
+  RecoveryBufferEntry as RustRecoveryBufferEntry,
+  RemotePresence as RustCollabPresence,
+  SafeMovePreview as RustSafeMovePreview,
+  SandboxHostState as RustSandboxHostState,
+  ScratchFileEntry as RustScratchFileEntry,
+  SecretFinding as RustSecretFinding,
+  SftpEntry as RustSftpEntry,
+  SshHostConfig as RustSshHostConfig,
+  TodoEntry as RustTodoEntry,
+  WasmSecurityProbeResult as RustWasmSecurityProbeResult,
+  WorkspaceSsrMatch as RustWorkspaceSsrMatch,
+  WorkspaceTask as RustWorkspaceTask,
+  WorkspaceTrustState as RustWorkspaceTrustState,
+} from '@dev-commander/tauri-adapters/ipc-types';
 import {
   AgentApprovalPolicy,
   AiAgentBackendApi,
@@ -1629,18 +1679,6 @@ export class TauriAiBackend implements AiBackendApi {
   }
 }
 
-interface RawCodeReviewFinding {
-  readonly id: string;
-  readonly filePath: string;
-  readonly line: number;
-  readonly category: AiReviewFindingItem['category'];
-  readonly severity: AiReviewFindingItem['severity'];
-  readonly title: string;
-  readonly message: string;
-  readonly suggestedFix?: string | null;
-  readonly dismissed: boolean;
-}
-
 /**
  * Direct Tauri IPC implementation of `AiAgentBackendApi` backed by Rust `crates/dc-ai`
  * (live multi-step tool-calling agent, atomic checkpoint apply/rollback, live Code Review,
@@ -2680,97 +2718,6 @@ export function createExtensionsBackend(): ExtensionsBackendApi {
 //             Productivity, and Services Panel Tauri IPC Backends
 // ---------------------------------------------------------------------------
 
-interface RustWorkspaceTrustState {
-  readonly trustedFolders: readonly string[];
-  readonly restrictedFolders: readonly string[];
-  readonly trustAll: boolean;
-}
-
-interface RustSecretFinding {
-  readonly filePath: string;
-  readonly line: number;
-  readonly column: number;
-  readonly ruleId: string;
-  readonly description: string;
-  readonly severity: string;
-  readonly redactedPreview: string;
-}
-
-interface RustDependencyVulnerability {
-  readonly packageName: string;
-  readonly installedVersion: string;
-  readonly advisoryId: string;
-  readonly title: string;
-  readonly severity: string;
-  readonly fixedVersion?: string | null;
-  readonly url?: string | null;
-  readonly source: string;
-  readonly license?: string | null;
-}
-
-interface RustDependencyAuditReport {
-  readonly vulnerabilities: readonly RustDependencyVulnerability[];
-  readonly toolsExecuted: readonly string[];
-  readonly warnings: readonly string[];
-  readonly offlineOrUnavailable: boolean;
-}
-
-interface RustProcessSnapshot {
-  readonly pid: number;
-  readonly name: string;
-  readonly subsystem: string;
-  readonly cpuPercent: number;
-  readonly rssKb: number;
-  readonly uptimeSecs: number;
-  readonly command: string;
-}
-
-interface RustLogEntry {
-  readonly timestampMs: number;
-  readonly level: string;
-  readonly subsystem: string;
-  readonly message: string;
-}
-
-interface RustRecoveryBufferEntry {
-  readonly bufferId: string;
-  readonly filePath?: string | null;
-  readonly title: string;
-  readonly isUntitled: boolean;
-  readonly content: string;
-  readonly savedAtMs: number;
-}
-
-interface RustBackupGenerationEntry {
-  readonly id: string;
-  readonly createdAtMs: number;
-  readonly label: string;
-  readonly files: readonly string[];
-  readonly totalBytes: number;
-  readonly backupDir: string;
-}
-
-interface RustEnvProfile {
-  readonly name: string;
-  readonly sourceFile?: string | null;
-  readonly entries: readonly {
-    readonly key: string;
-    readonly value: string;
-    readonly isSecret: boolean;
-  }[];
-}
-
-interface RustDiscoveredBuildTarget {
-  readonly id: string;
-  readonly name: string;
-  readonly system: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly sourceFile: string;
-  readonly line: number;
-  readonly description?: string | null;
-}
-
 function mapSecuritySeverity(raw: string): SecuritySeverity {
   const lower = raw.toLowerCase();
   if (lower === 'critical') return 'critical';
@@ -3073,55 +3020,6 @@ export class TauriSecurityCenterBackend implements SecurityCenterBackendApi {
   }
 }
 
-interface RustFileMetricsSummary {
-  readonly relPath: string;
-  readonly language: string;
-  readonly totalLines: number;
-  readonly sloc: number;
-  readonly maxCyclomatic: number;
-  readonly maxCognitive: number;
-  readonly maintainabilityIndex: number;
-  readonly functions: readonly {
-    readonly name: string;
-    readonly startLine: number;
-    readonly lineCount: number;
-    readonly paramCount: number;
-    readonly maxNesting: number;
-    readonly cyclomaticComplexity: number;
-    readonly cognitiveComplexity: number;
-  }[];
-}
-
-interface RustCodeCloneGroup {
-  readonly id: string;
-  readonly cloneType: string;
-  readonly tokenCount: number;
-  readonly lineCount: number;
-  readonly similarity: number;
-  readonly instances: readonly {
-    readonly relPath: string;
-    readonly startLine: number;
-    readonly endLine: number;
-    readonly snippet: string;
-  }[];
-}
-
-interface RustDeadCodeIssue {
-  readonly kind: string;
-  readonly relPath: string;
-  readonly symbol?: string | null;
-  readonly line: number;
-  readonly message: string;
-  readonly confidence: number;
-}
-
-interface RustIndexProgressEvent {
-  readonly phase: string;
-  readonly processedFiles: number;
-  readonly totalFiles: number;
-  readonly currentFile?: string | null;
-}
-
 export class TauriCodeAnalysisBackend implements CodeAnalysisBackendApi {
   async startBackgroundIndex(
     workspaceRoot: string,
@@ -3313,48 +3211,6 @@ export class TauriArchitectureBackend implements ArchitectureBackendApi {
   async exportGraph(report: BackendArchGraphReport, format: 'mermaid' | 'svg'): Promise<string> {
     return invokeCommand<string>('arch_export_graph', { report, format });
   }
-}
-
-interface RustScratchFileEntry {
-  readonly name: string;
-  readonly path: string;
-  readonly language: string;
-  readonly byteLen: number;
-  readonly modifiedMs: number;
-}
-
-interface RustTodoEntry {
-  readonly filePath: string;
-  readonly line: number;
-  readonly endLine?: number;
-  readonly column: number;
-  readonly tag: string;
-  readonly text: string;
-  readonly continuationLines?: readonly string[];
-}
-
-interface RustWorkspaceSsrMatch {
-  readonly filePath: string;
-  readonly matchItem: {
-    readonly line: number;
-    readonly startCol: number;
-    readonly matchedText: string;
-    readonly replacementPreview: string;
-    readonly captures: Readonly<Record<string, string>>;
-  };
-}
-
-interface RustSafeMovePreview {
-  readonly oldPath: string;
-  readonly newPath: string;
-  readonly edits: readonly {
-    readonly filePath: string;
-    readonly relPath: string;
-    readonly line: number;
-    readonly oldImport: string;
-    readonly newImport: string;
-  }[];
-  readonly historySnapshotIds: readonly string[];
 }
 
 function mapScratchLang(raw: string): ScratchLanguage {
@@ -3574,56 +3430,6 @@ export class TauriProductivityBackend implements ProductivityBackendApi {
   }
 }
 
-interface RustWorkspaceTask {
-  readonly id: string;
-  readonly label: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly cwd?: string | null;
-  readonly group?: string | null;
-  readonly isBackground: boolean;
-  readonly source: string;
-}
-
-interface RustListeningPortInfo {
-  readonly port: number;
-  readonly protocol: string;
-  readonly address: string;
-  readonly pid?: number | null;
-  readonly processName: string;
-  readonly url: string;
-}
-
-interface RustProfileStoreState {
-  readonly activeProfileId: string;
-  readonly activeLayoutId: string;
-  readonly profiles: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly description: string;
-    readonly builtin: boolean;
-    readonly ideThemeId: string;
-    readonly editorSchemeId: string;
-    readonly iconThemeId: string;
-    readonly keymapProfile: string;
-    readonly layoutPresetId: string;
-    readonly activeToolWindows: readonly string[];
-    readonly formatOnSave: boolean;
-  }[];
-  readonly layouts: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly description: string;
-    readonly builtin: boolean;
-    readonly layout: {
-      readonly left?: { readonly open?: boolean; readonly activeTool?: string };
-      readonly right?: { readonly open?: boolean; readonly activeTool?: string };
-      readonly bottom?: { readonly open?: boolean; readonly activeTool?: string };
-    };
-  }[];
-  readonly projectProfiles?: Readonly<Record<string, string>>;
-}
-
 function mapTaskGroup(raw?: string | null): WorkspaceTaskGroup {
   const lower = (raw ?? '').toLowerCase();
   if (lower.includes('build')) return 'build';
@@ -3711,9 +3517,30 @@ export class TauriWorkbenchServicesBackend implements WorkbenchServicesBackendAp
         description: l.description,
         builtin: l.builtin,
         layout: baseLayouts.get(l.id) ?? {
-          left: { open: l.leftDockOpen, width: 260, activeTool: l.leftToolId },
-          right: { open: l.rightDockOpen, width: 300, activeTool: l.rightToolId },
-          bottom: { open: l.bottomDockOpen, height: 240, activeTool: l.bottomToolId },
+          leftDock: {
+            open: l.leftDockOpen,
+            sizePx: 260,
+            primaryToolId: l.leftToolId,
+            secondaryToolId: null,
+            splitRatio: 0.5,
+          },
+          rightDock: {
+            open: l.rightDockOpen,
+            sizePx: 300,
+            primaryToolId: l.rightToolId,
+            secondaryToolId: null,
+            splitRatio: 0.5,
+          },
+          bottomDock: {
+            open: l.bottomDockOpen,
+            heightPx: 240,
+            activeToolId: l.bottomToolId,
+          },
+          editorTree: { kind: 'leaf', paneId: 'pane-main' },
+          activePaneId: 'pane-main',
+          pinnedLeftTools: null,
+          leftToolPlacement: null,
+          session: null,
         },
       })),
       projectProfiles: this.lastRawProfileStore?.projectProfiles ?? {},
@@ -3744,12 +3571,12 @@ export class TauriWorkbenchServicesBackend implements WorkbenchServicesBackendAp
       name: l.name,
       description: l.description,
       builtin: l.builtin,
-      leftDockOpen: l.layout.left?.open ?? true,
-      leftToolId: l.layout.left?.activeTool ?? 'project',
-      rightDockOpen: l.layout.right?.open ?? false,
-      rightToolId: l.layout.right?.activeTool ?? 'ai',
-      bottomDockOpen: l.layout.bottom?.open ?? true,
-      bottomToolId: l.layout.bottom?.activeTool ?? 'terminal',
+      leftDockOpen: l.layout.leftDock.open,
+      leftToolId: l.layout.leftDock.primaryToolId,
+      rightDockOpen: l.layout.rightDock.open,
+      rightToolId: l.layout.rightDock.primaryToolId,
+      bottomDockOpen: l.layout.bottomDock.open,
+      bottomToolId: l.layout.bottomDock.activeToolId,
       editorSplits: 1,
     }));
     return {
@@ -3784,103 +3611,6 @@ export function createWorkbenchServicesBackend(): WorkbenchServicesBackendApi | 
 // ---------------------------------------------------------------------------
 // Prompt 057: Real Web Studio (SSE Live Reload & CDP WebSocket) + Live Profiler
 // ---------------------------------------------------------------------------
-
-interface RustDevToolsSnapshot {
-  readonly consoleLogs: readonly {
-    readonly id: string;
-    readonly level: string;
-    readonly text: string;
-    readonly timestampMs: number;
-    readonly sourceUrl?: string | null;
-    readonly lineNumber?: number | null;
-    readonly stackTrace?: readonly {
-      readonly functionName: string;
-      readonly url: string;
-      readonly lineNumber: number;
-      readonly columnNumber: number;
-      readonly sourceFile?: string | null;
-      readonly sourceLine?: number | null;
-      readonly sourceColumn?: number | null;
-    }[];
-  }[];
-  readonly networkRequests: readonly {
-    readonly requestId: string;
-    readonly method: string;
-    readonly url: string;
-    readonly status: number;
-    readonly statusText: string;
-    readonly resourceType: string;
-    readonly sizeBytes: number;
-    readonly durationMs: number;
-    readonly startTimestampMs: number;
-    readonly requestHeaders: Readonly<Record<string, string>>;
-    readonly responseHeaders: Readonly<Record<string, string>>;
-    readonly requestBody?: string | null;
-    readonly responseBody?: string | null;
-  }[];
-  readonly domDocument?: RustDomNode | null;
-  readonly cssInspections?: Readonly<
-    Record<
-      string,
-      {
-        readonly nodeId: number;
-        readonly matchedRules: readonly {
-          readonly selector: string;
-          readonly sourceUrl?: string | null;
-          readonly lineNumber?: number | null;
-          readonly specificity: readonly number[];
-          readonly properties: readonly {
-            readonly name: string;
-            readonly value: string;
-            readonly overridden: boolean;
-            readonly variableRef?: string | null;
-          }[];
-        }[];
-        readonly boxModel: {
-          readonly contentWidth: number;
-          readonly contentHeight: number;
-          readonly margin: {
-            readonly top: number;
-            readonly right: number;
-            readonly bottom: number;
-            readonly left: number;
-          };
-          readonly border: { readonly top: number };
-          readonly padding: { readonly top: number; readonly left: number };
-        };
-      }
-    >
-  >;
-}
-
-interface RustDomNode {
-  readonly nodeId: number;
-  readonly nodeType: number;
-  readonly nodeName: string;
-  readonly localName: string;
-  readonly attributes?: Readonly<Record<string, string>>;
-  readonly children?: readonly RustDomNode[];
-}
-
-interface RustCdpStreamMessage {
-  readonly kind: string;
-  readonly method: string;
-  readonly snapshot: RustDevToolsSnapshot;
-}
-
-interface RustApiExplorerTree {
-  readonly kind: string;
-  readonly title: string;
-  readonly endpoints: readonly {
-    readonly id: string;
-    readonly method: string;
-    readonly path: string;
-    readonly summary?: string | null;
-    readonly tags?: readonly string[];
-    readonly requestBodyExample?: string | null;
-    readonly securitySchemes?: readonly string[];
-  }[];
-}
 
 function mapConsoleLevel(raw: string): DevToolsConsoleLevel {
   const lower = raw.toLowerCase();
@@ -3966,7 +3696,7 @@ function mapRustDevToolsSnapshot(snap: RustDevToolsSnapshot): BackendDevToolsSna
   const domNodes: DevToolsDomNode[] = [];
   const cssMap = snap.cssInspections ?? {};
   const flattenDom = (node: RustDomNode, depth: number): void => {
-    const css = cssMap[String(node.nodeId)];
+    const css = cssMap[node.nodeId];
     const classAttr = node.attributes?.['class'] ?? '';
     const attributes = Object.entries(node.attributes ?? {}).map(([name, value]) => ({
       name,
@@ -4152,22 +3882,6 @@ export function extractCrossPlatformBasename(filePath: string): string {
   return parts[parts.length - 1] ?? filePath;
 }
 
-interface RustHeapSnapshotDeltaRow {
-  readonly constructorName: string;
-  readonly deltaObjects: number;
-  readonly deltaShallowBytes: number;
-  readonly deltaRetainedBytes: number;
-  readonly isSuspectedLeak: boolean;
-}
-
-interface RustOsProcessInfo {
-  readonly pid: number;
-  readonly name: string;
-  readonly commandLine: string;
-  readonly debugPort?: number | null;
-  readonly runtime: string;
-}
-
 function mapProcessRuntime(raw: string): AttachProcessItem['runtime'] {
   const lower = raw.toLowerCase();
   if (lower.includes('node') || lower.includes('bun')) return 'Node';
@@ -4292,69 +4006,6 @@ export function createProfilerBackend(): ProfilerBackendApi | null {
 // ---------------------------------------------------------------------------
 // Prompt 058: Real Open VSX Marketplace, WASM Sandbox, Remote SSH/K8s & Live Share
 // ---------------------------------------------------------------------------
-
-interface RustMarketplaceListing {
-  readonly id: string;
-  readonly name: string;
-  readonly publisher: string;
-  readonly verifiedPublisher: boolean;
-  readonly version: string;
-  readonly availableVersions: readonly string[];
-  readonly description: string;
-  readonly readmeMarkdown: string;
-  readonly changelogMarkdown: string;
-  readonly categories: readonly string[];
-  readonly registry: 'openVsx' | 'devCommander' | 'private';
-  readonly downloads: number;
-  readonly rating: number;
-  readonly updatedAt: string;
-  readonly engineRequirement: string;
-  readonly sha256: string;
-  readonly permissions: readonly string[];
-}
-
-interface RustMarketplaceSearchResult {
-  readonly items: readonly RustMarketplaceListing[];
-  readonly totalCount: number;
-}
-
-interface RustInstalledPackageLock {
-  readonly id: string;
-  readonly version: string;
-  readonly pinned: boolean;
-  readonly sha256: string;
-  readonly previousVersion?: string | null;
-  readonly approvedPermissions: readonly string[];
-}
-
-interface RustInstalledVsixResult {
-  readonly lock: RustInstalledPackageLock;
-  readonly installDir: string;
-  readonly extractedFiles: readonly string[];
-  readonly bytesDownloaded: number;
-}
-
-interface RustSandboxHostState {
-  readonly extensionId: string;
-  readonly commands: readonly { readonly id: string; readonly title: string }[];
-  readonly statusBarItems: readonly { readonly id: string; readonly text: string }[];
-  readonly editorDecorations: readonly {
-    readonly filePath: string;
-    readonly line: number;
-    readonly message: string;
-  }[];
-  readonly fuelConsumed: number;
-  readonly memoryUsedBytes: number;
-}
-
-interface RustWasmSecurityProbeResult {
-  readonly extensionId: string;
-  readonly ok: boolean;
-  readonly blockedReason?: string | null;
-  readonly fuelConsumed: number;
-  readonly fuelLimit: number;
-  readonly durationMs: number;
-}
 
 function mapMarketplaceCategoryToRust(cat: MarketplaceCategory): string | null {
   switch (cat) {
@@ -4615,111 +4266,6 @@ export class TauriMarketplaceBackend implements MarketplaceBackendApi {
       ),
     };
   }
-}
-
-interface RustSshHostConfig {
-  readonly alias: string;
-  readonly hostName?: string | null;
-  readonly user?: string | null;
-  readonly port?: number | null;
-  readonly identityFile?: string | null;
-  readonly proxyJump?: string | null;
-  readonly forwardAgent: boolean;
-  readonly localForwards: readonly string[];
-  readonly remoteForwards: readonly string[];
-}
-
-interface RustSftpEntry {
-  readonly name: string;
-  readonly path: string;
-  readonly isDir: boolean;
-  readonly sizeBytes: number;
-  readonly permissions: string;
-  readonly modifiedMs: number;
-}
-
-interface RustActiveSshTunnelInfo {
-  readonly id: string;
-  readonly hostAlias: string;
-  readonly kind: 'local' | 'remote' | 'dynamicSocks';
-  readonly localPort: number;
-  readonly remoteTarget: string;
-  readonly active: boolean;
-}
-
-interface RustDevContainerConfig {
-  readonly name: string;
-  readonly image?: string | null;
-  readonly dockerComposeFile: readonly string[];
-  readonly service?: string | null;
-  readonly workspaceFolder?: string | null;
-  readonly forwardPorts: readonly number[];
-  readonly postCreateCommand?: string | null;
-  readonly sourcePath?: string | null;
-}
-
-interface RustKubeConfigSummary {
-  readonly currentContext?: string | null;
-  readonly contexts: readonly {
-    readonly name: string;
-    readonly cluster: string;
-    readonly namespace: string;
-    readonly user: string;
-    readonly isProduction: boolean;
-  }[];
-  readonly clusters: readonly { readonly name: string; readonly server: string }[];
-}
-
-interface RustK8sPodInfo {
-  readonly name: string;
-  readonly namespace: string;
-  readonly status: string;
-  readonly ready: string;
-  readonly restarts: number;
-  readonly cpu: string;
-  readonly memory: string;
-  readonly age: string;
-  readonly node: string;
-  readonly containers: readonly string[];
-  readonly ports?: readonly number[];
-}
-
-interface RustK8sWorkloadInfo {
-  readonly kind: string;
-  readonly name: string;
-  readonly namespace: string;
-  readonly desiredReplicas: number;
-  readonly readyReplicas: number;
-  readonly image: string;
-  readonly age: string;
-  readonly ports?: readonly number[];
-}
-
-interface RustK8sServiceInfo {
-  readonly name: string;
-  readonly namespace: string;
-  readonly serviceType: string;
-  readonly clusterIp: string;
-  readonly ports: readonly string[];
-}
-
-interface RustK8sSecretEntry {
-  readonly name: string;
-  readonly namespace: string;
-  readonly secretType: string;
-  readonly data: Readonly<Record<string, string>>;
-  readonly masked: boolean;
-  readonly age: string;
-}
-
-interface RustHelmReleaseInfo {
-  readonly name: string;
-  readonly namespace: string;
-  readonly chart: string;
-  readonly appVersion: string;
-  readonly revision: number;
-  readonly status: string;
-  readonly updated: string;
 }
 
 function mapUiHostToRust(host: SshHostItem): RustSshHostConfig {
@@ -5243,53 +4789,6 @@ export class TauriRemoteK8sBackend implements RemoteK8sBackendApi {
   }
 }
 
-interface RustCollabParticipant {
-  readonly id: string;
-  readonly siteId: number;
-  readonly name: string;
-  readonly role: 'host' | 'readWrite' | 'readOnly';
-  readonly permissions: {
-    readonly canEdit: boolean;
-    readonly canRunTerminal: boolean;
-    readonly canControlDebugger: boolean;
-  };
-  readonly colorToken: string;
-  readonly fingerprint: string;
-}
-
-interface RustCollabPresence {
-  readonly participantId: string;
-  readonly filePath: string;
-  readonly line: number;
-  readonly column: number;
-  readonly selectionEndCol?: number | null;
-}
-
-interface RustCollabChatMessage {
-  readonly id: string;
-  readonly senderId: string;
-  readonly senderName: string;
-  readonly text: string;
-  readonly codeRef?: string | null;
-  readonly timestampMs: number;
-}
-
-interface RustCollabSnapshot {
-  readonly sessionId: string;
-  readonly inviteToken: string;
-  readonly active: boolean;
-  readonly participants: readonly RustCollabParticipant[];
-  readonly pendingRequests: readonly {
-    readonly requestId: string;
-    readonly guestName: string;
-    readonly fingerprint: string;
-    readonly requestedRole: 'host' | 'readWrite' | 'readOnly';
-    readonly requestedAtMs: number;
-  }[];
-  readonly presences: readonly RustCollabPresence[];
-  readonly chat: readonly RustCollabChatMessage[];
-}
-
 function mapRustCollabRole(role: 'host' | 'readWrite' | 'readOnly'): CollabRole {
   return role;
 }
@@ -5389,13 +4888,6 @@ function mapRustCollabSnapshot(snap: RustCollabSnapshot): CollabBackendSnapshot 
     pendingRequests: pending,
     chat: snap.chat.map(mapRustCollabChat),
   };
-}
-
-interface RustCollabLiveEvent {
-  readonly event: 'snapshot' | 'ops' | 'presence' | 'chat' | 'spotlight' | 'error' | 'ended';
-  readonly snapshot?: RustCollabSnapshot;
-  readonly message?: RustCollabChatMessage | string;
-  readonly reason?: string;
 }
 
 function mapRustCollabEvent(raw: RustCollabLiveEvent): CollabBackendEvent {

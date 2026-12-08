@@ -1,0 +1,1574 @@
+//! Rust -> TypeScript IPC contract generator (`export_ipc_types`).
+//!
+//! Exports:
+//! 1. Versioned TypeScript definitions generated directly from Rust `#[derive(ts_rs::TS)]`
+//!    DTOs and `command_manifest::APP_COMMANDS` (`--out-ts`).
+//! 2. Real Rust `serde_json`-serialized request/response fixtures for every IDE domain
+//!    backend (`--out-fixtures`) so Vitest contract tests validate actual Rust wire JSON
+//!    against the generated TypeScript types and `Tauri*Backend` mappers.
+
+use dev_commander_ide_lib::ipc_dtos::{
+    ArchRulesCheckResult, BufferSummaryDto, WasmSecurityProbeResult, WorkspaceSsrMatch,
+};
+use serde_json::{Value, json};
+use std::any::TypeId;
+use std::collections::{BTreeMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use ts_rs::{Config, TS, TypeVisitor};
+
+include!("../command_manifest.rs");
+
+struct TypeCollector {
+    cfg: Config,
+    decls: BTreeMap<String, (TypeId, String)>,
+    visited: HashSet<TypeId>,
+    collision_error: Option<String>,
+}
+
+impl TypeCollector {
+    fn new() -> Self {
+        Self {
+            cfg: Config::new().with_large_int("number"),
+            decls: BTreeMap::new(),
+            visited: HashSet::new(),
+            collision_error: None,
+        }
+    }
+
+    fn register<T: TS + 'static + ?Sized>(&mut self) {
+        self.visit::<T>();
+    }
+}
+
+impl TypeVisitor for TypeCollector {
+    fn visit<T: TS + 'static + ?Sized>(&mut self) {
+        if self.collision_error.is_some() {
+            return;
+        }
+        let tid = TypeId::of::<T>();
+        if !self.visited.insert(tid) {
+            return;
+        }
+        T::visit_dependencies(self);
+        T::visit_generics(self);
+        if T::output_path().is_some() {
+            let name = T::ident(&self.cfg);
+            let decl = T::decl(&self.cfg);
+            if let Some((existing_tid, existing_decl)) = self.decls.get(&name) {
+                if *existing_tid != tid && *existing_decl != decl {
+                    self.collision_error = Some(format!(
+                        "Duplicate TypeScript type name `{name}` with conflicting declarations from two distinct Rust types. Add #[ts(rename = \"...\")] to disambiguate."
+                    ));
+                }
+            } else {
+                self.decls.insert(name, (tid, decl));
+            }
+        }
+    }
+}
+
+fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
+    let mut c = TypeCollector::new();
+
+    // 1. IdeBackendApi / Core / Settings / Layout / Keymap / Workspace / Search / Packages
+    c.register::<dc_core::AppInfo>();
+    c.register::<dc_core::ThemeDescriptor>();
+    c.register::<dc_core::WorkspaceLayout>();
+    c.register::<dc_core::KeymapConfig>();
+    c.register::<dc_core::KeymapConflict>();
+    c.register::<dc_core::WorkspaceState>();
+    c.register::<dc_core::WorkspaceSearchHit>();
+    c.register::<dc_core::ReplaceSummary>();
+    c.register::<dc_core::WorkspaceFileEntry>();
+    c.register::<dc_core::BookmarkEntry>();
+    c.register::<dc_core::WorkspacePackagesReport>();
+    c.register::<dc_core::GeneratedFile>();
+    c.register::<dc_core::HistorySnapshot>();
+
+    // 2. Super-Editor
+    c.register::<BufferSummaryDto>();
+    c.register::<dc_editor_core::SearchMatch>();
+    c.register::<dc_editor_core::SsrMatch>();
+
+    // 3. File-Compare / Diff
+    c.register::<dc_diff::FullDiffResult>();
+    c.register::<dc_diff::MergeResult>();
+    c.register::<dc_diff::DirDiffEntry>();
+
+    // 4. Git-Browser
+    c.register::<dc_git::GitStatusSummary>();
+    c.register::<dc_git::CommitGraphRow>();
+    c.register::<dc_git::BranchRef>();
+    c.register::<dc_git::WorktreeInfo>();
+
+    // 5. Shell Console
+    c.register::<dc_shell::ShellProfile>();
+    c.register::<dc_shell::ShellSessionInfo>();
+    c.register::<dc_shell::ShellOutputChunk>();
+
+    // 6. Docker
+    c.register::<dc_docker::DaemonStatus>();
+    c.register::<dc_docker::ContainerInfo>();
+    c.register::<dc_docker::ComposeProject>();
+    c.register::<dc_docker::RegistryConfig>();
+
+    // 7. LSP
+    c.register::<dc_lsp::DetectedServer>();
+    c.register::<dc_lsp::LspServerStatus>();
+    c.register::<dc_lsp::LspDiagnostic>();
+    c.register::<dc_lsp::LspLocation>();
+
+    // 8. SQL / Database
+    c.register::<dc_sql::ConnectionTestResult>();
+    c.register::<dc_sql::DatabaseSchema>();
+    c.register::<dc_sql::QueryResult>();
+
+    // 9. AI Providers & AI Agent
+    c.register::<dc_ai::ProviderCredentialStatus>();
+    c.register::<dc_ai::CliAgentProfile>();
+    c.register::<dc_ai::DiscoveredModelsResult>();
+    c.register::<dc_ai::InlineCodeResult>();
+    c.register::<dc_ai::SandboxStatus>();
+    c.register::<dc_ai::AiCodeReviewFinding>();
+    c.register::<dc_ai::AiChangeSet>();
+    c.register::<dc_ai::AgentCheckpoint>();
+    c.register::<dc_ai::AgentPlanStep>();
+    c.register::<dc_ai::AgentToolCall>();
+
+    // 10. Debug
+    c.register::<dc_debug::DetectedDebugAdapter>();
+    c.register::<dc_debug::DebugSessionSnapshot>();
+    c.register::<dc_debug::DebugVariable>();
+    c.register::<dc_debug::OsProcessInfo>();
+
+    // 11. Test Runner
+    c.register::<dc_test::TestDiscoveryResult>();
+    c.register::<dc_test::TestRunSummary>();
+    c.register::<dc_test::CoverageReport>();
+
+    // 12. HTTP Client & API Explorer
+    c.register::<dc_http::HttpDocument>();
+    c.register::<dc_http::HttpResponseData>();
+    c.register::<dc_http::HttpHistoryEntry>();
+    c.register::<dc_http::ApiExplorerTree>();
+
+    // 13. Extensions & Marketplace
+    c.register::<dc_ext::InstalledExtension>();
+    c.register::<dc_ext::MarketplaceListing>();
+    c.register::<dc_ext::MarketplaceSearchResult>();
+    c.register::<dc_ext::InstalledPackageLock>();
+    c.register::<dc_ext::InstalledVsixResult>();
+    c.register::<dc_ext::SandboxHostState>();
+    c.register::<WasmSecurityProbeResult>();
+
+    // 14. Security Center & Diagnostics
+    c.register::<dc_core::WorkspaceTrustState>();
+    c.register::<dc_core::TrustDecision>();
+    c.register::<dc_core::TrustPromptState>();
+    c.register::<dc_core::SecretFinding>();
+    c.register::<dc_core::DependencyVulnerability>();
+    c.register::<dc_core::DependencyAuditReport>();
+    c.register::<dc_core::ProcessResourceSnapshot>();
+    c.register::<dc_core::LogEntry>();
+    c.register::<dc_core::RecoveryBufferEntry>();
+    c.register::<dc_core::BackupGenerationEntry>();
+    c.register::<dc_core::EnvProfile>();
+    c.register::<dc_core::DiscoveredBuildTarget>();
+
+    // 15. Code Analysis & Indexer
+    c.register::<dc_index::IndexStats>();
+    c.register::<dc_index::IndexProgressEvent>();
+    c.register::<dc_index::SymbolQueryHit>();
+    c.register::<dc_index::FullTextQueryHit>();
+    c.register::<dc_index::FileMetricsSummary>();
+    c.register::<dc_index::CodeCloneGroup>();
+    c.register::<dc_index::DeadCodeIssue>();
+
+    // 16. Architecture
+    c.register::<dc_arch::ArchGraphReport>();
+    c.register::<dc_arch::ImpactAnalysisReport>();
+    c.register::<ArchRulesCheckResult>();
+
+    // 17. Productivity
+    c.register::<dc_core::ScratchFileEntry>();
+    c.register::<dc_core::TodoEntry>();
+    c.register::<WorkspaceSsrMatch>();
+    c.register::<dc_core::SafeMovePreview>();
+
+    // 18. Workbench Services
+    c.register::<dc_core::WorkspaceTask>();
+    c.register::<dc_core::ListeningPortInfo>();
+    c.register::<dc_core::ProfileStoreState>();
+
+    // 19. Web Studio / DevTools
+    c.register::<dc_devtools::DevToolsSnapshot>();
+    c.register::<dc_devtools::DomNodeSnapshot>();
+    c.register::<dc_devtools::CdpStreamMessage>();
+    c.register::<dc_devtools::CdpTargetInfo>();
+    c.register::<dc_devtools::CdpEvalResult>();
+
+    // 20. Profiler
+    c.register::<dc_profile::HeapSnapshotDeltaRow>();
+    c.register::<dc_profile::IdeSelfProfileReport>();
+
+    // 21. Remote & Kubernetes
+    c.register::<dc_remote::SshHostConfig>();
+    c.register::<dc_remote::SftpEntry>();
+    c.register::<dc_remote::ActiveSshTunnelInfo>();
+    c.register::<dc_remote::DevContainerConfig>();
+    c.register::<dc_k8s::KubeConfigSummary>();
+    c.register::<dc_k8s::K8sPodInfo>();
+    c.register::<dc_k8s::K8sWorkloadInfo>();
+    c.register::<dc_k8s::K8sServiceInfo>();
+    c.register::<dc_k8s::K8sSecretEntry>();
+    c.register::<dc_k8s::HelmReleaseInfo>();
+
+    // 22. Live Share / Collaboration
+    c.register::<dc_collab::CollabParticipant>();
+    c.register::<dc_collab::RemotePresence>();
+    c.register::<dc_collab::CollabChatMessage>();
+    c.register::<dc_collab::CollabSessionSnapshot>();
+    c.register::<dc_collab::CollabLiveEvent>();
+
+    if let Some(err) = c.collision_error {
+        return Err(err);
+    }
+
+    Ok(c.decls.into_iter().map(|(k, (_, v))| (k, v)).collect())
+}
+
+fn rewrite_simple_array_syntax(input: &str) -> String {
+    // Convert simple `Array<Ident>` (without nested `<` or spaces) to `Ident[]`
+    // so generated types satisfy `@typescript-eslint/array-type`.
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if input[i..].starts_with("Array<") {
+            let start = i + 6;
+            let mut depth = 1usize;
+            let mut j = start;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner_raw = &input[start..j - 1];
+                let inner = rewrite_simple_array_syntax(inner_raw);
+                let is_simple = !inner.contains('|')
+                    && !inner.contains('&')
+                    && !inner.contains('{')
+                    && !inner.contains(' ')
+                    && !inner.contains(',');
+                if is_simple {
+                    out.push_str(&inner);
+                    out.push_str("[]");
+                } else {
+                    out.push('(');
+                    out.push_str(&inner);
+                    out.push_str(")[]");
+                }
+                i = j;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn to_exported_decl(raw_decl: &str) -> String {
+    let normalized = rewrite_simple_array_syntax(raw_decl.trim());
+    let body = normalized.strip_prefix("export ").unwrap_or(&normalized);
+    // Convert plain struct object declarations `type Foo = { ... };` (without top-level union `|`)
+    // to `export interface Foo { ... }` so output satisfies `@typescript-eslint/consistent-type-definitions`.
+    if let Some(rest) = body.strip_prefix("type ")
+        && let Some((name, rhs)) = rest.split_once(" = ")
+    {
+        let rhs_trimmed = rhs.trim();
+        let rhs_no_semi = rhs_trimmed.strip_suffix(';').unwrap_or(rhs_trimmed).trim();
+        if rhs_no_semi.starts_with('{') && rhs_no_semi.ends_with('}') {
+            // Check whether closing brace at end matches opening brace at index 0
+            let mut depth = 0usize;
+            let mut closes_at_end = true;
+            for (idx, b) in rhs_no_semi.bytes().enumerate() {
+                match b {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && idx + 1 < rhs_no_semi.len() {
+                            closes_at_end = false;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if closes_at_end {
+                return format!("export interface {} {}", name.trim(), rhs_no_semi);
+            }
+        }
+    }
+    format!("export {body}")
+}
+
+fn render_typescript(decls: &BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "// AUTO-GENERATED BY `cargo run -p dev-commander-ide --bin export_ipc_types` — DO NOT EDIT MANUALLY.\n",
+    );
+    out.push_str("// Source of truth: Rust `#[derive(ts_rs::TS)]` DTOs + `command_manifest::APP_COMMANDS`.\n");
+    out.push_str(
+        "// Run `pnpm ipc:types:generate` after changing Rust IPC structs or command names.\n\n",
+    );
+
+    // Emit command name union + const array from APP_COMMANDS
+    out.push_str("export const IDE_IPC_COMMANDS = [\n");
+    for cmd in APP_COMMANDS {
+        out.push_str(&format!("  '{cmd}',\n"));
+    }
+    out.push_str("] as const;\n\n");
+    out.push_str("export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];\n\n");
+
+    // Emit JsonValue alias if referenced by any ts-rs declaration
+    if decls.values().any(|d| d.contains("JsonValue")) && !decls.contains_key("JsonValue") {
+        out.push_str(
+            "export type JsonValue = number | string | boolean | JsonValue[] | Record<string, JsonValue | undefined> | null;\n\n",
+        );
+    }
+
+    for decl in decls.values() {
+        out.push_str(&to_exported_decl(decl));
+        out.push_str("\n\n");
+    }
+
+    out
+}
+
+fn ser<T: serde::Serialize>(val: &T) -> Result<Value, String> {
+    serde_json::to_value(val).map_err(|err| format!("failed to serialize contract fixture: {err}"))
+}
+
+fn build_contract_fixtures() -> Result<Value, String> {
+    // 1. IdeBackendApi (Core)
+    let app_info = dc_core::AppInfo {
+        name: "Dev Commander".to_string(),
+        version: "1.0.0".to_string(),
+        os: "macos".to_string(),
+        arch: "aarch64".to_string(),
+        tauri_version: "2.13.0".to_string(),
+    };
+    let theme = dc_core::builtin_themes()
+        .into_iter()
+        .next()
+        .ok_or_else(|| "builtin_themes() returned empty list".to_string())?;
+    let layout = dc_core::WorkspaceLayout::default();
+    let keymap = dc_core::KeymapConfig::default();
+
+    // 2. Editor
+    let buffer_summary = BufferSummaryDto {
+        id: "buf-1".to_string(),
+        title: "math.ts".to_string(),
+        path: Some("/workspace/src/math.ts".to_string()),
+        language: dc_editor_core::LanguageId::TypeScript,
+        dirty: false,
+        line_count: 12,
+        line_ending: dc_editor_core::LineEnding::Lf,
+        encoding: dc_editor_core::EncodingKind::Utf8,
+        indent_style: dc_editor_core::IndentStyle {
+            use_tabs: false,
+            size: 2,
+        },
+        read_only: false,
+        truncated: false,
+        large_file_warning: None,
+    };
+
+    // 3. Diff
+    let diff_result = dc_diff::compute_diff(
+        "const a = 1;\nconst b = 2;\n",
+        "const a = 1;\nconst b = 3;\n",
+        &dc_diff::DiffOptions::default(),
+    );
+    let merge_result = dc_diff::merge_three_way("a\nb\n", "a\nleft\n", "a\nright\n");
+
+    // 4. Git
+    let git_status = dc_git::GitStatusSummary {
+        branch: Some("main".to_string()),
+        head_hash: Some("abcdef1234567890".to_string()),
+        detached: false,
+        ahead: 1,
+        behind: 0,
+        files: vec![dc_git::WorkingTreeFile {
+            path: "src/math.ts".to_string(),
+            old_path: None,
+            status: dc_git::FileStatusKind::Modified,
+            staged: true,
+            unstaged: false,
+        }],
+        has_conflicts: false,
+    };
+
+    // 5. Shell
+    let shell_profile = dc_shell::ShellProfile {
+        id: "zsh".to_string(),
+        label: "Zsh".to_string(),
+        kind: dc_shell::ShellKind::Shell,
+        command: "/bin/zsh".to_string(),
+        args: vec!["-l".to_string()],
+        available: true,
+        custom: false,
+        env: None,
+    };
+    let shell_session = dc_shell::ShellSessionInfo {
+        session_id: "sess-1".to_string(),
+        profile_id: "zsh".to_string(),
+        command: "/bin/zsh".to_string(),
+        cwd: "/workspace".to_string(),
+        cols: 120,
+        rows: 32,
+        pid: Some(4242),
+    };
+
+    // 6. Workspace
+    let workspace_state = dc_core::WorkspaceState {
+        open_projects: vec![dc_core::ProjectMetadata {
+            id: "proj-1".to_string(),
+            name: "sample".to_string(),
+            root_path: "/workspace/sample".to_string(),
+            monogram: "SA".to_string(),
+            accent_color: "#4a88ff".to_string(),
+            marks: BTreeMap::new(),
+        }],
+        active_project_id: Some("proj-1".to_string()),
+        recent_projects: Vec::new(),
+    };
+
+    // 7. Workspace Search
+    let search_hit = dc_core::WorkspaceSearchHit {
+        file_path: "/workspace/src/math.ts".to_string(),
+        rel_path: "src/math.ts".to_string(),
+        line_number: 3,
+        column: 17,
+        end_column: 20,
+        line_text: "export function add(a: number, b: number): number {".to_string(),
+        matched_text: "add".to_string(),
+    };
+
+    // 8. Workspace Packages
+    let packages_report = dc_core::WorkspacePackagesReport {
+        package_manager: dc_core::PackageManagerKind::Pnpm,
+        is_monorepo: true,
+        workspace_globs: vec!["packages/*".to_string()],
+        packages: Vec::new(),
+    };
+
+    // 9. Docker
+    let docker_daemon = dc_docker::DaemonStatus {
+        available: true,
+        runtime: dc_docker::DaemonRuntime::DockerDesktop,
+        socket_path: Some("/var/run/docker.sock".to_string()),
+        version: Some("27.1.0".to_string()),
+        message: "Docker daemon ready".to_string(),
+    };
+    let docker_container = dc_docker::ContainerInfo {
+        id: "abcdef1234567890".to_string(),
+        short_id: "abcdef123456".to_string(),
+        name: "pg-dev".to_string(),
+        image: "postgres:16".to_string(),
+        state: dc_docker::ContainerState::Running,
+        status: "Up 2 minutes".to_string(),
+        ports: vec!["5432/tcp".to_string()],
+        created_at: "2026-12-08T12:00:00Z".to_string(),
+        compose_project: Some("dev".to_string()),
+        compose_service: Some("db".to_string()),
+    };
+
+    // 10. LSP
+    let lsp_status = dc_lsp::LspServerStatus {
+        kind: dc_lsp::LspServerKind::RustAnalyzer,
+        name: "rust-analyzer".to_string(),
+        state: dc_lsp::LspServerState::Ready,
+        binary_path: Some("/usr/local/bin/rust-analyzer".to_string()),
+        workspace_root: Some("/workspace".to_string()),
+        progress: None,
+        message: Some("Ready".to_string()),
+        restart_count: 0,
+    };
+    let lsp_diagnostic = dc_lsp::LspDiagnostic {
+        uri: "file:///workspace/src/lib.rs".to_string(),
+        range: dc_lsp::LspRange {
+            start: dc_lsp::LspPosition {
+                line: 2,
+                character: 4,
+            },
+            end: dc_lsp::LspPosition {
+                line: 2,
+                character: 12,
+            },
+        },
+        severity: dc_lsp::DiagnosticSeverity::Error,
+        code: Some("E0308".to_string()),
+        source: Some("rustc".to_string()),
+        message: "mismatched types".to_string(),
+        tags: Vec::new(),
+    };
+
+    // 11. Database / SQL
+    let sql_test = dc_sql::ConnectionTestResult {
+        ok: true,
+        dialect: dc_sql::SqlDialect::Sqlite,
+        server_version: Some("3.46.0".to_string()),
+        elapsed_ms: 4,
+        message: "Connected".to_string(),
+        warnings: Vec::new(),
+    };
+    let sql_query = dc_sql::QueryResult {
+        columns: vec!["id".to_string(), "name".to_string()],
+        rows: vec![vec![
+            dc_sql::SqlCellValue::Integer(1),
+            dc_sql::SqlCellValue::Text("alpha".to_string()),
+        ]],
+        total_rows_returned: 1,
+        truncated: false,
+        elapsed_ms: 2,
+        affected_rows: 0,
+    };
+
+    // 12. AI Providers
+    let ai_provider = dc_ai::ProviderCredentialStatus {
+        id: "local-ollama".to_string(),
+        kind: dc_ai::AiProviderKind::LocalOpenAi,
+        label: "Local Ollama".to_string(),
+        model: "qwen2.5-coder:14b".to_string(),
+        base_url: "http://127.0.0.1:11434".to_string(),
+        api_key_env_var: None,
+        enabled: true,
+        has_credentials: true,
+        ready: true,
+        credential_source: "local".to_string(),
+        capabilities: dc_ai::AiProviderKind::LocalOpenAi.capabilities(),
+    };
+
+    // 13. AI Agent
+    let ai_review_finding = dc_ai::AiCodeReviewFinding {
+        id: "rev-1".to_string(),
+        file_path: "src/lib.rs".to_string(),
+        line: 14,
+        category: dc_ai::ReviewCategory::Security,
+        severity: dc_ai::ReviewSeverity::High,
+        title: "Validate path confinement".to_string(),
+        message: "Resolve relative path against workspace root before writing.".to_string(),
+        suggested_fix: Some("resolve_confined_path(root, target)?".to_string()),
+        dismissed: false,
+    };
+    let ai_sandbox = dc_ai::SandboxStatus {
+        available: true,
+        backend: dc_ai::SandboxBackendKind::MacOsSeatbelt,
+        label: "macOS Seatbelt (sandbox-exec)".to_string(),
+        isolates_filesystem: true,
+        isolates_network: true,
+        detail: "Seatbelt active".to_string(),
+    };
+
+    // 14. Debug
+    let debug_adapter = dc_debug::DetectedDebugAdapter {
+        kind: dc_debug::DebugAdapterKind::Node,
+        name: "js-debug".to_string(),
+        command: PathBuf::from("/usr/local/bin/node"),
+        args: vec!["dapDebugServer.js".to_string()],
+        source: dc_debug::AdapterDiscoverySource::SystemPath,
+        available: true,
+        description: Some("Node.js DAP adapter".to_string()),
+    };
+
+    // 15. Test Runner
+    let test_discovery = dc_test::TestDiscoveryResult {
+        workspace_root: "/workspace".to_string(),
+        frameworks: vec![dc_test::DetectedFramework {
+            framework: dc_test::TestFramework::Vitest,
+            config_path: "vitest.config.ts".to_string(),
+            root_dir: "/workspace".to_string(),
+        }],
+        roots: Vec::new(),
+        total_files: 1,
+        total_suites: 1,
+        total_tests: 2,
+    };
+    let test_summary = dc_test::TestRunSummary {
+        run_id: "run-1".to_string(),
+        framework: Some(dc_test::TestFramework::Vitest),
+        total: 2,
+        passed: 2,
+        failed: 0,
+        skipped: 0,
+        errors: 0,
+        duration_ms: 145,
+        cancelled: false,
+    };
+
+    // 16. HTTP Client
+    let http_doc = dc_http::parse_http_document(
+        "### Health\nGET http://127.0.0.1:8080/health\nAccept: application/json\n",
+    );
+
+    // 17. Extensions
+    let ext_installed = dc_ext::InstalledExtension {
+        manifest: dc_ext::ExtensionManifest {
+            id: "acme.lang-pack".to_string(),
+            name: "Lang Pack".to_string(),
+            version: "1.0.0".to_string(),
+            publisher: "acme".to_string(),
+            description: "Language support".to_string(),
+            license: "MIT".to_string(),
+            icon: None,
+            readme_path: None,
+            categories: vec!["Programming Languages".to_string()],
+            engines: dc_ext::ExtensionEngines {
+                dev_commander: ">=1.0.0".to_string(),
+            },
+            permissions: vec![dc_ext::ExtensionPermission::WorkspaceRead],
+            contributes: dc_ext::ExtensionContributes::default(),
+        },
+        source: dc_ext::ExtensionSource::BuiltIn,
+        enabled: true,
+        install_dir: Some("/extensions/acme.lang-pack".to_string()),
+        readme_markdown: None,
+        issues: Vec::new(),
+        valid: true,
+    };
+
+    // 18. Security Center
+    let trust_state = dc_core::WorkspaceTrustState {
+        trusted_folders: vec!["/workspace/trusted".to_string()],
+        restricted_folders: vec!["/workspace/untrusted".to_string()],
+        trust_all: false,
+    };
+    let secret_finding = dc_core::SecretFinding {
+        file_path: "src/config.ts".to_string(),
+        line: 5,
+        column: 12,
+        rule_id: "aws-access-key".to_string(),
+        description: "AWS Access Key ID".to_string(),
+        severity: dc_core::VulnerabilitySeverity::High,
+        redacted_preview: "AKIA************MPLE".to_string(),
+    };
+    let dep_audit = dc_core::DependencyAuditReport {
+        vulnerabilities: vec![dc_core::DependencyVulnerability {
+            package_name: "demo-pkg".to_string(),
+            installed_version: "1.0.0".to_string(),
+            advisory_id: "GHSA-0000-0000-0000".to_string(),
+            title: "Prototype pollution".to_string(),
+            severity: dc_core::VulnerabilitySeverity::High,
+            fixed_version: Some("1.0.1".to_string()),
+            url: Some("https://github.com/advisories/GHSA-0000-0000-0000".to_string()),
+            source: "pnpm-audit".to_string(),
+            license: Some("MIT".to_string()),
+        }],
+        tools_executed: vec!["pnpm audit".to_string()],
+        warnings: Vec::new(),
+        offline_or_unavailable: false,
+    };
+    let process_snapshot = dc_core::ProcessResourceSnapshot {
+        pid: 1234,
+        name: "dev-commander-ide".to_string(),
+        subsystem: "ide".to_string(),
+        cpu_percent: 2.5,
+        rss_kb: 131_072,
+        uptime_secs: 60,
+        command: "dev-commander-ide".to_string(),
+    };
+    let log_entry = dc_core::LogEntry {
+        timestamp_ms: 1_733_500_000_000,
+        level: dc_core::LogLevel::Info,
+        subsystem: "security".to_string(),
+        message: "Workspace trust verified".to_string(),
+    };
+    let recovery_entry = dc_core::RecoveryBufferEntry {
+        buffer_id: "buf-rec-1".to_string(),
+        file_path: Some("/workspace/src/app.ts".to_string()),
+        title: "app.ts".to_string(),
+        is_untitled: false,
+        content: "export const recovered = true;\n".to_string(),
+        encoding: "utf-8".to_string(),
+        cursor_line: 1,
+        cursor_col: 1,
+        saved_at_ms: 1_733_500_000_000,
+        content_sha256: "abcdef0123456789".to_string(),
+    };
+    let backup_entry = dc_core::BackupGenerationEntry {
+        id: "bk-1".to_string(),
+        created_at_ms: 1_733_500_000_000,
+        label: "Pre-upgrade".to_string(),
+        files: vec!["settings.json".to_string()],
+        total_bytes: 2048,
+        backup_dir: "/tmp/backups/bk-1".to_string(),
+    };
+    let env_profile = dc_core::EnvProfile {
+        name: ".env.local".to_string(),
+        source_file: Some("/workspace/.env.local".to_string()),
+        entries: vec![dc_core::EnvVarEntry {
+            key: "API_TOKEN".to_string(),
+            value: "secret-value".to_string(),
+            display_value: "******".to_string(),
+            is_secret: true,
+            line: 1,
+            comment: None,
+        }],
+    };
+    let build_target = dc_core::DiscoveredBuildTarget {
+        id: "make:build".to_string(),
+        name: "make build".to_string(),
+        system: dc_core::BuildSystemKind::Make,
+        command: "make".to_string(),
+        args: vec!["build".to_string()],
+        source_file: "Makefile".to_string(),
+        line: 1,
+        description: Some("Build workspace".to_string()),
+        problem_matcher: "$gcc".to_string(),
+    };
+
+    // 19. Code Analysis
+    let file_metrics = dc_index::FileMetricsSummary {
+        rel_path: "src/math.ts".to_string(),
+        language: "typescript".to_string(),
+        total_lines: 20,
+        sloc: 16,
+        comment_lines: 2,
+        blank_lines: 2,
+        class_count: 0,
+        function_count: 1,
+        avg_cyclomatic: 1.0,
+        max_cyclomatic: 3,
+        avg_cognitive: 0.5,
+        max_cognitive: 2,
+        maintainability_index: 84.5,
+        functions: vec![dc_index::FunctionComplexityMetric {
+            name: "add".to_string(),
+            kind: "function".to_string(),
+            start_line: 1,
+            end_line: 5,
+            line_count: 5,
+            param_count: 2,
+            max_nesting: 1,
+            cyclomatic_complexity: 1,
+            cognitive_complexity: 0,
+        }],
+    };
+    let code_clone = dc_index::CodeCloneGroup {
+        id: "clone-1".to_string(),
+        clone_type: "Type-1".to_string(),
+        token_count: 42,
+        line_count: 6,
+        similarity: 0.98,
+        instances: vec![dc_index::CodeCloneInstance {
+            rel_path: "src/a.ts".to_string(),
+            start_line: 1,
+            end_line: 6,
+            snippet: "return a + b;".to_string(),
+        }],
+    };
+    let dead_code = dc_index::DeadCodeIssue {
+        kind: dc_index::DeadCodeIssueKind::UnusedExport,
+        rel_path: "src/unused.ts".to_string(),
+        symbol: Some("legacyHelper".to_string()),
+        line: 8,
+        message: "Exported symbol has no callers".to_string(),
+        confidence: 0.9,
+    };
+    let index_progress = dc_index::IndexProgressEvent {
+        phase: "scanning".to_string(),
+        processed_files: 5,
+        total_files: 10,
+        current_file: Some("src/math.ts".to_string()),
+        elapsed_ms: 42,
+    };
+
+    // 20. Architecture
+    let arch_report = dc_arch::ArchGraphReport {
+        level: dc_arch::ArchGraphLevel::Workspace,
+        layout: dc_arch::LayoutMode::Layered,
+        nodes: vec![dc_arch::ArchNode {
+            id: "pkg:ui-kit".to_string(),
+            label: "@dev-commander/ui-kit".to_string(),
+            kind: dc_arch::ArchNodeKind::WorkspacePackage,
+            group: "packages".to_string(),
+            path: Some("packages/ui-kit/package.json".to_string()),
+            line: Some(1),
+            language: Some("typescript".to_string()),
+            is_external: false,
+            is_test: false,
+            in_cycle: false,
+            x: 10.0,
+            y: 20.0,
+            layer: 0,
+            metadata: BTreeMap::new(),
+        }],
+        edges: Vec::new(),
+        cycles: Vec::new(),
+        coupling: Vec::new(),
+        violations: Vec::new(),
+    };
+
+    // 21. Productivity
+    let scratch_entry = dc_core::ScratchFileEntry {
+        name: "scratch-1.ts".to_string(),
+        path: "/tmp/scratches/scratch-1.ts".to_string(),
+        language: "typescript".to_string(),
+        byte_len: 32,
+        modified_ms: 1_733_500_000_000,
+    };
+    let todo_entry = dc_core::TodoEntry {
+        file_path: "src/app.ts".to_string(),
+        line: 9,
+        end_line: 9,
+        column: 3,
+        tag: "TODO".to_string(),
+        text: "Refactor helper".to_string(),
+        continuation_lines: Vec::new(),
+    };
+    let ssr_match = WorkspaceSsrMatch {
+        file_path: "/workspace/src/app.ts".to_string(),
+        match_item: dc_editor_core::SsrMatch {
+            file_path: Some("/workspace/src/app.ts".to_string()),
+            line: 4,
+            start_col: 3,
+            end_col: 20,
+            matched_text: "console.log(val)".to_string(),
+            captures: BTreeMap::from([("ARG".to_string(), "val".to_string())]),
+            replacement_preview: "logger.debug(val)".to_string(),
+        },
+    };
+    let safe_move = dc_core::SafeMovePreview {
+        old_path: "/workspace/src/old.ts".to_string(),
+        new_path: "/workspace/src/new.ts".to_string(),
+        edits: vec![dc_core::ImportUpdateEdit {
+            file_path: "/workspace/src/app.ts".to_string(),
+            rel_path: "src/app.ts".to_string(),
+            line: 1,
+            old_import: "./old".to_string(),
+            new_import: "./new".to_string(),
+            line_before: "import { x } from './old';".to_string(),
+            line_after: "import { x } from './new';".to_string(),
+        }],
+        affected_files: 1,
+        history_snapshot_ids: Vec::new(),
+    };
+
+    // 22. Workbench Services
+    let workspace_task = dc_core::WorkspaceTask {
+        id: "task-build".to_string(),
+        label: "Build".to_string(),
+        command: "pnpm".to_string(),
+        args: vec!["build".to_string()],
+        cwd: Some("/workspace".to_string()),
+        task_type: "shell".to_string(),
+        group: Some("build".to_string()),
+        is_background: false,
+        depends_on: Vec::new(),
+        problem_matcher: Vec::new(),
+        source: "tasks.json".to_string(),
+    };
+    let listening_port = dc_core::ListeningPortInfo {
+        port: 1460,
+        protocol: "tcp".to_string(),
+        address: "127.0.0.1".to_string(),
+        pid: Some(4321),
+        process_name: "node".to_string(),
+        url: "http://127.0.0.1:1460".to_string(),
+    };
+    let profile_store = dc_core::ProfileStoreState::default();
+
+    // 23. Web Studio / DevTools
+    let dom_node = dc_devtools::DomNodeSnapshot {
+        node_id: 1,
+        node_type: 1,
+        node_name: "DIV".to_string(),
+        local_name: "div".to_string(),
+        attributes: BTreeMap::from([("class".to_string(), "app".to_string())]),
+        node_value: String::new(),
+        children: Vec::new(),
+    };
+    let devtools_snapshot = dc_devtools::DevToolsSnapshot {
+        console_logs: vec![dc_devtools::ConsoleLogEntry {
+            id: "c-1".to_string(),
+            level: dc_devtools::ConsoleEntryLevel::Log,
+            text: "Booted".to_string(),
+            args: vec!["Booted".to_string()],
+            timestamp_ms: 1_733_500_000_000.0,
+            source_url: Some("http://127.0.0.1:41730/main.js".to_string()),
+            line_number: Some(12),
+            stack_trace: Vec::new(),
+        }],
+        network_requests: Vec::new(),
+        dom_document: Some(dom_node.clone()),
+        css_inspections: BTreeMap::new(),
+    };
+    let cdp_stream = dc_devtools::CdpStreamMessage {
+        kind: "event".to_string(),
+        method: "Runtime.consoleAPICalled".to_string(),
+        snapshot: devtools_snapshot.clone(),
+    };
+    let api_tree = dc_http::ApiExplorerTree {
+        kind: dc_http::ApiSpecKind::OpenApi3,
+        title: "Sample API".to_string(),
+        version: Some("1.0.0".to_string()),
+        base_url: Some("http://127.0.0.1:8080".to_string()),
+        security_schemes: BTreeMap::new(),
+        endpoints: vec![dc_http::ApiEndpointNode {
+            id: "get-health".to_string(),
+            method: "GET".to_string(),
+            path: "/health".to_string(),
+            operation_id: Some("getHealth".to_string()),
+            summary: Some("Health check".to_string()),
+            tags: vec!["system".to_string()],
+            parameters: Vec::new(),
+            request_body_content_type: None,
+            request_body_example: None,
+            graphql_operation: None,
+            security_schemes: Vec::new(),
+        }],
+    };
+
+    // 24. Profiler
+    let heap_delta = dc_profile::HeapSnapshotDeltaRow {
+        constructor_name: "Array".to_string(),
+        delta_objects: 50,
+        delta_shallow_bytes: 4096,
+        delta_retained_bytes: 8192,
+        is_suspected_leak: true,
+    };
+    let os_process = dc_debug::OsProcessInfo {
+        pid: 8888,
+        name: "node".to_string(),
+        command_line: "node src/debug-target.mjs".to_string(),
+        debug_port: Some(9229),
+        runtime: "node".to_string(),
+    };
+
+    // 25. Marketplace
+    let marketplace_listing = dc_ext::MarketplaceListing {
+        id: "rust-lang.rust-analyzer".to_string(),
+        name: "rust-analyzer".to_string(),
+        publisher: "rust-lang".to_string(),
+        verified_publisher: true,
+        version: "0.3.2000".to_string(),
+        available_versions: vec!["0.3.2000".to_string()],
+        description: "Rust language support".to_string(),
+        readme_markdown: "# rust-analyzer".to_string(),
+        changelog_markdown: String::new(),
+        categories: vec![dc_ext::MarketplaceCategory::Languages],
+        registry: dc_ext::RegistryKind::OpenVsx,
+        downloads: 1_000_000,
+        rating: 4.9,
+        updated_at: "2026-12-01".to_string(),
+        engine_requirement: ">=1.0.0".to_string(),
+        sha256: "0123456789abcdef".to_string(),
+        permissions: vec![dc_ext::ExtensionPermission::WorkspaceRead],
+    };
+    let marketplace_search = dc_ext::MarketplaceSearchResult {
+        items: vec![marketplace_listing.clone()],
+        total_count: 1,
+        page: 1,
+        page_size: 20,
+        has_more: false,
+    };
+    let package_lock = dc_ext::InstalledPackageLock {
+        id: "rust-lang.rust-analyzer".to_string(),
+        version: "0.3.2000".to_string(),
+        pinned: false,
+        sha256: "0123456789abcdef".to_string(),
+        previous_version: None,
+        previous_sha256: None,
+        approved_permissions: vec![dc_ext::ExtensionPermission::WorkspaceRead],
+    };
+    let vsix_result = dc_ext::InstalledVsixResult {
+        lock: package_lock.clone(),
+        install_dir: "/tmp/ext/rust-analyzer".to_string(),
+        extracted_files: vec!["package.json".to_string()],
+        bytes_downloaded: 1024,
+    };
+    let sandbox_host = dc_ext::SandboxHostState {
+        extension_id: "acme.wasm".to_string(),
+        commands: vec![dc_ext::RegisteredHostCommand {
+            id: "acme.hello".to_string(),
+            title: "Hello".to_string(),
+        }],
+        status_bar_items: vec![dc_ext::StatusBarItemState {
+            id: "acme.status".to_string(),
+            text: "OK".to_string(),
+            tooltip: Some("Extension healthy".to_string()),
+        }],
+        editor_decorations: vec![dc_ext::EditorDecorationState {
+            file_path: "src/app.ts".to_string(),
+            line: 1,
+            message: "hint".to_string(),
+            severity: "info".to_string(),
+        }],
+        read_files: BTreeMap::new(),
+        written_files: Vec::new(),
+        fetched_urls: Vec::new(),
+        spawned_processes: Vec::new(),
+        fuel_consumed: 120,
+        memory_used_bytes: 65_536,
+        diagnostics_log: Vec::new(),
+    };
+    let wasm_probe = WasmSecurityProbeResult {
+        extension_id: "acme.wasm".to_string(),
+        ok: false,
+        blocked_reason: Some("fuel exhausted".to_string()),
+        fuel_consumed: 500_000,
+        fuel_limit: 500_000,
+        duration_ms: 4,
+    };
+
+    // 26. Remote & Kubernetes
+    let ssh_host = dc_remote::SshHostConfig {
+        alias: "dev-box".to_string(),
+        host_name: Some("10.0.0.5".to_string()),
+        user: Some("dev".to_string()),
+        port: Some(22),
+        identity_file: Some("~/.ssh/id_ed25519".to_string()),
+        proxy_jump: None,
+        forward_agent: false,
+        local_forwards: Vec::new(),
+        remote_forwards: Vec::new(),
+    };
+    let sftp_entry = dc_remote::SftpEntry {
+        name: "src".to_string(),
+        path: "/home/dev/src".to_string(),
+        is_dir: true,
+        size_bytes: 4096,
+        permissions: "drwxr-xr-x".to_string(),
+        modified_ms: 1_733_500_000_000,
+    };
+    let ssh_tunnel = dc_remote::ActiveSshTunnelInfo {
+        id: "tun-1".to_string(),
+        host_alias: "dev-box".to_string(),
+        kind: dc_remote::SshTunnelKind::Local,
+        local_port: 5432,
+        remote_target: "127.0.0.1:5432".to_string(),
+        pid: Some(9001),
+        active: true,
+    };
+    let devcontainer = dc_remote::DevContainerConfig {
+        name: "Rust & Node".to_string(),
+        image: Some("mcr.microsoft.com/devcontainers/rust:1".to_string()),
+        build: None,
+        docker_compose_file: Vec::new(),
+        service: None,
+        workspace_folder: Some("/workspaces/app".to_string()),
+        forward_ports: vec![1460],
+        mounts: Vec::new(),
+        features: Vec::new(),
+        post_create_command: None,
+        post_start_command: None,
+        post_attach_command: None,
+        initialize_command: None,
+        on_create_command: None,
+        update_content_command: None,
+        remote_env: BTreeMap::new(),
+        run_args: Vec::new(),
+        source_path: Some(".devcontainer/devcontainer.json".to_string()),
+    };
+    let kube_summary = dc_k8s::KubeConfigSummary {
+        current_context: Some("staging".to_string()),
+        contexts: vec![dc_k8s::KubeContextInfo {
+            name: "staging".to_string(),
+            cluster: "staging-cluster".to_string(),
+            namespace: "default".to_string(),
+            user: "dev".to_string(),
+            is_production: false,
+        }],
+        clusters: vec![dc_k8s::KubeClusterEntry {
+            name: "staging-cluster".to_string(),
+            server: "https://127.0.0.1:6443".to_string(),
+        }],
+        users: vec!["dev".to_string()],
+    };
+    let k8s_pod = dc_k8s::K8sPodInfo {
+        name: "api-0".to_string(),
+        namespace: "default".to_string(),
+        status: "Running".to_string(),
+        ready: "1/1".to_string(),
+        restarts: 0,
+        cpu: "12m".to_string(),
+        memory: "64Mi".to_string(),
+        age: "5m".to_string(),
+        node: "node-1".to_string(),
+        containers: vec!["api".to_string()],
+        ports: vec![8080],
+        labels: BTreeMap::new(),
+    };
+    let k8s_workload = dc_k8s::K8sWorkloadInfo {
+        kind: dc_k8s::K8sResourceKind::Deployment,
+        name: "api".to_string(),
+        namespace: "default".to_string(),
+        desired_replicas: 2,
+        ready_replicas: 2,
+        available_replicas: 2,
+        image: "ghcr.io/acme/api:1.0".to_string(),
+        age: "1h".to_string(),
+        rollout_revision: 1,
+        ports: vec![8080],
+    };
+    let k8s_service = dc_k8s::K8sServiceInfo {
+        name: "api-svc".to_string(),
+        namespace: "default".to_string(),
+        service_type: "ClusterIP".to_string(),
+        cluster_ip: "10.96.0.10".to_string(),
+        external_ip: None,
+        ports: vec!["80:8080/TCP".to_string()],
+        selector: BTreeMap::new(),
+    };
+    let k8s_secret = dc_k8s::K8sSecretEntry {
+        name: "api-secret".to_string(),
+        namespace: "default".to_string(),
+        secret_type: "Opaque".to_string(),
+        data: BTreeMap::from([("TOKEN".to_string(), "********".to_string())]),
+        masked: true,
+        key_count: 1,
+        age: "1h".to_string(),
+    };
+    let helm_release = dc_k8s::HelmReleaseInfo {
+        name: "api-chart".to_string(),
+        namespace: "default".to_string(),
+        chart: "api-1.0.0".to_string(),
+        app_version: "1.0.0".to_string(),
+        revision: 1,
+        status: "deployed".to_string(),
+        updated: "2026-12-08T12:00:00Z".to_string(),
+        values_preview: "replicaCount: 2".to_string(),
+    };
+
+    // 27. Collab
+    let collab_participant = dc_collab::CollabParticipant {
+        id: "host-1".to_string(),
+        site_id: 1,
+        name: "Alice".to_string(),
+        role: dc_collab::ParticipantRole::Host,
+        permissions: dc_collab::ParticipantPermissions {
+            can_edit: true,
+            can_run_terminal: true,
+            can_control_debugger: true,
+        },
+        color_token: "--dc-accent".to_string(),
+        fingerprint: "sha256:abc123".to_string(),
+        following_id: None,
+    };
+    let collab_presence = dc_collab::RemotePresence {
+        participant_id: "host-1".to_string(),
+        name: "Alice".to_string(),
+        color_token: "--dc-accent".to_string(),
+        file_path: "src/app.ts".to_string(),
+        line: 3,
+        column: 5,
+        selection_end_line: None,
+        selection_end_col: Some(12),
+        following_id: None,
+    };
+    let collab_chat = dc_collab::CollabChatMessage {
+        id: "msg-1".to_string(),
+        sender_id: "host-1".to_string(),
+        sender_name: "Alice".to_string(),
+        text: "Reviewing diff".to_string(),
+        code_ref: Some("src/app.ts:3".to_string()),
+        timestamp_ms: 1_733_500_000_000,
+    };
+    let collab_snapshot = dc_collab::CollabSessionSnapshot {
+        session_id: "sess-collab-1".to_string(),
+        invite_token: "dc-live-token".to_string(),
+        invite_expires_at_ms: 1_733_503_600_000,
+        host_id: "host-1".to_string(),
+        active: true,
+        participants: vec![collab_participant.clone()],
+        pending_requests: Vec::new(),
+        presences: vec![collab_presence.clone()],
+        chat: vec![collab_chat.clone()],
+        spotlight: None,
+        shared_files: vec!["src/app.ts".to_string()],
+    };
+    let collab_event = dc_collab::CollabLiveEvent::Snapshot {
+        snapshot: collab_snapshot.clone(),
+    };
+
+    Ok(json!({
+        "ideBackend": {
+            "appInfo": ser(&app_info)?,
+            "theme": ser(&theme)?,
+            "layout": ser(&layout)?,
+            "keymap": ser(&keymap)?,
+        },
+        "editor": {
+            "bufferSummary": ser(&buffer_summary)?,
+        },
+        "diff": {
+            "fullDiffResult": ser(&diff_result)?,
+            "mergeResult": ser(&merge_result)?,
+        },
+        "git": {
+            "status": ser(&git_status)?,
+        },
+        "shell": {
+            "profile": ser(&shell_profile)?,
+            "sessionInfo": ser(&shell_session)?,
+        },
+        "workspace": {
+            "state": ser(&workspace_state)?,
+        },
+        "workspaceSearch": {
+            "hit": ser(&search_hit)?,
+        },
+        "workspacePackages": {
+            "report": ser(&packages_report)?,
+        },
+        "docker": {
+            "daemonStatus": ser(&docker_daemon)?,
+            "container": ser(&docker_container)?,
+        },
+        "lsp": {
+            "status": ser(&lsp_status)?,
+            "diagnostic": ser(&lsp_diagnostic)?,
+        },
+        "database": {
+            "testResult": ser(&sql_test)?,
+            "queryResult": ser(&sql_query)?,
+        },
+        "ai": {
+            "providerStatus": ser(&ai_provider)?,
+        },
+        "aiAgent": {
+            "reviewFinding": ser(&ai_review_finding)?,
+            "sandboxStatus": ser(&ai_sandbox)?,
+        },
+        "debug": {
+            "adapter": ser(&debug_adapter)?,
+        },
+        "test": {
+            "discovery": ser(&test_discovery)?,
+            "summary": ser(&test_summary)?,
+        },
+        "httpClient": {
+            "document": ser(&http_doc)?,
+        },
+        "extensions": {
+            "installed": ser(&ext_installed)?,
+        },
+        "securityCenter": {
+            "trustState": ser(&trust_state)?,
+            "secretFinding": ser(&secret_finding)?,
+            "auditReport": ser(&dep_audit)?,
+            "processSnapshot": ser(&process_snapshot)?,
+            "logEntry": ser(&log_entry)?,
+            "recoveryBuffer": ser(&recovery_entry)?,
+            "backupGeneration": ser(&backup_entry)?,
+            "envProfile": ser(&env_profile)?,
+            "buildTarget": ser(&build_target)?,
+        },
+        "codeAnalysis": {
+            "fileMetrics": ser(&file_metrics)?,
+            "cloneGroup": ser(&code_clone)?,
+            "deadCode": ser(&dead_code)?,
+            "indexProgress": ser(&index_progress)?,
+        },
+        "architecture": {
+            "graphReport": ser(&arch_report)?,
+        },
+        "productivity": {
+            "scratch": ser(&scratch_entry)?,
+            "todo": ser(&todo_entry)?,
+            "ssrMatch": ser(&ssr_match)?,
+            "safeMove": ser(&safe_move)?,
+        },
+        "workbenchServices": {
+            "task": ser(&workspace_task)?,
+            "port": ser(&listening_port)?,
+            "profileStore": ser(&profile_store)?,
+        },
+        "webStudio": {
+            "domNode": ser(&dom_node)?,
+            "snapshot": ser(&devtools_snapshot)?,
+            "cdpStream": ser(&cdp_stream)?,
+            "apiTree": ser(&api_tree)?,
+        },
+        "profiler": {
+            "heapDelta": ser(&heap_delta)?,
+            "osProcess": ser(&os_process)?,
+        },
+        "marketplace": {
+            "listing": ser(&marketplace_listing)?,
+            "searchResult": ser(&marketplace_search)?,
+            "packageLock": ser(&package_lock)?,
+            "vsixResult": ser(&vsix_result)?,
+            "sandboxHost": ser(&sandbox_host)?,
+            "wasmProbe": ser(&wasm_probe)?,
+        },
+        "remoteK8s": {
+            "sshHost": ser(&ssh_host)?,
+            "sftpEntry": ser(&sftp_entry)?,
+            "sshTunnel": ser(&ssh_tunnel)?,
+            "devContainer": ser(&devcontainer)?,
+            "kubeSummary": ser(&kube_summary)?,
+            "pod": ser(&k8s_pod)?,
+            "workload": ser(&k8s_workload)?,
+            "service": ser(&k8s_service)?,
+            "secret": ser(&k8s_secret)?,
+            "helmRelease": ser(&helm_release)?,
+        },
+        "collab": {
+            "participant": ser(&collab_participant)?,
+            "presence": ser(&collab_presence)?,
+            "chat": ser(&collab_chat)?,
+            "snapshot": ser(&collab_snapshot)?,
+            "liveEvent": ser(&collab_event)?,
+        },
+    }))
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut out_ts: Option<PathBuf> = None;
+    let mut out_fixtures: Option<PathBuf> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--out-ts" => {
+                let next = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--out-ts requires a file path".to_string())?;
+                out_ts = Some(PathBuf::from(next));
+                idx += 2;
+            }
+            "--out-fixtures" => {
+                let next = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "--out-fixtures requires a file path".to_string())?;
+                out_fixtures = Some(PathBuf::from(next));
+                idx += 2;
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument `{other}`. Usage: export_ipc_types --out-ts <path> [--out-fixtures <path>]"
+                ));
+            }
+        }
+    }
+
+    let out_ts = out_ts.ok_or_else(|| "Missing required `--out-ts <path>` argument".to_string())?;
+    let decls = collect_all_ipc_types()?;
+    let rendered = render_typescript(&decls);
+
+    if let Some(parent) = out_ts.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "Failed to create parent dir for {}: {err}",
+                out_ts.display()
+            )
+        })?;
+    }
+    fs::write(&out_ts, rendered)
+        .map_err(|err| format!("Failed to write {}: {err}", out_ts.display()))?;
+
+    if let Some(fixtures_path) = out_fixtures {
+        let fixtures = build_contract_fixtures()?;
+        let pretty = serde_json::to_string_pretty(&fixtures)
+            .map_err(|err| format!("Failed to format contract fixtures JSON: {err}"))?;
+        let ts_fixtures = format!(
+            "// AUTO-GENERATED BY `cargo run -p dev-commander-ide --bin export_ipc_types` — DO NOT EDIT MANUALLY.\n\
+             // Real Rust `serde_json`-serialized wire payloads statically typed against generated `ts-rs` interfaces.\n\n\
+             import type {{\n\
+               ActiveSshTunnelInfo,\n\
+               AiCodeReviewFinding,\n\
+               ApiExplorerTree,\n\
+               AppInfo,\n\
+               ArchGraphReport,\n\
+               BackupGenerationEntry,\n\
+               BufferSummaryDto,\n\
+               CdpStreamMessage,\n\
+               CodeCloneGroup,\n\
+               CollabChatMessage,\n\
+               CollabLiveEvent,\n\
+               CollabParticipant,\n\
+               CollabSessionSnapshot,\n\
+               ConnectionTestResult,\n\
+               ContainerInfo,\n\
+               DaemonStatus,\n\
+               DeadCodeIssue,\n\
+               DependencyAuditReport,\n\
+               DetectedDebugAdapter,\n\
+               DevContainerConfig,\n\
+               DevToolsSnapshot,\n\
+               DiscoveredBuildTarget,\n\
+               DomNodeSnapshot,\n\
+               EnvProfile,\n\
+               FileMetricsSummary,\n\
+               FullDiffResult,\n\
+               GitStatusSummary,\n\
+               HeapSnapshotDeltaRow,\n\
+               HelmReleaseInfo,\n\
+               HttpDocument,\n\
+               IndexProgressEvent,\n\
+               InstalledExtension,\n\
+               InstalledPackageLock,\n\
+               InstalledVsixResult,\n\
+               K8sPodInfo,\n\
+               K8sSecretEntry,\n\
+               K8sServiceInfo,\n\
+               K8sWorkloadInfo,\n\
+               KeymapConfig,\n\
+               KubeConfigSummary,\n\
+               ListeningPortInfo,\n\
+               LogEntry,\n\
+               LspDiagnostic,\n\
+               LspServerStatus,\n\
+               MarketplaceListing,\n\
+               MarketplaceSearchResult,\n\
+               MergeResult,\n\
+               OsProcessInfo,\n\
+               ProcessResourceSnapshot,\n\
+               ProfileStoreState,\n\
+               ProviderCredentialStatus,\n\
+               QueryResult,\n\
+               RecoveryBufferEntry,\n\
+               RemotePresence,\n\
+               SafeMovePreview,\n\
+               SandboxHostState,\n\
+               SandboxStatus,\n\
+               ScratchFileEntry,\n\
+               SecretFinding,\n\
+               SftpEntry,\n\
+               ShellProfile,\n\
+               ShellSessionInfo,\n\
+               SshHostConfig,\n\
+               TestDiscoveryResult,\n\
+               TestRunSummary,\n\
+               ThemeDescriptor,\n\
+               TodoEntry,\n\
+               WasmSecurityProbeResult,\n\
+               WorkspaceLayout,\n\
+               WorkspacePackagesReport,\n\
+               WorkspaceSearchHit,\n\
+               WorkspaceSsrMatch,\n\
+               WorkspaceState,\n\
+               WorkspaceTask,\n\
+               WorkspaceTrustState,\n\
+             }} from './ipc-types';\n\n\
+             export interface RustIpcContractFixtures {{\n\
+               ideBackend: {{ appInfo: AppInfo; theme: ThemeDescriptor; layout: WorkspaceLayout; keymap: KeymapConfig }};\n\
+               editor: {{ bufferSummary: BufferSummaryDto }};\n\
+               diff: {{ fullDiffResult: FullDiffResult; mergeResult: MergeResult }};\n\
+               git: {{ status: GitStatusSummary }};\n\
+               shell: {{ profile: ShellProfile; sessionInfo: ShellSessionInfo }};\n\
+               workspace: {{ state: WorkspaceState }};\n\
+               workspaceSearch: {{ hit: WorkspaceSearchHit }};\n\
+               workspacePackages: {{ report: WorkspacePackagesReport }};\n\
+               docker: {{ daemonStatus: DaemonStatus; container: ContainerInfo }};\n\
+               lsp: {{ status: LspServerStatus; diagnostic: LspDiagnostic }};\n\
+               database: {{ testResult: ConnectionTestResult; queryResult: QueryResult }};\n\
+               ai: {{ providerStatus: ProviderCredentialStatus }};\n\
+               aiAgent: {{ reviewFinding: AiCodeReviewFinding; sandboxStatus: SandboxStatus }};\n\
+               debug: {{ adapter: DetectedDebugAdapter }};\n\
+               test: {{ discovery: TestDiscoveryResult; summary: TestRunSummary }};\n\
+               httpClient: {{ document: HttpDocument }};\n\
+               extensions: {{ installed: InstalledExtension }};\n\
+               securityCenter: {{\n\
+                 trustState: WorkspaceTrustState;\n\
+                 secretFinding: SecretFinding;\n\
+                 auditReport: DependencyAuditReport;\n\
+                 processSnapshot: ProcessResourceSnapshot;\n\
+                 logEntry: LogEntry;\n\
+                 recoveryBuffer: RecoveryBufferEntry;\n\
+                 backupGeneration: BackupGenerationEntry;\n\
+                 envProfile: EnvProfile;\n\
+                 buildTarget: DiscoveredBuildTarget;\n\
+               }};\n\
+               codeAnalysis: {{\n\
+                 fileMetrics: FileMetricsSummary;\n\
+                 cloneGroup: CodeCloneGroup;\n\
+                 deadCode: DeadCodeIssue;\n\
+                 indexProgress: IndexProgressEvent;\n\
+               }};\n\
+               architecture: {{ graphReport: ArchGraphReport }};\n\
+               productivity: {{\n\
+                 scratch: ScratchFileEntry;\n\
+                 todo: TodoEntry;\n\
+                 ssrMatch: WorkspaceSsrMatch;\n\
+                 safeMove: SafeMovePreview;\n\
+               }};\n\
+               workbenchServices: {{ task: WorkspaceTask; port: ListeningPortInfo; profileStore: ProfileStoreState }};\n\
+               webStudio: {{\n\
+                 domNode: DomNodeSnapshot;\n\
+                 snapshot: DevToolsSnapshot;\n\
+                 cdpStream: CdpStreamMessage;\n\
+                 apiTree: ApiExplorerTree;\n\
+               }};\n\
+               profiler: {{ heapDelta: HeapSnapshotDeltaRow; osProcess: OsProcessInfo }};\n\
+               marketplace: {{\n\
+                 listing: MarketplaceListing;\n\
+                 searchResult: MarketplaceSearchResult;\n\
+                 packageLock: InstalledPackageLock;\n\
+                 vsixResult: InstalledVsixResult;\n\
+                 sandboxHost: SandboxHostState;\n\
+                 wasmProbe: WasmSecurityProbeResult;\n\
+               }};\n\
+               remoteK8s: {{\n\
+                 sshHost: SshHostConfig;\n\
+                 sftpEntry: SftpEntry;\n\
+                 sshTunnel: ActiveSshTunnelInfo;\n\
+                 devContainer: DevContainerConfig;\n\
+                 kubeSummary: KubeConfigSummary;\n\
+                 pod: K8sPodInfo;\n\
+                 workload: K8sWorkloadInfo;\n\
+                 service: K8sServiceInfo;\n\
+                 secret: K8sSecretEntry;\n\
+                 helmRelease: HelmReleaseInfo;\n\
+               }};\n\
+               collab: {{\n\
+                 participant: CollabParticipant;\n\
+                 presence: RemotePresence;\n\
+                 chat: CollabChatMessage;\n\
+                 snapshot: CollabSessionSnapshot;\n\
+                 liveEvent: CollabLiveEvent;\n\
+               }};\n\
+             }}\n\n\
+             export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"
+        );
+        if let Some(parent) = fixtures_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "Failed to create parent dir for {}: {err}",
+                    fixtures_path.display()
+                )
+            })?;
+        }
+        fs::write(&fixtures_path, ts_fixtures)
+            .map_err(|err| format!("Failed to write {}: {err}", fixtures_path.display()))?;
+    }
+
+    eprintln!(
+        "Exported {} Rust IPC TypeScript types + {} command names.",
+        decls.len(),
+        APP_COMMANDS.len()
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("export_ipc_types error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

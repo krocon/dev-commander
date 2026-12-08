@@ -18,7 +18,7 @@ const CDP_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Metadata for an inspectable Chrome / Chromium / Edge / Node Inspector target
 /// discovered from `http://127.0.0.1:<port>/json/list` or `/json/version`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CdpTargetInfo {
     pub id: String,
@@ -31,7 +31,7 @@ pub struct CdpTargetInfo {
 }
 
 /// Result of executing `Runtime.evaluate` against a live CDP target.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CdpEvalResult {
     pub value_preview: String,
@@ -43,7 +43,7 @@ pub struct CdpEvalResult {
 }
 
 /// Event streamed from a live [`CdpClient`] to UI subscribers (e.g. Tauri `Channel`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CdpStreamMessage {
     pub kind: String,

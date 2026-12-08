@@ -10,7 +10,7 @@ pub const BOOKMARKS_FILE_NAME: &str = "bookmarks.json";
 
 static BOOKMARK_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BookmarkEntry {
     pub id: String,

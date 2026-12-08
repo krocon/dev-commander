@@ -1,0 +1,764 @@
+import { DEFAULT_DIFF_OPTIONS } from '@dev-commander/file-compare/backend';
+import { TauriDiffBackend } from '@dev-commander/tauri-adapters/diff';
+import { TauriEditorBackend } from '@dev-commander/tauri-adapters/editor';
+import { TauriGitBackend } from '@dev-commander/tauri-adapters/git';
+import { RUST_IPC_CONTRACT_FIXTURES } from '@dev-commander/tauri-adapters/ipc-fixtures';
+import {
+  IDE_IPC_COMMANDS,
+  type ActiveSshTunnelInfo,
+  type AiCodeReviewFinding,
+  type ApiExplorerTree,
+  type AppInfo,
+  type ArchGraphReport,
+  type BackupGenerationEntry,
+  type BufferSummaryDto,
+  type CdpStreamMessage,
+  type CodeCloneGroup,
+  type CollabChatMessage,
+  type CollabLiveEvent,
+  type CollabParticipant,
+  type CollabSessionSnapshot,
+  type ConnectionTestResult,
+  type ContainerInfo,
+  type DaemonStatus,
+  type DeadCodeIssue,
+  type DependencyAuditReport,
+  type DetectedDebugAdapter,
+  type DevContainerConfig,
+  type DevToolsSnapshot,
+  type DiscoveredBuildTarget,
+  type DomNodeSnapshot,
+  type EnvProfile,
+  type FileMetricsSummary,
+  type FullDiffResult,
+  type GitStatusSummary,
+  type HeapSnapshotDeltaRow,
+  type HelmReleaseInfo,
+  type HttpDocument,
+  type IdeIpcCommandName,
+  type IndexProgressEvent,
+  type InstalledExtension,
+  type InstalledPackageLock,
+  type InstalledVsixResult,
+  type K8sPodInfo,
+  type K8sSecretEntry,
+  type K8sServiceInfo,
+  type K8sWorkloadInfo,
+  type KeymapConfig,
+  type KubeConfigSummary,
+  type ListeningPortInfo,
+  type LogEntry,
+  type LspDiagnostic,
+  type LspServerStatus,
+  type MarketplaceListing,
+  type MarketplaceSearchResult,
+  type MergeResult,
+  type OsProcessInfo,
+  type ProcessResourceSnapshot,
+  type ProfileStoreState,
+  type ProviderCredentialStatus,
+  type QueryResult,
+  type RecoveryBufferEntry,
+  type RemotePresence,
+  type SafeMovePreview,
+  type SandboxHostState,
+  type SandboxStatus,
+  type ScratchFileEntry,
+  type SecretFinding,
+  type SftpEntry,
+  type ShellProfile,
+  type ShellSessionInfo,
+  type SshHostConfig,
+  type TestDiscoveryResult,
+  type ThemeDescriptor,
+  type TodoEntry,
+  type WasmSecurityProbeResult,
+  type WorkspaceLayout,
+  type WorkspacePackagesReport,
+  type WorkspaceSearchHit,
+  type WorkspaceSsrMatch,
+  type WorkspaceState,
+  type WorkspaceTask,
+  type WorkspaceTrustState,
+} from '@dev-commander/tauri-adapters/ipc-types';
+import { TauriShellBackend } from '@dev-commander/tauri-adapters/shell';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IdeBackendApi } from './core/backend/ide-backend.api';
+import {
+  TauriAiAgentBackend,
+  TauriAiBackend,
+  TauriArchitectureBackend,
+  TauriCodeAnalysisBackend,
+  TauriCollabBackend,
+  TauriDatabaseBackend,
+  TauriDebugBackend,
+  TauriDockerBackend,
+  TauriExtensionsBackend,
+  TauriHttpClientBackend,
+  TauriLspBackend,
+  TauriMarketplaceBackend,
+  TauriProductivityBackend,
+  TauriProfilerBackend,
+  TauriRemoteK8sBackend,
+  TauriSecurityCenterBackend,
+  TauriTestBackend,
+  TauriWebStudioBackend,
+  TauriWorkbenchServicesBackend,
+  TauriWorkspaceBackend,
+  TauriWorkspacePackagesBackend,
+  TauriWorkspaceSearchBackend,
+} from './core/backend/tauri-domain-backends';
+
+interface TauriInternalsMock {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  transformCallback: (cb: (payload: unknown) => void) => number;
+  unregisterCallback: (id: number) => void;
+  metadata?: {
+    currentWindow: { label: string };
+    currentWebview: { label: string; windowLabel: string };
+  };
+}
+
+const VALID_COMMANDS = new Set<string>(IDE_IPC_COMMANDS);
+
+function assertKnownRustCommand(cmd: string): asserts cmd is IdeIpcCommandName {
+  expect(
+    VALID_COMMANDS.has(cmd),
+    `Command "${cmd}" is missing from generated IDE_IPC_COMMANDS`,
+  ).toBe(true);
+}
+
+describe('Prompt 010: Generated Rust->TS IPC Contract Suite (all 27 domain backends)', () => {
+  const originalInternals = (globalThis as { __TAURI_INTERNALS__?: TauriInternalsMock })
+    .__TAURI_INTERNALS__;
+  const originalIsTauri = (globalThis as { isTauri?: unknown }).isTauri;
+
+  afterEach(() => {
+    const g = globalThis as { __TAURI_INTERNALS__?: TauriInternalsMock; isTauri?: unknown };
+    if (originalInternals === undefined) {
+      delete g.__TAURI_INTERNALS__;
+    } else {
+      g.__TAURI_INTERNALS__ = originalInternals;
+    }
+    if (originalIsTauri === undefined) {
+      delete g.isTauri;
+    } else {
+      g.isTauri = originalIsTauri;
+    }
+  });
+
+  function mockTauri(
+    handler: (
+      cmd: IdeIpcCommandName,
+      args: Record<string, unknown> | undefined,
+      emitChannel: (id: number, payload: unknown) => void,
+    ) => unknown,
+  ): ReturnType<typeof vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>> {
+    let nextCbId = 1;
+    const callbacks = new Map<number, (payload: unknown) => void>();
+    const emitChannel = (id: number, payload: unknown) => {
+      callbacks.get(id)?.({ message: payload, index: 0 });
+    };
+
+    const invokeSpy = vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<unknown>>(
+      async (cmd, args) => {
+        assertKnownRustCommand(cmd);
+        return handler(cmd, args, emitChannel);
+      },
+    );
+
+    const g = globalThis as { __TAURI_INTERNALS__?: TauriInternalsMock; isTauri?: boolean };
+    g.isTauri = true;
+    g.__TAURI_INTERNALS__ = {
+      invoke: invokeSpy,
+      transformCallback: (cb) => {
+        const id = nextCbId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      unregisterCallback: (id) => {
+        callbacks.delete(id);
+      },
+      metadata: {
+        currentWindow: { label: 'main' },
+        currentWebview: { label: 'main', windowLabel: 'main' },
+      },
+    };
+    return invokeSpy;
+  }
+
+  it('1. IdeBackendApi deserializes real Rust AppInfo, ThemeDescriptor, WorkspaceLayout, and KeymapConfig', async () => {
+    const appInfo = RUST_IPC_CONTRACT_FIXTURES.ideBackend.appInfo satisfies AppInfo;
+    const theme = RUST_IPC_CONTRACT_FIXTURES.ideBackend.theme satisfies ThemeDescriptor;
+    const layout = RUST_IPC_CONTRACT_FIXTURES.ideBackend.layout satisfies WorkspaceLayout;
+    const keymap = RUST_IPC_CONTRACT_FIXTURES.ideBackend.keymap satisfies KeymapConfig;
+
+    mockTauri((cmd) => {
+      if (cmd === 'get_app_info') return appInfo;
+      if (cmd === 'list_themes') return [theme];
+      if (cmd === 'load_workspace_layout') return layout;
+      if (cmd === 'load_keymap_config') return keymap;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const api = new IdeBackendApi();
+    expect((await api.getAppInfo()).tauriVersion).toBe('2.13.0');
+    expect((await api.listThemes())[0]?.id).toBe(theme.id);
+    expect((await api.loadWorkspaceLayout()).leftDock.primaryToolId).toBe(
+      layout.leftDock.primaryToolId,
+    );
+    expect((await api.loadKeymapConfig())?.activeProfile).toBe(keymap.activeProfile);
+  });
+
+  it('2. TauriEditorBackend deserializes real Rust BufferSummaryDto', async () => {
+    const summary = RUST_IPC_CONTRACT_FIXTURES.editor.bufferSummary satisfies BufferSummaryDto;
+    mockTauri((cmd) => {
+      if (cmd === 'editor_list_buffers') return [summary];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriEditorBackend();
+    const buffers = await backend.listBuffers();
+    expect(buffers).toHaveLength(1);
+    expect(buffers[0]?.id).toBe('buf-1');
+    expect(buffers[0]?.language).toBe('typeScript');
+    expect(buffers[0]?.indentStyle.size).toBe(2);
+  });
+
+  it('3. TauriDiffBackend deserializes real Rust FullDiffResult and MergeResult', async () => {
+    const diff = RUST_IPC_CONTRACT_FIXTURES.diff.fullDiffResult satisfies FullDiffResult;
+    const merge = RUST_IPC_CONTRACT_FIXTURES.diff.mergeResult satisfies MergeResult;
+    mockTauri((cmd) => {
+      if (cmd === 'diff_compute') return diff;
+      if (cmd === 'diff_merge_three_way') return merge;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriDiffBackend();
+    const computed = await backend.computeDiff('a', 'b', DEFAULT_DIFF_OPTIONS);
+    expect(computed.hunks.length).toBeGreaterThan(0);
+    const merged = await backend.mergeThreeWay('a\nb\n', 'a\nleft\n', 'a\nright\n');
+    expect(merged.conflictCount).toBe(1);
+  });
+
+  it('4. TauriGitBackend deserializes real Rust GitStatusSummary', async () => {
+    const status = RUST_IPC_CONTRACT_FIXTURES.git.status satisfies GitStatusSummary;
+    mockTauri((cmd) => {
+      if (cmd === 'git_status') return status;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriGitBackend();
+    const res = await backend.getStatus('/workspace');
+    expect(res.branch).toBe('main');
+    expect(res.files[0]?.path).toBe('src/math.ts');
+    expect(res.files[0]?.staged).toBe(true);
+  });
+
+  it('5. TauriShellBackend deserializes real Rust ShellProfile and ShellSessionInfo', async () => {
+    const profile = RUST_IPC_CONTRACT_FIXTURES.shell.profile satisfies ShellProfile;
+    const sessionInfo = RUST_IPC_CONTRACT_FIXTURES.shell.sessionInfo satisfies ShellSessionInfo;
+    mockTauri((cmd) => {
+      if (cmd === 'detect_shell_profiles') return [profile];
+      if (cmd === 'shell_spawn_session') return sessionInfo;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriShellBackend();
+    const profiles = await backend.detectProfiles();
+    expect(profiles[0]?.command).toBe('/bin/zsh');
+    const sess = await backend.spawnSession({ cwd: '/workspace', cols: 120, rows: 32 }, () => {});
+    expect(sess.sessionId).toBe('sess-1');
+  });
+
+  it('6. TauriWorkspaceBackend deserializes real Rust WorkspaceState', async () => {
+    const ws = RUST_IPC_CONTRACT_FIXTURES.workspace.state satisfies WorkspaceState;
+    mockTauri((cmd) => {
+      if (cmd === 'load_workspace_state') return ws;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriWorkspaceBackend();
+    const state = await backend.loadWorkspaceState();
+    expect(state.openProjects[0]?.rootPath).toBe('/workspace/sample');
+  });
+
+  it('7. TauriWorkspaceSearchBackend deserializes streamed real Rust WorkspaceSearchHit', async () => {
+    const hit = RUST_IPC_CONTRACT_FIXTURES.workspaceSearch.hit satisfies WorkspaceSearchHit;
+    mockTauri((cmd, _args, emitChannel) => {
+      if (cmd === 'workspace_search') {
+        emitChannel(1, hit);
+        return 1;
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriWorkspaceSearchBackend();
+    const received: WorkspaceSearchHit[] = [];
+    const stats = await backend.searchWorkspace(
+      '/workspace',
+      {
+        query: 'add',
+        regex: false,
+        caseSensitive: true,
+        wholeWord: false,
+        fileMasks: [],
+        scope: { kind: 'project' },
+        maxResults: 100,
+      },
+      (h) => received.push(h),
+    );
+    expect(stats.totalHits).toBe(1);
+    expect(received[0]?.matchedText).toBe('add');
+  });
+
+  it('8. TauriWorkspacePackagesBackend deserializes real Rust WorkspacePackagesReport', async () => {
+    const report = RUST_IPC_CONTRACT_FIXTURES.workspacePackages
+      .report satisfies WorkspacePackagesReport;
+    mockTauri((cmd) => {
+      if (cmd === 'workspace_scan_packages') return report;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriWorkspacePackagesBackend();
+    const res = await backend.scanWorkspacePackages('/workspace');
+    expect(res.packageManager).toBe('pnpm');
+    expect(res.isMonorepo).toBe(true);
+  });
+
+  it('9. TauriDockerBackend deserializes real Rust DaemonStatus and ContainerInfo', async () => {
+    const daemon = RUST_IPC_CONTRACT_FIXTURES.docker.daemonStatus satisfies DaemonStatus;
+    const container = RUST_IPC_CONTRACT_FIXTURES.docker.container satisfies ContainerInfo;
+    mockTauri((cmd) => {
+      if (cmd === 'docker_daemon_status') return daemon;
+      if (cmd === 'docker_list_containers') return [container];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriDockerBackend();
+    expect((await backend.getDaemonStatus()).runtime).toBe('dockerDesktop');
+    expect((await backend.listContainers())[0]?.name).toBe('pg-dev');
+  });
+
+  it('10. TauriLspBackend deserializes real Rust LspServerStatus and LspDiagnostic', async () => {
+    const status = RUST_IPC_CONTRACT_FIXTURES.lsp.status satisfies LspServerStatus;
+    const diagnostic = RUST_IPC_CONTRACT_FIXTURES.lsp.diagnostic satisfies LspDiagnostic;
+    mockTauri((cmd) => {
+      if (cmd === 'lsp_list_statuses') return [status];
+      if (cmd === 'lsp_get_diagnostics') return [diagnostic];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriLspBackend();
+    expect((await backend.listServerStatuses())[0]?.kind).toBe('rustAnalyzer');
+    expect((await backend.getDiagnostics())[0]?.code).toBe('E0308');
+  });
+
+  it('11. TauriDatabaseBackend deserializes real Rust ConnectionTestResult and QueryResult', async () => {
+    const testRes = RUST_IPC_CONTRACT_FIXTURES.database.testResult satisfies ConnectionTestResult;
+    const queryRes = RUST_IPC_CONTRACT_FIXTURES.database.queryResult satisfies QueryResult;
+    mockTauri((cmd) => {
+      if (cmd === 'sql_load_connections') return [conn];
+      if (cmd === 'sql_test_connection') return testRes;
+      if (cmd === 'sql_execute_query') return queryRes;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriDatabaseBackend();
+    const conn = {
+      id: 'c1',
+      name: 'Local',
+      dialect: 'sqlite' as const,
+      pathOrHost: ':memory:',
+      readOnly: true,
+      sslMode: 'disable' as const,
+    };
+    expect((await backend.testConnection(conn)).ok).toBe(true);
+    expect((await backend.executeQuery('c1', 'SELECT 1')).columns).toEqual(['id', 'name']);
+  });
+
+  it('12. TauriAiBackend deserializes real Rust ProviderCredentialStatus', async () => {
+    const provider = RUST_IPC_CONTRACT_FIXTURES.ai
+      .providerStatus satisfies ProviderCredentialStatus;
+    mockTauri((cmd) => {
+      if (cmd === 'ai_list_providers') return [provider];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriAiBackend();
+    const list = await backend.listProviders();
+    expect(list[0]?.kind).toBe('localOpenAi');
+    expect(list[0]?.capabilities?.supportsAgentLoop).toBe(true);
+  });
+
+  it('13. TauriAiAgentBackend maps real Rust AiCodeReviewFinding and SandboxStatus', async () => {
+    const finding = RUST_IPC_CONTRACT_FIXTURES.aiAgent.reviewFinding satisfies AiCodeReviewFinding;
+    const sandbox = RUST_IPC_CONTRACT_FIXTURES.aiAgent.sandboxStatus satisfies SandboxStatus;
+    mockTauri((cmd) => {
+      if (cmd === 'ai_code_review_live') return [finding];
+      if (cmd === 'ai_sandbox_status') return sandbox;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriAiAgentBackend();
+    const status = await backend.getSandboxStatus();
+    expect(status?.available).toBe(true);
+    expect(status?.isolatesNetwork).toBe(true);
+    const findings = await backend.runCodeReview({
+      workspaceRoot: '/workspace',
+      scope: 'uncommitted',
+      diffOrCode: 'diff',
+    });
+    expect(findings[0]?.title).toBe('Validate path confinement');
+    expect(findings[0]?.status).toBe('open');
+  });
+
+  it('14. TauriDebugBackend deserializes real Rust DetectedDebugAdapter', async () => {
+    const adapter = RUST_IPC_CONTRACT_FIXTURES.debug.adapter satisfies DetectedDebugAdapter;
+    mockTauri((cmd) => {
+      if (cmd === 'debug_detect_adapters') return [adapter];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriDebugBackend();
+    const adapters = await backend.detectAdapters('/workspace');
+    expect(adapters[0]?.kind).toBe('node');
+    expect(adapters[0]?.available).toBe(true);
+  });
+
+  it('15. TauriTestBackend deserializes real Rust TestDiscoveryResult', async () => {
+    const discovery = RUST_IPC_CONTRACT_FIXTURES.test.discovery satisfies TestDiscoveryResult;
+    mockTauri((cmd) => {
+      if (cmd === 'test_discover_workspace') return discovery;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriTestBackend();
+    const res = await backend.discoverTests('/workspace');
+    expect(res.frameworks[0]?.framework).toBe('vitest');
+    expect(res.totalTests).toBe(2);
+  });
+
+  it('16. TauriHttpClientBackend deserializes real Rust HttpDocument', async () => {
+    const doc = RUST_IPC_CONTRACT_FIXTURES.httpClient.document satisfies HttpDocument;
+    mockTauri((cmd) => {
+      if (cmd === 'http_parse_document') return doc;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriHttpClientBackend();
+    const parsed = await backend.parseDocument('GET http://127.0.0.1:8080/health');
+    expect(parsed.requests).toHaveLength(1);
+    expect(parsed.requests[0]?.method).toBe('GET');
+  });
+
+  it('17. TauriExtensionsBackend deserializes real Rust InstalledExtension', async () => {
+    const ext = RUST_IPC_CONTRACT_FIXTURES.extensions.installed satisfies InstalledExtension;
+    mockTauri((cmd) => {
+      if (cmd === 'ext_discover_extensions') return [ext];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriExtensionsBackend();
+    const list = await backend.listExtensions('default', '/workspace');
+    expect(list[0]?.manifest.id).toBe('acme.lang-pack');
+  });
+
+  it('18. TauriSecurityCenterBackend maps all real Rust security/diagnostics/recovery DTOs', async () => {
+    const s = RUST_IPC_CONTRACT_FIXTURES.securityCenter;
+    const trust = s.trustState satisfies WorkspaceTrustState;
+    const secret = s.secretFinding satisfies SecretFinding;
+    const audit = s.auditReport satisfies DependencyAuditReport;
+    const proc = s.processSnapshot satisfies ProcessResourceSnapshot;
+    const log = s.logEntry satisfies LogEntry;
+    const recovery = s.recoveryBuffer satisfies RecoveryBufferEntry;
+    const backup = s.backupGeneration satisfies BackupGenerationEntry;
+    const env = s.envProfile satisfies EnvProfile;
+    const build = s.buildTarget satisfies DiscoveredBuildTarget;
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'security_load_trust':
+          return trust;
+        case 'security_scan_workspace_secrets':
+          return [secret];
+        case 'security_run_dependency_audit':
+          return audit;
+        case 'diagnostics_list_processes':
+          return [proc];
+        case 'security_list_logs':
+          return [log];
+        case 'recovery_list_buffers':
+          return [recovery];
+        case 'recovery_list_backups':
+          return [backup];
+        case 'workspace_discover_env_files':
+          return [env];
+        case 'workspace_discover_build_systems':
+          return [build];
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriSecurityCenterBackend();
+    expect((await backend.loadTrust()).trustedFolders).toEqual(['/workspace/trusted']);
+    expect((await backend.scanWorkspaceSecrets('/workspace'))[0]?.ruleId).toBe('aws-access-key');
+    expect((await backend.runDependencyAudit('/workspace')).vulnerabilities[0]?.packageName).toBe(
+      'demo-pkg',
+    );
+    expect((await backend.listProcesses())[0]?.pid).toBe(1234);
+    expect((await backend.listLogs())[0]?.message).toBe('Workspace trust verified');
+    expect((await backend.listRecoveryBuffers('/workspace'))[0]?.id).toBe('buf-rec-1');
+    expect((await backend.listBackups('/workspace'))[0]?.id).toBe('bk-1');
+    expect((await backend.discoverEnvFiles('/workspace'))[0]?.entries[0]?.key).toBe('API_TOKEN');
+    expect((await backend.discoverBuildSystems('/workspace'))[0]?.buildSystem).toBe('Make');
+  });
+
+  it('19. TauriCodeAnalysisBackend maps real Rust FileMetricsSummary, CodeCloneGroup, DeadCodeIssue, and IndexProgressEvent', async () => {
+    const a = RUST_IPC_CONTRACT_FIXTURES.codeAnalysis;
+    const metrics = a.fileMetrics satisfies FileMetricsSummary;
+    const clone = a.cloneGroup satisfies CodeCloneGroup;
+    const dead = a.deadCode satisfies DeadCodeIssue;
+    const progress = a.indexProgress satisfies IndexProgressEvent;
+
+    mockTauri((cmd, _args, emitChannel) => {
+      if (cmd === 'analysis_workspace_metrics') return [metrics];
+      if (cmd === 'analysis_code_clones') return [clone];
+      if (cmd === 'analysis_dead_code') return [dead];
+      if (cmd === 'index_start_background') {
+        emitChannel(1, progress);
+        return {
+          totalFiles: 10,
+          indexedFiles: 10,
+          totalSymbols: 24,
+          totalImports: 8,
+          totalCssVars: 0,
+          cacheBytes: 4096,
+          lastIndexedMs: 100,
+        };
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriCodeAnalysisBackend();
+    expect((await backend.getWorkspaceMetrics('/workspace'))[0]?.symbolName).toBe('add');
+    expect((await backend.getCodeClones('/workspace'))[0]?.id).toBe('clone-1');
+    expect((await backend.getDeadCode('/workspace'))[0]?.symbolName).toBe('legacyHelper');
+    const events: string[] = [];
+    await backend.startBackgroundIndex('/workspace', (ev) => events.push(ev.phase));
+    expect(events).toEqual(['scanning']);
+  });
+
+  it('20. TauriArchitectureBackend deserializes real Rust ArchGraphReport', async () => {
+    const report = RUST_IPC_CONTRACT_FIXTURES.architecture.graphReport satisfies ArchGraphReport;
+    mockTauri((cmd) => {
+      if (cmd === 'arch_extract_workspace_graph') return report;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriArchitectureBackend();
+    const res = await backend.extractGraph('/workspace', 'workspace');
+    expect(res.nodes[0]?.id).toBe('pkg:ui-kit');
+  });
+
+  it('21. TauriProductivityBackend maps real Rust ScratchFileEntry, TodoEntry, WorkspaceSsrMatch, and SafeMovePreview', async () => {
+    const p = RUST_IPC_CONTRACT_FIXTURES.productivity;
+    const scratch = p.scratch satisfies ScratchFileEntry;
+    const todo = p.todo satisfies TodoEntry;
+    const ssr = p.ssrMatch satisfies WorkspaceSsrMatch;
+    const safeMove = p.safeMove satisfies SafeMovePreview;
+
+    mockTauri((cmd) => {
+      if (cmd === 'core_list_scratches') return [scratch];
+      if (cmd === 'core_scan_todos') return [todo];
+      if (cmd === 'core_workspace_structural_search') return [ssr];
+      if (cmd === 'core_preview_safe_move') return safeMove;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriProductivityBackend();
+    expect((await backend.listScratches())[0]?.name).toBe('scratch-1.ts');
+    expect((await backend.scanTodos('/workspace'))[0]?.tag).toBe('TODO');
+    expect(
+      (await backend.workspaceStructuralSearch('/workspace', 'console.log($ARG$)', 'log($ARG$)'))[0]
+        ?.line,
+    ).toBe(4);
+    expect((await backend.previewSafeMove('/workspace', 'old.ts', 'new.ts')).impacts).toHaveLength(
+      1,
+    );
+  });
+
+  it('22. TauriWorkbenchServicesBackend maps real Rust WorkspaceTask, ListeningPortInfo, and ProfileStoreState (incl. WorkspaceLayout leftDock/rightDock/bottomDock)', async () => {
+    const w = RUST_IPC_CONTRACT_FIXTURES.workbenchServices;
+    const task = w.task satisfies WorkspaceTask;
+    const port = w.port satisfies ListeningPortInfo;
+    const store = w.profileStore satisfies ProfileStoreState;
+
+    mockTauri((cmd) => {
+      if (cmd === 'core_load_tasks') return [task];
+      if (cmd === 'core_detect_listening_ports') return [port];
+      if (cmd === 'core_load_profiles') return store;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriWorkbenchServicesBackend();
+    expect((await backend.loadTasks('/workspace'))[0]?.id).toBe('task-build');
+    expect((await backend.detectListeningPorts())[0]?.port).toBe(1460);
+    const loaded = await backend.loadProfiles();
+    expect(loaded.layouts.length).toBeGreaterThan(0);
+    expect(loaded.layouts[0]?.leftToolId).toBe(store.layouts[0]?.layout.leftDock.primaryToolId);
+    expect(loaded.layouts[0]?.bottomToolId).toBe(store.layouts[0]?.layout.bottomDock.activeToolId);
+  });
+
+  it('23. TauriWebStudioBackend maps real Rust DevToolsSnapshot, DomNodeSnapshot, CdpStreamMessage, and ApiExplorerTree', async () => {
+    const ws = RUST_IPC_CONTRACT_FIXTURES.webStudio;
+    const domNode = ws.domNode satisfies DomNodeSnapshot;
+    const snapshot = ws.snapshot satisfies DevToolsSnapshot;
+    const stream = ws.cdpStream satisfies CdpStreamMessage;
+    const apiTree = ws.apiTree satisfies ApiExplorerTree;
+    expect(domNode.localName).toBe('div');
+    expect(stream.method).toBe('Runtime.consoleAPICalled');
+
+    mockTauri((cmd) => {
+      if (cmd === 'devtools_cdp_snapshot') return snapshot;
+      if (cmd === 'http_parse_api_spec') return apiTree;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriWebStudioBackend();
+    const mapped = await backend.getCdpSnapshot();
+    expect(mapped.consoleRows[0]?.message).toBe('Booted');
+    expect(mapped.domNodes[0]?.tag).toBe('div');
+    const endpoints = await backend.parseApiSpec('{}', false);
+    expect(endpoints[0]?.path).toBe('/health');
+  });
+
+  it('24. TauriProfilerBackend maps real Rust HeapSnapshotDeltaRow and OsProcessInfo', async () => {
+    const pr = RUST_IPC_CONTRACT_FIXTURES.profiler;
+    const heapDelta = pr.heapDelta satisfies HeapSnapshotDeltaRow;
+    const osProcess = pr.osProcess satisfies OsProcessInfo;
+
+    mockTauri((cmd) => {
+      if (cmd === 'profile_compare_heap_files') return [heapDelta];
+      if (cmd === 'debug_list_attachable_processes') return [osProcess];
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriProfilerBackend();
+    expect((await backend.compareHeapSnapshotFiles('a', 'b'))[0]?.constructorName).toBe('Array');
+    expect((await backend.listAttachableProcesses())[0]?.pid).toBe(8888);
+  });
+
+  it('25. TauriMarketplaceBackend maps real Rust Marketplace, VSIX, and WASM Sandbox DTOs', async () => {
+    const m = RUST_IPC_CONTRACT_FIXTURES.marketplace;
+    const listing = m.listing satisfies MarketplaceListing;
+    const searchResult = m.searchResult satisfies MarketplaceSearchResult;
+    const lock = m.packageLock satisfies InstalledPackageLock;
+    const vsix = m.vsixResult satisfies InstalledVsixResult;
+    const sandboxHost = m.sandboxHost satisfies SandboxHostState;
+    const probe = m.wasmProbe satisfies WasmSecurityProbeResult;
+    expect(listing.id).toBe('rust-lang.rust-analyzer');
+
+    mockTauri((cmd) => {
+      if (cmd === 'marketplace_search_live') return searchResult;
+      if (cmd === 'marketplace_list_installed_locks') return [lock];
+      if (cmd === 'marketplace_install_vsix') return vsix;
+      if (cmd === 'marketplace_run_wasm_sandbox') return sandboxHost;
+      if (cmd === 'marketplace_run_wasm_security_probe') return probe;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriMarketplaceBackend();
+    expect((await backend.searchLive('rust', 'All', 'downloads'))[0]?.id).toBe(
+      'rust-lang.rust-analyzer',
+    );
+    expect((await backend.listInstalledLocks())[0]?.installedVersion).toBe('0.3.2000');
+    expect(
+      (await backend.installVsix('rust-lang.rust-analyzer', '0.3.2000', undefined, true)).listingId,
+    ).toBe('rust-lang.rust-analyzer');
+    expect((await backend.runSampleWasmSandbox('/workspace', 'acme.wasm')).fuelConsumed).toBe(120);
+    expect((await backend.runWasmSecurityProbe('/workspace', 'fuelCutoff')).ok).toBe(false);
+  });
+
+  it('26. TauriRemoteK8sBackend maps all real Rust SSH, DevContainer, and Kubernetes DTOs', async () => {
+    const r = RUST_IPC_CONTRACT_FIXTURES.remoteK8s;
+    const sshHost = r.sshHost satisfies SshHostConfig;
+    const sftp = r.sftpEntry satisfies SftpEntry;
+    const tunnel = r.sshTunnel satisfies ActiveSshTunnelInfo;
+    const dc = r.devContainer satisfies DevContainerConfig;
+    const kube = r.kubeSummary satisfies KubeConfigSummary;
+    const pod = r.pod satisfies K8sPodInfo;
+    const workload = r.workload satisfies K8sWorkloadInfo;
+    const svc = r.service satisfies K8sServiceInfo;
+    const secret = r.secret satisfies K8sSecretEntry;
+    const helm = r.helmRelease satisfies HelmReleaseInfo;
+
+    mockTauri((cmd) => {
+      switch (cmd) {
+        case 'remote_list_ssh_hosts_live':
+          return [sshHost];
+        case 'remote_list_sftp_dir_live':
+          return [sftp];
+        case 'remote_list_ssh_tunnels':
+          return [tunnel];
+        case 'remote_discover_devcontainers':
+          return [dc];
+        case 'k8s_load_kubeconfig':
+          return kube;
+        case 'k8s_list_pods_live':
+          return [pod];
+        case 'k8s_list_workloads_live':
+          return [workload];
+        case 'k8s_list_services_live':
+          return [svc];
+        case 'k8s_list_secrets_live':
+          return [secret];
+        case 'k8s_list_helm_releases_live':
+          return [helm];
+        default:
+          throw new Error(`Unexpected command: ${cmd}`);
+      }
+    });
+
+    const backend = new TauriRemoteK8sBackend();
+    expect((await backend.listSshHosts())[0]?.alias).toBe('dev-box');
+    expect((await backend.listSftpDir('dev-box', '/home/dev'))[0]?.name).toBe('src/');
+    expect((await backend.listSshTunnels())[0]?.localPort).toBe(5432);
+    expect((await backend.discoverDevContainers('/workspace'))[0]?.name).toBe('Rust & Node');
+    expect((await backend.loadKubeConfig()).currentContext).toBe('staging');
+    const rows = await backend.listWorkloadsAndPods('staging', 'default');
+    expect(rows.some((row) => row.name === 'api-0')).toBe(true);
+    expect(rows.some((row) => row.name === 'api')).toBe(true);
+    expect(rows.some((row) => row.name === 'api-svc')).toBe(true);
+    expect((await backend.listSecretsMasked('staging', 'default'))[0]?.maskedValue).toBe(
+      '********',
+    );
+    expect((await backend.listHelmReleases('staging', 'default'))[0]?.name).toBe('api-chart');
+  });
+
+  it('27. TauriCollabBackend maps real Rust CollabParticipant, RemotePresence, CollabChatMessage, CollabSessionSnapshot, and CollabLiveEvent', async () => {
+    const c = RUST_IPC_CONTRACT_FIXTURES.collab;
+    const participant = c.participant satisfies CollabParticipant;
+    const presence = c.presence satisfies RemotePresence;
+    const chat = c.chat satisfies CollabChatMessage;
+    const snapshot = c.snapshot satisfies CollabSessionSnapshot;
+    const liveEvent = c.liveEvent satisfies CollabLiveEvent;
+    expect(participant.name).toBe('Alice');
+    expect(presence.filePath).toBe('src/app.ts');
+    expect(liveEvent.event).toBe('snapshot');
+
+    mockTauri((cmd) => {
+      if (cmd === 'collab_get_snapshot') return snapshot;
+      if (cmd === 'collab_send_chat') return chat;
+      throw new Error(`Unexpected command: ${cmd}`);
+    });
+
+    const backend = new TauriCollabBackend();
+    const snap = await backend.getSnapshot();
+    expect(snap?.sessionId).toBe('sess-collab-1');
+    expect(snap?.participants[0]?.role).toBe('host');
+    const sent = await backend.sendChat('Reviewing diff', 'src/app.ts:3');
+    expect(sent.text).toBe('Reviewing diff');
+  });
+});

@@ -9,7 +9,7 @@ const MAX_INLINE_DIFF_BYTES: usize = 4096;
 const MAX_HISTOGRAM_CHAIN: usize = 64;
 const MAX_HISTOGRAM_DEPTH: usize = 64;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffAlgorithm {
     #[default]
@@ -325,7 +325,7 @@ fn coalesce_diff_ops(ops: Vec<DiffOp>) -> Vec<DiffOp> {
     merged
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum WhitespaceMode {
     #[default]
@@ -334,7 +334,7 @@ pub enum WhitespaceMode {
     IgnoreAll,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffOptions {
     #[serde(default)]
@@ -347,14 +347,14 @@ pub struct DiffOptions {
     pub ignore_case: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineSegment {
     pub text: String,
     pub emphasized: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffLineKind {
     Equal,
@@ -363,7 +363,7 @@ pub enum DiffLineKind {
     Modified,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
     pub kind: DiffLineKind,
@@ -381,7 +381,7 @@ pub struct DiffSummary {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SideBySideRow {
     pub left_line: Option<usize>,
@@ -394,7 +394,7 @@ pub struct SideBySideRow {
     pub hunk_id: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffHunk {
     pub id: usize,
@@ -405,7 +405,7 @@ pub struct DiffHunk {
     pub kind: DiffLineKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FullDiffResult {
     pub added: usize,

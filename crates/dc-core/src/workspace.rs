@@ -12,7 +12,7 @@ const PROJECT_ACCENT_PALETTE: &[&str] = &[
     "#2563eb", "#0891b2", "#059669", "#7c3aed", "#d97706", "#db2777", "#4f46e5", "#0d9488",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DirectoryMark {
     SourcesRoot,
@@ -22,7 +22,7 @@ pub enum DirectoryMark {
     LibraryRoot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectMetadata {
     pub id: String,
@@ -34,7 +34,7 @@ pub struct ProjectMetadata {
     pub marks: BTreeMap<String, DirectoryMark>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceState {
     pub open_projects: Vec<ProjectMetadata>,

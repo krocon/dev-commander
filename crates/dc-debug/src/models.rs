@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Supported Debug Adapter Protocol backend kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DebugAdapterKind {
     Node,
@@ -57,7 +57,7 @@ impl DebugAdapterKind {
 }
 
 /// Where a debug adapter executable was discovered on the host machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AdapterDiscoverySource {
     WorkspaceNodeModules,
@@ -67,7 +67,7 @@ pub enum AdapterDiscoverySource {
 }
 
 /// A discovered debug adapter binary and launch command metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedDebugAdapter {
     pub kind: DebugAdapterKind,
@@ -77,6 +77,7 @@ pub struct DetectedDebugAdapter {
     pub source: AdapterDiscoverySource,
     pub available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
 }
 
@@ -244,7 +245,7 @@ impl WorkspaceLaunchConfigs {
 }
 
 /// Derived visual classification of a breakpoint for editor gutter rendering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BreakpointKind {
     Line,
@@ -254,7 +255,7 @@ pub enum BreakpointKind {
 }
 
 /// Full specification of a source breakpoint, including conditional, hit-count, logpoint, and group fields.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BreakpointSpec {
     pub id: String,
@@ -262,22 +263,29 @@ pub struct BreakpointSpec {
     /// 1-based line number.
     pub line: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub column: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub hit_condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub log_message: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub group: Option<String>,
     #[serde(default)]
     pub verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub adapter_id: Option<u64>,
     #[serde(default)]
     pub hit_count: u64,
@@ -334,12 +342,13 @@ impl BreakpointSpec {
 }
 
 /// An exception breakpoint filter advertised by the debug adapter (e.g. `uncaught`, `all`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExceptionBreakpointFilter {
     pub filter: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
     #[serde(default, alias = "default")]
     pub default_enabled: bool,
@@ -348,11 +357,12 @@ pub struct ExceptionBreakpointFilter {
     #[serde(default)]
     pub supports_condition: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub condition: Option<String>,
 }
 
 /// Execution state of a debuggee thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadState {
     #[default]
@@ -362,7 +372,7 @@ pub enum ThreadState {
 }
 
 /// A thread reported by the debug adapter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugThread {
     pub id: u64,
@@ -372,22 +382,26 @@ pub struct DebugThread {
 }
 
 /// A single stack frame in a thread's call stack.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugStackFrame {
     pub id: u64,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_name: Option<String>,
     /// 1-based line number.
     pub line: u32,
     /// 1-based column number.
     pub column: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub end_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub end_column: Option<u32>,
     /// True when the adapter marks this frame as internal/subtle/library code ("Just My Code").
     #[serde(default)]
@@ -396,11 +410,12 @@ pub struct DebugStackFrame {
     #[serde(default)]
     pub is_async_boundary: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub presentation_hint: Option<String>,
 }
 
 /// A lexical scope (`Locals`, `Closure`, `Globals`) for a stack frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugScope {
     pub name: String,
@@ -408,29 +423,36 @@ pub struct DebugScope {
     #[serde(default)]
     pub expensive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub named_variables: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub indexed_variables: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub presentation_hint: Option<String>,
 }
 
 /// A variable in a scope or structured object/array expansion (Variables tree & Hover DataTips).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugVariable {
     pub name: String,
     pub value: String,
     #[serde(default, alias = "type", skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub var_type: Option<String>,
     /// Non-zero when this variable has expandable child properties.
     #[serde(default)]
     pub variables_reference: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub evaluate_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub named_variables: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub indexed_variables: Option<u32>,
     /// True when the variable's value changed since the previous pause/step.
     #[serde(default)]
@@ -440,7 +462,7 @@ pub struct DebugVariable {
 }
 
 /// Compact inline variable annotation displayed at the end of a code line while paused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineDebugValue {
     pub file_path: String,
@@ -449,6 +471,7 @@ pub struct InlineDebugValue {
     pub name: String,
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub var_type: Option<String>,
     #[serde(default)]
     pub changed: bool,
@@ -496,7 +519,7 @@ pub struct WatchEvaluationResult {
 }
 
 /// Lifecycle state of an active debug session.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DebugSessionState {
     #[default]
@@ -509,7 +532,7 @@ pub enum DebugSessionState {
 }
 
 /// Point-in-time snapshot of a debug session for initial UI hydration and reconnects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugSessionSnapshot {
     pub session_id: String,
@@ -517,14 +540,19 @@ pub struct DebugSessionSnapshot {
     pub adapter_kind: DebugAdapterKind,
     pub state: DebugSessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub active_thread_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub active_frame_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub active_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub active_line: Option<u32>,
     #[serde(default)]
     pub threads: Vec<DebugThread>,

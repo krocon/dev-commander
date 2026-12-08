@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Classification of a Git reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BranchKind {
     Local,
@@ -12,7 +12,7 @@ pub enum BranchKind {
 }
 
 /// A local branch, remote-tracking branch, or tag reference.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchRef {
     pub name: String,
@@ -39,7 +39,7 @@ pub struct BranchTreeNode {
 }
 
 /// A single commit entry from `git log`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitEntry {
     pub hash: String,
@@ -53,7 +53,7 @@ pub struct CommitEntry {
 }
 
 /// A visual connection segment from a commit row down to the next row in the Metro branch graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphEdge {
     pub from_lane: usize,
@@ -62,7 +62,7 @@ pub struct GraphEdge {
 }
 
 /// A commit enriched with deterministic Metro branch-graph layout geometry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitGraphRow {
     pub commit: CommitEntry,
@@ -99,7 +99,7 @@ pub struct CommitFilter {
 }
 
 /// Status of a file in the working tree or a commit diff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FileStatusKind {
     Modified,
@@ -111,11 +111,12 @@ pub enum FileStatusKind {
 }
 
 /// A file with uncommitted changes in the working tree or index.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingTreeFile {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub old_path: Option<String>,
     pub status: FileStatusKind,
     pub staged: bool,
@@ -123,12 +124,14 @@ pub struct WorkingTreeFile {
 }
 
 /// Summary of the repository's current HEAD and working tree status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GitStatusSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub head_hash: Option<String>,
     pub detached: bool,
     pub ahead: usize,
@@ -170,12 +173,13 @@ pub struct MergeBranchResult {
 }
 
 /// Metadata for a Git worktree returned by `git worktree list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     pub path: String,
     pub head_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub branch: Option<String>,
     pub is_bare: bool,
     pub is_main: bool,

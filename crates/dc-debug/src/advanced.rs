@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 // ---------------------------------------------------------------------------
 
 /// Running OS process discovered for `Attach to Process...` debugging.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OsProcessInfo {
     pub pid: u32,

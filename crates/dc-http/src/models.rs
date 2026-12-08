@@ -30,7 +30,7 @@ const fn default_max_response_bytes() -> usize {
 }
 
 /// Supported HTTP and GraphQL request methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     #[serde(alias = "get", alias = "Get")]
@@ -111,7 +111,7 @@ impl FromStr for HttpMethod {
 }
 
 /// Single HTTP header key-value entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpHeader {
     pub name: String,
@@ -133,7 +133,7 @@ impl HttpHeader {
 }
 
 /// Single URL query parameter key-value entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpQueryParam {
     pub key: String,
@@ -155,7 +155,7 @@ impl HttpQueryParam {
 }
 
 /// Parsed HTTP / REST / GraphQL request block with exact 1-based editor line boundaries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpRequestBlock {
     /// Zero-based index of this block inside its `.http` document.
@@ -163,31 +163,38 @@ pub struct HttpRequestBlock {
     pub index: usize,
     /// Optional request identifier from `# @name <id>` (also used for response chaining).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub name: Option<String>,
     /// Optional title from the preceding `### <title>` separator line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub title: Option<String>,
     pub method: HttpMethod,
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub http_version: Option<String>,
     #[serde(default)]
     pub query_params: Vec<HttpQueryParam>,
     #[serde(default)]
     pub headers: Vec<HttpHeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub body: Option<String>,
     /// Optional JSON variables payload separated by a blank line inside a `GRAPHQL` block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub graphql_variables: Option<String>,
     /// External request payload path from `< ./payload.json` or `<@ ./payload.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub body_file: Option<String>,
     /// Whether the external body file should undergo variable interpolation (`<@`).
     #[serde(default)]
     pub body_file_interpolate: bool,
     /// Response output file directive from `>> ./out.json` or `>>! ./out.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub output_file: Option<String>,
     /// Whether `>>!` overwrite mode was requested instead of `>>`.
     #[serde(default)]
@@ -197,6 +204,7 @@ pub struct HttpRequestBlock {
     pub no_redirect: bool,
     /// Per-request timeout override in milliseconds from `# @timeout <ms>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub timeout_ms: Option<u64>,
     /// Post-response assertions (e.g., `status == 200`, `body.items.length > 0`).
     #[serde(default)]
@@ -238,7 +246,7 @@ impl HttpRequestBlock {
 }
 
 /// Complete parsed `.http` / `.rest` document containing file variables and request blocks.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpDocument {
     /// File-level `@key = value` variables.
@@ -328,7 +336,7 @@ impl Default for HttpExecutionOptions {
 }
 
 /// Phase-by-phase timing breakdown for an executed HTTP request.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpTimingBreakdown {
     pub dns_ms: u64,
@@ -340,29 +348,34 @@ pub struct HttpTimingBreakdown {
 }
 
 /// Parsed HTTP response cookie from a `Set-Cookie` header.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpCookie {
     pub name: String,
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub expires: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub max_age: Option<i64>,
     #[serde(default)]
     pub http_only: bool,
     #[serde(default)]
     pub secure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub same_site: Option<String>,
 }
 
 /// Evaluation outcome of a single post-response assertion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpAssertionResult {
     pub expression: String,
@@ -373,7 +386,7 @@ pub struct HttpAssertionResult {
 }
 
 /// Complete HTTP response payload returned by the native executor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpResponseData {
     pub status: u16,
@@ -384,6 +397,7 @@ pub struct HttpResponseData {
     pub cookies: Vec<HttpCookie>,
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub content_type: Option<String>,
     pub is_json: bool,
     #[serde(default)]
@@ -396,6 +410,7 @@ pub struct HttpResponseData {
     #[serde(default)]
     pub assertions: Vec<HttpAssertionResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub saved_output_path: Option<String>,
     /// Unmodified raw response payload bytes (not serialized over JSON; used for lossless `>>` writes).
     #[serde(skip)]
@@ -403,18 +418,20 @@ pub struct HttpResponseData {
 }
 
 /// Persisted request/response history record (with sensitive headers redacted).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpHistoryEntry {
     pub id: String,
     pub timestamp: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub request_name: Option<String>,
     pub method: HttpMethod,
     pub url: String,
     #[serde(default)]
     pub request_headers: Vec<HttpHeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub request_body: Option<String>,
     pub status: u16,
     pub status_text: String,
@@ -424,6 +441,7 @@ pub struct HttpHistoryEntry {
     pub response_headers: Vec<HttpHeader>,
     pub response_body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub environment: Option<String>,
 }
 

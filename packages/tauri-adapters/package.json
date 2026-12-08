@@ -8,6 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./ipc": "./src/ipc.ts",
+    "./ipc-types": "./src/ipc-types.ts",
+    "./ipc-fixtures": "./src/ipc-fixtures.ts",
     "./appearance": "./src/appearance.ts",
     "./standalone": "./src/standalone.ts",
     "./editor": "./src/editor.ts",

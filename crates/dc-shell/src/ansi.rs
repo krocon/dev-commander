@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 const MAX_PENDING_ESCAPE_BYTES: usize = 4096;
 
 /// Terminal color value emitted by SGR sequences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AnsiColor {
     /// Standard 16-color ANSI palette index (`0..=15`), mapped to `--term-ansi-0..15`.
@@ -20,7 +20,7 @@ pub enum AnsiColor {
 }
 
 /// Active SGR text style state carried across spans and chunks.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AnsiStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,7 +48,7 @@ impl AnsiStyle {
 }
 
 /// A styled text fragment produced by parsing ANSI output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AnsiSpan {
     pub text: String,
@@ -98,7 +98,7 @@ impl AnsiSpan {
 }
 
 /// Kind of clickable link detected in terminal output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DetectedLinkKind {
     File,
@@ -106,7 +106,7 @@ pub enum DetectedLinkKind {
 }
 
 /// Clickable file location (`path:line:col`) or web URL (`https?://...`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedLink {
     pub kind: DetectedLinkKind,

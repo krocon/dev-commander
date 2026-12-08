@@ -26,3 +26,4 @@ Dev Commander is licensed under the MIT License and builds upon the following op
 | `tokio-tungstenite` & `futures-util` | MIT / Apache-2.0 | Pure-Rust async WebSocket client/server (`rustls`) for Chrome DevTools Protocol (CDP), V8 Inspector live profiling, and Live Share collaboration |
 | `wasmi` | MIT / Apache-2.0 | Pure-Rust WebAssembly interpreter with deterministic fuel metering and memory limits for `crates/dc-ext` sandboxed extensions |
 | `zip` (`zip-rs`) | MIT | Pure-Rust `.vsix` / `.zip` archive extraction for Open VSX marketplace packages in `crates/dc-ext` |
+| `ts-rs` | MIT | Compile-time Rust-to-TypeScript IPC DTO type generation for verified frontend/backend contracts |

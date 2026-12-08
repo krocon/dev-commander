@@ -51,7 +51,7 @@ fn current_epoch_ms() -> u64 {
 ///   **only when an OS sandbox is active**.
 /// - `Auto`: auto-approves edits and shell commands inside the workspace, **only when an OS sandbox
 ///   is active**; automatically downgrades to `Ask` whenever the sandbox is unavailable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ts_rs::TS)]
 pub enum AgentApprovalPolicy {
     #[default]
     #[serde(
@@ -192,7 +192,7 @@ pub fn command_matches_allowlist(
 }
 
 /// Curated IDE tools available to the autonomous agent loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentToolKind {
     ReadFile,
@@ -222,7 +222,7 @@ impl AgentToolKind {
 }
 
 /// Execution status of a single step in an agent plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentStepStatus {
     Pending,
@@ -234,20 +234,22 @@ pub enum AgentStepStatus {
 }
 
 /// Visible step in the autonomous agent's execution plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPlanStep {
     pub id: String,
     pub title: String,
     pub status: AgentStepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub tool: Option<AgentToolKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detail: Option<String>,
 }
 
 /// Structured record of a single IDE tool invocation issued by the agent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentToolCall {
     pub id: String,
@@ -255,13 +257,15 @@ pub struct AgentToolCall {
     pub arguments: Value,
     pub approved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub blocked_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub output_preview: Option<String>,
 }
 
 /// Review state of a proposed file patch or individual diff hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PatchReviewStatus {
     Pending,
@@ -271,7 +275,7 @@ pub enum PatchReviewStatus {
 }
 
 /// Individual reviewable hunk inside an [`AiFilePatch`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiPatchHunk {
     pub id: String,
@@ -285,7 +289,7 @@ pub struct AiPatchHunk {
 }
 
 /// Proposed edit for a single workspace file inside an [`AiChangeSet`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiFilePatch {
     pub file_path: String,
@@ -452,7 +456,7 @@ impl AiFilePatch {
 }
 
 /// Atomic multi-file AI change set managed by the AI Diff Review queue.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChangeSet {
     pub id: String,
@@ -461,6 +465,7 @@ pub struct AiChangeSet {
     pub created_at_ms: u64,
     pub files: Vec<AiFilePatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub checkpoint_id: Option<String>,
 }
 
@@ -524,17 +529,18 @@ impl AiChangeSet {
 }
 
 /// Individual file state captured inside an [`AgentCheckpoint`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCheckpointFile {
     pub relative_path: String,
     pub existed_before: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub snapshot_id: Option<String>,
 }
 
 /// Named Local-History-backed checkpoint created before an agent applies edits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCheckpoint {
     pub id: String,
@@ -1787,7 +1793,7 @@ fn build_deterministic_agent_comment(path: &str, goal: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Category of an AI Code Review finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewCategory {
     Bug,
@@ -1798,7 +1804,9 @@ pub enum ReviewCategory {
 }
 
 /// Severity of an AI Code Review finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewSeverity {
     Critical,
@@ -1808,7 +1816,7 @@ pub enum ReviewSeverity {
 }
 
 /// Structured inline/table finding produced by code-review workflows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiCodeReviewFinding {
     pub id: String,
@@ -1819,6 +1827,7 @@ pub struct AiCodeReviewFinding {
     pub title: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub suggested_fix: Option<String>,
     pub dismissed: bool,
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Basic runtime metadata reported to the frontend workbench.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub name: String,

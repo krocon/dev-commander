@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Supported test runner frameworks across JS/TS and Rust workspaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TestFramework {
     Vitest,
@@ -47,7 +49,7 @@ impl fmt::Display for TestFramework {
 }
 
 /// Hierarchical level of a node in the Test Explorer tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TestNodeKind {
     Workspace,
@@ -58,7 +60,7 @@ pub enum TestNodeKind {
 }
 
 /// Execution state of a discovered test or suite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TestStatus {
     Pending,
@@ -70,48 +72,56 @@ pub enum TestStatus {
 }
 
 /// Structured stack frame extracted from a test failure or panic trace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(rename = "TestStackFrame")]
 #[serde(rename_all = "camelCase")]
 pub struct StackFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub function_name: Option<String>,
     pub file_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub column: Option<u32>,
     pub raw: String,
 }
 
 /// Structured expected vs. actual assertion diff for `<dc-file-compare>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AssertionDiff {
     pub expected: String,
     pub actual: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub operator: Option<String>,
 }
 
 /// Detailed failure information attached to a failed test result or node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TestFailureDetail {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub diff: Option<AssertionDiff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack_frames: Vec<StackFrame>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub raw_trace: Option<String>,
 }
 
 /// A hierarchical node in the Test Explorer (`Workspace > Package > File > Suite > Test`).
 ///
 /// `line` and `column` are 1-based source positions used for editor gutter icons and CodeLens.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TestNode {
     pub id: String,
@@ -120,17 +130,22 @@ pub struct TestNode {
     pub kind: TestNodeKind,
     pub framework: TestFramework,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub file_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub column: Option<u32>,
     pub status: TestStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub failure: Option<TestFailureDetail>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TestNode>,
@@ -169,7 +184,7 @@ impl TestNode {
 }
 
 /// Framework detected during workspace scanning.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedFramework {
     pub framework: TestFramework,
@@ -178,7 +193,7 @@ pub struct DetectedFramework {
 }
 
 /// Complete static test discovery snapshot for a workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TestDiscoveryResult {
     pub workspace_root: String,
@@ -232,11 +247,12 @@ pub enum OutputStream {
 }
 
 /// Aggregate counters for a completed or cancelled test run.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TestRunSummary {
     pub run_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub framework: Option<TestFramework>,
     pub total: usize,
     pub passed: usize,
@@ -365,7 +381,7 @@ pub struct FlakyTestEntry {
 }
 
 /// Visual coverage state for an individual source line in the editor gutter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LineCoverageStatus {
     Covered,
@@ -374,7 +390,7 @@ pub enum LineCoverageStatus {
 }
 
 /// Per-line hit count and branch status used for editor gutter decorations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LineCoverageHit {
     pub line: u32,
@@ -385,7 +401,7 @@ pub struct LineCoverageHit {
 }
 
 /// Individual branch execution record (`BRDA` / Istanbul branch arm / LLVM branch region).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchCoverageHit {
     pub line: u32,
@@ -395,7 +411,7 @@ pub struct BranchCoverageHit {
 }
 
 /// Detailed line, branch, and function coverage for a single source file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FileCoverage {
     pub file_path: String,
@@ -415,7 +431,7 @@ pub struct FileCoverage {
 }
 
 /// Flat row DTO optimized for the virtualized GuiExpert Table Coverage grid.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoverageSummaryRow {
     pub file_path: String,
@@ -430,11 +446,12 @@ pub struct CoverageSummaryRow {
     pub function_pct: f64,
     pub uncovered_lines: Vec<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub first_uncovered_line: Option<u32>,
 }
 
 /// Source format parsed into a unified `CoverageReport`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CoverageFormat {
     Lcov,
@@ -443,7 +460,7 @@ pub enum CoverageFormat {
 }
 
 /// Unified code coverage report across LCOV, Istanbul/V8 JSON, and `cargo-llvm-cov` JSON.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CoverageReport {
     pub format: CoverageFormat,

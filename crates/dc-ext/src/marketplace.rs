@@ -55,7 +55,10 @@ pub fn verify_package_sha256(bytes: &[u8], expected_sha256: &str) -> DcResult<()
 // ---------------------------------------------------------------------------
 
 /// Supported plugin registry source kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
+#[ts(rename = "MarketplaceRegistryKind")]
 #[serde(rename_all = "camelCase")]
 pub enum RegistryKind {
     OpenVsx,
@@ -181,7 +184,7 @@ fn is_valid_keyring_key_ref(value: &str) -> bool {
 }
 
 /// Marketplace category filter pill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum MarketplaceCategory {
     Themes,
@@ -221,7 +224,7 @@ pub struct MarketplaceVersionRecord {
 }
 
 /// Public catalog listing displayed in the Marketplace Discover / Details UI.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceListing {
     pub id: String,
@@ -283,7 +286,7 @@ impl Default for MarketplaceSearchQuery {
 }
 
 /// Paginated response returned by [`MarketplaceClient::search`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketplaceSearchResult {
     pub items: Vec<MarketplaceListing>,
@@ -294,7 +297,7 @@ pub struct MarketplaceSearchResult {
 }
 
 /// Lock record for an installed marketplace package supporting version pinning and rollback.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPackageLock {
     pub id: String,

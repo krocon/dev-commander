@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 pub const WORKSPACE_TRUST_FILE_NAME: &str = "workspace-trust.json";
 
 /// Effective trust decision for a workspace directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TrustDecision {
     Trusted,
@@ -17,7 +17,7 @@ pub enum TrustDecision {
 }
 
 /// Persisted list of trusted and explicitly restricted workspace folders.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceTrustState {
     pub trusted_folders: Vec<String>,
@@ -26,7 +26,7 @@ pub struct WorkspaceTrustState {
 }
 
 /// Security-sensitive workspace capabilities gated by Workspace Trust (Restricted Mode).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TrustCapability {
     RunWorkspaceTasks,
@@ -107,7 +107,7 @@ pub fn is_path_trusted(state: &WorkspaceTrustState, target: &Path) -> bool {
 }
 
 /// Whether the user has already made a trust decision that covers a workspace folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum TrustPromptState {
     /// The folder (or a parent) is trusted.
@@ -361,7 +361,9 @@ fn path_is_same_or_descendant(candidate: &str, ancestor: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Severity level shared across secret findings and dependency vulnerability reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum VulnerabilitySeverity {
     Low,
@@ -373,7 +375,7 @@ pub enum VulnerabilitySeverity {
 /// Single potential secret or credential detected in source text.
 ///
 /// `redacted_preview` NEVER contains the raw secret value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretFinding {
     pub file_path: String,
@@ -796,7 +798,7 @@ fn shannon_entropy(input: &str) -> f64 {
 // ---------------------------------------------------------------------------
 
 /// Single dependency vulnerability parsed from `pnpm audit`, `npm audit`, or `cargo audit`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DependencyVulnerability {
     pub package_name: String,
@@ -805,11 +807,14 @@ pub struct DependencyVulnerability {
     pub title: String,
     pub severity: VulnerabilitySeverity,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub fixed_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub url: Option<String>,
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub license: Option<String>,
 }
 
@@ -1193,7 +1198,7 @@ fn parse_cargo_severity(advisory: Option<&serde_json::Value>) -> VulnerabilitySe
 }
 
 /// Structured result of running live dependency vulnerability audits (`pnpm`, `npm`, `cargo`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DependencyAuditReport {
     pub vulnerabilities: Vec<DependencyVulnerability>,

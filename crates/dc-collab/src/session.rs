@@ -23,7 +23,7 @@ pub const COLLAB_COLOR_TOKENS: [&str; 8] = [
 pub const DEFAULT_INVITE_TTL_MS: u64 = 15 * 60 * 1000;
 
 /// Coarse role assigned to each collaboration participant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ParticipantRole {
     Host,
@@ -32,7 +32,7 @@ pub enum ParticipantRole {
 }
 
 /// Fine-grained capabilities controlled by the session host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ParticipantPermissions {
     pub can_edit: bool,
@@ -64,7 +64,7 @@ impl ParticipantPermissions {
 }
 
 /// Active remote cursor, selection, and follow state for a participant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePresence {
     pub participant_id: String,
@@ -74,15 +74,18 @@ pub struct RemotePresence {
     pub line: u32,
     pub column: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub selection_end_line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub selection_end_col: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub following_id: Option<String>,
 }
 
 /// Session chat message with optional clickable `file:line` code reference.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabChatMessage {
     pub id: String,
@@ -90,12 +93,13 @@ pub struct CollabChatMessage {
     pub sender_name: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub code_ref: Option<String>,
     pub timestamp_ms: u64,
 }
 
 /// Admitted session participant record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabParticipant {
     pub id: String,
@@ -106,11 +110,12 @@ pub struct CollabParticipant {
     pub color_token: String,
     pub fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub following_id: Option<String>,
 }
 
 /// Pending guest join request awaiting explicit host approval.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingJoinRequest {
     pub request_id: String,
@@ -121,7 +126,7 @@ pub struct PendingJoinRequest {
 }
 
 /// Spotlight navigation invitation emitted by `spotlight_all`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotlightTarget {
     pub initiator_id: String,
@@ -132,7 +137,7 @@ pub struct SpotlightTarget {
 }
 
 /// Read-only snapshot of the current collaboration session state for UI rendering.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabSessionSnapshot {
     pub session_id: String,
@@ -145,6 +150,7 @@ pub struct CollabSessionSnapshot {
     pub presences: Vec<RemotePresence>,
     pub chat: Vec<CollabChatMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub spotlight: Option<SpotlightTarget>,
     pub shared_files: Vec<String>,
 }

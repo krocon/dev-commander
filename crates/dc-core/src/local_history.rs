@@ -13,7 +13,7 @@ const OBJECTS_DIR_NAME: &str = "objects";
 
 static SNAPSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryAction {
     Save,
@@ -27,7 +27,7 @@ pub enum HistoryAction {
     VcsUpdate,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySnapshot {
     pub id: String,

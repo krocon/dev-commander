@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Category of an executable shell or CLI agent profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ShellKind {
     Shell,
@@ -16,7 +16,7 @@ pub enum ShellKind {
 }
 
 /// Discovered or user-defined shell / AI CLI profile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellProfile {
     pub id: String,
@@ -28,6 +28,7 @@ pub struct ShellProfile {
     #[serde(default)]
     pub custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub env: Option<BTreeMap<String, String>>,
 }
 

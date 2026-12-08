@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 pub const SCRATCHES_DIR_NAME: &str = "scratches";
 
 /// Metadata for a global scratch file stored under `config_dir/scratches/`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScratchFileEntry {
     pub name: String,

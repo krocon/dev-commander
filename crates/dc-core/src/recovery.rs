@@ -27,11 +27,12 @@ pub enum HotExitMode {
 }
 
 /// Snapshot of a single unsaved or untitled editor buffer stored in the recovery journal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryBufferEntry {
     pub buffer_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub file_path: Option<String>,
     pub title: String,
     #[serde(default)]
@@ -66,7 +67,7 @@ pub struct RecoverySessionState {
 }
 
 /// Metadata manifest for a rolling IDE configuration backup generation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupGenerationEntry {
     pub id: String,

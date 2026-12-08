@@ -25,7 +25,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "coverage",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PackageManagerKind {
     Pnpm,
@@ -63,7 +63,9 @@ impl PackageManagerKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum FrameworkKind {
     Angular,
@@ -74,7 +76,7 @@ pub enum FrameworkKind {
     RustCargo,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageScript {
     pub name: String,
@@ -82,7 +84,7 @@ pub struct PackageScript {
     pub line_number: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePackageInfo {
     pub name: String,
@@ -95,7 +97,7 @@ pub struct WorkspacePackageInfo {
     pub frameworks: Vec<FrameworkKind>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePackagesReport {
     pub package_manager: PackageManagerKind,
@@ -149,7 +151,7 @@ pub enum FrameworkGeneratorKind {
     ReactContext,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedFile {
     pub rel_path: String,

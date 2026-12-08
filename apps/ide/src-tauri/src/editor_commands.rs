@@ -33,7 +33,7 @@ fn lock_err() -> DcError {
 }
 
 /// Summary DTO matching frontend `BufferSummary`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BufferSummaryDto {
     pub id: String,

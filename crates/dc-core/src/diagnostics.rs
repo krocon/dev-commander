@@ -15,7 +15,7 @@ const LOG_FILE_NAME: &str = "dev-commander.log";
 const MAX_COLLECTED_PROCESSES: usize = 64;
 
 /// Resource utilization snapshot for an IDE subsystem or child process.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessResourceSnapshot {
     pub pid: u32,
@@ -500,7 +500,7 @@ fn split_csv_quoted(line: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Severity level for structured IDE log entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LogLevel {
     Error,
@@ -510,7 +510,7 @@ pub enum LogLevel {
 }
 
 /// Single structured log record serialized as JSONL in `logs/dev-commander.log`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     pub timestamp_ms: u64,

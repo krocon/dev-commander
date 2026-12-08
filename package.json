@@ -19,6 +19,8 @@
     "build:all": "pnpm --filter @dev-commander/ide build && pnpm --filter @dev-commander/super-editor-app build && pnpm --filter @dev-commander/file-compare-app build && pnpm --filter @dev-commander/git-browser-app build && pnpm --filter @dev-commander/shell-app build",
     "boundaries:check": "node scripts/check-boundaries.mjs",
     "ipc:check": "node scripts/check-ipc-wiring.mjs",
+    "ipc:types:generate": "node scripts/check-ipc-types.mjs --write",
+    "ipc:types:check": "node scripts/check-ipc-types.mjs",
     "icons:check": "node scripts/check-icons.mjs",
     "version:check": "node scripts/check-version.mjs",
     "notices:check": "node scripts/check-notices.mjs",
@@ -32,7 +34,7 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:lint": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace --no-fail-fast",
-    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
+    "check": "pnpm boundaries:check && pnpm ipc:check && pnpm ipc:types:check && pnpm icons:check && pnpm version:check && pnpm notices:check && pnpm format:check && pnpm lint && pnpm test && pnpm build:all && pnpm rust:fmt && pnpm rust:lint && pnpm rust:test"
   },
   "devDependencies": {
     "@angular-eslint/builder": "^22.6.0",

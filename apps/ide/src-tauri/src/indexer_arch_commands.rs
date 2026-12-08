@@ -49,14 +49,14 @@ impl IndexRuntimeRegistry {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchRulesCheckResult {
     pub rules: Vec<ArchBoundaryRule>,
     pub violations: Vec<ArchBoundaryViolation>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSsrMatch {
     pub file_path: String,

@@ -1,5 +1,6 @@
 [package]
 name = "dev-commander-ide"
+default-run = "dev-commander-ide"
 description = "Dev Commander - Cross-platform IDE (Tauri 2 + Angular 22 zoneless + GuiExpert Table + Super-Editor)"
 version.workspace = true
 edition.workspace = true
@@ -38,6 +39,7 @@ dc-arch.workspace = true
 dc-collab.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ts-rs.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tokio.workspace = true

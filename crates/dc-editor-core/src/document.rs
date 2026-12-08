@@ -18,7 +18,7 @@ const MAX_UNDO_ENTRIES: usize = 512;
 const UNDO_COALESCE_WINDOW_MS: u64 = 750;
 
 /// Line ending convention preserved on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LineEnding {
     #[default]
@@ -46,7 +46,7 @@ impl LineEnding {
 }
 
 /// Text encoding detected on open and used on save.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EncodingKind {
     #[default]
@@ -90,7 +90,7 @@ impl EncodingKind {
 }
 
 /// 1-based cursor/document position (Unicode scalar column).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorPosition {
     /// 1-based line number.

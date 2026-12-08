@@ -87,7 +87,7 @@ pub struct BatchTextEdit {
 }
 
 /// Indentation settings for a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IndentStyle {
     pub use_tabs: bool,

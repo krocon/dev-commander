@@ -8,7 +8,7 @@ use std::fmt;
 ///
 /// Every workflow checks these capabilities before dispatching so CLI providers
 /// can never accidentally enter the HTTP transport layer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderCapabilities {
     pub supports_http_chat: bool,
@@ -47,7 +47,7 @@ impl AiWorkflow {
 }
 
 /// Supported LLM provider protocols (direct HTTP APIs and official local CLI login bridges).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AiProviderKind {
     ClaudeCodeCli,
@@ -317,7 +317,7 @@ pub fn unsupported_workflow_error(config: &ApiProviderConfig, workflow: AiWorkfl
 }
 
 /// Supported local CLI coding agents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CliAgentKind {
     ClaudeCode,
@@ -326,7 +326,7 @@ pub enum CliAgentKind {
 }
 
 /// Discovery profile for a locally installed CLI coding agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CliAgentProfile {
     pub id: String,
@@ -482,7 +482,7 @@ pub fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Runtime credential & readiness status for an API provider (never contains raw secrets).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCredentialStatus {
     pub id: String,
@@ -501,22 +501,29 @@ pub struct ProviderCredentialStatus {
 }
 
 /// Aggregated token & estimated cost usage returned after a completed LLM request.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiUsageMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub total_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub cache_creation_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub thinking_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub estimated_cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_known: bool,
@@ -750,7 +757,7 @@ pub enum ChatRole {
 }
 
 /// Thinking / reasoning effort level configurable per request.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ThinkingEffort {
     Off,
@@ -909,7 +916,7 @@ pub struct AiStreamChunk {
 }
 
 /// Structured result of an inline code generation request (`Cmd+#`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineCodeResult {
     pub original_code: String,

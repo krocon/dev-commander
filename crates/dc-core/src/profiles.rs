@@ -14,7 +14,7 @@ pub const PROFILES_FILE_NAME: &str = "profiles.json";
 pub const SETTINGS_ARCHIVE_VERSION: u32 = 1;
 
 /// Named workbench layout preset (e.g. `Default`, `Coding Focus`, `Debugging`, `Git Review`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NamedLayoutPreset {
     pub id: String,
@@ -27,7 +27,7 @@ pub struct NamedLayoutPreset {
 }
 
 /// Switchable IDE profile bundling appearance, keymap, layout preset, and editor defaults.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeProfile {
     pub id: String,
@@ -50,7 +50,7 @@ pub struct IdeProfile {
 }
 
 /// Persisted state of all IDE profiles, named layouts, active selections, and project bindings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProfileStoreState {
     pub active_profile_id: String,

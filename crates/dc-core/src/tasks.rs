@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A runnable task parsed from `.dev-commander/tasks.json` or `.vscode/tasks.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceTask {
     pub id: String,
@@ -13,10 +13,12 @@ pub struct WorkspaceTask {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub cwd: Option<String>,
     #[serde(default)]
     pub task_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub group: Option<String>,
     #[serde(default)]
     pub is_background: bool,
@@ -28,13 +30,14 @@ pub struct WorkspaceTask {
 }
 
 /// Information about a local TCP/UDP listening port detected on the host machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningPortInfo {
     pub port: u16,
     pub protocol: String,
     pub address: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub pid: Option<u32>,
     pub process_name: String,
     pub url: String,

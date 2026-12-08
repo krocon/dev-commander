@@ -247,7 +247,7 @@ pub fn read_rpc_message_sync<R: BufRead>(reader: &mut R) -> DcResult<Option<Valu
 }
 
 /// Zero-based line and UTF-16 character offset in an LSP document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspPosition {
     pub line: u32,
@@ -261,7 +261,7 @@ impl LspPosition {
 }
 
 /// Half-open `[start, end)` range in an LSP document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspRange {
     pub start: LspPosition,
@@ -275,7 +275,7 @@ impl LspRange {
 }
 
 /// A document URI paired with a range inside that document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspLocation {
     pub uri: String,
@@ -283,7 +283,7 @@ pub struct LspLocation {
 }
 
 /// Diagnostic severity aligned with LSP 3.17 (1=Error, 2=Warning, 3=Information, 4=Hint).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DiagnosticSeverity {
     Error,
@@ -313,15 +313,17 @@ impl DiagnosticSeverity {
 }
 
 /// A single diagnostic emitted by a language server for a document URI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspDiagnostic {
     pub uri: String,
     pub range: LspRange,
     pub severity: DiagnosticSeverity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source: Option<String>,
     pub message: String,
     #[serde(default)]
@@ -571,20 +573,24 @@ pub struct LspInlayHint {
 }
 
 /// Server indexing / work-done progress status reported via `$/progress`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspProgressStatus {
     pub token: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub percentage: Option<u32>,
     pub done: bool,
 }
 
 /// Language servers managed by `dc-lsp` (JS/TS, Angular, Vue, Rust, Java, Web, SQL).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum LspServerKind {
     TypeScript,
@@ -814,7 +820,7 @@ pub struct LspFileEvent {
 }
 
 /// Runtime lifecycle state of an LSP server process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LspServerState {
     Stopped,
@@ -825,19 +831,23 @@ pub enum LspServerState {
 }
 
 /// Current status snapshot for a language server exposed to the IDE status bar and Problems panel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LspServerStatus {
     pub kind: LspServerKind,
     pub name: String,
     pub state: LspServerState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub binary_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub workspace_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub progress: Option<LspProgressStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub message: Option<String>,
     pub restart_count: u32,
 }

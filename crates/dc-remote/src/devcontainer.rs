@@ -8,49 +8,62 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Build specification inside `devcontainer.json`'s `"build"` object.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DevContainerBuildSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub dockerfile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub target: Option<String>,
     #[serde(default)]
     pub args: BTreeMap<String, String>,
 }
 
 /// Parsed Dev Container configuration from `.devcontainer/devcontainer.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DevContainerConfig {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub build: Option<DevContainerBuildSpec>,
     #[serde(default)]
     pub docker_compose_file: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub workspace_folder: Option<String>,
     #[serde(default)]
     pub forward_ports: Vec<u16>,
     #[serde(default)]
     pub remote_env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub initialize_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub on_create_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub update_content_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub post_create_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub post_start_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub post_attach_command: Option<String>,
     #[serde(default)]
     pub features: Vec<String>,
@@ -59,6 +72,7 @@ pub struct DevContainerConfig {
     #[serde(default)]
     pub mounts: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_path: Option<String>,
 }
 

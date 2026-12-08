@@ -98,7 +98,7 @@ impl CdpEvent {
 }
 
 /// Console log severity level mapped from CDP `Runtime.consoleAPICalled`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ConsoleEntryLevel {
     Log,
@@ -122,7 +122,7 @@ impl ConsoleEntryLevel {
 }
 
 /// Single stack frame in a browser console entry with optional source-map resolution hints.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsoleStackFrame {
     pub function_name: String,
@@ -133,17 +133,20 @@ pub struct ConsoleStackFrame {
     pub column_number: u32,
     /// Source-map or workspace-resolved original source path (if available).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_file: Option<String>,
     /// 1-based line number in the resolved original source file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_line: Option<u32>,
     /// 1-based column number in the resolved original source file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_column: Option<u32>,
 }
 
 /// Normalized browser console log entry rendered in Dev Commander's DevTools Console tab.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsoleLogEntry {
     pub id: String,
@@ -155,13 +158,15 @@ pub struct ConsoleLogEntry {
     #[serde(default)]
     pub stack_trace: Vec<ConsoleStackFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line_number: Option<u32>,
 }
 
 /// Phase-level network timing breakdown (in milliseconds) for waterfall rendering.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkTiming {
     pub dns_ms: f64,
@@ -173,7 +178,7 @@ pub struct NetworkTiming {
 }
 
 /// Captured browser HTTP/Fetch/XHR network request for DevTools Network table and HTTP export.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkRequestEntry {
     pub request_id: String,
@@ -192,8 +197,10 @@ pub struct NetworkRequestEntry {
     #[serde(default)]
     pub response_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub request_body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub response_body: Option<String>,
     pub timing: NetworkTiming,
     #[serde(default)]
@@ -203,7 +210,7 @@ pub struct NetworkRequestEntry {
 }
 
 /// Hierarchical DOM node snapshot parsed from CDP `DOM.getDocument`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DomNodeSnapshot {
     pub node_id: u64,
@@ -219,7 +226,7 @@ pub struct DomNodeSnapshot {
 }
 
 /// Individual CSS declaration inside a matched rule, including override status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssPropertyEntry {
     pub name: String,
@@ -227,26 +234,29 @@ pub struct CssPropertyEntry {
     pub important: bool,
     pub overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub variable_ref: Option<String>,
 }
 
 /// Matched CSS style rule returned by CDP `CSS.getMatchedStylesForNode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssMatchedRule {
     pub selector: String,
     pub origin: String,
     pub specificity: [u32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub source_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line_number: Option<u32>,
     #[serde(default)]
     pub properties: Vec<CssPropertyEntry>,
 }
 
 /// Computed CSS style key-value pair returned by CDP `CSS.getComputedStyleForNode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssComputedStyleEntry {
     pub name: String,
@@ -254,7 +264,7 @@ pub struct CssComputedStyleEntry {
 }
 
 /// Four-edge dimensions (in CSS pixels) for margin, border, or padding.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssBoxEdges {
     pub top: f64,
@@ -264,7 +274,7 @@ pub struct CssBoxEdges {
 }
 
 /// CSS Box Model metrics for a DOM element.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssBoxModel {
     pub content_width: f64,
@@ -275,7 +285,7 @@ pub struct CssBoxModel {
 }
 
 /// Combined CSS inspection snapshot for a selected DOM node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CssNodeInspection {
     pub node_id: u64,
@@ -301,12 +311,13 @@ pub struct PreviewDevicePreset {
 }
 
 /// Aggregate snapshot of the active DevTools session for IPC transfer to Angular.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DevToolsSnapshot {
     pub console_logs: Vec<ConsoleLogEntry>,
     pub network_requests: Vec<NetworkRequestEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub dom_document: Option<DomNodeSnapshot>,
     pub css_inspections: BTreeMap<u64, CssNodeInspection>,
 }

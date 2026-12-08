@@ -72,7 +72,7 @@ impl Default for SpawnShellRequest {
 }
 
 /// Metadata for an active PTY session returned by `spawn_session`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellSessionInfo {
     pub session_id: String,
@@ -82,11 +82,12 @@ pub struct ShellSessionInfo {
     pub cols: u16,
     pub rows: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub pid: Option<u32>,
 }
 
 /// Bounded, parsed output chunk emitted by a PTY reader thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellOutputChunk {
     pub session_id: String,
@@ -94,13 +95,16 @@ pub struct ShellOutputChunk {
     pub raw: String,
     pub spans: Vec<AnsiSpan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detected_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub detected_title: Option<String>,
     #[serde(default)]
     pub links: Vec<DetectedLink>,
     pub exited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub exit_code: Option<i32>,
 }
 

@@ -15,7 +15,9 @@ pub const EXTENSIONS_STATE_FILE_NAME: &str = "extensions-state.json";
 pub const CURRENT_ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Explicit capability permissions an extension can request in `dc-extension.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ExtensionPermission {
     WorkspaceRead,
@@ -29,7 +31,7 @@ pub enum ExtensionPermission {
 }
 
 /// Origin category of a discovered extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ExtensionSource {
     BuiltIn,
@@ -39,7 +41,7 @@ pub enum ExtensionSource {
 }
 
 /// Severity of a manifest or contribution validation issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ValidationSeverity {
     Error,
@@ -47,7 +49,7 @@ pub enum ValidationSeverity {
 }
 
 /// Diagnostic emitted when validating an extension manifest, permissions, or contributions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionValidationIssue {
     pub extension_id: String,
@@ -55,44 +57,48 @@ pub struct ExtensionValidationIssue {
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub field: Option<String>,
 }
 
 /// Host engine compatibility declaration in `dc-extension.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionEngines {
     pub dev_commander: String,
 }
 
 /// IDE UI theme or editor color scheme contribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeContribution {
     pub id: String,
     pub label: String,
     pub mode: ThemeMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub path: Option<String>,
     #[serde(default)]
     pub tokens: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
 }
 
 /// Custom SVG icon theme pack contribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IconThemeContribution {
     pub id: String,
     pub label: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
 }
 
 /// Individual shortcut binding declared inside a keymap contribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KeymapBindingContribution {
     pub action_id: String,
@@ -106,19 +112,20 @@ fn default_when_global() -> String {
 }
 
 /// Additional keymap profile or shortcut override pack contribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KeymapContribution {
     pub id: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub extends: Option<String>,
     #[serde(default)]
     pub bindings: Vec<KeymapBindingContribution>,
 }
 
 /// Language-specific code snippet, live template, or postfix rule contribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetContribution {
     #[serde(default)]
@@ -135,6 +142,7 @@ pub struct SnippetContribution {
     #[serde(default)]
     pub reformat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub path: Option<String>,
 }
 
@@ -143,7 +151,7 @@ fn default_wildcard_language() -> String {
 }
 
 /// Auto-closing bracket/quote delimiter pair for a language definition.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoClosingPair {
     pub open: String,
@@ -151,7 +159,7 @@ pub struct AutoClosingPair {
 }
 
 /// Custom programming language definition (extensions, comments, pairs, grammar).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LanguageContribution {
     pub id: String,
@@ -162,19 +170,23 @@ pub struct LanguageContribution {
     #[serde(default)]
     pub filenames: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub line_comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub block_comment: Option<[String; 2]>,
     #[serde(default)]
     pub auto_closing_pairs: Vec<AutoClosingPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub grammar_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub grammar_format: Option<String>,
 }
 
 /// Declarative LSP server launch definition for additional languages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LanguageServerContribution {
     pub id: String,
@@ -185,11 +197,12 @@ pub struct LanguageServerContribution {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub initialization_options: Option<serde_json::Value>,
 }
 
 /// Preconfigured MCP tool server contribution for `dc-ai`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerContribution {
     pub id: String,
@@ -198,29 +211,34 @@ pub struct McpServerContribution {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub description: Option<String>,
     #[serde(default)]
     pub expose_ide_context_opt_in: bool,
 }
 
 /// Declarative IDE command action registered in the central action catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandContribution {
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub default_shortcut: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub when: Option<String>,
 }
 
 /// Tool-window stripe location for a contributed declarative panel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum PanelLocation {
     Left,
@@ -230,12 +248,13 @@ pub enum PanelLocation {
 }
 
 /// Sandboxed declarative tool-window / webview panel contribution with explicit CSP.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelContribution {
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub icon: Option<String>,
     #[serde(default)]
     pub location: PanelLocation,
@@ -244,7 +263,7 @@ pub struct PanelContribution {
 }
 
 /// All declarative contribution points supported by `dc-extension.json`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExtensionContributes {
     pub themes: Vec<ThemeContribution>,
@@ -260,7 +279,7 @@ pub struct ExtensionContributes {
 }
 
 /// Versioned declarative extension manifest (`dc-extension.json`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionManifest {
     pub id: String,
@@ -272,8 +291,10 @@ pub struct ExtensionManifest {
     #[serde(default)]
     pub license: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub readme_path: Option<String>,
     #[serde(default)]
     pub categories: Vec<String>,
@@ -285,15 +306,17 @@ pub struct ExtensionManifest {
 }
 
 /// Loaded extension record combining its manifest, source, enable state, README, and diagnostics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledExtension {
     pub manifest: ExtensionManifest,
     pub source: ExtensionSource,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub install_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub readme_markdown: Option<String>,
     #[serde(default)]
     pub issues: Vec<ExtensionValidationIssue>,

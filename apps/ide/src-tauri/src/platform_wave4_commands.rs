@@ -81,7 +81,7 @@ pub struct CollabHostStartResult {
 }
 
 /// Structured result of executing a real WASM security probe inside `wasmi`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WasmSecurityProbeResult {
     pub extension_id: String,
