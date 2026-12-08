@@ -234,6 +234,18 @@ export const IDE_IPC_COMMANDS = [
   'mcp_call_tool',
   'mcp_list_resources',
   'mcp_read_resource',
+  'acp_list_agents',
+  'acp_load_registry_settings',
+  'acp_save_registry_settings',
+  'acp_fetch_public_registry',
+  'acp_start_session',
+  'acp_send_prompt',
+  'acp_cancel_prompt',
+  'acp_respond_permission',
+  'acp_set_mode',
+  'acp_set_config_option',
+  'acp_stop_session',
+  'acp_restart_session',
   'detect_shell_profiles',
   'shell_spawn_session',
   'shell_write_input',
@@ -503,6 +515,234 @@ export const IDE_IPC_COMMANDS = [
 ] as const;
 
 export type IdeIpcCommandName = (typeof IDE_IPC_COMMANDS)[number];
+
+export interface AcpAgentDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  version?: string | null;
+  source: AcpAgentSource;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  installed: boolean;
+  available: boolean;
+  resolvedBinary?: string | null;
+  installHint: string;
+  homepage?: string | null;
+  requiresRuntime?: string | null;
+  runtimeAvailable: boolean;
+  requiresWorkspaceTrust: boolean;
+}
+
+export type AcpAgentSource = 'builtin' | 'projectConfig' | 'userConfig' | 'remoteRegistry';
+
+export interface AcpAvailableCommand {
+  name: string;
+  description: string;
+  inputHint?: string | null;
+}
+
+export interface AcpConfigChoice {
+  value: string;
+  name: string;
+  description?: string | null;
+  group?: string | null;
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  kind: string;
+  currentValue: string;
+  choices: AcpConfigChoice[];
+}
+
+export interface AcpCustomAgentSpec {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  description?: string | null;
+}
+
+export interface AcpDefaultMcpSettings {
+  useCustomMcp: boolean;
+  useIdeMcp: boolean;
+}
+
+export interface AcpDiffItem {
+  path: string;
+  relPath: string;
+  oldText: string;
+  newText: string;
+  addedLines: number;
+  removedLines: number;
+  toolCallId?: string | null;
+}
+
+export type AcpEvent =
+  | {
+      kind: 'sessionStateChanged';
+      sessionId: string;
+      status: AcpSessionStatus;
+      detail?: string | null;
+    }
+  | { kind: 'messageDelta'; sessionId: string; text: string }
+  | { kind: 'thoughtDelta'; sessionId: string; text: string }
+  | { kind: 'planUpdated'; sessionId: string; steps: AcpPlanStepDto[] }
+  | { kind: 'toolCall'; sessionId: string; call: AcpToolCallDto }
+  | { kind: 'toolCallUpdate'; sessionId: string; call: AcpToolCallDto }
+  | { kind: 'diffReported'; sessionId: string; diff: AcpDiffItem }
+  | {
+      kind: 'fileLocationTouched';
+      sessionId: string;
+      path: string;
+      relPath: string;
+      line?: number | null;
+    }
+  | {
+      kind: 'terminalOutput';
+      sessionId: string;
+      terminalId: string;
+      output: string;
+      exited: boolean;
+      exitCode?: number | null;
+    }
+  | { kind: 'permissionRequested'; sessionId: string; request: AcpPermissionRequestDto }
+  | {
+      kind: 'modesUpdated';
+      sessionId: string;
+      modes: AcpSessionMode[];
+      currentModeId?: string | null;
+    }
+  | { kind: 'configOptionsUpdated'; sessionId: string; configOptions: AcpConfigOption[] }
+  | { kind: 'availableCommandsUpdated'; sessionId: string; commands: AcpAvailableCommand[] }
+  | { kind: 'usageUpdated'; sessionId: string; usage: AcpUsageSnapshot }
+  | { kind: 'stderrLine'; sessionId: string; line: string }
+  | {
+      kind: 'turnCompleted';
+      sessionId: string;
+      stopReason: string;
+      usage?: AcpUsageSnapshot | null;
+    }
+  | { kind: 'error'; sessionId: string; message: string };
+
+export interface AcpPermissionOptionDto {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+export interface AcpPermissionRequestDto {
+  requestId: string;
+  sessionId: string;
+  toolCallId: string;
+  title: string;
+  toolName?: string | null;
+  kind: string;
+  preview?: string | null;
+  options: AcpPermissionOptionDto[];
+}
+
+export interface AcpPlanStepDto {
+  id: string;
+  content: string;
+  priority: string;
+  status: string;
+}
+
+export interface AcpPromptAttachment {
+  kind: AcpPromptAttachmentKind;
+  path?: string | null;
+  uri?: string | null;
+  name?: string | null;
+  mimeType?: string | null;
+  text?: string | null;
+  dataBase64?: string | null;
+}
+
+export type AcpPromptAttachmentKind = 'file' | 'selection' | 'resourceLink' | 'image';
+
+export interface AcpPromptTurnResult {
+  sessionId: string;
+  stopReason: string;
+  usage?: AcpUsageSnapshot | null;
+}
+
+export interface AcpRegistrySettings {
+  publicRegistryEnabled: boolean;
+  registryUrl: string;
+  defaultMcpSettings: AcpDefaultMcpSettings;
+  agentServers: Record<string, AcpCustomAgentSpec>;
+}
+
+export interface AcpSessionInfo {
+  sessionId: string;
+  acpSessionId: string;
+  agentId: string;
+  agentName: string;
+  agentVersion?: string | null;
+  workspaceRoot: string;
+  status: AcpSessionStatus;
+  modes: AcpSessionMode[];
+  currentModeId?: string | null;
+  configOptions: AcpConfigOption[];
+  availableCommands: AcpAvailableCommand[];
+  supportsLoadSession: boolean;
+  supportsEmbeddedContext: boolean;
+  supportsImage: boolean;
+  forwardedMcpServers: string[];
+  stderrTail: string[];
+}
+
+export interface AcpSessionMode {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
+export type AcpSessionStatus =
+  'connecting' | 'ready' | 'running' | 'awaitingPermission' | 'exited' | 'crashed' | 'error';
+
+export interface AcpStartSessionRequest {
+  agentId: string;
+  workspaceRoot: string;
+  resumeAcpSessionId?: string | null;
+  extraEnv: Record<string, string>;
+}
+
+export interface AcpToolCallDto {
+  toolCallId: string;
+  title: string;
+  name?: string | null;
+  kind: string;
+  status: string;
+  locations: AcpToolLocationDto[];
+  diffs: AcpDiffItem[];
+  terminalIds: string[];
+  textPreview?: string | null;
+  rawInputPreview?: string | null;
+  rawOutputPreview?: string | null;
+}
+
+export interface AcpToolLocationDto {
+  path: string;
+  relPath: string;
+  line?: number | null;
+}
+
+export interface AcpUsageSnapshot {
+  usedTokens: number;
+  contextWindow: number;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedReadTokens?: number | null;
+  thoughtTokens?: number | null;
+  costAmount?: number | null;
+  costCurrency?: string | null;
+}
 
 export interface ActiveSshTunnelInfo {
   id: string;

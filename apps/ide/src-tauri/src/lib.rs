@@ -4,6 +4,7 @@ use tauri::{Emitter, Manager};
 #[cfg(all(not(debug_assertions), feature = "desktop-e2e"))]
 compile_error!("The `desktop-e2e` feature must never be enabled in release builds.");
 
+mod acp_commands;
 mod ai_commands;
 #[cfg(test)]
 mod command_manifest;
@@ -303,6 +304,18 @@ pub fn run() {
             ai_commands::mcp_call_tool,
             ai_commands::mcp_list_resources,
             ai_commands::mcp_read_resource,
+            acp_commands::acp_list_agents,
+            acp_commands::acp_load_registry_settings,
+            acp_commands::acp_save_registry_settings,
+            acp_commands::acp_fetch_public_registry,
+            acp_commands::acp_start_session,
+            acp_commands::acp_send_prompt,
+            acp_commands::acp_cancel_prompt,
+            acp_commands::acp_respond_permission,
+            acp_commands::acp_set_mode,
+            acp_commands::acp_set_config_option,
+            acp_commands::acp_stop_session,
+            acp_commands::acp_restart_session,
             commands::detect_shell_profiles,
             commands::shell_spawn_session,
             commands::shell_write_input,

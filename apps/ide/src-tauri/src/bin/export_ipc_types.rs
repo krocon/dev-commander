@@ -192,6 +192,31 @@ fn collect_all_ipc_types() -> Result<BTreeMap<String, String>, String> {
     c.register::<dc_ai::LiveAgentSessionResult>();
     c.register::<dc_ai::TokenBudgetSummary>();
 
+    // 9b. ACP Host (External Coding Agents)
+    c.register::<dc_acp::AcpAgentSource>();
+    c.register::<dc_acp::AcpAgentDescriptor>();
+    c.register::<dc_acp::AcpCustomAgentSpec>();
+    c.register::<dc_acp::AcpDefaultMcpSettings>();
+    c.register::<dc_acp::AcpRegistrySettings>();
+    c.register::<dc_acp::AcpPromptAttachmentKind>();
+    c.register::<dc_acp::AcpPromptAttachment>();
+    c.register::<dc_acp::AcpStartSessionRequest>();
+    c.register::<dc_acp::AcpSessionStatus>();
+    c.register::<dc_acp::AcpSessionMode>();
+    c.register::<dc_acp::AcpConfigChoice>();
+    c.register::<dc_acp::AcpConfigOption>();
+    c.register::<dc_acp::AcpAvailableCommand>();
+    c.register::<dc_acp::AcpUsageSnapshot>();
+    c.register::<dc_acp::AcpSessionInfo>();
+    c.register::<dc_acp::AcpPlanStepDto>();
+    c.register::<dc_acp::AcpToolLocationDto>();
+    c.register::<dc_acp::AcpDiffItem>();
+    c.register::<dc_acp::AcpToolCallDto>();
+    c.register::<dc_acp::AcpPermissionOptionDto>();
+    c.register::<dc_acp::AcpPermissionRequestDto>();
+    c.register::<dc_acp::AcpPromptTurnResult>();
+    c.register::<dc_acp::AcpEvent>();
+
     // 10. Debug
     c.register::<dc_debug::AdapterTransportKind>();
     c.register::<dc_debug::DapCapabilities>();
@@ -746,6 +771,106 @@ fn build_contract_fixtures() -> Result<Value, String> {
         checkpoints: Vec::new(),
         blocked_tools: Vec::new(),
         touched_files: vec!["src/math.ts".to_string()],
+    };
+
+    // 13b. ACP Host
+    let acp_agent = dc_acp::AcpAgentDescriptor {
+        id: "claude-code".to_string(),
+        name: "Claude Code (ACP)".to_string(),
+        description: "Anthropic Claude Code via ACP adapter".to_string(),
+        version: Some("1.0.0".to_string()),
+        source: dc_acp::AcpAgentSource::Builtin,
+        command: "npx".to_string(),
+        args: vec![
+            "-y".to_string(),
+            "@agentclientprotocol/claude-agent-acp".to_string(),
+        ],
+        env: BTreeMap::new(),
+        installed: true,
+        available: true,
+        resolved_binary: Some("/usr/local/bin/npx".to_string()),
+        install_hint: "npm install -g @agentclientprotocol/claude-agent-acp".to_string(),
+        homepage: Some("https://github.com/agentclientprotocol/claude-agent-acp".to_string()),
+        requires_runtime: Some("npx".to_string()),
+        runtime_available: true,
+        requires_workspace_trust: true,
+    };
+    let acp_registry_settings = dc_acp::AcpRegistrySettings::default();
+    let acp_session_info = dc_acp::AcpSessionInfo {
+        session_id: "acp-sess-1".to_string(),
+        acp_session_id: "remote-sess-1".to_string(),
+        agent_id: "claude-code".to_string(),
+        agent_name: "Claude Code (ACP)".to_string(),
+        agent_version: Some("1.0.0".to_string()),
+        workspace_root: "/workspace".to_string(),
+        status: dc_acp::AcpSessionStatus::Ready,
+        modes: vec![dc_acp::AcpSessionMode {
+            id: "code".to_string(),
+            name: "Code".to_string(),
+            description: Some("Edit code".to_string()),
+        }],
+        current_mode_id: Some("code".to_string()),
+        config_options: vec![dc_acp::AcpConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            description: None,
+            category: Some("model".to_string()),
+            kind: "select".to_string(),
+            current_value: "claude-sonnet".to_string(),
+            choices: vec![dc_acp::AcpConfigChoice {
+                value: "claude-sonnet".to_string(),
+                name: "Claude Sonnet".to_string(),
+                description: None,
+                group: None,
+            }],
+        }],
+        available_commands: vec![dc_acp::AcpAvailableCommand {
+            name: "review".to_string(),
+            description: "Review changes".to_string(),
+            input_hint: None,
+        }],
+        supports_load_session: true,
+        supports_embedded_context: true,
+        supports_image: true,
+        forwarded_mcp_servers: vec!["Workspace FS".to_string()],
+        stderr_tail: Vec::new(),
+    };
+    let acp_turn_result = dc_acp::AcpPromptTurnResult {
+        session_id: "acp-sess-1".to_string(),
+        stop_reason: "end_turn".to_string(),
+        usage: Some(dc_acp::AcpUsageSnapshot {
+            used_tokens: 1_200,
+            context_window: 200_000,
+            input_tokens: None,
+            output_tokens: None,
+            cached_read_tokens: None,
+            thought_tokens: None,
+            cost_amount: Some(0.004),
+            cost_currency: Some("USD".to_string()),
+        }),
+    };
+    let acp_event = dc_acp::AcpEvent::PermissionRequested {
+        session_id: "acp-sess-1".to_string(),
+        request: dc_acp::AcpPermissionRequestDto {
+            request_id: "acp-perm-1".to_string(),
+            session_id: "acp-sess-1".to_string(),
+            tool_call_id: "tc-1".to_string(),
+            title: "Edit src/math.ts".to_string(),
+            tool_name: Some("write_text_file".to_string()),
+            kind: "edit".to_string(),
+            preview: None,
+            options: vec![dc_acp::AcpPermissionOptionDto {
+                option_id: "allow_once".to_string(),
+                name: "Allow Once".to_string(),
+                kind: "allow_once".to_string(),
+            }],
+        },
+    };
+    let req_acp_start = dc_acp::AcpStartSessionRequest {
+        agent_id: "claude-code".to_string(),
+        workspace_root: "/workspace".to_string(),
+        resume_acp_session_id: None,
+        extra_env: BTreeMap::new(),
     };
 
     // 14. Debug
@@ -1660,6 +1785,13 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "snapshot": ser(&collab_snapshot)?,
             "liveEvent": ser(&collab_event)?,
         },
+        "acp": {
+            "agent": ser(&acp_agent)?,
+            "registrySettings": ser(&acp_registry_settings)?,
+            "sessionInfo": ser(&acp_session_info)?,
+            "turnResult": ser(&acp_turn_result)?,
+            "event": ser(&acp_event)?,
+        },
         "requests": {
             "launchConfiguration": ser(&req_launch_config)?,
             "breakpoint": ser(&debug_breakpoint)?,
@@ -1669,6 +1801,7 @@ fn build_contract_fixtures() -> Result<Value, String> {
             "workspaceSearch": ser(&req_workspace_search)?,
             "createGist": ser(&req_create_gist)?,
             "thinkingConfig": ser(&req_thinking_config)?,
+            "acpStartSession": ser(&req_acp_start)?,
         },
     }))
 }
@@ -1726,6 +1859,12 @@ fn run() -> Result<(), String> {
             "// AUTO-GENERATED BY `cargo run -p dev-commander-ide --bin export_ipc_types` — DO NOT EDIT MANUALLY.\n\
              // Real Rust `serde_json`-serialized wire payloads statically typed against generated `ts-rs` interfaces.\n\n\
              import type {{\n\
+               AcpAgentDescriptor,\n\
+               AcpEvent,\n\
+               AcpPromptTurnResult,\n\
+               AcpRegistrySettings,\n\
+               AcpSessionInfo,\n\
+               AcpStartSessionRequest,\n\
                ActiveSshTunnelInfo,\n\
                AgentBudgetStatus,\n\
                AgentRollbackResult,\n\
@@ -1910,6 +2049,13 @@ fn run() -> Result<(), String> {
                  snapshot: CollabSessionSnapshot;\n\
                  liveEvent: CollabLiveEvent;\n\
                }};\n\
+               acp: {{\n\
+                 agent: AcpAgentDescriptor;\n\
+                 registrySettings: AcpRegistrySettings;\n\
+                 sessionInfo: AcpSessionInfo;\n\
+                 turnResult: AcpPromptTurnResult;\n\
+                 event: AcpEvent;\n\
+               }};\n\
                requests: {{\n\
                  launchConfiguration: LaunchConfiguration;\n\
                  breakpoint: BreakpointSpec;\n\
@@ -1919,6 +2065,7 @@ fn run() -> Result<(), String> {
                  workspaceSearch: WorkspaceSearchOptions;\n\
                  createGist: CreateGistRequest;\n\
                  thinkingConfig: ThinkingConfig;\n\
+                 acpStartSession: AcpStartSessionRequest;\n\
                }};\n\
              }}\n\n\
              export const RUST_IPC_CONTRACT_FIXTURES: RustIpcContractFixtures = {pretty};\n"

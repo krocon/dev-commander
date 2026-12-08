@@ -505,6 +505,100 @@ mod tests {
         .expect_err("mcp_call_tool must fail in Restricted Mode");
         assert_eq!(mcp_call_err.code, DcErrorCode::PermissionDenied);
 
+        // 4b. ACP Host commands
+        let acp_start_err = crate::acp_commands::acp_start_session(
+            "acp-1".to_string(),
+            dc_acp::AcpStartSessionRequest {
+                agent_id: "claude-code".to_string(),
+                workspace_root: ws_str.clone(),
+                resume_acp_session_id: None,
+                extra_env: BTreeMap::new(),
+            },
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_start_session must fail in Restricted Mode");
+        assert_eq!(acp_start_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_prompt_err = crate::acp_commands::acp_send_prompt(
+            "acp-1".to_string(),
+            "hello".to_string(),
+            None,
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_send_prompt must fail in Restricted Mode");
+        assert_eq!(acp_prompt_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_perm_err = crate::acp_commands::acp_respond_permission(
+            "acp-1".to_string(),
+            "perm-1".to_string(),
+            Some("allow_once".to_string()),
+            false,
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_respond_permission(selected) must fail in Restricted Mode");
+        assert_eq!(acp_perm_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_perm_cancel = crate::acp_commands::acp_respond_permission(
+            "acp-1".to_string(),
+            "perm-1".to_string(),
+            None,
+            true,
+            state.clone(),
+        )
+        .await
+        .expect("acp_respond_permission(cancelled=true) must succeed even in Restricted Mode");
+        assert!(!acp_perm_cancel);
+
+        let acp_reg_fetch_err = crate::acp_commands::acp_fetch_public_registry(
+            None,
+            Some(ws_str.clone()),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_fetch_public_registry must fail in Restricted Mode");
+        assert_eq!(acp_reg_fetch_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_reg_save_err = crate::acp_commands::acp_save_registry_settings(
+            dc_acp::AcpRegistrySettings::default(),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_save_registry_settings must fail in Restricted Mode");
+        assert_eq!(acp_reg_save_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_mode_err = crate::acp_commands::acp_set_mode(
+            "acp-1".to_string(),
+            "code".to_string(),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_set_mode must fail in Restricted Mode");
+        assert_eq!(acp_mode_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_cfg_err = crate::acp_commands::acp_set_config_option(
+            "acp-1".to_string(),
+            "model".to_string(),
+            "pro".to_string(),
+            Some(false),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_set_config_option must fail in Restricted Mode");
+        assert_eq!(acp_cfg_err.code, DcErrorCode::PermissionDenied);
+
+        let acp_restart_err = crate::acp_commands::acp_restart_session(
+            "acp-1".to_string(),
+            Channel::new(|_| Ok(())),
+            state.clone(),
+        )
+        .await
+        .expect_err("acp_restart_session must fail in Restricted Mode");
+        assert_eq!(acp_restart_err.code, DcErrorCode::PermissionDenied);
+
         // 5. Docker & Compose
         let docker_run_err = crate::sql_docker_commands::docker_run_container(
             dc_docker::ContainerRunRequest {
